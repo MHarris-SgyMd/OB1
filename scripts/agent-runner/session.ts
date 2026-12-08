@@ -21,7 +21,7 @@
  */
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readdirSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeSync } from "node:fs";
 import { TOOLS, appendLog, isObject, shownText, type Role } from "./guard.ts";
 import { guardLog, pathsProblem, sessionArgs, sessionEnv, settingsFile, type SessionLimits, type SessionPaths } from "./profile.ts";
 
@@ -77,6 +77,24 @@ export type SessionDeps = {
   kill: (pid: number, signal: NodeJS.Signals) => void;
   graceMs: number;
 };
+
+/**
+ * Makes the session's node directory (profile.ts `nodeDir`, SMD-4973): a directory holding `node`, a link to `bun`,
+ * and nothing else. One already there is taken only as exactly that. The reason it can't be, or null.
+ */
+export function ensureNodeDir(dir: string, bun: string): string | null {
+  const link = `${dir}/node`;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!lstatSync(dir).isDirectory()) return `the node directory ${shownText(dir)} isn't a directory`;
+    if (!existsSync(link) && !lstatSync(link, { throwIfNoEntry: false })) symlinkSync(bun, link);
+    const names = readdirSync(dir);
+    if (names.length !== 1 || names[0] !== "node" || !lstatSync(link).isSymbolicLink() || readlinkSync(link) !== bun) return `the node directory ${shownText(dir)} must hold one entry, node, a link to ${shownText(bun)}`;
+    return null;
+  } catch (e) {
+    return `the node directory ${shownText(dir)} can't be made (${shownText((e as Error)?.message ?? e)})`;
+  }
+}
 
 /** A file's sha256, read as a stream: the pinned binary is some hundreds of megabytes. */
 export async function fileSha256(path: string): Promise<string> {
@@ -239,6 +257,8 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
   if (problem) return refuse(problem);
   const sha = await deps.sha256(spec.pinned.path).catch(() => null);
   if (sha !== spec.pinned.sha256) return refuse(`the binary at ${spec.pinned.path} ${sha === null ? "can't be read" : `has checksum ${sha}`}, not the pinned ${spec.pinned.sha256}`);
+  const nodeProblem = ensureNodeDir(spec.paths.nodeDir, spec.paths.bun);
+  if (nodeProblem) return refuse(nodeProblem);
   const file = settingsFile(spec.paths.record, spec.role);
   try {
     writeNoFollow(file, spec.settings);

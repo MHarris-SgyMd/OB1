@@ -38,6 +38,7 @@ import type { Briefed, LeftIn, OwnWork, PrecheckAnswer } from "./precheck.ts";
 import { buildPrBody, prTitle, publish, unreviewedLine, type GitHubClient, type PublishDeps, type PublishInput, type PublishResult } from "./publish.ts";
 import { bundleFile, diffFile, listRuns, prBodyFile, readRecord, runDir, updateRecord, writeNoFollow, type OwedStep, type Outcome, type RunRecord } from "./record.ts";
 import { BOUND_WORDS } from "./size.ts";
+import { shownText } from "./guard.ts";
 import type { RunInput, RunResult } from "./run.ts";
 import { maskTokens } from "./text.ts";
 
@@ -173,6 +174,12 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   const head = result.outcome === null ? (unpublished !== null ? "passed the gate, not published" : "passed the gate") : result.outcome === "env-failure" ? "an environment failure" : "a work failure";
   // A run asked to publish ends at the publish, though the record read here is the one run() returned at the gate.
   const lines = [`**Agent runner — ${head}.**`, "", `Run \`${r.run}\`, ended at step \`${unpublished !== null ? "publish" : r.step}\`.`];
+  // The base's packages (SMD-4973), in the runner's words: the directories, as the base's workflow names them, never
+  // Bun's own output, which the record's note keeps.
+  const pk = r.packages;
+  const dirs = (ds: string[]) => ds.map((d) => `\`${shownText(d, 80)}\``).join(", ");
+  if (pk?.ok) lines.push(`Packages: installed in ${dirs(pk.installed)}, from the base's lockfiles.`);
+  else if (pk) lines.push(`Packages: ${pk.failed !== null ? `the install in \`${shownText(pk.failed, 80)}\` failed` : "the runner couldn't tell which directories to install, or refused one"}${pk.installed.length > 0 ? `, after ${dirs(pk.installed)}` : ""}; the run's record says why.`);
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
   // A run ended over a bound before its review: the bound in the runner's own words, never the note's file names
   // (SMD-4635).
@@ -205,7 +212,9 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
       : result.outcome === null
       ? "The run passed the gate — handed over for you to publish from the bundle (this run was not asked to publish)."
       : result.outcome === "env-failure"
-        ? "An environment step did not answer before the work started; the label is kept so a later run can take it."
+        ? pk !== undefined && !pk.ok
+          ? "The base's packages couldn't be installed before the work started; the label is kept so a later run can take it."
+          : "An environment step did not answer before the work started; the label is kept so a later run can take it."
         : `The work could not be completed. ${labelSentence(relabelled)}`,
   );
   return maskTokens(lines.join("\n"));
@@ -629,6 +638,7 @@ function preparePublish(pub: LivePublish, input: LiveInput, result: RunResult, m
       ticket: t.identifier, branch: r.branch, base: r.base, diffStat: p.diffStat,
       gate: r.gate ?? { pass: true, failed: [], ciCheckFiles: [] }, sessions: r.sessions,
       workerReport: p.workerReport, resume: p.resume, resumeReport: p.resumeReport, addressed: p.addressed, openFindings: p.openFindings,
+      installed: p.installed, checks: p.checks,
     }, pub.scanSecrets);
     const leftIn: LeftIn = movedToProgress ? IN_PROGRESS.name : "unknown";
     return { ok: true, body, input: { title: t.title, description: t.description, leftIn, piece: input.piece ?? null, leaseSeconds: input.leaseSeconds } };

@@ -21,10 +21,11 @@
 
 import { randomBytes } from "node:crypto";
 import { lstatSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
+import { preparePackages, type InstallRun } from "./packages.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
@@ -52,6 +53,8 @@ export type RunSession = (req: SessionRequest) => Promise<SessionOutcome>;
 export type RunDeps = {
   /** git, run with the runner's own config and environment: the clone, the bundle import and the diff. */
   git: GitRun;
+  /** One install of the base's packages in a directory of the clone (packages.ts `bunInstaller`); a test stands in. */
+  install: InstallRun;
   /** Runs a worker session — the first run, or the resume when `req.resume` is set. */
   runWorker: RunSession;
   /** Runs a review session — its first read, or its second (SMD-4573) when `req.resume` is set. */
@@ -79,6 +82,8 @@ export type RunLimits = {
   resumeMinUsd: number;
   /** The least of the review's budget that must be left for its second read; below it the worker is not resumed, and the findings are listed open ($1). */
   secondReviewMinUsd: number;
+  /** The prepare phase's time, the clone and the installs together (5 minutes, docs "Limits"): the installs stop at it. */
+  prepareMs: number;
   workerMs: number;
   /** The review's time, over both its reads. */
   reviewMs: number;
@@ -142,7 +147,48 @@ export type Publishable = {
    * resume's report (publish.ts buildPrBody).
    */
   addressed: string[];
+  /** The directories whose base packages the runner installed before the worker started (packages.ts), in order. */
+  installed: string[];
+  /** The checks the worker ran in its sandbox, first run then resume, as the runner read them from its calls (checksRan). */
+  checks: CheckRun[];
 };
+
+/**
+ * One check the worker ran: a Bash call of `bun` or `bunx` (a typecheck, a suite, a self-check, or any script), as the
+ * worker gave it (model text), the directory it ran in relative to the clone (`.` for its root), and how it ended:
+ * passed (its result not an error), not passed (an error: a non-zero exit, or the guard's refusal), or null (no
+ * result: the session ended first). `resumed` marks the resume's own.
+ */
+export type CheckRun = { command: string; dir: string; ok: boolean | null; resumed: boolean };
+
+/** The most checks a run hands on: a worker that loops on a suite doesn't fill the PR body. */
+export const CHECKS_CAP = 50;
+const CHECK_COMMAND = /^(?:bunx|bun)(?:\s|$)/;
+const CD_COMMAND = /^cd\s+(\S+)$/;
+
+/**
+ * The checks a worker session ran, in order: each Bash call whose command starts with `bun` or `bunx`, in the
+ * directory its `cd` calls left it in. A `cd` counts only when its result was no error and it stays inside the clone;
+ * each session starts at the clone's root. The runner reads the calls and their results, never the worker's report.
+ */
+export function checksRan(out: SessionOutcome, root: string, resumed: boolean): CheckRun[] {
+  let cwd = root;
+  const runs: CheckRun[] = [];
+  for (const call of out.calls) {
+    if (call.name !== "Bash") continue;
+    const input = call.input as { command?: unknown } | null;
+    const command = typeof input?.command === "string" ? input.command.trim() : "";
+    const res = out.results.find((r) => r.id === call.id);
+    const cd = CD_COMMAND.exec(command);
+    if (cd) {
+      const to = resolve(cwd, cd[1]);
+      if (res !== undefined && !res.isError && (to === root || to.startsWith(`${root}/`))) cwd = to;
+      continue;
+    }
+    if (CHECK_COMMAND.test(command)) runs.push({ command, dir: relative(root, cwd) || ".", ok: res === undefined ? null : !res.isError, resumed });
+  }
+  return runs;
+}
 
 /** How the run ended: the outcome (null = it reached and passed the gate, publishing left to the caller), the gate's pass, the record, the run's directory, and on a pass what publishing needs. */
 export type RunResult = {
@@ -575,17 +621,24 @@ export async function run(input: RunInput): Promise<RunResult> {
   const tp = ticketProblem(ticket);
   if (tp) return finish("prepare", "work-failure", `the ticket can't be briefed: ${tp}`, false);
 
-  // Step 4 — prepare: clone the bare repository at the base on the run's branch, as the bot.
+  // Step 4 — prepare: clone the bare repository at the base on the run's branch, as the bot, then install the base's
+  // packages in each directory CI installs, while the clone is still the base (SMD-4973). Both within the prepare
+  // phase's time; a failure of either is the environment's, before any session.
   updateRecord(dir, (r) => { r.step = "prepare"; });
+  const prepareDeadline = deps.now().getTime() + limits.prepareMs;
   const clone = clonePath(dir);
   const cr = prepareClone({ bareRepo, base, branch, dest: clone, bot, git });
   if (!cr.ok) return finish("prepare", "env-failure", `prepare failed: ${cr.problem}`, false);
+  const pk = await preparePackages(clone, prepareDeadline, deps.now, deps.install);
+  updateRecord(dir, (r) => { r.packages = { ok: pk.ok, installed: pk.installed, failed: pk.ok ? null : pk.failed }; });
+  if (!pk.ok) return finish("prepare", "env-failure", `prepare failed: ${pk.problem}`, false);
+  const installed = pk.installed;
 
   // Step 5 — work: the worker session in the clone, with the brief. Its bundle goes to the worker's temp directory.
   updateRecord(dir, (r) => { r.step = "work"; });
   const bundlePath = join(deps.workerTmp, "branch.bundle");
   const claimForBrief = input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
-  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath });
+  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed });
   startSession(dir, "worker");
   const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: limits.workerBudgetUsd, timeLimitMs: limits.workerMs });
   const wEnd = recordSession(dir, "worker", w, null);
@@ -657,6 +710,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // A resume is not taken unless its second read finished and answered every finding; one that addressed none is
   // taken all the same (maintainer, 2026-11-30), its findings open with the read's answers.
   let workerReport = w.report;
+  const checks = checksRan(w, clone, false);
   let resumeKind: ResumeKind = "none";
   let resumeReport: string | null = null;
   let addressed: boolean[] = findings.map(() => false);
@@ -677,6 +731,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     startSession(dir, "worker");
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
+    checks.push(...checksRan(r2, clone, true));
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
     if (take.takeable) {
       // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
@@ -790,6 +845,8 @@ export async function run(input: RunInput): Promise<RunResult> {
       diffStat,
       openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
       addressed: findings.filter((_, i) => addressed[i]),
+      installed,
+      checks: checks.slice(0, CHECKS_CAP),
     },
   };
 }

@@ -20,19 +20,23 @@
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
-import { answerCode, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CHECKS_CAP, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
 /** A full SessionOutcome from a few fields; the rest are the empty defaults runSession would return. */
-function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turns?: number | null; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number }): SessionOutcome {
+/** A Bash call a stub session made: its command, and its result (an error, or none when `noResult`). */
+type BashCall = { command: string; isError?: boolean; noResult?: boolean };
+
+function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turns?: number | null; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[] }): SessionOutcome {
   const ended = p.ended ?? "result";
   const init: InitSummary | null = p.sessionId === null
     ? null
@@ -45,8 +49,8 @@ function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turn
     report: p.report ?? "",
     exitCode: ended === "result" ? 0 : 1,
     signal: null,
-    calls: Array.from({ length: p.calls ?? 0 }, (_, i) => ({ id: `t${i}`, name: "Bash", input: {} })),
-    results: [],
+    calls: [...Array.from({ length: p.calls ?? 0 }, (_, i) => ({ id: `t${i}`, name: "Bash", input: {} })), ...(p.bash ?? []).map((b, i) => ({ id: `b${i}`, name: "Bash", input: { command: b.command, description: "x" } }))],
+    results: (p.bash ?? []).flatMap((b, i) => (b.noResult ? [] : [{ id: `b${i}`, isError: b.isError === true, text: b.isError ? "Exit code 1" : "ok" }])),
     stderr: "",
   };
 }
@@ -85,14 +89,23 @@ export async function selfCheck(): Promise<number> {
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
 
     /** A fresh bare repository with one base commit on main (README.md, and any `seed` files), and that commit's sha. */
-    const freshRepo = (seed: Record<string, string> = {}): { bare: string; base: string } => {
+    /** The base's install files every fresh repository carries, unless `bare` is asked: the workflow, naming one directory, and that directory's package files (SMD-4973). */
+    const INSTALL_SEED: Record<string, string> = {
+      [WORKFLOW]: "jobs:\n  checks:\n    steps:\n      - name: Install the package's pinned packages\n        working-directory: pkg\n        run: bun install --frozen-lockfile\n",
+      "pkg/package.json": "{}\n",
+      "pkg/bun.lock": "{}\n",
+    };
+    const freshRepo = (seed: Record<string, string> = {}, opts: { noInstall?: boolean } = {}): { bare: string; base: string } => {
       const id = `r${seq++}`;
       const bare = join(fixture, `${id}.git`);
       if (git(["init", "-q", "--bare", bare]).code !== 0) throw new Error("init --bare failed");
       const work = join(fixture, `${id}-seed`);
       git(["clone", "-q", bare, work]);
       writeFileSync(join(work, "README.md"), "base\n");
-      for (const [name, content] of Object.entries(seed)) writeFileSync(join(work, name), content);
+      for (const [name, content] of Object.entries({ ...(opts.noInstall ? {} : INSTALL_SEED), ...seed })) {
+        mkdirSync(dirname(join(work, name)), { recursive: true });
+        writeFileSync(join(work, name), content);
+      }
       git(["-C", work, "add", "-A"]);
       git(["-C", work, "commit", "-q", "-m", "base"]);
       git(["-C", work, "push", "-q", "origin", "main"]);
@@ -102,7 +115,7 @@ export async function selfCheck(): Promise<number> {
     };
 
     type ActCtx = { root: string; branch: string; bundlePath: string };
-    type Phase = { act?: (ctx: ActCtx) => void; report?: string; cost?: number | null; turns?: number | null; ended?: Ended; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number };
+    type Phase = { act?: (ctx: ActCtx) => void; report?: string; cost?: number | null; turns?: number | null; ended?: Ended; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[] };
 
     // Act factories: what a stub worker does to the real clone before it returns.
     const commitAndBundle = (content: string, msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
@@ -154,6 +167,8 @@ export async function selfCheck(): Promise<number> {
       wrapGit?: (git: RunDeps["git"]) => RunDeps["git"];
       /** Called as each stub session starts, before it acts, with the run's state directory. */
       onSession?: (state: string) => void;
+      /** The install of the base's packages (packages.ts); by default one that records each directory and exits 0. */
+      install?: InstallRun;
     };
 
     const runScenario = async (opts: ScenarioOpts) => {
@@ -164,19 +179,30 @@ export async function selfCheck(): Promise<number> {
       const ticket = opts.ticket ?? CLEAN_TICKET;
       const branch = branchFor(ticket.identifier, ticket.title);
       const bundlePath = join(workerTmp, "branch.bundle");
-      const limits: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, ...opts.limits };
+      const limits: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, ...opts.limits };
       const bot = { name: "Agent Bot", email: "bot@runner" };
 
+      // The installs the run asked for, each with the clone's HEAD and whether a session had started by then.
+      const installs: { dir: string; timeoutMs: number; head: string; afterSession: boolean }[] = [];
+      const workerPrompts: string[] = [];
+      let sessionsStarted = 0;
+      const install: InstallRun = async (d, timeoutMs) => {
+        installs.push({ dir: d, timeoutMs, head: git(["-C", dirname(d), "rev-parse", "HEAD"]).stdout.trim(), afterSession: sessionsStarted > 0 });
+        return opts.install ? opts.install(d, timeoutMs) : { code: 0, timedOut: false, output: "1 package installed" };
+      };
       const runWorker: RunSession = async (req) => {
+        sessionsStarted++;
         const phase = req.resume ? opts.worker.resume ?? opts.worker.first : opts.worker.first;
         opts.onSession?.(state);
         phase.act?.({ root: req.root, branch, bundlePath });
-        return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls });
+        workerPrompts.push(req.prompt);
+        return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls, bash: phase.bash });
       };
       // The clock runs, as the real one does, but the review's first read moves it on by its elapsedMs.
       let skewMs = 0;
       const reviewCalls: SessionRequest[] = [];
       const runReview: RunSession = async (req) => {
+        sessionsStarted++;
         reviewCalls.push(req);
         opts.onSession?.(state);
         if (req.resume === undefined) {
@@ -192,6 +218,7 @@ export async function selfCheck(): Promise<number> {
 
       const deps: RunDeps = {
         git: opts.wrapGit ? opts.wrapGit(git) : git,
+        install,
         runWorker,
         runReview,
         workerTmp,
@@ -200,7 +227,7 @@ export async function selfCheck(): Promise<number> {
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
-      return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls };
+      return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls, installs, workerPrompts };
     };
 
     const note = (r: { notes: string[] }, s: string) => r.notes.some((n) => n.includes(s));
@@ -1023,6 +1050,184 @@ export async function selfCheck(): Promise<number> {
       ok(record.sessions.length === 0, "no session ran");
     });
 
+    await section("the run installs the base's packages in the clone before any session, and says what it installed (SMD-4973)", async () => {
+      const { result, record, base, installs, workerPrompts, dir } = await runScenario({ worker: { first: { act: commitAndBundle("x\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(result.gatePassed === true, `the run passes the gate${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
+      ok(installs.length === 1 && installs[0].dir === join(clonePath(dir), "pkg"), "one install, in the directory the base's workflow names, inside the clone");
+      ok(installs[0]?.head === base && installs[0]?.afterSession === false, "with the clone still at the base, before any session started");
+      ok((installs[0]?.timeoutMs ?? 0) > 0 && (installs[0]?.timeoutMs ?? Infinity) <= 60_000, "given what is left of the prepare phase's time");
+      ok(record.packages?.ok === true && record.packages.installed.join() === "pkg" && record.packages.failed === null, "the record says what was installed");
+      ok(result.publishable?.installed.join() === "pkg", "and the run hands it on for the PR body");
+      ok(workerPrompts.length === 1 && workerPrompts[0].includes("locked packages in: `pkg`."), "the worker's brief names it");
+    });
+
+    await section("the resume installs nothing again: a worker's edit to a lockfile reaches no install (SMD-4973)", async () => {
+      const lockEdit = (content: string, msg: string) => ({ root, branch, bundlePath }: ActCtx): void => {
+        writeFileSync(join(root, "pkg", "bun.lock"), content);
+        writeFileSync(join(root, "f.txt"), content);
+        git(["-C", root, "add", "-A"]);
+        git(["-C", root, "commit", "-q", "-m", msg]);
+        git(["-C", root, "bundle", "create", bundlePath, branch]);
+      };
+      const { record, installs } = await runScenario({
+        worker: { first: { act: lockEdit("{ \"edited\": 1 }\n", "[core] work (SMD-9)"), report: WORKED, cost: 2 }, resume: { act: lockEdit("{ \"edited\": 2 }\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3 } },
+        review: { report: "Finding: do X." },
+      });
+      ok(record.sessions.filter((s) => s.role === "worker").length === 2, "the worker was resumed");
+      ok(installs.length === 1, "one install in the whole run, before the first session");
+    });
+
+    await section("a failed install is an environment failure before any session, and the record says where (SMD-4973)", async () => {
+      const failing: InstallRun = async () => ({ code: 1, timedOut: false, output: "bun install v1.4.3\n\nerror: lockfile had changes, but lockfile is frozen\nnote: try re-running without --frozen-lockfile and commit the updated lockfile\n" });
+      const { result, record, dir } = await runScenario({ install: failing, worker: { first: { act: commitAndBundle("x\n"), report: WORKED, cost: 1 } }, review: { report: "unused" } });
+      ok(result.outcome === "env-failure" && record.step === "prepare", "the run is an environment failure at prepare");
+      ok(record.sessions.length === 0, "no session started");
+      ok(record.packages?.ok === false && record.packages.failed === "pkg" && record.packages.installed.length === 0, "the record names the directory it failed in");
+      ok(note(record, "prepare failed: the install in pkg exited 1: ") && note(record, "lockfile had changes, but lockfile is frozen"), "the note names the directory, the exit and Bun's own words");
+      ok(!existsSync(clonePath(dir)), "the clone is deleted");
+    });
+
+    await section("an install stopped at the prepare phase's limit, the limit reached first, or an install that throws, is an environment failure (SMD-4973)", async () => {
+      const scenario = (o: Partial<ScenarioOpts>) => runScenario({ worker: { first: { act: commitAndBundle("x\n"), report: WORKED, cost: 1 } }, review: { report: "unused" }, ...o });
+      const slow = await scenario({ install: async () => ({ code: null, timedOut: true, output: "" }) });
+      ok(slow.result.outcome === "env-failure" && note(slow.record, "the install in pkg was stopped at the prepare phase's time limit") && slow.record.sessions.length === 0, "an install the time limit stopped");
+      const late = await scenario({ limits: { prepareMs: 0 } });
+      ok(late.result.outcome === "env-failure" && late.installs.length === 0 && note(late.record, "the prepare phase's time ran out before the install in pkg") && late.record.packages?.failed === "pkg", "no time left: no install starts");
+      const thrown = await scenario({ install: async () => { throw new Error("spawn ENOENT"); } });
+      ok(thrown.result.outcome === "env-failure" && note(thrown.record, "the install in pkg didn't run to an exit: spawn ENOENT"), "an install that throws");
+    });
+
+    await section("a base whose install the runner can't read installs nothing and is an environment failure (SMD-4973)", async () => {
+      const scenario = (repo: { bare: string; base: string }) => runScenario({ repo, worker: { first: { act: commitAndBundle("x\n"), report: WORKED, cost: 1 } }, review: { report: "unused" } });
+      const none = await scenario(freshRepo({}, { noInstall: true }));
+      ok(none.result.outcome === "env-failure" && none.installs.length === 0 && none.record.sessions.length === 0, "a base with no workflow: no install, no session");
+      ok(note(none.record, `couldn't read which directories CI installs: the base has no ${WORKFLOW}`) && none.record.packages?.failed === null, "the note says why, and no directory is named as failed");
+      const noLock = await scenario(freshRepo({ [WORKFLOW]: INSTALL_SEED[WORKFLOW], "pkg/package.json": "{}\n" }, { noInstall: true }));
+      ok(noLock.result.outcome === "env-failure" && noLock.installs.length === 0 && note(noLock.record, "the base's workflow installs pkg, and pkg has no bun.lock"), "a directory without a lockfile is refused before any install");
+    });
+
+    await section("checksRan reads the checks from the worker's calls, in the directory its cd calls left it in (SMD-4973)", async () => {
+      const root = "/runs/R/clone";
+      const bash = (b: BashCall[]) => outcome({ bash: b });
+      const runs = checksRan(bash([
+        { command: "bun scripts/x-check.ts --self-check" },
+        { command: "cd pkg" },
+        { command: "bunx tsc --noEmit" },
+        { command: "cd /etc" },
+        { command: "bun test-a.ts", isError: true },
+        { command: "cd nowhere", isError: true },
+        { command: "git status" },
+        { command: "cd .." },
+        { command: "bun x tsc", noResult: true },
+        { command: "bunyan x" },
+      ]), root, false);
+      ok(runs.map((r) => r.command).join("|") === "bun scripts/x-check.ts --self-check|bunx tsc --noEmit|bun test-a.ts|bun x tsc", "each bun and bunx command, in order; git, cd and a command that only starts with bun are not checks");
+      ok(runs.map((r) => r.dir).join("|") === ".|pkg|pkg|.", "each in the directory its cd calls left it in: a cd out of the clone, or one that failed, moves nothing");
+      ok(runs.map((r) => String(r.ok)).join("|") === "true|true|false|null", "passed, not passed (an error result), or no result");
+      ok(runs.every((r) => r.resumed === false) && checksRan(bash([{ command: "bun a.ts" }]), root, true)[0]?.resumed === true, "the resume's are marked");
+    });
+
+    await section("the checks of both worker runs are handed on, the resume's marked, within the cap (SMD-4973)", async () => {
+      const many: BashCall[] = Array.from({ length: CHECKS_CAP + 5 }, (_, i) => ({ command: `bun suite-${i}.ts` }));
+      const { result } = await runScenario({
+        worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, bash: [{ command: "cd pkg" }, { command: "bunx tsc --noEmit" }] }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3, bash: many } },
+        review: { report: "Finding: do X." },
+      });
+      const checks = result.publishable?.checks ?? [];
+      ok(checks[0]?.command === "bunx tsc --noEmit" && checks[0]?.dir === "pkg" && checks[0]?.resumed === false, "the first run's check, where it ran");
+      ok(checks[1]?.command === "bun suite-0.ts" && checks[1]?.dir === "." && checks[1]?.resumed === true, "then the resume's, which starts at the clone's root, marked");
+      ok(checks.length === CHECKS_CAP, `at most ${CHECKS_CAP} are handed on`);
+    });
+
+    await section("installDirs reads the directories CI installs, and refuses an install it can't read (SMD-4973)", () => {
+      const real = installDirs(readFileSync(join(import.meta.dir, "..", "..", WORKFLOW), "utf8"));
+      ok(real.ok && ["scripts", "server-portable", "dashboard", "db", "deploy/auth"].every((d) => real.dirs.includes(d)), "this repository's workflow reads, naming the directories CI installs");
+      const repoRoot = join(import.meta.dir, "..", "..");
+      const refusedHere = real.ok ? real.dirs.map((d) => dirProblem(repoRoot, d)).filter((p) => p !== null) : ["unread"];
+      ok(real.ok && refusedHere.length === 0, `each holds a package.json and a bun.lock in this repository, as a run's clone of main will (${real.ok ? real.dirs.length : 0} directories${refusedHere.length ? `; ${refusedHere.join("; ")}` : ""})`);
+      const wf = (steps: string) => `name: x\njobs:\n  a:\n    steps:\n${steps}`;
+      const step = (lines: string[]) => lines.map((l, i) => `      ${i === 0 ? "- " : "  "}${l}`).join("\n") + "\n";
+      const read = (text: string) => installDirs(text);
+      const two = read(wf(step(["name: one", "working-directory: a", "run: bun install --frozen-lockfile"]) + step(["run: bun install --frozen-lockfile", "working-directory: 'b/c'"]) + step(["working-directory: a", "run: bun install --frozen-lockfile"])));
+      ok(two.ok && two.dirs.join() === "a,b/c", "each step's directory, the key before or after the run, a quoted path unquoted, each once in the order named");
+      const borrowed = read(wf(step(["run: bun install --frozen-lockfile"]) + step(["working-directory: a", "run: bun test.ts"])));
+      ok(!borrowed.ok && /no working directory/.test(borrowed.problem), "a step without a working directory doesn't take the next step's");
+      const prose = read(`# a comment saying bun install --frozen-lockfile\n${wf(step(["name: Run bun install here", "working-directory: a", "run: bun install --frozen-lockfile"]))}`);
+      ok(prose.ok && prose.dirs.join() === "a", "a comment or a step's name that mentions bun install is not read");
+      for (const [steps, words, why] of [
+        [step(["working-directory: a", "run: bun install"]), "in a form the runner doesn't read", "an install without --frozen-lockfile"],
+        [step(["working-directory: a", "run: |", "  bun install --frozen-lockfile"]), "in a form the runner doesn't read", "an install inside a block of commands"],
+        [step(["working-directory: a", "run: bun install --frozen-lockfile --production"]), "in a form the runner doesn't read", "another flag"],
+        [step(["working-directory: ../a", "run: bun install --frozen-lockfile"]), "isn't a plain relative path", "a directory with .."],
+        [step(["working-directory: /a", "run: bun install --frozen-lockfile"]), "isn't a plain relative path", "an absolute directory"],
+        [step(["working-directory: a", "run: bun test.ts"]), "installs nothing", "a workflow that installs nothing"],
+      ] as const) {
+        const r = read(wf(steps));
+        ok(!r.ok && r.problem.includes(words), `${why} is refused (${words})`);
+      }
+    });
+
+    await section("dirProblem and preparePackages: a directory is checked whole before any install, and the first failure ends the rest (SMD-4973)", async () => {
+      const root = mkdtempSync(join(fixture, "pk-"));
+      const make = (files: Record<string, string>) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t); } };
+      make({ [WORKFLOW]: `jobs:\n  a:\n    steps:\n${["a", "b", "c"].map((d) => `      - working-directory: ${d}\n        run: bun install --frozen-lockfile\n`).join("")}`, "a/package.json": "{}", "a/bun.lock": "{}", "b/package.json": "{}", "b/bun.lock": "{}", "c/package.json": "{}", "c/bun.lock": "{}", "real/package.json": "{}", "real/bun.lock": "{}" });
+      ok(dirProblem(root, "a") === null, "a directory with its package.json and bun.lock passes");
+      symlinkSync(join(root, "real"), join(root, "linked"));
+      ok(dirProblem(root, "linked")?.includes("through a link") === true, "a directory reached through a link is refused");
+      mkdirSync(join(root, "d", "bun.lock"), { recursive: true });
+      writeFileSync(join(root, "d", "package.json"), "{}");
+      ok(dirProblem(root, "d")?.includes("d/bun.lock isn't a regular file") === true && dirProblem(root, "nope")?.includes("isn't in the clone") === true, "a lockfile that isn't a file, or a directory not there, is refused");
+      const asked: string[] = [];
+      const install = (codes: Record<string, number>): InstallRun => async (d) => { asked.push(d); return { code: codes[d.slice(root.length + 1)] ?? 0, timedOut: false, output: "line one\n\nerror: two\n" }; };
+      const now = () => new Date();
+      const allOk = await preparePackages(root, Date.now() + 60_000, now, install({}));
+      ok(allOk.ok && allOk.installed.join() === "a,b,c" && asked.length === 3, "each directory installed in turn");
+      asked.length = 0;
+      const second = await preparePackages(root, Date.now() + 60_000, now, install({ b: 2 }));
+      ok(!second.ok && second.installed.join() === "a" && second.failed === "b" && asked.length === 2 && second.problem === "the install in b exited 2: line one error: two", "the first failure ends the rest, naming what was installed before it, the exit and the output's last lines");
+      rmSync(join(root, "c", "bun.lock"));
+      asked.length = 0;
+      const refused = await preparePackages(root, Date.now() + 60_000, now, install({}));
+      ok(!refused.ok && refused.failed === null && asked.length === 0 && refused.problem.includes("installs c, and c has no bun.lock"), "a directory refused stops the run before any install");
+    });
+
+    await section("bunInstaller runs the runner's Bun with the install's arguments, in an environment of its own, and stops at its limit (SMD-4973)", async () => {
+      const root = mkdtempSync(join(fixture, "bi-"));
+      const cache = join(root, "cache");
+      // A stand-in Bun that prints its arguments, working directory and environment, or sleeps when asked.
+      const fake = join(root, "fake-bun");
+      // When slow, it leaves a child holding its output open as well, which the group's kill ends with it.
+      writeFileSync(fake, `#!/bin/sh\nif [ -f slow ]; then sleep 5 & sleep 5; fi\necho "args $*"\necho "cwd $(pwd)"\n/usr/bin/env | /usr/bin/sort\nexit 3\n`);
+      chmodSync(fake, 0o755);
+      const dir = join(root, "pkg");
+      mkdirSync(dir);
+      const out = await bunInstaller(fake, "/home/x", cache)(dir, 10_000);
+      ok(out.code === 3 && !out.timedOut, "its exit code is the install's");
+      ok(out.output.includes(`args ${INSTALL_ARGS.join(" ")}`) && INSTALL_ARGS.includes("--frozen-lockfile") && INSTALL_ARGS.includes("--ignore-scripts") && INSTALL_ARGS.includes("--backend=clonefile"), "it runs the install frozen, with lifecycle scripts off and the clonefile backend");
+      ok(out.output.includes(`cwd ${realpathSync(dir)}`), "in the directory asked");
+      const envNames = out.output.split("\n").filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split("=")[0]).filter((n) => n !== "PWD" && n !== "SHLVL" && n !== "_" && n !== "OLDPWD");
+      ok(envNames.join() === "BUN_INSTALL_CACHE_DIR,HOME,NO_COLOR,PATH" && out.output.includes(`BUN_INSTALL_CACHE_DIR=${cache}`) && out.output.includes(`PATH=${root}:/usr/bin:/bin`), `its environment is the runner's making alone, the cache its own (${envNames.join(",")})`);
+      ok(existsSync(cache), "the cache directory is made");
+      writeFileSync(join(dir, "slow"), "");
+      const t0 = Date.now();
+      const stopped = await bunInstaller(fake, "/home/x", cache)(dir, 300);
+      ok(stopped.timedOut && stopped.code === null && Date.now() - t0 < 4000, "an install past its limit is stopped, and said to be");
+      // The real Bun, offline: a lockfile in step installs, one out of step fails (Bun reads a file: dependency locally).
+      const real = join(root, "real");
+      mkdirSync(join(real, "y"), { recursive: true });
+      writeFileSync(join(real, "y", "package.json"), "{ \"name\": \"y\", \"version\": \"1.0.0\" }\n");
+      mkdirSync(join(real, "z"));
+      writeFileSync(join(real, "z", "package.json"), "{ \"name\": \"z\", \"version\": \"1.0.0\" }\n");
+      writeFileSync(join(real, "package.json"), "{ \"name\": \"fixture\", \"private\": true, \"dependencies\": { \"y\": \"file:./y\" } }\n");
+      const lock = Bun.spawnSync([process.execPath, "install", "--no-progress"], { cwd: real, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, BUN_INSTALL_CACHE_DIR: cache }, stdout: "pipe", stderr: "pipe" });
+      rmSync(join(real, "node_modules"), { recursive: true, force: true });
+      const inStep = await bunInstaller(process.execPath, root, cache)(real, 60_000);
+      ok(lock.exitCode === 0 && inStep.code === 0 && existsSync(join(real, "node_modules", "y", "package.json")), `a lockfile in step installs (${inStep.code}: ${inStep.output.trim().split("\n").at(-1)})`);
+      writeFileSync(join(real, "package.json"), "{ \"name\": \"fixture\", \"private\": true, \"dependencies\": { \"y\": \"file:./y\", \"z\": \"file:./z\" } }\n");
+      const outOfStep = await bunInstaller(process.execPath, root, cache)(real, 60_000);
+      ok(outOfStep.code !== 0 && /lockfile had changes, but lockfile is frozen/.test(outOfStep.output), "a lockfile out of step with package.json fails, in Bun's words");
+    });
+
     await section("an unbriefable ticket (a hidden character in the title) is a work failure before any session", async () => {
       const ticket: BriefTicket = { ...CLEAN_TICKET, title: `Fix the​thing` };
       const { result, record, dir } = await runScenario({ ticket, worker: { first: { act: commitAndBundle("x\n"), report: WORKED, cost: 1 } }, review: { report: "unused" } });
@@ -1183,7 +1388,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("resumeDecision applies the budget rule", () => {
-      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
+      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 0, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
       ok(resumeDecision(["f"], 2, L).resume === true && resumeDecision(["f"], 2, L).budgetUsd === 8, "with findings and $8 left, resume with $8");
       ok(resumeDecision(["f"], 9.6, L).resume === false, "with only $0.40 left, no resume");
       ok(resumeDecision([], 2, L).resume === false, "with no findings, no resume");
@@ -1191,7 +1396,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("secondReviewRoom leaves the second read what the first left of the review's money and time (SMD-4573)", () => {
-      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
+      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 0, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
       const r = secondReviewRoom(0.5, 120_000, L);
       ok(r.ok && r.budgetUsd === 2.5 && r.timeMs === 480_000, "after $0.50 and 2 minutes, $2.50 and 8 minutes are left");
       ok(secondReviewRoom(2, 300_000, L).ok, "exactly $1 and 5 minutes left is room");

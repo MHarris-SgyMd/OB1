@@ -38,7 +38,26 @@ export type BriefInput = {
   claimId: string;
   /** The path, in the run's temp directory, where the session writes its branch bundle. */
   bundlePath: string;
+  /** The directories whose base packages the runner installed in the clone before the session (packages.ts), in order; empty when it installed none. */
+  installed: string[];
 };
+
+/**
+ * The brief's section on what the sandbox can run (SMD-4973): what the runner installed, that nothing more can be
+ * installed, the checks that run there, and the suites that can't, which CI runs, so the worker doesn't spend turns
+ * on them.
+ */
+function sandboxSection(installed: string[]): string[] {
+  const what = installed.length > 0
+    ? `- The runner installed the base commit's locked packages in: ${installed.map((d) => `\`${d}\``).join(", ")}. Nothing else is installed, and nothing more can be: you have no network, and Bun's auto-install is off, so an import of a package outside those installs fails by name.`
+    : "- The runner installed no packages. Nothing more can be installed: you have no network, and Bun's auto-install is off, so an import of a package that isn't there fails by name.";
+  return [
+    "# What runs in your sandbox",
+    what,
+    "- You can run the typecheck (`bunx tsc --noEmit`, in a directory CI typechecks), the suites that need no database and start no server, and the self-checks (`bun <file> --self-check`). Enter a directory by its absolute path (`cd <clone>/scripts`): a relative `cd` is refused.",
+    "- You can't run what needs a database, a container or a server on a port: `db/test-live.ts`, `db/test-schema.ts`, the live block of `server-portable/test-preflight.ts`, any suite CI runs against Postgres, and any suite that starts a stub server on 127.0.0.1 (`server-portable/test-thoughts.ts` among them): the sandbox allows no network, loopback included. CI runs those on the PR. Don't spend turns trying them; say in your report which you left to CI.",
+  ];
+}
 
 /**
  * The first hidden code point in a text as `<U+XXXX>`, or null if it has none. Tab, newline and carriage return show —
@@ -83,7 +102,7 @@ export function fence(text: string): string {
  * instruction. Call `ticketProblem` first: this assumes the ticket is clean.
  */
 export function buildBrief(input: BriefInput): string {
-  const { ticket, clonePath, branch, base, claimId, bundlePath } = input;
+  const { ticket, clonePath, branch, base, claimId, bundlePath, installed } = input;
   return [
     "You are an autonomous worker session. Do the one ticket below on the branch you are given, then stop. No one will reply to you while you run.",
     "",
@@ -105,11 +124,13 @@ export function buildBrief(input: BriefInput): string {
     "- A sandbox and a pre-tool guard confine you to the clone and a short temp directory, a fixed set of tools, and plain shell commands. A blocked action is a boundary, not a puzzle to route around.",
     "- Change nothing outside the ticket's scope: no refused path, no new dependency, no unrelated file.",
     "",
+    ...sandboxSection(installed),
+    "",
     "# House rules",
     `- Follow CLAUDE.md (the copy in your config), the commit grammar, and "a [core] subject ends in its ticket" — here, ${ticket.identifier}.`,
     "",
     "# Before you stop",
-    "- Run the checks for the directories you touched — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
+    "- Run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
     "",
     "# Done condition",
     `- Commits on ${branch} and a clean working tree.`,

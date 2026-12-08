@@ -51,6 +51,8 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     resumeReport: null,
     addressed: [],
     openFindings: [],
+    installed: ["scripts", "server-portable"],
+    checks: [],
     ...over,
   };
 }
@@ -227,6 +229,26 @@ export async function selfCheck(): Promise<number> {
     const unreviewed = buildPrBody(body({ sessions: [SESSIONS[0], { role: "review", turns: 1, costUsd: 0, ended: "api-error" }] }), clean);
     ok(unreviewed.includes("review: 1 turns, $0.00 (ended api-error)") && unreviewed.includes("this branch was not reviewed by the runner"), "a review that did not finish is said plainly: the branch was not reviewed (SMD-4490)");
     ok(b.includes("2 files changed"), "includes the diff stat");
+  });
+
+  await section("buildPrBody: the packages installed and the checks the worker ran, as the runner read them (SMD-4973)", () => {
+    const b = buildPrBody(body({}), clean);
+    ok(b.includes("**Packages installed:** `scripts`, `server-portable`, from the base's lockfiles before the worker started."), "names the directories installed");
+    ok(b.includes("### Checks the worker ran\n\nNone: the worker ran no `bun` or `bunx` command in its sandbox."), "a worker that ran no check is said so, in the runner's words");
+    ok(buildPrBody(body({ installed: [] }), clean).includes("**Packages installed:** none."), "with nothing installed, it says none");
+    const checks = [
+      { command: "bunx tsc --noEmit", dir: "scripts", ok: true, resumed: false },
+      { command: "bun test-thoughts.ts", dir: "server-portable", ok: false, resumed: false },
+      { command: "bun x.ts", dir: ".", ok: null, resumed: true },
+    ];
+    const ran = buildPrBody(body({ checks }), clean);
+    const section = ran.slice(ran.indexOf("### Checks the worker ran"));
+    ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(section) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(section) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(section), "each check: how it ended, the resume's marked, where it ran, and the command");
+    ok(/```\npassed/.test(section) && section.includes("CI runs them."), "the commands sit in a fenced block under the runner's note");
+    const hidden = buildPrBody(body({ checks: [{ command: `bun a.ts wc_${"f".repeat(64)} \u202e${"x".repeat(400)}`, dir: "a\u200bb", ok: true, resumed: false }] }), clean);
+    ok(hidden.includes("<U+202E>") && hidden.includes("a<U+200B>b") && !hidden.includes("\u202e") && !hidden.includes("f".repeat(20)) && !hidden.includes("x".repeat(250)), "a hidden code point is named, a token masked, and a long command cut");
+    const flagged = buildPrBody(body({ checks: [{ command: "bun a.ts SECRETMARK", dir: ".", ok: true, resumed: false }] }), scanFor("SECRETMARK"));
+    ok(flagged.includes("_Withheld: the secret scanner flagged the commands (1 finding(s))") && !flagged.includes("SECRETMARK"), "commands the scanner flags are withheld");
   });
 
   await section("buildPrBody: ciCheckFiles are capped so the facts block can't dominate", () => {

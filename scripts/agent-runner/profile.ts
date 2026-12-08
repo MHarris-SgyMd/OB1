@@ -42,6 +42,13 @@ export type SessionPaths = {
   gitConfig: string;
   /** The maintainer's home, whose reads the sandbox denies. */
   home: string;
+  /**
+   * A directory of the runner's holding one entry, `node`, a link to `bun` (session.ts makes it; SMD-4973): on the
+   * PATH after Bun's own, so a package's `#!/usr/bin/env node` (tsc's, under `bunx tsc`) runs on Bun. Bun's own shim
+   * for that lives in `/private/tmp`, which the sandbox denies. The sandbox reads it and nothing in a session writes it:
+   * a directory the session could write, on its PATH, would let it plant a command Claude Code runs outside the sandbox.
+   */
+  nodeDir: string;
 };
 
 /** A path a profile may name: absolute, of characters no shell or rule treats as syntax. */
@@ -115,7 +122,7 @@ export function settingsFor(role: Role, p: SessionPaths): Record<string, unknown
       filesystem: {
         allowWrite: role === "worker" ? [p.root, p.tmp] : [p.tmp],
         denyRead: [p.home, "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
-        allowRead: [p.root, p.tmp, p.gitConfig, p.bun, bunx],
+        allowRead: [p.root, p.tmp, p.gitConfig, p.bun, bunx, p.nodeDir],
       },
       network: { allowedDomains: [] },
       credentials: { envVars: CREDENTIAL_VARS.map((name) => ({ name, mode: "deny" })) },
@@ -143,6 +150,8 @@ export function pathsProblem(p: SessionPaths, uid: number): string | null {
   const apart = (a: string, b: string) => a !== b && !a.startsWith(`${b}/`) && !b.startsWith(`${a}/`);
   if (!apart(p.root, p.tmp) || !apart(p.root, p.record) || !apart(p.tmp, p.record) || !apart(p.root, p.configDir) || !apart(p.tmp, p.configDir) || !apart(p.record, p.configDir)) return "the root, the temp directory, the record and the config directory must not hold one another";
   if (!apart(p.root, p.install) || !apart(p.tmp, p.install)) return "the session's root and temp directory must not hold the install, or sit inside it";
+  // The node directory is on the session's PATH, so nothing the session writes may hold it (SMD-4973).
+  if (!apart(p.nodeDir, p.root) || !apart(p.nodeDir, p.tmp) || !apart(p.nodeDir, p.record) || !apart(p.nodeDir, p.configDir)) return "the node directory must stand apart from the root, the temp directory, the record and the config directory";
   return null;
 }
 
@@ -160,14 +169,14 @@ export function profileProblem(written: string, role: Role, p: SessionPaths, uid
 
 /**
  * The environment a session starts with, and nothing else: no credential, no SSH agent, Claude Code's temp directory
- * the session's own, Bun's transpiler cache off, Bun and git's own binary first on the PATH (the sandboxed shell is
+ * the session's own, Bun's transpiler cache and auto-install off, Bun, the runner's `node` link to it and git's own binary first on the PATH (the sandboxed shell is
  * no login shell, so the PATH stays as given), and the XDG directories inside the temp directory, so no tool reaches
  * for the maintainer's ~/.config and warns that the sandbox refused it.
  */
 export function sessionEnv(p: SessionPaths, user: string, baseUrl?: string): Record<string, string> {
   const env: Record<string, string> = {
     HOME: p.home,
-    PATH: `${dirname(p.bun)}:${dirname(p.git)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    PATH: `${dirname(p.bun)}:${p.nodeDir}:${dirname(p.git)}:/usr/bin:/bin:/usr/sbin:/sbin`,
     XDG_CONFIG_HOME: `${p.tmp}/xdg/config`,
     XDG_CACHE_HOME: `${p.tmp}/xdg/cache`,
     XDG_DATA_HOME: `${p.tmp}/xdg/data`,
@@ -186,6 +195,10 @@ export function sessionEnv(p: SessionPaths, user: string, baseUrl?: string): Rec
     DISABLE_TELEMETRY: "1",
     DISABLE_ERROR_REPORTING: "1",
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    // Bun's auto-install off for every Bun the session runs, its children included (SMD-4973): an import of a package
+    // the runner's install lacks fails by name at once, rather than Bun trying the registry. Bun reads BUN_OPTIONS as
+    // arguments ahead of its own; a bunfig.toml reaches only its own directory, and the clone's root has none.
+    BUN_OPTIONS: "--no-install",
   };
   if (baseUrl !== undefined) env.ANTHROPIC_BASE_URL = baseUrl;
   return env;

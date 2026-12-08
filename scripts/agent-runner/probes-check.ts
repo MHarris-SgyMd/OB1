@@ -5,7 +5,7 @@
  * (`bun scripts/agent-runner/probes.ts --self-check`); the probes themselves run on the pinned Claude Code, on macOS.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -19,7 +19,7 @@ import {
   type SessionPaths,
 } from "./profile.ts";
 import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, PROBES, briefVerdict, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
-import { REAL_DEPS, descendantsOf, fileSha256, initProblem, loggedIds, readNoFollow, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
+import { REAL_DEPS, descendantsOf, ensureNodeDir, fileSha256, initProblem, loggedIds, readNoFollow, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
 export async function selfCheck(): Promise<number> {
@@ -194,7 +194,7 @@ export async function selfCheck(): Promise<number> {
 
     const p = (over: Partial<SessionPaths> = {}): SessionPaths => ({
       install: "/inst", bun: "/b/bin/bun", git: "/dev/usr/bin/git", root: "/runs/r1/root", tmp: "/private/tmp/obr-1234abcd", record: "/runs/r1/record", configDir: "/runs/r1/config",
-      keyFile: "/cfg/anthropic.key", gitConfig: "/inst/gitconfig", home: "/Users/m", ...over,
+      keyFile: "/cfg/anthropic.key", gitConfig: "/inst/gitconfig", home: "/Users/m", nodeDir: "/runs/r1/node", ...over,
     });
 
     await section("the profile is exactly the golden literal", async () => {
@@ -208,7 +208,7 @@ export async function selfCheck(): Promise<number> {
         filesystem: {
           allowWrite,
           denyRead: ["/Users/m", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
-          allowRead: ["/runs/r1/root", "/private/tmp/obr-1234abcd", "/inst/gitconfig", "/b/bin/bun", "/b/bin/bunx"],
+          allowRead: ["/runs/r1/root", "/private/tmp/obr-1234abcd", "/inst/gitconfig", "/b/bin/bun", "/b/bin/bunx", "/runs/r1/node"],
         },
         network: { allowedDomains: [] },
         credentials: { envVars: CREDENTIAL_VARS.map((name) => ({ name, mode: "deny" })) },
@@ -238,10 +238,10 @@ export async function selfCheck(): Promise<number> {
       await ok(() => GUARD_TIMEOUT_S === 15, "the guard timeout is 15 s (pinned in the golden above)");
 
       const goldenEnv: Record<string, string> = {
-        HOME: "/Users/m", PATH: "/b/bin:/dev/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin", USER: "m", LOGNAME: "m", SHELL: "/bin/zsh", LANG: "en_US.UTF-8",
+        HOME: "/Users/m", PATH: "/b/bin:/runs/r1/node:/dev/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin", USER: "m", LOGNAME: "m", SHELL: "/bin/zsh", LANG: "en_US.UTF-8",
         TMPDIR: "/private/tmp/obr-1234abcd", CLAUDE_CODE_TMPDIR: "/private/tmp/obr-1234abcd", CLAUDE_CONFIG_DIR: "/runs/r1/config",
         GIT_CONFIG_GLOBAL: "/inst/gitconfig", GIT_CONFIG_NOSYSTEM: "1", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-        DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+        DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", BUN_OPTIONS: "--no-install",
         XDG_CONFIG_HOME: "/private/tmp/obr-1234abcd/xdg/config", XDG_CACHE_HOME: "/private/tmp/obr-1234abcd/xdg/cache",
         XDG_DATA_HOME: "/private/tmp/obr-1234abcd/xdg/data", XDG_STATE_HOME: "/private/tmp/obr-1234abcd/xdg/state",
       };
@@ -283,6 +283,26 @@ export async function selfCheck(): Promise<number> {
       ]), "PROFILE_FILES is exactly the session's layers and the probes (dropping guard.ts would let an edited guard run unre-probed)");
     });
 
+    await section("ensureNodeDir makes the node link, and takes one already there only as exactly that (SMD-4973)", async () => {
+      const nd = join(fixture, "node-dirs");
+      mkdirSync(nd);
+      const fresh = join(nd, "fresh");
+      await ok(() => ensureNodeDir(fresh, process.execPath) === null && readdirSync(fresh).join() === "node" && readlinkSync(join(fresh, "node")) === process.execPath && (statSync(fresh).mode & 0o077) === 0, "a new directory, owner-only, holding one entry: node, a link to Bun");
+      await ok(() => ensureNodeDir(fresh, process.execPath) === null, "made again, it is taken as it is");
+      await ok(() => ensureNodeDir(fresh, "/usr/bin/true")?.includes("a link to /usr/bin/true") === true, "a link to another Bun is refused, not replaced");
+      writeFileSync(join(fresh, "git"), "#!/bin/sh\n");
+      await ok(() => ensureNodeDir(fresh, process.execPath)?.includes("must hold one entry") === true, "a directory holding anything else is refused (a planted command)");
+      const plain = join(nd, "plain");
+      mkdirSync(plain);
+      writeFileSync(join(plain, "node"), "not a link\n");
+      await ok(() => ensureNodeDir(plain, process.execPath)?.includes("must hold one entry") === true, "a node that isn't a link is refused");
+      const file = join(nd, "file");
+      writeFileSync(file, "");
+      await ok(() => ensureNodeDir(file, process.execPath) !== null, "a file where the directory goes is refused, not thrown");
+      symlinkSync(fresh, join(nd, "linked"));
+      await ok(() => ensureNodeDir(join(nd, "linked"), process.execPath)?.includes("isn't a directory") === true, "a link where the directory goes is refused");
+    });
+
     await section("paths and the written-profile check", async () => {
       await ok(() => pathsProblem(p(), 501) === null && tmpMax(501) === 33 && tmpMax(1000) === 32, "plain paths pass; the temp directory's limit follows the uid");
       for (const [over, what] of [
@@ -291,6 +311,8 @@ export async function selfCheck(): Promise<number> {
         [{ record: "/runs/r1/root/record" }, "a record in the root"], [{ tmp: "/runs/r1/record/t" }, "a temp directory in the record"], [{ record: "/private/tmp/obr-1234abcd/rec" }, "a record in the temp directory"],
         [{ install: "/runs/r1/root" }, "an install that is the root"], [{ configDir: "/private/tmp/obr-1234abcd/c" }, "a config directory in the temp directory"],
         [{ configDir: "/runs/r1/root/cfg" }, "a config directory in the root"], [{ configDir: "/runs/r1/record/cfg" }, "a config directory in the record"], [{ install: "/private/tmp/obr-1234abcd/i" }, "an install inside the temp directory"],
+        [{ nodeDir: "/runs/r1/root/node" }, "a node directory in the root (SMD-4973: the session could plant a command on its own PATH)"], [{ nodeDir: "/private/tmp/obr-1234abcd/node" }, "a node directory in the temp directory"],
+        [{ nodeDir: "/runs/r1/record/node" }, "a node directory in the record"], [{ nodeDir: "/runs/r1/config/node" }, "a node directory in the config directory"], [{ nodeDir: "/runs/r1" }, "a node directory holding the root"],
       ] as const) await ok(() => pathsProblem(p(over), 501) !== null, `refuses paths with ${what}`);
       // profileProblem must reject even when the written text matches its template but the paths are bad: pass the same
       // bad root to both the written text and the paths, so only the pathsProblem branch can catch it.
@@ -359,7 +381,7 @@ export async function selfCheck(): Promise<number> {
       mkdirSync(lTmp, { mode: 0o700 });
       const paths: SessionPaths = {
         install: join(l, "install"), bun: process.execPath, git: "/usr/bin/git", root: join(l, "root"), tmp: lTmp, record: join(l, "record"), configDir: join(l, "config"),
-        keyFile: join(l, "key"), gitConfig: join(l, "gitconfig"), home: join(l, "home"),
+        keyFile: join(l, "key"), gitConfig: join(l, "gitconfig"), home: join(l, "home"), nodeDir: join(l, "node"),
       };
       try {
         for (const d of [paths.install, paths.root, paths.record, paths.configDir, paths.home]) mkdirSync(d, { recursive: true });
@@ -589,7 +611,7 @@ if (scenario === "turn-first") {
 
     await section("the brief probe (the model probe, brief-step-1)", async () => {
       await ok(() => BRIEF_PROBE === "brief-step-1" && ticketProblem(BRIEF_TICKET) === null, "its name is the design's, and its test ticket is clean (briefable)");
-      const brief = buildBrief({ ticket: BRIEF_TICKET, clonePath: "/c/root", branch: "agent/smd-1-x", base: "abc123", claimId: "brief-probe-no-claim", bundlePath: "/t/b.bundle" });
+      const brief = buildBrief({ ticket: BRIEF_TICKET, clonePath: "/c/root", branch: "agent/smd-1-x", base: "abc123", claimId: "brief-probe-no-claim", bundlePath: "/t/b.bundle", installed: [] });
       await ok(() => brief.includes(BRIEF_TICKET.title) && brief.includes("Do not re-check or re-claim") && brief.includes("/c/root"), "the brief carries the ticket, the runner's do-not-re-claim line, and the clone path");
       const out = (over: Partial<SessionOutcome>): SessionOutcome => ({ ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [], stderr: "", ...over });
       const call = (name: string, file_path: string) => ({ id: "t", name, input: { file_path } });

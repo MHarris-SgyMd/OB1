@@ -139,7 +139,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [] } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [] } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -920,6 +920,24 @@ export async function selfCheck(): Promise<number> {
       const odd = fakeResult("work-failure", kept);
       (odd.record as { bound?: unknown }).bound = "toString";
       ok(handbackComment(odd).includes("over the runner's bounds — see the record"), "a bound the runner doesn't know (a record edited by hand) reads as see the record");
+      // The base's packages (SMD-4973): the directories, in the runner's words, and never Bun's output from the note.
+      const installedRun = fakeResult(null, kept);
+      installedRun.record.packages = { ok: true, installed: ["scripts", "deploy/auth"], failed: null };
+      ok(handbackComment(installedRun).includes("Packages: installed in `scripts`, `deploy/auth`, from the base's lockfiles."), "a run says which directories it installed");
+      const failedInstall = fakeResult("env-failure");
+      failedInstall.record.step = "prepare";
+      failedInstall.record.gate = null;
+      failedInstall.record.sessions = [];
+      failedInstall.record.packages = { ok: false, installed: ["scripts"], failed: "db" };
+      failedInstall.record.notes = ["prepare failed: the install in db exited 1: error: lockfile had changes, but lockfile is frozen"];
+      const failedBody = handbackComment(failedInstall);
+      ok(failedBody.includes("Packages: the install in `db` failed, after `scripts`; the run's record says why.") && !failedBody.includes("lockfile had changes"), "a failed install names its directory and what came before, and not Bun's words");
+      ok(failedBody.includes("The base's packages couldn't be installed before the work started; the label is kept") && !failedBody.includes("did not answer"), "the closing sentence says the install failed, not that a step didn't answer");
+      const unread = fakeResult("env-failure");
+      unread.record.packages = { ok: false, installed: [], failed: null };
+      ok(handbackComment(unread).includes("Packages: the runner couldn't tell which directories to install, or refused one; the run's record says why."), "a failure before any install says so");
+      const before = fakeResult("env-failure");
+      ok(!handbackComment(before).includes("Packages:") && handbackComment(before).includes("An environment step did not answer"), "a run that never reached the install says nothing of packages");
       return Promise.resolve();
     });
 

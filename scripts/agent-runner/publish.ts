@@ -31,7 +31,8 @@ import { claimsDir, renewClaim, stampWaiting, writeToken, type ClaimReply, type 
 import type { Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { PrecheckAnswer } from "./precheck.ts";
-import type { ResumeKind } from "./run.ts";
+import type { CheckRun, ResumeKind } from "./run.ts";
+import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
 import { maskTokens } from "./text.ts";
@@ -65,6 +66,10 @@ export type PrBodyInput = {
   addressed: string[];
   /** The findings listed open: the review's own not addressed, with the second read's answers, then its new problems (model text). */
   openFindings: string[];
+  /** The directories whose base packages the runner installed before the worker started (run.ts). */
+  installed: string[];
+  /** The checks the worker ran in its sandbox, as the runner read them from its calls (run.ts checksRan): each command is the worker's own text, its ending the runner's reading. */
+  checks: CheckRun[];
 };
 
 /** GitHub's cap on a PR title, in characters. */
@@ -183,8 +188,27 @@ export function unreviewedLine(sessions: SessionCost[]): string | null {
   return reviews.length > 0 && !reviews.some((s) => s.ended === "result") ? "**The review session did not finish, so this branch was not reviewed by the runner.** No review findings were taken." : null;
 }
 
-/** The facts section and the diff stat — the runner's own computed output, no model text (the diff stat still fenced, its file names being the branch's). */
-function factsBlock(input: PrBodyInput): string {
+/** The most of one check's command the PR body shows. */
+export const CHECK_COMMAND_CAP = 200;
+
+/**
+ * The checks the worker ran, for the PR body (SMD-4973): the runner's reading of its calls, each line saying whether
+ * the command passed, where it ran and the command itself. The commands are the worker's text, so they are fenced,
+ * each shown with hidden code points named and cut to CHECK_COMMAND_CAP, and the whole is withheld if the secret
+ * scanner flags it. With none, the runner says so.
+ */
+function checksSection(checks: CheckRun[], scanSecrets: ScanSecrets): string {
+  const heading = "### Checks the worker ran";
+  if (checks.length === 0) return `${heading}\n\nNone: the worker ran no \`bun\` or \`bunx\` command in its sandbox.`;
+  const ending = (c: CheckRun) => (c.ok === true ? "passed" : c.ok === false ? "did not pass" : "no result");
+  const lines = checks.map((c) => `${ending(c).padEnd(12)} ${c.resumed ? "(resume) " : ""}in ${shownText(c.dir, 80)}: ${shownText(maskTokens(c.command), CHECK_COMMAND_CAP)}`).join("\n");
+  const found = scanSecrets(lines);
+  if (found.length > 0) return `${heading}\n\n_Withheld: the secret scanner flagged the commands (${found.length} finding(s)); the worker's transcript, kept with the run's record, has them._`;
+  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database; CI runs them._\n\n${fenced(lines)}`;
+}
+
+/** The facts section and the diff stat — the runner's own computed output, no model text (the diff stat still fenced, its file names being the branch's), and the checks the worker ran, fenced. */
+function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   const parts: string[] = [];
   parts.push("## Agent runner — automated draft");
   parts.push(
@@ -205,7 +229,13 @@ function factsBlock(input: PrBodyInput): string {
       `**CI-relevant files changed:** ${files.map((f) => `\`${f}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""} — CI runs the branch's own copy of these.`,
     );
   }
+  facts.push(
+    input.installed.length > 0
+      ? `**Packages installed:** ${input.installed.map((d) => `\`${d}\``).join(", ")}, from the base's lockfiles before the worker started.`
+      : "**Packages installed:** none.",
+  );
   parts.push(facts.join("  \n"));
+  parts.push(checksSection(input.checks, scanSecrets));
   const sess = input.sessions
     .map((s) => `- ${s.role}: ${s.turns ?? "?"} turns${s.costUsd !== null ? `, $${s.costUsd.toFixed(2)}` : ""}${s.ended !== "result" ? ` (ended ${s.ended})` : ""}`)
     .join("\n");
@@ -229,7 +259,7 @@ function factsBlock(input: PrBodyInput): string {
  * body is always well-formed and under cap.
  */
 export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): string {
-  const facts = factsBlock(input);
+  const facts = factsBlock(input, scanSecrets);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
   const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
   if (hasWords(input.resumeReport)) sections.push(modelSection("The resumed worker's words (on changes not in this PR, if any)", input.resumeReport, scanSecrets));

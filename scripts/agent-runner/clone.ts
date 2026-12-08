@@ -11,8 +11,9 @@
  * object either, and the gate later reads the branch from the untouched bare repository.
  *
  * The clone's git identity is set to the bot, with signing off, so the session's commits are the bot's and unsigned —
- * the two the gate checks (gate.ts checkBranch). The runner installs dependencies, writes the profiles and starts the
- * session on this clone; those are cut 2b-2. Pure over an injected git (gate.ts's GitRun), so it runs on fixtures.
+ * the two the gate checks (gate.ts checkBranch). The runner then installs the base's packages in it (packages.ts,
+ * SMD-4973), writes the profiles and starts the session on it (run.ts). Pure over an injected git (gate.ts's GitRun), so
+ * it runs on fixtures.
  */
 
 import { GitRun } from "./gate.ts";
