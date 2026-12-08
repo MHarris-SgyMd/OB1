@@ -12,12 +12,14 @@
  *   bun scripts/agent-runner/setup.ts install linear            # copy the key to the clipboard first; this reads it
  *   bun scripts/agent-runner/setup.ts install brain --stdin     # or read the key from stdin
  *   bun scripts/agent-runner/setup.ts install github-app        # the App's private key (.pem), from the clipboard or --stdin
- *   bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape,
- *                                                               # and what the probe stamp says of its binary and install
+ *   bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape, what the
+ *                                                               # probe stamp says of its binary and install, and the job
  *   bun scripts/agent-runner/setup.ts claude <path>             # the runner's own copy of that Claude Code (SMD-4491)
  *   bun scripts/agent-runner/setup.ts checkout [--commit <sha>] # the runner's own checkout, made or moved (SMD-4491)
  *   bun scripts/agent-runner/setup.ts check-github-app          # the App as decision 13 needs it, and the rulesets
  *                                                               # its first publish waits on (network; gh for rulesets)
+ *   bun scripts/agent-runner/setup.ts schedule [--publish]      # the launchd job, a tick every 15 minutes (cut 3c-3)
+ *   bun scripts/agent-runner/setup.ts unschedule [--now]        # the job unloaded and its plist deleted
  *   bun scripts/agent-runner/setup.ts --self-check              # offline
  *
  * Run it as the dry run is, reading no ambient config: bun --no-env-file --config=/dev/null scripts/agent-runner/setup.ts …
@@ -56,6 +58,7 @@ import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, stampReport } from "./install.ts";
 import { STATE_DIR, ensureBareRepo, gitRunner, installDir, lockBareRepo } from "./live-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
+import { jobReport, schedule, unschedule, type Launchctl } from "./schedule.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
 
 /** The Anthropic key isn't one the runner reads (Claude Code reads it through apiKeyHelper), so it isn't in KEY_FILES; it lives beside the others. */
@@ -1081,6 +1084,17 @@ export function selfCheck(): number {
   return failed ? 1 : 0;
 }
 
+/**
+ * macOS's launchctl, by its full path, so no PATH entry stands in for it: its exit code and both streams; -1 and the
+ * reason when it couldn't be started, ran past 30 seconds or was ended by a signal (launchd may still act on a request
+ * it had).
+ */
+const realLaunchctl: Launchctl = (args) => {
+  const r = spawnSync("/bin/launchctl", args, { encoding: "utf8", timeout: 30_000 });
+  if (r.error || r.status === null) return { code: -1, out: r.error ? `${r.error.message}${(r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? ", after 30 seconds" : ""}` : `ended by ${r.signal ?? "a signal"}` };
+  return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+};
+
 if (import.meta.main) {
   const [cmd, ...rest] = process.argv.slice(2);
   const fail = (msg: string): never => {
@@ -1128,6 +1142,10 @@ if (import.meta.main) {
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
     failed += report.lines.filter((l) => !l.ok).length;
+    // The schedule's job (cut 3c-3), optional: one that would be refused, wouldn't start, or runs something else fails.
+    const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
+    console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);
+    if (job.ok === false) failed++;
     console.log(failed ? `${failed} not ready` : "every identity a run needs present and valid (the optional ones as shown), and the probe stamp covers a run from this checkout");
     process.exit(failed ? 1 : 0);
   }
@@ -1179,6 +1197,20 @@ if (import.meta.main) {
     }
   }
 
+  if (cmd === "schedule") {
+    if (rest.some((a) => a !== "--publish")) fail("usage: schedule [--publish]");
+    const done = schedule({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, bun: process.execPath, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl, host: await hostNow(), now: new Date(), sleep: Bun.sleepSync }, rest.includes("--publish"));
+    for (const line of done.lines) (done.ok ? console.log : console.error)(line);
+    process.exit(done.ok ? 0 : 1);
+  }
+
+  if (cmd === "unschedule") {
+    if (rest.some((a) => a !== "--now")) fail("usage: unschedule [--now]");
+    const done = unschedule({ home: homedir(), state: STATE_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl, now: new Date(), sleep: Bun.sleepSync }, rest.includes("--now"));
+    for (const line of done.lines) (done.ok ? console.log : console.error)(line);
+    process.exit(done.ok ? 0 : 1);
+  }
+
   fail(`usage:
   bun scripts/agent-runner/setup.ts dirs
   bun scripts/agent-runner/setup.ts install <${WHICHES.join("|")}> [--stdin]
@@ -1186,5 +1218,7 @@ if (import.meta.main) {
   bun scripts/agent-runner/setup.ts claude <path to a Claude Code binary>
   bun scripts/agent-runner/setup.ts checkout [--commit <full commit id>]
   bun scripts/agent-runner/setup.ts check-github-app
+  bun scripts/agent-runner/setup.ts schedule [--publish]
+  bun scripts/agent-runner/setup.ts unschedule [--now]
   bun scripts/agent-runner/setup.ts --self-check`);
 }
