@@ -78,9 +78,11 @@ Then, from a checkout:
 (cd integrations && bun install)   # once: the pinned hono and zod the servers import
 
 SUPABASE_URL='postgres://user:password@host:5432/openbrain' \
-AUDITOR_ACCESS_KEYS='laptop:write:<sha256-of-your-key>' \
-PORT=8787 bun --no-install recipes/editorial-policy/auditor/index.ts   # a recipe or integration
+PORT=8787 bun --no-install recipes/<name>/<file>.ts   # a recipe or integration
 ```
+
+No file in the tree imports the shim since SMD-3320 moved its last importer, editorial-policy's auditor, onto
+the brain's REST core; SMD-3216 deletes it. The steps here are its record, for a file migrated onto it.
 
 The install lives in `integrations/node_modules` (in `extensions/` until
 SMD-3747). An integration resolves that pinned install from under it, and a
@@ -116,10 +118,10 @@ cd compat/supabase-sql && bun run test
 [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts) page has
 it from main's last run (SMD-3614). A migrated file behaves
 identically: same `{ data, error }` shape, same SQLSTATE codes, same row counts.
-`integrations/test-writes.ts` then drives the servers
-that need the model provider stubbed (editorial-policy's auditor; the two consolidation
-workers until SMD-3319 ported them to `db/`, smart-ingest until SMD-2690 made it a plugin): the migrated
-files this shim is judged by.
+`integrations/test-writes.ts` drove the servers
+that needed the model provider stubbed (editorial-policy's auditor until SMD-3320 made it a client of the
+REST core; the two consolidation workers until SMD-3319 ported them to `db/`, smart-ingest until SMD-2690
+made it a plugin): the migrated files this shim was judged by. None is left.
 
 ## What is supported
 

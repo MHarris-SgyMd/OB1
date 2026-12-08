@@ -1,47 +1,44 @@
-// MIGRATED OFF SUPABASE: imports compat/supabase-sql instead of @supabase/supabase-js.
-// Same API, but it speaks SQL directly. The environment variable NAMES are
-// unchanged — set SUPABASE_URL to a postgres:// connection string, and
-// SUPABASE_SERVICE_ROLE_KEY is ignored (credentials live in the URL).
-// ob1-original-import: https://esm.sh/@supabase/supabase-js@2
-// Revert with: bun scripts/migrate-to-sql-shim.ts --revert <file>
-// supabase/functions/auditor/index.ts
-//
 // Weekly drift + contradiction auditor for Daemonic Brain.
 //
 // What it does (per editorial-policy.md R8.3, R10.5):
-//   1. Fetches last N days of synthesizable thoughts.
-//   2. Fetches the last 4 audit_reports for longitudinal context.
+//   1. Reads the last N days of thoughts through the brain's REST core (list_thoughts).
+//   2. Reads the last 4 audit reports this auditor's key wrote, for longitudinal context.
 //   3. Calls OpenRouter with a policy-aware prompt that returns structured JSON.
-//   4. Stores findings as a new thought (type=audit_report), append-only.
+//   4. Stores the findings as a new thought through the REST core (capture_thought,
+//      metadata.kind=audit_report), append-only.
 //   5. Posts a Slack-mrkdwn summary to the digest channel ONLY if any
 //      severity:critical findings exist (low-noise channel discipline).
 //
 // Required env:
-//   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+//   BRAIN_URL — the brain's REST core: https://<brain-host>/api through the stack's proxy
+//   BRAIN_KEY — a brain access key, write-scoped to store a report (a read-scoped one
+//     can dry_run only; a capture-scoped one not even that, since it can't list the window)
 //   OPENROUTER_API_KEY
 //   SLACK_BOT_TOKEN, SLACK_CAPTURE_CHANNEL (or SLACK_DIGEST_CHANNEL to override)
 //   AUDITOR_ACCESS_KEYS (name:scope:sha256 entries — see the README; the older
 //     single AUDITOR_ACCESS_KEY still works). A read-scoped key may dry_run only.
 //   POLICY_VERSION (optional; defaults to "1.3", bump when editorial-policy.md changes)
+//   AUDITOR_CORPUS_MAX (optional; the most thoughts one audit keeps, the newest, default 1000:
+//     about what a 128k-token model holds at 300 characters a thought)
 //
 // Schedule: see schedule.sql in this recipe folder.
 
-// ob1-fork (SMD-1524): the audit report is stored through the database's upsert_thought,
-// which writes the content fingerprint (003) and the audit actor (008) with the text; a
-// raw insert left the fingerprint NULL and the row invisible to dedup. The report carries
-// no vector, so the 2-argument form is resolved. FORK.md change 71; integrations/test-writes.ts
-// drives it against Postgres, and scripts/check-consistency.ts check 10 holds it.
+// ob1-fork (SMD-3320 PR 3): a client of the brain's REST core through rest-client, where it
+// queried Postgres through the SQL shim (compat/supabase-sql) and stored its report with the
+// database's upsert_thought. The report is captured as the brain key's own thought (its
+// actor, its trust declared `agent`), embedded and tagged like any capture; its kind is
+// metadata.kind, since metadata.type is the extractor's (SMD-4769). Its earlier reports are
+// the key's own thoughts of that kind, so another key's thought claiming the kind is audited,
+// not skipped, and is no prior report. server-portable/test-rest-sql.ts [34] drives it.
 // ob1-fork (SMD-1455): access keys go through ../_shared/auth.ts — the core server's
-// server-portable/auth.ts, copied so Supabase bundles it with the function — named,
-// scoped, hashed entries in AUDITOR_ACCESS_KEYS (the older single AUDITOR_ACCESS_KEY still
-// works, compared by digest), and a read-scoped key may only dry_run. FORK.md
-// change 67; integrations/test-auth.ts exercises it.
-import { createClient } from "../../../compat/supabase-sql/index.ts";
+// server-portable/auth.ts, copied — named, scoped, hashed entries in AUDITOR_ACCESS_KEYS
+// (the older single AUDITOR_ACCESS_KEY still works, compared by digest), and a read-scoped
+// key may only dry_run. FORK.md change 67; integrations/test-auth.ts exercises it.
+import { createRestClient, type Answer } from "../../../rest-client/index.ts";
 import { authenticateRequest, canWrite, listenOn } from "../_shared/auth.ts";
 
 // ── Env ──────────────────────────────────────────────────────────────────
-const SUPABASE_URL = process.env.SUPABASE_URL!;
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+// BRAIN_URL and BRAIN_KEY are read at each run (brain()), so a run with them unset answers why.
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY!;
 const SLACK_BOT_TOKEN = process.env.SLACK_BOT_TOKEN!;
 const SLACK_CAPTURE_CHANNEL = process.env.SLACK_CAPTURE_CHANNEL!;
@@ -50,11 +47,13 @@ const SLACK_DIGEST_CHANNEL =
 
 const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 /** The Referer OpenRouter's app attribution reads: fixed, as atomizer, lint-sweep and provenance-chains send it.
- * It was SUPABASE_URL until SMD-3875, which here is the Postgres connection string, password and all. */
+ * It was SUPABASE_URL until SMD-3875, which was the Postgres connection string, password and all. */
 const OPENROUTER_REFERER = "https://github.com/NateBJones-Projects/OB1";
 const POLICY_VERSION = process.env.POLICY_VERSION ?? "1.3"; // bump when docs/editorial-policy.md changes
 
-// Types EXCLUDED from the audit corpus.
+// Types EXCLUDED from the audit corpus, by metadata.type or type_raw (an import's own word).
+// This auditor's own reports are excluded by isOwnReport, below; a report from before the port
+// carries metadata.type audit_report, which no capture can set since SMD-4769.
 // Note: briefings and summaries ARE included — drift in synthesis outputs is
 // a high-value failure mode the auditor specifically watches for (R3 + drift
 // category). The auditor is the one synthesis layer that DOES audit other
@@ -67,7 +66,71 @@ const EXCLUDED_TYPES = new Set([
   "dossier",           // R2.1 read-only; out of scope until wiki layer ships
 ]);
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+/** The most thoughts one audit keeps, the newest (AUDITOR_CORPUS_MAX, read at each run): what the model's context
+ * holds. A window past it is audited in part, and the report says from when (review pass 1: 20,000, read oldest
+ * first, overflowed the default model's context and would have dropped the newest). */
+const corpusMax = () => {
+  const n = Number(process.env.AUDITOR_CORPUS_MAX ?? 1000);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 100_000) : 1000;
+};
+/** How many pages of 1,000 one audit reads at most, the thoughts it leaves out included: a day of imported fragments
+ * is read past. */
+const CORPUS_PAGES_MAX = 50;
+/** How far back this key's earlier reports are looked for, in days: a weekly audit has four within 28. */
+const PRIOR_WINDOW_DAYS = 365;
+/** The most findings a report keeps, the most severe first; and the most bytes its metadata may be as JSON —
+ * capture_thought's bound on a caller's metadata (SMD-4769), past which a capture is refused `too_large`. */
+const FINDINGS_MAX = 40;
+const METADATA_BYTES_MAX = 32_768;
+
+// ── The brain's REST core ────────────────────────────────────────────────
+/** The brain's REST core as this run reaches it, and the key it calls with: refused (thrown) when either is unset, or
+ * BRAIN_URL is no usable URL. */
+function brain(): { call: (name: string, input: Record<string, unknown>) => Promise<Answer> } {
+  const url = process.env.BRAIN_URL ?? "";
+  const key = process.env.BRAIN_KEY ?? "";
+  if (!url || !key) throw new Error("BRAIN_URL and BRAIN_KEY must be set: the brain's REST core, and a key for it");
+  // createRestClient's own refusal quotes the URL, a key in its query included: said here without it (review pass 1).
+  let rest: ReturnType<typeof createRestClient>;
+  try {
+    rest = createRestClient({ baseUrl: url, timeoutMs: 120_000 });
+  } catch {
+    throw new Error("BRAIN_URL is not a usable URL (not shown): an http or https origin, or an origin and a path, with no query, fragment or credentials");
+  }
+  return {
+    call: async (name, input) => {
+      try {
+        return await rest.call(name as never, input as never, { key });
+      } catch (e) {
+        throw unanswered(`${name}: the brain's REST core at BRAIN_URL (not shown) did not answer (${(e as Error).name})`);
+      }
+    },
+  };
+}
+type Brain = ReturnType<typeof brain>;
+
+/**
+ * An error after which a capture may or may not have landed: no answer (the core away, refused, the timeout), or an
+ * answer that is not the core's refusal (its fault, a gateway's, one with no id). Marked on the error and read by
+ * mayHaveLanded (review pass 3: one long-lived process read every unanswered store as refused under the `instanceof`
+ * check this replaces, for no cause found).
+ */
+const unanswered = (message: string) => Object.assign(new Error(message), { mayHaveLanded: true });
+const mayHaveLanded = (e: unknown) => typeof e === "object" && e !== null && (e as { mayHaveLanded?: unknown }).mayHaveLanded === true;
+
+/** An answer's words for an error, a refusal's or not: its status, code, problem and reason, never a key. */
+const refused = (what: string, a: Answer) => {
+  const b = (a.body ?? {}) as { code?: unknown; problem?: unknown; reason?: unknown };
+  const why = [b.problem, b.reason].filter((x): x is string => typeof x === "string").join("; ");
+  return new Error(`${what}: HTTP ${a.status}${typeof b.code === "string" ? ` ${b.code}` : ""}${why ? ` (${why})` : ""}`);
+};
+
+/**
+ * The core's fault codes, as its telemetry counts them (FAILED, STORE_UNAVAILABLE): a throw anywhere in the capture,
+ * a commit whose answer was lost included, so the report may have landed. EMBEDDING_PROVIDER_ERROR, a fault there too,
+ * refuses before the write, so it is no maybe here.
+ */
+const FAULT_CODES = new Set(["FAILED", "STORE_UNAVAILABLE"]);
 
 // ── Types ────────────────────────────────────────────────────────────────
 interface Thought {
@@ -77,12 +140,8 @@ interface Thought {
   created_at: string;
 }
 
-interface PriorAudit {
-  id: string;
-  content: string;
-  metadata: Record<string, unknown> | null;
-  created_at: string;
-}
+/** An earlier report of this key's: a thought as list_thoughts answers it, like the corpus's. */
+type PriorAudit = Thought;
 
 type Severity = "critical" | "moderate" | "minor";
 type Category =
@@ -103,6 +162,8 @@ interface Finding {
 
 interface AuditResult {
   audit_window: { start: string; end: string; thought_count: number };
+  /** When the window held more than the audit reads: the oldest thought it read, the newest read back to it. */
+  read_from: string | null;
   previous_audit_id: string | null;
   policy_version: string;
   findings: Finding[];
@@ -111,31 +172,68 @@ interface AuditResult {
 }
 
 // ── Data fetching ────────────────────────────────────────────────────────
-async function fetchAuditCorpus(days: number): Promise<Thought[]> {
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-  const { data, error } = await supabase
-    .from("thoughts")
-    .select("id, content, metadata, created_at")
-    .gte("created_at", since)
-    .order("created_at", { ascending: true });
-  if (error) throw new Error(`fetchAuditCorpus failed: ${error.message}`);
-  return ((data ?? []) as Thought[]).filter((t) => {
-    const type = String(
-      (t.metadata as Record<string, unknown> | null)?.type ?? "",
-    );
-    return !EXCLUDED_TYPES.has(type);
-  });
+/** The key this run calls with: its name, whose thoughts its own reports are, and its scope. */
+async function whoAmI(b: Brain): Promise<{ name: string; scope: string }> {
+  const a = await b.call("whoami", {});
+  const { name, scope } = (a.body ?? {}) as { name?: unknown; scope?: unknown };
+  if (!a.ok || typeof name !== "string") throw refused("whoami", a);
+  return { name, scope: typeof scope === "string" ? scope : "unknown" };
 }
 
-async function fetchPriorAudits(limit: number): Promise<PriorAudit[]> {
-  const { data, error } = await supabase.rpc("get_recent_audit_reports", {
-    p_limit: limit,
-  });
-  if (error) {
-    console.warn(`get_recent_audit_reports rpc failed: ${error.message}`);
-    return [];
+/** A report this auditor's key wrote: kind audit_report, written through the key of this name. */
+const isOwnReport = (t: Thought, me: string) => t.metadata?.kind === "audit_report" && t.metadata?.actor_name === me;
+
+/** A thought the audit leaves out: this auditor's own reports, and the types it does not audit. */
+function leftOut(t: Thought, me: string): boolean {
+  if (isOwnReport(t, me)) return true;
+  const m = t.metadata ?? {};
+  const word = (k: string) => (typeof m[k] === "string" ? (m[k] as string) : "");
+  return EXCLUDED_TYPES.has(word("type")) || EXCLUDED_TYPES.has(word("type_raw"));
+}
+
+/** list_thoughts' pages under `input`, at most `pages` of them, or until `enough`; `whole` true only when the last
+ * page was read (no cursor left). */
+async function listPages(b: Brain, input: Record<string, unknown>, pages: number, enough?: (got: Thought[]) => boolean): Promise<{ thoughts: Thought[]; whole: boolean }> {
+  const thoughts: Thought[] = [];
+  let after: string | null = null;
+  for (let i = 0; i < pages; i++) {
+    const a = await b.call("list_thoughts", { ...input, ...(after ? { after } : {}) });
+    if (!a.ok) throw refused("list_thoughts", a);
+    const page = a.body as { thoughts?: Thought[]; cursor?: string | null };
+    thoughts.push(...(page.thoughts ?? []));
+    after = page.cursor ?? null;
+    if (!after) return { thoughts, whole: true };
+    if (enough?.(thoughts)) return { thoughts, whole: false };
   }
-  return (data ?? []) as PriorAudit[];
+  return { thoughts, whole: false };
+}
+
+/**
+ * The window's newest `corpusMax()` thoughts the audit keeps, oldest first for the prompt; `readFrom` the oldest
+ * thought read when the window held more than it audits (review pass 2: the cap counted the thoughts left out, so a
+ * thousand fresh fragments emptied the audit).
+ */
+async function fetchAuditCorpus(b: Brain, days: number, me: string): Promise<{ corpus: Thought[]; readFrom: string | null; read: number; pagesRanOut: boolean }> {
+  const max = corpusMax();
+  const kept = (got: Thought[]) => got.filter((t) => !leftOut(t, me));
+  const { thoughts, whole } = await listPages(b, { days, sort: "newest", limit: 1000 }, CORPUS_PAGES_MAX, (got) => kept(got).length >= max);
+  const keep = kept(thoughts);
+  const corpus = keep.slice(0, max);
+  const cut = !whole || keep.length > max;
+  // The oldest thought audited, or, with none kept, the oldest read.
+  const oldest = corpus.at(-1) ?? thoughts.at(-1);
+  // CORPUS_PAGES_MAX, not the cap, ended a read that kept fewer than the cap (review pass 3: the log blamed the cap).
+  return { corpus: [...corpus].reverse(), readFrom: cut ? (oldest?.created_at ?? null) : null, read: thoughts.length, pagesRanOut: !whole && keep.length < max };
+}
+
+/** This key's last `limit` reports, the newest first: its own thoughts of kind audit_report (list_thoughts' actor filter). */
+async function fetchPriorAudits(b: Brain, limit: number, me: string): Promise<{ reports: PriorAudit[]; read: number; whole: boolean }> {
+  const own = (got: Thought[]) => got.filter((t) => isOwnReport(t, me));
+  const { thoughts, whole } = await listPages(b, { actor: me, days: PRIOR_WINDOW_DAYS, sort: "newest", limit: 100 }, 10, (got) => own(got).length >= limit);
+  const found = own(thoughts).slice(0, limit);
+  // A key that writes much else (a shared key) can push its last report past this read: said, not silent (review pass 1).
+  if (!whole && found.length < limit) console.warn(`auditor found ${found.length} of ${limit} earlier reports among its key's ${thoughts.length} newest thoughts; a key of the auditor's own keeps the chain`);
+  return { reports: found, read: thoughts.length, whole };
 }
 
 // ── Prompt construction ──────────────────────────────────────────────────
@@ -273,7 +371,7 @@ function buildUserMessage(
     : "(no prior audit reports — this is the baseline run)";
 
   return `Audit window: last ${windowDays} days
-Corpus size: ${corpus.length} thoughts (excluding fragments, briefings, summaries, and prior audit reports)
+Corpus size: ${corpus.length} thoughts (excluding fragments, digests, dossiers, and this auditor's own earlier reports)
 
 # Recent thoughts (chronological)
 ${corpusBlock || "(empty corpus)"}
@@ -285,9 +383,13 @@ Produce the structured audit JSON now.`;
 }
 
 // ── LLM call ─────────────────────────────────────────────────────────────
+/** A model's text as the brain stores it: no NUL, and a lone surrogate made U+FFFD — a capture refuses both (bad_text). */
+const storable = (s: string) => s.replace(/\u0000/g, "").replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+
 async function callAuditor(
   systemPrompt: string,
   userMessage: string,
+  corpusIds: ReadonlySet<string>,
 ): Promise<{ findings: Finding[]; slack_summary: string }> {
   const r = await fetch(`${OPENROUTER_BASE}/chat/completions`, {
     method: "POST",
@@ -339,7 +441,7 @@ async function callAuditor(
   const obj = parsed as Record<string, unknown>;
   const findings = Array.isArray(obj.findings) ? (obj.findings as Finding[]) : [];
   const slack_summary =
-    typeof obj.slack_summary === "string" ? obj.slack_summary : "";
+    typeof obj.slack_summary === "string" ? storable(obj.slack_summary) : "";
 
   // Light validation pass — drop malformed findings rather than fail the whole audit.
   const VALID_SEVERITIES: Severity[] = ["critical", "moderate", "minor"];
@@ -370,21 +472,18 @@ async function callAuditor(
       continue;
     }
 
-    // Filter thought_ids to only well-formed UUIDs. The LLM occasionally
-    // truncates or hallucinates IDs; bad IDs break the suggested_remediation.
-    const validIds = f.thought_ids.filter(
-      (x: unknown) => typeof x === "string" && UUID_RE.test(x),
-    );
+    // Filter thought_ids to well-formed UUIDs of thoughts in the corpus, lower case and each once. The LLM
+    // occasionally truncates or hallucinates IDs, or names a prior report's; bad IDs break the suggested_remediation.
+    const validIds = [...new Set(f.thought_ids.filter(
+      (x: unknown): x is string => typeof x === "string" && UUID_RE.test(x) && corpusIds.has(x.toLowerCase()),
+    ).map((x) => x.toLowerCase()))];
     const hadIds = f.thought_ids.length > 0;
     if (hadIds && validIds.length === 0) {
       droppedForBadUuid++;
       continue;
     }
 
-    const ruleClean =
-      typeof f.rule_violated === "string" && f.rule_violated.trim()
-        ? f.rule_violated.trim()
-        : null;
+    const ruleClean = (typeof f.rule_violated === "string" && storable(f.rule_violated).trim()) || null;
 
     // False-positive guardrail enforced server-side too: a finding without
     // EITHER a rule citation OR concrete thought_ids is noise. Drop it.
@@ -398,8 +497,8 @@ async function callAuditor(
       category: f.category,
       rule_violated: ruleClean,
       thought_ids: validIds,
-      description: f.description.trim(),
-      suggested_remediation: f.suggested_remediation.trim(),
+      description: storable(f.description).trim(),
+      suggested_remediation: storable(f.suggested_remediation).trim(),
     });
   }
 
@@ -408,7 +507,11 @@ async function callAuditor(
       `auditor dropped findings: ${droppedForBadUuid} bad uuid, ${droppedForNoEvidence} no evidence`,
     );
   }
-  return { findings: cleaned, slack_summary };
+  // The most severe first, at most FINDINGS_MAX: nothing else bounds what the model returns.
+  const rank: Record<Severity, number> = { critical: 0, moderate: 1, minor: 2 };
+  const kept = cleaned.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, FINDINGS_MAX);
+  if (kept.length < cleaned.length) console.warn(`auditor kept the ${FINDINGS_MAX} most severe of ${cleaned.length} findings`);
+  return { findings: kept, slack_summary };
 }
 
 // ── Storage ──────────────────────────────────────────────────────────────
@@ -425,6 +528,7 @@ function buildAuditContent(result: AuditResult): string {
     `Window: ${result.audit_window.start} → ${result.audit_window.end} (${result.audit_window.thought_count} thoughts)`,
   );
   lines.push(`Policy: v${result.policy_version}`);
+  if (result.read_from && result.audit_window.thought_count > 0) lines.push(`Read in part: the window's newest ${result.audit_window.thought_count} thoughts, back to ${result.read_from}`);
   if (result.previous_audit_id) {
     lines.push(`Previous audit: ${result.previous_audit_id}`);
   }
@@ -457,54 +561,54 @@ function buildAuditContent(result: AuditResult): string {
   }
 
   if (result.findings.length === 0) {
-    lines.push("_No findings. Brain looks clean for this window._");
+    lines.push(result.read_from ? "_No findings in the thoughts audited. The window's older thoughts were not audited this run._" : "_No findings. Brain looks clean for this window._");
   }
 
   return lines.join("\n").trim();
 }
 
-async function storeAuditReport(result: AuditResult, actor: { name: string }): Promise<string> {
-  const content = buildAuditContent(result);
-  // Through the database's upsert_thought (FORK.md change 71): the content
-  // fingerprint is written with the text, and the key's name reaches 008's
-  // audit row as the actor (the function records one only when the caller
-  // names it) — the raw insert this replaced left the fingerprint NULL, and
-  // 016's trigger does not fill it.
-  // No vector: the report is a record, not a search target, so the 2-argument
-  // form is resolved and the row carries no label (a re-embed pass may give it
-  // one). The window's timestamps are in the text, so two reports are two rows;
-  // an identical text would be merged into the earlier row — the 2-argument
-  // form answers `{id, fingerprint}` only, no `existed`, and this needs neither.
-  const { data, error } = await supabase.rpc("upsert_thought", {
-    p_content: content,
-    p_payload: {
-      actor,
-      // SMD-1724: the report is a model's reading of the window — an agent's
-      // output, declared so; the database stamps the thought's trust.
-      event: { trust: "agent" },
-      metadata: {
-        type: "audit_report",
-        source: "auditor-function",
-        generator: "auditor",
-        policy_version: result.policy_version,
-        generated_at: new Date().toISOString(),
-        audit_window_start: result.audit_window.start,
-        audit_window_end: result.audit_window.end,
-        audit_thought_count: result.audit_window.thought_count,
-        previous_audit_id: result.previous_audit_id,
-        finding_count: result.findings.length,
-        critical_count: result.findings.filter((f) => f.severity === "critical").length,
-        moderate_count: result.findings.filter((f) => f.severity === "moderate").length,
-        minor_count: result.findings.filter((f) => f.severity === "minor").length,
-        findings: result.findings, // structured, queryable
-      },
-    },
-  });
-  const id = (data as { id?: unknown } | null)?.id;
-  if (error || typeof id !== "string") {
-    throw new Error(`audit_report capture failed: ${error?.message ?? "upsert_thought returned no id"}`);
-  }
-  return id;
+/** The report's metadata: the counts over every finding, the findings themselves within METADATA_BYTES_MAX — the
+ * minor dropped first, then the moderate, then the critical — with `findings_omitted` saying how many went. The text
+ * keeps them all. */
+function reportMetadata(result: AuditResult): Record<string, unknown> {
+  const count = (s: Severity) => result.findings.filter((f) => f.severity === s).length;
+  const base = {
+    kind: "audit_report",
+    generator: "auditor",
+    policy_version: result.policy_version,
+    generated_at: new Date().toISOString(),
+    audit_window_start: result.audit_window.start,
+    audit_window_end: result.audit_window.end,
+    audit_thought_count: result.audit_window.thought_count,
+    ...(result.read_from ? { audit_read_from: result.read_from } : {}),
+    previous_audit_id: result.previous_audit_id,
+    finding_count: result.findings.length,
+    critical_count: count("critical"),
+    moderate_count: count("moderate"),
+    minor_count: count("minor"),
+  };
+  // Most severe first (callAuditor's order), so dropping from the end drops the minor first.
+  const findings = [...result.findings];
+  const sized = () => ({ ...base, findings, ...(findings.length < result.findings.length ? { findings_omitted: result.findings.length - findings.length } : {}) });
+  while (findings.length && Buffer.byteLength(JSON.stringify(sized()), "utf8") > METADATA_BYTES_MAX) findings.pop();
+  return sized();
+}
+
+async function storeAuditReport(b: Brain, result: AuditResult): Promise<string> {
+  // Through the REST core's capture_thought (SMD-3320 PR 3): the report is the brain key's own thought, its
+  // trust declared `agent` — a model's reading of the window (SMD-1724) — embedded and tagged as a capture is.
+  // The window's timestamps are in the text, so two reports are two thoughts.
+  const a = await b.call("capture_thought", { content: buildAuditContent(result), source: "auditor-function", trust: "agent", metadata: reportMetadata(result) });
+  const id = (a.body as { id?: unknown } | null)?.id;
+  if (a.ok && typeof id === "string") return id;
+  // The core's refusal carries its code, on a 4xx or its own 501 or 503: that store did not happen. A fault's code
+  // (review pass 4: a commit whose answer was lost came back STORE_UNAVAILABLE, the report stored), any other 5xx (a
+  // gateway's 502 or 504) even with a code of its own, or an answer without an id says nothing of the store (review
+  // pass 3: a report that landed behind a 502 was said not stored, and the rerun stored a second and paged again).
+  const code = (a.body as { code?: unknown } | null)?.code;
+  const refusal = typeof code === "string" && !FAULT_CODES.has(code) && (a.status < 500 || a.status === 501 || a.status === 503);
+  if (!a.ok && refusal) throw refused("audit_report capture", a);
+  throw unanswered(refused("audit_report capture", a).message);
 }
 
 // ── Slack ────────────────────────────────────────────────────────────────
@@ -542,106 +646,146 @@ const handler = async (req: Request): Promise<Response> => {
       return new Response("unauthorized", { status: 401 });
     }
 
-    const body = req.method === "POST"
-      ? await req.json().catch(() => ({}))
-      : {};
-
-    const days: number = Number.isFinite(body.days) ? body.days : 30;
-    const postSlackFlag: boolean = body.post_to_slack ?? true;
-    const dryRun: boolean = body.dry_run ?? false;
+    // POST alone, and a body that is a JSON object or nothing: a GET, or a body with a typo, ran a real audit that stored
+    // and paged until review pass 2.
+    if (req.method !== "POST") return reply(405, { error: "POST only: the schedule's body, or none for the defaults" });
+    const raw = await req.text();
+    let body: Record<string, unknown> = {};
+    if (raw.trim()) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); } catch { parsed = undefined; }
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return reply(400, { error: "the body must be a JSON object, or empty" });
+      body = parsed as Record<string, unknown>;
+    }
+    // A key it doesn't know is refused: `{"dryRun": true}` ran a real audit (review pass 3).
+    const unknown = Object.keys(body).filter((k) => !BODY_KEYS.includes(k));
+    if (unknown.length) return reply(400, { error: `the body takes ${BODY_KEYS.join(", ")}; not ${unknown.slice(0, 5).map((k) => JSON.stringify(k.slice(0, 40))).join(", ")}` });
+    // list_thoughts takes more than 0 and at most 365,000 days: refused here in the auditor's words (review pass 1).
+    const days = body.days === undefined ? 30 : body.days;
+    if (typeof days !== "number" || !Number.isFinite(days) || days <= 0 || days > 365_000) {
+      return reply(400, { error: "days must be a number of days, more than 0 and at most 365000" });
+    }
+    for (const flag of ["post_to_slack", "dry_run"] as const) {
+      if (body[flag] !== undefined && typeof body[flag] !== "boolean") return reply(400, { error: `${flag} must be true or false` });
+    }
+    if (body.prior_audit_count !== undefined && (typeof body.prior_audit_count !== "number" || !Number.isFinite(body.prior_audit_count))) {
+      return reply(400, { error: "prior_audit_count must be a number" });
+    }
+    const postSlackFlag = body.post_to_slack !== false;
+    const dryRun = body.dry_run === true;
     // An audit stores a report and may post to Slack. A read-scoped key may
     // preview — dry_run does neither — and nothing more.
     if (!canWrite(principal) && !dryRun) {
       return new Response("forbidden: this key is read-scoped; only dry_run is allowed", { status: 403 });
     }
-    const priorAuditCount: number = Number.isFinite(body.prior_audit_count)
-      ? body.prior_audit_count
-      : 4;
+    // At least one, as get_recent_audit_reports read (GREATEST(p_limit, 1)), and at most 20.
+    const priorAuditCount = typeof body.prior_audit_count === "number" ? Math.min(20, Math.max(1, Math.floor(body.prior_audit_count))) : 4;
 
-    const corpus = await fetchAuditCorpus(days);
-    const priorAudits = await fetchPriorAudits(priorAuditCount);
+    const b = brain();
+    const me = await whoAmI(b);
+    // A brain key that cannot write would pay the model and page Slack, then fail the store, every run (review pass 2);
+    // a capture key can't read the window at all, a dry run's included (review pass 3).
+    if (me.scope === "capture") {
+      return reply(500, { dry_run: dryRun, error: "BRAIN_KEY is capture-scoped: the audit reads the window through list_thoughts, which a capture key can't; it needs a write key" });
+    }
+    if (!dryRun && me.scope !== "write") {
+      return reply(500, { dry_run: dryRun, error: `BRAIN_KEY is ${me.scope}-scoped: a real run stores its report through capture_thought, which needs a write key (with this key, only dry_run)` });
+    }
+    const { corpus, readFrom, read, pagesRanOut } = await fetchAuditCorpus(b, days, me.name);
+    if (readFrom) console.warn(`auditor audits the window's newest ${corpus.length} thoughts, back to ${readFrom}; the older are not audited this run (${pagesRanOut ? `the read stops at ${CORPUS_PAGES_MAX * 1000} thoughts, those it leaves out included` : "AUDITOR_CORPUS_MAX"})`);
+    const prior = await fetchPriorAudits(b, priorAuditCount, me.name);
+    const priorAudits = prior.reports;
+    // No earlier report is the first run only where the read was whole (review pass 3: a busy key's report said "First").
+    const noPrior = prior.whole
+      ? "First audit run — no prior audits to chain against. This becomes the baseline."
+      : `No earlier report among this key's ${prior.read} newest thoughts: this report starts a new chain (a key of the auditor's own keeps it).`;
 
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
     const now = new Date().toISOString();
 
+    let result: AuditResult;
     if (corpus.length === 0) {
-      // Empty window — produce an explicit baseline-style audit.
-      const baselineResult: AuditResult = {
+      // Empty window — produce an explicit baseline-style audit, the model not asked.
+      result = {
         audit_window: { start: since, end: now, thought_count: 0 },
+        read_from: readFrom,
         previous_audit_id: priorAudits[0]?.id ?? null,
         policy_version: POLICY_VERSION,
         findings: [],
         slack_summary: "",
-        baseline_note:
-          "No synthesizable thoughts in window. Audit skipped LLM call; storing empty report for time-series continuity (R8.3).",
+        // A broken chain is said here too (review pass 4: only a report the model was asked for said it).
+        baseline_note: (readFrom
+          ? `Read ${read} thoughts, back to ${readFrom}, and kept none: each was of a kind the audit leaves out. The window's older thoughts were not read. Audit skipped LLM call.`
+          : "No synthesizable thoughts in window. Audit skipped LLM call; storing empty report for time-series continuity (R8.3).")
+          + (priorAudits.length === 0 && !prior.whole ? ` ${noPrior}` : ""),
       };
-      let storedId: string | null = null;
-      if (!dryRun) storedId = await storeAuditReport(baselineResult, { name: principal.name });
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          stored_id: storedId,
-          finding_count: 0,
-          posted_to_slack: false,
-          baseline: true,
-        }),
-        { headers: { "Content-Type": "application/json" } },
-      );
+    } else {
+      const { findings, slack_summary } = await callAuditor(buildSystemPrompt(), buildUserMessage(corpus, priorAudits, days), new Set(corpus.map((c) => c.id.toLowerCase())));
+      result = {
+        audit_window: { start: since, end: now, thought_count: corpus.length },
+        read_from: readFrom,
+        previous_audit_id: priorAudits[0]?.id ?? null,
+        policy_version: POLICY_VERSION,
+        findings,
+        slack_summary,
+        baseline_note: priorAudits.length === 0 ? noPrior : null,
+      };
     }
-
-    const systemPrompt = buildSystemPrompt();
-    const userMessage = buildUserMessage(corpus, priorAudits, days);
-    const { findings, slack_summary } = await callAuditor(
-      systemPrompt,
-      userMessage,
-    );
-
-    const result: AuditResult = {
-      audit_window: { start: since, end: now, thought_count: corpus.length },
-      previous_audit_id: priorAudits[0]?.id ?? null,
-      policy_version: POLICY_VERSION,
-      findings,
-      slack_summary,
-      baseline_note:
-        priorAudits.length === 0
-          ? "First audit run — no prior audits to chain against. This becomes the baseline."
-          : null,
+    const count = (s: Severity) => result.findings.filter((f) => f.severity === s).length;
+    const counts = {
+      finding_count: result.findings.length,
+      critical_count: count("critical"),
+      moderate_count: count("moderate"),
+      minor_count: count("minor"),
+      ...(corpus.length === 0 ? { baseline: true } : {}),
+      dry_run: dryRun,
     };
+    // A boolean: the answer's posted_to_slack was the summary's text until SMD-3320 PR 3's suite read it.
+    const shouldPostSlack = Boolean(postSlackFlag && !dryRun && counts.critical_count > 0 && result.slack_summary.trim());
 
+    // The page first: the store is a capture, which the brain can refuse (its database away, a 503), and a critical
+    // finding is paged whatever the store does (review pass 1). Each failure is said in the answer and the log, the other kept.
+    let slackError: string | null = null;
+    if (shouldPostSlack) {
+      try {
+        await postToSlack(SLACK_DIGEST_CHANNEL, result.slack_summary);
+      } catch (e) {
+        slackError = (e as Error).message;
+        console.error(`auditor: ${slackError}`);
+      }
+    }
+    const posted = shouldPostSlack && !slackError;
     let storedId: string | null = null;
     if (!dryRun) {
-      storedId = await storeAuditReport(result, { name: principal.name });
+      try {
+        storedId = await storeAuditReport(b, result);
+      } catch (e) {
+        console.error("auditor error:", e);
+        // No answer, or an answer other than the core's refusal (its fault included), may have stored it: a rerun could
+        // store a second.
+        const fate = mayHaveLanded(e) ? "the report may not have been stored" : "the report was not stored";
+        return reply(500, { ...counts, posted_to_slack: posted, error: `${(e as Error).message}: ${fate}`, ...(slackError ? { slack_error: slackError } : {}) });
+      }
     }
-
-    const criticalCount = findings.filter((f) => f.severity === "critical").length;
-    const shouldPostSlack =
-      postSlackFlag && !dryRun && criticalCount > 0 && slack_summary.trim();
-
-    if (shouldPostSlack) {
-      await postToSlack(SLACK_DIGEST_CHANNEL, slack_summary);
-    }
-
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        stored_id: storedId,
-        finding_count: findings.length,
-        critical_count: criticalCount,
-        moderate_count: findings.filter((f) => f.severity === "moderate").length,
-        minor_count: findings.filter((f) => f.severity === "minor").length,
-        posted_to_slack: shouldPostSlack,
-        dry_run: dryRun,
-      }),
-      { headers: { "Content-Type": "application/json" } },
-    );
+    console.log(`auditor: ${dryRun ? "dry run" : `stored ${storedId}`}, ${counts.finding_count} findings (${counts.critical_count} critical), ${posted ? "paged Slack" : "no page"}${readFrom ? `, read back to ${readFrom}` : ""}`);
+    if (slackError) return reply(500, { ...counts, stored_id: storedId, posted_to_slack: false, error: slackError });
+    return reply(200, { ...counts, stored_id: storedId, posted_to_slack: posted });
   } catch (err) {
     console.error("auditor error:", err);
-    return new Response(
-      JSON.stringify({ ok: false, error: (err as Error).message }),
-      { status: 500, headers: { "Content-Type": "application/json" } },
-    );
+    return reply(500, { error: (err as Error).message });
   }
 };
+
+/** The keys a run's body takes: the schedule's four. */
+const BODY_KEYS = ["days", "post_to_slack", "dry_run", "prior_audit_count"];
+
+/** Every answer of the handler but the gate's: one shape, `ok` from the status, the counts where a run got that far. */
+function reply(status: number, fields: Record<string, unknown>): Response {
+  return new Response(
+    JSON.stringify({ ok: status === 200, stored_id: null, posted_to_slack: false, ...fields }),
+    { status, headers: { "Content-Type": "application/json" } },
+  );
+}
 
 export default {
   port: Number(process.env.PORT || 8000),
