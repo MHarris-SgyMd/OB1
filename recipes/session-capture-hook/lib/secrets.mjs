@@ -249,19 +249,22 @@ function* matchesOf(input, re) {
  * which it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one
  * long dotted value, was missed and sent. No other rule missed a key after 4 MB of any of 690 near-misses. A window is
  * SEARCH_WINDOW characters where a match may start, read with SEARCH_LEAD characters before it for the rules'
- * lookbehinds and SEARCH_TAIL after it for their lookaheads: under a fifth of the shortest text that spent the budget.
+ * lookbehinds and SEARCH_TAIL after it for their lookaheads: about a fifth of the shortest text that spent the budget.
  */
 export const SEARCH_WINDOW = 128 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
 
 /**
- * The first match of `g` at or after `from`, as `g.exec` finds it from there, within JSC's budget (SMD-4714). `g` and
- * `y` are one rule with the `g` and the `y` flag. The text is searched whole first, as before: a spent budget only hides
- * a match, never makes or moves one, so a match found so is the one it always was. When none is found and the rest of
- * the text is longer than SEARCH_WINDOW + SEARCH_TAIL, it may have been hidden, and the rest is searched a window at a
- * time. A start a window finds is matched again by `y` on the whole text, at that place alone, and kept if it matches
- * there: the match runs on past the window, and its lookbehinds and lookaheads read the whole text. A start only the
- * window's edges made (a lookbehind that read less than the text holds) is passed over, and the window searched on from
- * the next place; one past the window is left to the next window, which reads it with its own lead and tail.
+ * The first match of `g` at or after `from`, within JSC's budget (SMD-4714). `g` and `y` are one rule with the `g` and
+ * the `y` flag. The text is searched whole first, as before: a spent budget only hides a match, never makes or moves
+ * one, so a match found so is the one `g.exec` always found. When none is found and the rest of the text is longer than
+ * SEARCH_WINDOW + SEARCH_TAIL, it may have been hidden, and the rest is searched a window at a time. A start a window
+ * finds is matched again by `y` on the whole text, at that place alone, and kept only if it matches there, so the match
+ * is the whole text's and runs on past the window; a start only the window's edges made (a lookbehind that read less
+ * than the text holds) is passed over, and the window searched on from the next place. A start past the window is left
+ * to the next window, which reads it with its own lead and tail. What a window cannot find is a start the rule decides
+ * only by reading more than its lead before it or its tail after it (review pass 1): a value of over 16 KB with no white
+ * space whose first digit, or the end of its dotted words, lies past the tail. Such a key after a run that spent the
+ * budget is missed, as on main, whose search found nothing either.
  */
 export function searchFrom(input, g, y, from) {
   g.lastIndex = from;

@@ -239,7 +239,7 @@ export const URL_BLIND: ReadonlySet<string> = new Set(["64-hex token (a raw key,
  * included, is searched so.
  */
 export const SEARCH_WINDOW = 128 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
-/** The first match of `g` at or after `from`, as `g.exec` finds it from there, within JSC's budget: the hook's searchFrom. */
+/** The first match of `g` at or after `from`, within JSC's budget: the hook's searchFrom, whose comment says what a window cannot find. */
 export function searchFrom(input: string, g: RegExp, y: RegExp, from: number): RegExpExecArray | null {
   g.lastIndex = from;
   const m = g.exec(input);
