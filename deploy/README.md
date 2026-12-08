@@ -1257,8 +1257,8 @@ first start marks lost any job the old server left running (door
 carried to `index.ts`, reaches no server now: no header carries it to the REST
 core (`rest-client/README.md`), and `/mcp` has refused it since PR 5b. Mint
 its client a new key (`keygen.ts`) and drop the old one from
-`MCP_ACCESS_KEYS`. `canary.sh up` removes a canary's old `server` container
-itself. **Rolling back** to a release from before it is the old
+`MCP_ACCESS_KEYS`. `canary.sh down` removes a canary's old `server` container
+(its `--remove-orphans`). **Rolling back** to a release from before it is the old
 `compose.yaml`, which builds and runs `server` again.
 
 **Upgrading a stack from before SMD-2583's forwarder** is one plain `compose
@@ -4338,14 +4338,11 @@ accepted: it keeps, as a plain `up` does, and is refused on a canary with no
 database to keep (no volume, changing nothing; or one whose database holds
 no relations), where a plain `up` would stand one up. Either form
 builds its images while the canary serves, then stops its writers before its
-Postgres is touched, its servers and its coordinator, and removes any
-container of the services the coordinator replaced (SMD-3476). Once the smoke
+Postgres is touched, its servers and its coordinator (SMD-3476). Once the smoke
 has passed it recreates the coordinator on the new build, running the passes
 its env file's `OB1_PASSES` names (the canary's own, never stable's), board-sync
 as step 5 below says; a `sleep` or `workers` pass with no `OB1_WORKER_KEY` in
-the file is held, and `up` says so and exits 1. The first `up` after the
-coordinator came writes into the file the passes its old running containers
-ran, where it names none. A run that fails after the stop says what it left
+the file is held, and `up` says so and exits 1. A run that fails after the stop says what it left
 stopped and how to go on. A running writer of another profile (the import
 runner, the database monitor) is refused before anything changes: stop it
 first.
@@ -4505,8 +4502,8 @@ on it needs `--port`.
 Its networks are its own project's: it joins none of stable's, so it cannot
 reach stable's database, stable's servers, or a service a compose profile
 runs there, and no name inside it resolves to stable. The refresh runs one
-half on each project's database network (SMD-2875), stable's read off its
-Postgres container: `data`, or `default` for a stable from before SMD-2583.
+half on each project's database network (SMD-2875): stable's `data`
+(SMD-2583), which its Postgres container must be on.
 Stable's half takes stable's password from stable's env file, and the
 canary's half the canary's from the canary's (`tier.sh --from-env-file`);
 neither holds the other's. With no profiles the canary advertises no OAuth.
@@ -4566,8 +4563,8 @@ stable is redeployed:
      stamped `canary` or `working`, or carries a
      refresh's mark (`canary`, `working`): that is a copy, not the record.
      A mark of `stable` or `off`, an operator's protection, is not one;
-   - stable's Postgres is on neither `<stable>_data` nor `<stable>_default`,
-     where the refresh would reach it (SMD-2583);
+   - stable's Postgres is not on `<stable>_data`, where the refresh would
+     reach it (SMD-2583);
    - the canary's env file, when it has one, holds no `POSTGRES_PASSWORD` of
      its own, or one built from the shell or spanning lines, or holds
      stable's database password anywhere (above), or names a project other
@@ -4691,7 +4688,7 @@ One at the root of the canary's port, the URL from before `/mcp`, is one
 the canary no longer answers since v2.0.0, when the root became the proxy's
 404 (SMD-2532); `up` says so, and `--connect` moves it to `/mcp`.
 The canary's ports are `--port`, its env file's `SERVER_PORT`, and the one
-its forwarder publishes (its proxy's before SMD-2583), read from the
+its forwarder publishes, read from the
 container running or stopped (a reboot can leave it stopped: "After a
 reboot" above).
 `claude mcp get` shows the
