@@ -2073,9 +2073,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
   }
 
   // A held stream keeps nothing of its request but, since SMD-4493, the listen's own id and the grant its caller's
-  // token named: a body of two megabytes is
-  // let go once the stream is open. Over a
-  // real connection, each client a bare socket, so nothing on this side keeps the body either.
+  // token named: a body of two megabytes is let go once the stream is open. Over a real connection, each client a
+  // bare socket, so nothing on this side keeps the body either.
   {
     const { heapStats } = await import("bun:jsc");
     const net = await import("node:net");
@@ -3818,7 +3817,8 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const disagreeing = await quietly(() => askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, (message) => ({ ...message, method: "tools/list", id: "listen:disagreeing" })));
     const disagreeingBody = refusedIn(await disagreeing.text());
     const disagreeingLine = lines.at(-1) ?? {};
-    // …and a call as a 2025-era client sends it, with no envelope (review pass 1: every call above is 2026-07-28's).
+    // The token's call as a 2025-era client sends it, with no envelope, is served too (review pass 1: every call above
+    // is 2026-07-28's).
     const olderMade = requestFor("tools/list", {}, g1, { via: "bearer" });
     const olderCall = await refusing.fetch(new Request(`${ORIGIN}/mcp`, { method: "POST", headers: olderMade.headers, body: await olderMade.text() }));
     const olderTools = ((firstMessage(await olderCall.text())?.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
@@ -3845,7 +3845,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
       `a notification by that name under the listed grant is refused bare, a 202; the same token's call is served, as a 2025-era client sends it too; a token that names no grant and a key are admitted, nothing asking whether a grant they do not name is listed; nothing printed at a refusal, by the console or to the process's streams, names a grant; and a request whose header names the listen and whose body another method is refused for its grant (${disagreeing.status} ${disagreeingBody.error?.code} ${disagreeingLine.code}; ${noted.status}; ${servedCall.status}, ${servedTools} tools, ${olderCall.status}, ${olderTools}; ${admittedOpen} open; asked of ${new Set(asked).size} grant(s))`);
     for (const s of admitted) await s.close();
     await until(() => refusingStreams.count === 0);
-    // A grant learned as listed while the handler was answering a listen under it, after the refusal's check and before
+    // A grant learned as listed while the handler was answering a listen under it, after the first asking and before
     // the stream is held: the listen is refused there, as the first asking refuses (review pass 1: both readers held a
     // stream under a listed grant that way; pass 2: ended as it was held, the stream sent its client a closing frame
     // with no acknowledgement, and its row read after a wait). Here the first asking of the grant is answered no and

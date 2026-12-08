@@ -2641,11 +2641,12 @@ whose `code` is `LISTEN_GRANT_ENDED` (SMD-4493): its caller came by an OAuth
 token, and the grant that token was issued under has ended at the
 authorization server. A request's client was told so in a JSON-RPC error,
 with the code a refused key has (-32001), and to sign in again; a
-notification's was told nothing, its answer a 202. It is asked before either
-bound, so it keeps no place and is the code at a bound too. It refuses the
-listen alone: the same token's calls are served until it lapses. No listen is
-refused so yet: no server holds a stream, and nothing yet asks the
-authorization server which grants have ended.
+notification's was told nothing, its answer a 202. The grant is asked before
+either bound, so a listen refused for it keeps no place, and its line's code
+is the same at a bound. The refusal is of the listen alone: the same token's
+calls are served until the token lapses. No listen is refused so yet:
+no server holds a stream, and nothing yet asks the authorization server
+which grants have ended.
 
 On a server that holds listen streams, a stream's end writes a line of its own
 (SMD-4459), where the request lines go:
@@ -5435,7 +5436,7 @@ again under such a token, and a second order on that name is refused for 20
 minutes. Nothing tells an operator yet that such a stream is held. The MCP
 server is to end such a stream itself once its token has lapsed, which is
 not built (SMD-4493). Nothing yet asks which grants have ended, so no stream
-is ended by it (`../docs/mcp-listen-streams.md`, decision 5).
+is ended for its grant (`../docs/mcp-listen-streams.md`, decision 5).
 
 The server keeps a list of ended grants in its store, each under that digest
 (SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for

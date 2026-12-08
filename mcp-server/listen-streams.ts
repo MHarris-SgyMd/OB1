@@ -60,7 +60,8 @@ export interface ListenStreams {
    * The callers whose streams are held, each by its name and the digest the REST core's whoami gave for it, once
    * each: the app's (SMD-4493). What is asked of the REST core, to learn whether each still stands. A stream whose
    * caller came with no digest, from a REST core older than SMD-4493, or with what is none, is not among them:
-   * nothing can be asked of it. A caller is listed until its stream is closed, the stop's own word for it said or not.
+   * nothing can be asked of it. A caller is among them until its stream is closed, the stop's own word for it said
+   * or not.
    */
   held: () => { name: string; digest: string }[];
   /**
@@ -86,10 +87,10 @@ export interface ListenStreams {
   /**
    * The grants that held streams name, once each: the app's (SMD-4493, decision 5). A token caller's stream names
    * the grant its token named as the stream was opened, by the digest the authorization server lists an ended grant
-   * under, and keeps it for its whole life. What is asked of that server, to learn whether each has ended. A key
-   * caller's stream names none, and neither does one opened under a token that named none (`ungranted`). A grant
-   * is among them until its last stream is closed or ended alone, the stop's own word for it said or not: a grant
-   * whose streams `endGrants` has just ended is among them no longer.
+   * under, and keeps it for its whole life. What that server is to be asked of, to learn whether each has ended:
+   * nothing asks it yet. A key caller's stream names none, and neither does one opened under a token that named
+   * none (`ungranted`). A grant is among them until its last stream is closed or ended alone, the stop's own word
+   * for it said or not: a grant whose streams `endGrants` has just ended is among them no longer.
    */
   grants: () => string[];
   /**
@@ -106,11 +107,11 @@ export interface ListenStreams {
   ungranted: () => number;
   /**
    * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
-   * token that names it, before a place is taken. Set by what asks that server, and by that alone: one set after
-   * it replaces it. As it comes, no grant is listed, and no listen is refused for its grant. The route asks it at
-   * every listen under a token that names a grant, before a place is taken; and once more where that answer was
-   * no and the handler has answered with a stream, in the turn the stream would be held. It asks plainly: it must
-   * answer at once and throw nothing, as a read of this server's memory does.
+   * token that names it. Set by what asks that server, and by that alone: one set after it replaces it. As it comes,
+   * no grant is listed, and no listen is refused for its grant. The route asks it at every listen under a token that
+   * names a grant, before a place is taken; and once more where that answer was no and the handler has answered
+   * with a stream, in the turn the stream would be held. It asks plainly: it must answer at once and throw nothing,
+   * as a read of this server's memory does.
    */
   listed: (grant: string) => boolean;
   /**

@@ -1239,14 +1239,6 @@ export function createMcpApp(deps: McpDeps): Hono {
         abandoned();
         return new Promise<Response>(() => {});
       }
-      // Which revision family the request speaks, by the SDK's own rule (SMD-4345). A well-formed 2025-era
-      // request (no envelope, no 2026-07-28 header) stays on the 2025-era transport, as every request did. One
-      // carrying the 2026-07-28 envelope goes to the SDK's handler. So does whatever the rule cannot place: a
-      // request that mixes the two (a 2026-07-28 header on a 2025-era body, or the reverse), a body that is JSON
-      // and no JSON-RPC message, and a body past the SDK's 4 MiB bound. The handler refuses each in its own
-      // words, where the transport's differed or it served the request; the SDK asks that its rule's `false` go
-      // to the handler and never to a 2025-era one. Each path reads the body itself, so the bound is one: handing
-      // either the body already parsed would lift it for one revision and not the other.
       let response: Response | undefined;
       let place: { release: () => void } | null = null;
       /** A listen refused in this route's own words, its line `refused` with the code that says why. */
@@ -1260,6 +1252,14 @@ export function createMcpApp(deps: McpDeps): Hono {
         finish("refused", code);
         return refusal;
       };
+      // Which revision family the request speaks, by the SDK's own rule (SMD-4345). A well-formed 2025-era
+      // request (no envelope, no 2026-07-28 header) stays on the 2025-era transport, as every request did. One
+      // carrying the 2026-07-28 envelope goes to the SDK's handler. So does whatever the rule cannot place: a
+      // request that mixes the two (a 2026-07-28 header on a 2025-era body, or the reverse), a body that is JSON
+      // and no JSON-RPC message, and a body past the SDK's 4 MiB bound. The handler refuses each in its own
+      // words, where the transport's differed or it served the request; the SDK asks that its rule's `false` go
+      // to the handler and never to a 2025-era one. Each path reads the body itself, so the bound is one: handing
+      // either the body already parsed would lift it for one revision and not the other.
       if (await isLegacyRequest(request)) {
         const transport = new WebStandardStreamableHTTPServerTransport();
         await build("legacy").connect(transport);
@@ -1277,7 +1277,7 @@ export function createMcpApp(deps: McpDeps): Hono {
         // (found in review). A place taken for a request the handler then refuses is given straight back.
         if (listen && request.headers.get("mcp-method") === "subscriptions/listen") {
           // A token whose grant this server knows as listed, ended at the authorization server (SMD-4493, decision
-          // 5): refused before a place is asked for, so that a refused client's further asks hold none of its
+          // 5): refused before a place is taken, so that a refused client's further asks hold none of its
           // name's places. What knows a grant as listed is the pass's (`listen.listed`); until one says so, none is.
           // It is asked once more where the stream would be held (below): the handler's answer is awaited between the two.
           if (standing.grant !== undefined && listen.listed(standing.grant)) return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
@@ -1316,15 +1316,16 @@ export function createMcpApp(deps: McpDeps): Hono {
         // What the handler answered in one piece is no stream to hold: it refused the listen in its own words.
         if (!/^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "")) release();
         else {
-          // A listen stream, held open from here. Its request is answered once the stream is: the line is written
-          // now, `ok`, its `ms` the time to open it, so the log shows the stream as it opens and the request's
-          // duration is a request's. Its end is no request's end: a client that closes it has not abandoned a call,
-          // and one open after ten minutes has not stalled. It writes a record of its own (holdStream; SMD-4459).
-          // The SDK keeps the stream alive, a comment every 15 s.
+          // A listen stream, held open from here, unless its grant is by now known as listed (the first lines below).
+          // Its request is answered once the stream is: the line is written now, `ok`, its `ms` the time to open it,
+          // so the log shows the stream as it opens and the request's duration is a request's. Its end is no
+          // request's end: a client that closes it has not abandoned a call, and one open after ten minutes has not
+          // stalled. It writes a record of its own (holdStream; SMD-4459). The SDK keeps the stream alive, a comment
+          // every 15 s.
           let ends: ReturnType<typeof holdStream> | undefined;
           let tap: ReturnType<typeof tapped> | undefined;
           try {
-            // Its grant learned as listed while the handler was answering, after the refusal's check: what ended
+            // Its grant learned as listed while the handler was answering, after the first asking: what ended
             // that grant's streams found none of this one. Asked again here, in the turn the stream would be held,
             // nothing awaited between this and the holding, and refused as the first asking refuses: the place given
             // back, the handler's stream cancelled, which tears down its side as a client's leaving does, and no
