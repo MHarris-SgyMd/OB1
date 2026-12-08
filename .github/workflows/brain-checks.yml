@@ -4695,20 +4695,21 @@ jobs:
 
       # SMD-4886: the typed-decision tier's image, which no job built. A
       # jev/Dockerfile that no longer builds fails here, and so does a module
-      # serve.ts imports that the image does not copy, or a package its
-      # lockfile does not install: the build's resolve step names either. Not
-      # when an operator brings the jev profile up.
+      # serve.ts imports, itself or through another, that the image lacks,
+      # or a package its lockfile does not install: the build's resolve step
+      # names either. Not when an operator brings the jev profile up.
       # Then the image is run as far as it goes with no network and no model
       # (606 MB, fetched on a first start):
       # - its entry point, told to fetch nothing, runs to its look for the
-      #   model's files and refuses, exit 1, naming the first it lacks. So
+      #   model's files and refuses, exit 1, naming a file it lacks. So
       #   every module it imports at its start loads in the image, as the
       #   image's user. The refusal's words are jev/fetch-model.ts's, and no
       #   suite reads them for a file that is missing: this step does;
       # - the two packages the engine imports once the model is there load,
       #   and onnxruntime-node's native binding with them, the CPU provider
       #   among its backends. The resolve step cannot see the binding, which
-      #   is required by a computed path; the binding has no musl build.
+      #   is required by a computed path and has no musl build: only a load
+      #   shows that it is there and fits the image.
       # Not run: the fetch, the model's load, a decision and the healthcheck.
       # The image's name is compose's own for a service that names none.
       - name: The typed-decision tier's image builds, and runs as far as its model
