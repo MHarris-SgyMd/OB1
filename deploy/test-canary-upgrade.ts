@@ -825,7 +825,7 @@ T(async () => {
 });
 T(async () => {
   const r = await refused("canary.sh cannot name the canary", { names: "fails" }, ["9ba376633"], "canary.sh could not name the canary");
-  ok(r.out.includes("no configuration file provided"), "canary.sh's own reason is above it");
+  ok(r.out.includes("could not read stable's project from") && r.out.includes("config --quiet` to see compose's reason") && !r.out.includes("no configuration file provided"), "canary.sh's own reason is above it, naming the command that shows compose's, and none of compose's words (SMD-3033)");
 });
 T(async () => {
   const r = await refused("the remote cannot be fetched", { fetch: "fails" }, ["9ba376633"], "origin could not be fetched (git's reason above)");
