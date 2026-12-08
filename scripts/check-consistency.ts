@@ -702,18 +702,19 @@
  *      non-probes what it passes, its file probes which files it reads and
  *      as what, a two-line probe the line it reports, and a long line of
  *      prefixes that the shell reader stays linear
- *  60. a container's Bun does not auto-install (SMD-4872): each tracked
- *      Dockerfile that names oven/bun has `ENV BUN_OPTIONS=--no-install`, as
- *      written, as the first line under its last FROM, and names the
- *      variable on no other line; each service of a tracked compose file
- *      whose image names oven/bun has `BUN_OPTIONS: --no-install` in its
- *      environment, and no compose file writes the variable another way.
- *      Bun reads it as arguments ahead of its own, in every process that
- *      gets the container's environment. One written form for each kind of
- *      file, and no Dockerfile parsed. Not held: a process a program starts
- *      with an environment of its own making, an image that gets Bun with
- *      no line naming oven/bun, and a `run` of the stock image from a
- *      script or a workflow
+ *  60. a container's Bun does not auto-install (SMD-4872): each Dockerfile
+ *      git tracks or would track that names oven/bun has
+ *      `ENV BUN_OPTIONS=--no-install`, as written, as the first line under
+ *      its last FROM, and names the variable on no other line; each service
+ *      of such a compose file whose image names oven/bun has
+ *      `BUN_OPTIONS: --no-install` in its environment, and no compose file
+ *      writes the variable another way. Bun reads it as arguments ahead of
+ *      its own, in every process that gets the container's environment. One
+ *      written form for each kind of file, and no Dockerfile parsed. Not
+ *      held: a process a program starts with an environment of its own
+ *      making, an image that gets Bun with no line naming oven/bun, and a
+ *      `run` of the stock image from a script or a workflow; its comment
+ *      lists what else it leaves, each item weighed (SMD-4887)
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -13050,8 +13051,8 @@ checkIgnoreExceptions();
 // words, and review pass 1 built files it read otherwise than Docker or Bun
 // does: an ENV line in a heredoc's body, one a continued RUN swallows past a
 // blank line, a `FROM 0`, a quoted word after the flag that Bun glues to it.
-//  - A tracked Dockerfile (a file named as one that begins with ARG or FROM)
-//    with a line that names oven/bun and is no comment:
+//  - A Dockerfile git tracks or would track (a file named as one that begins
+//    with ARG or FROM) with a line that names oven/bun and is no comment:
 //    the first line under its last FROM that is neither blank nor a comment
 //    is `ENV BUN_OPTIONS=--no-install`, as written, and no other line but a
 //    comment names the variable. So no instruction between the FROM and the
@@ -13061,7 +13062,8 @@ checkIgnoreExceptions();
 //    the failure says which line was taken. A file whose last stage is
 //    another image's, an earlier one Bun's, is asked for the line too; it
 //    costs nothing there.
-//  - A tracked compose file: each service whose image names oven/bun has
+//  - A compose file git tracks or would track, an overlay
+//    (compose.<name>.yaml) too: each service whose image names oven/bun has
 //    `BUN_OPTIONS: --no-install` in its environment; every line that names
 //    the variable and is no comment is that entry, as written, so no service
 //    replaces what its image sets; and a file with such a service has no
@@ -13070,27 +13072,60 @@ checkIgnoreExceptions();
 // A process a program starts with an environment of its own making is that
 // program's to hold: the import runner's emitters get the variable from
 // EMITTER_ENV. A second flag for one image goes on its command, and one for
-// every image into NO_INSTALL_ENV here. Not read:
+// every image into NO_INSTALL_ENV here.
+//
+// What this leaves was weighed item by item (SMD-4887). Three items were
+// closed. The files read were the tracked ones, and are those git tracks or
+// would track: a new Dockerfile is read before its `git add`, as checks 42
+// and 54 read their files. No probe held which names are read, so a reading
+// of compose.yaml alone passed: a probe now lists a scratch repository's
+// files, an overlay and an ignored file among them. And a file with no FROM
+// line was told to put the line under a FROM it lacks: it is told it has
+// none. The rest is left as it is, each item accepted: the check is held to
+// a mistake, not to a file written against it. Not read:
 //  - an image that gets Bun with no line naming oven/bun, a Dockerfile under
 //    a name that holds neither Dockerfile nor Containerfile, or inline in a
 //    compose file, one that begins with neither ARG nor FROM (a template),
-//    and a stage a build names as its target other than the last;
+//    and a stage a build names as its target other than the last (no
+//    tracked build names one, as this is written);
 //  - a file written to be read otherwise than it looks: a line that begins
 //    FROM in a body with the line under it, a first FROM or ARG parted from
 //    its words by a continued line, the variable's name split across a
 //    continued line or made from an ARG, a tag on an environment spelled
-//    another way (a quoted key, an anchor before it, the tag on its own line);
+//    another way (a quoted key, an anchor before it, the tag on its own
+//    line, the tag reached through an anchor);
 //  - a command that clears its own environment (`env -i bun`);
 //  - an image a compose file names by a variable with no default that names
 //    oven/bun, a compose `extends`, `include` or env_file, and an overlay
 //    that resets the environment of a service another file defines;
-//  - a `run` of the stock image written in a script or a workflow.
+//  - a `run` of the stock image written in a script or a workflow. Three
+//    eval scripts' headers showed one from /repo, where no bunfig.toml is,
+//    and now give it the variable; nothing holds that they do.
+// Held by less than it may look:
+//  - that Bun reads the variable so is held by one CI step, on the server's
+//    image (brain-checks.yml); the other images are held by the line alone;
+//  - a file that is no Dockerfile, named as one, that begins `from …` or
+//    `arg …` and names oven/bun (a script, a note) fails, and the message
+//    says to rename it.
+// Two remedies were weighed and not taken. The line under every FROM, not
+// the last alone: a line that begins FROM in a body would then add a demand
+// where it now moves the one, which closes that shape and neither a
+// continued FROM nor a made name, for one more line in each of seven
+// install stages. A wider pattern for a tagged environment: it closes the
+// spellings it lists and no others. A new reading here is taken from a
+// measured table of how the builder, compose or Bun reads the file: of the
+// rules SMD-4872 added by reasoning, two were refuted by its next review.
 const NO_INSTALL_ENV = "ENV BUN_OPTIONS=--no-install";
 const NO_INSTALL_ENTRY = "BUN_OPTIONS: --no-install";
 /** A line or an image reference that names oven/bun, and no longer name that begins so. */
 const NAMES_BUN = /oven\/bun(?![\w-])/;
-/** Whether check 60 takes a tracked path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read only if it begins as a Dockerfile does (bunDockerfileProblem): a script named for Dockerfiles is none. */
+/** Whether check 60 takes a path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read only if it begins as a Dockerfile does (bunDockerfileProblem): a script named for Dockerfiles is none. */
 const isBunDockerfileName = (rel: string): boolean => /(?:dockerfile|containerfile)/i.test(posix.basename(rel)) && !/\.(?:md|dockerignore)$/i.test(rel);
+/** The files check 60 reads under a root, each as a Dockerfile or as a compose file by its name, in name order: those git tracks there or would track (an untracked file it does not ignore), so a new one is read before its `git add` (SMD-4887). A name taken for a Dockerfile's is not read as a compose file's, which is any COMPOSE_FILE takes: an overlay's (compose.<name>.yaml) too. */
+function bunContainerFiles(root: string, env: Record<string, string | undefined> = process.env): [rel: string, kind: "dockerfile" | "compose"][] {
+  const names = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, env, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean).sort();
+  return names.flatMap((rel): [string, "dockerfile" | "compose"][] => (isBunDockerfileName(rel) ? [[rel, "dockerfile"]] : COMPOSE_FILE.test(posix.basename(rel)) ? [[rel, "compose"]] : []));
+}
 /** Whether the builder trims a character off a line's ends: the white space Go counts as such, which is JavaScript's and U+0085 but no U+FEFF, so one after a value stays in it. */
 const isBuilderSpace = (c: string): boolean => c !== "\uFEFF" && /[\s\u0085]/.test(c);
 /** A Dockerfile's lines as the builder trims them (measured on podman's and on BuildKit, review passes 3 and 4): a U+FEFF at the file's start goes, and each line loses at its ends the white space isBuilderSpace names. A loop and no pattern: a pattern's trim of a line's end stops, in silence, at the engine's limit on a long run of blanks inside the line. */
@@ -13114,8 +13149,10 @@ function bunDockerfileProblem(text: string): { namesBun: boolean; problem: strin
   if (begins === undefined || !/^(?:ARG|FROM)\s/i.test(begins) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
   const from = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
   const under = lines.slice(from + 1).find((l) => l !== "" && isNoComment(l));
-  if (from < 0 || under !== NO_INSTALL_ENV)
-    return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is ${from < 0 ? "none" : `line ${from + 1} (\`${shownLine(lines[from])}\`)`}, under which the first line is ${under === undefined || from < 0 ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  // No FROM line: it begins with ARG, then, and builds no image, so "put that line under its last FROM" is advice no such file can take (SMD-4887).
+  if (from < 0) return { namesBun: true, problem: `names oven/bun and begins with ARG, as a Dockerfile does, and no line of it begins FROM, so it builds no image as it is and \`${NO_INSTALL_ENV}\` has no place in it — a Dockerfile gets its FROM, and that line as the first under the last one: ${BUN_FETCHES}. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  if (under !== NO_INSTALL_ENV)
+    return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is line ${from + 1} (\`${shownLine(lines[from])}\`), under which the first line is ${under === undefined ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
   const named = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS")).length;
   if (named !== 1) return { namesBun: true, problem: `names BUN_OPTIONS on ${named} lines that are not comments, where the one under its last FROM is all that is read and a later one could replace it — leave that one line; a second flag for one image goes on its command, and one for every image into NO_INSTALL_ENV in ${SELF}` };
   return { namesBun: true, problem: null };
@@ -13157,7 +13194,7 @@ function checkContainerBunInstall() {
     ["Bun's in an earlier stage, the last built on it by its number: asked too", "FROM oven/bun:1\nRUN true\nFROM 0\nCMD [\"bun\"]\n", true, `${FIRST} \`CMD ["bun"]\``],
     ["Bun's named by an ARG's default alone, the ARG in lower case", `arg BASE=oven/bun:1\nFROM \${BASE}\nCMD ["bun"]\n`, true, FIRST],
     ["the line with a U+FEFF after it, which Docker keeps in the value: a character outside printable ASCII is shown by its number, in the FROM line too", `FROM oven/bun:1 AS caf\u00E9\n${NO_INSTALL_ENV}\uFEFF\n`, true, `line 1 (\`FROM oven/bun:1 AS caf\\u00e9\`), ${FIRST} \`${NO_INSTALL_ENV}\\ufeff\``],
-    ["…in a file with no FROM at all", "ARG BASE=oven/bun:1\n", true, `${FIRST} none`],
+    ["…in a file with no FROM at all, which is told so and not where to put the line", "ARG BASE=oven/bun:1\n", true, "and no line of it begins FROM, so it builds no image as it is"],
     ["a script named for Dockerfiles that quotes an image begins as none, and is none", `#!/usr/bin/env bun\n// reads each FROM\nconst image = "oven/bun:1";\nFROM x\n`, false, null],
     ["an image that is not Bun's, a longer name that begins as Bun's, and Bun's in a comment alone", "# once FROM oven/bun:1\nFROM docker.io/library/alpine:3 AS a\nFROM example/oven/bunny:1 AS b\nFROM example/oven/bun-x:1\n", false, null],
   ];
@@ -13186,15 +13223,33 @@ function checkContainerBunInstall() {
   const wrongComposes = composes.map(([why, yaml, stock, says]) => { let doc: unknown; try { doc = Bun.YAML.parse(yaml); } catch (e) { doc = `unparsed: ${(e as Error).message}`; } return { why, stock, says, got: bunComposeProblems(yaml, doc) }; })
     .filter((c) => JSON.stringify(c.got.stock) !== JSON.stringify(c.stock) || c.got.problems.length !== c.says.length || c.says.some((s, i) => !c.got.problems[i].includes(s))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongComposes.length) fail(SELF, `check 60 no longer reads its compose probes as written: ${JSON.stringify(wrongComposes)} — each case's why says what it holds (SMD-4872)`);
-  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean);
+  // The files read, in a scratch repository with a home of its own: a file git tracks and one it would track are read, an ignored one is not, an overlay's name is a compose file's, and a name that is both a Dockerfile's and a compose file's is a Dockerfile's (SMD-4887). The variables by which git finds a repository are kept from its commands, as `git rev-parse --local-env-vars` names them: a hook sets GIT_DIR and GIT_INDEX_FILE, which would turn the `add` here on the caller's index.
+  const scratch = mkdtempSync(join(tmpdir(), "ob1-check60-"));
+  try {
+    const repo = join(scratch, "repo"), home = join(scratch, "home");
+    for (const rel of [".gitignore", "kept/Dockerfile", "kept/compose.yaml", "kept/compose.extra.yaml", "kept/docker-compose.yml", "kept/compose.Dockerfile.yaml", "kept/notes.yaml", "new/x.Dockerfile", "new/compose.late.yaml", "out/Dockerfile", "out/compose.yaml"]) {
+      mkdirSync(dirname(join(repo, rel)), { recursive: true });
+      writeFileSync(join(repo, rel), rel === ".gitignore" ? "out/\n" : "");
+    }
+    mkdirSync(home);
+    writeFileSync(join(home, ".gitconfig"), "");
+    const own = new Set(execFileSync("git", ["rev-parse", "--local-env-vars"], { cwd: scratch, encoding: "utf8" }).split("\n").filter(Boolean));
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !own.has(k))), HOME: home, XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
+    for (const args of [["init", "-q"], ["add", "--", ".gitignore", "kept"]]) execFileSync("git", args, { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+    const read = bunContainerFiles(repo, env).map(([rel, kind]) => `${rel}: ${kind}`);
+    const want = ["kept/Dockerfile: dockerfile", "kept/compose.Dockerfile.yaml: dockerfile", "kept/compose.extra.yaml: compose", "kept/compose.yaml: compose", "kept/docker-compose.yml: compose", "new/compose.late.yaml: compose", "new/x.Dockerfile: dockerfile"];
+    if (JSON.stringify(read) !== JSON.stringify(want)) fail(SELF, `check 60 no longer lists a scratch repository's files as written: it read ${JSON.stringify(read)}, not ${JSON.stringify(want)} — kept/ is tracked there, new/ is not yet, out/ is ignored, compose.extra.yaml and compose.late.yaml are overlays, and a name that holds Dockerfile is a Dockerfile's first (SMD-4887)`);
+  } catch (e) {
+    fail(SELF, `check 60 could not list a scratch repository's files — ${(e as Error).message.split("\n")[0]} — so nothing holds which files it reads (SMD-4887)`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
   const text = (rel: string) => (statSync(join(ROOT, rel), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(ROOT, rel), "utf8") : null);
   const onBun: string[] = [], stock: string[] = [];
-  for (const rel of tracked) {
-    const isDockerfile = isBunDockerfileName(rel);
-    if (!isDockerfile && !COMPOSE_FILE.test(posix.basename(rel))) continue;
+  for (const [rel, kind] of bunContainerFiles(ROOT)) {
     const t = text(rel);
     if (t === null) continue;
-    if (isDockerfile) {
+    if (kind === "dockerfile") {
       const read = bunDockerfileProblem(t);
       if (read.namesBun) onBun.push(rel);
       if (read.problem) fail(rel, `${read.problem} (check 60, SMD-4872)`);
