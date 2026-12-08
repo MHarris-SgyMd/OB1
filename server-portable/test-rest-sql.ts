@@ -4654,7 +4654,7 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   assert(lapsed.length === 0, `every refusal that stays still refuses a capture-only key: the actor and trust keys, client_key, source, type and the ticket keys (${lapsed.map(([m]) => Object.keys(m)[0]).join(", ") || `${stay.length} keys`})`);
 }
 
-console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD-3320 PR 3): it lists the window and its own key's earlier reports, asks the model, captures its report through capture_thought — kind audit_report, the brain key's own thought, trust agent — and pages Slack on a critical finding; its own reports are no corpus and the newest is the previous audit, another key's thought claiming the kind is audited and no prior; a dry run and a read endpoint key store nothing; a read brain key's capture is refused and said; findings are capped and fitted to capture's 32 KiB, the minor dropped first; a model's NUL is no refused capture; the fixed Referer; BRAIN_URL unset said");
+console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD-3320 PR 3): it lists the window and its own key's earlier reports, asks the model, captures its report through capture_thought — kind audit_report, the brain key's own thought, trust agent — and pages Slack on a critical finding; its own reports are no corpus and the newest is the previous audit, another key's thought claiming the kind is audited and no prior; a dry run and a read endpoint key store nothing; a read or capture brain key is refused before the model; a store refused, unanswered, or answered by a gateway is said as it is; findings are capped and fitted to capture's 32 KiB, the minor dropped first; a model's NUL is no refused capture; the fixed Referer; BRAIN_URL unset said");
 {
   const ENDPOINT_KEY = "auditor-endpoint-raw";
   const PEEK_KEY = "auditor-peek-raw";
@@ -4684,13 +4684,24 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
       posted.push(JSON.parse(String(init?.body ?? "{}")));
       return Response.json({ ok: true });
     }
-    // A capture the brain refuses, as an embedding provider's refusal would (review pass 2's page-before-store case).
+    const listed = url.startsWith(`${API}/v1/thoughts?`), byActor = listed && new URL(url).searchParams.has("actor");
     // An empty window: this database holds future-dated thoughts, which every window reaches, so the window's list is answered empty here.
-    if (emptyWindow && url.startsWith(`${API}/v1/thoughts?`) && !new URL(url).searchParams.has("actor")) return Response.json({ thoughts: [] });
-    if (captureRefused && url === `${API}/v1/thoughts` && (input instanceof Request ? input.method : init?.method ?? "GET") === "POST") return Response.json({ code: "STORE_UNAVAILABLE", retryable: true }, { status: 503 });
+    if (emptyWindow && listed && !byActor) return Response.json({ thoughts: [] });
+    // A window of nothing but fragments, page after page (review pass 3: the page bound, not the cap, ended the read).
+    if (fragmentWindow && listed && !byActor) return Response.json({ thoughts: Array.from({ length: 1000 }, (_, i) => ({ id: crypto.randomUUID(), content: "a fragment", metadata: { type: "fragment" }, created_at: new Date(Date.UTC(2026, 0, 1) - i * 1000).toISOString() })), cursor: "more" });
+    // A key that writes much else: its newest thoughts hold no report (review pass 3: such a report said "First audit run").
+    if (priorsCrowded && byActor) return Response.json({ thoughts: Array.from({ length: 100 }, () => ({ id: crypto.randomUUID(), content: "not a report", metadata: { type: "observation" }, created_at: "2026-01-01T00:00:00.000Z" })), cursor: "more" });
+    const capture = url === `${API}/v1/thoughts` && (input instanceof Request ? input.method : init?.method ?? "GET") === "POST";
+    // A capture the brain refuses with its own code (its database away): the report was not stored.
+    if (captureRefused && capture) return Response.json({ code: "STORE_UNAVAILABLE", retryable: true }, { status: 503 });
+    // A capture that lands, answered by a gateway's 502 (the core gone after its commit): the report may have been stored.
+    if (captureLanded && capture) { await before(input as RequestInfo, init); return new Response("<html>502 Bad Gateway</html>", { status: 502, headers: { "content-type": "text/html" } }); }
+    // A capture that gets no answer at all.
+    if (captureUnanswered && capture) throw new TypeError("fetch failed");
     return before(input as RequestInfo, init);
   }) as typeof fetch;
-  let slackRefuses = false, captureRefused = false, emptyWindow = false;
+  let slackRefuses = false, captureRefused = false, captureLanded = false, captureUnanswered = false, emptyWindow = false, fragmentWindow = false, priorsCrowded = false;
+  const reportCount = async () => Number(((await sql`SELECT count(*)::int AS n FROM thoughts WHERE metadata->>'kind' = 'audit_report'`) as { n: number }[])[0].n);
   const audit = async (body: Record<string, unknown> | string, key = ENDPOINT_KEY, method = "POST") => {
     const r = await auditor.fetch(new Request("http://auditor.test/", { method, headers: { "x-brain-key": key, "content-type": "application/json" }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}) }));
     const text = await r.text();
@@ -4756,6 +4767,24 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     process.env.BRAIN_KEY = KEYS.writer;
     assert(readOnly.status === 500 && /BRAIN_KEY is read-scoped/.test(String(readOnly.body.error)) && !String(readOnly.body.error).includes(KEYS.reader) && asked.length === askedBeforeRead && posted.length === pagedBefore,
       `with a read-scoped brain key a real run is refused before the model or Slack, and the answer says why without the key (${readOnly.status} ${String(readOnly.body.error)})`);
+    // A capture-scoped brain key can't read the window: refused before the model, a dry run's included (review pass 3).
+    process.env.BRAIN_KEY = KEYS.hook;
+    const captureKey = await audit({ days: 30, dry_run: true });
+    process.env.BRAIN_KEY = KEYS.writer;
+    assert(captureKey.status === 500 && /BRAIN_KEY is capture-scoped: the audit reads the window through list_thoughts/.test(String(captureKey.body.error)) && asked.length === askedBeforeRead,
+      `a capture-scoped brain key is refused before the model, its dry run too, and told it can't read (${captureKey.status} ${String(captureKey.body.error)})`);
+    // A store that landed behind a gateway's 502, and one that got no answer: either may have been stored (review pass 3).
+    const reportsBefore = await reportCount();
+    captureLanded = true;
+    const landed = await audit({ days: 30, post_to_slack: false });
+    captureLanded = false;
+    const landedCount = await reportCount();
+    captureUnanswered = true;
+    const lost = await audit({ days: 30, post_to_slack: false });
+    captureUnanswered = false;
+    assert(landed.status === 500 && /^audit_report capture: HTTP 502: the report may not have been stored$/.test(String(landed.body.error)) && landedCount === reportsBefore + 1
+        && lost.status === 500 && /^capture_thought: the brain's REST core at BRAIN_URL \(not shown\) did not answer \(TypeError\): the report may not have been stored$/.test(String(lost.body.error)) && await reportCount() === landedCount,
+      `a store answered by a gateway, which landed, and one with no answer are each said as "may not have been stored" (${landed.status} ${String(landed.body.error)}; ${lost.status} ${String(lost.body.error)}; reports ${reportsBefore} -> ${landedCount})`);
     // A store the brain refuses still pages the critical finding first (review pass 1), and says the report was not stored.
     captureRefused = true;
     const refusedStore = await audit({ days: 30 });
@@ -4776,24 +4805,45 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
       `an unreachable brain names the call that got no answer, not the URL (${away.status} ${String(away.body.error)})`);
     // POST alone, and a body that is a JSON object with flags of their type (review pass 2: a GET or a typo ran a real audit).
     const storedBefore = ((await rest("GET", `/v1/thoughts?actor=writer&limit=1`, undefined, KEYS.reader)).body as { thoughts?: { id: string }[] }).thoughts?.[0]?.id;
-    const shapes = [await audit({}, ENDPOINT_KEY, "GET"), await audit('{"days": 30, "dry_run": true,}'), await audit("null"), await audit({ post_to_slack: "false" }), await audit({ dry_run: "yes" })];
+    const shapes = [await audit({}, ENDPOINT_KEY, "GET"), await audit('{"days": 30, "dry_run": true,}'), await audit("null"), await audit({ post_to_slack: "false" }), await audit({ dry_run: "yes" }), await audit({ dryRun: true, post_to_slack: false })];
     const storedAfter = ((await rest("GET", `/v1/thoughts?actor=writer&limit=1`, undefined, KEYS.reader)).body as { thoughts?: { id: string }[] }).thoughts?.[0]?.id;
     assert(shapes[0].status === 405 && shapes.slice(1).every((s) => s.status === 400) && storedAfter === storedBefore,
-      `a GET is a 405, and a body that does not parse, is no object, or holds a flag that is no boolean is a 400, nothing stored (${shapes.map((s) => s.status).join(", ")})`);
+      `a GET is a 405, and a body that does not parse, is no object, holds a flag that is no boolean or a key it doesn't know is a 400, nothing stored (${shapes.map((s) => s.status).join(", ")}; ${String(shapes.at(-1)?.body.error)})`);
     // A finding naming a thought outside the corpus is dropped (review pass 2: a prior report's id, or one the model made).
     answer = { findings: [{ severity: "moderate", category: "gap", rule_violated: null, thought_ids: [priorId], description: "names a prior report", suggested_remediation: "none" }], slack_summary: "" };
     const outside = await audit({ days: 30, dry_run: true });
     assert(outside.status === 200 && outside.body.finding_count === 0, `a finding whose only ids are outside the corpus is dropped (${outside.status} ${String(outside.body.finding_count)})`);
     // An empty window: a baseline report stored, the model not asked, chained to the last report (review pass 2: untested).
     const askedBeforeEmpty = asked.length;
+    const [{ id: newestReport }] = (await sql`SELECT id::text AS id FROM thoughts WHERE metadata->>'kind' = 'audit_report' AND metadata->>'actor_name' = 'writer' ORDER BY created_at DESC LIMIT 1`) as { id: string }[];
     emptyWindow = true;
     const empty = await audit({ days: 30 });
     emptyWindow = false;
     const emptyMeta = empty.status === 200 ? await metaOf(String(empty.body.stored_id)) : {};
     const emptyText = empty.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(empty.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
     assert(empty.status === 200 && empty.body.baseline === true && empty.body.finding_count === 0 && UUID_RE.test(String(empty.body.stored_id)) && asked.length === askedBeforeEmpty
-        && emptyMeta.kind === "audit_report" && emptyMeta.audit_thought_count === 0 && UUID_RE.test(String(emptyMeta.previous_audit_id)) && /Audit skipped LLM call/.test(emptyText),
+        && emptyMeta.kind === "audit_report" && emptyMeta.audit_thought_count === 0 && emptyMeta.previous_audit_id === newestReport && /Audit skipped LLM call/.test(emptyText) && /Brain looks clean/.test(emptyText),
       `an empty window stores a baseline report chained to the last, the model not asked (${empty.status} ${JSON.stringify(empty.body).slice(0, 140)}; ${JSON.stringify(emptyMeta).slice(0, 140)})`);
+    // A window of nothing but fragments past the page bound: the report says it kept none of what it read, not that the brain is clean.
+    fragmentWindow = true;
+    const fragments = await audit({ days: 30 });
+    fragmentWindow = false;
+    const fragmentsMeta = fragments.status === 200 ? await metaOf(String(fragments.body.stored_id)) : {};
+    const fragmentsText = fragments.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(fragments.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
+    assert(fragments.status === 200 && asked.length === askedBeforeEmpty && fragmentsMeta.audit_thought_count === 0 && typeof fragmentsMeta.audit_read_from === "string"
+        && /Read 50000 thoughts, back to .*, and kept none/.test(fragmentsText) && !/Brain looks clean/.test(fragmentsText),
+      `a window of nothing but fragments past the page bound: the report says it read 50,000 and kept none, never that the brain is clean (${fragments.status}; ${fragmentsText.slice(0, 300)})`);
+    // A key whose newest thoughts hold no report: the report starts a new chain, not "First audit run"; a finding's ids lower case, each once.
+    answer = { findings: [{ severity: "moderate", category: "gap", rule_violated: null, thought_ids: [seenId.toUpperCase(), seenId, seenId.toUpperCase()], description: "one thought named three ways", suggested_remediation: "none" }], slack_summary: "" };
+    priorsCrowded = true;
+    const crowded = await audit({ days: 30, post_to_slack: false });
+    priorsCrowded = false;
+    const crowdedMeta = crowded.status === 200 ? await metaOf(String(crowded.body.stored_id)) : {};
+    const crowdedText = crowded.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(crowded.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
+    const crowdedIds = ((crowdedMeta.findings as { thought_ids?: string[] }[] | undefined)?.[0]?.thought_ids) ?? [];
+    assert(crowded.status === 200 && crowdedMeta.previous_audit_id === null && /No earlier report among this key's 1000 newest thoughts: this report starts a new chain/.test(crowdedText) && !/First audit run/.test(crowdedText)
+        && JSON.stringify(crowdedIds) === JSON.stringify([seenId.toLowerCase()]),
+      `a key whose newest thousand thoughts hold no report starts a new chain, said so, and a finding's ids are kept lower case, each once (${crowded.status}; ${JSON.stringify(crowdedIds)}; ${crowdedText.slice(0, 200)})`);
 
     // Inputs the auditor refuses in its own words, and a prior_audit_count of 0 reads one as get_recent_audit_reports did.
     const noDays = await audit({ days: 0 });

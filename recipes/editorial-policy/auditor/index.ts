@@ -97,14 +97,19 @@ function brain(): { call: (name: string, input: Record<string, unknown>) => Prom
       try {
         return await rest.call(name as never, input as never, { key });
       } catch (e) {
-        throw new BrainUnreachable(`${name}: the brain's REST core at BRAIN_URL (not shown) did not answer (${(e as Error).name})`);
+        throw unanswered(`${name}: the brain's REST core at BRAIN_URL (not shown) did not answer (${(e as Error).name})`);
       }
     },
   };
 }
 
-/** A call that got no answer — the core away, refused, the timeout — after which a capture may or may not have landed. */
-class BrainUnreachable extends Error {}
+/**
+ * An error after which a capture may or may not have landed: no answer (the core away, refused, the timeout), or an
+ * answer that is not the core's own. Marked on the error and read by the mark (review pass 3: one long-lived process
+ * read every unanswered store as refused under the `instanceof` check this replaces, for no cause found).
+ */
+const unanswered = (message: string) => Object.assign(new Error(message), { mayHaveLanded: true });
+const mayHaveLanded = (e: unknown) => typeof e === "object" && e !== null && (e as { mayHaveLanded?: unknown }).mayHaveLanded === true;
 
 /** A refusal's words for an error: its status, code and problem, never a key. */
 const refused = (what: string, a: Answer) => {
@@ -201,7 +206,7 @@ const CORPUS_PAGES_MAX = 50;
  * thought read when the window held more than it audits (review pass 2: the cap counted the thoughts left out, so a
  * thousand fresh fragments emptied the audit).
  */
-async function fetchAuditCorpus(b: Brain, days: number, me: string): Promise<{ corpus: Thought[]; readFrom: string | null }> {
+async function fetchAuditCorpus(b: Brain, days: number, me: string): Promise<{ corpus: Thought[]; readFrom: string | null; read: number; pagesRanOut: boolean }> {
   const max = corpusMax();
   const kept = (got: Thought[]) => got.filter((t) => !leftOut(t, me));
   const { thoughts, whole } = await listPages(b, { days, sort: "newest", limit: 1000 }, CORPUS_PAGES_MAX, (got) => kept(got).length >= max);
@@ -210,17 +215,18 @@ async function fetchAuditCorpus(b: Brain, days: number, me: string): Promise<{ c
   const cut = !whole || keep.length > max;
   // The oldest thought audited, or, with none kept, the oldest read.
   const oldest = corpus.at(-1) ?? thoughts.at(-1);
-  return { corpus: [...corpus].reverse(), readFrom: cut ? (oldest?.created_at ?? null) : null };
+  // CORPUS_PAGES_MAX, not the cap, ended a read that kept fewer than the cap (review pass 3: the log blamed the cap).
+  return { corpus: [...corpus].reverse(), readFrom: cut ? (oldest?.created_at ?? null) : null, read: thoughts.length, pagesRanOut: !whole && keep.length < max };
 }
 
 /** This key's last `limit` reports, the newest first: its own thoughts of kind audit_report (list_thoughts' actor filter). */
-async function fetchPriorAudits(b: Brain, limit: number, me: string): Promise<PriorAudit[]> {
+async function fetchPriorAudits(b: Brain, limit: number, me: string): Promise<{ reports: PriorAudit[]; read: number; whole: boolean }> {
   const own = (got: Thought[]) => got.filter((t) => isOwnReport(t, me));
   const { thoughts, whole } = await listPages(b, { actor: me, days: PRIOR_WINDOW_DAYS, sort: "newest", limit: 100 }, 10, (got) => own(got).length >= limit);
   const found = own(thoughts).slice(0, limit);
   // A key that writes much else (a shared key) can push its last report past this read: said, not silent (review pass 1).
   if (!whole && found.length < limit) console.warn(`auditor found ${found.length} of ${limit} earlier reports among its key's ${thoughts.length} newest thoughts; a key of the auditor's own keeps the chain`);
-  return found;
+  return { reports: found, read: thoughts.length, whole };
 }
 
 // ── Prompt construction ──────────────────────────────────────────────────
@@ -461,9 +467,9 @@ async function callAuditor(
 
     // Filter thought_ids to well-formed UUIDs of thoughts in the corpus. The LLM occasionally
     // truncates or hallucinates IDs, or names a prior report's; bad IDs break the suggested_remediation.
-    const validIds = f.thought_ids.filter(
-      (x: unknown) => typeof x === "string" && UUID_RE.test(x) && corpusIds.has(x.toLowerCase()),
-    );
+    const validIds = [...new Set(f.thought_ids.filter(
+      (x: unknown): x is string => typeof x === "string" && UUID_RE.test(x) && corpusIds.has(x.toLowerCase()),
+    ).map((x) => x.toLowerCase()))];
     const hadIds = f.thought_ids.length > 0;
     if (hadIds && validIds.length === 0) {
       droppedForBadUuid++;
@@ -551,14 +557,14 @@ function buildAuditContent(result: AuditResult): string {
   }
 
   if (result.findings.length === 0) {
-    lines.push("_No findings. Brain looks clean for this window._");
+    lines.push(result.read_from ? "_No findings in the thoughts audited. The window's older thoughts were not read this run._" : "_No findings. Brain looks clean for this window._");
   }
 
   return lines.join("\n").trim();
 }
 
 /** The report's metadata: the counts over every finding, the findings themselves within METADATA_BYTES_MAX — the
- * minor dropped first, then the moderate — with `findings_omitted` saying how many went. The text keeps them all. */
+ * minor dropped first, then the moderate, then the critical — with `findings_omitted` saying how many went. The text keeps them all. */
 function reportMetadata(result: AuditResult): Record<string, unknown> {
   const count = (s: Severity) => result.findings.filter((f) => f.severity === s).length;
   const base = {
@@ -589,8 +595,13 @@ async function storeAuditReport(b: Brain, result: AuditResult): Promise<string> 
   // The window's timestamps are in the text, so two reports are two thoughts.
   const a = await b.call("capture_thought", { content: buildAuditContent(result), source: "auditor-function", trust: "agent", metadata: reportMetadata(result) });
   const id = (a.body as { id?: unknown } | null)?.id;
-  if (!a.ok || typeof id !== "string") throw refused("audit_report capture", a);
-  return id;
+  if (a.ok && typeof id === "string") return id;
+  // The core's own refusal carries its code: that store did not happen. A gateway's 5xx (the core gone after its
+  // commit, a tunnel's timeout) or an answer without an id says nothing of the store (review pass 3: a report that
+  // landed behind a 502 was said not stored, and the rerun stored a second and paged again).
+  const code = (a.body as { code?: unknown } | null)?.code;
+  if (!a.ok && typeof code === "string") throw refused("audit_report capture", a);
+  throw unanswered(refused("audit_report capture", a).message);
 }
 
 // ── Slack ────────────────────────────────────────────────────────────────
@@ -639,6 +650,9 @@ const handler = async (req: Request): Promise<Response> => {
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return reply(400, { error: "the body must be a JSON object, or empty" });
       body = parsed as Record<string, unknown>;
     }
+    // A key it doesn't know is refused: `{"dryRun": true}` ran a real audit (review pass 3).
+    const unknown = Object.keys(body).filter((k) => !BODY_KEYS.includes(k));
+    if (unknown.length) return reply(400, { error: `the body takes ${BODY_KEYS.join(", ")}; not ${unknown.slice(0, 5).map((k) => JSON.stringify(k.slice(0, 40))).join(", ")}` });
     // list_thoughts takes more than 0 and at most 365,000 days: refused here in the auditor's words (review pass 1).
     const days = body.days === undefined ? 30 : body.days;
     if (typeof days !== "number" || !Number.isFinite(days) || days <= 0 || days > 365_000) {
@@ -662,13 +676,22 @@ const handler = async (req: Request): Promise<Response> => {
 
     const b = brain();
     const me = await whoAmI(b);
-    // A brain key that cannot write would pay the model and page Slack, then fail the store, every run (review pass 2).
-    if (!dryRun && me.scope !== "write") {
-      return reply(500, { dry_run: dryRun, error: `BRAIN_KEY is ${me.scope}-scoped: a real run stores its report through capture_thought, which needs a write key (only dry_run is allowed)` });
+    // A brain key that cannot write would pay the model and page Slack, then fail the store, every run (review pass 2);
+    // a capture key can't read the window at all, a dry run's included (review pass 3).
+    if (me.scope === "capture") {
+      return reply(500, { dry_run: dryRun, error: "BRAIN_KEY is capture-scoped: the audit reads the window through list_thoughts, which a capture key can't; it needs a write key" });
     }
-    const { corpus, readFrom } = await fetchAuditCorpus(b, days, me.name);
-    if (readFrom) console.warn(`auditor audits the window's newest ${corpus.length} thoughts, back to ${readFrom}; the older are not audited this run (AUDITOR_CORPUS_MAX)`);
-    const priorAudits = await fetchPriorAudits(b, priorAuditCount, me.name);
+    if (!dryRun && me.scope !== "write") {
+      return reply(500, { dry_run: dryRun, error: `BRAIN_KEY is ${me.scope}-scoped: a real run stores its report through capture_thought, which needs a write key (with this key, only dry_run)` });
+    }
+    const { corpus, readFrom, read, pagesRanOut } = await fetchAuditCorpus(b, days, me.name);
+    if (readFrom) console.warn(`auditor audits the window's newest ${corpus.length} thoughts, back to ${readFrom}; the older are not audited this run (${pagesRanOut ? `the read stops at ${CORPUS_PAGES_MAX * 1000} thoughts, those it leaves out included` : "AUDITOR_CORPUS_MAX"})`);
+    const prior = await fetchPriorAudits(b, priorAuditCount, me.name);
+    const priorAudits = prior.reports;
+    // No earlier report is the first run only where the read was whole (review pass 3: a busy key's report said "First").
+    const noPrior = prior.whole
+      ? "First audit run — no prior audits to chain against. This becomes the baseline."
+      : `No earlier report among this key's ${prior.read} newest thoughts: this report starts a new chain (a key of the auditor's own keeps it).`;
 
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
     const now = new Date().toISOString();
@@ -683,8 +706,9 @@ const handler = async (req: Request): Promise<Response> => {
         policy_version: POLICY_VERSION,
         findings: [],
         slack_summary: "",
-        baseline_note:
-          "No synthesizable thoughts in window. Audit skipped LLM call; storing empty report for time-series continuity (R8.3).",
+        baseline_note: readFrom
+          ? `Read ${read} thoughts, back to ${readFrom}, and kept none: each was of a kind the audit leaves out. The window's older thoughts were not read. Audit skipped LLM call.`
+          : "No synthesizable thoughts in window. Audit skipped LLM call; storing empty report for time-series continuity (R8.3).",
       };
     } else {
       const { findings, slack_summary } = await callAuditor(buildSystemPrompt(), buildUserMessage(corpus, priorAudits, days), new Set(corpus.map((c) => c.id.toLowerCase())));
@@ -695,10 +719,7 @@ const handler = async (req: Request): Promise<Response> => {
         policy_version: POLICY_VERSION,
         findings,
         slack_summary,
-        baseline_note:
-          priorAudits.length === 0
-            ? "First audit run — no prior audits to chain against. This becomes the baseline."
-            : null,
+        baseline_note: priorAudits.length === 0 ? noPrior : null,
       };
     }
     const counts = {
@@ -712,8 +733,8 @@ const handler = async (req: Request): Promise<Response> => {
     // A boolean: the answer's posted_to_slack was the summary's text until SMD-3320 PR 3's suite read it.
     const shouldPostSlack = Boolean(postSlackFlag && !dryRun && counts.critical_count > 0 && result.slack_summary.trim());
 
-    // The page first: the store is a capture, which the brain's embedding provider can refuse, and a critical finding
-    // is paged whatever the store does (review pass 1). Each failure is said in the answer and the log, the other kept.
+    // The page first: the store is a capture, which the brain can refuse (its database away, a 503), and a critical
+    // finding is paged whatever the store does (review pass 1). Each failure is said in the answer and the log, the other kept.
     let slackError: string | null = null;
     if (shouldPostSlack) {
       try {
@@ -730,8 +751,8 @@ const handler = async (req: Request): Promise<Response> => {
         storedId = await storeAuditReport(b, result);
       } catch (e) {
         console.error("auditor error:", e);
-        // No answer at all (the core away, the timeout) may still have stored it: a rerun could store a second.
-        const fate = e instanceof BrainUnreachable ? "the report may not have been stored" : "the report was not stored";
+        // No answer, or no answer of the core's, may still have stored it: a rerun could store a second.
+        const fate = mayHaveLanded(e) ? "the report may not have been stored" : "the report was not stored";
         return reply(500, { ...counts, posted_to_slack: posted, error: `${(e as Error).message}: ${fate}`, ...(slackError ? { slack_error: slackError } : {}) });
       }
     }
@@ -743,6 +764,9 @@ const handler = async (req: Request): Promise<Response> => {
     return reply(500, { error: (err as Error).message });
   }
 };
+
+/** The keys a run's body takes: the schedule's four. */
+const BODY_KEYS = ["days", "post_to_slack", "dry_run", "prior_audit_count"];
 
 /** Every answer of the handler but the gate's: one shape, `ok` from the status, the counts where a run got that far. */
 function reply(status: number, fields: Record<string, unknown>): Response {
