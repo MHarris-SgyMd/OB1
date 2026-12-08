@@ -90,11 +90,11 @@ exit 0
   tree("bare", { "deploy/forwarding.sh": FORWARDING_SH });
   tree("alone", { "deploy/canary.sh": CANARY_SH, "deploy/lib.sh": LIB_SH });
   tree("broken", { "deploy/canary.sh": CANARY_SH, "deploy/lib.sh": LIB_SH, "deploy/forwarding.sh": null });
-  // lib.sh's runtime pick and project read (SMD-4335): canary.sh beside forwarding.sh whole and no lib.sh.
   tree("nolib", { "deploy/canary.sh": CANARY_SH, "deploy/forwarding.sh": FORWARDING_SH });
   tree("brokenlib", { "deploy/canary.sh": CANARY_SH, "deploy/forwarding.sh": FORWARDING_SH, "deploy/lib.sh": null });
-  writeFileSync(join(T, "brokenlib", "deploy", "lib.sh"), `<<<<<<< HEAD\n${readFileSync(LIB_SH, "utf8")}=======\n>>>>>>> theirs\n`);
-  writeFileSync(join(T, "broken", "deploy", "forwarding.sh"), `<<<<<<< HEAD\n${readFileSync(FORWARDING_SH, "utf8")}=======\n>>>>>>> theirs\n`);
+  const conflicted = (from: string) => `<<<<<<< HEAD\n${readFileSync(from, "utf8")}=======\n>>>>>>> theirs\n`;
+  writeFileSync(join(T, "broken", "deploy", "forwarding.sh"), conflicted(FORWARDING_SH));
+  writeFileSync(join(T, "brokenlib", "deploy", "lib.sh"), conflicted(LIB_SH));
   // The stub script: its arguments logged, with what it holds of the working directory's .env; a line on stdout;
   // and the status the file `exit` holds.
   writeFileSync(join(T, "stub", "scripts", "podman-forwarding.ts"), `import { appendFileSync, readFileSync } from "node:fs";
@@ -285,18 +285,18 @@ echo "went on"
   const kept = lines.findIndex((l) => /^unreachable="\$\(grep -v -e '\^OTLP=' -e '\^IMAGE=' -e '\^REACH=' <<<"\$said" \|\| true\)"$/.test(l));
   ok(kept > 0 && lines[kept + 1] === `PROBE_IMAGE="$(sed -n 's/^IMAGE=//p' <<<"$said")"` && lines[kept + 2] === `PROBE_REACH="$(sed -n 's/^REACH=//p' <<<"$said")"` && kept < before, "…the two lines kept for the probe and out of what the canary could not dial, before the up");
 
-  // ── canary.sh, run: without a forwarding.sh beside it that parses, no verb passes ──
+  // ── canary.sh, run: without a forwarding.sh and a lib.sh beside it that parse, no verb passes ──
   const canary = (name: string) => Bun.spawnSync(["bash", join(T, name, "deploy", "canary.sh"), "names"], { cwd, env: env({}), stdout: "pipe", stderr: "pipe" });
   let c = canary("alone");
   ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("deploy/forwarding.sh is not beside canary.sh"), `canary.sh without forwarding.sh beside it is exit 2, saying so (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
   c = canary("broken");
   ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("or this bash cannot parse it") && /forwarding\.sh: line \d+: /.test(c.stderr.toString()), `…and beside one that does not parse it is exit 2 too, bash's own line above its own (${c.exitCode}: ${c.stderr.toString().slice(0, 300)})`);
   c = canary("real");
-  ok(c.exitCode === 2 && !c.stderr.toString().includes("forwarding.sh") && !c.stderr.toString().includes("lib.sh") && c.stderr.toString().includes("no env file at"), `…and with the file whole beside it, it goes on to its own first refusal (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
+  ok(c.exitCode === 2 && !c.stderr.toString().includes("forwarding.sh") && !c.stderr.toString().includes("lib.sh") && c.stderr.toString().includes("no env file at"), `…and with both files whole beside it, it goes on to its own first refusal (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
   c = canary("nolib");
   ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("deploy/lib.sh is not beside canary.sh"), `…and without lib.sh beside it, exit 2, saying so (SMD-4335) (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
   // Under bash 3.2 a `.` of a file it cannot parse ends canary.sh through its EXIT trap with status 0, so the guard's
-  // `bash -n` is what turns a lib.sh with conflict marks into a refusal (review pass 1).
+  // `bash -n` is what turns a lib.sh with conflict marks into a refusal.
   c = canary("brokenlib");
   ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("deploy/lib.sh is not beside canary.sh") && c.stderr.toString().includes("or this bash cannot parse it") && /lib\.sh: line \d+: /.test(c.stderr.toString()), `…and beside one that does not parse, exit 2 too, bash's own line above its own (${c.exitCode}: ${c.stderr.toString().slice(0, 300)})`);
   ok(Bun.spawnSync(["bash", "-n", CANARY_SH]).exitCode === 0 && Bun.spawnSync(["bash", "-n", FORWARDING_SH]).exitCode === 0 && Bun.spawnSync(["bash", "-n", LIB_SH]).exitCode === 0, "the three files parse");

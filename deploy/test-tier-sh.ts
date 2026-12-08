@@ -256,29 +256,34 @@ refused("POSTGRES_PASSWORD in the shell beside --from-env-file", CANARY, /POSTGR
 }
 refused("a project no compose project takes, from the env file", ["--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], new RegExp(`the project \\(COMPOSE_PROJECT_NAME in ${envB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}, or compose\\.yaml's open-brain\\) takes a compose project name \\(lower-case letters, digits, - and _\\): 'Bad Name'`), { STUB_PROJECT: "Bad Name" });
 refused("…and from the shell's COMPOSE_PROJECT_NAME", ["--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], /the project \(COMPOSE_PROJECT_NAME in the shell, which wins over \S+b\.env\) takes a compose project name/, { STUB_PROJECT: "-x", COMPOSE_PROJECT_NAME: "-x" });
-// lib.sh's runtime pick: a --runtime not on PATH, and no --runtime where neither docker nor podman is.
+// lib.sh's runtime pick: a --runtime not on PATH; no --runtime where neither docker nor podman is; and, with no
+// --runtime, the one it picks.
 {
-  const pick = (args: string[], path: string) => Bun.spawnSync(["/bin/bash", TIER_SH, ...args, "--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], { env: { PATH: path, HOME: root }, stdout: "pipe", stderr: "pipe" });
-  let p = pick(["--runtime", "nerdctl"], `${bin}:/usr/bin:/bin`);
-  ok(p.exitCode === 2 && p.stderr.toString() === "--runtime nerdctl is not on PATH.\n", `a --runtime not on PATH: exit 2, saying so (exit ${p.exitCode}: ${p.stderr.toString().trim()})`);
-  const none = join(root, "none");
-  Bun.spawnSync(["mkdir", "-p", none]);
-  for (const tool of ["git", "sed", "dirname", "head", "tr", "mkdir"]) { const at = Bun.which(tool, { PATH: "/usr/bin:/bin" }); if (at) Bun.spawnSync(["ln", "-sf", at, join(none, tool)]); }
-  p = pick([], none);
-  ok(p.exitCode === 2 && p.stderr.toString() === "neither docker nor podman is on PATH.\n", `no --runtime, and neither docker nor podman on PATH: exit 2, saying so (exit ${p.exitCode}: ${p.stderr.toString().trim()})`);
+  const pick = (path: string, args: string[] = [], env: Record<string, string> = {}) => {
+    const p = Bun.spawnSync(["/bin/bash", TIER_SH, ...args, "--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], { env: { PATH: path, HOME: root, ...env }, stdout: "pipe", stderr: "pipe" });
+    return { code: p.exitCode, err: p.stderr.toString() };
+  };
+  // A PATH of its own: the tools named, from /usr/bin and /bin, and the links given.
+  const pathOf = (name: string, tools: string[], links: Record<string, string> = {}) => {
+    const dir = join(root, name);
+    Bun.spawnSync(["mkdir", "-p", dir]);
+    for (const tool of tools) { const at = Bun.which(tool, { PATH: "/usr/bin:/bin" }); if (at) Bun.spawnSync(["ln", "-sf", at, join(dir, tool)]); }
+    for (const [link, to] of Object.entries(links)) Bun.spawnSync(["ln", "-sf", to, join(dir, link)]);
+    return dir;
+  };
+  let p = pick(`${bin}:/usr/bin:/bin`, ["--runtime", "nerdctl"]);
+  ok(p.code === 2 && p.err === "--runtime nerdctl is not on PATH.\n", `a --runtime not on PATH: exit 2, saying so (exit ${p.code}: ${p.err.trim()})`);
+  p = pick(pathOf("none", ["git", "sed", "dirname", "head", "tr", "mkdir"]));
+  ok(p.code === 2 && p.err === "neither docker nor podman is on PATH.\n", `no --runtime, and neither docker nor podman on PATH: exit 2, saying so (exit ${p.code}: ${p.err.trim()})`);
   // With no --runtime, the runtime picked is docker where both are on PATH, and podman where it alone is: read from
-  // the command the project read's refusal names, so neither stub gets past compose (review pass 4).
+  // the command the project read's refusal names, so neither stub gets past compose.
   const named = (path: string) => {
     const dir = join(root, `pick${++runN}`);
     Bun.spawnSync(["mkdir", "-p", dir]);
     writeFileSync(join(dir, "log"), "");
-    const q = Bun.spawnSync(["/bin/bash", TIER_SH, "--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], { env: { PATH: path, HOME: root, STUB_LOG: join(dir, "log"), STUB_DIR: dir, STUB_COMPOSE_FAILS: "x" }, stdout: "pipe", stderr: "pipe" });
-    return { code: q.exitCode, err: q.stderr.toString() };
+    return pick(path, [], { STUB_LOG: join(dir, "log"), STUB_DIR: dir, STUB_COMPOSE_FAILS: "x" });
   };
-  const podOnly = join(root, "podman-only");
-  Bun.spawnSync(["mkdir", "-p", podOnly]);
-  Bun.spawnSync(["ln", "-sf", join(bin, "podman"), join(podOnly, "podman")]);
-  for (const tool of ["sed", "head", "tr", "cat", "grep", "dirname", "mkdir"]) { const at = Bun.which(tool, { PATH: "/usr/bin:/bin" }); if (at) Bun.spawnSync(["ln", "-sf", at, join(podOnly, tool)]); }
+  const podOnly = pathOf("podman-only", ["sed", "head", "tr", "cat", "grep", "dirname", "mkdir"], { podman: join(bin, "podman") });
   const both = named(`${bin}:/usr/bin:/bin`), pod = named(podOnly);
   ok(both.code === 2 && both.err.includes("or run `docker compose --env-file"), `no --runtime, docker and podman on PATH: docker (exit ${both.code}: ${both.err.trim()})`);
   ok(pod.code === 2 && pod.err.includes("or run `podman compose --env-file"), `no --runtime, podman alone on PATH: podman (exit ${pod.code}: ${pod.err.trim()})`);
@@ -295,7 +300,7 @@ refused("…and from the shell's COMPOSE_PROJECT_NAME", ["--env-file", envB, "--
     const p = Bun.spawnSync(["bash", join(d, "deploy/tier.sh"), "--runtime", "docker", ...CANARY], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: d, STUB_LOG: logFile, STUB_DIR: d }, stdout: "pipe", stderr: "pipe" });
     const err = p.stderr.toString();
     ok(p.exitCode === 2 && err.includes(`deploy/lib.sh is not beside tier.sh (in ${join(d, "deploy")}), or this bash cannot parse it`) && readFileSync(logFile, "utf8") === "", `tier.sh with ${what}: exit 2, saying so, no runtime called (exit ${p.exitCode}: ${err.trim().split("\n").pop()})`);
-    // …and --help answers without it, as on main: the test comes once the arguments are read (review pass 3).
+    // …and --help answers without it: the test comes once the arguments are read.
     const h = Bun.spawnSync(["bash", join(d, "deploy/tier.sh"), "--help"], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root }, stdout: "pipe", stderr: "pipe" });
     ok(h.exitCode === 2 && h.stderr.toString().includes("Run db/tier.ts's --refresh and --promote") && !h.stderr.toString().includes("lib.sh"), `…and with ${what}, --help answers as it does with it (exit ${h.exitCode})`);
   }

@@ -931,21 +931,22 @@ for (const [name, args, says] of [
   });
 }
 // lib.sh's runtime pick (SMD-4335): the script where lib.sh is not beside it, or does not parse, is refused before
-// anything is asked. A copy of the script alone in a deploy/ of its own, with or without a broken lib.sh.
+// anything is asked. A copy of the script alone in a deploy/ of its own, with no lib.sh or a broken one.
 for (const [what, lib] of [["no lib.sh beside it", null], ["a lib.sh with a merge's conflict marks", `<<<<<<< HEAD\n${readFileSync(join(HERE, "lib.sh"), "utf8")}=======\n>>>>>>> theirs\n`]] as const) {
   T(async () => {
     const d = mkdtempSync(join(root, "nolib-"));
     mkdirSync(join(d, "deploy"));
     cpSync(SCRIPT, join(d, "deploy", "canary-upgrade.sh"));
     if (lib !== null) writeFileSync(join(d, "deploy", "lib.sh"), lib);
-    // The test comes once the arguments are read (review pass 3), so the run is a whole one: an env file, a HOME.
+    const sh = (...args: string[]) => Bun.spawnSync(["/bin/bash", join(d, "deploy", "canary-upgrade.sh"), ...args], { env: { PATH: "/usr/bin:/bin", HOME: d }, stdout: "pipe", stderr: "pipe" });
+    // The test comes once the arguments are read, so the run is a whole one: an env file, a HOME.
     writeFileSync(join(d, "x.env"), "POSTGRES_PASSWORD=throwaway\n");
-    const p = Bun.spawnSync(["/bin/bash", join(d, "deploy", "canary-upgrade.sh"), "--env-file", join(d, "x.env"), "--plan", "main"], { env: { PATH: "/usr/bin:/bin", HOME: d }, stdout: "pipe", stderr: "pipe" });
+    const p = sh("--env-file", join(d, "x.env"), "--plan", "main");
     const err = p.stderr.toString();
     ok(p.exitCode === 2 && p.stdout.toString() === "" && err.includes(`deploy/lib.sh is not beside canary-upgrade.sh (in ${join(d, "deploy")}), or this bash cannot parse it`), `the script with ${what}: exit 2, saying so (exit ${p.exitCode}: ${err.trim().split("\n").pop()})`);
-    // …and --help, and a usage error, answer without it, as on main.
-    const h = Bun.spawnSync(["/bin/bash", join(d, "deploy", "canary-upgrade.sh"), "--help"], { env: { PATH: "/usr/bin:/bin", HOME: d }, stdout: "pipe", stderr: "pipe" });
-    const u = Bun.spawnSync(["/bin/bash", join(d, "deploy", "canary-upgrade.sh"), "a", "b"], { env: { PATH: "/usr/bin:/bin", HOME: d }, stdout: "pipe", stderr: "pipe" });
+    // …and --help, and a usage error, answer without it.
+    const h = sh("--help");
+    const u = sh("a", "b");
     ok(h.exitCode === 2 && h.stderr.toString().includes("Upgrade a standing canary in place") && u.exitCode === 2 && u.stderr.toString().includes("one TARGET") && !(h.stderr.toString() + u.stderr.toString()).includes("lib.sh"), `…and with ${what}, --help and a usage error answer as they do with it (exits ${h.exitCode}, ${u.exitCode})`);
   });
 }

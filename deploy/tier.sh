@@ -215,8 +215,8 @@ esac
 # lib.sh's runtime pick and project read, shared with canary.sh (SMD-4335),
 # tested for once the arguments are read, so --help and a usage error answer
 # without it. The file is tested for, and parsed by this bash, before it is
-# sourced, as canary.sh tests for its own: a `.` that fails says only the
-# shell's words.
+# sourced, as canary.sh tests for it: a `.` that fails says only the shell's
+# words.
 if ! { [ -f "$HERE/lib.sh" ] && [ -r "$HERE/lib.sh" ] && "$BASH" -n "$HERE/lib.sh"; }; then
   echo "deploy/lib.sh is not beside tier.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
   exit 2
@@ -225,9 +225,10 @@ fi
 . "$HERE/lib.sh"
 pick_runtime
 
-# The project an env file names (SMD-2873), by lib.sh's read_project, or the
-# refusal that names FLAG, the flag that names it instead. FILE FLAG. Called as
-# an assignment, so its exit 2 ends the script under set -e.
+# The project FILE names (SMD-2873), read by lib.sh's read_project; where no
+# compose reads FILE, a refusal naming FLAG, the flag that names the project
+# instead. FILE FLAG. Called as an assignment, so its exit 2 ends the script
+# under set -e.
 project_of() {
   local name
   name="$(read_project "$1")" || { echo "could not read the stack's project from $1 through compose; name it with $2, or run $(config_quiet "$1") to see compose's reason." >&2; exit 2; }

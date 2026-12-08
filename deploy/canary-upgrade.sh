@@ -145,8 +145,8 @@ if [ -z "$BACKUPS" ]; then
   fi
 fi
 # lib.sh's runtime pick, shared with canary.sh and tier.sh (SMD-4335), tested for once the arguments are read, so
-# --help and a usage error answer without it: the file is tested for, and parsed by this bash, before it is
-# sourced, as those two test for it, since a `.` that fails says only the shell's words.
+# --help and a usage error answer without it. The file is tested for, and parsed by this bash, before it is sourced,
+# as those two test for it: a `.` that fails says only the shell's words.
 if ! { [ -f "$HERE/lib.sh" ] && [ -r "$HERE/lib.sh" ] && "$BASH" -n "$HERE/lib.sh"; }; then
   echo "deploy/lib.sh is not beside canary-upgrade.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
   exit 2

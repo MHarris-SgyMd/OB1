@@ -17,10 +17,10 @@
 #                           failed read of FILE, quoted for the operator to
 #                           run.
 #
-# Each script keeps its own refusals and their exit codes. These read the
-# script's RUNTIME, and HERE, its deploy/ directory, and set RUNTIME alone.
-# project_where reads the shell's COMPOSE_PROJECT_NAME, as read_project's
-# compose does: a script calls both before it unsets that.
+# Past pick_runtime's two, each script keeps its own refusals and their exit
+# codes. These read the script's RUNTIME, and HERE, its deploy/ directory, and
+# set RUNTIME alone. project_where reads the shell's COMPOSE_PROJECT_NAME, as
+# read_project's compose does: a script calls both before it unsets that.
 
 pick_runtime() {
   if [ -z "$RUNTIME" ]; then
@@ -37,11 +37,11 @@ pick_runtime() {
 # does for the stack's own `up`, else compose.yaml's `name:`, open-brain.
 # Compose renders a stub carrying that `name:`, so no setting is
 # interpolated, and its `name` is the project the stack's `up` takes. The
-# runtime's compose first, then either other one on PATH (compose quotes a
-# name YAML would read otherwise, `"123"`). Compose's stderr is dropped: its
-# words can quote a value of the file, a password among them (SMD-2875,
-# SMD-3033). Where no compose reads the file, the caller names the command
-# that shows them in the operator's own terminal (config_quiet).
+# runtime's compose first, then either other one on PATH; the quotes compose
+# puts on a name YAML would read otherwise (`"123"`) are taken off. Compose's
+# stderr is dropped: its words can quote a value of the file, a password among
+# them (SMD-2875, SMD-3033). Where no compose reads the file, the caller names
+# the command that shows them in the operator's own terminal (config_quiet).
 read_project() {
   local c out
   for c in "$RUNTIME" docker podman; do
@@ -61,8 +61,8 @@ project_where() {
 # containers.
 is_project_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; }
 
-# Under a project when one is given: the file alone, or the file under the
-# project a compose command of the script's own runs with.
+# The file and the checkout's compose.yaml, under PROJECT when one is given:
+# the project the script's own compose commands run with.
 config_quiet() {
   # shellcheck disable=SC2016 # the backticks quote a command for the reader
   printf '`%q compose%s --env-file %q -f %q config --quiet`' "$RUNTIME" "${2:+ -p $2}" "$1" "$HERE/compose.yaml"
