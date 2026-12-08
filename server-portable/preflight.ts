@@ -859,8 +859,10 @@ if (resolvedEmbed.decider) {
  * — embed.ts's rule that a different endpoint gets only its own credential,
  * said where an operator expecting the inherited key would look for it
  * (SMD-1902). `local` is the union above (localEmbeddings, localChat), and
- * `declareKnob` the knob that declares this endpoint local: named by the row
- * when it did (SMD-2893), offered by the remedy when nothing makes it local.
+ * `declareKnob` the knob that declares this endpoint local, named by the row
+ * when it did (SMD-2893). The failure's remedy does not offer the declaration:
+ * on a hosted base it would pass the row with no key and switch the egress
+ * gate off for it; the egress row offers it, beside what it does (review).
  */
 function credentialRow(row: string, at: ProviderEndpoint, local: boolean, declareKnob: string, keyKnob: string, baseKnob: string, unshared?: string): void {
   const aside = unshared ? ` — ${unshared} belongs to the other endpoint and is not sent here` : "";
@@ -882,7 +884,7 @@ function credentialRow(row: string, at: ProviderEndpoint, local: boolean, declar
       add(row, "ok", `not required for a local endpoint${aside}`);
     } else {
       add(row, "fail", `no ${keyKnob}, and ${shownBase(at)} is not local${aside}`,
-          `Set ${keyKnob}, or point ${baseKnob} at a local provider, or declare this endpoint local (${declareKnob}=1) if it is on this machine or its private network.`);
+          `Set ${keyKnob}, or point ${baseKnob} at a local provider.`);
     }
     return;
   }

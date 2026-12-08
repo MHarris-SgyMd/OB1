@@ -6483,6 +6483,8 @@ else {
 // store that is configured and unreachable, and no credential anywhere.
 const DB_DOWN = { ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", MCP_ACCESS_KEY: "x".repeat(64), OB1_LLM_BASE_URL: LOCAL_STUB };
 const NO_KEYS = { OPENROUTER_API_KEY: undefined, OB1_LLM_API_KEY: undefined, OB1_CHAT_BASE_URL: undefined, OB1_CHAT_API_KEY: undefined };
+/** Neither endpoint declared local, whatever the shell says: since SMD-2893 a declaration is local to the credential rows too, so a case that reads one by its name alone clears both knobs. */
+const UNDECLARED = { OB1_LLM_LOCAL: undefined, OB1_CHAT_LOCAL: undefined };
 
 if (want("6")) {
   console.log("\n[6] Two provider endpoints are reported and gated by name (SMD-1902)");
@@ -6496,12 +6498,11 @@ if (want("6")) {
 
   // A hosted chat endpoint with no key of its own fails by name, and is told
   // the embeddings key is not borrowed.
-  const hosted = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: LOCAL, OB1_LLM_API_KEY: "k-emb", OB1_CHAT_BASE_URL: HOSTED });
+  const hosted = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: LOCAL, OB1_LLM_API_KEY: "k-emb", OB1_CHAT_BASE_URL: HOSTED });
   assert(hosted.code === 1, "a hosted chat endpoint with no OB1_CHAT_API_KEY exits 1");
   assert(/✗\s+chat credential\s+no OB1_CHAT_API_KEY, and https:\/\/openrouter\.ai\/api\/v1 is not local — OB1_LLM_API_KEY belongs to the other endpoint/.test(hosted.out),
          "…the chat credential row names the knob and says the embeddings key is not sent there");
-  assert(/→ Set OB1_CHAT_API_KEY, or point OB1_CHAT_BASE_URL at a local provider, or declare this endpoint local \(OB1_CHAT_LOCAL=1\) if it is on this machine or its private network\./.test(hosted.out),
-         "…with the fix naming both chat knobs, and the declaration that makes an endpoint local under any name (SMD-2893)");
+  assert(/→ Set OB1_CHAT_API_KEY, or point OB1_CHAT_BASE_URL at a local provider\./.test(hosted.out), "…with the fix naming both chat knobs");
   assert(/✓\s+chat provider\s+https:\/\/openrouter\.ai\/api\/v1 — chat \(OB1_CHAT_BASE_URL\)/.test(hosted.out), "…and the chat provider row names the base");
   assert(new RegExp(String.raw`✓\s+model provider\s+${rx(LOCAL)} — embeddings \(local`).test(hosted.out), "…while the provider row now says embeddings only");
   assert(/!\s+provider credential\s+a key is set but the endpoint is local/.test(hosted.out), "…and the embeddings credential still warns about its own key on a local endpoint");
@@ -6511,7 +6512,7 @@ if (want("6")) {
   const keyed = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: LOCAL, OB1_CHAT_BASE_URL: HOSTED, OB1_CHAT_API_KEY: "k-chat-1234" });
   assert(/✓\s+chat credential\s+set \(11 chars\)/.test(keyed.out), "OB1_CHAT_API_KEY set: the chat credential row reports its length");
   assert(!/k-chat-1234/.test(keyed.out), "…and never the value");
-  const localChat = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: HOSTED, OPENROUTER_API_KEY: "k-emb", OB1_CHAT_BASE_URL: LOCAL });
+  const localChat = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: HOSTED, OPENROUTER_API_KEY: "k-emb", OB1_CHAT_BASE_URL: LOCAL });
   assert(/✓\s+chat credential\s+not required for a local endpoint — OPENROUTER_API_KEY belongs to the other endpoint/.test(localChat.out),
          "a local chat endpoint beside a hosted embedder: no key required, and the hosted key is named as not sent");
   assert(!/chat credential\s+a key is set but the endpoint is local/.test(localChat.out), "…with no warning that a key will be sent to it");
@@ -6765,7 +6766,7 @@ if (want("9")) {
   // up yet, which the server outlasts degraded), and the remedy says to start
   // it, then what 127.0.0.1 is inside a
   // container, and names the three spellings. Exit 1 here is DB_DOWN's.
-  const refused = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: "http://127.0.0.1:1/v1" });
+  const refused = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: "http://127.0.0.1:1/v1" });
   assert(/^\s*!\s+provider endpoint\s+nothing answers at http:\/\/127\.0\.0\.1:1\/v1 yet — the connection was refused \(GET \/models, 2\.5 s timeout\); the server starts degraded — until it answers, a capture lands without its vector and untagged \(no topics, no type\) and a search answers by exact matches, and its keyed \/health and brain_info say the provider is unreachable; it re-probes every 15 s \(OB1_PROVIDER_REPROBE_INTERVAL\) and leaves degraded when it answers$/.test(row(refused.out, "provider endpoint")),
          `a loopback endpoint nothing listens on warns on the provider endpoint row, naming the degraded start and the re-probe (${row(refused.out, "provider endpoint").slice(0, 200)})`);
   assert(/→ Start the provider if it is not running; the server needs no restart\. If it is running, or nothing is meant to answer there: Inside a container 127\.0\.0\.1 is the container itself, not the host: an Ollama on the host is/.test(fix(refused.out, "provider endpoint")) && THREE(fix(refused.out, "provider endpoint")),
@@ -6850,7 +6851,7 @@ if (want("9")) {
   // port 1 (a wildcard search domain, a firewall), which is the timeout
   // wording (second review pass); an unknown name is one wording, pinned.
   const ollamaResolves = await Bun.dns.lookup("ollama").then(() => true, () => false);
-  const service = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: "http://ollama:1/v1" });
+  const service = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: "http://ollama:1/v1" });
   // An unknown name is "does not resolve" — with its code, or "within 2.5 s"
   // where the resolver stalls (a GitHub runner did, on PR #138's first run) —
   // never the timeout kind: the name is judged before anything is dialled.
@@ -6862,7 +6863,7 @@ if (want("9")) {
          `the ollama service name with nothing behind it ${ollamaResolves ? "warns (it resolves here, so refused or silent)" : "fails (it does not resolve here, so that wording, pinned)"} (exit ${service.code})`);
   assert(/→ (?:Start the provider if it is not running; the server needs no restart\. If it is running, or nothing is meant to answer there: )?`ollama` is the local-models profile's service and exists only under it: start the stack with --profile local-models, or set OB1_LLM_BASE_URL to an Ollama on the host \(http:\/\/host\.containers\.internal:11434\/v1 under podman or http:\/\/host\.docker\.internal:11434\/v1 under Docker\) or to a hosted provider with a key\./.test(fix(service.out, "provider endpoint")),
          "…and the remedy names the profile first, then the host aliases and a hosted provider");
-  const withKey = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: "http://ollama:1/v1", OPENROUTER_API_KEY: "sk-or-1234" });
+  const withKey = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: "http://ollama:1/v1", OPENROUTER_API_KEY: "sk-or-1234" });
   assert(withKey.code === 1 && new RegExp(String.raw`${ollamaResolves ? "!" : "✗"}\s+provider endpoint`).test(withKey.out) && /!\s+provider credential\s+a key is set but the endpoint is local/.test(withKey.out),
          "a key set beside the fallback address (the URL line left commented) fails on the endpoint (warns, where the name resolves), where it used to warn about the key and say OK");
 
@@ -6963,7 +6964,7 @@ if (want("9")) {
 
   // A hosted endpoint is not dialled without --deep (unchanged): a name that
   // cannot resolve, with a key, prints no endpoint row and no resolver error.
-  const hosted = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: "https://provider.invalid/v1", OPENROUTER_API_KEY: "sk-or-1234" });
+  const hosted = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: "https://provider.invalid/v1", OPENROUTER_API_KEY: "sk-or-1234" });
   assert(row(hosted.out, "provider endpoint") === "" && !/ENOTFOUND|does not resolve/.test(hosted.out) && /✓\s+provider credential\s+set \(10 chars\)/.test(hosted.out),
          "a hosted endpoint with a key is not dialled: no endpoint row, no resolver error");
   // Declared local by the knob under a name the host-name rule calls hosted:
@@ -6983,7 +6984,6 @@ if (want("9")) {
   // the egress gate reads it. Measured on SMD-2887's scratch brain: `stub`,
   // declared, with no key, failed "provider credential … is not local" in the
   // run whose egress row called it declared local.
-  const UNDECLARED = { OB1_LLM_LOCAL: undefined, OB1_CHAT_LOCAL: undefined };
   const STUB = "http://stub:11434/v1";
   const stubDeclared = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: STUB, OB1_LLM_LOCAL: "1" });
   assert(/✓\s+provider credential\s+not required for an endpoint declared local \(OB1_LLM_LOCAL\)$/.test(row(stubDeclared.out, "provider credential"))
@@ -6991,11 +6991,12 @@ if (want("9")) {
       && /✓\s+embeddings egress\s+http:\/\/stub:11434\/v1 is declared local \(OB1_LLM_LOCAL\)/.test(stubDeclared.out),
          `declared local at an unknown name with no key: the credential row passes naming the declaration, the provider row says no credential is needed, and the egress row agrees (${row(stubDeclared.out, "provider credential").trim()})`);
   assert(row(stubDeclared.out, "provider endpoint") !== "", "…and it is dialled at start");
-  const stubUndeclared = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: STUB });
+  const stubUndeclared = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_EGRESS_POLICY: undefined, OB1_EGRESS_ALLOW: undefined, OB1_EGRESS_DENY: undefined, OB1_LLM_BASE_URL: STUB });
   assert(/✗\s+provider credential\s+no OB1_LLM_API_KEY or OPENROUTER_API_KEY, and http:\/\/stub:11434\/v1 is not local$/.test(row(stubUndeclared.out, "provider credential"))
-      && /→ Set OB1_LLM_API_KEY or OPENROUTER_API_KEY, or point OB1_LLM_BASE_URL at a local provider, or declare this endpoint local \(OB1_LLM_LOCAL=1\) if it is on this machine or its private network\./.test(fix(stubUndeclared.out, "provider credential"))
+      && /→ Set OB1_LLM_API_KEY or OPENROUTER_API_KEY, or point OB1_LLM_BASE_URL at a local provider\.$/.test(fix(stubUndeclared.out, "provider credential"))
+      && /→ Declare the endpoint local \(OB1_LLM_LOCAL=1\) if it is, name what may leave in OB1_EGRESS_ALLOW/.test(fix(stubUndeclared.out, "embeddings egress"))
       && row(stubUndeclared.out, "provider endpoint") === "" && !/local — no credential needed/.test(row(stubUndeclared.out, "model provider")),
-         `…the same endpoint undeclared still asks for a key, its remedy naming the declaration, and is neither called local nor dialled (${row(stubUndeclared.out, "provider credential").trim()})`);
+         `…the same endpoint undeclared still asks for a key, with the remedy it had — the egress row is the one that offers the declaration — and is neither called local nor dialled (${row(stubUndeclared.out, "provider credential").trim()})`);
   // The union keeps the names: a loopback and the `ollama` service, undeclared, read as they did.
   assert(/✓\s+provider credential\s+not required for a local endpoint$/.test(row(refused.out, "provider credential"))
       && /✓\s+provider credential\s+not required for a local endpoint$/.test(row(service.out, "provider credential"))
@@ -7023,7 +7024,7 @@ if (want("9")) {
          `a chat endpoint of its own declared by OB1_CHAT_LOCAL at a name the host-name rule does not know: no key needed, named so, and probed at start, warning in the chat's terms (${row(chatDeclaredDown.out, "chat endpoint").trim().slice(0, 200)})`);
   const chatUndeclared = await run({ ...DB_DOWN, ...NO_KEYS, ...HOSTED_EMB, OB1_CHAT_BASE_URL: "http://chat-stub:8080/v1" });
   assert(/✗\s+chat credential\s+no OB1_CHAT_API_KEY, and http:\/\/chat-stub:8080\/v1 is not local — OB1_LLM_API_KEY belongs to the other endpoint and is not sent here$/.test(row(chatUndeclared.out, "chat credential"))
-      && /→ Set OB1_CHAT_API_KEY, or point OB1_CHAT_BASE_URL at a local provider, or declare this endpoint local \(OB1_CHAT_LOCAL=1\)/.test(fix(chatUndeclared.out, "chat credential"))
+      && /→ Set OB1_CHAT_API_KEY, or point OB1_CHAT_BASE_URL at a local provider\.$/.test(fix(chatUndeclared.out, "chat credential"))
       && row(chatUndeclared.out, "chat endpoint") === "" && !/local — no credential needed/.test(row(chatUndeclared.out, "chat provider")),
          `…and one undeclared at a name not local still asks for its own key and is not dialled (${row(chatUndeclared.out, "chat credential").trim()})`);
   // At the embeddings base with a key of its own, OB1_CHAT_LOCAL declares the
@@ -7060,7 +7061,7 @@ if (want("9")) {
          `a silent chat server warns with the wait as its cost (${row(chatSilent.out, "chat endpoint").slice(0, 220)})`);
   assert(/!\s+provider endpoint\s+.*a capture lands without its vector and a search answers by exact matches, and its keyed/.test(row(chatSilent.out, "provider endpoint")) && !/untagged/.test(row(chatSilent.out, "provider endpoint")),
          `…and the embeddings row, beside a chat base of its own, says nothing of tags (${row(chatSilent.out, "provider endpoint").slice(0, 220)})`);
-  const hostedChat = await run({ ...DB_DOWN, ...NO_KEYS, OB1_LLM_BASE_URL: LOCAL_STUB, OB1_CHAT_BASE_URL: "https://provider.invalid/v1", OB1_CHAT_API_KEY: "k-chat" });
+  const hostedChat = await run({ ...DB_DOWN, ...NO_KEYS, ...UNDECLARED, OB1_LLM_BASE_URL: LOCAL_STUB, OB1_CHAT_BASE_URL: "https://provider.invalid/v1", OB1_CHAT_API_KEY: "k-chat" });
   assert(row(hostedChat.out, "chat endpoint") === "" && /✓\s+provider endpoint/.test(hostedChat.out), "…and a hosted chat endpoint beside a local embedder is not dialled");
 
   // A proxy in the environment: Bun routes loopback through it too, and so do

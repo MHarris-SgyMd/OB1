@@ -262,8 +262,8 @@ yet warns and the server starts all the same — degraded until it answers, for
 the embeddings endpoint; captures untagged until it answers, for the chat one
 (SMD-2890). Local there is local by name (loopback, a private address, a host
 alias, `ollama`) or declared local under any name, so a second Ollama container
-or a LAN host with `OB1_LLM_LOCAL=1` needs no key and is probed too
-(SMD-2893). Note what leaves the host under this
+or a LAN host with `OB1_LLM_LOCAL=1` — or, for a chat endpoint of its own,
+`OB1_CHAT_LOCAL=1` — needs no key and is probed too (SMD-2893). Note what leaves the host under this
 shape: a capture's full text, for tagging — and only the captures the gate
 lets through. Under the default policy the hosted chat endpoint is refused for
 every thought until an `OB1_EGRESS_ALLOW` term names what may go (above); the
