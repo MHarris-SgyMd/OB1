@@ -116,6 +116,8 @@ CREATE POLICY "Household members update shared lists"
 
 ### Step 3: Build a Separate MCP Server
 
+> **The sample's database client retired (SMD-3216).** The server below reached the household tables through the SQL shim (its `createClient`), which retired once no file in this tree used it. In Daemonic Brain a shared, scoped surface is a plugin: its operations are served behind the brain's own keys and scopes ([`plugins/README.md`](../../plugins/README.md)). The code stands as the shape of the tool list and the key check, not as a server to run; SMD-3747 reworks this guide.
+
 Create a second server file beside the extension's — `extensions/<name>/shared-server.ts`, where the relative imports below resolve; meal-planning's was this tree's one until it retired with SMD-2311. It is a Bun-native Hono + MCP SDK server (SMD-1799) — the same pattern as the core Daemonic Brain and all extensions.
 
 ```typescript
@@ -124,7 +126,7 @@ import { Hono } from "hono";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPTransport } from "@hono/mcp";
 import { z } from "zod";
-import { createClient } from "../../compat/supabase-sql/index.ts"; // Bun's Postgres client in supabase-js's shape
+// createClient: the SQL shim's, supabase-js's shape over Bun's Postgres client, retired with SMD-3216 (the note above)
 import { authenticateRequest, canWrite, listenOn } from "../_shared/auth.ts";
 import { mcpReply } from "../_shared/sse.ts"; // the reply kept alive while a tool runs (SMD-2001)
 
@@ -254,7 +256,7 @@ The shared server's keys are its own environment, separate from the extension se
 (cd /path/to/your/OB1/checkout/server-portable && bun keygen.ts --name spouse --scope read)
 ```
 
-The shared server reads `MCP_HOUSEHOLD_ACCESS_KEYS` (the older single `MCP_HOUSEHOLD_ACCESS_KEY` still works, compared by digest) and `SUPABASE_HOUSEHOLD_KEY`, which the SQL shim accepts and ignores — the credentials are in `SUPABASE_URL`, so the household's scope is the key's `read`/`write`, not a second database credential. No `package.json` of its own: `extensions/package.json` pinned the packages the file imports.
+The shared server reads `MCP_HOUSEHOLD_ACCESS_KEYS` (the older single `MCP_HOUSEHOLD_ACCESS_KEY` still works, compared by digest) and `SUPABASE_HOUSEHOLD_KEY`, which the SQL shim accepted and ignores — the credentials are in `SUPABASE_URL`, so the household's scope is the key's `read`/`write`, not a second database credential. No `package.json` of its own: `extensions/package.json` pinned the packages the file imports.
 
 ### Step 5: Run It as a Separate Server
 

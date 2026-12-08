@@ -755,9 +755,9 @@ DATABASE_URL                 the brain's postgres:// connection string — the S
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
 
-A box that also runs a vendored server migrated onto `compat/supabase-sql` —
-which reads a `postgres://` URL from `SUPABASE_URL` — may set that one name for
-both: this server reads a `postgres://` `SUPABASE_URL` as `DATABASE_URL` when
+The SQL shim's vendored servers (retired with SMD-3216) read a `postgres://`
+URL from `SUPABASE_URL`, so a box that ran one beside this server could set
+that one name for both: this server reads a `postgres://` `SUPABASE_URL` as `DATABASE_URL` when
 the latter is unset (`store.ts:databaseUrl`), and preflight says which variable
 supplied the string. An `https://` `SUPABASE_URL` is not a connection string,
 and preflight and the store's first use say so.

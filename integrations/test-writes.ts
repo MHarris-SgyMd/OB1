@@ -92,7 +92,7 @@
  * column as Bun's `String()` of it, so a vendored write that regressed to a
  * raw `.update({ embedding })` with a `number[]` failed at the shim ("invalid
  * input syntax for type vector") before this suite's column assertions —
- * loudly, but not where the labels say. The shim now binds a value by its
+ * loudly, but not where the labels say. The shim then bound a value by its
  * column's declared type, a `vector` column's as the JSON text Postgres
  * coerces, so that raw write succeeded here as it would over PostgREST, and
  * the assertions named the stale columns as the labels say.
@@ -117,9 +117,11 @@ const spells = (rel: string, re: RegExp, what: string) => assert(re.test(readFil
 spells("recipes/provenance-chains/mcp-tools.ts", /"upsert_thought",\s*\{\s*p_content: content,\s*p_payload: \{[^}]*embedding_model: EMBEDDING_MODEL/s, "captures content, vector and label in one 3-argument upsert_thought");
 spells("recipes/provenance-chains/mcp-tools.ts", /p_embedding: embedding,/, "…passing the vector as p_embedding");
 spells("recipes/provenance-chains/mcp-tools.ts", /\.select\("id"\)\s*\.in\("id", wellFormed\)/s, "…and resolves each well-formed ref before the call, so a ghost parent is unresolved, not a refusal");
-spells("integrations/telegram-capture/README.md", /rpc\("update_thought", \{\s*p_id: existing\[0\]\.id,\s*p_content: messageText,/s, "'s sample edits through update_thought");
-spells("integrations/telegram-capture/README.md", /p_embedding_model: EMBEDDING_MODEL,/, "…with the label beside the vector");
-// SMD-1524: the Python recipe and the two README samples capture through the function (the second Python recipe,
+// The two capture samples are clients of the REST core since SMD-3216 PR 2, the SQL shim retired: the edit goes through
+// its update_thought, by the key the message was captured under, and the brain re-embeds the text.
+spells("integrations/telegram-capture/README.md", /brain\.call\("update_thought", \{ id: key, content: messageText,/, "'s sample edits through the REST core's update_thought, by the message's key");
+// SMD-1524: the Python recipe captures through the function, and the two README samples through the REST core's
+// capture_thought since SMD-3216 PR 2 (the second Python recipe,
 // local-ollama-embeddings' embed-local.py, retired with SMD-2138; the example capture, adaptive-capture-classification's,
 // is the adaptive-capture plugin since SMD-3320).
 spells("recipes/readwise-import/import-readwise.py", /for column in \("source_type", "type"\):\s*supabase\.table\("thoughts"\)\.update\(\s*\{column: thoughts\[0\]\[column\]\}\s*\)\.in_\("id", ids\)\.is_\(column, "null"\)\.execute\(\)/s, " writes each column over the batch's rows where it is NULL");
@@ -127,8 +129,9 @@ spells("recipes/readwise-import/import-readwise.py", /supabase\.rpc\(\s*"upsert_
 spells("recipes/readwise-import/import-readwise.py", /ids\.append\(str\(data\["id"\]\)\)\s*if not data\.get\("existed"\):\s*fresh \+= 1\s*except BaseException as e:\s*loop_error = e\s*raise\s*finally:[\s\S]{0,1200}?if ids:\s*try:\s*for column in \("source_type", "type"\):\s*supabase\.table\("thoughts"\)\.update\(/s, "…and writes the enhanced columns once per column per batch, in a finally, so a refused reply leaves no half-shaped row behind it — the loop's own error staying the one raised");
 spells("recipes/readwise-import/import-readwise.py", /if not data\.get\("id"\):[\s\S]{0,400}?raise RuntimeError\(/, "…and refuses a reply that names no id instead of skipping the row");
 for (const sample of ["integrations/telegram-capture/README.md", "integrations/slack-capture/README.md"]) {
-  spells(sample, /rpc\("upsert_thought", \{\s*p_content: messageText,\s*p_payload: \{\s*metadata: \{[^}]*\},\s*embedding_model: EMBEDDING_MODEL,\s*\},\s*p_embedding: embedding,/s, "'s sample captures through the 3-argument upsert_thought with the label beside the vector");
+  spells(sample, /brain\.call\("capture_thought", \{\s*content: messageText,/s, "'s sample captures through the REST core's capture_thought, which embeds and labels the vector");
 }
+spells("integrations/telegram-capture/README.md", /client_key: key,/, "…keyed by its message, so a retried delivery returns the thought it saved");
 // SMD-1541: the legacy key's name is the one auth.ts gives it, so one physical key reads the same in `actor_name`
 // whichever server compared it; the arms above assert the one literal for every server driven, and this holds the
 // spelling at its source — the auth.ts copy the principal servers import (test-auth.ts holds the copies byte-identical).

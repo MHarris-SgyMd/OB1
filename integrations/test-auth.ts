@@ -41,18 +41,19 @@
  * failure either way.
  * No database: nothing here reaches a handler that queries with a key that
  * would let it, or the client refuses at once (a port nothing listens on) —
- * the SQL shim and supabase-js both connect lazily, so a stub URL is never
- * dialled otherwise.
+ * the REST client connects only when it is called, so a server dials its
+ * refused BRAIN_URL only past its gate.
  *
- * Then, for real: every server that imports the SQL shim — which imports
- * `bun` — is what `bun <file>` serves, Bun starting the default export it
+ * Then, for real: every server that authenticates through `_shared/auth.ts`
+ * is what `bun <file>` serves, Bun starting the default export it
  * finds in the entry module (SMD-1480 gave these files a polyfill for the two
  * Deno members they used, change 74; SMD-1799 gave them Bun's own shape). The
  * last section starts each such file as a child process on 127.0.0.1 at a port
  * Bun picks, with the environment its README documents, asks it over HTTP for the
  * one thing that proves it is that server authenticating, and stops it. Every
- * file in the tree that imports the shim and exports the entry shape is
- * started, or this fails.
+ * file in the tree that imports `_shared/auth.ts` and exports the entry shape
+ * is started, or this fails (the SQL shim's importers were, until it retired
+ * with SMD-3216).
  *
  * Run: bun install && bun test-auth.ts   (in integrations/)
  */
