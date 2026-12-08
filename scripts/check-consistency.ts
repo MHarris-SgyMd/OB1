@@ -13077,7 +13077,7 @@ const PARITY_NOT_RUN: { jobs: Record<string, string>; scripts: Record<string, st
   jobs: {
     "deploy-stack": "the compose stack built from the images, with its networks and proxy; run it with docker compose (deploy/README.md)",
     "deploy-stack-brains": "the tier refresh and a canary beside that stack, on Docker",
-    "deploy-stack-auth": "a second brain and the edge proxy beside that stack, then the import runner and the authorization server on it, on Docker",
+    "deploy-stack-auth": "a second brain and the edge proxy beside that stack, then the import runner and the authorization server on it, and the typed-decision tier's image built and run alone, on Docker",
     "auth-poc": "the authorization POC's own stacks in Docker (eval-auth.ts --up)",
     "publish-test-counts": "commits the run's counts to the wiki on a push to main (SMD-3614); its page's rules are the self-check the repo-consistency job runs",
   },
