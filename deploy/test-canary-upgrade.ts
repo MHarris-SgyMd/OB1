@@ -930,6 +930,25 @@ for (const [name, args, says] of [
     ok(r.code === 2 && says.test(r.out) && r.calls.length === 0 && !r.out.includes("could not name the canary"), `${name} is a usage error of the script's own, and nothing is asked of the runtime, git or canary.sh (exit ${r.code}, ${r.calls.length} call(s))`);
   });
 }
+// lib.sh's runtime pick (SMD-4335): the script where lib.sh is not beside it, or does not parse, is refused before
+// anything is asked. A copy of the script alone in a deploy/ of its own, with or without a broken lib.sh.
+for (const [what, lib] of [["no lib.sh beside it", null], ["a lib.sh with a merge's conflict marks", `<<<<<<< HEAD\n${readFileSync(join(HERE, "lib.sh"), "utf8")}=======\n>>>>>>> theirs\n`]] as const) {
+  T(async () => {
+    const d = mkdtempSync(join(root, "nolib-"));
+    mkdirSync(join(d, "deploy"));
+    cpSync(SCRIPT, join(d, "deploy", "canary-upgrade.sh"));
+    if (lib !== null) writeFileSync(join(d, "deploy", "lib.sh"), lib);
+    // The test comes once the arguments are read (review pass 3), so the run is a whole one: an env file, a HOME.
+    writeFileSync(join(d, "x.env"), "POSTGRES_PASSWORD=throwaway\n");
+    const p = Bun.spawnSync(["/bin/bash", join(d, "deploy", "canary-upgrade.sh"), "--env-file", join(d, "x.env"), "--plan", "main"], { env: { PATH: "/usr/bin:/bin", HOME: d }, stdout: "pipe", stderr: "pipe" });
+    const err = p.stderr.toString();
+    ok(p.exitCode === 2 && p.stdout.toString() === "" && err.includes(`deploy/lib.sh is not beside canary-upgrade.sh (in ${join(d, "deploy")}), or this bash cannot parse it`), `the script with ${what}: exit 2, saying so (exit ${p.exitCode}: ${err.trim().split("\n").pop()})`);
+    // …and --help, and a usage error, answer without it, as on main.
+    const h = Bun.spawnSync(["/bin/bash", join(d, "deploy", "canary-upgrade.sh"), "--help"], { env: { PATH: "/usr/bin:/bin", HOME: d }, stdout: "pipe", stderr: "pipe" });
+    const u = Bun.spawnSync(["/bin/bash", join(d, "deploy", "canary-upgrade.sh"), "a", "b"], { env: { PATH: "/usr/bin:/bin", HOME: d }, stdout: "pipe", stderr: "pipe" });
+    ok(h.exitCode === 2 && h.stderr.toString().includes("Upgrade a standing canary in place") && u.exitCode === 2 && u.stderr.toString().includes("one TARGET") && !(h.stderr.toString() + u.stderr.toString()).includes("lib.sh"), `…and with ${what}, --help and a usage error answer as they do with it (exits ${h.exitCode}, ${u.exitCode})`);
+  });
+}
 T(async () => {
   const r = await run({ noHome: true }, [...BASE, "--plan", "9ba376633"]);
   ok(r.code === 2 && r.out.includes("neither XDG_DATA_HOME nor HOME is set: name the dump's directory with --backups") && r.calls.length === 0, "with neither HOME nor XDG_DATA_HOME, and no --backups, it says so before anything is asked");
@@ -1154,8 +1173,9 @@ if (git) {
   // The script and the real canary.sh in the clone's deploy/, as they sit in a checkout: the clone is the
   // repository the script reads, and the trees it makes hold the committed, recording canary.sh.
   cpSync(SCRIPT, join(clone, "deploy", "canary-upgrade.sh")); cpSync(CANARY_SH, join(clone, "deploy", "canary.sh"));
-  // What canary.sh sources from beside itself (SMD-2929), as a checkout holds it.
+  // What canary.sh sources from beside itself (SMD-2929, SMD-4335), as a checkout holds it.
   cpSync(join(HERE, "forwarding.sh"), join(clone, "deploy", "forwarding.sh"));
+  cpSync(join(HERE, "lib.sh"), join(clone, "deploy", "lib.sh"));
   chmodSync(join(clone, "deploy", "canary-upgrade.sh"), 0o755);
   const tops: Record<string, string> = { [c1]: "001_a.sql", [m2]: "002_b.sql", [m3]: "002_b.sql", "v1.1": "002_b.sql", [m4]: "003_b.sql", [m5]: "004_c.sql", main: "004_c.sql" };
   const short = (c: string) => c.slice(0, 9);

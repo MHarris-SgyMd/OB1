@@ -423,7 +423,8 @@ jobs:
       # calls, read as whole lines; the block after the second, run with
       # stubs for what it calls; its lines that say what to probe, run on
       # configurations of the suite's making; and canary.sh itself, run
-      # without forwarding.sh beside it and beside one that does not parse.
+      # without forwarding.sh beside it and beside one that does not parse,
+      # and so for lib.sh (SMD-4335).
       - name: forwarding.sh against stub runtimes and a stub script
         run: bun deploy/test-forwarding-sh.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone

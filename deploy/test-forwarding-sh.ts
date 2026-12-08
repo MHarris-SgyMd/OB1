@@ -16,7 +16,7 @@
  * podman, which has no machine. The rest are of canary.sh: where its `up` makes the two calls, by whole lines
  * and the lines beside them; the block after the second, run with stubs for what it calls; its lines that say
  * what to probe, run on configurations of the suite's making; and canary.sh itself, run where forwarding.sh is
- * not beside it or does not parse.
+ * not beside it or does not parse, and so for lib.sh (SMD-4335).
  *
  *   bun deploy/test-forwarding-sh.ts
  */
@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FORWARDING_SH = join(HERE, "forwarding.sh");
 const CANARY_SH = join(HERE, "canary.sh");
+const LIB_SH = join(HERE, "lib.sh");
 
 let pass = 0;
 let fail = 0;
@@ -74,9 +75,10 @@ exit 0
   exe(join(bin, "podman"), PODMAN);
   exe(join(noPodman, "docker"), DOCKER);
   writeFileSync(join(cwd, ".env"), "FWD_FROM_DOT_ENV=handed-on\n");
-  // The trees. `stub`: forwarding.sh with the stub script beside it. `real`: with the real script, and canary.sh.
-  // `bare`: with no script at all. `alone`: canary.sh with no forwarding.sh. `broken`: canary.sh beside a
-  // forwarding.sh that holds a merge's conflict marks, which no bash parses.
+  // The trees. `stub`: forwarding.sh with the stub script beside it. `real`: with the real script, and canary.sh
+  // and lib.sh. `bare`: with no script at all. `alone`: canary.sh with no forwarding.sh. `broken`: canary.sh beside
+  // a forwarding.sh that holds a merge's conflict marks, which no bash parses. `nolib`: canary.sh beside a whole
+  // forwarding.sh and no lib.sh. `brokenlib`: beside a whole forwarding.sh and a lib.sh with conflict marks.
   const tree = (name: string, files: Record<string, string | null>) => {
     for (const [path, from] of Object.entries(files)) {
       mkdirSync(dirname(join(T, name, path)), { recursive: true });
@@ -84,10 +86,14 @@ exit 0
     }
   };
   tree("stub", { "deploy/forwarding.sh": FORWARDING_SH, "scripts/podman-forwarding.ts": null });
-  tree("real", { "deploy/forwarding.sh": FORWARDING_SH, "deploy/canary.sh": CANARY_SH, "scripts/podman-forwarding.ts": join(HERE, "..", "scripts", "podman-forwarding.ts") });
+  tree("real", { "deploy/forwarding.sh": FORWARDING_SH, "deploy/canary.sh": CANARY_SH, "deploy/lib.sh": LIB_SH, "scripts/podman-forwarding.ts": join(HERE, "..", "scripts", "podman-forwarding.ts") });
   tree("bare", { "deploy/forwarding.sh": FORWARDING_SH });
-  tree("alone", { "deploy/canary.sh": CANARY_SH });
-  tree("broken", { "deploy/canary.sh": CANARY_SH, "deploy/forwarding.sh": null });
+  tree("alone", { "deploy/canary.sh": CANARY_SH, "deploy/lib.sh": LIB_SH });
+  tree("broken", { "deploy/canary.sh": CANARY_SH, "deploy/lib.sh": LIB_SH, "deploy/forwarding.sh": null });
+  // lib.sh's runtime pick and project read (SMD-4335): canary.sh beside forwarding.sh whole and no lib.sh.
+  tree("nolib", { "deploy/canary.sh": CANARY_SH, "deploy/forwarding.sh": FORWARDING_SH });
+  tree("brokenlib", { "deploy/canary.sh": CANARY_SH, "deploy/forwarding.sh": FORWARDING_SH, "deploy/lib.sh": null });
+  writeFileSync(join(T, "brokenlib", "deploy", "lib.sh"), `<<<<<<< HEAD\n${readFileSync(LIB_SH, "utf8")}=======\n>>>>>>> theirs\n`);
   writeFileSync(join(T, "broken", "deploy", "forwarding.sh"), `<<<<<<< HEAD\n${readFileSync(FORWARDING_SH, "utf8")}=======\n>>>>>>> theirs\n`);
   // The stub script: its arguments logged, with what it holds of the working directory's .env; a line on stdout;
   // and the status the file `exit` holds.
@@ -286,8 +292,14 @@ echo "went on"
   c = canary("broken");
   ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("or this bash cannot parse it") && /forwarding\.sh: line \d+: /.test(c.stderr.toString()), `…and beside one that does not parse it is exit 2 too, bash's own line above its own (${c.exitCode}: ${c.stderr.toString().slice(0, 300)})`);
   c = canary("real");
-  ok(c.exitCode === 2 && !c.stderr.toString().includes("forwarding.sh") && c.stderr.toString().includes("no env file at"), `…and with the file whole beside it, it goes on to its own first refusal (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
-  ok(Bun.spawnSync(["bash", "-n", CANARY_SH]).exitCode === 0 && Bun.spawnSync(["bash", "-n", FORWARDING_SH]).exitCode === 0, "both files parse");
+  ok(c.exitCode === 2 && !c.stderr.toString().includes("forwarding.sh") && !c.stderr.toString().includes("lib.sh") && c.stderr.toString().includes("no env file at"), `…and with the file whole beside it, it goes on to its own first refusal (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
+  c = canary("nolib");
+  ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("deploy/lib.sh is not beside canary.sh"), `…and without lib.sh beside it, exit 2, saying so (SMD-4335) (${c.exitCode}: ${c.stderr.toString().slice(0, 200)})`);
+  // Under bash 3.2 a `.` of a file it cannot parse ends canary.sh through its EXIT trap with status 0, so the guard's
+  // `bash -n` is what turns a lib.sh with conflict marks into a refusal (review pass 1).
+  c = canary("brokenlib");
+  ok(c.exitCode === 2 && c.stdout.toString() === "" && c.stderr.toString().includes("deploy/lib.sh is not beside canary.sh") && c.stderr.toString().includes("or this bash cannot parse it") && /lib\.sh: line \d+: /.test(c.stderr.toString()), `…and beside one that does not parse, exit 2 too, bash's own line above its own (${c.exitCode}: ${c.stderr.toString().slice(0, 300)})`);
+  ok(Bun.spawnSync(["bash", "-n", CANARY_SH]).exitCode === 0 && Bun.spawnSync(["bash", "-n", FORWARDING_SH]).exitCode === 0 && Bun.spawnSync(["bash", "-n", LIB_SH]).exitCode === 0, "the three files parse");
 } finally {
   rmSync(T, { recursive: true, force: true });
 }

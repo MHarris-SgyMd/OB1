@@ -212,47 +212,33 @@ case "$SEEN" in *" --from-env-file "*)
   ;;
 esac
 
-if [ -z "$RUNTIME" ]; then
-  if command -v docker >/dev/null 2>&1; then RUNTIME=docker
-  elif command -v podman >/dev/null 2>&1; then RUNTIME=podman
-  else echo "neither docker nor podman is on PATH." >&2; exit 2
-  fi
+# lib.sh's runtime pick and project read, shared with canary.sh (SMD-4335),
+# tested for once the arguments are read, so --help and a usage error answer
+# without it. The file is tested for, and parsed by this bash, before it is
+# sourced, as canary.sh tests for its own: a `.` that fails says only the
+# shell's words.
+if ! { [ -f "$HERE/lib.sh" ] && [ -r "$HERE/lib.sh" ] && "$BASH" -n "$HERE/lib.sh"; }; then
+  echo "deploy/lib.sh is not beside tier.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
+  exit 2
 fi
-command -v "$RUNTIME" >/dev/null 2>&1 || { echo "--runtime $RUNTIME is not on PATH." >&2; exit 2; }
+# shellcheck source=deploy/lib.sh
+. "$HERE/lib.sh"
+pick_runtime
 
-# The project an env file names (SMD-2873), read as compose reads it: a stub
-# carrying compose.yaml's `name: open-brain`, which an env file's or the
-# shell's COMPOSE_PROJECT_NAME overrides. The runtime's compose, then either
-# other one, as resolve_env below reads the file (compose quotes a name YAML
-# would read otherwise, `"123"`). FILE FLAG, the flag that names it instead.
-# Called as an assignment, so its exit 2 ends the script under set -e.
+# The project an env file names (SMD-2873), by lib.sh's read_project, or the
+# refusal that names FLAG, the flag that names it instead. FILE FLAG. Called as
+# an assignment, so its exit 2 ends the script under set -e.
 project_of() {
-  local c name=""
-  for c in "$RUNTIME" docker podman; do
-    command -v "$c" >/dev/null 2>&1 || continue
-    # Compose's stderr is dropped, not kept: its words can quote a value of the
-    # file, a password among them (SMD-2875 review passes 4–5). The message
-    # names the command that shows them.
-    name="$(printf 'name: open-brain\nservices: {}\n' | "$c" compose --env-file "$1" -f - config 2>/dev/null | sed -n 's/^name: //p' | head -n 1 | tr -d "\"'")" || true
-    [ -z "$name" ] || break
-  done
-  if [ -z "$name" ]; then
-    # shellcheck disable=SC2016 # the backticks quote a command for the reader
-    printf 'could not read the stack'"'"'s project from %s through compose; name it with %s, or run `%s compose --env-file %q -f %q config --quiet` to see compose'"'"'s reason.\n' "$1" "$2" "$RUNTIME" "$1" "$REPO/deploy/compose.yaml" >&2
-    exit 2
-  fi
+  local name
+  name="$(read_project "$1")" || { echo "could not read the stack's project from $1 through compose; name it with $2, or run $(config_quiet "$1") to see compose's reason." >&2; exit 2; }
   printf '%s' "$name"
 }
-# Where a project came from, for a refusal that names it. FILE
-where_of() {
-  if [ -n "${COMPOSE_PROJECT_NAME+set}" ]; then printf 'COMPOSE_PROJECT_NAME in the shell'; else printf "COMPOSE_PROJECT_NAME in %s, or compose.yaml's open-brain" "$1"; fi
-}
-valid_project() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "the project ($2) takes a compose project name (lower-case letters, digits, - and _): '$1'" >&2; exit 2; }; }
+valid_project() { is_project_name "$1" || { echo "the project ($2) takes a compose project name (lower-case letters, digits, - and _): '$1'" >&2; exit 2; }; }
 
 # The --to side: its project names the image and, unless --network names it,
 # the network.
 TO_WHERE="--project"
-if [ -z "$PROJECT" ]; then TO_WHERE="$(where_of "$ENV_FILE")"; PROJECT="$(project_of "$ENV_FILE" --project)"; fi
+if [ -z "$PROJECT" ]; then TO_WHERE="$(project_where "$ENV_FILE")"; PROJECT="$(project_of "$ENV_FILE" --project)"; fi
 valid_project "$PROJECT" "$TO_WHERE"
 IMAGE="$PROJECT-tier:latest"
 # Where each side's network came from, for the refusal when it is missing.
@@ -266,7 +252,7 @@ case "$SEEN" in *" --from-project "*) case "$SEEN" in *" --from-network "*) echo
 FROM_NET_WHERE=""
 if [ -z "$FROM_NETWORK" ]; then
   if [ -n "$FROM_PROJECT" ]; then FROM_WHERE="--from-project"
-  elif [ -n "$FROM_ENV_FILE" ]; then FROM_WHERE="$(where_of "$FROM_ENV_FILE")"; FROM_PROJECT="$(project_of "$FROM_ENV_FILE" --from-project)"
+  elif [ -n "$FROM_ENV_FILE" ]; then FROM_WHERE="$(project_where "$FROM_ENV_FILE")"; FROM_PROJECT="$(project_of "$FROM_ENV_FILE" --from-project)"
   fi
   if [ -n "$FROM_PROJECT" ]; then
     valid_project "$FROM_PROJECT" "$FROM_WHERE"
