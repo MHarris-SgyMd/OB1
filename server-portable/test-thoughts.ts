@@ -3206,8 +3206,8 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     // Off holds whatever pace `intervalMs` sets (SMD-4715): with the 0 not
     // read, the loop would probe each INTERVAL_MS. Given a call, off says it
-    // probes by none, brain_info's byCall false (SMD-4867), and the probe at
-    // start, an outage, spends none.
+    // probes by none (byCall false, which brain_info shows; SMD-4867), and its
+    // probe at start, an outage, spends no call.
     let offCalls = 0;
     const off = startProviderReprobe(h, { endpoint: () => ({ base: `http://127.0.0.1:${closer.port}/v1` }) as never, intervalS: 0, intervalMs: INTERVAL_MS, call: async () => { offCalls++; return [0.1]; } });
     await until(() => h.state().status === "unreachable", 1500);
@@ -3277,8 +3277,8 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   // listener holds the probe's connection open, a call answers, and the
   // listener ends it: the probe's outcome, waited for, must come after the
   // answer and change nothing. No clock is waited out: the probe's bound,
-  // 5 s, only keeps it from timing out before the call answers, however long
-  // a poll stalls (review pass 1; review pass 2 named it).
+  // 5 s, is there only so that it cannot time out before the listener ends
+  // it, however long a poll stalls (review pass 1).
   {
     let held: { end(): void } | undefined;
     const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { held = sk; }, data() {} } });
@@ -3305,15 +3305,14 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     assert(!probeClears(opened("provider_503", "call")) && !probeClears(opened("provider_timeout", "call")) && !probeClears(opened("provider_429", "call")),
       "…but not a call's 5xx, 429 or timeout");
   }
-  // …so the loop files its own outage as the probe's (SMD-4867): a GET /models
-  // answered 503, then one that times out at the row's bound (review pass 1:
-  // a timeout alone filed as a call's passed), then 200. With no call given,
-  // each outage stays the probe's, and the GET that answers ends it; filed as
-  // a call's, it would stand until a capture or a search answered. The state
-  // after each outage is kept as it is noted, and the server answers by what
-  // has been noted (review pass 2): a 503 until one is, then silence until a
-  // timeout is, then 200. A GET slower than the row's bound is one more
-  // timeout, not a failure.
+  // …so the loop files its own outage as the probe's (SMD-4867). With no call
+  // given, GET /models answers 503 until a 503 is noted, then nothing until a
+  // timeout at the row's bound is noted (review pass 1: a timeout alone filed
+  // as a call's passed), then 200. Each outage, its state kept as it is
+  // noted, must stay the probe's, and the GET that answers must end it; filed
+  // as a call's, it would stand until a capture or a search answered. The
+  // server answers by what has been noted, not by a count of GETs (review
+  // pass 2), so a GET slower than the bound is one more timeout, not a failure.
   {
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const after: ReturnType<typeof h.state>[] = [];
@@ -3359,7 +3358,7 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     const counted = { hits: 0 };
     const target = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { counted.hits++; return new Response("ok"); } });
     const front = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (new URL(req.url).pathname.endsWith("/models") && req.headers.get("x-down") === null ? Response.redirect(`http://127.0.0.1:${target.port}/v1/models`, 302) : new Response("", { status: 503 })) });
-    // Each path's status: /limited 429, /slow 408, /bare 500, else 503; each method asked with kept (SMD-4867).
+    // Each path's status: /limited 429, /slow 408, /bare 500, else 503; each request's method is kept (SMD-4867).
     const methods: string[] = [];
     const statusOf = (path: string) => (path.startsWith("/limited") ? 429 : path.startsWith("/slow") ? 408 : path.startsWith("/bare") ? 500 : 503);
     const busy = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { methods.push(req.method); return new Response("", { status: statusOf(new URL(req.url).pathname) }); } });
@@ -3379,8 +3378,8 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   // A failure providerDown does not classify is an outage still, in the
   // fallback's words (SMD-4867 review pass 1): a status line that does not
   // parse, its connection kept open so that only the parser fails the fetch.
-  // The words name the error's code, read from the same fetch made directly
-  // (review pass 2: any word passed).
+  // The words must name the error's code: the code the same request throws
+  // when fetched directly (review pass 2: any word passed).
   {
     const garbled = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(sk) { sk.write("HTTP/1.1 abc\r\n\r\n"); }, open() {} } });
     try {
@@ -3422,8 +3421,9 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   // in flight stands. The GET's answer is read against the state as it is
   // now, not as it was when the GET began, when the outage was the probe's
   // to end. The first GET is held until the 503 is noted, and the next
-  // round's GET, waited for, says the first round is done. The probe's bound,
-  // 5 s, is wide of a stalled poll (review pass 1: production's 2.5 s was it).
+  // round's GET, waited for, says the first round is done. The probe's bound
+  // is 5 s, so a stalled poll cannot let the held GET time out first (review
+  // pass 1: it was production's 2.5 s).
   {
     let gets = 0;
     const first = Promise.withResolvers<void>();
