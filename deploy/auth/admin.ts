@@ -97,7 +97,8 @@ export function secretsOf(kind: ClientPolicy["kind"], clients: Record<string, Cl
 /**
  * The clients each kind of path takes, with their secrets, from the layout:
  * every `gui` client, and every `exchange` client, each tier's among them.
- * server.ts checks a request against the one `admittedAt` names for its path.
+ * `adminListener` checks a request against the one `admittedAt` names for its
+ * path.
  */
 export const admitted = (clients: Record<string, ClientPolicy>, secrets: Record<string, string | undefined>) => ({ gui: secretsOf("gui", clients, secrets), exchange: secretsOf("exchange", clients, secrets) });
 
@@ -122,8 +123,8 @@ export function basicCredentials(authorization: string | undefined): { id: strin
 
 /**
  * Whether the credentials are one of these clients': the id one of `secrets`'
- * own keys (server.ts passes the clients of the kind the path takes, and no
- * other's) and the secret that client's, compared in constant time over their
+ * own keys (`adminListener` passes the clients of the kind the path takes, and
+ * no other's) and the secret that client's, compared in constant time over their
  * digests, so neither the secret's bytes nor its length show in the time
  * taken. A client with no secret configured matches nothing.
  */
@@ -284,7 +285,7 @@ async function selfCheck(): Promise<number> {
     ["POST /ended-grants asks which grants are ended", adminRoute("POST", "/ended-grants").kind === "ended"],
     [
       "another method on a route is 405, naming the one it takes",
-      same(adminRoute("DELETE", "/grants"), { kind: "method", allow: "GET" }) && same(adminRoute("GET", "/grants/g1/revoke"), { kind: "method", allow: "POST" }) && ["GET", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "post", ""].every((m) => same(adminRoute(m, "/ended-grants"), { kind: "method", allow: "POST" })),
+      ["DELETE", "HEAD", "POST", "PUT"].every((m) => same(adminRoute(m, "/grants"), { kind: "method", allow: "GET" })) && ["GET", "HEAD", "PUT", "PATCH", "DELETE"].every((m) => same(adminRoute(m, "/grants/g1/revoke"), { kind: "method", allow: "POST" })) && ["GET", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "post", ""].every((m) => same(adminRoute(m, "/ended-grants"), { kind: "method", allow: "POST" })),
     ],
     [
       "a path of another shape is no route: a trailing slash on a route, an encoded or empty id, more segments, the bare root, another case",
@@ -365,12 +366,12 @@ async function selfCheck(): Promise<number> {
   const http = await import("node:http");
   const net = await import("node:net");
   const entry: EndedGrant = { digest: d1, way: "operator", endedAt: 1, listedFrom: 1, listedUntil: 2 };
-  type Served = { asked: string[]; lines: string[]; revoked: string[]; threw: unknown[]; port: number; call: (method: string, path: string, opts?: { auth?: string; body?: BodyInit }) => Promise<{ status: number; text: string; allow: string | null; retry: string | null; connection: string | null; challenge: string | null }>; raw: (text: string, ms: number, then?: (s: import("node:net").Socket) => void) => Promise<string> };
-  const served = async (run: (s: Served) => Promise<boolean>, listed: (digests: string[]) => string[] = () => []): Promise<boolean> => {
+  type Served = { asked: string[]; lines: string[]; revoked: string[]; threw: unknown[]; port: number; call: (method: string, path: string, opts?: { auth?: string; body?: BodyInit }) => Promise<{ status: number; text: string; allow: string | null; retry: string | null; connection: string | null; challenge: string | null; cache: string | null; type: string | null }>; raw: (text: string, ms: number, then?: (s: import("node:net").Socket) => void) => Promise<string> };
+  const served = async (run: (s: Served) => Promise<boolean>, listed: (digests: string[]) => string[] = () => [], clock?: () => number): Promise<boolean> => {
     const state = { asked: [] as string[], lines: [] as string[], revoked: [] as string[], threw: [] as unknown[] };
     const listener = adminListener({
       admitted: admitted(clients, every),
-      failures: new WindowLimit(20, 900_000),
+      failures: new WindowLimit(20, 900_000, clock),
       store: {
         grants: () => (state.asked.push("grants"), { grants: [{ id: "known" }], more: false }),
         dropGrant: (id) => (state.asked.push(`dropGrant ${id}`), id === "known" ? { clientId: "a-client", ended: entry } : null),
@@ -401,7 +402,7 @@ async function selfCheck(): Promise<number> {
         port,
         call: async (method, path, opts = {}) => {
           const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: opts.auth ? { authorization: opts.auth } : {}, body: opts.body, signal: AbortSignal.timeout(10_000), ...(opts.body instanceof ReadableStream ? { duplex: "half" } : {}) } as RequestInit);
-          return { status: r.status, text: await r.text(), allow: r.headers.get("allow"), retry: r.headers.get("retry-after"), connection: r.headers.get("connection"), challenge: r.headers.get("www-authenticate") };
+          return { status: r.status, text: await r.text(), allow: r.headers.get("allow"), retry: r.headers.get("retry-after"), connection: r.headers.get("connection"), challenge: r.headers.get("www-authenticate"), cache: r.headers.get("cache-control"), type: r.headers.get("content-type") };
         },
         // What the listener writes back to bytes sent as they are, until it closes or `ms` pass; `then` acts on the socket once they are sent.
         raw: (text, ms, then) =>
@@ -425,6 +426,10 @@ async function selfCheck(): Promise<number> {
             setTimeout(end, ms);
           }),
       });
+    } catch (e) {
+      // A request of the row's that failed outright (a reset, no answer in its ten seconds): the row fails, said with why, and the rows after it run.
+      console.log(`     a served row's request failed: ${whyOf(e).split("\n")[0]}`);
+      return false;
     } finally {
       server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));
@@ -436,7 +441,7 @@ async function selfCheck(): Promise<number> {
   const refusedAs = async (s: Served, requests: [string, string, string?][]) => {
     const answers = await Promise.all(requests.map(([method, path, auth]) => s.call(method, path, { auth, body: method === "POST" ? question([d1]) : undefined })));
     // HEAD has no body to compare: its status and its challenge are held.
-    return answers.every((a, i) => a.status === 401 && a.challenge === 'Basic realm="ob1-auth-admin"' && a.allow === null && (requests[i][0] === "HEAD" || a.text === answers[0].text)) && JSON.parse(answers[0].text).error === "invalid_client" && s.asked.length === 0;
+    return answers.every((a, i) => a.status === 401 && a.challenge === 'Basic realm="ob1-auth-admin"' && a.allow === null && a.cache === "no-store" && a.type === "application/json" && (requests[i][0] === "HEAD" || a.text === answers[0].text)) && JSON.parse(answers[0].text).error === "invalid_client" && s.asked.length === 0;
   };
   const padded = (bytes: number) => JSON.stringify({ digests: [d1], pad: "x".repeat(bytes - JSON.stringify({ digests: [d1], pad: "" }).length) });
   const chunked = (bytes: number) => {
@@ -449,6 +454,17 @@ async function selfCheck(): Promise<number> {
       },
     });
   };
+  /** A body that never ends, and how many of its bytes were asked for. */
+  const endless = () => {
+    const pulled = { bytes: 0 };
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled.bytes += 4096;
+        c.enqueue(new TextEncoder().encode("x".repeat(4096)));
+      },
+    });
+    return { pulled, body };
+  };
   cases.push(
     [
       "served: with no credential every path is 401 in the same words and with the same challenge, whatever the method, a route by another method among them, and nothing of the store is asked",
@@ -459,7 +475,7 @@ async function selfCheck(): Promise<number> {
       await served((s) => refusedAs(s, [["POST", "/ended-grants", gui], ["GET", "/grants", mcp], ["POST", "/grants/known/revoke", mcp], ["GET", "/grants", basic("mcp-canary", "c")], ["GET", "/grants", basic("runner", "r")], ["POST", "/ended-grants", basic("runner", "r")], ["POST", "/ended-grants", basic("mcp", "c")], ["GET", "/grants", basic("gui", "m")], ["POST", "/ended-grants", basic("mcp-working", "m")]])),
     ],
     [
-      "served: the GUI's credentials list and revoke, the server told of the grant revoked; a route by another method is 405 once its path's credentials are given, and no route 404",
+      "served: the GUI's credentials list and revoke, the server told of the grant revoked; a route by another method is 405 once its path's credentials are given, and no route 404; none of those refusals, 21 times over, is a failed authentication",
       await served(async (s) => {
         const list = await s.call("GET", "/grants", { auth: gui });
         const revoke = await s.call("POST", "/grants/known/revoke", { auth: gui });
@@ -467,7 +483,11 @@ async function selfCheck(): Promise<number> {
         const byPost = await s.call("POST", "/grants", { auth: gui, body: "" });
         const byGet = await s.call("GET", "/ended-grants", { auth: mcp });
         const nowhere = await s.call("GET", "/no-such-route", { auth: gui });
-        return list.status === 200 && same(JSON.parse(list.text), { grants: [{ id: "known" }], more: false }) && revoke.status === 204 && same(s.revoked, [`known a-client ${d1}`]) && none.status === 404 && byPost.status === 405 && byPost.allow === "GET" && byGet.status === 405 && byGet.allow === "POST" && nowhere.status === 404 && same(s.asked, ["grants", "dropGrant known", "dropGrant unknown"]);
+        const refusedRight: number[] = [];
+        for (let i = 0; i < 21; i++) refusedRight.push((await s.call("POST", "/grants", { auth: gui, body: "" })).status, (await s.call("POST", "/grants/unknown/revoke", { auth: gui })).status, (await s.call("GET", "/no-such-route", { auth: gui })).status);
+        const still = await s.call("GET", "/grants", { auth: gui });
+        return list.status === 200 && list.cache === "no-store" && list.type === "application/json" && same(JSON.parse(list.text), { grants: [{ id: "known" }], more: false }) && revoke.status === 204 && same(s.revoked, [`known a-client ${d1}`]) && none.status === 404 && byPost.status === 405 && byPost.allow === "GET" && byGet.status === 405 && byGet.allow === "POST" && nowhere.status === 404
+          && refusedRight.join() === Array.from({ length: 21 }, () => "405,404,404").join() && still.status === 200 && same(s.asked, ["grants", "dropGrant known", "dropGrant unknown", ...Array.from({ length: 21 }, () => "dropGrant unknown"), "grants"]);
       }),
     ],
     [
@@ -479,7 +499,7 @@ async function selfCheck(): Promise<number> {
           // The path is the target up to its query: the route with a query is the route still, and takes the same credentials.
           const queried = await s.call("POST", "/ended-grants?of=these", { auth: mcp, body: question([d2]) });
           const queriedAsGui = await s.call("POST", "/ended-grants?of=these", { auth: gui, body: question([d2]) });
-          return stable.status === 200 && same(JSON.parse(stable.text), { grants: [{ digest: d1, listed: false }, { digest: d2, listed: true }] }) && canary.status === 200 && same(JSON.parse(canary.text), { grants: [{ digest: d2, listed: true }] }) && queried.status === 200 && queriedAsGui.status === 401 && same(s.asked, [`listed ${d1},${d2}`, `listed ${d2}`, `listed ${d2}`]);
+          return stable.status === 200 && stable.cache === "no-store" && stable.type === "application/json" && same(JSON.parse(stable.text), { grants: [{ digest: d1, listed: false }, { digest: d2, listed: true }] }) && canary.status === 200 && same(JSON.parse(canary.text), { grants: [{ digest: d2, listed: true }] }) && queried.status === 200 && queriedAsGui.status === 401 && same(s.asked, [`listed ${d1},${d2}`, `listed ${d2}`, `listed ${d2}`]);
         },
         (digests) => digests.filter((d) => d === d2),
       ),
@@ -500,15 +520,18 @@ async function selfCheck(): Promise<number> {
         ))(0),
     ],
     [
-      "served: a body of 16 KiB is read; one a byte larger is 413 with the connection closed, and so is one that arrives with no length declared; 21 of them and 21 questions of another shape, each more than the failure limit, leave the address answered",
+      "served: a body of 16 KiB is read; one a byte larger is 413 with the connection closed, and so is one that arrives with no length declared, and one that never ends, of which little is read; 21 of them and 21 questions of another shape, each more than the failure limit, leave the address answered",
       await served(async (s) => {
         const at = await s.call("POST", "/ended-grants", { auth: mcp, body: padded(ENDED_BODY_LIMIT) });
         const past = await s.call("POST", "/ended-grants", { auth: mcp, body: padded(ENDED_BODY_LIMIT + 1) });
         const stream = await s.call("POST", "/ended-grants", { auth: mcp, body: chunked(4 * ENDED_BODY_LIMIT) });
+        // The read stops at the bound: of a body with no end, the listener takes a few chunks past it and no more.
+        const never = endless();
+        const unending = await s.call("POST", "/ended-grants", { auth: mcp, body: never.body });
         const large = await Promise.all(Array.from({ length: 21 }, () => s.call("POST", "/ended-grants", { auth: mcp, body: padded(ENDED_BODY_LIMIT + 1) })));
         const shapeless = await Promise.all(Array.from({ length: 21 }, () => s.call("POST", "/ended-grants", { auth: mcp, body: "{" })));
         const after = await s.call("POST", "/ended-grants", { auth: mcp, body: question([d1]) });
-        return at.status === 200 && past.status === 413 && past.connection === "close" && stream.status === 413 && stream.connection === "close" && large.every((r) => r.status === 413) && shapeless.every((r) => r.status === 400) && after.status === 200 && same(s.asked, [`listed ${d1}`, `listed ${d1}`]);
+        return at.status === 200 && past.status === 413 && past.connection === "close" && stream.status === 413 && stream.connection === "close" && unending.status === 413 && never.pulled.bytes < 64 * ENDED_BODY_LIMIT && large.every((r) => r.status === 413) && shapeless.every((r) => r.status === 400) && after.status === 200 && same(s.asked, [`listed ${d1}`, `listed ${d1}`]);
       }),
     ],
     [
@@ -516,11 +539,12 @@ async function selfCheck(): Promise<number> {
       await served(async (s) => (await s.raw("POST /ended-grants HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\n", 3000)).startsWith("HTTP/1.1 401 ")),
     ],
     [
-      "served: a client that goes away part way through its body leaves no line in the log and no failure, and the next question is answered",
+      "served: a client that goes away part way through its body leaves no line in the log and no failure, and what had come of its body, a question whole but short of the length it declared, is not asked of the list; the next question is answered",
       await served(async (s) => {
-        await s.raw(`POST /ended-grants HTTP/1.1\r\nhost: x\r\nauthorization: ${mcp}\r\ncontent-length: 100\r\n\r\n{"digests"`, 300, (socket) => setTimeout(() => socket.destroy(), 100));
+        const came = question([d1]);
+        await s.raw(`POST /ended-grants HTTP/1.1\r\nhost: x\r\nauthorization: ${mcp}\r\ncontent-length: ${came.length + 50}\r\n\r\n${came}`, 300, (socket) => setTimeout(() => socket.destroy(), 100));
         await new Promise((done) => setTimeout(done, 300));
-        return s.lines.length === 0 && s.threw.length === 0 && (await s.call("POST", "/ended-grants", { auth: mcp, body: question([d1]) })).status === 200;
+        return s.lines.length === 0 && s.threw.length === 0 && s.asked.length === 0 && (await s.call("POST", "/ended-grants", { auth: mcp, body: question([d1]) })).status === 200;
       }),
     ],
     [
@@ -541,6 +565,27 @@ async function selfCheck(): Promise<number> {
         const away = [await s.call("POST", "/ended-grants", { auth: mcp, body: question([d1]) }), await s.call("GET", "/grants", { auth: gui }), await s.call("GET", "/no-such-route"), await s.call("GET", "/ended-grants")];
         return refused.every((c) => c === 401) && right.status === 200 && twentieth.status === 401 && away.every((r) => r.status === 429 && Number(r.retry) > 0 && JSON.parse(r.text).error === "temporarily_unavailable") && same(s.asked, [`listed ${d1}`]);
       }),
+    ],
+    [
+      "served: the 429 says the seconds left of the address's window; asking while turned away adds nothing to it, and the address is answered again 15 minutes after its first failure, not a millisecond before",
+      await ((clock) =>
+        served(
+          async (s) => {
+            const ask = () => s.call("POST", "/ended-grants", { auth: mcp, body: question([d1]) });
+            for (let i = 0; i < 20; i++) await s.call("GET", "/grants");
+            const first = await ask();
+            clock.now += 60_000;
+            const meanwhile = [];
+            for (let i = 0; i < 30; i++) meanwhile.push(await ask());
+            clock.now += 839_999;
+            const last = await ask();
+            clock.now += 1;
+            const after = await ask();
+            return first.status === 429 && first.retry === "900" && meanwhile.every((r) => r.status === 429 && r.retry === "840") && last.status === 429 && last.retry === "1" && after.status === 200 && same(s.asked, [`listed ${d1}`]);
+          },
+          undefined,
+          () => clock.now,
+        ))({ now: 1_800_000_000_000 }),
     ],
   );
   for (const [name, ok] of cases) console.log((ok ? "ok   " : "FAIL ") + name);

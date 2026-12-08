@@ -85,9 +85,11 @@
  * non-loopback interface, on the mesh or on auth-egress: the listener is on
  * both), not 127.0.0.1, so the listener sees an address that neither --admin
  * nor --hold-grant's read has used: 20
- * wrong secrets each 401, the 21st 429 with a Retry-After, and the GUI's own
- * credentials from that address 429 too — the failure limit, 20 in the window
- * (review passes 1 and 2). Nine of the 20 are the `mcp` client's wrong
+ * refused credentials each 401, the 21st 429 with a Retry-After of the
+ * window's 900 s at most, and the GUI's own credentials from that address 429
+ * too — the failure limit, 20 in the window (review passes 1 and 2). Each
+ * names another address in X-Forwarded-For, which the listener does not
+ * read: the count is by the socket's address. Nine of the 20 are the `mcp` client's wrong
  * secrets at the MCP servers' route, which answered that client from this
  * address before them and answers it 429 after: a credential refused there
  * is one of the address's 20, and an address turned away is turned away there
@@ -614,20 +616,23 @@ if (process.argv.includes("--register")) {
     await r.body?.cancel();
     return { status: r.status, retry: r.headers.get("retry-after") };
   };
-  const at = (secret: string) => fetch(`http://${own}:3001/grants`, { headers: { authorization: `Basic ${btoa(`gui:${encodeURIComponent(secret)}`)}` } }).then(answered);
+  // Each request names another client address in X-Forwarded-For, which this listener does not read (no proxy stands in front of it): its count is by the socket's address, so these 20 are one address's.
+  let forwarded = 0;
+  const xff = () => ({ "x-forwarded-for": `203.0.113.${++forwarded}` });
+  const at = (secret: string) => fetch(`http://${own}:3001/grants`, { headers: { authorization: `Basic ${btoa(`gui:${encodeURIComponent(secret)}`)}`, ...xff() } }).then(answered);
   // The MCP servers' route (SMD-4493): a credential refused there is one of the address's 20, and the address turned away is turned away there too.
-  const atRoute = (secret: string) => fetch(`http://${own}:3001/ended-grants`, { method: "POST", headers: { authorization: `Basic ${btoa(`mcp:${encodeURIComponent(secret)}`)}` }, body: JSON.stringify({ digests: [] }) }).then(answered);
+  const atRoute = (secret: string) => fetch(`http://${own}:3001/ended-grants`, { method: "POST", headers: { authorization: `Basic ${btoa(`mcp:${encodeURIComponent(secret)}`)}`, ...xff() }, body: JSON.stringify({ digests: [] }) }).then(answered);
   const before = await atRoute(mcpSecret);
   const refused: number[] = [];
   for (let i = 0; i < 9; i++) refused.push((await at(`${guiSecret}-wrong-${i}`)).status, (await atRoute(`${mcpSecret}-wrong-${i}`)).status);
   // Each route by a method it does not take, with no credential: refused as any path is, 401 and counted, the route unread. It is 405 only once its path's credentials are given.
-  refused.push((await fetch(`http://${own}:3001/ended-grants`).then(answered)).status, (await fetch(`http://${own}:3001/grants`, { method: "POST" }).then(answered)).status);
+  refused.push((await fetch(`http://${own}:3001/ended-grants`, { headers: xff() }).then(answered)).status, (await fetch(`http://${own}:3001/grants`, { method: "POST", headers: xff() }).then(answered)).status);
   const past = await at(`${guiSecret}-wrong`);
   const right = await at(guiSecret);
   const rightAtRoute = await atRoute(mcpSecret);
-  const holds = before.status === 200 && refused.every((c) => c === 401) && past.status === 429 && Number(past.retry) > 0 && right.status === 429 && rightAtRoute.status === 429;
+  const holds = before.status === 200 && refused.every((c) => c === 401) && past.status === 429 && Number(past.retry) > 0 && Number(past.retry) <= 900 && right.status === 429 && rightAtRoute.status === 429;
   if (!holds) {
-    console.error(`the admin listener's failure limit from ${own}: the MCP service's question before any failure answered ${before.status}; 20 refused, 9 wrong secrets of the GUI's on the page of grants, 9 of the MCP service's at its route and each route by another method with no credential, answered ${[...new Set(refused)].join("/")}, the 21st ${past.status} (Retry-After ${past.retry ?? "none"}), the GUI's right one after them ${right.status} and the MCP service's right one at its route ${rightAtRoute.status}: not 200, 401 x20, then 429 for the address on both`);
+    console.error(`the admin listener's failure limit from ${own}: the MCP service's question before any failure answered ${before.status}; 20 refused, 9 wrong secrets of the GUI's on the page of grants, 9 of the MCP service's at its route and each route by another method with no credential, answered ${[...new Set(refused)].join("/")}, the 21st ${past.status} (Retry-After ${past.retry ?? "none"}), the GUI's right one after them ${right.status} and the MCP service's right one at its route ${rightAtRoute.status}: not 200, 401 x20, then 429 for the address on both, with a Retry-After of 1 to 900 s`);
     process.exit(1);
   }
   console.log(`the admin listener: 20 refused credentials 401, 9 of them the MCP service's wrong secrets at its route and 2 none at all on a route by another method, the 21st turned away (429, Retry-After ${past.retry} s), the GUI's own credentials from that address too, and the MCP service's own at its route`);
