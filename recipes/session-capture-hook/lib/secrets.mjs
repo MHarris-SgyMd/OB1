@@ -253,7 +253,7 @@ function* matchesOf(input, re) {
  * budget counts steps, but differs by platform: Linux's is about a tenth smaller than macOS's. A window is SEARCH_WINDOW
  * characters where a match may start, read with SEARCH_LEAD characters before it for the rules' lookbehinds and
  * SEARCH_TAIL after it for their lookaheads: 84 KiB, which goes four times or more into the shortest text that spent the
- * budget on either.
+ * budget, on macOS and on Linux.
  */
 export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
 
