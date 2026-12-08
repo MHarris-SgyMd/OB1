@@ -687,7 +687,8 @@ export function createMcpApp(deps: McpDeps): Hono {
    * the flag put back beside the set passed every row, the set never emptied).
    * Made here and handed plain values and the stream's own controller: a function made in the route would keep that
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
-   * bodies kept 90 MiB). Of the request it keeps the listen's id alone, a second copy beside the SDK's (SMD-4493).
+   * bodies kept 90 MiB). Of the request it keeps the listen's id, a second copy beside the SDK's, and the grant its
+   * caller's token named (SMD-4493).
    */
   const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; grant: string | undefined; byToken: boolean; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();
@@ -1278,7 +1279,7 @@ export function createMcpApp(deps: McpDeps): Hono {
           // A token whose grant this server knows as listed, ended at the authorization server (SMD-4493, decision
           // 5): refused before a place is asked for, so that a refused client's further asks hold none of its
           // name's places. What knows a grant as listed is the pass's (`listen.listed`); until one says so, none is.
-          // It is asked once more where the stream is held (below): the handler's answer is awaited between the two.
+          // It is asked once more where the stream would be held (below): the handler's answer is awaited between the two.
           if (standing.grant !== undefined && listen.listed(standing.grant)) return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
           const asked = placeFor(listen, standing.name);
           // Which bound, on the line: one caller's sessions, or the whole server full, are mended differently.
@@ -1329,7 +1330,9 @@ export function createMcpApp(deps: McpDeps): Hono {
             // back, the handler's stream cancelled, which tears down its side as a client's leaving does, and no
             // stream held. So no stream is held under a grant this server knows as listed (SMD-4493, review
             // passes 1 and 2: the first held the stream and ended it at once, which sent its client a closing frame
-            // with no acknowledgement before it).
+            // with no acknowledgement before it). It is asked of a stream alone: what the handler answered in one
+            // piece is the handler's own refusal, and stands. And it refuses once the stop's drain has ended too,
+            // where `endGrants` ends nothing: a refusal ends no stream, and such a listen is not left to the stop.
             if (standing.grant !== undefined && listen?.listed(standing.grant)) {
               release();
               void response.body?.cancel().catch(() => {});

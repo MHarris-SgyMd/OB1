@@ -2642,10 +2642,10 @@ token, and the grant that token was issued under has ended at the
 authorization server. A request's client was told so in a JSON-RPC error,
 with the code a refused key has (-32001), and to sign in again; a
 notification's was told nothing, its answer a 202. It is asked before either
-bound, so it takes no place and is the code at a bound too. It refuses the
+bound, so it keeps no place and is the code at a bound too. It refuses the
 listen alone: the same token's calls are served until it lapses. No listen is
-refused so yet: nothing yet asks the authorization server which grants have
-ended.
+refused so yet: no server holds a stream, and nothing yet asks the
+authorization server which grants have ended.
 
 On a server that holds listen streams, a stream's end writes a line of its own
 (SMD-4459), where the request lines go:
@@ -2751,7 +2751,13 @@ caller whose grant ended is to leave a `grant_ended` end for each stream
 opened under that grant; then, if its client asks again under a token of it,
 listen lines whose `outcome` is `refused` and whose `code` is
 `LISTEN_GRANT_ENDED`; and its other requests served until that token lapses.
-None of that is met yet.
+Refused a listen at a bound, in the same shape, Claude Code asked three times
+and no more (measured once, `../docs/mcp-client-refresh.md`): by that, the
+way back to a stream is a sign-in again and then a new session. Neither line
+names the grant. Which grant ended, and how, is in the authorization server's
+log, by the grant's id and its client's ("Authorization server", below): the
+end's time and the caller's name are what join the two. None of that is met
+yet.
 
 A stop writes a `stop` line for each stream that was open, in the log of the
 container that stopped; its own two lines count them too, as it began ("N
@@ -5423,9 +5429,12 @@ token issued before that names no grant for its ten minutes. The MCP server
 reads the claim, and keeps it with a listen stream opened under the token, so
 that the grant's end can end the stream. A stream opened under a token that
 names no grant names none for as long as it is held, and no grant's end
-reaches it: `end_listen_streams` ends it, by its caller's name. Nothing yet asks which grants have
-ended, so no stream is ended by it (`../docs/mcp-listen-streams.md`,
-decision 5).
+reaches it: `end_listen_streams` ends it, by its caller's name. An order made
+within ten minutes of `auth`'s rebuild can be answered by a stream opened
+again under such a token, and a second order on that name is refused for 20
+minutes. Nothing tells an operator yet that such a stream is held. Nothing
+yet asks which grants have ended, so no stream is ended by it
+(`../docs/mcp-listen-streams.md`, decision 5).
 
 The server keeps a list of ended grants in its store, each under that digest
 (SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for
@@ -5468,7 +5477,7 @@ which that address is answered 429 for the rest of them; a question it
 refuses for its shape (400, or 413 past 16 KiB) does not. No setting governs
 the route, and nothing asks it yet: the MCP server is to ask it of the
 grants its listen streams are held under, and that asking is not built. What
-ends a listed grant's streams, and refuses a listen under one, is
+ends a listed grant's streams, and refuses a listen under one, is built
 (`../docs/mcp-listen-streams.md`, decision 5).
 
 If the list cannot be written as a grant ends (the store's disk full, or its
