@@ -153,8 +153,8 @@
  *      scripts/gen-version.ts renders from db/version.mjs, releases.json and
  *      db/migrations/ (17e, SMD-2041)
  *  18. the type-checked directories — server-portable/, compat/supabase-sql/,
- *      db/, evals/, scripts/, jev/, deploy/auth/ and rest-client/ (SMD-2287)
- *      — share one type surface and CI checks each: every one
+ *      db/, evals/, scripts/, jev/, deploy/auth/, rest-client/ (SMD-2287) and
+ *      mcp-server/ — share one type surface and CI checks each: every one
  *      pins @types/bun, typescript and @types/node in devDependencies at the
  *      value server-portable pins (TypeScript dedupes a package by name and
  *      version, so one directory bumping alone loads two bun-types into the
@@ -508,9 +508,9 @@
  *      CREATE OR REPLACE FUNCTION <set>() whose body is the bare literal,
  *      else the file is reported. Each rule is the only catch of one of its
  *      probes
- *  40. every healthcheck in deploy/compose.yaml and deploy/edge/compose.yaml —
- *      each service's, and each `x-` anchor's — has a start period longer
- *      than zero and `start_interval: 1s`, so Docker
+ *  40. every healthcheck in deploy/compose.yaml, deploy/edge/compose.yaml and
+ *      deploy/federated/compose.yaml — each service's, and each `x-` anchor's
+ *      — has a start period longer than zero and `start_interval: 1s`, so Docker
  *      probes it every second until its service is up, not after its 5 s
  *      default (SMD-3194); a disabled healthcheck is passed over. Its probe
  *      pins what it refuses and what it passes
@@ -13978,12 +13978,12 @@ function checkDashboard() {
   // The alert rules' file (check 38's), whose sha256 is lgtm's third label.
   let alertText: string | undefined;
   try { alertText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { fail(ALERT_FILE, "missing — compose.yaml's lgtm loads it as the observability profile's alert rules (check 38, SMD-3050)"); }
-  // Parsed after both reads, so a compose.yaml that does not parse still leaves a missing file said (SMD-4888).
+  // Parsed after the dashboard and the alert rules are read, so a missing one is still said where compose.yaml does not parse (SMD-4888).
   let doc: unknown;
   try { doc = Bun.YAML.parse(composeText); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 37 cannot read its copy of the dashboard or lgtm's labels: ${(e as Error).message}`); return; }
   const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
   const lgtm = isMapping(doc) && isMapping(doc.services) && isMapping(doc.services.lgtm) ? doc.services.lgtm : {};
-  // Missing, the label is left as it stands and the dashboard still held (review pass 2).
+  // The alert rules missing, the label is left as it stands and the dashboard still held (review pass 2).
   const standing: Record<string, string> = isMapping(lgtm.labels) && typeof lgtm.labels["ob1.grafana-alert-rules"] === "string" ? { "ob1.grafana-alert-rules": lgtm.labels["ob1.grafana-alert-rules"] } : {};
   const others: Record<string, string> = alertText === undefined ? standing : { "ob1.grafana-alert-rules": sha256Of(alertText) };
   // The generator the README and these messages name, run on the tree: where it can no longer write compose.yaml's copies, it says so here (review pass 5).
@@ -14230,7 +14230,7 @@ function checkAlertRules() {
   const extra = alertRulesProblems(held, { content: held.replace(/\$/g, "$$$$") }, DASHBOARD_PROBE_WRITTEN, ["probe", "ob1-other"]).map(([rule]) => rule);
   if (JSON.stringify(extra) !== JSON.stringify(["identity"])) fail(SELF, `check 38 no longer reports exactly ["identity"] for its probe "a rule dropped from the held list" (reported ${JSON.stringify(extra)})`);
   let fileText: string;
-  try { fileText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { return; } // check 37 said it is missing
+  try { fileText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { return; } // missing: check 37 says so, unless it returned before its own read of the file
   let doc: unknown;
   try { doc = Bun.YAML.parse(readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8")); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 38 cannot read its copy of the alert rules: ${(e as Error).message}`); return; }
   const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
