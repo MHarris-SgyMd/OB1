@@ -256,7 +256,7 @@ export function searchFrom(input: string, g: RegExp, y: RegExp, from: number): R
   }
   return null;
 }
-/** Whether a rule matches a text, read as searchFrom reads it: the rule's `g` and `y` copies made once. */
+/** A rule's test of a text, read as searchFrom reads it: the rule's `g` and `y` copies made once. */
 const finder = (re: RegExp) => {
   const flags = re.flags.replace(/[gy]/g, ""), g = new RegExp(re.source, `${flags}g`), y = new RegExp(re.source, `${flags}y`);
   return (text: string) => searchFrom(text, g, y, 0) !== null;

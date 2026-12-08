@@ -247,7 +247,7 @@ function* matchesOf(input, re) {
  * gives up on a search after a budget of backtracking steps and reports no match, with no error, and one search spends
  * that budget over every place it tries. The `credential assignment` rule's guard spends it on a value of dotted words,
  * which it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one
- * long dotted value, was missed and sent, and after 376 KiB of `OB1_API_KEY=` lines of one, a name the rule reads from
+ * long dotted value, was missed and sent, and after 376 KiB of such `OB1_API_KEY=` lines, a name the rule reads from
  * two starts (review passes 2 and 3). One other rule spends it only on a shape made to (`password assignment`, a getter
  * whose default is the hook's own marker, from 515 KB); no other missed a key after 4 MB of any of 690 near-misses. The
  * budget counts steps, but differs by platform: Linux's is about a tenth smaller than macOS's. A window is SEARCH_WINDOW

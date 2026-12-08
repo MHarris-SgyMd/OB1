@@ -39454,12 +39454,12 @@ if (want("51")) {
       assert(long4864.length === 4 && long4864.every((x) => x.ok && x.ms < 50 && x.wholeMs < 500), `400 KB of URLs whose password has a \`/\` and no \`@\`, of them 1,000 characters apart, of a \`/\` before an \`@\`, or of base64 after one start is read by the copied URL rule in under 50 ms, the password after it found at its offset, and by sensitivityOf, restricted, in under 0.5 s (SMD-4864) (${JSON.stringify(long4864)})`);
       // SMD-4714: JSC gives up on a search after a budget of backtracking steps and reports no match, with no error: a key
       // after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines was read as standard. Every rule is searched as the hook's
-      // searchFrom searches, copied here: the whole text first, as before, then, when that finds nothing in a long text, a
-      // window at a time. The key is one only the copied credential rule reads (the brain's own api_key rule wants
-      // `token` as a word), so the label says which rule found it.
+      // searchFrom searches, copied into db/sensitivity.ts: the whole text first, as before, then, when that finds
+      // nothing in a long text, a window at a time. The key is one only the copied credential rule reads (the brain's
+      // own api_key rule wants `token` as a word), so the label says which rule found it.
       const brain4714 = await import("./sensitivity.ts");
       const hook4714 = (await import(join(HERE, "..", "recipes", "session-capture-hook", "lib", "secrets.mjs"))) as Pick<typeof brain4714, "searchFrom" | "SEARCH_WINDOW" | "SEARCH_LEAD" | "SEARCH_TAIL">;
-      // Each text is one that a search of the whole misses (`spent4714`), so its key is the windows' to find.
+      // Each text checked by `spent4714` is one that a search of the whole misses, so its key is the windows' to find.
       const rule4714 = brain4714.SECRET_SHAPES.find(([name]) => name === "credential assignment")![1];
       const spent4714 = (t: string) => new RegExp(rule4714.source, `${rule4714.flags}g`).exec(t) === null;
       const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
