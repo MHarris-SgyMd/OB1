@@ -485,25 +485,25 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
   // agree. reembed.ts --status takes the same shell.
 
   const sql = new SQL({ url: URL_, max: 1 });
-  // The brain as it stood before 030: recorded through 029, so 030 is
-  // pending, and a PLAIN run (the compose stack's, which gates the server on
-  // it) must not fail with a bare "does not exist". 030 is taken by name: its
-  // prerequisites, 015 and 021's embedding_model column, are exactly what a
-  // through-020 schema lacks, so it fails by name. The ledger lacks 030 alone,
-  // and migrate.ts tries only the files its ledger lacks, so of the core's
-  // files the plain run tries 030 alone. Were anything else the failure
-  // point, the assertion below fails, its label quoting the run's first
-  // FAILED line, which names the file (SMD-4728: the list of every later
-  // migration and the count guard that stood here caught nothing this
+  // A ledger recording every file but 030, as a brain at 029 would have it:
+  // 030 is pending, and a PLAIN run (the compose stack's, which gates the
+  // server on it) must not fail with a bare "does not exist". 030 is taken by
+  // name: of its two prerequisites a through-020 schema has 015's table and
+  // lacks 021's embedding_model column, so it fails by name. The ledger lacks
+  // 030 alone, and migrate.ts tries only the files its ledger lacks, so of the
+  // core's files the plain run tries 030 alone. Were anything else the
+  // failure point, the assertion below fails, its label quoting the run's
+  // first FAILED line, which names the file (SMD-4728: the list of every
+  // later migration and the count guard that stood here caught nothing this
   // assertion does not).
-  const last = MIGRATIONS.find((f) => f.startsWith("030_"))!;
-  await sql`DELETE FROM schema_migrations WHERE name = ${last}`;
+  const the030 = MIGRATIONS.find((f) => f.startsWith("030_"))!;
+  await sql`DELETE FROM schema_migrations WHERE name = ${the030}`;
   const plainRun = await migrate();
   const plainOk = plainRun.code === 1 && /030_label_from_claims_excludes_accepted\.sql\s+FAILED: migration 030 needs 015 \(thought_work_claims\) and 021 \(thoughts\.embedding_model\); this schema lacks thoughts\.embedding_model/.test(plainRun.out) &&
     /\. Re-apply every migration in one transaction: cd db && bun migrate\.ts --url <url> --reapply/.test(plainRun.out);
-  const plainFailed = plainRun.out.replace(/\x1b\[[0-9;]*m/g, "").split("\n").find((l) => l.includes("FAILED:"))?.trim() ?? "no FAILED line";
+  const plainFailed = plainRun.out.replace(/\x1b\[[0-9;]*m/g, "").split("\n").find((l) => l.includes("FAILED:"))?.trim().replace(/^✗\s+/, "") ?? "no FAILED line";
   assert(plainOk, `a plain run on the brain whose ledger is ahead fails at 030 naming what is missing and --reapply, not with a bare error (exit ${plainRun.code})${plainOk ? "" : ` — its first failure: ${plainFailed}\n${plainRun.out}`}`);
-  assert(Number((await sql`SELECT count(*)::int AS c FROM schema_migrations WHERE name = ${last}`)[0].c) === 0, "…and records nothing");
+  assert(Number((await sql`SELECT count(*)::int AS c FROM schema_migrations WHERE name = ${the030}`)[0].c) === 0, "…and records nothing");
   const { vec, KEY, plant, enqueue, accept, labels, corpus } = evidenceFixture(sql);
   const { vouched, accepted, earlierThenAccepted } = await corpus();
   const noEvidence = await plant("nothing ever re-embedded this");
