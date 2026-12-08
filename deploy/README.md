@@ -5432,9 +5432,10 @@ names no grant names none for as long as it is held, and no grant's end
 reaches it: `end_listen_streams` ends it, by its caller's name. An order made
 within ten minutes of `auth`'s rebuild can be answered by a stream opened
 again under such a token, and a second order on that name is refused for 20
-minutes. Nothing tells an operator yet that such a stream is held. Nothing
-yet asks which grants have ended, so no stream is ended by it
-(`../docs/mcp-listen-streams.md`, decision 5).
+minutes. Nothing tells an operator yet that such a stream is held. The MCP
+server is to end such a stream itself once its token has lapsed, which is
+not built (SMD-4493). Nothing yet asks which grants have ended, so no stream
+is ended by it (`../docs/mcp-listen-streams.md`, decision 5).
 
 The server keeps a list of ended grants in its store, each under that digest
 (SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for
