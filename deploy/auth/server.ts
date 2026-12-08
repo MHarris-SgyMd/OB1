@@ -28,7 +28,9 @@
  *   row is deleted, by that digest, and logged. The library's three ends are
  *   told apart by the request each comes in, read where the library deletes
  *   the row. A sign-out is listed 600 s on, an access token's lifetime, and
- *   the others at once. Nothing asks the list yet;
+ *   the others at once. The admin listener's route for the MCP servers
+ *   answers which of some digests are listed (admin.ts); no MCP server asks
+ *   it yet;
  * - `getResourceServerInfo`, which the library says MUST be replaced: a
  *   resource outside the layout, or outside the client's allowance, is
  *   `invalid_target`. A request that names no resource is refused before
@@ -80,7 +82,8 @@
  * - `/healthz`, for compose.
  * And on a port of its own, ADMIN_PORT (3001), which no proxy rule routes to,
  * the admin listener the operator GUI's page of grants reads and revokes
- * through (SMD-3307 PR 3; admin.ts says what it takes and answers).
+ * through (SMD-3307 PR 3), and each tier's MCP server is to ask of ended
+ * grants (SMD-4493; admin.ts says what it takes and answers).
  * Each is matched on the request target's path as the library reads it, never
  * decoded or resolved. A target that is not a path (absolute-form, which only
  * a caller on the mesh can send: the proxy rewrites it), or that holds a
@@ -122,9 +125,9 @@ import { configFromEnv, type Config } from "./config.ts";
 import { ACCESS_TOKEN_TYPE, ACCESS_TTL_S, chainRotates, clientNameable, GRANT_TTL_S, noKeysScope, OPERATOR, refreshTtl, SCOPES, TOKEN_EXCHANGE } from "./layout.ts";
 import { Bucket, clientAddress, clientIdOf, clientKey, countsAgainstClient, retryAfter, SIGN_IN_RATE, SignInBackoff, TOKEN_FAILURES, TOKEN_PATH, Tries, TRIES_PER_SIGN_IN, trustedProxy, WindowLimit } from "./limits.ts";
 import { REGISTRATION_PATH, REGISTRATION_TIMEOUT_MS, RegistrationGate } from "./registration.ts";
-import { ADMIN_PORT, adminRoute, basicCredentials, isGuiClient } from "./admin.ts";
+import { ADMIN_PORT, adminListener, admitted } from "./admin.ts";
 import { CLOCK_TOLERANCE, libraryEndWay, sqliteAdapter, type EndedGrant, type EndWay } from "./store.ts";
-import { guard, say, serve, targetOf, whyOf } from "./target.ts";
+import { bodyWithin, guard, say, serve, targetOf, whyOf } from "./target.ts";
 
 /**
  * A start that is refused: said, and after 30 s exit 2, which the restart
@@ -621,15 +624,8 @@ const TOKEN_BODY_LIMIT = 56 * 1024;
  */
 async function readTokenBody(req: http.IncomingMessage): Promise<string | null | undefined> {
   if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers["content-type"] ?? "")) return undefined;
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const c of req) {
-    size += (c as Buffer).length;
-    if (size > TOKEN_BODY_LIMIT) return null;
-    chunks.push(c as Buffer);
-  }
-  const body = Buffer.concat(chunks).toString();
-  (req as http.IncomingMessage & { body?: string }).body = body;
+  const body = await bodyWithin(req, TOKEN_BODY_LIMIT);
+  if (body !== null) (req as http.IncomingMessage & { body?: string }).body = body;
   return body;
 }
 
@@ -743,42 +739,19 @@ const server = serve((req, res) => {
   purge();
 }));
 
-// The admin listener (admin.ts; SMD-3307 PR 3): the operator GUI's page of
-// grants, on the mesh, routed by no proxy rule. The GUI client's credentials
-// are checked before the path is read. Every failure counts against the
-// socket's address (no proxy stands in front), on the token endpoint's
-// numbers, though that endpoint counts per address and client, and only
-// behind a trusted proxy; an address past them is refused for the rest of the
-// window, the GUI's own included, so a wrong secret ends in 429 there.
+// The admin listener (admin.ts, which has the handler whole: adminListener):
+// the operator GUI's page of grants (SMD-3307 PR 3) and the MCP servers'
+// question of ended grants (SMD-4493), on the mesh, routed by no proxy rule.
+// Every refused credential counts against the socket's address (no proxy
+// stands in front), on the token endpoint's numbers, though that endpoint
+// counts per address and client, and only behind a trusted proxy; an address
+// past them is refused for the rest of the window, its own right credentials
+// included, so a wrong secret ends in 429 there. The GUI and each MCP server
+// dial from an address of their own, so neither's failures turn the other
+// away.
 const adminFailures = new WindowLimit(TOKEN_FAILURES.limit, TOKEN_FAILURES.windowMs);
-const GUI_SECRETS: Record<string, string | undefined> = Object.fromEntries([...GUI_CLIENTS].map((id) => [id, C.secrets[id]]));
-function answer(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
-  res.end(JSON.stringify(body));
-}
-const admin = serve((req, res) => {
-  const target = targetOf(req.url);
-  if (!target) return answer(res, 400, { error: "invalid_request", error_description: "bad request target: send the path alone" });
-  const address = req.socket.remoteAddress ?? "";
-  const wait = adminFailures.wait(address);
-  if (wait) return tooMany(res, wait, "too many failed authentications from this address");
-  if (!isGuiClient(basicCredentials(req.headers.authorization), GUI_SECRETS)) {
-    adminFailures.record(address);
-    return answer(res, 401, { error: "invalid_client", error_description: "the admin listener takes the operator GUI's client credentials, as HTTP Basic" }, { "www-authenticate": 'Basic realm="ob1-auth-admin"' });
-  }
-  const route = adminRoute(req.method ?? "", target.path);
-  if (route.kind === "list") return answer(res, 200, store.grants());
-  if (route.kind === "revoke") {
-    const dropped = store.dropGrant(route.id);
-    if (dropped === null) return answer(res, 404, { error: "not_found", error_description: "no live grant has that id" });
-    // The client it was for (the GUI's log names the session), and its listing as ended (SMD-4493).
-    sayEnded(route.id, dropped.clientId, dropped.ended);
-    res.writeHead(204, { "cache-control": "no-store" });
-    return res.end();
-  }
-  if (route.kind === "method") return answer(res, 405, { error: "method_not_allowed" }, { allow: route.allow });
-  answer(res, 404, { error: "not_found" });
-}).listen(ADMIN_PORT, "0.0.0.0", guard("the admin listener's start", () => console.log(`admin listener on ${ADMIN_PORT}: the operator GUI's page of grants, on the mesh`)));
+// The client a revoked grant was for (the GUI's log names the session), and its listing as ended (SMD-4493): sayEnded.
+const admin = serve(adminListener({ admitted: admitted(L.clients, C.secrets), failures: adminFailures, store, revoked: sayEnded, log: guard("the admin listener's line in the log", (line: string) => console.error(line)) })).listen(ADMIN_PORT, "0.0.0.0", guard("the admin listener's start", () => console.log(`admin listener on ${ADMIN_PORT}: the operator GUI's page of grants and the MCP servers' question of ended grants, on the mesh`)));
 
 // A stop (compose's SIGTERM) closes the listeners, lets the requests in flight
 // finish for up to 5 s, closes the store and exits; without a handler Bun

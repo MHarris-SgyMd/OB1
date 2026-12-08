@@ -56,7 +56,7 @@ import type * as TS from "typescript";
 export type Target = { path: string; search: string };
 
 /** A request listener; it returns its promise wherever it goes async. */
-type Listener = (req: IncomingMessage, res: ServerResponse) => unknown;
+export type Listener = (req: IncomingMessage, res: ServerResponse) => unknown;
 
 /** The characters on which `parseurl` (1.3.3, fastparse) hands a target to Node's legacy `url.parse`, which reads it another way. */
 const REPARSED = /[\t\n\f\r #\u00a0\ufeff]/;
@@ -66,6 +66,23 @@ export function targetOf(raw: string | undefined): Target | undefined {
   if (!raw?.startsWith("/") || REPARSED.test(raw)) return undefined;
   const q = raw.indexOf("?");
   return q < 0 ? { path: raw, search: "" } : { path: raw.slice(0, q), search: raw.slice(q) };
+}
+
+/**
+ * A request's body as UTF-8, or null once more than `limit` bytes of it have
+ * arrived: the rest is not read. It rejects where the body does not arrive
+ * whole (its client gone part way). The token endpoint's gate and the admin
+ * listener's route both read by it (server.ts, admin.ts).
+ */
+export async function bodyWithin(req: IncomingMessage, limit: number): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > limit) return null;
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks).toString();
 }
 
 /** Writes a line to the log, unless writing it throws (stderr gone): the guards' own log line must not be the throw nothing catches. */
@@ -393,7 +410,7 @@ const EXEMPT: Record<string, Record<string, [number, string]>> = {
   },
   "store.ts": {
     transaction: [3, "bun:sqlite wraps the purge, a grant's revocation and the library's end of a grant (SMD-4493) in a transaction each, which the store runs in line"],
-    assign: [8, "the adapter's factory and its methods: the provider calls them inside its request handling, and server.ts calls close, countClients, purge, grants and dropGrant itself, in line; listed and ended, the list of ended grants' two reads (SMD-4493), are called in line too, by the restart check today"],
+    assign: [8, "the adapter's factory and its methods: the provider calls them inside its request handling, and server.ts calls close, countClients and purge itself, in line; the admin listener's handler (admin.ts adminListener) calls grants, dropGrant and listed in line, listed through its route of ended grants (SMD-4493; endedGrants, which catches its throw); ended, the list of ended grants' other read, is called in line too, by the restart check alone"],
   },
   "fetch-guard.ts": {
     reject: [2, "a promise's reject, which cannot throw"],

@@ -5014,8 +5014,8 @@ jobs:
       # to naming none); the smoke revokes its grant on the page, and its
       # refresh token is refused at once (--refused; its access token lapses
       # within 600 s, the maintainer's choice). Last, the listener's failure
-      # limit: 20 wrong secrets from the container's own address (one no
-      # other call uses), each 401, then the address turned away, the GUI's
+      # limit: 20 refused credentials from the container's own address (one
+      # no other call uses), each 401, then the address turned away, the GUI's
       # own credentials from it too (--admin-lockout, which leaves that
       # address locked out for the window; nothing else dials it). Every sign-in the step makes ends revoked, so the AS's store
       # holds no refresh token of the `gui` client after it: sign-out revoked
@@ -5028,7 +5028,18 @@ jobs:
       # prints the entries and no token). The server's log has a line for
       # each, naming its client and the grant's id. Then the server is
       # restarted, and each entry is as it was, the sign-out's still not
-      # listed (--ended).
+      # listed (--ended). The listener's route for the MCP servers (SMD-4493
+      # PR 4b-3; `POST /ended-grants`, admin.ts): --admin holds who is
+      # admitted there and what a question may be, the MCP server's own
+      # container is answered at it on the mesh with its own secret, the REST
+      # core with none is not, and the proxy routes nothing to it; and
+      # --end-grants and --ended ask it of the four grants, before their
+      # ends, after them and after the restart, and hold its answers to the
+      # list's; and nine of --admin-lockout's 20 refused credentials are the
+      # `mcp` client's wrong secrets at the route, where the address turned
+      # away is turned away too, and two are each route by another method
+      # with no credential, 401 and not 405. After it the MCP server's
+      # container, whose address is its own, is answered at the route still.
       - name: The operator GUI signs in through the authorization server
         working-directory: deploy
         run: |
@@ -5043,6 +5054,11 @@ jobs:
           [ "$(auth exec -T api bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/grants"); console.log(r.status)')" = 401 ] || { echo "the admin listener did not answer the REST core on the mesh with 401 without the GUI's credentials" >&2; exit 1; }
           [ "$(auth exec -T forwarder bun -e 'fetch("http://auth.ob1.internal.:3001/grants", { signal: AbortSignal.timeout(3000) }).then((r) => console.log(r.status), () => console.log("unreachable"))')" = unreachable ] || { echo "the forwarder, off the mesh, reached the admin listener" >&2; exit 1; }
           [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8010/grants)" = 404 ] || { echo "the proxy routes /grants somewhere" >&2; exit 1; }
+          # The MCP server's own container asks the route on the mesh, with its own client's secret.
+          asks_as_mcp() { auth exec -T mcp bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/ended-grants", { method: "POST", headers: { authorization: "Basic " + btoa("mcp:" + encodeURIComponent(process.env.OB1_AUTH_SECRET_MCP ?? "")) }, body: JSON.stringify({ digests: [] }) }); console.log(r.status, await r.text())'; }
+          [ "$(asks_as_mcp)" = '200 {"grants":[]}' ] || { echo "the admin listener did not answer the MCP server, on the mesh with its own client's secret, at its route of ended grants" >&2; exit 1; }
+          [ "$(auth exec -T api bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/ended-grants", { method: "POST", body: JSON.stringify({ digests: [] }) }); console.log(r.status)')" = 401 ] || { echo "the admin listener answered the REST core at the route of ended grants with no credentials" >&2; exit 1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST http://127.0.0.1:8010/ended-grants)" = 404 ] || { echo "the proxy routes /ended-grants somewhere" >&2; exit 1; }
           held=$(mktemp)
           ( umask 077; auth exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > "$held" )
           (cd ../dashboard && bun smoke-oauth.ts --url http://127.0.0.1:8010/dashboard --origin https://brain.example.test --revoke-client "$(jq -r .client_id "$held")")
@@ -5060,6 +5076,8 @@ jobs:
           auth exec -T auth bun restart-check.ts --ended < "$ended"
           rm -f "$ended"
           auth exec -T auth bun restart-check.ts --admin-lockout
+          # That address is turned away now; the MCP server's is another, and is answered still.
+          [ "$(asks_as_mcp)" = '200 {"grants":[]}' ] || { echo "the admin listener turned the MCP server away after another address's failures: its count is not by the socket's address" >&2; exit 1; }
           left=$(auth exec -T auth bun -e 'import { Database } from "bun:sqlite"; const db = new Database("/data/auth.sqlite", { readonly: true }); console.log(db.query("SELECT count(*) AS n FROM oidc WHERE model = ? AND json_extract(payload, ?) = ?").get("RefreshToken", "$.clientId", "gui").n)')
           [ "$left" = 0 ] || { echo "the authorization server still holds $left refresh token(s) of the gui client after every sign-in signed out: sign-out did not revoke" >&2; exit 1; }
           # The step below removes the authorization server, after its break-glass check with it up.
