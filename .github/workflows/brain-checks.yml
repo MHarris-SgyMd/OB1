@@ -4320,7 +4320,7 @@ jobs:
           retention-days: 14
 
   deploy-stack-auth:
-    name: "Full stack: a second brain, the edge proxy, the import runner and the authorization server"
+    name: "Full stack: a second brain, the edge proxy, the import runner, the typed-decision tier's image and the authorization server"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The stack as shipped: compose hands it the background slots' defaults (SMD-3379 PR 2b-2b).
