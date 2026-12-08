@@ -1102,7 +1102,7 @@ network of its own, `postgres-port`, for its loopback port, and
 | `orchestration-runner` (`--profile orchestration`) | `orchestration-runner:8090` on `egress`, which n8n's import templates dial with `OB1_RUNNER_KEY`; it dials `postgres:5432` on `data` as its own role, `ob1_orchestration_runner`, and the model provider, and for a live-API emitter the hosts its pipeline names. Its emitters dial nothing (SMD-2289) | Nothing | Nothing |
 | `lgtm` (`--profile observability`) | `lgtm.ob1.internal` on the `mesh` network: the MCP server and the REST core send their OTLP to `:4318` there, and with `compose.grafana-public.yaml` the proxy dials its Grafana at `:3000` for `/grafana`. On the internal `telemetry` network its collector scrapes `pg-exporter` every 30 s. Its Prometheus, Tempo, Loki and Pyroscope listen on its own loopback. It dials nothing else by itself — a data source its admin adds reaches any name on `mesh` or `telemetry` ("The observability profile" below) — and shares no network with Postgres or the model providers | Nothing by default. `compose.grafana-port.yaml` publishes its Grafana on `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`, an origin of its own; `compose.grafana-public.yaml` routes `/grafana` on the proxy's port | Grafana's own sign-in, anonymous access off: through a TLS proxy to the loopback port (`GRAFANA_ORIGIN` its https origin), or at `/grafana` with `compose.grafana-public.yaml`, which shares the stack's origin ("The observability profile" below) |
 | `pg-exporter` (`--profile observability`) | `pg-exporter.ob1.internal:9187` on the internal `telemetry` network, where lgtm's collector scrapes it at `/cgi-bin/metrics`, the one path that answers; nothing on `data` reaches that port, and the exporter itself listens on the container's loopback (SMD-3023). It dials `postgres:5432` on `data` as `ob1_monitor` (a member of `pg_monitor` alone). It shares no network with the model providers or the mesh | Nothing | Nothing |
-| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
+| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3), and which the MCP server is to ask of ended grants (SMD-4493; nothing asks it yet); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
 
 A canary stood beside this
 stack (`deploy/canary.sh`, "A canary beside the stack" below) is this file
@@ -1257,9 +1257,9 @@ first start marks lost any job the old server left running (door
 carried to `index.ts`, reaches no server now: no header carries it to the REST
 core (`rest-client/README.md`), and `/mcp` has refused it since PR 5b. Mint
 its client a new key (`keygen.ts`) and drop the old one from
-`MCP_ACCESS_KEYS`. `canary.sh up` removes a canary's old `server` container
-itself. **Rolling back** to a release from before it is the old
-`compose.yaml`, which builds and runs `server` again.
+`MCP_ACCESS_KEYS`. `canary.sh down` removes a canary's old `server` container
+(its `--remove-orphans`). **Rolling back** to a release from before it is
+the old `compose.yaml`, which builds and runs `server` again.
 
 **Upgrading a stack from before SMD-2583's forwarder** is one plain `compose
 up -d` (with its `-f` files and profiles): compose recreates the proxy without
@@ -4337,18 +4337,15 @@ in-place migration would keep as the canary's. `--no-refresh` is still
 accepted: it keeps, as a plain `up` does, and is refused on a canary with no
 database to keep (no volume, changing nothing; or one whose database holds
 no relations), where a plain `up` would stand one up. Either form
-builds its images while the canary serves, then stops its writers before its
-Postgres is touched, its servers and its coordinator, and removes any
-container of the services the coordinator replaced (SMD-3476). Once the smoke
-has passed it recreates the coordinator on the new build, running the passes
-its env file's `OB1_PASSES` names (the canary's own, never stable's), board-sync
-as step 5 below says; a `sleep` or `workers` pass with no `OB1_WORKER_KEY` in
-the file is held, and `up` says so and exits 1. The first `up` after the
-coordinator came writes into the file the passes its old running containers
-ran, where it names none. A run that fails after the stop says what it left
-stopped and how to go on. A running writer of another profile (the import
-runner, the database monitor) is refused before anything changes: stop it
-first.
+builds its images while the canary serves, then, before its Postgres is
+touched, stops its writers: its servers and its coordinator (SMD-3476). Once
+the smoke has passed it recreates the coordinator on the new build, running
+the passes its env file's `OB1_PASSES` names (the canary's own, never
+stable's), board-sync as step 5 below says; a `sleep` or `workers` pass with
+no `OB1_WORKER_KEY` in the file is held, and `up` says so and exits 1. A run
+that fails after the stop says what it left stopped and how to go on. A
+running writer of another profile (the import runner, the database monitor)
+is refused before anything changes: stop it first.
 
 The canary is `compose.yaml` again under the project `<stable>-canary` (SMD-2873):
 `open-brain-canary` beside the default stable, `ob1b-canary` beside a brain whose
@@ -4505,8 +4502,8 @@ on it needs `--port`.
 Its networks are its own project's: it joins none of stable's, so it cannot
 reach stable's database, stable's servers, or a service a compose profile
 runs there, and no name inside it resolves to stable. The refresh runs one
-half on each project's database network (SMD-2875), stable's read off its
-Postgres container: `data`, or `default` for a stable from before SMD-2583.
+half on each project's database network (SMD-2875): stable's `data`
+(SMD-2583), which its Postgres container must be on.
 Stable's half takes stable's password from stable's env file, and the
 canary's half the canary's from the canary's (`tier.sh --from-env-file`);
 neither holds the other's. With no profiles the canary advertises no OAuth.
@@ -4566,8 +4563,8 @@ stable is redeployed:
      stamped `canary` or `working`, or carries a
      refresh's mark (`canary`, `working`): that is a copy, not the record.
      A mark of `stable` or `off`, an operator's protection, is not one;
-   - stable's Postgres is on neither `<stable>_data` nor `<stable>_default`,
-     where the refresh would reach it (SMD-2583);
+   - stable's Postgres is not on `<stable>_data`, where the refresh would
+     reach it (SMD-2583);
    - the canary's env file, when it has one, holds no `POSTGRES_PASSWORD` of
      its own, or one built from the shell or spanning lines, or holds
      stable's database password anywhere (above), or names a project other
@@ -4681,8 +4678,9 @@ stable is redeployed:
 own networks. It
 deregisters the connector only when `claude` has it at user scope and at a
 URL of the canary's: one of its ports on loopback (`127.0.0.1`,
-`localhost`), with any path and any `?key=`. A connector at stable's own
-`/mcp`, or at `/canary/mcp` on stable's origin, is never the canary's. An
+`localhost`), with any path and any `?key=`. A connector on stable's port
+at `127.0.0.1` or `localhost`, whatever its path (stable's own `/mcp`, or
+`/canary/mcp`), is never the canary's, and `down` names it as stable's. An
 `up` that moves the canary to another port without `--connect` leaves the
 connector where it was, and says how to move it: that old port is no longer
 the canary's from the next run, so remove the connector first, then
@@ -4691,9 +4689,8 @@ One at the root of the canary's port, the URL from before `/mcp`, is one
 the canary no longer answers since v2.0.0, when the root became the proxy's
 404 (SMD-2532); `up` says so, and `--connect` moves it to `/mcp`.
 The canary's ports are `--port`, its env file's `SERVER_PORT`, and the one
-its forwarder publishes (its proxy's before SMD-2583), read from the
-container running or stopped (a reboot can leave it stopped: "After a
-reboot" above).
+its forwarder publishes, read from the container running or stopped (a
+reboot can leave it stopped: "After a reboot" above).
 `claude mcp get` shows the
 entry that wins for the current directory, so a local entry by the name
 hides a user one behind it. One by that name anywhere else, or in local or
@@ -5392,7 +5389,9 @@ the confidential `gui` client, code and PKCE with a refresh token, with
 `OB1_AUTH_SECRET_GUI` (SMD-3307, `dashboard/README.md`), and lists and
 revokes grants on its page of grants through the server's admin listener:
 port 3001 on the mesh, which no proxy rule routes to, taking the `gui`
-client's credentials alone (`auth/admin.ts`). The
+client's credentials and no other's for the page's two routes
+(`auth/admin.ts`). The listener has one more route, which takes the MCP
+server's credentials instead: the question of ended grants, below. The
 MCP server sends clients to it (SMD-2382): at the public origin, while
 this server answers its probe on the mesh, it serves the protected-resource
 document and answers a keyless `/mcp` with the 401 challenge naming it.
@@ -5428,8 +5427,26 @@ grant <id> of client "<client>" ended by the server: an authorization code of it
 
 The operator GUI's own sign-outs are listed as any client's are. A grant that
 lapses at its 30 days is not listed, and neither is one ended while an `auth`
-built before the list ran. No setting governs the list, and nothing asks it
-yet: the route the MCP server is to ask is not built.
+built before the list ran. No setting governs the list.
+
+The admin listener answers one question of the list (SMD-4493,
+`auth/admin.ts`): `POST /ended-grants`, with a JSON body `{"digests": [...]}`
+of up to 256 digests, says of each whether its grant is listed now:
+`{"grants": [{"digest": "…", "listed": true}, …]}`. It says listed or not, and
+nothing of how a grant ended, when, or whose it was. A grant that was never
+ended, one signed out of less than 600 s ago, and one whose 30 days are over
+are all not listed. The route only reads. It takes the credentials of a
+tier's MCP server and no other's: the `mcp` client's, with
+`OB1_AUTH_SECRET_MCP`, and `mcp-canary`'s and `mcp-working`'s where
+`OB1_AUTH_TIERS` names those tiers. The GUI's credentials are refused there,
+as the MCP server's are on the page of grants' routes. A request the
+listener refuses for its credentials, one that carries none included, counts
+toward its limit, twenty failures from one address in 15 minutes, after
+which that address is answered 429 for the rest of them; a question it
+refuses for its shape (400, or 413 past 16 KiB) does not. No setting governs
+the route, and nothing asks it yet: the MCP server is to ask it of the
+grants its listen streams are held under and end a listed grant's streams,
+which is not built (`../docs/mcp-listen-streams.md`, decision 5).
 
 If the list cannot be written as a grant ends (the store's disk full, or its
 file damaged), the log says so with the grant's id:
