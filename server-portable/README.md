@@ -2018,10 +2018,22 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `REFUSED_CURSOR` (list_thoughts' with its `reason`, `shape` or `sort`, and for
   `sort` the one the cursor was made under). Capture's: the pointer and metadata shapes
   (`REFUSED_SUPERSEDES_SHAPE`, `REFUSED_DERIVED_FROM_SHAPE`,
-  `REFUSED_METADATA_SHAPE` with its `problem`, and the `key` unless the key itself
-  is malformed; a capture-only key is refused the keys a ticket's lifecycle is read
+  `REFUSED_METADATA_SHAPE` with its `problem`, the `key` unless the key itself
+  is malformed, and the `count` or `length` a client trims by; a capture-only key is refused the keys a ticket's lifecycle is read
   from, `issue`, `ticket`, `status`, `status_type` and `linear_updated_at`,
-  SMD-2617, SMD-2657), SMD-1978's pointer
+  SMD-2617, SMD-2657; since SMD-4769 a caller's metadata is at most 32 keys,
+  each any JSON value nested at most four arrays or objects deep, the whole at
+  most 32 KiB as compact UTF-8 JSON, each capture's (`too_many_keys` with its
+  `count`, `too_deep`, `too_large` with its `length` in bytes;
+  a write key's re-capture merges its keys onto the thought's, as before), no
+  string or object key holding a NUL or a lone surrogate (`bad_text`) and no
+  number past JSON's range (`bad_number`); the keys the brain reads —
+  `sensitivity_tier`, `project`, `priority`, `due_date`, `confidence`,
+  `summary_model` and the ticket keys — each one string, number or boolean of at
+  most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`), and
+  `kind`, read too, only a word as a key is, 2–40 lower-case letters, digits and
+  underscores starting with a letter (`bad_kind`); a key's own value is the
+  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync

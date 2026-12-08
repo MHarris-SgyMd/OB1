@@ -1257,9 +1257,9 @@ first start marks lost any job the old server left running (door
 carried to `index.ts`, reaches no server now: no header carries it to the REST
 core (`rest-client/README.md`), and `/mcp` has refused it since PR 5b. Mint
 its client a new key (`keygen.ts`) and drop the old one from
-`MCP_ACCESS_KEYS`. `canary.sh up` removes a canary's old `server` container
-itself. **Rolling back** to a release from before it is the old
-`compose.yaml`, which builds and runs `server` again.
+`MCP_ACCESS_KEYS`. `canary.sh down` removes a canary's old `server` container
+(its `--remove-orphans`). **Rolling back** to a release from before it is
+the old `compose.yaml`, which builds and runs `server` again.
 
 **Upgrading a stack from before SMD-2583's forwarder** is one plain `compose
 up -d` (with its `-f` files and profiles): compose recreates the proxy without
@@ -4337,18 +4337,15 @@ in-place migration would keep as the canary's. `--no-refresh` is still
 accepted: it keeps, as a plain `up` does, and is refused on a canary with no
 database to keep (no volume, changing nothing; or one whose database holds
 no relations), where a plain `up` would stand one up. Either form
-builds its images while the canary serves, then stops its writers before its
-Postgres is touched, its servers and its coordinator, and removes any
-container of the services the coordinator replaced (SMD-3476). Once the smoke
-has passed it recreates the coordinator on the new build, running the passes
-its env file's `OB1_PASSES` names (the canary's own, never stable's), board-sync
-as step 5 below says; a `sleep` or `workers` pass with no `OB1_WORKER_KEY` in
-the file is held, and `up` says so and exits 1. The first `up` after the
-coordinator came writes into the file the passes its old running containers
-ran, where it names none. A run that fails after the stop says what it left
-stopped and how to go on. A running writer of another profile (the import
-runner, the database monitor) is refused before anything changes: stop it
-first.
+builds its images while the canary serves, then, before its Postgres is
+touched, stops its writers: its servers and its coordinator (SMD-3476). Once
+the smoke has passed it recreates the coordinator on the new build, running
+the passes its env file's `OB1_PASSES` names (the canary's own, never
+stable's), board-sync as step 5 below says; a `sleep` or `workers` pass with
+no `OB1_WORKER_KEY` in the file is held, and `up` says so and exits 1. A run
+that fails after the stop says what it left stopped and how to go on. A
+running writer of another profile (the import runner, the database monitor)
+is refused before anything changes: stop it first.
 
 The canary is `compose.yaml` again under the project `<stable>-canary` (SMD-2873):
 `open-brain-canary` beside the default stable, `ob1b-canary` beside a brain whose
@@ -4505,8 +4502,8 @@ on it needs `--port`.
 Its networks are its own project's: it joins none of stable's, so it cannot
 reach stable's database, stable's servers, or a service a compose profile
 runs there, and no name inside it resolves to stable. The refresh runs one
-half on each project's database network (SMD-2875), stable's read off its
-Postgres container: `data`, or `default` for a stable from before SMD-2583.
+half on each project's database network (SMD-2875): stable's `data`
+(SMD-2583), which its Postgres container must be on.
 Stable's half takes stable's password from stable's env file, and the
 canary's half the canary's from the canary's (`tier.sh --from-env-file`);
 neither holds the other's. With no profiles the canary advertises no OAuth.
@@ -4566,8 +4563,8 @@ stable is redeployed:
      stamped `canary` or `working`, or carries a
      refresh's mark (`canary`, `working`): that is a copy, not the record.
      A mark of `stable` or `off`, an operator's protection, is not one;
-   - stable's Postgres is on neither `<stable>_data` nor `<stable>_default`,
-     where the refresh would reach it (SMD-2583);
+   - stable's Postgres is not on `<stable>_data`, where the refresh would
+     reach it (SMD-2583);
    - the canary's env file, when it has one, holds no `POSTGRES_PASSWORD` of
      its own, or one built from the shell or spanning lines, or holds
      stable's database password anywhere (above), or names a project other
@@ -4681,8 +4678,9 @@ stable is redeployed:
 own networks. It
 deregisters the connector only when `claude` has it at user scope and at a
 URL of the canary's: one of its ports on loopback (`127.0.0.1`,
-`localhost`), with any path and any `?key=`. A connector at stable's own
-`/mcp`, or at `/canary/mcp` on stable's origin, is never the canary's. An
+`localhost`), with any path and any `?key=`. A connector on stable's port
+at `127.0.0.1` or `localhost`, whatever its path (stable's own `/mcp`, or
+`/canary/mcp`), is never the canary's, and `down` names it as stable's. An
 `up` that moves the canary to another port without `--connect` leaves the
 connector where it was, and says how to move it: that old port is no longer
 the canary's from the next run, so remove the connector first, then
@@ -4691,9 +4689,8 @@ One at the root of the canary's port, the URL from before `/mcp`, is one
 the canary no longer answers since v2.0.0, when the root became the proxy's
 404 (SMD-2532); `up` says so, and `--connect` moves it to `/mcp`.
 The canary's ports are `--port`, its env file's `SERVER_PORT`, and the one
-its forwarder publishes (its proxy's before SMD-2583), read from the
-container running or stopped (a reboot can leave it stopped: "After a
-reboot" above).
+its forwarder publishes, read from the container running or stopped (a
+reboot can leave it stopped: "After a reboot" above).
 `claude mcp get` shows the
 entry that wins for the current directory, so a local entry by the name
 hides a user one behind it. One by that name anywhere else, or in local or
@@ -5406,6 +5403,39 @@ token issued before that names no grant for its ten minutes. Nothing reads
 the claim yet: the MCP server is to end the listen streams of an ended grant
 by it, which is not built (`../docs/mcp-listen-streams.md`, decision 5).
 
+The server keeps a list of ended grants in its store, each under that digest
+(SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for
+each:
+- you revoke it on the GUI's page of grants;
+- its client signs out of it, which is the client revoking its refresh token;
+- the server ends it for a refresh token used twice;
+- the server ends it for an authorization code used twice.
+
+A grant stays listed 30 days. A signed-out grant is listed 600 s after its
+sign-out, when the last access token issued under it has lapsed, and the
+others at once. Each end is one line in the server's log, naming the grant's id,
+its client and the digest:
+
+```text
+grant <id> of client "<client>" revoked on the operator's page of grants; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by its client's sign-out; listed as ended from <time> (digest <digest>)
+grant <id> of client "<client>" ended by the server: a refresh token of it was used twice; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by the server: an authorization code of it was used twice; listed as ended (digest <digest>)
+```
+
+The operator GUI's own sign-outs are listed as any client's are. A grant that
+lapses at its 30 days is not listed, and neither is one ended while an `auth`
+built before the list ran. No setting governs the list, and nothing asks it
+yet: the route the MCP server is to ask is not built.
+
+If the list cannot be written as a grant ends (the store's disk full, or its
+file damaged), the log says so with the grant's id:
+`grant <id> was not ended: …`. Your own revocation is then answered 500 and
+has changed nothing. A client's sign-out, or an end of the server's own,
+leaves the grant's row on the page of grants with its refresh tokens gone,
+and a client that signs out again is answered as done. Once the store can be
+written, revoke that grant on the page of grants, which lists it.
+
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
 started with. It assumes the stack of step 1: compose reads the whole of
@@ -5534,7 +5564,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   the GUI's sign-out does its own. The operator revokes any client's on the
   GUI's page of grants (`/dashboard/grants`, SMD-3307 PR 3): its refresh
   tokens are refused at once, and the access token it holds lapses within
-  ten minutes (the maintainer's choice of 2026-10-26: no revocation list).
+  ten minutes (the maintainer's choice of 2026-10-26: no revocation list for
+  calls).
   The compromise steps under "Custody and backups" below end every grant.
 - **Upgrading past SMD-3064:** the one name `oauth:operator` is gone, and
   nothing that named it binds a client now. A ban on it in the registry no
@@ -5560,16 +5591,17 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   it, so a connector signs in again at least monthly. A replaced token used
   again within 10 s is honoured, as often as it comes, since MCP clients
   refresh several times at once; each use gets a new token. Used again
-  later, it is taken as stolen: the grant is revoked, and the client signs in
-  again. The price of the 10 s: a stolen token replayed inside them forks the
-  chain undetected.
+  later, it is taken as stolen: the grant is revoked, with a line in the
+  server's log, and the client signs in again. The price of the 10 s: a
+  stolen token replayed inside them forks the chain undetected.
 
-**Its state** — sessions, grants, refresh tokens and dynamically registered
-clients — is one SQLite file in the `auth-data` volume, so a restart keeps
-it, and so does an upgrade, which rebuilds and recreates the container. The server holds
-no Postgres credential and shares no network with Postgres (SMD-2583). On a stop it finishes
-what is in flight, closes the store and exits. The library's in-memory store,
-which the proof of concept first ran on, forgot all of it at every restart.
+**Its state** — sessions, grants, the list of ended grants, refresh tokens and
+dynamically registered clients — is one SQLite file in the `auth-data` volume,
+so a restart keeps it, and so does an upgrade, which rebuilds and recreates
+the container. The server holds no Postgres credential and shares no network
+with Postgres (SMD-2583). On a stop it finishes what is in flight, closes the
+store and exits. The library's in-memory store, which the proof of concept
+first ran on, forgot all of it at every restart.
 
 **Registration** is open, as MCP clients expect: claude.ai and Claude Code
 register themselves before anyone signs in. It is bounded two ways:
@@ -5684,7 +5716,10 @@ compose up -d --wait --no-deps auth
 ```
 
 A restored store brings back every grant and refresh token as it was when
-the copy was taken, including any revoked since. After a compromise, remove
+the copy was taken, including any revoked since. The list of ended grants is
+in the same file and comes back as it was then too: a grant ended since the
+copy is live again, and not listed, and a grant made since the copy is gone,
+and not listed either. After a compromise, remove
 every `OB1_AUTH_*` line from `deploy/.env` but `OB1_AUTH_TIERS` and
 `OB1_AUTH_SERVICES` (the signing key, the cookie keys, the password, its hash
 and the client secrets; a kept password would be hashed again as it was),

@@ -88,7 +88,18 @@ export const SECRET_PATTERNS = [
   // SMD-4718: the user may be empty. `redis://:<password>@cache:6379/0` is Redis's own form; read with a user of one
   // character or more, it was no URL, and its password was sent. A scheme may follow `_` (`ab_postgres://`), as a
   // credential's name may, but not a letter or a digit: `1https://` is still none.
-  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)[^\s/]{4,})@/di],
+  // SMD-4864: a password may hold a `/`, as `openssl rand -base64` makes one (`redis://u:ab+c/d9Qz==@cache`). Read to
+  // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before. One with a `/` is read
+  // as base64 is written: letters, digits, `+`, `=`, `_` and `-` in up to nine parts, a digit, `+` or `=` among them,
+  // and ends at its `@`, which a host must follow: no white space but `\r`, `\n` or a byte-order mark (which the
+  // brain strips; review pass 4), no closing `)`, `]`, `}`, `>`, `,` or `;`, and no second `@`, nor their fullwidth
+  // forms, which the brain folds to these (review pass 3). So a host's port and path are not taken for a user's
+  // password when the port is a placeholder (`localhost:${PORT}/@vite/client`), `PORT` in any case, digits before a
+  // `?`, `#` or `;` (`localhost:3000#/profile/@alice`), or up to five digits before a `/` (`host:8080/a1@b`), nor a
+  // drive's path (`file://C:/proj2/icon@3x.png`), nor an IPv6 host's, whose parts hold a `:` (review
+  // passes 1 and 2). Another word as the port, before a path with a digit and an `@`, is still read. No part holds a
+  // `:`, so a start never reads on into the next URL.
+  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d{1,5}\/|port\/|(?<=file:\/\/[a-z]:)\/)(?=[^\s@]{4})(?=[A-Za-z/_-]*[\d+=])[\w+=-]*(?:\/[\w+=-]*){1,8}(?=@(?![^\S\r\n\ufeff]|[)\]}>,;@\uff09\uff3d\uff5d\uff1e\uff0c\uff1b\uff20]))))@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
@@ -279,11 +290,13 @@ export function scanForSecrets(text, { every = false, skip = [], softWrap = fals
         // `I`). A view's finding that fails is dropped; the text's own reading of that value stands.
         if (view && !(closes && ownClose(text, at, close))) continue;
         if (closes) end = close;
-      } else if (m.indices?.groups?.v) {
+      } else if (m.indices?.groups?.v && end === m.index + m[0].length) {
         // A value class of `[^\s"']` runs to the next space: a closing bracket,
         // backtick or full stop after the value is the sentence's, not the
         // secret's, and stays in the text — two characters at most, `x).`; a
         // longer run is the value's own (first and second review passes).
+        // SMD-4864: only a value that ends its match ran to a space. One the match goes past ends where the rule says,
+        // as a URL's password ends at its `@`, so its ending is its own: `redis://u:zq8pw;:@cache` sent the `;:`.
         for (let n = 0; n < 2 && end > at + 1 && /[.,;:)\]}`>]/.test(m.input[end - 1]); n++) end--;
       }
       // A hit wholly inside a span another scan judged is that scan's (SMD-4502): passed over, so the rule's next
