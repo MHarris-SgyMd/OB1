@@ -7780,7 +7780,7 @@ function checkHealthcheckStarts() {
     if (!existsSync(join(ROOT, f))) continue;
     let doc: unknown;
     try { doc = Bun.YAML.parse(readFileSync(join(ROOT, f), "utf8")); } catch (e) { fail(f, `does not parse, so check 40 cannot read its healthchecks: ${(e as Error).message}`); continue; }
-    for (const p of healthcheckStartProblems(doc)) fail(f,`${p} — Docker's first probe waits its 5 s default otherwise, and every wait on the service with it (check 40, SMD-3194)`);
+    for (const p of healthcheckStartProblems(doc)) fail(f, `${p} — Docker's first probe waits its 5 s default otherwise, and every wait on the service with it (check 40, SMD-3194)`);
   }
 }
 checkHealthcheckStarts();
@@ -13973,15 +13973,16 @@ function checkDashboard() {
   // Were these missed, the reading is broken, not the dashboard.
   for (const n of Object.keys(DASHBOARD_INSTRUMENT_LABELS)) if (!instruments.has(`${n}_count`)) { fail(SELF, `check 37 reads no ${n} from server-portable/'s code, in seconds — the reading is broken, or the instrument moved: the dashboard reads it`); return; }
   const composeText = readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8");
-  let doc: unknown;
-  try { doc = Bun.YAML.parse(composeText); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 37 cannot read its copy of the dashboard or lgtm's labels: ${(e as Error).message}`); return; }
-  const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
-  const lgtm =isMapping(doc) && isMapping(doc.services) && isMapping(doc.services.lgtm) ? doc.services.lgtm : {};
   let fileText: string;
   try { fileText = readFileSync(join(ROOT, DASHBOARD_FILE), "utf8"); } catch { fail(DASHBOARD_FILE, "missing — compose.yaml's lgtm loads it as the observability profile's dashboard (check 37, SMD-1849)"); return; }
   // The alert rules' file (check 38's), whose sha256 is lgtm's third label.
   let alertText: string | undefined;
   try { alertText = readFileSync(join(ROOT, ALERT_FILE), "utf8"); } catch { fail(ALERT_FILE, "missing — compose.yaml's lgtm loads it as the observability profile's alert rules (check 38, SMD-3050)"); }
+  // Parsed after both reads, so a compose.yaml that does not parse still leaves a missing file said (SMD-4888).
+  let doc: unknown;
+  try { doc = Bun.YAML.parse(composeText); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 37 cannot read its copy of the dashboard or lgtm's labels: ${(e as Error).message}`); return; }
+  const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
+  const lgtm = isMapping(doc) && isMapping(doc.services) && isMapping(doc.services.lgtm) ? doc.services.lgtm : {};
   // Missing, the label is left as it stands and the dashboard still held (review pass 2).
   const standing: Record<string, string> = isMapping(lgtm.labels) && typeof lgtm.labels["ob1.grafana-alert-rules"] === "string" ? { "ob1.grafana-alert-rules": lgtm.labels["ob1.grafana-alert-rules"] } : {};
   const others: Record<string, string> = alertText === undefined ? standing : { "ob1.grafana-alert-rules": sha256Of(alertText) };
@@ -14233,7 +14234,7 @@ function checkAlertRules() {
   let doc: unknown;
   try { doc = Bun.YAML.parse(readFileSync(join(ROOT, "deploy/compose.yaml"), "utf8")); } catch (e) { fail("deploy/compose.yaml", `does not parse, so check 38 cannot read its copy of the alert rules: ${(e as Error).message}`); return; }
   const configs = isMapping(doc) && isMapping(doc.configs) ? doc.configs : {};
-  const code =readdirSync(join(ROOT, "server-portable")).filter((f) => f.endsWith(".ts") && !f.startsWith("test-")).map((f) => readFileSync(join(ROOT, "server-portable", f), "utf8"));
+  const code = readdirSync(join(ROOT, "server-portable")).filter((f) => f.endsWith(".ts") && !f.startsWith("test-")).map((f) => readFileSync(join(ROOT, "server-portable", f), "utf8"));
   const written = new Map([...instrumentNamesIn(code), ...Object.entries(DASHBOARD_IMAGE_SERIES)]);
   for (const [rule, detail] of alertRulesProblems(fileText, configs["grafana-alert-rules"], written)) {
     fail(rule === "copy" ? "deploy/compose.yaml" : ALERT_FILE, `${detail} (check 38, SMD-3050)`);
