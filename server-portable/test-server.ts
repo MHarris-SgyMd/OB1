@@ -2204,7 +2204,9 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   const [busy, idle, ctrlC, cutter, graced, leftBehind, callingCore] = await Promise.all([
     // Its keyed /health's deadline BUSY_DEADLINE_MS, not HEALTH_DEADLINE_MS's 2.5 s (SMD-4715): the preload changes that
     // one number for this child alone, so the row below waits 2 s for the answer it reads at the deadline.
-    start({ OB1_TEST_HEALTH_DEADLINE_MS: String(BUSY_DEADLINE_MS) }, "api", "./test-short-deadline.ts"),
+    // Its grace pinned to the default (an empty value), as the calling child's is: the row needs a drain bound past its
+    // answer, and the suite's own environment could set a shorter one (review pass 3).
+    start({ OB1_TEST_HEALTH_DEADLINE_MS: String(BUSY_DEADLINE_MS), OB1_STOP_GRACE: "" }, "api", "./test-short-deadline.ts"),
     // A malformed grace period: said, and read as the default (8 s of drain).
     start({ OB1_STOP_GRACE: "soon" }),
     // With no connection string its store never builds, so it holds no pool: its stop must not say it closed one
