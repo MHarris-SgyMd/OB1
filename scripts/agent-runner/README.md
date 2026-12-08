@@ -104,11 +104,11 @@ bun scripts/agent-runner/setup.ts dirs                      # make the directory
 bun scripts/agent-runner/setup.ts install linear            # copy the key first; this reads it from the clipboard (pbpaste)
 bun scripts/agent-runner/setup.ts install brain --stdin     # or read the key from stdin
 bun scripts/agent-runner/setup.ts install github-app --stdin < <key>.pem  # the App's private key, from its file ("The GitHub App")
-bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape; the probe stamp's binary and install
+bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape; the probe stamp's binary and install; the job
 bun scripts/agent-runner/setup.ts check-github-app          # the App and the rulesets its first publish waits on (network; gh for the rulesets)
 ```
 
-`install` reads the secret from the clipboard (or `--stdin`), checks it against the runner's own shape (the same `KEY_SHAPES` the dry run reads with), writes it `0600` without following a link, and reads it back through the same owner-only read the runner uses — so a value it stores is one the runner will read. It prints only a masked line, never the value. `verify` reports each secret's presence, mode and shape without printing any value; `github.token` alone may be missing.
+`install` reads the secret from the clipboard (or `--stdin`), checks it against the runner's own shape (the same `KEY_SHAPES` the dry run reads with), writes it `0600` without following a link, and reads it back through the same owner-only read the runner uses — so a value it stores is one the runner will read. It prints only a masked line, never the value. `verify` reports each secret's presence, mode and shape without printing any value, and the schedule's job when there is one ("The schedule", below); `github.token` alone may be missing.
 
 **Rotating a key is the same two steps: install the new value, then revoke the old one at its provider.** The runner reads each file fresh on every run, so no runner restart is needed. Per identity:
 
@@ -332,6 +332,55 @@ bun scripts/agent-runner/tick.ts --self-check     # the tick on stubs, offline; 
 
 Every line it says starts with the time and `tick:`, for launchd's log; step 0 and the run say their own. Exit 0 for every ending the design makes quiet (the lock held, the brain not ready, a gate refused, an outage, nothing to take, a run that ran), 1 for a failure a person should look at (a lock file that can't be taken, the bare repository, a rate limit, GitHub or Linear refusing, a selection that failed with GitHub and Linear answering, a refusal every run would meet, a claim of its own key, a run that threw), 2 for a refused start or a run refused on its own checks.
 
+## The schedule (`local.ob1.agent-runner`)
+
+The launch agent that starts the tick each quarter hour (cut 3c-3; docs, decision 1). `setup.ts` writes, loads and removes it (`schedule.ts`):
+
+```bash
+bun scripts/agent-runner/setup.ts schedule              # write the job and load it, in place of any loaded before
+bun scripts/agent-runner/setup.ts schedule --publish    # the same, its runs published as the App
+bun scripts/agent-runner/setup.ts unschedule            # unload it and delete its plist (--now: even while a tick runs)
+bun scripts/agent-runner/setup.ts verify                # its line: as schedule writes it, loaded, publishing or not
+bun scripts/agent-runner/schedule-check.ts --self-check # offline, launchctl stood in for; CI runs it
+```
+
+* **What it runs:** Bun, by the path `schedule` itself runs on, with `--no-env-file --config=/dev/null`, on the install's `tick.ts`, with the Claude Code the probe stamp names (`--claude`, `--sha256`, `--version`), and `--publish` when asked. Its working directory is the state directory (`~/.local/share/open-brain/agent-runner/`), which only the runner writes, so no `.env` or `bunfig.toml` there can set a proxy, TLS or logging setting, or preload code.
+* **When:** at :00, :15, :30 and :45 each hour (`StartCalendarInterval`; the maintainer's 15 minutes, 2026-12-07), all day. The gates, not launchd, keep runs to weekday hours, so step 0 renews and releases at every tick. launchd never starts a second tick while one runs. Ticks come at the clock's quarter hours while the Mac is awake, and a quarter hour missed while it slept is run once on waking, which a `StartInterval` firing would not be (launchd.plist(5)). It isn't run at load or kept alive. Three ticks in a row with GitHub or Linear not answering turn the kill switch on: the third comes 30 minutes after the first while the Mac stays awake, less across sleeps, since a tick on waking may find the network not yet back (SMD-4931).
+* **Its log:** `~/Library/Logs/ob1-agent-runner.log`, both streams, made 0600 before launchd opens it.
+* **Before it writes anything,** `schedule` checks what a tick would refuse at its start:
+  * the state directory is the runner's alone;
+  * the probe stamp covers the install (by its real path) and its Claude Code as they are now (what `verify` checks);
+  * the install has `tick.ts`;
+  * the runner's directory, config and keys pass the tick's own checks before any request (`loadRunner`, with `--publish` as the job would pass it), and the Anthropic key every run needs (not the tick, which runs step 0 without it) is there, owner-only;
+  * Bun is a file, and the plist and the log are regular files of yours that can be changed (not flagged immutable or append-only; the log a file of its own, not another name of one), or not there, in directories you can write.
+
+  Any of these failing would refuse every tick, every publishing tick, or every run, as the refusal says, so nothing is written, and a job loaded now runs on as it was.
+* **Replacing it:** `schedule` holds a setup lock (`schedule.lock` in the state directory), so no other `schedule` or `unschedule` runs inside it, and the tick lock, so no tick is cut short and none starts meanwhile; a tick running refuses it until that tick ends.
+  * The old job is booted out first. A `launchctl print` that fails, rather than saying the job isn't there, is no answer: nothing is booted out or written. A job still loaded five seconds after its bootout, refused or slow, or one whose state can't then be told, writes nothing; launchd may yet unload it, so wait a moment and run `schedule` again. Once the old job is seen gone, its plist is deleted, so nothing that fails after it can leave the old job to come back at the next login; such a failure says that no job is loaded and none will start at login.
+  * Then the log (checked again once opened), the plist (0644 whatever the umask) and the bootstrap, tried three times unless launchd answers that it is still loading it (exit 37). launchd's own answer then decides: the plist's arguments loaded is done, whatever bootstrap's exit; other arguments loaded fails, naming `unschedule --now`; none loaded fails, saying the plist is written (launchd tries it at the next login): after a bootstrap that answered 0 or 37 (still loading), that launchd may still be loading it, so run `verify` in a moment; after its catch-all refusal (exit 5), how to turn on a job launchd has turned off (System Settings, General, Login Items, or `launchctl disable`).
+  * Every failure after the bootout says how far it got: a bootout sent, the old job gone, its plist deleted, the new plist written and its bootstrap sent.
+* **Stopping it:** the kill switch (`disabled` beside the secrets) stops new runs, while step 0 goes on settling the runner's runs; `unschedule` removes the job and keeps the log.
+  * Another `schedule` or `unschedule` running refuses it, `--now` or not, and so does a plist that couldn't be deleted (its LaunchAgents directory can't be written, or the plist is flagged immutable), before anything is booted out. A tick running, or a tick lock or setup lock that can't be taken at all, holds it back unless `--now`. A plist with no job shown is looked at once more a second later, so a bootstrap launchd was finishing isn't left loaded with no plist.
+  * With `--now` and the job running a tick that holds the tick lock (launchd shows its pid, and the lock's file names it), launchd sends that tick SIGTERM, which ends it at once. The runner keeps no handler for it yet (SMD-4929), so the run's sessions, each in a process group of its own, run on to their own turn and budget caps, and its record and claim stay as they were until step 0 (at a tick after `setup.ts schedule`, or `live-run.ts --execute` by hand) finds the dead run, ends what is left of it and hands it back. A tick started by hand holds the same lock, and runs on.
+  * A job still loaded five seconds after its bootout keeps its plist; launchd may yet unload it, so run `unschedule` again in a moment.
+
+  Prefer the kill switch, and `unschedule` once the run has ended.
+* **`verify`** says the job is good only when its plist is exactly what `schedule` would write now for the Bun the plist names, a tick would pass its start checks (`loadRunner`, with the plist's `--publish`, and the Anthropic key), its Bun is the one the probes ran on, and launchd has it loaded with the plist's arguments, or loaded with none shown (said so). A job loaded with no plist, launchd running other arguments than the plist names, or a `print` that gives no answer is a failure. It reads launchd as it is at that moment: a bootout launchd hasn't finished yet still shows the job loaded.
+
+**Rotating under the schedule.** The keys rotate as "Provisioning and rotating the identities" says, schedule or not: every tick reads each file afresh. What the schedule adds:
+
+* **`brain.key`:** only while the runner holds no live claims, and a published run's claim lives until its PR merges or closes. Write the kill switch first, so no new run claims; wait for step 0 to settle the open runs, until `list_claims` shows none of the runner's live; then rotate, and delete the kill switch.
+* **The Claude Code pin:** `setup.ts claude <the new binary>`, run the probes from the install on the copy, then `setup.ts schedule` again. The job names the stamp's Claude Code, and `verify` fails while it names another.
+* **The install:** `setup.ts checkout [--commit <sha>]` moves it in place, so the job's path stays right. When the move changes a probed file, run the probes again: until then every tick's run is refused, and the log says why.
+* **Bun:** the job names Bun's path, as Bun reports its own (links resolved), and the probe stamp its checksum. An upgrade in place (`bun upgrade`) keeps the path and changes the checksum: run the probes again. A Bun at another path needs `setup.ts schedule` again. A Homebrew Bun is named by its versioned path (`…/Cellar/bun/<version>/bin/bun`), which `brew upgrade bun` deletes: after one, launchd can't start a tick until the probes and `setup.ts schedule` run again, and only `verify` says so.
+* **The log:** launchd never rotates it. To keep four weeks of it, compressed, give newsyslog a rule, as root, in `/etc/newsyslog.d/ob1-agent-runner.conf` (your login and home directory in place of the placeholders):
+
+  ```text
+  /Users/<you>/Library/Logs/ob1-agent-runner.log  <you>:staff  600  4  *  $W0D0  JN
+  ```
+
+  launchd opens the log at each tick's start, so a rotation between ticks loses nothing, and newsyslog signals no process (`N`).
+
 ## The GitHub App (`github.ts`)
 
 The runner pushes and opens PRs as a GitHub App of its own (decision 13, amended by the maintainer 2026-11-24, in place of a machine account's fork). `github.ts`'s `appClient` is publish.ts's GitHub client:
@@ -393,5 +442,5 @@ A worker's bundle is imported only when it finished. A review that did not finis
 Cut 2's local run is built: the sessions' profile and its probes (2a, SMD-4088), and the run's local steps on it (2b) — the record, the clone, the brief, the worker and review sessions, the bundle and its import, the gate, and the orchestrator (`run.ts`) that ties them into one run on the record. The orchestrator drives the two sessions through a seam, so its self-check (`run-check.ts`) runs whole runs over a real bare repository with the sessions stubbed, offline and with no key. Driving real sessions end to end needs a model (cut 2c).
 
 * **2c:** the outward steps, over the runner's own keys (SMD-4089): the claim and its release with a reason, and the ticket's moves on Linear. It also covers the brain's identity, CLAUDE.md's amendment for a runner (decision 6), and a first real run with a model.
-* **3:** publishing, reconciliation and the launchd schedule, in three PRs — **3a, the publish step (`publish.ts`), is built** (offline); **3b** in three: **3b-1, the App's client (`github.ts`), is built** (offline); **3b-2** the wiring, in two: **3b-2a, what the publish needs, is built** (the gated commit resolved once and recorded, the reads before a publish, the App's commit identity), and **3b-2b** `publish` on the live run (its gates SMD-4573, SMD-4574 and SMD-4635 met): **3b-2b-1, the publish path in `live.ts`, is built** (offline), and **3b-2b-2, `live-run.ts --publish`, is built**; **3b-3** reconcile, in four: **3b-3a, dead runs and owed steps (`reconcile.ts`), 3b-3b, published runs, and 3b-3c, an owed publish retried, are built**, and **3b-3d, step 0 in `live-run.ts --execute`, is built**. **3c** the launchd schedule (SMD-3606 is done), in three: **3c-1, the gates and the tick lock (`gates.ts`), is built** (offline), then 3c-2 the tick, in two (**3c-2a, the execute path shared, and 3c-2b, the tick (`tick.ts`), are built**), and 3c-3 the launchd job. A live publish needs the App (SMD-4089) and its fence (`.github/rulesets/main-merge.json` and `tags.json`).
+* **3:** publishing, reconciliation and the launchd schedule, in three PRs — **3a, the publish step (`publish.ts`), is built** (offline); **3b** in three: **3b-1, the App's client (`github.ts`), is built** (offline); **3b-2** the wiring, in two: **3b-2a, what the publish needs, is built** (the gated commit resolved once and recorded, the reads before a publish, the App's commit identity), and **3b-2b** `publish` on the live run (its gates SMD-4573, SMD-4574 and SMD-4635 met): **3b-2b-1, the publish path in `live.ts`, is built** (offline), and **3b-2b-2, `live-run.ts --publish`, is built**; **3b-3** reconcile, in four: **3b-3a, dead runs and owed steps (`reconcile.ts`), 3b-3b, published runs, and 3b-3c, an owed publish retried, are built**, and **3b-3d, step 0 in `live-run.ts --execute`, is built**. **3c** the launchd schedule (SMD-3606 is done), in three: **3c-1, the gates and the tick lock (`gates.ts`), is built** (offline), then 3c-2 the tick, in two (**3c-2a, the execute path shared, and 3c-2b, the tick (`tick.ts`), are built**), and **3c-3, the launchd job (`schedule.ts`, `setup.ts schedule`), is built**. A live publish needs the App (SMD-4089) and its fence (`.github/rulesets/main-merge.json` and `tags.json`).
 * **4:** the pilot and its report (SMD-4091).
