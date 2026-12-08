@@ -247,11 +247,13 @@ function* matchesOf(input, re) {
  * gives up on a search after a budget of backtracking steps and reports no match, with no error, and one search spends
  * that budget over every place it tries. The `credential assignment` rule's guard spends it on a value of dotted words,
  * which it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one
- * long dotted value, was missed and sent. No other rule missed a key after 4 MB of any of 690 near-misses. A window is
+ * long dotted value, was missed and sent, and after 406 KiB of `OB1_API_KEY=` lines of one, a name the rule reads from
+ * two starts (review pass 2). No other rule missed a key after 4 MB of any of 690 near-misses. A window is
  * SEARCH_WINDOW characters where a match may start, read with SEARCH_LEAD characters before it for the rules'
- * lookbehinds and SEARCH_TAIL after it for their lookaheads: about a fifth of the shortest text that spent the budget.
+ * lookbehinds and SEARCH_TAIL after it for their lookaheads: 84 KiB, about a fifth of the shortest text that spent the
+ * budget.
  */
-export const SEARCH_WINDOW = 128 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
+export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
 
 /**
  * The first match of `g` at or after `from`, within JSC's budget (SMD-4714). `g` and `y` are one rule with the `g` and
@@ -262,9 +264,9 @@ export const SEARCH_WINDOW = 128 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 1
  * is the whole text's and runs on past the window; a start only the window's edges made (a lookbehind that read less
  * than the text holds) is passed over, and the window searched on from the next place. A start past the window is left
  * to the next window, which reads it with its own lead and tail. What a window cannot find is a start the rule decides
- * only by reading more than its lead before it or its tail after it (review pass 1): a value of over 16 KB with no white
- * space whose first digit, or the end of its dotted words, lies past the tail. Such a key after a run that spent the
- * budget is missed, as on main, whose search found nothing either.
+ * only by reading before the window's lead or past its tail (review pass 1): a value with no white space whose first
+ * digit, or the end of its dotted words, lies past the tail, 16 KiB or more from its start. Such a key after a run that
+ * spent the budget is missed, as on main, whose search found nothing either.
  */
 export function searchFrom(input, g, y, from) {
   g.lastIndex = from;

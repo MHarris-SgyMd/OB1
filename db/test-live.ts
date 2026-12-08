@@ -39460,7 +39460,7 @@ if (want("51")) {
       const brain4714 = await import("./sensitivity.ts");
       const hook4714 = (await import(join(HERE, "..", "recipes", "session-capture-hook", "lib", "secrets.mjs"))) as Pick<typeof brain4714, "searchFrom" | "SEARCH_WINDOW" | "SEARCH_LEAD" | "SEARCH_TAIL">;
       const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
-        .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`).map((unit) => {
+        .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`).map((unit) => {
           const r = sensitivityOf(unit.repeat(Math.ceil(3e6 / unit.length)) + "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO\n");
           return { unit: unit.slice(0, 16), ok: r.tier === "restricted" && r.labels.join() === "credential assignment" };
         });
@@ -39490,7 +39490,7 @@ if (want("51")) {
       }).join());
       const window4714 = [hook4714.SEARCH_WINDOW, hook4714.SEARCH_LEAD, hook4714.SEARCH_TAIL].join() === [brain4714.SEARCH_WINDOW, brain4714.SEARCH_LEAD, brain4714.SEARCH_TAIL].join();
       assert(after4714.every((x) => x.ok) && window4714 && edges4714.every((e) => e === "0,-3,7,0") && spans4714.every((e) => e === "0-400016,3000000-3200010"),
-        `a key after 3 MB of lines of each name SMD-4663's review measured, with a dotted value, or of one long dotted value, restricts its text by the copied credential rule, and the copied search reads as the hook's: the same window, and past the budget a match whose lookbehind reads before its window, whose lookahead reads past it, one after a start only the window's edge made, and one where windows that stepped past their tails would leave a gap, and the same match where a search of the whole text finds one and where a window finds one that runs past it (SMD-4714) (${JSON.stringify({ misread: after4714.filter((x) => !x.ok).map((x) => x.unit), window4714, edges4714, spans4714 })})`);
+        `a key after 3 MB of lines of each name SMD-4663's review measured, with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, restricts its text by the copied credential rule, and the copied search reads as the hook's: the same window, and past the budget a match whose lookbehind reads before its window, whose lookahead reads past it, one after a start only the window's edge made, and one where windows that stepped past their tails would leave a gap, and the same match where a search of the whole text finds one and where a window finds one that runs past it (SMD-4714) (${JSON.stringify({ misread: after4714.filter((x) => !x.ok).map((x) => x.unit), window4714, edges4714, spans4714 })})`);
 
       await sql`DELETE FROM thoughts`;
       await sql`SELECT set_agent_kind('imp-3318', 'ingested')`;

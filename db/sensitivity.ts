@@ -238,7 +238,7 @@ export const URL_BLIND: ReadonlySet<string> = new Set(["64-hex token (a raw key,
  * key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines was read as standard. Every rule here, the brain's own
  * included, is searched so.
  */
-export const SEARCH_WINDOW = 128 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
+export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
 /** The first match of `g` at or after `from`, within JSC's budget: the hook's searchFrom, whose comment says what a window cannot find. */
 export function searchFrom(input: string, g: RegExp, y: RegExp, from: number): RegExpExecArray | null {
   g.lastIndex = from;
