@@ -88,16 +88,16 @@
  * nor --hold-grant's read has used: 20
  * refused credentials each 401, the 21st 429 with a Retry-After of the
  * window's 900 s at most, and the GUI's own credentials from that address 429
- * too — the failure limit, 20 in the window (review passes 1 and 2). Each
- * names another address in X-Forwarded-For, which the listener does not
- * read: the count is by the socket's address. Nine of the 20 are the `mcp`
- * client's wrong secrets at the MCP servers' route, which answered that client
- * from this address before them and answers it 429 after: a credential refused
- * there is one of the address's 20, and an address turned away is turned away
- * there too (SMD-4493). Two more are each route by a method it does not take,
- * with no credential: 401 as any path is, not the 405 that would tell a caller
- * with nothing that a route is there. It leaves that address locked out for
- * the window; nothing else dials it.
+ * too — the failure limit, 20 in the window (SMD-3307 PR 3's review passes 1
+ * and 2). Each names another address in X-Forwarded-For, which the listener
+ * does not read: the count is by the socket's address. Nine of the 20 are the
+ * `mcp` client's wrong secrets at the MCP servers' route, which answered that
+ * client from this address before them and answers it 429 after: a credential
+ * refused there is one of the address's 20, and an address turned away is
+ * turned away there too (SMD-4493). Two more are each route by a method it
+ * does not take, with no credential: 401 as any path is, not the 405 that
+ * would tell a caller with nothing that a route is there. It leaves that
+ * address locked out for the window; nothing else dials it.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --end-grants > ended.json
  *   compose restart auth

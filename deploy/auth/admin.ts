@@ -479,8 +479,8 @@ async function selfCheck(): Promise<number> {
       await served((s) => refusedAs(s, [["GET", "/grants"], ["POST", "/grants"], ["POST", "/ended-grants"], ["GET", "/ended-grants"], ["DELETE", "/ended-grants"], ["HEAD", "/ended-grants"], ["POST", "/grants/known/revoke"], ["GET", "/grants/known/revoke"], ["GET", "/no-such-route"], ["POST", "/"]])),
     ],
     [
-      "served: each kind's credentials on the other's paths, a service client's on both, another tier's on the page of grants, and a wrong secret, are that same 401, and nothing of the store is asked",
-      await served((s) => refusedAs(s, [["POST", "/ended-grants", gui], ["GET", "/grants", mcp], ["POST", "/grants/known/revoke", mcp], ["GET", "/grants", basic("mcp-canary", "c")], ["GET", "/grants", basic("runner", "r")], ["POST", "/ended-grants", basic("runner", "r")], ["POST", "/ended-grants", basic("mcp", "c")], ["GET", "/grants", basic("gui", "m")], ["POST", "/ended-grants", basic("mcp-working", "m")]])),
+      "served: each kind's credentials on the other's paths, a service client's on both, another tier's on the page of grants, and a wrong secret, are the 401 a caller with none is given, in its words, and nothing of the store is asked",
+      await served((s) => refusedAs(s, [["GET", "/no-such-route"], ["POST", "/ended-grants", gui], ["GET", "/grants", mcp], ["POST", "/grants/known/revoke", mcp], ["GET", "/grants", basic("mcp-canary", "c")], ["GET", "/grants", basic("runner", "r")], ["POST", "/ended-grants", basic("runner", "r")], ["POST", "/ended-grants", basic("mcp", "c")], ["GET", "/grants", basic("gui", "m")], ["POST", "/ended-grants", basic("mcp-working", "m")]])),
     ],
     [
       "served: the GUI's credentials list and revoke, the server told of the grant revoked; a route by another method is 405 once its path's credentials are given, and no route 404; none of those refusals, 21 times over, is a failed authentication",
@@ -539,7 +539,7 @@ async function selfCheck(): Promise<number> {
         const large = await Promise.all(Array.from({ length: 21 }, () => s.call("POST", "/ended-grants", { auth: mcp, body: padded(ENDED_BODY_LIMIT + 1) })));
         const shapeless = await Promise.all(Array.from({ length: 21 }, () => s.call("POST", "/ended-grants", { auth: mcp, body: "{" })));
         const after = await s.call("POST", "/ended-grants", { auth: mcp, body: question([d1]) });
-        return at.status === 200 && past.status === 413 && past.connection === "close" && stream.status === 413 && stream.connection === "close" && unending.status === 413 && never.pulled.bytes < 64 * ENDED_BODY_LIMIT && large.every((r) => r.status === 413) && shapeless.every((r) => r.status === 400) && after.status === 200 && same(s.asked, [`listed ${d1}`, `listed ${d1}`]);
+        return at.status === 200 && past.status === 413 && past.connection === "close" && stream.status === 413 && stream.connection === "close" && unending.status === 413 && unending.connection === "close" && never.pulled.bytes < 64 * ENDED_BODY_LIMIT && large.every((r) => r.status === 413) && shapeless.every((r) => r.status === 400) && after.status === 200 && same(s.asked, [`listed ${d1}`, `listed ${d1}`]);
       }),
     ],
     [
@@ -547,7 +547,7 @@ async function selfCheck(): Promise<number> {
       await served(async (s) => (await s.raw("POST /ended-grants HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\n", 3000)).startsWith("HTTP/1.1 401 ")),
     ],
     [
-      "served: a client that goes away part way through its body leaves no line in the log and no failure, and what had come of its body, a question whole but short of the length it declared, is not asked of the list; the next question is answered",
+      "served: a client that goes away part way through its body leaves no line in the log and throws nothing to the guard that serves the handler, and what had come of its body, a question whole but short of the length it declared, is not asked of the list; the next question is answered",
       await served(async (s) => {
         const came = question([d1]);
         await s.raw(`POST /ended-grants HTTP/1.1\r\nhost: x\r\nauthorization: ${mcp}\r\ncontent-length: ${came.length + 50}\r\n\r\n${came}`, 300, (socket) => setTimeout(() => socket.destroy(), 100));
