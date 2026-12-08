@@ -134,7 +134,7 @@ const REST_REFUSED = "http://127.0.0.1:1";
 const vendored = (file: string, kind: Kind, o: Partial<Server> = {}): Server =>
   ({ file, kind, keys: "MCP_ACCESS_KEYS", legacy: "MCP_ACCESS_KEY", url: REST_REFUSED, ...o });
 // To add a server: one entry below (the last on the SQL shim, the auditor, is a REST client since SMD-3320 PR 3; the
-// HTTPS stubs supabase-js took went with it); a worker needs `dryRun` and
+// HTTPS stubs supabase-js took went with SMD-1798's move onto the shim); a worker needs `dryRun` and
 // `unconfigured`. Then, as needed: a package.json of the server's own folder for a new npm package, with a
 // `bun install --frozen-lockfile` step for that folder in each brain-checks.yml job that runs
 // this suite (this directory's install is the stack alone, held below); a TEXT_ONLY entry for a file
@@ -408,7 +408,7 @@ for (const live of LIVE) {
   // On 127.0.0.1, where it is dialled: on every address, macOS can give it a port another app holds on 127.0.0.1, which
   // then answers the poll (SMD-3323 PR 2b).
   const env: Record<string, string | undefined> = { ...process.env, PORT: "0", ...live.env, OB1_LISTEN_HOST: "127.0.0.1" };
-  // The provider keys the process above may hold go: a server must start without them, as its README says.
+  // The provider keys the process above may hold go: a server must start without them.
   // A NODE_PATH from the shell goes too: an integration's packages resolve from the install above it, a recipe's
   // through the committed link, or not at all (SMD-1991).
   for (const name of ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY", "CHAT_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "NODE_PATH"]) delete env[name];

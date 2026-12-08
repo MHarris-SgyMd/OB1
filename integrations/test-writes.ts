@@ -12,9 +12,9 @@
  * sample — and so
  * left 003/018's fingerprint describing the old text, 021's label describing
  * the old vector and 022's chunk rows of the old vector under the new one.
- * scripts/check-consistency.ts check 10 holds the text; this proves the
- * behaviour: each writer that can run is driven as deployed against a real
- * Postgres carrying Daemonic Brain's schema, and the row it leaves is compared
+ * scripts/check-consistency.ts check 10 holds the text; this proved the
+ * behaviour: each writer that could run was driven as deployed against a real
+ * Postgres carrying Daemonic Brain's schema, and the row it left was compared
  * with the row update_thought leaves for the same edit — the ticket's own
  * verify.
  *
@@ -28,7 +28,8 @@
  * until SMD-3320 PR 3 made it a client of the REST core, which captures its
  * report (server-portable/test-rest-sql.ts [34] drives it); the receiver,
  * readwise-capture, is the readwise plugin's hook since SMD-2690, which
- * captures through the core; the rest are read (bio's first run left with SMD-3319). Three more deployments write a raw row
+ * captures through the core; the rest are read (bio's first run left with
+ * SMD-3319). Three more deployments write a raw row
  * into a database of their own, where the functions are not, and say so in
  * their headers and READMEs — they are check 10's counted exceptions, read here.
  * The text guards below are spelling-sensitive by design: a rewrite of a
@@ -81,8 +82,8 @@
  * The writers were imported as modules and driven against a real Postgres —
  * Daemonic Brain's migrations, the enhanced-thoughts sidecar, the model
  * provider stubbed — until the last of them, the auditor, left the shim
- * (SMD-3320 PR 3). Its two suite-long guards went with the drive, each held
- * where its writer now runs: no URL built on SUPABASE_URL (SMD-2110) and no
+ * (SMD-3320 PR 3). Its two suite-long guards went with the drive: no URL
+ * built on SUPABASE_URL (SMD-2110) and no
  * header carrying the connection string (SMD-3875; the auditor's Referer,
  * test-rest-sql [34] asserts it). The suite needs no database now.
  *
@@ -93,8 +94,8 @@
  * input syntax for type vector") before this suite's column assertions —
  * loudly, but not where the labels say. The shim now binds a value by its
  * column's declared type, a `vector` column's as the JSON text Postgres
- * coerces, so that raw write succeeds here as it would over PostgREST, and
- * the assertions name the stale columns as the labels say.
+ * coerces, so that raw write succeeded here as it would over PostgREST, and
+ * the assertions named the stale columns as the labels say.
  *
  *   bun test-writes.ts
  */

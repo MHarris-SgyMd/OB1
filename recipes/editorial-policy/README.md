@@ -34,7 +34,8 @@ Three failure modes the policy + auditor pair catches that scattered prompt-tuni
 
 - Working Daemonic Brain setup ([guide](../../docs/01-getting-started.md))
 - [Bun](https://bun.sh) 1.4+ and a checkout of this repository — the auditor runs under Bun ([Run a Vendored Server](../../primitives/deploy-remote-mcp/) walks the same steps)
-- The brain's REST core reachable from that machine at `/api`: `https://<brain-host>/api` through your TLS proxy, or `http://127.0.0.1:${SERVER_PORT:-8000}/api` on the brain's own machine. Either needs `deploy/compose.api-public.yaml` named on the stack's `up`, and on every later `up` of the proxy; without it `/api` is a 404 ([deploy/README.md](../../deploy/README.md), "The REST core and its opt-in `/api`"). And a write-scoped brain access key for the auditor (Step 3).
+- The brain's REST core reachable from that machine at `/api`: `https://<brain-host>/api` through your TLS proxy, or `http://127.0.0.1:${SERVER_PORT:-8000}/api` on the brain's own machine. Either needs `deploy/compose.api-public.yaml` named on the stack's `up`, and on every later `up` of the proxy; without it `/api` is a 404 ([deploy/README.md](../../deploy/README.md), "The REST core and its opt-in `/api`").
+- A write-scoped brain access key for the auditor (Step 3)
 - A scheduler: cron on the machine that runs the auditor, or `pg_cron` + `pg_net` in your Postgres
 - OpenRouter API key (the auditor uses `gpt-4o-mini` by default — swap to `claude-haiku-4-5` if you want stricter compliance reasoning)
 - Slack workspace with a bot token (only required if you want critical findings posted automatically; otherwise the auditor still stores reports silently)
@@ -165,13 +166,13 @@ bun --no-install recipes/editorial-policy/auditor/index.ts
 
 `--no-install` makes a skipped install fail the start, naming the package, rather than have Bun fetch an unpinned one.
 
-The two Slack variables are read only when a run posts (`post_to_slack: true` and a critical finding); a run without them fails on the post and still stores its report, so either set them or schedule with `post_to_slack: false`. The post comes before the store, so a store the brain refuses still pages a critical finding. A failed post is in the run's log and the answer, and the report is stored all the same.
+The two Slack variables are read only when a run posts (`post_to_slack: true` and a critical finding); a run without them fails on the post, so either set them or schedule with `post_to_slack: false`. The post comes before the store, so a store the brain refuses still pages a critical finding. A failed post is in the run's log and the answer, and the report is stored all the same.
 
 A run that fails after the page pages again when you rerun it. A store the brain refused answers "the report was not stored". A store that got no answer (the brain away, the call timed out), a fault the brain answered (`STORE_UNAVAILABLE`, `FAILED`: it can come after the write), or an answer from something in front of the brain answers "may not have been stored", since the capture may have landed: look for it (`list_thoughts` with `actor` set to the auditor's key name) before a rerun stores a second.
 
 `PORT` unset is 8000, which the compose stack publishes, so give it another. `integrations/test-auth.ts` starts it this way in CI, and `server-portable/test-rest-sql.ts` [34] drives an audit through the REST core against Postgres. Nothing else calls it, so it needs no public URL: the scheduler in Step 6 runs on the same machine and dials `127.0.0.1`, and `OB1_LISTEN_HOST=127.0.0.1` above keeps it listening there alone.
 
-> **If you ran the auditor from Daemonic Brain 2.0.0 or earlier, rotate your database password.** Until SMD-3875 the auditor sent `SUPABASE_URL` to OpenRouter as its `HTTP-Referer` header on every audit. Here that variable is the Postgres connection string, password included. OpenRouter reads that header as the app's site URL for its app attribution and public rankings, so it may have been stored and shown. The auditor now sends a fixed URL, as the atomizer, lint-sweep and provenance-chains recipes do.
+> **If you ran the auditor from Daemonic Brain 2.0.0 or earlier, rotate your database password.** Until SMD-3875 the auditor sent `SUPABASE_URL` to OpenRouter as its `HTTP-Referer` header on every audit. In Daemonic Brain that variable was the Postgres connection string, password included. OpenRouter reads that header as the app's site URL for its app attribution and public rankings, so it may have been stored and shown. The auditor now sends a fixed URL, as the atomizer, lint-sweep and provenance-chains recipes do.
 
 ### Step 6: Schedule the weekly run
 
@@ -223,12 +224,12 @@ Solution: `AUDITOR_ACCESS_KEYS` isn't in the auditor's environment, or the `?key
 
 Solution: `BRAIN_KEY` is a `read` key. It can list and dry-run, but storing the report is a capture, which needs a `write` key (Step 3). The auditor refuses the run before it asks the model or pages anyone. The other brain-side answers:
 
+- `BRAIN_URL and BRAIN_KEY must be set`: the `bun` command lacks one of them.
+- `BRAIN_URL is not a usable URL`: it has a query, a fragment or credentials in it, or no `http(s)://`; the answer doesn't repeat it.
 - `whoami: the brain's REST core at BRAIN_URL (not shown) did not answer`: nothing answered at `BRAIN_URL`, or not in time. Check the stack is up and the URL's host and port from the auditor's machine. Any call can fail this way, and the answer names it first; when it was the store, the answer says the report "may not have been stored" (Step 5).
 - `whoami: HTTP 404`: `/api` is off (name `compose.api-public.yaml` on the stack's `up`), or `BRAIN_URL`'s path is wrong: it ends in `/api` when it goes through the stack's proxy, and in nothing when it points straight at the REST core.
 - `whoami: HTTP 401`: the brain doesn't know `BRAIN_KEY` yet: its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again after it was added.
 - `BRAIN_KEY is capture-scoped`: a `capture` key can't read the window; give the auditor a `write` key.
-- `BRAIN_URL and BRAIN_KEY must be set`: the `bun` command lacks one of them.
-- `BRAIN_URL is not a usable URL`: it has a query, a fragment or credentials in it, or no `http(s)://`; the answer doesn't repeat it.
 - A 400 `days must be a number of days`: the schedule's `days` is 0, negative or past 365000. A 400 `the body must be a JSON object`, `the body takes days, post_to_slack, dry_run, prior_audit_count; not …` or `… must be true or false`: the schedule's body doesn't parse, holds a key it doesn't take (a misspelling, `dryRun`), or quotes a flag (`"false"`).
 - `audit_report capture: HTTP 503 EMBEDDING_PROVIDER_ERROR (…): the report was not stored`: the brain's embedding provider refused the capture's embedding, and the brain refuses every capture until that is fixed; the reason in brackets says what (`provider_key`: its key). Fix the brain's `OB1_LLM_BASE_URL` provider, then rerun. A critical finding was paged first, each run. (A provider that doesn't answer refuses nothing: the report is stored without a vector, as Step 3 says of the egress policy.)
 - `audit_report capture: HTTP 503 STORE_UNAVAILABLE: the report may not have been stored`: the brain faulted during the store, its database away, say, and the store may have landed before the fault. Look for the report as Step 5 says before a rerun.

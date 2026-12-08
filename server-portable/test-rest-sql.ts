@@ -4654,7 +4654,7 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   assert(lapsed.length === 0, `every refusal that stays still refuses a capture-only key: the actor and trust keys, client_key, source, type and the ticket keys (${lapsed.map(([m]) => Object.keys(m)[0]).join(", ") || `${stay.length} keys`})`);
 }
 
-console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD-3320 PR 3): it lists the window and its own key's earlier reports, asks the model, captures its report through capture_thought — kind audit_report, the brain key's own thought, trust agent — and pages Slack on a critical finding; its own reports are no corpus and the newest is the previous audit, another key's thought claiming the kind is audited and no prior; a dry run and a read endpoint key store nothing; a read or capture brain key is refused before the model; a store refused, unanswered, or answered by a gateway is said as it is; findings are capped and fitted to capture's 32 KiB, the minor dropped first; a model's NUL is no refused capture; the fixed Referer; BRAIN_URL unset said");
+console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD-3320 PR 3): it lists the window and its own key's earlier reports, asks the model, captures its report through capture_thought — kind audit_report, the brain key's own thought, trust agent — and pages Slack on a critical finding; its own reports are no corpus and the newest is the previous audit, another key's thought claiming the kind is audited and no prior; a dry run and a read endpoint key store nothing; a read or capture brain key is refused before the model; a store refused, faulted, unanswered, or answered by a gateway is said as it is; findings are capped and fitted to capture's 32 KiB, the minor dropped first; a model's NUL is no refused capture; the fixed Referer; BRAIN_URL unset said");
 {
   const ENDPOINT_KEY = "auditor-endpoint-raw";
   const PEEK_KEY = "auditor-peek-raw";
@@ -4671,6 +4671,8 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
   const asked: { referer: string | null; user: string }[] = [];
   const posted: { channel: string; text: string }[] = [];
   let answer: unknown = { findings: [], slack_summary: "" };
+  let captureAnswer: { status: number; body: Record<string, unknown> } | null = null;
+  let slackRefuses = false, captureLanded = false, captureUnanswered = false, emptyWindow = false, fragmentWindow = false, priorsCrowded = false;
   const before = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -4700,8 +4702,6 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     if (captureUnanswered && capture) throw new TypeError("fetch failed");
     return before(input as RequestInfo, init);
   }) as typeof fetch;
-  let captureAnswer: { status: number; body: Record<string, unknown> } | null = null;
-  let slackRefuses = false, captureLanded = false, captureUnanswered = false, emptyWindow = false, fragmentWindow = false, priorsCrowded = false;
   const reportCount = async () => Number(((await sql`SELECT count(*)::int AS n FROM thoughts WHERE metadata->>'kind' = 'audit_report'`) as { n: number }[])[0].n);
   const audit = async (body: Record<string, unknown> | string, key = ENDPOINT_KEY, method = "POST") => {
     const r = await auditor.fetch(new Request("http://auditor.test/", { method, headers: { "x-brain-key": key, "content-type": "application/json" }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}) }));
@@ -4711,6 +4711,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     return { status: r.status, body: json };
   };
   const metaOf = async (id: string) => ((await rest("GET", `/v1/thoughts/${id}`, undefined, KEYS.reader)).body as { metadata?: Record<string, unknown> }).metadata ?? {};
+  const textOf = async (id: string) => ((await rest("GET", `/v1/thoughts/${id}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "";
   // The corpus block and the prior block of the model's prompt, apart.
   const blocks = (user: string) => { const at = user.indexOf("# Last few audit reports"); return { corpus: user.slice(0, at), priors: user.slice(at) }; };
   try {
@@ -4751,10 +4752,9 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
       `a second audit names the first as its previous one, reads its own reports newest first and audits none of them, and pages no one with nothing critical (${second.status}; previous ${m2.previous_audit_id === firstId ? "the first" : String(m2.previous_audit_id)})`);
 
     // A dry run, and a read endpoint key: nothing stored, no page; the read key's real run refused.
-    const askedBefore = asked.length;
     // With a critical finding to page (review pass 2: under an empty answer the dry run's page was never put to the test).
     answer = { findings: [{ severity: "critical", category: "contradiction", rule_violated: "R6.1", thought_ids: [seenId], description: "a dry run's finding", suggested_remediation: "nothing" }], slack_summary: "*:mag: Brain audit — 1 critical*" };
-    const pagedBeforeDry = posted.length;
+    const askedBefore = asked.length, pagedBeforeDry = posted.length;
     const dry = await audit({ days: 30, dry_run: true }, PEEK_KEY);
     const peek = await audit({ days: 30 }, PEEK_KEY);
     assert(dry.status === 200 && dry.body.stored_id === null && dry.body.dry_run === true && dry.body.critical_count === 1 && dry.body.posted_to_slack === false && asked.length === askedBefore + 1 && peek.status === 403 && posted.length === pagedBeforeDry,
@@ -4809,7 +4809,8 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     process.env.BRAIN_URL = API;
     assert(away.status === 500 && /^whoami: the brain's REST core at BRAIN_URL \(not shown\) did not answer/.test(String(away.body.error)) && !String(away.body.error).includes("127.0.0.1"),
       `an unreachable brain names the call that got no answer, not the URL (${away.status} ${String(away.body.error)})`);
-    // POST alone, and a body that is a JSON object with flags of their type (review pass 2: a GET or a typo ran a real audit).
+    // POST alone, and a body that is a JSON object of the keys it knows, its flags of their type (review pass 2: a GET
+    // or a typo ran a real audit; review pass 3: `{"dryRun": true}` did too).
     const storedBefore = ((await rest("GET", `/v1/thoughts?actor=writer&limit=1`, undefined, KEYS.reader)).body as { thoughts?: { id: string }[] }).thoughts?.[0]?.id;
     const shapes = [await audit({}, ENDPOINT_KEY, "GET"), await audit('{"days": 30, "dry_run": true,}'), await audit("null"), await audit({ post_to_slack: "false" }), await audit({ dry_run: "yes" }), await audit({ dryRun: true, post_to_slack: false })];
     const storedAfter = ((await rest("GET", `/v1/thoughts?actor=writer&limit=1`, undefined, KEYS.reader)).body as { thoughts?: { id: string }[] }).thoughts?.[0]?.id;
@@ -4826,7 +4827,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     const empty = await audit({ days: 30 });
     emptyWindow = false;
     const emptyMeta = empty.status === 200 ? await metaOf(String(empty.body.stored_id)) : {};
-    const emptyText = empty.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(empty.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
+    const emptyText = empty.status === 200 ? await textOf(String(empty.body.stored_id)) : "";
     assert(empty.status === 200 && empty.body.baseline === true && empty.body.finding_count === 0 && UUID_RE.test(String(empty.body.stored_id)) && asked.length === askedBeforeEmpty
         && emptyMeta.kind === "audit_report" && emptyMeta.audit_thought_count === 0 && emptyMeta.previous_audit_id === newestReport && /Audit skipped LLM call/.test(emptyText) && /Brain looks clean/.test(emptyText),
       `an empty window stores a baseline report chained to the last, the model not asked (${empty.status} ${JSON.stringify(empty.body).slice(0, 140)}; ${JSON.stringify(emptyMeta).slice(0, 140)})`);
@@ -4839,7 +4840,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     console.warn = warn;
     fragmentWindow = false;
     const fragmentsMeta = fragments.status === 200 ? await metaOf(String(fragments.body.stored_id)) : {};
-    const fragmentsText = fragments.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(fragments.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
+    const fragmentsText = fragments.status === 200 ? await textOf(String(fragments.body.stored_id)) : "";
     assert(fragments.status === 200 && asked.length === askedBeforeEmpty && fragmentsMeta.audit_thought_count === 0 && typeof fragmentsMeta.audit_read_from === "string"
         && /Read 50000 thoughts, back to .*, and kept none/.test(fragmentsText) && !/Brain looks clean/.test(fragmentsText) && !/Read in part/.test(fragmentsText)
         && warned.some((w) => /the read stops at 50000 thoughts, those it leaves out included/.test(w)),
@@ -4850,7 +4851,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     const crowded = await audit({ days: 30, post_to_slack: false });
     priorsCrowded = false;
     const crowdedMeta = crowded.status === 200 ? await metaOf(String(crowded.body.stored_id)) : {};
-    const crowdedText = crowded.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(crowded.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
+    const crowdedText = crowded.status === 200 ? await textOf(String(crowded.body.stored_id)) : "";
     const crowdedIds = ((crowdedMeta.findings as { thought_ids?: string[] }[] | undefined)?.[0]?.thought_ids) ?? [];
     assert(crowded.status === 200 && crowdedMeta.previous_audit_id === null && /No earlier report among this key's 1000 newest thoughts: this report starts a new chain/.test(crowdedText) && !/First audit run/.test(crowdedText)
         && JSON.stringify(crowdedIds) === JSON.stringify([seenId.toLowerCase()]),
@@ -4859,7 +4860,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     priorsCrowded = true; emptyWindow = true;
     const crowdedEmpty = await audit({ days: 30 });
     priorsCrowded = false; emptyWindow = false;
-    const crowdedEmptyText = crowdedEmpty.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(crowdedEmpty.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
+    const crowdedEmptyText = crowdedEmpty.status === 200 ? await textOf(String(crowdedEmpty.body.stored_id)) : "";
     assert(crowdedEmpty.status === 200 && /No synthesizable thoughts in window.*No earlier report among this key's 1000 newest thoughts: this report starts a new chain/.test(crowdedEmptyText),
       `an empty window on a key whose newest thousand thoughts hold no report says it starts a new chain too (${crowdedEmpty.status}; ${crowdedEmptyText.slice(0, 300)})`);
 
@@ -4888,7 +4889,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     delete process.env.AUDITOR_CORPUS_MAX;
     const cutPrompt = blocks(asked.at(-1)?.user ?? "").corpus;
     const mc = await metaOf(String(cut.body.stored_id));
-    const cutText = ((await rest("GET", `/v1/thoughts/${String(cut.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "";
+    const cutText = await textOf(String(cut.body.stored_id));
     // The oldest thought audited: read_from is exactly its time (review pass 2: it was only checked to be a string).
     const [{ at: middleAt }] = (await sql`SELECT created_at AS at FROM thoughts WHERE id = ${String(middle.body.id)}::uuid`) as { at: Date }[];
     assert(cut.status === 200 && cutPrompt.includes(`[id=${newest.body.id},`) && cutPrompt.includes(`[id=${middle.body.id},`) && !cutPrompt.includes(`[id=${older.body.id},`)

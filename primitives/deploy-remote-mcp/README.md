@@ -94,7 +94,6 @@ A request carries the key in an `x-brain-key` or `x-access-key` header, as `Auth
 From the checkout, with the environment on the command (or in a file your process manager reads):
 
 ```bash
-(cd rest-client && bun install --frozen-lockfile)   # once: the REST client the auditor imports
 BRAIN_URL='https://<brain-host>/api' BRAIN_KEY='<a write-scoped brain key>' \
 AUDITOR_ACCESS_KEYS='cron:write:paste-the-hash-here' \
 PORT=8787 bun --no-install recipes/editorial-policy/auditor/index.ts
@@ -102,7 +101,7 @@ PORT=8787 bun --no-install recipes/editorial-policy/auditor/index.ts
 
 The auditor, the one server left in the table above, reads its keys from `AUDITOR_ACCESS_KEYS`; a server that reads `MCP_ACCESS_KEYS` takes the same line there (no such server is left under `integrations/` since SMD-3319).
 
-`BRAIN_KEY` is the key it calls the brain with, a line in the brain's `MCP_ACCESS_KEYS`; `AUDITOR_ACCESS_KEYS` guards its own endpoint. No vendored server reaches Postgres through the SQL shim (`compat/supabase-sql`) since SMD-3320 moved the auditor, the last, onto the REST core. Bun prints its start line, `Started development server: http://localhost:8787` (`Started server:` under `NODE_ENV=production`). The server's README names its routes under that root, and what its callers send.
+`BRAIN_KEY` is the key it calls the brain with, a line in the brain's `MCP_ACCESS_KEYS`; `AUDITOR_ACCESS_KEYS` guards its own endpoint. Bun prints its start line, `Started development server: http://localhost:8787` (`Started server:` under `NODE_ENV=production`). The server's README names its routes under that root, and what its callers send.
 
 A server on the SQL shim held a pool of `OB1_PG_POOL` connections for its life; a REST client holds none, and its calls are the REST core's to pool.
 
