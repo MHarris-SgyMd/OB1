@@ -69,15 +69,16 @@
  * that address's 20 in 15 minutes (nine on a stack with a second tier, ten
  * with a third). So three `--admin` runs on one server with no restart
  * between reach the limit: the third is turned away (429), the second on a
- * stack of three tiers, and so is a `--hold-grant` after it. `--admin` holds the admin listener (admin.ts, on 3001) to its rules:
- * no credential, another client's own and a wrong secret are 401, the GUI's
- * lists the grants, and the routes refuse other methods and shapes. And the
- * MCP servers' route there, `POST /ended-grants` (SMD-4493): no credential,
- * the GUI's own and a wrong secret are 401, each in the words the page of
- * grants' 401 has; the `mcp` client's is answered, each digest asked given back in
- * the order asked, and so is another tier's client's where the stack has
- * that tier; a question of another shape or of more than 256 digests is 400
- * and names nothing it was sent; a body of 16 KiB is read and one a byte
+ * stack of three tiers, and so is a `--hold-grant` after it. `--admin` holds
+ * the admin listener (admin.ts, on 3001) to its rules: no credential,
+ * another client's own and a wrong secret are 401, the GUI's lists the
+ * grants, and the routes refuse other methods and shapes. And the MCP
+ * servers' route there, `POST /ended-grants` (SMD-4493): no credential, the
+ * GUI's own and a wrong secret are 401, each in the words the page of
+ * grants' 401 has; the `mcp` client's is answered, each digest asked given
+ * back in the order asked, and so is another tier's client's where the stack
+ * has that tier; a question of another shape or of more than 256 digests is
+ * 400 and names nothing it was sent; a body of 16 KiB is read and one a byte
  * larger is 413; and 21 refused questions, one more than the failure limit,
  * leave the address answered. `--refused` refreshes with the held
  * token and passes only on 400 `invalid_grant`, which the grant's revocation
@@ -89,12 +90,12 @@
  * window's 900 s at most, and the GUI's own credentials from that address 429
  * too — the failure limit, 20 in the window (review passes 1 and 2). Each
  * names another address in X-Forwarded-For, which the listener does not
- * read: the count is by the socket's address. Nine of the 20 are the `mcp` client's wrong
- * secrets at the MCP servers' route, which answered that client from this
- * address before them and answers it 429 after: a credential refused there
- * is one of the address's 20, and an address turned away is turned away there
- * too (SMD-4493). Two more are each route by a method it does not take, with
- * no credential: 401 as any path is, not the 405 that would tell a caller
+ * read: the count is by the socket's address. Nine of the 20 are the `mcp`
+ * client's wrong secrets at the MCP servers' route, which answered that client
+ * from this address before them and answers it 429 after: a credential refused
+ * there is one of the address's 20, and an address turned away is turned away
+ * there too (SMD-4493). Two more are each route by a method it does not take,
+ * with no credential: 401 as any path is, not the 405 that would tell a caller
  * with nothing that a route is there. It leaves that address locked out for
  * the window; nothing else dials it.
  *
@@ -576,7 +577,7 @@ if (process.argv.includes("--register")) {
   // Each with something of its own in it, which its refusal must not say back; a question of no body has nothing to say back.
   const many = made(257);
   const refusals: [string, string, string][] = [
-    ["not JSON", `digests ${one}`, one],
+    ["text that is not JSON", `digests ${one}`, one],
     ["no body", "", ""],
     ["a list, not an object", JSON.stringify([one]), one],
     ["no list at digests", JSON.stringify({ digests: one }), one],
@@ -587,7 +588,7 @@ if (process.argv.includes("--register")) {
   ];
   for (const [what, body, sent] of refusals) {
     const r = await question(body);
-    rows.push([`a question that is ${what} is 400${sent ? ", and says nothing of what it was sent" : ""}`, r.status === 400 && r.text.includes('"invalid_request"') && (!sent || !r.text.includes(sent))]);
+    rows.push([`a question of ${what} is 400${sent ? ", and says nothing of what it was sent" : ""}`, r.status === 400 && r.text.includes('"invalid_request"') && (!sent || !r.text.includes(sent))]);
   }
   rows.push(["256 digests are a question", (await askEnded(mcpSecret, made(256))).listed?.length === 256]);
   // A body of exactly the bound, 16 KiB, and one byte more: the member beside `digests` is not read, and pads it.

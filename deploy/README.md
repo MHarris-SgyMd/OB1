@@ -5444,11 +5444,12 @@ tier's MCP server and no other's: the `mcp` client's, with
 `OB1_AUTH_TIERS` names those tiers. The GUI's credentials are refused there,
 as the MCP server's are on the page of grants' routes. A request the
 listener refuses for its credentials, one that carries none included, counts
-toward its limit, twenty failures from one address in 15 minutes, after which that address is answered 429 for the rest of them; a
-question it refuses for its shape (400, or 413 past 16 KiB) does not. No
-setting governs the route, and nothing asks it yet: the MCP server is to ask
-it of the grants its listen streams are held under and end a listed grant's
-streams, which is not built (`../docs/mcp-listen-streams.md`, decision 5).
+toward its limit, twenty failures from one address in 15 minutes, after
+which that address is answered 429 for the rest of them; a question it
+refuses for its shape (400, or 413 past 16 KiB) does not. No setting governs
+the route, and nothing asks it yet: the MCP server is to ask it of the
+grants its listen streams are held under and end a listed grant's streams,
+which is not built (`../docs/mcp-listen-streams.md`, decision 5).
 
 If the list cannot be written as a grant ends (the store's disk full, or its
 file damaged), the log says so with the grant's id:

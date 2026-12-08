@@ -86,7 +86,7 @@ export function adminRoute(method: string, path: string): AdminRoute {
   return method === "POST" ? { kind: "revoke", id: revoke[1] } : { kind: "method", allow: "POST" };
 }
 
-/** The kind of client whose credentials a path takes: an exchange client's for the one route the MCP servers ask, a GUI client's for every other path, a route or not. */
+/** The kind of client whose credentials a path takes: an exchange client's for the one path the MCP servers ask, a GUI client's for every other path, a route or not. */
 export const admittedAt = (path: string): "exchange" | "gui" => (path === ENDED_PATH ? "exchange" : "gui");
 
 /** Each client of one kind in the layout, with its secret: what `isClient` is handed for the paths that take that kind. */
@@ -196,9 +196,8 @@ export type AdminDeps = {
 };
 
 /**
- * The admin listener's handler, whole: server.ts serves it on ADMIN_PORT, and
- * the self-check below serves it on a port of its own with a store of its
- * own. In this order, which the rules above rest on:
+ * The admin listener's handler, whole. In this order, which the rules above
+ * rest on:
  * - a target that is not a path is 400 (target.ts);
  * - an address past its failures is 429, on every path, whatever it presents;
  * - the credentials the path takes are checked, and anything else is 401 and
@@ -341,7 +340,7 @@ async function selfCheck(): Promise<number> {
       ((many) => ask({ digests: many }).status === 200 && Buffer.byteLength(JSON.stringify({ digests: many }, null, 1)) < ENDED_BODY_LIMIT && refusedUnread({ digests: [...many, d1] }))(Array.from({ length: 256 }, (_, i) => grantDigest(`grant-${i}`))),
     ],
     ["a body that is not JSON is refused, the list unread: empty, cut short, two values", ["", "{", '{"digests":[', `{"digests":[]}{"digests":[]}`, "digests"].every(refusedUnread)],
-    ["a body that is not an object with a list at `digests` is refused, the list unread", [null, 7, '"text"', [d1], {},{ digest: [d1] }, { digests: d1 }, { digests: { 0: d1, length: 1 } }, { digests: null }].every(refusedUnread)],
+    ["a body that is not an object with a list at `digests` is refused, the list unread", [null, 7, '"text"', [d1], {}, { digest: [d1] }, { digests: d1 }, { digests: { 0: d1, length: 1 } }, { digests: null }].every(refusedUnread)],
     [
       "a digest of another shape is refused, the list unread: a number, a list, null, 42 or 44 characters, padded, hex, a character outside the alphabet, one whose last character carries more than four bits, a space or a newline around it",
       [7, [d1], null, d1.slice(1), `${d1}A`, `${d1}=`, createHash("sha256").update("grant-one").digest("hex"), `+${d1.slice(1)}`, `/${d1.slice(1)}`, `${d1.slice(0, 42)}B`, ` ${d1}`, `${d1}\n`].every((d) => refusedUnread({ digests: [d2, d] })),
@@ -366,7 +365,16 @@ async function selfCheck(): Promise<number> {
   const http = await import("node:http");
   const net = await import("node:net");
   const entry: EndedGrant = { digest: d1, way: "operator", endedAt: 1, listedFrom: 1, listedUntil: 2 };
-  type Served = { asked: string[]; lines: string[]; revoked: string[]; threw: unknown[]; port: number; call: (method: string, path: string, opts?: { auth?: string; body?: BodyInit }) => Promise<{ status: number; text: string; allow: string | null; retry: string | null; connection: string | null; challenge: string | null; cache: string | null; type: string | null }>; raw: (text: string, ms: number, then?: (s: import("node:net").Socket) => void) => Promise<string> };
+  type Answered = { status: number; text: string; allow: string | null; retry: string | null; connection: string | null; challenge: string | null; cache: string | null; type: string | null };
+  type Served = {
+    asked: string[];
+    lines: string[];
+    revoked: string[];
+    threw: unknown[];
+    port: number;
+    call: (method: string, path: string, opts?: { auth?: string; body?: BodyInit }) => Promise<Answered>;
+    raw: (text: string, ms: number, then?: (s: import("node:net").Socket) => void) => Promise<string>;
+  };
   const served = async (run: (s: Served) => Promise<boolean>, listed: (digests: string[]) => string[] = () => [], clock?: () => number): Promise<boolean> => {
     const state = { asked: [] as string[], lines: [] as string[], revoked: [] as string[], threw: [] as unknown[] };
     const listener = adminListener({
@@ -440,7 +448,7 @@ async function selfCheck(): Promise<number> {
   const question = (digests: unknown) => JSON.stringify({ digests });
   const refusedAs = async (s: Served, requests: [string, string, string?][]) => {
     const answers = await Promise.all(requests.map(([method, path, auth]) => s.call(method, path, { auth, body: method === "POST" ? question([d1]) : undefined })));
-    // HEAD has no body to compare: its status and its challenge are held.
+    // HEAD has no body to compare: its status and its headers are held.
     return answers.every((a, i) => a.status === 401 && a.challenge === 'Basic realm="ob1-auth-admin"' && a.allow === null && a.cache === "no-store" && a.type === "application/json" && (requests[i][0] === "HEAD" || a.text === answers[0].text)) && JSON.parse(answers[0].text).error === "invalid_client" && s.asked.length === 0;
   };
   const padded = (bytes: number) => JSON.stringify({ digests: [d1], pad: "x".repeat(bytes - JSON.stringify({ digests: [d1], pad: "" }).length) });
