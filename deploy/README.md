@@ -4356,13 +4356,14 @@ canary's env file, and changes nothing. A read compose fails is refused
 without compose's words, which can quote a value of the file, a password among
 them (SMD-3033): the refusal names the `compose --env-file … config --quiet`
 command that shows them in your own terminal, as `tier.sh`'s does. So does
-`up`'s read of the canary's configuration, and `down`, which renders the
-canary's `compose.yaml` with that env file before it runs compose on it, so a
-value compose cannot use (a `POSTGRES_SHM_SIZE`, an `OB1_STOP_GRACE`) is
-refused without being quoted. Such a file is refused even where compose,
-falling back to the project the file names, would have gone down: that
-fallback ignores `-p`, so `down` also names the canary's project in its own
-shell, and never acts on another project a file names. The read sees
+`up`'s read of the canary's configuration, and so does `down`, which first
+renders the canary's `compose.yaml`, so a value in the file that compose
+cannot use (a `POSTGRES_SHM_SIZE`, an `OB1_STOP_GRACE`) is refused without
+being quoted. Such a file is refused even where compose would still have gone
+down, falling back to the project the file names. That fallback ignores `-p`,
+so `down` also names the canary's project in its own shell, which compose
+takes over the file's, and the fallback lands on the canary. The read of
+stable's project sees
 `COMPOSE_PROJECT_NAME` (the env file's, or the shell's, which wins); a stable
 brought up with `-p`, or with a `COMPOSE_FILE` overlay carrying a `name:` of
 its own, needs
@@ -4723,7 +4724,7 @@ two steps. The first is every refusal above, each with exit 2 and nothing
 started, stamped or registered: no port, a canary file naming stable's port,
 stable's port given, an empty `--port`, a `--stable-project` no project
 could be named, a stable env file compose cannot read and a canary one at
-`down` (the value its broken line quotes printed nowhere), and a connector
+`down` (the value compose's error would quote printed nowhere), and a connector
 left at `/canary/mcp` among them. The second is the canary's life, in four
 `up`s:
 - `up --port 8011 --connect` over a stable carrying the protective mark

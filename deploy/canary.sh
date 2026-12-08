@@ -365,10 +365,10 @@ command -v "$RUNTIME" >/dev/null 2>&1 || { echo "--runtime $RUNTIME is not on PA
 # setting is interpolated, and its `name` is the project stable's `up` takes.
 # The runtime's compose first, then either other one on PATH, as tier.sh reads
 # its env file (compose quotes a name YAML would read otherwise, `"123"`).
-# Compose's stderr is dropped, not relayed or kept: its words can quote a value
-# of the file, a password among them (SMD-3033; tier.sh's since SMD-2875). On
-# none, the caller names the command that shows them in the operator's own
-# terminal.
+# Compose's stderr is dropped: its words can quote a value of the file, a
+# password among them (SMD-3033; tier.sh drops them since SMD-2875). Where no
+# compose reads the file, the caller names the command that shows them in the
+# operator's own terminal.
 read_project() {
   local c out
   for c in "$RUNTIME" docker podman; do
@@ -390,7 +390,8 @@ if [ -z "$STABLE" ]; then
   if [ -n "${COMPOSE_PROJECT_NAME+set}" ]; then FROM_WHERE="COMPOSE_PROJECT_NAME in the shell, which wins over $ENV_FILE"; else FROM_WHERE="COMPOSE_PROJECT_NAME in $ENV_FILE, or compose.yaml's open-brain"; fi
   STABLE="$(read_project "$ENV_FILE")" || { echo "could not read stable's project from $ENV_FILE through compose; name it with --stable-project, or run $(config_quiet "$ENV_FILE") to see compose's reason." >&2; exit 2; }
 fi
-# Read; from here on the canary's compose takes its project from -p alone.
+# Read; from here on the canary's compose takes its project from -p (`down`
+# also sets COMPOSE_PROJECT_NAME to that project, below).
 unset COMPOSE_PROJECT_NAME
 # A compose project's name, as compose allows one: anything else would reach the
 # runtime's label filter, where a blank value matches every project's containers.
@@ -416,6 +417,10 @@ if [ "$CMD" = names ]; then
 fi
 
 say() { printf '▸ %s\n' "$*"; }
+
+# The env file canary_compose reads: the canary's own once `up` has made it,
+# stable's before.
+compose_env() { if [ -f "$CANARY_ENV" ]; then printf '%s' "$CANARY_ENV"; else printf '%s' "$ENV_FILE"; fi; }
 
 # The canary's compose: stable's file under the canary's project name. The
 # port, the address, the tier and an empty profile list are set for these
@@ -443,9 +448,6 @@ OWN_KEYS=""
 # this holds it empty for every compose call canary.sh makes besides (SMD-3312).
 # And OB1_PASSES, the coordinator's (SMD-3476): CANARY_PASSES, empty but in
 # step 6, so the shell's never reaches the canary.
-# The env file canary_compose reads: the canary's own once `up` has made it,
-# stable's before.
-compose_env() { if [ -f "$CANARY_ENV" ]; then printf '%s' "$CANARY_ENV"; else printf '%s' "$ENV_FILE"; fi; }
 canary_compose() {
   local env fwd=()
   env="$(compose_env)"
@@ -859,22 +861,21 @@ WAS_PUBLISHED="$(published_port)"
 if [ "$CMD" = down ]; then
   # A compose command whose configuration fails to load falls back to the
   # project the env file names, -p notwithstanding, and `compose down` then
-  # acts on whatever COMPOSE_PROJECT_NAME the file holds (review pass 4). The
-  # shell's wins over the file's, so every compose call of down's names the
-  # canary's project, that fallback included. (Not set for `up`, whose image
-  # names compose.yaml builds from it.)
+  # acts on whatever COMPOSE_PROJECT_NAME the file holds. The shell's wins
+  # over the file's, so every compose call of down's names the canary's
+  # project, that fallback included. (Not set for `up`, whose image names
+  # compose.yaml builds from it.)
   export COMPOSE_PROJECT_NAME="$CANARY"
-  # Compose reads the env file before it does anything, and its error text
-  # about one can quote a value, a password among them (SMD-3033): a parse
-  # error, or one compose.yaml's rendering raises on a value of the file (a
-  # shm_size, a stop grace or a port compose cannot read quotes it). So the
-  # canary's compose.yaml is rendered here first, as `down` renders it
-  # (canary_compose, its -p and its shell), compose's stderr dropped, and a
-  # file that fails is refused before any call below would print its words.
-  # compose.yaml's required (`:?`) settings, which `down` itself only warns
-  # of, get a placeholder in the shell where the file sets none (review
-  # pass 2), as canary_compose gives the forwarder key one; never where it
-  # sets one, which the shell's would win over (review pass 3).
+  # Every compose call reads the env file first, and compose's error text
+  # about it can quote a value of the file, a password among them (SMD-3033):
+  # a parse error does, and so does a value compose.yaml's rendering cannot
+  # use (a shm_size, a stop grace, a port). So the canary's compose.yaml is
+  # rendered here first, through canary_compose as the calls below render it,
+  # compose's stderr dropped, and a file that fails is refused before any of
+  # them could print its words. compose.yaml's required (`:?`) settings,
+  # which `down` itself only warns of, get a placeholder in the shell where
+  # the file sets none, as canary_compose gives the forwarder key one; never
+  # where it sets one, which the shell's would win over.
   if ! (
     for required in POSTGRES_PASSWORD MCP_ACCESS_KEYS; do
       grep -qE "^[[:space:]]*(export[[:space:]]+)?$required=([^[:space:]#\"']|\"[^\"]|'[^'])" "$(compose_env)" 2>/dev/null || export "$required=placeholder-for-the-guard"
