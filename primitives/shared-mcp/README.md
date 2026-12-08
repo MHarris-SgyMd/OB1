@@ -256,11 +256,11 @@ The shared server's keys are its own environment, separate from the extension se
 (cd /path/to/your/OB1/checkout/server-portable && bun keygen.ts --name spouse --scope read)
 ```
 
-The shared server reads `MCP_HOUSEHOLD_ACCESS_KEYS` (the older single `MCP_HOUSEHOLD_ACCESS_KEY` still works, compared by digest) and `SUPABASE_HOUSEHOLD_KEY`, which the SQL shim accepted and ignores — the credentials are in `SUPABASE_URL`, so the household's scope is the key's `read`/`write`, not a second database credential. No `package.json` of its own: `extensions/package.json` pinned the packages the file imports.
+The shared server reads `MCP_HOUSEHOLD_ACCESS_KEYS` (the older single `MCP_HOUSEHOLD_ACCESS_KEY` still works, compared by digest) and `SUPABASE_HOUSEHOLD_KEY`, which the SQL shim accepted and ignored — the credentials were in `SUPABASE_URL`, so the household's scope is the key's `read`/`write`, not a second database credential. No `package.json` of its own: `extensions/package.json` pinned the packages the file imports.
 
 ### Step 5: Run It as a Separate Server
 
-The shared server is its own process on its own port, with its own keys — the extension's server never sees them:
+The shared server was its own process on its own port, with its own keys — the extension's server never saw them. The command below ran it on the SQL shim, which retired with SMD-3216, so it no longer starts (the note at Step 3); it stands as the shape of the run:
 
 ```bash
 SUPABASE_URL='postgres://user:password@host:5432/openbrain' \

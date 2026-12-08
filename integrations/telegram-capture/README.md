@@ -141,17 +141,13 @@ async function replyInTelegram(chatId: number, replyToMessageId: number, text: s
   await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      reply_to_message_id: replyToMessageId,
-      text,
-      parse_mode: "Markdown",
-    }),
+    // Plain text: under parse_mode Markdown an `_` in a code or a tag fails the whole reply (HTTP 400).
+    body: JSON.stringify({ chat_id: chatId, reply_to_message_id: replyToMessageId, text }),
   });
 }
 
 function buildConfirmation(tags: Record<string, unknown>, prefix: string): string {
-  let line = `${prefix} *${typeof tags.type === "string" ? tags.type : "thought"}*`;
+  let line = `${prefix} ${typeof tags.type === "string" ? tags.type : "thought"}`;
   if (Array.isArray(tags.topics) && tags.topics.length > 0)
     line += ` - ${tags.topics.join(", ")}`;
   if (Array.isArray(tags.people) && tags.people.length > 0)
@@ -165,6 +161,15 @@ function buildConfirmation(tags: Record<string, unknown>, prefix: string): strin
 function refusal(status: number, body: unknown): string {
   const code = (body as { code?: unknown } | null)?.code;
   return `HTTP ${status}${typeof code === "string" ? ` ${code}` : ""}`;
+}
+
+// A refusal is final: said once in the chat and answered 200, so Telegram does not send it again for a day. A 5xx is
+// the brain's own trouble: answered 500, and Telegram retries the update until the brain answers.
+async function failed(verb: string, chatId: number, messageId: number, status: number, body: unknown): Promise<Response> {
+  console.error(`${verb}: ${refusal(status, body)}`);
+  if (status >= 500) return new Response("error", { status: 500 });
+  await replyInTelegram(chatId, messageId, `Failed to ${verb}: ${refusal(status, body)}`);
+  return new Response("ok", { status: 200 });
 }
 
 async function handler(req: Request): Promise<Response> {
@@ -198,37 +203,39 @@ async function handler(req: Request): Promise<Response> {
 
     if (isEdit) {
       if (!UPDATE_ON_EDIT) return new Response("ok", { status: 200 });
-      // The thought this message was captured as, by its key: the brain re-embeds the new text.
-      const a = await brain.call("update_thought", { id: key, content: messageText, metadata_patch: { edited: true } }, { key: BRAIN_KEY });
-      // An edit of a message never captured (edited before its first delivery, say): nothing to update.
-      if (a.status === 404) return new Response("ok", { status: 200 });
-      if (!a.ok) {
-        console.error(`update_thought: ${refusal(a.status, a.body)}`);
-        await replyInTelegram(chatId, messageId, `Failed to update: ${refusal(a.status, a.body)}`);
-        return new Response("error", { status: 500 });
+      // The thought this message was captured as, by its key: the brain re-embeds the new text. A change of text
+      // declares its trust afresh, so the edit says `ingested` again (review pass 1: without it the trust cleared).
+      const a = await brain.call("update_thought", { id: key, content: messageText, metadata_patch: { edited: true, trust: "ingested" } }, { key: BRAIN_KEY });
+      // No thought keeps this message's key: it was never captured (edited before its first delivery, say), or its
+      // text was a thought already under another key (`held`, below), which an edit here does not reach.
+      if (a.status === 404) {
+        await replyInTelegram(chatId, messageId, "Not updated: no thought in the brain is this message's own");
+        return new Response("ok", { status: 200 });
       }
+      if (!a.ok) return failed("update", chatId, messageId, a.status, a.body);
       await replyInTelegram(chatId, messageId, "Updated the captured thought");
       return new Response("ok", { status: 200 });
     }
 
-    // The brain embeds and tags the text. A retried delivery's key names the thought already: it comes back
-    // `keyed: "matched"`, nothing written.
+    // The brain embeds and tags the text. The words are whoever posted in the chat, so the thought declares
+    // `ingested` trust (SMD-1724).
     const a = await brain.call("capture_thought", {
       content: messageText,
       source: "telegram",
+      trust: "ingested",
       metadata: { telegram_chat_id: chatId, telegram_message_id: messageId },
       client_key: key,
     }, { key: BRAIN_KEY });
 
-    if (!a.ok) {
-      console.error(`capture_thought: ${refusal(a.status, a.body)}`);
-      await replyInTelegram(chatId, messageId, `Failed to capture: ${refusal(a.status, a.body)}`);
-      return new Response("error", { status: 500 });
-    }
+    if (!a.ok) return failed("capture", chatId, messageId, a.status, a.body);
     const captured = (a.body ?? {}) as { keyed?: unknown; tags?: Record<string, unknown> };
-    if (captured.keyed === "matched") return new Response("ok", { status: 200 });
+    // A retried delivery: its key names the thought already, which holds this text (`recaptured`) or its edit
+    // (`matched`). Nothing new to say.
+    if (captured.keyed === "recaptured" || captured.keyed === "matched") return new Response("ok", { status: 200 });
+    // `held`: the text was a thought already, under another key. It is that thought, and an edit here won't reach it.
+    const prefix = captured.keyed === "held" ? "Already in the brain as" : "Captured as";
 
-    await replyInTelegram(chatId, messageId, buildConfirmation(captured.tags ?? {}, "Captured as"));
+    await replyInTelegram(chatId, messageId, buildConfirmation(captured.tags ?? {}, prefix));
     return new Response("ok", { status: 200 });
   } catch (err) {
     console.error("Function error:", err);
@@ -259,7 +266,7 @@ Copy the output into your credential tracker under `TELEGRAM_WEBHOOK_SECRET`. Yo
 > [!WARNING]
 > **Do not use `$(openssl rand -hex 32)` inline in the run command.** The shell will generate a value, pass it to the server, and throw it away — you'll never know what it was, and you'll have no way to tell Telegram what value to match. Always generate first, save the output, then paste it as a literal string.
 
-**4b. Collect the four values**
+**4b. Collect the five values**
 
 They go in the server's environment in Step 5 — no angle brackets, real values:
 
@@ -280,7 +287,9 @@ Mint the bot's brain key on the machine that runs the brain, from its checkout, 
 
 Add `UPDATE_ON_EDIT=true` to the run command in Step 5.
 
-When set, editing a captured Telegram message rewrites its thought through `update_thought`, which the brain re-embeds, rather than capturing a second.
+When set, editing a captured Telegram message rewrites its thought through `update_thought`, which the brain re-embeds, rather than capturing a second. Two cases to know:
+- **A message whose text the brain already held** is that thought. Held with no key (from another source), it takes this message's key, and an edit here rewrites that thought. Held under another key, the bot replies "Already in the brain as …", and an edit here is not applied (the bot says so).
+- **An edit to text another thought already holds** is refused (`HTTP 409 REFUSED_DUPLICATE_CONTENT`), and the bot says so once.
 
 ✅ **Done when:** Your tracker holds all five values *and* you still have the hex value from 4a saved somewhere you can copy from.
 
@@ -391,19 +400,9 @@ Remind me to follow up with Sam about the pricing draft by Friday
 Within a couple seconds the bot should reply in-thread with something like:
 
 ```
-Captured as *task* - followups, pricing
+Captured as task - followups, pricing
 People: Sam
 Action items: follow up with Sam about pricing draft
-```
-
-Then confirm in the database:
-
-```sql
-select id, content, metadata->>'type' as type, metadata->'topics' as topics
-from thoughts
-where metadata->>'source' = 'telegram'
-order by created_at desc
-limit 5;
 ```
 
 ✅ **Done when:** The bot replies in-thread, and the thought is in the brain with your message text and `metadata.source = 'telegram'` (`list_thoughts` with `actor` set to the bot key's name lists it).
@@ -412,7 +411,7 @@ limit 5;
 
 ## Expected Outcome
 
-Text messages sent to your configured chat are captured by the brain, which embeds, tags and stores each, typically within a few seconds. Each captured message gets a threaded confirmation listing its inferred type, topics, people, and action items. A duplicate webhook delivery returns the thought its message was captured as, by its key, and posts no second confirmation. When `UPDATE_ON_EDIT=true`, editing a Telegram message updates its thought in place. Non-text updates (stickers, photos without captions, join events, bot messages) are silently ignored.
+Text messages sent to your configured chat are captured by the brain, which embeds, tags and stores each, typically within a few seconds. Each captured message gets a threaded confirmation listing its inferred type, topics, people, and action items. A duplicate webhook delivery returns the thought its message was captured as, by its key, and posts no second confirmation. Each thought is the bot key's, of `ingested` trust. When `UPDATE_ON_EDIT=true`, editing a Telegram message updates its thought in place. Non-text updates (stickers, photos without captions, join events, bot messages) are silently ignored.
 
 ---
 

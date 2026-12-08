@@ -139,17 +139,27 @@ async function handler(req: Request): Promise<Response> {
     if (!messageText || messageText.trim() === "") return new Response("ok", { status: 200 });
 
     // The brain embeds and tags the text, and a text it already holds comes back as that thought, not a second.
-    const a = await brain.call("capture_thought", {
-      content: messageText,
-      source: "slack",
-      metadata: { slack_ts: messageTs },
-    }, { key: BRAIN_KEY });
+    // The words are whoever posted in the channel, so the thought declares `ingested` trust (SMD-1724).
+    let a;
+    try {
+      a = await brain.call("capture_thought", {
+        content: messageText,
+        source: "slack",
+        trust: "ingested",
+        metadata: { slack_ts: messageTs },
+      }, { key: BRAIN_KEY });
+    } catch (err) {
+      // No answer: Slack's retries are not captured (above), so the message is said lost, to be sent again.
+      console.error("capture_thought: the brain did not answer:", err);
+      await replyInSlack(channel, messageTs, "Failed to capture: the brain did not answer. Send the message again.");
+      return new Response("ok", { status: 200 });
+    }
 
     if (!a.ok) {
       const code = (a.body as { code?: unknown } | null)?.code;
       console.error(`capture_thought: HTTP ${a.status} ${typeof code === "string" ? code : ""}`);
       await replyInSlack(channel, messageTs, `Failed to capture: HTTP ${a.status}${typeof code === "string" ? ` ${code}` : ""}`);
-      return new Response("error", { status: 500 });
+      return new Response("ok", { status: 200 });
     }
 
     // The extractor's tags come back to a key that can read; a capture-only key is told the capture landed.
@@ -233,26 +243,32 @@ Go to your capture channel in Slack and type:
 Sarah mentioned she's thinking about leaving her job to start a consulting business
 ```
 
-Wait 5–10 seconds. You should see a threaded reply:
+Wait 5–10 seconds. You should see a threaded reply. Under a `capture` key, which reads nothing back:
 
 ```text
-Captured as person_note — career, consulting
+Captured as *thought*
+```
+
+Under a `write` key, the brain's tags too:
+
+```text
+Captured as *person_note* - career, consulting
 People: Sarah
 Action items: Check in with Sarah about consulting plans
 ```
 
-Then query the table — `select content, metadata from thoughts order by created_at desc limit 1;`. You should see one row with your message, an embedding, and metadata.
+Then find the thought from any MCP-connected AI, or with `list_thoughts` and `actor` set to the bot key's name: your message, with `metadata.source = 'slack'` and its `slack_ts`.
 
 ---
 
 ## Expected Outcome
 
-Every message you post in your Slack capture channel automatically gets:
-- Embedded with a 1536-dimensional vector for semantic search
-- Classified by type (observation, task, idea, reference, person_note)
-- Tagged with topics, people, action items, and dates (where applicable)
-- Stored in your `thoughts` table
-- Confirmed with a threaded reply showing the extracted metadata
+Every message you post in your Slack capture channel is captured by the brain, which:
+- Embeds it for semantic search, at the brain's own model and width
+- Classifies it by type (observation, task, idea, reference, person_note)
+- Tags it with topics, people, action items, and dates (where applicable)
+- Stores it as a thought of the bot key's, of `ingested` trust
+- Is confirmed with a threaded reply, naming the type and topics when the key can read
 
 You can now search for these thoughts using any MCP-connected AI (Claude Desktop, ChatGPT, Claude Code, etc.) via the Daemonic Brain MCP server from the main guide.
 
@@ -274,7 +290,7 @@ Slack retries webhook delivery if it doesn't get a response within 3 seconds. Th
 
 ### The server answers but nothing lands in the database
 
-Read the server's output and the reply in Slack: `Failed to capture: HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
+Read the server's output and the reply in Slack: `Failed to capture: the brain did not answer` means nothing answered at `BRAIN_URL` (send the message again once it does); `HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
 
 ### No confirmation reply in Slack
 

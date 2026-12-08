@@ -238,7 +238,7 @@ Until SMD-1800 the one file where a conflict was likely to need thought was
 `server/index.ts`, upstream's Edge Function (changed 9 times in upstream's
 history, not since June 2026); it is gone, and what remains of upstream's tree
 here is the vendored content, where every server's head (`process.env`, the SQL
-shim import) and tail (`export default { port, fetch }`) is the fork's. Measured
+shim import until it retired with SMD-3216) and tail (`export default { port, fetch }`) is the fork's. Measured
 on the day `server/` left: `git merge-tree --write-tree upstream/main HEAD`
 against upstream's three commits since the pin conflicts on **three files, all
 workflows this fork deleted** (`.github/workflows/{markdown-lint,ob1-gate-v2,
