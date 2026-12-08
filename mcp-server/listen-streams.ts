@@ -108,8 +108,9 @@ export interface ListenStreams {
    * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
    * token that names it, before a place is taken. Set by what asks that server, and by that alone: one set after
    * it replaces it. As it comes, no grant is listed, and no listen is refused for its grant. The route asks it at
-   * every listen under a token that names a grant, twice, before a place is taken and as the stream is held, and
-   * asks it plainly: it must answer at once and throw nothing, as a read of this server's memory does.
+   * every listen under a token that names a grant, before a place is taken; and once more where that answer was
+   * no and the handler has answered with a stream, in the turn the stream would be held. It asks plainly: it must
+   * answer at once and throw nothing, as a read of this server's memory does.
    */
   listed: (grant: string) => boolean;
   /**

@@ -2746,7 +2746,12 @@ and its other requests refused the same way. A caller refused by mistake
 reads the same, and has no stream until its session restarts. A caller an
 operator ordered ended leaves an `ordered` end for each stream it had opened
 before the order; then, where its client is still there, an `ok` listen line
-as it opens its stream again; and its other requests go on as they were.
+as it opens its stream again; and its other requests go on as they were. A
+caller whose grant ended is to leave a `grant_ended` end for each stream
+opened under that grant; then, if its client asks again under a token of it,
+listen lines whose `outcome` is `refused` and whose `code` is
+`LISTEN_GRANT_ENDED`; and its other requests served until that token lapses.
+None of that is met yet.
 
 A stop writes a `stop` line for each stream that was open, in the log of the
 container that stopped; its own two lines count them too, as it began ("N
@@ -5416,7 +5421,9 @@ the same in a first token and in each refreshed one (SMD-4493,
 the claim. It is there once `auth` is rebuilt ("Upgrades", below), and a
 token issued before that names no grant for its ten minutes. The MCP server
 reads the claim, and keeps it with a listen stream opened under the token, so
-that the grant's end can end the stream. Nothing yet asks which grants have
+that the grant's end can end the stream. A stream opened under a token that
+names no grant names none for as long as it is held, and no grant's end
+reaches it: `end_listen_streams` ends it, by its caller's name. Nothing yet asks which grants have
 ended, so no stream is ended by it (`../docs/mcp-listen-streams.md`,
 decision 5).
 
@@ -5460,8 +5467,9 @@ toward its limit, twenty failures from one address in 15 minutes, after
 which that address is answered 429 for the rest of them; a question it
 refuses for its shape (400, or 413 past 16 KiB) does not. No setting governs
 the route, and nothing asks it yet: the MCP server is to ask it of the
-grants its listen streams are held under and end a listed grant's streams,
-which is not built (`../docs/mcp-listen-streams.md`, decision 5).
+grants its listen streams are held under, and that asking is not built. What
+ends a listed grant's streams, and refuses a listen under one, is
+(`../docs/mcp-listen-streams.md`, decision 5).
 
 If the list cannot be written as a grant ends (the store's disk full, or its
 file damaged), the log says so with the grant's id:

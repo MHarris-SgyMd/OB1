@@ -689,7 +689,7 @@ export function createMcpApp(deps: McpDeps): Hono {
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
    * bodies kept 90 MiB). Of the request it keeps the listen's id alone, a second copy beside the SDK's (SMD-4493).
    */
-  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; grant: string | undefined; byToken: boolean; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void; end: HeldStream["end"] } => {
+  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; grant: string | undefined; byToken: boolean; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();
     const say = (end: ListenEnd) => {
       if (unsaid.delete(say)) endListenStream({ agent, end, heldMs: performance.now() - from, trace });
@@ -719,7 +719,7 @@ export function createMcpApp(deps: McpDeps): Hono {
       },
     };
     heldStreams.add(mine);
-    return { client: () => ended("client"), server: () => ended(drainEndedNow() ? "stop" : "server"), end: mine.end };
+    return { client: () => ended("client"), server: () => ended(drainEndedNow() ? "stop" : "server") };
   };
   if (listen) {
     listen.stopped = () => { for (const say of [...unsaid]) say("stop"); };
@@ -1248,6 +1248,17 @@ export function createMcpApp(deps: McpDeps): Hono {
       // either the body already parsed would lift it for one revision and not the other.
       let response: Response | undefined;
       let place: { release: () => void } | null = null;
+      /** A listen refused in this route's own words, its line `refused` with the code that says why. */
+      const refuseListen = (answer: (id: RefusalTarget["id"]) => Response, code: string): Response => {
+        const target = listenTargetOf(rawBody);
+        settled = true;
+        trace.rpc ??= "subscriptions/listen";
+        // A notification by that name opens no stream and is owed no answer: refused bare, as this route's other refusals are.
+        const refusal = target.expectsReply ? answer(target.id) : notificationRefusedResponse();
+        trace.status = refusal.status;
+        finish("refused", code);
+        return refusal;
+      };
       if (await isLegacyRequest(request)) {
         const transport = new WebStandardStreamableHTTPServerTransport();
         await build("legacy").connect(transport);
@@ -1264,21 +1275,10 @@ export function createMcpApp(deps: McpDeps): Hono {
         // such a listen would be held with no place, under neither bound, and would hold the stop to its bound
         // (found in review). A place taken for a request the handler then refuses is given straight back.
         if (listen && request.headers.get("mcp-method") === "subscriptions/listen") {
-          /** A listen refused in this route's own words, its line `refused` with the code that says why. */
-          const refuseListen = (answer: (id: RefusalTarget["id"]) => Response, code: string): Response => {
-            const target = listenTargetOf(rawBody);
-            settled = true;
-            trace.rpc ??= "subscriptions/listen";
-            // A notification by that name opens no stream and is owed no answer: refused bare, as this route's other refusals are.
-            const refusal = target.expectsReply ? answer(target.id) : notificationRefusedResponse();
-            trace.status = refusal.status;
-            finish("refused", code);
-            return refusal;
-          };
           // A token whose grant this server knows as listed, ended at the authorization server (SMD-4493, decision
           // 5): refused before a place is asked for, so that a refused client's further asks hold none of its
           // name's places. What knows a grant as listed is the pass's (`listen.listed`); until one says so, none is.
-          // It is asked once more as the stream is held (below): the handler's answer is awaited between the two.
+          // It is asked once more where the stream is held (below): the handler's answer is awaited between the two.
           if (standing.grant !== undefined && listen.listed(standing.grant)) return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
           const asked = placeFor(listen, standing.name);
           // Which bound, on the line: one caller's sessions, or the whole server full, are mended differently.
@@ -1323,6 +1323,18 @@ export function createMcpApp(deps: McpDeps): Hono {
           let ends: ReturnType<typeof holdStream> | undefined;
           let tap: ReturnType<typeof tapped> | undefined;
           try {
+            // Its grant learned as listed while the handler was answering, after the refusal's check: what ended
+            // that grant's streams found none of this one. Asked again here, in the turn the stream would be held,
+            // nothing awaited between this and the holding, and refused as the first asking refuses: the place given
+            // back, the handler's stream cancelled, which tears down its side as a client's leaving does, and no
+            // stream held. So no stream is held under a grant this server knows as listed (SMD-4493, review
+            // passes 1 and 2: the first held the stream and ended it at once, which sent its client a closing frame
+            // with no acknowledgement before it).
+            if (standing.grant !== undefined && listen?.listed(standing.grant)) {
+              release();
+              void response.body?.cancel().catch(() => {});
+              return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
+            }
             trace.rpc ??= "subscriptions/listen";
             finish("ok");
             // The request's own listener is taken off: left on, it kept this request alive, its body with it, for
@@ -1333,10 +1345,6 @@ export function createMcpApp(deps: McpDeps): Hono {
             signal.addEventListener("abort", ends.client, { once: true });
             // Its client gone while it was being opened: the listener above will never fire.
             if (signal.aborted) ends.client();
-            // Its grant learned as listed while it was being opened, after the refusal's check and before it was
-            // held: what ended that grant's streams did not find this one. Ended here as that would have ended it,
-            // so that no stream stays held under a grant this server knows as listed (SMD-4493, review pass 1).
-            if (standing.grant !== undefined && listen?.listed(standing.grant)) ends.end("grant_ended");
             // This app's own interval and bound are given like any answer's: `held` is what sets them aside.
             return withSseKeepalive(tap.response, { held: true, signal, label, ...keepalive, onEnd: ends.server, onCancel: ends.client });
           } catch (err) {

@@ -3575,9 +3575,13 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const first = await exchanger.exchange(g1);
     const [kept, both] = [await exchanger.exchange(g1), await Promise.all([exchanger.exchange(g2), exchanger.exchange(g2)])];
     const [noClaim, badClaim] = [await exchanger.exchange(ungrantedToken), await exchanger.exchange(misshapen)];
-    assert(first.status === "ok" && first.grant === G1 && same(kept, first) && trades === 4 && both.every((x) => x.status === "ok" && x.grant === G2) && same(both[0], both[1])
-      && noClaim.status === "ok" && !("grant" in noClaim) && badClaim.status === "ok" && !("grant" in badClaim),
-      `a trade that succeeds gives the grant its token names: the same from the trade kept, and to two askers of one trade; a token that names none, or what is no digest, is traded as ever and gives none (${trades} trades; ${JSON.stringify([first, kept, ...both, noClaim, badClaim].map((x) => (x as { grant?: string }).grant?.slice(0, 6) ?? null))})`);
+    // Three trades at once, of two grants and of none: each asker is given its own token's (review pass 2: the two
+    // askers above are of one token, and one grant kept for every asker passed).
+    const atOnceTokens = [await tokenOf({ [GRANT_CLAIM]: G1, jti: "at once, one" }), await tokenOf({ [GRANT_CLAIM]: G2, jti: "at once, two" }), await tokenOf({ jti: "at once, none" })];
+    const crossed = (await Promise.all(atOnceTokens.map((token) => exchanger.exchange(token)))).map((x) => (x as { grant?: string }).grant ?? null);
+    assert(first.status === "ok" && first.grant === G1 && same(kept, first) && trades === 7 && both.every((x) => x.status === "ok" && x.grant === G2) && same(both[0], both[1])
+      && noClaim.status === "ok" && !("grant" in noClaim) && badClaim.status === "ok" && !("grant" in badClaim) && same(crossed, [G1, G2, null]),
+      `a trade that succeeds gives the grant its token names: the same from the trade kept, and to two askers of one trade; a token that names none, or what is no digest, is traded as ever and gives none; and of three trades at once, of two grants and of none, each asker is given its own (${trades} trades; ${JSON.stringify([first, kept, ...both, noClaim, badClaim].map((x) => (x as { grant?: string }).grant?.slice(0, 6) ?? null))}; ${JSON.stringify(crossed.map((g) => g?.slice(0, 6) ?? null))})`);
     const refusals: unknown[] = [];
     for (const mode of ["invalid_grant", "invalid_scope", "down", "busy", "limited", "truncated"] as const) {
       asMode = mode;
@@ -3612,8 +3616,12 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     /** A request at the public resource as a 2026-07-28 client sends it, under a token as a bearer or a key in its header. */
     const askUnder = async (app: Fetching, method: string, params: unknown, cred: { token: string } | { key: string }, change: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m, opts: RpcOpts & { marked?: boolean } = {}) => {
       const made = requestFor(method, params, "token" in cred ? cred.token : cred.key, { modern: true, via: "token" in cred ? "bearer" : "header", ...opts });
-      // `marked`: under a byte-order mark, which the SDK's handler reads past and a plain parse does not.
-      const body = `${opts.marked ? String.fromCharCode(0xfeff) : ""}${JSON.stringify(change(await made.json() as Record<string, unknown>))}`;
+      const message = JSON.stringify(change(await made.json() as Record<string, unknown>));
+      // `marked`: under two byte-order marks, as bytes, which is what a client's body is. The runtime's reading of a
+      // body drops one mark of bytes and none of a string's, so this route reads such a body under one; the SDK's
+      // handler reads past that one, and a plain parse does not (review pass 2: sent as a string under one mark, the
+      // row stood for a body no client sends, and the pages said one mark).
+      const body = opts.marked ? new TextEncoder().encode(`${String.fromCharCode(0xfeff).repeat(2)}${message}`) : message;
       return app.fetch(new Request(`${ORIGIN}/mcp`, { method: "POST", headers: made.headers, body, signal: opts.signal }));
     };
     /** A listen so sent, by an id of the row's choosing, its answer read a while at a time. */
@@ -3631,12 +3639,12 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     // say (review pass 1: kept around the ends alone, a grant printed at a refusal passed).
     const printed: string[] = [];
     const quietly = async <T>(run: () => T | Promise<T>): Promise<T> => {
-      const [logWas, errorWas, warnWas] = [console.log, console.error, console.warn];
-      console.log = console.error = console.warn = (...a: unknown[]) => void printed.push(a.join(" "));
+      const was = [console.log, console.error, console.warn, console.info, console.debug];
+      console.log = console.error = console.warn = console.info = console.debug = (...a: unknown[]) => void printed.push(a.join(" "));
       try {
         return await run();
       } finally {
-        [console.log, console.error, console.warn] = [logWas, errorWas, warnWas];
+        [console.log, console.error, console.warn, console.info, console.debug] = was;
       }
     };
     const [s1, s1Again, s2, sNone, sBad, sKey] = await quietly(async () => [await listenUnder(grantApp, { token: g1 }), await listenUnder(grantApp, { token: g1Again }, 7), await listenUnder(grantApp, { token: g2 }), await listenUnder(grantApp, { token: ungrantedToken }), await listenUnder(grantApp, { token: misshapen }), await listenUnder(grantApp, { key: "write-raw" })]);
@@ -3758,15 +3766,31 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
       && same(codesSaid, ["LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_CALLER_FULL", "LISTEN_GRANT_ENDED"])
       && same(headersOf(refusedListen), headersOf(pastBoundListen)) && headersOf(refusedListen).length > 0,
       `…before a place is taken: three more refused asks, under another token of the grant, leave the name both its places for a grant that is not listed; at the name's bound that grant is refused for the bound, and the listed one still for its grant, under the headers the bound's refusal has and no other (${refusedMore}; ${atBound} open; ${JSON.stringify(codesSaid)}; ${JSON.stringify(headersOf(refusedListen).map(([name]) => name))})`);
-    // A body under a byte-order mark, which the SDK's handler reads: its refusal carries its id, for its grant and at
-    // a bound alike, and a notification so sent is still owed no answer (review pass 1: read plainly, the id was null
-    // and the notification answered with a body, at a bound too, as before this piece).
-    const markedListed = JSON.parse((await (await listenUnder(refusing, { token: g1 }, "listen:marked", { marked: true })).read(500)).text) as { id?: unknown; error?: { code?: number } };
-    const markedAtBound = JSON.parse((await (await listenUnder(refusing, { token: g2 }, "listen:marked-too", { marked: true })).read(500)).text) as { id?: unknown; error?: { code?: number } };
-    const markedNoted = await askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { notification: true, marked: true });
-    const markedNotedText = await markedNoted.text();
-    assert(same([markedListed.id, markedListed.error?.code], ["listen:marked", -32001]) && same([markedAtBound.id, markedAtBound.error?.code], ["listen:marked-too", -32603]) && markedNoted.status === 202 && markedNotedText === "" && refusingStreams.count === 2,
-      `a listen whose body begins with a byte-order mark is refused under its own id, for its grant and at a bound, and a notification so sent is answered 202 with no body (${JSON.stringify([markedListed.id, markedListed.error?.code, markedAtBound.id, markedAtBound.error?.code])}; ${markedNoted.status} ${JSON.stringify(markedNotedText)})`);
+    // A body under two byte-order marks, which the SDK's handler reads: its refusal carries its id, for its grant and
+    // at each bound alike, and a notification so sent is still owed no answer (review pass 1: read plainly, the id was
+    // null and the notification answered with a body, at a bound too, as before this piece; pass 2: a notification at
+    // a bound, and the server's bound, were held by no row).
+    type Refused = { id?: unknown; error?: { code?: number; message?: string } };
+    /** A marked listen's refusal and a marked notification's answer, under one credential: `[id, code, the notification's status, its body]`. */
+    const markedUnder = async (cred: { token: string } | { key: string }, id: string) => {
+      const refusedSo = JSON.parse((await (await quietly(() => listenUnder(refusing, cred, id, { marked: true }))).read(500)).text) as Refused;
+      const notedSo = await quietly(() => askUnder(refusing, "subscriptions/listen", listenParams, cred, undefined, { notification: true, marked: true }));
+      return [refusedSo.id, refusedSo.error?.code, notedSo.status, await notedSo.text()];
+    };
+    const markedLinesFrom = lines.length;
+    const markedListed = await markedUnder({ token: g1 }, "listen:marked");
+    const markedAtBound = await markedUnder({ token: g2 }, "listen:marked-too");
+    // …and at the server's bound, the key's two streams filling it.
+    const fillers = [await listenUnder(refusing, { key: "write-raw" }), await listenUnder(refusing, { key: "write-raw" }, "listen:1")];
+    for (const f of fillers) await f.read(50);
+    const markedAtServerBound = await markedUnder({ token: g2 }, "listen:marked-full");
+    const markedCodes = lines.slice(markedLinesFrom).filter((l) => l.outcome === "refused").map((l) => `${l.code} ${l.status}`);
+    const fullAt = refusingStreams.count;
+    for (const f of fillers) await f.close();
+    await until(() => refusingStreams.count === 2);
+    assert(same(markedListed, ["listen:marked", -32001, 202, ""]) && same(markedAtBound, ["listen:marked-too", -32603, 202, ""]) && same(markedAtServerBound, ["listen:marked-full", -32603, 202, ""]) && fullAt === 4 && refusingStreams.count === 2
+      && same(markedCodes, ["LISTEN_GRANT_ENDED 200", "LISTEN_GRANT_ENDED 202", "LISTEN_CALLER_FULL 200", "LISTEN_CALLER_FULL 202", "LISTEN_SERVER_FULL 200", "LISTEN_SERVER_FULL 202"]),
+      `a listen whose body begins with two byte-order marks, as a client sends them, is refused under its own id, for its grant, at its name's bound and at the server's, and a notification so sent is answered 202 with no body at each (${JSON.stringify([markedListed, markedAtBound, markedAtServerBound])}; ${JSON.stringify(markedCodes)})`);
     // A notification by that name is owed no answer; the token's calls are served; and what names no listed grant is admitted.
     const noted = await quietly(() => askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { notification: true }));
     const notedText = await noted.text();
@@ -3799,25 +3823,54 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
       `a notification by that name under the listed grant is refused bare, a 202; the same token's call is served, as a 2025-era client sends it too; a token that names no grant and a key are admitted, nothing asking whether a grant they do not name is listed; and nothing printed at a refusal names a grant (${noted.status}; ${servedCall.status}, ${servedTools} tools, ${olderCall.status}, ${olderTools}; ${admittedOpen} open; asked of ${new Set(asked).size} grant(s))`);
     for (const s of admitted) await s.close();
     await until(() => refusingStreams.count === 0);
-    // A grant learned as listed while a stream of it was being opened, after the refusal's check and before the stream
-    // was held: the stream is ended as it is held (review pass 1: both readers held a stream under a listed grant
-    // that way, by having the first asking answer no and list the grant). Here the first asking of the grant is
-    // answered no and every later one yes.
+    // A grant learned as listed while the handler was answering a listen under it, after the refusal's check and before
+    // the stream is held: the listen is refused there, as the first asking refuses (review pass 1: both readers held a
+    // stream under a listed grant that way; pass 2: ended as it was held, the stream sent its client a closing frame
+    // with no acknowledgement, and its row read after a wait). Here the first asking of the grant is answered no and
+    // every later one yes. The SDK's own side of the stream it had made is counted, as the rows of an ended stream
+    // count theirs: left open, it would keep a place of the handler's own bound.
     let askedOfG1 = 0;
     const racingStreams = createListenStreams(true, 4, 2);
     racingStreams.listed = (grant) => grant === G1 && ++askedOfG1 > 1;
-    const racing = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: racingStreams, stop: { cut: false, drainEnded: false } });
-    const racingEndsBefore = endsSaid().length;
-    const raced = await listenUnder(racing, { token: g1 }, "listen:raced");
+    const racingWarned: string[] = [];
+    const racing = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: (line) => racingWarned.push(line), listen: racingStreams, stop: { cut: false, drainEnded: false } });
+    const sdkSides: { cancelled: boolean }[] = [];
+    const PlainStream = globalThis.ReadableStream;
+    globalThis.ReadableStream = new Proxy(PlainStream, {
+      construct(target, args) {
+        const source = args[0] as { start?: unknown; cancel?: (reason?: unknown) => unknown } | undefined;
+        if (source?.start && source.cancel && (new Error().stack ?? "").includes("@modelcontextprotocol/server")) {
+          const side = { cancelled: false };
+          sdkSides.push(side);
+          const cancel = source.cancel;
+          args[0] = { ...source, cancel(reason?: unknown) { side.cancelled = true; return cancel.call(source, reason); } };
+        }
+        return Reflect.construct(target, args, target);
+      },
+    }) as typeof ReadableStream;
+    const [racedLinesFrom, racedPrintedFrom, racedEndsFrom] = [lines.length, printed.length, endsSaid().length];
+    let racedAt: number[] = [];
+    const raced = await quietly(async () => {
+      const answered = await listenUnder(racing, { token: g1 }, "listen:raced");
+      // In the turn the answer is had, before anything of it is read.
+      racedAt = [racingStreams.count, racingStreams.grants().length, racingStreams.unsaid(), askedOfG1, endsSaid().length - racedEndsFrom];
+      return answered;
+    });
+    globalThis.ReadableStream = PlainStream;
     const racedRead = await raced.read(500);
-    const racedAt = [racingStreams.count, racingStreams.grants().length, racingStreams.unsaid(), askedOfG1];
-    const racedEnds = endsSaid().slice(racingEndsBefore).map((l) => `${l.end} ${l.agent}`);
-    const racedNext = JSON.parse((await (await listenUnder(racing, { token: g1 }, "listen:raced-next")).read(500)).text) as { error?: { code?: number } };
+    const racedBody = (() => { try { return JSON.parse(racedRead.text) as Refused; } catch { return {}; } })();
+    const racedLines = lines.slice(racedLinesFrom).filter((l) => l.rpc === "subscriptions/listen" || l.event === "listen_end");
+    const racedLine = racedLines[0] ?? {};
+    await until(() => sdkSides.some((side) => side.cancelled));
+    const racedSaid = [racedRead.text, raced.said, JSON.stringify(racedLines), racingWarned.join("\n"), printed.slice(racedPrintedFrom).join("\n")].join("\n");
+    const racedNext = JSON.parse((await (await listenUnder(racing, { token: g1 }, "listen:raced-next")).read(500)).text) as Refused;
     const racedOther = await listenUnder(racing, { token: g2 });
     await racedOther.read(50);
-    assert(raced.status === 200 && /^text\/event-stream\b/.test(raced.type) && racedRead.ended && closings(racedRead.text) === 1 && lastFrame(racedRead.text).includes('"id":"listen:raced"') && same(racedAt, [0, 0, 0, 2]) && same(racedEnds, [`grant_ended ${NAME}`])
+    assert(raced.status === 200 && /^application\/json\b/.test(raced.type) && racedRead.ended && same(racedBody, { jsonrpc: "2.0", id: "listen:raced", error: { code: -32001, message: LISTEN_GRANT_ENDED_MESSAGE } }) && same(headersOf(raced), headersOf(refusedListen))
+      && same(racedAt, [0, 0, 0, 2, 0]) && racedLine.outcome === "refused" && racedLine.code === "LISTEN_GRANT_ENDED" && racedLine.status === 200 && racedLine.agent === NAME && racedLines.length === 1
+      && same(sdkSides, [{ cancelled: true }]) && ![G1, G2].some((g) => runsOf(g).some((run) => racedSaid.includes(run)))
       && racedNext.error?.code === -32001 && racingStreams.count === 1 && same(racingStreams.grants(), [G2]),
-      `a grant learned as listed while its stream was being opened: the stream is ended as it is held, with its closing frame, its place given back and its end recorded \`grant_ended\`, so none stays held under a listed grant; the next ask is refused, and another grant's listen is held (${raced.status}, ended ${racedRead.ended}, ${closings(racedRead.text)} closing frame(s); ${racedAt}; ${JSON.stringify(racedEnds)}; ${racedNext.error?.code}; ${racingStreams.count} open)`);
+      `a grant learned as listed while the handler was answering a listen under it: the listen is refused as any under a listed grant is, in the same words and under the same headers, its line \`refused\` LISTEN_GRANT_ENDED and its only line; in the turn it is answered no stream is held, no place is kept and no end is said, and the handler's own side of the stream it had made is cancelled; nothing of it names the grant; the next ask is refused, and another grant's listen is held (${raced.status} ${raced.type}: ${racedRead.text.slice(0, 80)}; ${racedAt}; ${JSON.stringify([racedLine.outcome, racedLine.code, racedLine.status])}; ${JSON.stringify(sdkSides)}; ${racedNext.error?.code}; ${racingStreams.count} open)`);
     await racedOther.close();
     await until(() => racingStreams.count === 0);
     // As it comes no grant is listed; and a server that holds no stream refuses none for its grant.
