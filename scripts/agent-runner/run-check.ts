@@ -20,13 +20,13 @@
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
-import { CHECKS_CAP, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -1113,58 +1113,76 @@ export async function selfCheck(): Promise<number> {
         { command: "bun scripts/x-check.ts --self-check" },
         { command: "cd pkg" },
         { command: "bunx tsc --noEmit" },
-        { command: "cd /etc" },
-        { command: "bun test-a.ts", isError: true },
         { command: "cd nowhere", isError: true },
+        { command: "bun test-a.ts", isError: true },
         { command: "git status" },
-        { command: "cd .." },
+        { command: `cd '${root}/scripts'` },
         { command: "bun x tsc", noResult: true },
+        { command: `cd "${root}/db"` },
+        { command: "bun test-b.ts" },
         { command: "bunyan x" },
       ]), root, false);
-      ok(runs.map((r) => r.command).join("|") === "bun scripts/x-check.ts --self-check|bunx tsc --noEmit|bun test-a.ts|bun x tsc", "each bun and bunx command, in order; git, cd and a command that only starts with bun are not checks");
-      ok(runs.map((r) => r.dir).join("|") === ".|pkg|pkg|.", "each in the directory its cd calls left it in: a cd out of the clone, or one that failed, moves nothing");
-      ok(runs.map((r) => String(r.ok)).join("|") === "true|true|false|null", "passed, not passed (an error result), or no result");
+      ok(runs.map((r) => r.command).join("|") === "bun scripts/x-check.ts --self-check|bunx tsc --noEmit|bun test-a.ts|bun x tsc|bun test-b.ts", "each bun and bunx command, in order; git, cd and a command that only starts with bun are not checks");
+      ok(runs.map((r) => r.dir).join("|") === ".|pkg|pkg|scripts|db", "each in the directory its cd calls left it in: a failed cd moves nothing, and a quoted path is read without its quotes");
+      ok(runs.map((r) => String(r.ok)).join("|") === "true|true|false|null|true", "passed, not passed (an error result), or no result");
       ok(runs.every((r) => r.resumed === false) && checksRan(bash([{ command: "bun a.ts" }]), root, true)[0]?.resumed === true, "the resume's are marked");
+      const away = checksRan(bash([{ command: "cd /private/tmp/obr-1" }, { command: "bun a.ts" }, { command: "cd .." }, { command: "bun b.ts" }, { command: `cd ${root}/pkg` }, { command: "bun c.ts" }, { command: "cd .." }, { command: "bun d.ts" }]), root, false);
+      ok(away.map((r) => r.dir).join("|") === `${OUTSIDE_CLONE}|${OUTSIDE_CLONE}|pkg|.`, "a cd out of the clone is said as such, and one back by absolute path is followed again");
+      const unknown = checksRan(bash([{ command: "cd ~" }, { command: "bun a.ts" }, { command: "cd sub" }, { command: "bun b.ts" }, { command: `cd ${root}` }, { command: "cd -" }, { command: "bun c.ts" }, { command: "cd $HOME" }, { command: "bun d.ts" }]), root, false);
+      ok(unknown.map((r) => r.dir).every((d) => d === UNKNOWN_DIR), "a cd the runner can't resolve (~, -, a variable, or a relative one after it) leaves the directory unknown");
     });
 
-    await section("the checks of both worker runs are handed on, the resume's marked, within the cap (SMD-4973)", async () => {
+    await section("the latest checks of both worker runs are handed on, the resume's marked, and how many the cap left out (SMD-4973)", async () => {
       const many: BashCall[] = Array.from({ length: CHECKS_CAP + 5 }, (_, i) => ({ command: `bun suite-${i}.ts` }));
       const { result } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, bash: [{ command: "cd pkg" }, { command: "bunx tsc --noEmit" }] }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3, bash: many } },
         review: { report: "Finding: do X." },
       });
       const checks = result.publishable?.checks ?? [];
-      ok(checks[0]?.command === "bunx tsc --noEmit" && checks[0]?.dir === "pkg" && checks[0]?.resumed === false, "the first run's check, where it ran");
-      ok(checks[1]?.command === "bun suite-0.ts" && checks[1]?.dir === "." && checks[1]?.resumed === true, "then the resume's, which starts at the clone's root, marked");
-      ok(checks.length === CHECKS_CAP, `at most ${CHECKS_CAP} are handed on`);
+      ok(checks.length === CHECKS_CAP && result.publishable?.checksOmitted === 6, `the latest ${CHECKS_CAP} are handed on, and the 6 before them counted (${checks.length}, ${result.publishable?.checksOmitted})`);
+      ok(checks[0]?.command === "bun suite-5.ts" && checks.at(-1)?.command === `bun suite-${CHECKS_CAP + 4}.ts` && checks.every((c) => c.resumed && c.dir === "."), "the ones kept are the resume's last, which ran on the commit published, from the clone's root");
+      const few = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, bash: [{ command: "cd pkg" }, { command: "bunx tsc --noEmit" }] } }, review: { report: "No issues found." } });
+      ok(few.result.publishable?.checks.length === 1 && few.result.publishable?.checks[0]?.dir === "pkg" && few.result.publishable?.checksOmitted === 0, "under the cap, every check, where it ran, and none left out");
     });
 
-    await section("installDirs reads the directories CI installs, and refuses an install it can't read (SMD-4973)", () => {
-      const real = installDirs(readFileSync(join(import.meta.dir, "..", "..", WORKFLOW), "utf8"));
-      ok(real.ok && ["scripts", "server-portable", "dashboard", "db", "deploy/auth"].every((d) => real.dirs.includes(d)), "this repository's workflow reads, naming the directories CI installs");
+    await section("installDirs reads the directories CI installs as YAML, and refuses an install it can't read (SMD-4973)", () => {
       const repoRoot = join(import.meta.dir, "..", "..");
+      const real = installDirs(readFileSync(join(repoRoot, WORKFLOW), "utf8"));
+      ok(real.ok && ["scripts", "server-portable", "dashboard", "db", "deploy/auth"].every((d) => real.dirs.includes(d)), "this repository's workflow reads, naming the directories CI installs");
       const refusedHere = real.ok ? real.dirs.map((d) => dirProblem(repoRoot, d)).filter((p) => p !== null) : ["unread"];
       ok(real.ok && refusedHere.length === 0, `each holds a package.json and a bun.lock in this repository, as a run's clone of main will (${real.ok ? real.dirs.length : 0} directories${refusedHere.length ? `; ${refusedHere.join("; ")}` : ""})`);
-      const wf = (steps: string) => `name: x\njobs:\n  a:\n    steps:\n${steps}`;
+      const wf = (steps: string, top = "") => `name: x\n${top}jobs:\n  a:\n    steps:\n${steps}`;
       const step = (lines: string[]) => lines.map((l, i) => `      ${i === 0 ? "- " : "  "}${l}`).join("\n") + "\n";
-      const read = (text: string) => installDirs(text);
-      const two = read(wf(step(["name: one", "working-directory: a", "run: bun install --frozen-lockfile"]) + step(["run: bun install --frozen-lockfile", "working-directory: 'b/c'"]) + step(["working-directory: a", "run: bun install --frozen-lockfile"])));
-      ok(two.ok && two.dirs.join() === "a,b/c", "each step's directory, the key before or after the run, a quoted path unquoted, each once in the order named");
-      const borrowed = read(wf(step(["run: bun install --frozen-lockfile"]) + step(["working-directory: a", "run: bun test.ts"])));
+      const two = installDirs(wf(step(["name: one", "working-directory: a", "run: bun install --frozen-lockfile"]) + step(["run: bun install --frozen-lockfile  # CI's own", "working-directory: 'b/c'"]) + step(["working-directory: a", "run: bun install --frozen-lockfile"]) + step(["working-directory: d", "run: |", "  bun install --frozen-lockfile"])));
+      ok(two.ok && two.dirs.join() === "a,b/c,d", "each step's own directory, the key before or after the run, a quoted path unquoted, a YAML comment or a block holding the command alone read as YAML does, each once in the order named");
+      const folded = installDirs(wf(step(["working-directory: e", "run: bun", "  install --frozen-lockfile"])));
+      ok(folded.ok && folded.dirs.join() === "e", "a run folded over two lines is the one command YAML makes of it, as Actions runs it");
+      const nested = installDirs(wf(step(["run: bun install --frozen-lockfile", "env:", "  working-directory: a"])));
+      ok(!nested.ok && /no working directory/.test(nested.problem), "a working-directory under env: is not the step's own");
+      const borrowed = installDirs(wf(step(["run: bun install --frozen-lockfile"]) + step(["working-directory: a", "run: bun test.ts"])));
       ok(!borrowed.ok && /no working directory/.test(borrowed.problem), "a step without a working directory doesn't take the next step's");
-      const prose = read(`# a comment saying bun install --frozen-lockfile\n${wf(step(["name: Run bun install here", "working-directory: a", "run: bun install --frozen-lockfile"]))}`);
-      ok(prose.ok && prose.dirs.join() === "a", "a comment or a step's name that mentions bun install is not read");
+      const byDefault = installDirs(`jobs:\n  a:\n    defaults:\n      run:\n        working-directory: j\n    steps:\n      - run: bun install --frozen-lockfile\n  b:\n    steps:\n      - run: bun install --frozen-lockfile\n`.replace("jobs:", "defaults:\n  run:\n    working-directory: w\njobs:"));
+      ok(byDefault.ok && byDefault.dirs.join() === "j,w", "with no directory of its own, a step takes its job's default, else the workflow's, as Actions does");
+      const prose = installDirs(`# a comment saying bun install --frozen-lockfile\n${wf(step(["name: Run bun install here", "working-directory: a", "run: bun install --frozen-lockfile"]) + step(["run: bun ci-check.ts", "working-directory: a"]) + step(["run: bun scripts/i18n.ts"]))}`);
+      ok(prose.ok && prose.dirs.join() === "a", "a comment, a step's name, and a script named like a subcommand (ci-check.ts, i18n.ts) are not read as installs");
       for (const [steps, words, why] of [
         [step(["working-directory: a", "run: bun install"]), "in a form the runner doesn't read", "an install without --frozen-lockfile"],
-        [step(["working-directory: a", "run: |", "  bun install --frozen-lockfile"]), "in a form the runner doesn't read", "an install inside a block of commands"],
+        [step(["working-directory: a", "run: bun ci"]), "in a form the runner doesn't read", "bun ci"],
+        [step(["working-directory: a", "run: bun i --frozen-lockfile"]), "in a form the runner doesn't read", "bun i"],
+        [step(["run: bun --cwd a install --frozen-lockfile"]), "in a form the runner doesn't read", "an option before the subcommand"],
+        [step(["working-directory: a", "run: |", "  cd x", "  bun install --frozen-lockfile"]), "in a form the runner doesn't read", "an install inside a block of commands"],
         [step(["working-directory: a", "run: bun install --frozen-lockfile --production"]), "in a form the runner doesn't read", "another flag"],
+        [step(["working-directory: a", "shell: bash -c 'cd b; {0}'", "run: bun install --frozen-lockfile"]), "a shell of its own", "a shell of the step's own"],
         [step(["working-directory: ../a", "run: bun install --frozen-lockfile"]), "isn't a plain relative path", "a directory with .."],
         [step(["working-directory: /a", "run: bun install --frozen-lockfile"]), "isn't a plain relative path", "an absolute directory"],
+        [step(["working-directory: ${{ matrix.dir }}", "run: bun install --frozen-lockfile"]), "isn't a plain relative path", "an expression"],
         [step(["working-directory: a", "run: bun test.ts"]), "installs nothing", "a workflow that installs nothing"],
       ] as const) {
-        const r = read(wf(steps));
+        const r = installDirs(wf(steps));
         ok(!r.ok && r.problem.includes(words), `${why} is refused (${words})`);
       }
+      const notYaml = installDirs("jobs: [\n");
+      ok(!notYaml.ok && /isn't YAML/.test(notYaml.problem), "text that isn't YAML is refused");
     });
 
     await section("dirProblem and preparePackages: a directory is checked whole before any install, and the first failure ends the rest (SMD-4973)", async () => {
@@ -1178,40 +1196,77 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(join(root, "d", "package.json"), "{}");
       ok(dirProblem(root, "d")?.includes("d/bun.lock isn't a regular file") === true && dirProblem(root, "nope")?.includes("isn't in the clone") === true, "a lockfile that isn't a file, or a directory not there, is refused");
       const asked: string[] = [];
-      const install = (codes: Record<string, number>): InstallRun => async (d) => { asked.push(d); return { code: codes[d.slice(root.length + 1)] ?? 0, timedOut: false, output: "line one\n\nerror: two\n" }; };
+      const install = (codes: Record<string, number>, output = "line one\n\nerror: two\n"): InstallRun => async (d) => { asked.push(d); return { code: codes[d.slice(root.length + 1)] ?? 0, timedOut: false, output }; };
       const now = () => new Date();
       const allOk = await preparePackages(root, Date.now() + 60_000, now, install({}));
       ok(allOk.ok && allOk.installed.join() === "a,b,c" && asked.length === 3, "each directory installed in turn");
       asked.length = 0;
       const second = await preparePackages(root, Date.now() + 60_000, now, install({ b: 2 }));
       ok(!second.ok && second.installed.join() === "a" && second.failed === "b" && asked.length === 2 && second.problem === "the install in b exited 2: line one error: two", "the first failure ends the rest, naming what was installed before it, the exit and the output's last lines");
+      const colored = await preparePackages(root, Date.now() + 60_000, now, install({ a: 1 }, "\x1b[31merror:\x1b[0m lockfile had changes\x07\n"));
+      ok(!colored.ok && colored.problem.endsWith("exited 1: error: lockfile had changes") && !colored.problem.includes("\x1b"), "terminal escapes and control characters are taken out of Bun's words");
       rmSync(join(root, "c", "bun.lock"));
       asked.length = 0;
       const refused = await preparePackages(root, Date.now() + 60_000, now, install({}));
       ok(!refused.ok && refused.failed === null && asked.length === 0 && refused.problem.includes("installs c, and c has no bun.lock"), "a directory refused stops the run before any install");
+      writeFileSync(join(root, "c", "bun.lock"), "{}");
+      const linkedRoot = mkdtempSync(join(fixture, "pkl-"));
+      symlinkSync(join(root, ".github"), join(linkedRoot, ".github"));
+      const viaLink = await preparePackages(linkedRoot, Date.now() + 60_000, now, install({}));
+      ok(!viaLink.ok && viaLink.problem.includes("reached through a link"), "a workflow reached through a link (.github a link) is refused, as a directory is");
     });
 
     await section("bunInstaller runs the runner's Bun with the install's arguments, in an environment of its own, and stops at its limit (SMD-4973)", async () => {
-      const root = mkdtempSync(join(fixture, "bi-"));
+      const root = realpathSync(mkdtempSync(join(fixture, "bi-")));
       const cache = join(root, "cache");
-      // A stand-in Bun that prints its arguments, working directory and environment, or sleeps when asked.
+      const home = join(root, "home");
+      // A stand-in Bun that prints its arguments, working directory, group and environment, then exits 3; or, as the
+      // working directory asks, sleeps (leaving a child holding its output), leaves a child holding its output and
+      // exits 0, or prints a lot and exits 1.
       const fake = join(root, "fake-bun");
-      // When slow, it leaves a child holding its output open as well, which the group's kill ends with it.
-      writeFileSync(fake, `#!/bin/sh\nif [ -f slow ]; then sleep 5 & sleep 5; fi\necho "args $*"\necho "cwd $(pwd)"\n/usr/bin/env | /usr/bin/sort\nexit 3\n`);
+      writeFileSync(fake, [
+        "#!/bin/sh",
+        "if [ -f slow ]; then sleep 5 & echo $! > kid; sleep 5; fi",
+        "if [ -f holder ]; then sleep 5 & echo held; exit 0; fi",
+        "if [ -f big ]; then /usr/bin/yes 0123456789 | /usr/bin/head -c 3000000; echo; echo the end; exit 1; fi",
+        "echo \"args $*\"",
+        "echo \"cwd $(pwd)\"",
+        "echo \"pgid $(ps -o pgid= -p $$ | tr -d ' ')\"",
+        "/usr/bin/env | /usr/bin/sort",
+        "exit 3",
+        "",
+      ].join("\n"));
       chmodSync(fake, 0o755);
       const dir = join(root, "pkg");
       mkdirSync(dir);
-      const out = await bunInstaller(fake, "/home/x", cache)(dir, 10_000);
+      const run = (limit = 10_000) => bunInstaller(fake, home, cache)(dir, limit);
+      const out = await run();
       ok(out.code === 3 && !out.timedOut, "its exit code is the install's");
       ok(out.output.includes(`args ${INSTALL_ARGS.join(" ")}`) && INSTALL_ARGS.includes("--frozen-lockfile") && INSTALL_ARGS.includes("--ignore-scripts") && INSTALL_ARGS.includes("--backend=clonefile"), "it runs the install frozen, with lifecycle scripts off and the clonefile backend");
-      ok(out.output.includes(`cwd ${realpathSync(dir)}`), "in the directory asked");
+      ok(out.output.includes(`cwd ${dir}`), "in the directory asked");
+      const ownGroup = Bun.spawnSync(["/bin/ps", "-o", "pgid=", "-p", String(process.pid)], { stdout: "pipe" }).stdout.toString().trim();
+      ok(out.output.includes(`pgid ${ownGroup}`), `in the runner's own process group, so what ends the runner ends it (${ownGroup})`);
       const envNames = out.output.split("\n").filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split("=")[0]).filter((n) => n !== "PWD" && n !== "SHLVL" && n !== "_" && n !== "OLDPWD");
-      ok(envNames.join() === "BUN_INSTALL_CACHE_DIR,HOME,NO_COLOR,PATH" && out.output.includes(`BUN_INSTALL_CACHE_DIR=${cache}`) && out.output.includes(`PATH=${root}:/usr/bin:/bin`), `its environment is the runner's making alone, the cache its own (${envNames.join(",")})`);
-      ok(existsSync(cache), "the cache directory is made");
+      ok(envNames.join() === "BUN_INSTALL_CACHE_DIR,HOME,NO_COLOR,PATH" && out.output.includes(`BUN_INSTALL_CACHE_DIR=${cache}`) && out.output.includes(`HOME=${home}`) && out.output.includes(`PATH=${root}:/usr/bin:/bin`), `its environment is the runner's making alone: its own home and cache (${envNames.join(",")})`);
+      ok(existsSync(cache) && existsSync(home) && (statSync(home).mode & 0o077) === 0, "the cache and the home are made, owner-only");
       writeFileSync(join(dir, "slow"), "");
-      const t0 = Date.now();
-      const stopped = await bunInstaller(fake, "/home/x", cache)(dir, 300);
-      ok(stopped.timedOut && stopped.code === null && Date.now() - t0 < 4000, "an install past its limit is stopped, and said to be");
+      let t0 = Date.now();
+      const stopped = await run(300);
+      ok(stopped.timedOut && stopped.code === null && Date.now() - t0 < 4000, `an install past its limit is stopped, and said to be (${Date.now() - t0} ms)`);
+      const kid = Number(readFileSync(join(dir, "kid"), "utf8").trim());
+      const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      await Bun.sleep(200);
+      ok(kid > 0 && !alive(kid), `and what it started is ended with it, not left running (${kid})`);
+      rmSync(join(dir, "slow"));
+      writeFileSync(join(dir, "holder"), "");
+      t0 = Date.now();
+      const held = await run(10_000);
+      ok(held.code === 0 && !held.timedOut && held.output.includes("held") && Date.now() - t0 < 4000, `an install that exits while a child holds its output is taken at its exit, after a short grace (${Date.now() - t0} ms)`);
+      rmSync(join(dir, "holder"));
+      writeFileSync(join(dir, "big"), "");
+      const big = await run(10_000);
+      ok(big.code === 1 && !big.timedOut && big.output.length <= 4000 && big.output.trimEnd().endsWith("the end"), `a long output is kept as its tail, and an exit of its own isn't a time-out (${big.output.length} characters)`);
+      rmSync(join(dir, "big"));
       // The real Bun, offline: a lockfile in step installs, one out of step fails (Bun reads a file: dependency locally).
       const real = join(root, "real");
       mkdirSync(join(real, "y"), { recursive: true });
@@ -1219,12 +1274,12 @@ export async function selfCheck(): Promise<number> {
       mkdirSync(join(real, "z"));
       writeFileSync(join(real, "z", "package.json"), "{ \"name\": \"z\", \"version\": \"1.0.0\" }\n");
       writeFileSync(join(real, "package.json"), "{ \"name\": \"fixture\", \"private\": true, \"dependencies\": { \"y\": \"file:./y\" } }\n");
-      const lock = Bun.spawnSync([process.execPath, "install", "--no-progress"], { cwd: real, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, BUN_INSTALL_CACHE_DIR: cache }, stdout: "pipe", stderr: "pipe" });
+      const lock = Bun.spawnSync([process.execPath, "install", "--no-progress"], { cwd: real, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, BUN_INSTALL_CACHE_DIR: cache }, stdout: "pipe", stderr: "pipe" });
       rmSync(join(real, "node_modules"), { recursive: true, force: true });
-      const inStep = await bunInstaller(process.execPath, root, cache)(real, 60_000);
+      const inStep = await bunInstaller(process.execPath, home, cache)(real, 60_000);
       ok(lock.exitCode === 0 && inStep.code === 0 && existsSync(join(real, "node_modules", "y", "package.json")), `a lockfile in step installs (${inStep.code}: ${inStep.output.trim().split("\n").at(-1)})`);
       writeFileSync(join(real, "package.json"), "{ \"name\": \"fixture\", \"private\": true, \"dependencies\": { \"y\": \"file:./y\", \"z\": \"file:./z\" } }\n");
-      const outOfStep = await bunInstaller(process.execPath, root, cache)(real, 60_000);
+      const outOfStep = await bunInstaller(process.execPath, home, cache)(real, 60_000);
       ok(outOfStep.code !== 0 && /lockfile had changes, but lockfile is frozen/.test(outOfStep.output), "a lockfile out of step with package.json fails, in Bun's words");
     });
 

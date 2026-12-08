@@ -86,7 +86,9 @@ export function ensureNodeDir(dir: string, bun: string): string | null {
   const link = `${dir}/node`;
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (!lstatSync(dir).isDirectory()) return `the node directory ${shownText(dir)} isn't a directory`;
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) return `the node directory ${shownText(dir)} isn't a directory`;
+    if ((st.mode & 0o022) !== 0 || st.uid !== process.getuid?.()) return `the node directory ${shownText(dir)} must be the runner's own, writable by no one else`;
     if (!existsSync(link) && !lstatSync(link, { throwIfNoEntry: false })) symlinkSync(bun, link);
     const names = readdirSync(dir);
     if (names.length !== 1 || names[0] !== "node" || !lstatSync(link).isSymbolicLink() || readlinkSync(link) !== bun) return `the node directory ${shownText(dir)} must hold one entry, node, a link to ${shownText(bun)}`;

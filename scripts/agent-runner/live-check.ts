@@ -139,7 +139,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [] } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0 } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -931,7 +931,7 @@ export async function selfCheck(): Promise<number> {
       failedInstall.record.packages = { ok: false, installed: ["scripts"], failed: "db" };
       failedInstall.record.notes = ["prepare failed: the install in db exited 1: error: lockfile had changes, but lockfile is frozen"];
       const failedBody = handbackComment(failedInstall);
-      ok(failedBody.includes("Packages: the install in `db` failed, after `scripts`; the run's record says why.") && !failedBody.includes("lockfile had changes"), "a failed install names its directory and what came before, and not Bun's words");
+      ok(failedBody.includes("Packages: the install stopped at `db` (it failed, or the prepare phase's time ran out), after `scripts`; the run's record says why.") && !failedBody.includes("lockfile had changes"), "a failed install names where it stopped and what came before, and not Bun's words");
       ok(failedBody.includes("The base's packages couldn't be installed before the work started; the label is kept") && !failedBody.includes("did not answer"), "the closing sentence says the install failed, not that a step didn't answer");
       const unread = fakeResult("env-failure");
       unread.record.packages = { ok: false, installed: [], failed: null };

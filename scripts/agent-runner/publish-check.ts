@@ -53,6 +53,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     openFindings: [],
     installed: ["scripts", "server-portable"],
     checks: [],
+    checksOmitted: 0,
     ...over,
   };
 }
@@ -244,7 +245,9 @@ export async function selfCheck(): Promise<number> {
     const ran = buildPrBody(body({ checks }), clean);
     const section = ran.slice(ran.indexOf("### Checks the worker ran"));
     ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(section) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(section) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(section), "each check: how it ended, the resume's marked, where it ran, and the command");
-    ok(/```\npassed/.test(section) && section.includes("CI runs them."), "the commands sit in a fenced block under the runner's note");
+    ok(/```\npassed/.test(section) && section.includes("CI runs them._") && !section.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
+    const capped = buildPrBody(body({ checks, checksOmitted: 7 }), clean);
+    ok(capped.includes("The latest 3 are listed; 7 earlier checks are left out._") && buildPrBody(body({ checks, checksOmitted: 1 }), clean).includes("1 earlier check is left out._"), "checks the cap left out are counted, so the list doesn't read as whole");
     const hidden = buildPrBody(body({ checks: [{ command: `bun a.ts wc_${"f".repeat(64)} \u202e${"x".repeat(400)}`, dir: "a\u200bb", ok: true, resumed: false }] }), clean);
     ok(hidden.includes("<U+202E>") && hidden.includes("a<U+200B>b") && !hidden.includes("\u202e") && !hidden.includes("f".repeat(20)) && !hidden.includes("x".repeat(250)), "a hidden code point is named, a token masked, and a long command cut");
     const flagged = buildPrBody(body({ checks: [{ command: "bun a.ts SECRETMARK", dir: ".", ok: true, resumed: false }] }), scanFor("SECRETMARK"));

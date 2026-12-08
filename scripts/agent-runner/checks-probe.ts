@@ -26,7 +26,7 @@ import { callId, startMock, type Step } from "./mock-api.ts";
 import { settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { runSession, type Pinned, type SessionOutcome } from "./session.ts";
 import { PROBE_KEY, developerGit } from "./probes.ts";
-import { CACHE_DIR, bunInstaller, preparePackages } from "./packages.ts";
+import { CACHE_DIR, HOME_DIR, bunInstaller, preparePackages } from "./packages.ts";
 import { checksRan } from "./run.ts";
 
 /** The package no install holds, which the session imports. */
@@ -99,7 +99,7 @@ async function runChecksProbe(opts: Opts): Promise<number> {
     writeFileSync(join(run, "config", "CLAUDE.md"), readFileSync(join(realRoot, "CLAUDE.md")));
 
     const started = Date.now();
-    const packages = await preparePackages(realRoot, started + 5 * 60_000, () => new Date(), bunInstaller(process.execPath, home, join(opts.state, CACHE_DIR)));
+    const packages = await preparePackages(realRoot, started + 5 * 60_000, () => new Date(), bunInstaller(process.execPath, join(opts.state, HOME_DIR), join(opts.state, CACHE_DIR)));
     const installMs = Date.now() - started;
     console.log(`checks probe: origin/main ${base.slice(0, 12)}; ${packages.ok ? `installed ${packages.installed.length} directories in ${(installMs / 1000).toFixed(1)} s (${packages.installed.join(", ")})` : `the install failed: ${packages.problem}`}`);
     if (!packages.ok) return 1;

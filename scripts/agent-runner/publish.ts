@@ -68,8 +68,10 @@ export type PrBodyInput = {
   openFindings: string[];
   /** The directories whose base packages the runner installed before the worker started (run.ts). */
   installed: string[];
-  /** The checks the worker ran in its sandbox, as the runner read them from its calls (run.ts checksRan): each command is the worker's own text, its ending the runner's reading. */
+  /** The checks the worker ran in its sandbox, as the runner read them from its calls (run.ts checksRan): each command is the worker's own text, its ending the runner's reading. The latest run.ts CHECKS_CAP. */
   checks: CheckRun[];
+  /** How many earlier checks the cap left out. */
+  checksOmitted: number;
 };
 
 /** GitHub's cap on a PR title, in characters. */
@@ -197,14 +199,15 @@ export const CHECK_COMMAND_CAP = 200;
  * each shown with hidden code points named and cut to CHECK_COMMAND_CAP, and the whole is withheld if the secret
  * scanner flags it. With none, the runner says so.
  */
-function checksSection(checks: CheckRun[], scanSecrets: ScanSecrets): string {
+function checksSection(checks: CheckRun[], omitted: number, scanSecrets: ScanSecrets): string {
   const heading = "### Checks the worker ran";
   if (checks.length === 0) return `${heading}\n\nNone: the worker ran no \`bun\` or \`bunx\` command in its sandbox.`;
   const ending = (c: CheckRun) => (c.ok === true ? "passed" : c.ok === false ? "did not pass" : "no result");
   const lines = checks.map((c) => `${ending(c).padEnd(12)} ${c.resumed ? "(resume) " : ""}in ${shownText(c.dir, 80)}: ${shownText(maskTokens(c.command), CHECK_COMMAND_CAP)}`).join("\n");
   const found = scanSecrets(lines);
   if (found.length > 0) return `${heading}\n\n_Withheld: the secret scanner flagged the commands (${found.length} finding(s)); the worker's transcript, kept with the run's record, has them._`;
-  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database; CI runs them._\n\n${fenced(lines)}`;
+  const earlier = omitted > 0 ? ` The latest ${checks.length} are listed; ${omitted} earlier ${omitted === 1 ? "check is" : "checks are"} left out.` : "";
+  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them.${earlier}_\n\n${fenced(lines)}`;
 }
 
 /** The facts section and the diff stat — the runner's own computed output, no model text (the diff stat still fenced, its file names being the branch's), and the checks the worker ran, fenced. */
@@ -235,7 +238,7 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
       : "**Packages installed:** none.",
   );
   parts.push(facts.join("  \n"));
-  parts.push(checksSection(input.checks, scanSecrets));
+  parts.push(checksSection(input.checks, input.checksOmitted, scanSecrets));
   const sess = input.sessions
     .map((s) => `- ${s.role}: ${s.turns ?? "?"} turns${s.costUsd !== null ? `, $${s.costUsd.toFixed(2)}` : ""}${s.ended !== "result" ? ` (ended ${s.ended})` : ""}`)
     .join("\n");

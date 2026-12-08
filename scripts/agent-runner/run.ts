@@ -149,31 +149,41 @@ export type Publishable = {
   addressed: string[];
   /** The directories whose base packages the runner installed before the worker started (packages.ts), in order. */
   installed: string[];
-  /** The checks the worker ran in its sandbox, first run then resume, as the runner read them from its calls (checksRan). */
+  /** The checks the worker ran in its sandbox, first run then resume, as the runner read them from its calls (checksRan): the latest CHECKS_CAP. */
   checks: CheckRun[];
+  /** How many earlier checks the cap left out, which the PR body says. */
+  checksOmitted: number;
 };
 
 /**
  * One check the worker ran: a Bash call of `bun` or `bunx` (a typecheck, a suite, a self-check, or any script), as the
- * worker gave it (model text), the directory it ran in relative to the clone (`.` for its root), and how it ended:
- * passed (its result not an error), not passed (an error: a non-zero exit, or the guard's refusal), or null (no
- * result: the session ended first). `resumed` marks the resume's own.
+ * worker gave it (model text), the directory it ran in relative to the clone (`.` for its root; OUTSIDE_CLONE or
+ * UNKNOWN_DIR when its `cd` calls left it elsewhere, or where the runner can't tell), and how it ended: passed (its
+ * result not an error), not passed (an error: a non-zero exit, or the guard's refusal), or null (no result: the session
+ * ended first). `resumed` marks the resume's own.
  */
 export type CheckRun = { command: string; dir: string; ok: boolean | null; resumed: boolean };
 
-/** The most checks a run hands on: a worker that loops on a suite doesn't fill the PR body. */
+/** The most checks a run hands on, the latest kept: a worker that loops on a suite doesn't fill the PR body, nor push out the checks of the commit published. */
 export const CHECKS_CAP = 50;
+/** A check's directory when the worker's `cd` left the clone (its temp directory, say). */
+export const OUTSIDE_CLONE = "(outside the clone)";
+/** A check's directory when the runner can't tell it (`cd ~`, `cd -`, a variable). */
+export const UNKNOWN_DIR = "(unknown)";
 const CHECK_COMMAND = /^(?:bunx|bun)(?:\s|$)/;
-const CD_COMMAND = /^cd\s+(\S+)$/;
+/** `cd` and one argument, quoted or not, as the guard takes it. */
+const CD_COMMAND = /^cd\s+(?:'([^']*)'|"([^"]*)"|(\S+))$/;
 
 /**
  * The checks a worker session ran, in order: each Bash call whose command starts with `bun` or `bunx`, in the
- * directory its `cd` calls left it in. A `cd` counts only when its result was no error and it stays inside the clone;
- * each session starts at the clone's root. The runner reads the calls and their results, never the worker's report.
+ * directory its `cd` calls left it in. A `cd` counts only when its result was no error; one to a place the runner
+ * can't resolve (`~`, `-`, a variable) leaves the directory unknown, and one out of the clone is said as such. Each
+ * session starts at the clone's root. The runner reads the calls and their results, never the worker's report.
  */
 export function checksRan(out: SessionOutcome, root: string, resumed: boolean): CheckRun[] {
-  let cwd = root;
+  let cwd: string | null = root;
   const runs: CheckRun[] = [];
+  const shown = (at: string | null): string => (at === null ? UNKNOWN_DIR : at === root ? "." : at.startsWith(`${root}/`) ? relative(root, at) : OUTSIDE_CLONE);
   for (const call of out.calls) {
     if (call.name !== "Bash") continue;
     const input = call.input as { command?: unknown } | null;
@@ -181,11 +191,13 @@ export function checksRan(out: SessionOutcome, root: string, resumed: boolean): 
     const res = out.results.find((r) => r.id === call.id);
     const cd = CD_COMMAND.exec(command);
     if (cd) {
-      const to = resolve(cwd, cd[1]);
-      if (res !== undefined && !res.isError && (to === root || to.startsWith(`${root}/`))) cwd = to;
+      if (res === undefined || res.isError) continue;
+      const arg = cd[1] ?? cd[2] ?? cd[3] ?? "";
+      const unresolvable: boolean = arg === "" || arg === "-" || arg.startsWith("~") || arg.includes("$") || (cwd === null && !arg.startsWith("/"));
+      cwd = unresolvable ? null : resolve(cwd ?? "/", arg);
       continue;
     }
-    if (CHECK_COMMAND.test(command)) runs.push({ command, dir: relative(root, cwd) || ".", ok: res === undefined ? null : !res.isError, resumed });
+    if (CHECK_COMMAND.test(command)) runs.push({ command, dir: shown(cwd), ok: res === undefined ? null : !res.isError, resumed });
   }
   return runs;
 }
@@ -846,7 +858,8 @@ export async function run(input: RunInput): Promise<RunResult> {
       openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
       addressed: findings.filter((_, i) => addressed[i]),
       installed,
-      checks: checks.slice(0, CHECKS_CAP),
+      checks: checks.slice(-CHECKS_CAP),
+      checksOmitted: Math.max(0, checks.length - CHECKS_CAP),
     },
   };
 }

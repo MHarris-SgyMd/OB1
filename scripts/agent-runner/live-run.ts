@@ -58,7 +58,7 @@ import { profileHashes, settingsText, type SessionLimits, type SessionPaths } fr
 import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
-import { CACHE_DIR, bunInstaller } from "./packages.ts";
+import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -716,8 +716,9 @@ export type ExecCtx = {
   install: string; bun: string; devGit: string; runnerGit: GitRun; pinned: Pinned;
   gitConfig: string; keyFile: string; home: string; user: string; uid: number;
   bareRepo: string; base: string; workerTmp: string; reviewTmp: string;
-  /** The package cache the clone's installs share (packages.ts CACHE_DIR), under the state directory. */
+  /** The package cache the clone's installs share (packages.ts CACHE_DIR), and the empty home they run with (HOME_DIR), under the state directory. */
   installCache: string;
+  installHome: string;
 };
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
@@ -775,7 +776,7 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
 function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
-    install: bunInstaller(ctx.bun, ctx.home, ctx.installCache),
+    install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
     runWorker: makeRunSession(ctx, "worker"),
     runReview: makeRunSession(ctx, "review"),
     workerTmp: ctx.workerTmp,
@@ -1203,7 +1204,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     install, bun: process.execPath, devGit, runnerGit: io.git,
     pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
     user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR),
+    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR),
   };
   const deps = runDepsFor(ctx, scanSecrets);
   const runInput: Omit<RunInput, "claimId"> = { state, ticket: built, base, bareRepo, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };

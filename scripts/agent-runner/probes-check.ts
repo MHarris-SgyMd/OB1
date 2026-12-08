@@ -292,6 +292,10 @@ export async function selfCheck(): Promise<number> {
       await ok(() => ensureNodeDir(fresh, "/usr/bin/true")?.includes("a link to /usr/bin/true") === true, "a link to another Bun is refused, not replaced");
       writeFileSync(join(fresh, "git"), "#!/bin/sh\n");
       await ok(() => ensureNodeDir(fresh, process.execPath)?.includes("must hold one entry") === true, "a directory holding anything else is refused (a planted command)");
+      const open = join(nd, "open");
+      mkdirSync(open);
+      chmodSync(open, 0o777);
+      await ok(() => ensureNodeDir(open, process.execPath)?.includes("writable by no one else") === true, "a directory others can write is refused, whatever it holds");
       const plain = join(nd, "plain");
       mkdirSync(plain);
       writeFileSync(join(plain, "node"), "not a link\n");

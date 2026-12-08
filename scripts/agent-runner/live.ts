@@ -179,7 +179,7 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   const pk = r.packages;
   const dirs = (ds: string[]) => ds.map((d) => `\`${shownText(d, 80)}\``).join(", ");
   if (pk?.ok) lines.push(`Packages: installed in ${dirs(pk.installed)}, from the base's lockfiles.`);
-  else if (pk) lines.push(`Packages: ${pk.failed !== null ? `the install in \`${shownText(pk.failed, 80)}\` failed` : "the runner couldn't tell which directories to install, or refused one"}${pk.installed.length > 0 ? `, after ${dirs(pk.installed)}` : ""}; the run's record says why.`);
+  else if (pk) lines.push(`Packages: ${pk.failed !== null ? `the install stopped at \`${shownText(pk.failed, 80)}\` (it failed, or the prepare phase's time ran out)` : "the runner couldn't tell which directories to install, or refused one"}${pk.installed.length > 0 ? `, after ${dirs(pk.installed)}` : ""}; the run's record says why.`);
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
   // A run ended over a bound before its review: the bound in the runner's own words, never the note's file names
   // (SMD-4635).
@@ -638,7 +638,7 @@ function preparePublish(pub: LivePublish, input: LiveInput, result: RunResult, m
       ticket: t.identifier, branch: r.branch, base: r.base, diffStat: p.diffStat,
       gate: r.gate ?? { pass: true, failed: [], ciCheckFiles: [] }, sessions: r.sessions,
       workerReport: p.workerReport, resume: p.resume, resumeReport: p.resumeReport, addressed: p.addressed, openFindings: p.openFindings,
-      installed: p.installed, checks: p.checks,
+      installed: p.installed, checks: p.checks, checksOmitted: p.checksOmitted,
     }, pub.scanSecrets);
     const leftIn: LeftIn = movedToProgress ? IN_PROGRESS.name : "unknown";
     return { ok: true, body, input: { title: t.title, description: t.description, leftIn, piece: input.piece ?? null, leaseSeconds: input.leaseSeconds } };
