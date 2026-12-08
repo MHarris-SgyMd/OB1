@@ -2154,6 +2154,14 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // these rows fail on. Then the bounds against a stand-in server, the call
   // count, the grace period's parse and where compose and preflight read it.
   const { HEALTH_DEADLINE_MS } = await import("./core/reads.ts");
+  /**
+   * The busy child's health deadline, by the suite's preload (test-short-deadline.ts): a test's length, not
+   * HEALTH_DEADLINE_MS's 2.5 s. 2 s, not one: its answer then comes 1.7 s past the signal, so the busy row still fails
+   * a drain that waits on nothing (its pool's close of a second ends first) and one held to a second whatever its
+   * bound, with 0.7 s to spare for a signal handled late (review pass 1: at one, the second passed it; review pass 2:
+   * at 1.5 s, a signal 0.2 s late let it pass).
+   */
+  const BUSY_DEADLINE_MS = 2_000;
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {}, open() {} } });
   // stdout and stderr both read: the per-request lines are warnings. A child is the REST core, on the database that
   // never replies, or the MCP server's entry (SMD-2287 PR 6a), its REST core a listener that never answers, so a
@@ -2161,8 +2169,8 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // (SMD-3323) and says its port: seven start at once, then the MCP server in front of their REST core, and a port
   // picked here and freed could go to another child first, whose answers and stop would then read as this one's
   // (SMD-3296).
-  const start = async (env: Record<string, string> = {}, entry: "api" | "mcp" = "api") => {
-    const proc = Bun.spawn(["bun", "--no-env-file", entry === "api" ? "api.ts" : "index.ts"], {
+  const start = async (env: Record<string, string> = {}, entry: "api" | "mcp" = "api", preload?: string) => {
+    const proc = Bun.spawn(["bun", "--no-env-file", ...(preload ? ["--preload", preload] : []), entry === "api" ? "api.ts" : "index.ts"], {
       cwd: entry === "api" ? import.meta.dir : `${import.meta.dir}/../mcp-server`,
       env: { ...process.env, PORT: "0", DATABASE_URL: `postgres://u:p@127.0.0.1:${silent.port}/db`, MCP_ACCESS_KEY: KEY,
         ...(entry === "mcp" ? { OB1_REST_URL: `http://127.0.0.1:${silent.port}`, OB1_FORWARDER_KEY: "f".repeat(64), OB1_PLUGINS: "" } : {}), ...env, OB1_LISTEN_HOST: "127.0.0.1" },
@@ -2194,7 +2202,10 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // REST core of its own, with no store, so the call runs to its embedding, which this suite's provider stub holds.
   const stopForwarder = "e".repeat(64);
   const [busy, idle, ctrlC, cutter, graced, leftBehind, callingCore] = await Promise.all([
-    start(),
+    // Its keyed /health's deadline BUSY_DEADLINE_MS (SMD-4715): the preload changes that one number for this child
+    // alone. Its grace pinned to the default (an empty value), as the calling child's is: the row needs a drain bound
+    // past its answer, and the suite's own environment could set a shorter one (review pass 3).
+    start({ OB1_TEST_HEALTH_DEADLINE_MS: String(BUSY_DEADLINE_MS), OB1_STOP_GRACE: "" }, "api", "./test-short-deadline.ts"),
     // A malformed grace period: said, and read as the default (8 s of drain).
     start({ OB1_STOP_GRACE: "soon" }),
     // With no connection string its store never builds, so it holds no pool: its stop must not say it closed one
@@ -2208,7 +2219,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     start({ DATABASE_URL: "", MCP_ACCESS_KEYS: [process.env.MCP_ACCESS_KEYS, `stop-forwarder:forward:${hashKey(stopForwarder)}`].filter(Boolean).join(",") }),
   ]);
   // Its REST core's port known, the calling MCP server starts.
-  const calling = await start({ OB1_REST_URL: `http://127.0.0.1:${callingCore.port}`, OB1_FORWARDER_KEY: stopForwarder }, "mcp");
+  const calling = await start({ OB1_REST_URL: `http://127.0.0.1:${callingCore.port}`, OB1_FORWARDER_KEY: stopForwarder, OB1_STOP_GRACE: "" }, "mcp");
   try {
     // All eight asked at once, each one not up named (SMD-3296).
     const kids = Object.entries({ busy, idle, ctrlC, cutter, graced, leftBehind, callingCore, calling });
@@ -2231,13 +2242,21 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
       else await Bun.sleep(50);
     }
     const answered = await inFlight;
-    const code = await exited(busy.proc, HEALTH_DEADLINE_MS + 5_000);
+    const code = await exited(busy.proc, BUSY_DEADLINE_MS + 5_000);
     const took = performance.now() - t0;
     const log = await busy.out;
-    assert(answered.status === 200 && answered.body === JSON.stringify({ status: "ok" }) && answered.at >= HEALTH_DEADLINE_MS - 100,
-      `the keyed /health in flight when SIGTERM landed is answered, 200 \`ok\` at its deadline (${Math.round(answered.at)} ms; got ${answered.status} ${answered.body.slice(0, 60)})`);
+    assert(answered.status === 200 && answered.body === JSON.stringify({ status: "ok" }) && answered.at >= BUSY_DEADLINE_MS - 100 && answered.at < HEALTH_DEADLINE_MS - 100,
+      `the keyed /health in flight when SIGTERM landed is answered, 200 \`ok\` at its deadline, the preload's ${BUSY_DEADLINE_MS} ms and not the server's own ${HEALTH_DEADLINE_MS} (${Math.round(answered.at)} ms; got ${answered.status} ${answered.body.slice(0, 60)})`);
     assert(late === "refused" && refusedAt < answered.at, `…a new connection after the signal is refused while it is in flight (${late} at ${Math.round(refusedAt)} ms, the request answered at ${Math.round(answered.at)} ms)`);
-    assert(code === 0 && took < HEALTH_DEADLINE_MS + 2_500, `…and the server exits 0 once it is, not at the drain bound (${code} at ${Math.round(took)} ms)`);
+    // The drain ended with the answer, and only then did the pool's close begin, its bound a second on this silent
+    // database: so the exit comes about a second after the answer. A stop that waited on nothing closes the pool at its
+    // signal and exits a second after that, 1.3 s in: before the answer, which is cut, as at the server's own 2.5 s.
+    // Were the answer to come inside that close (at a deadline of a second it did, and such a stop passed the row until
+    // this check), the exit would follow it by the close's second less the time from the signal to the answer: 0.3 s at
+    // that deadline, less at a later one. 650 ms lies between that and a draining stop's second, with room on each side
+    // for the suite's own lag in reading either end.
+    assert(code === 0 && took < BUSY_DEADLINE_MS + 2_500 && took >= answered.at + 650,
+      `…and the server exits 0 once it is, its pool closed after the answer and not from the signal, and not at the drain bound (${code} at ${Math.round(took)} ms, the answer at ${Math.round(answered.at)})`);
     assert(/SIGTERM: no longer accepting; 1 request in flight/.test(log) && /SIGTERM: stopped in [\d.]+ s; database pool not closed within 1000 ms; exit 0/.test(log),
       `…saying so on stdout, the request counted (${log.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
 
@@ -2339,10 +2358,10 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     // so Bun counts its request done once the client has gone, and only the entry's count of tool calls holds the stop
     // until the call ends; before SMD-2250's review pass 3 a stop like this exited under the call, and its capture was
     // lost. Nothing held the entry's stop to that count until SMD-3201. Its order is the events', not the clock's: the
-    // stub says when the embedding has arrived, and answers no sooner than SLOW_CALL_MS after it nor PAST_SIGNAL_MS after
-    // the signal, stamping when; the entry's exit is held after that answer.
+    // stub says when the embedding has arrived, and answers PAST_SIGNAL_MS after the signal, stamping when; the entry's
+    // exit is held after that answer. (Until SMD-4715 it also waited 1.5 s from the embedding's arrival: a fixed time
+    // the signal's gate makes needless, the answer held until after the signal either way.)
     const SLOW_QUERY = "a call the stop waits on";
-    const SLOW_CALL_MS = 1_500;
     const PAST_SIGNAL_MS = 500;
     const arrived = Promise.withResolvers<void>();
     const signalled = Promise.withResolvers<void>();
@@ -2350,7 +2369,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     embedHold = async (input) => {
       if (!input.includes(SLOW_QUERY)) return;
       arrived.resolve();
-      await Promise.all([Bun.sleep(SLOW_CALL_MS), signalled.promise.then(() => Bun.sleep(PAST_SIGNAL_MS))]);
+      await signalled.promise.then(() => Bun.sleep(PAST_SIGNAL_MS));
       answeredAt = performance.now();
     };
     try {
@@ -2368,12 +2387,19 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
       await Bun.sleep(100); // the abort reaches the entry, so its request is let go and the call alone holds the stop
       calling.proc.kill("SIGTERM");
       signalled.resolve();
-      const callCode = await exited(calling.proc, SLOW_CALL_MS + 3_000);
+      const callCode = await exited(calling.proc, PAST_SIGNAL_MS + 3_000);
       const exitedAt = performance.now();
       const callLog = await calling.out;
       const callStop = callLog.split("\n").find((l) => l.startsWith("SIGTERM: no longer accepting")) ?? "";
-      assert(reached && leftCall === "left" && callCode === 0 && exitedAt >= answeredAt && /; (?:0 requests|1 request) in flight, 1 tool call running\b/.test(callStop),
-        `a tool call running past its client when SIGTERM lands holds the MCP server's stop until it ends, exit 0 (${reached ? "reached its embedding" : "no embedding within 5 s"}, ${leftCall}; ${callCode} at ${Math.round(exitedAt - tw)} ms, ${answeredAt === Infinity ? "before the call was answered" : `the call answered at ${Math.round(answeredAt - tw)} ms`}; ${callStop})`);
+      // …and its drain bound the default grace's 8 s, as its stop line says. This child's work outlasts its signal by
+      // half a second since SMD-4715 (this call's answer waited 1.5 s past its embedding before), so an MCP entry that
+      // drained for a second whatever OB1_STOP_GRACE said passed every row (review pass 1); the REST core's malformed
+      // grace row reads its 8 s the same way. The child is started with OB1_STOP_GRACE set empty, read as the default,
+      // whatever the suite's own environment says (review pass 2). And its exit comes within 750 ms of the call's
+      // answer, about 20 ms as a rule: a count kept a second past its handler's end held the stop that much longer and
+      // passed, the exit bounded only below (review pass 2).
+      assert(reached && leftCall === "left" && callCode === 0 && exitedAt >= answeredAt && exitedAt - answeredAt < 750 && /; (?:0 requests|1 request) in flight, 1 tool call running\b/.test(callStop) && /waited on for up to 8 s/.test(callStop),
+        `a tool call running past its client when SIGTERM lands holds the MCP server's stop until it ends, exit 0 within 750 ms of the call's answer, the stop's bound the default's 8 s (${reached ? "reached its embedding" : "no embedding within 5 s"}, ${leftCall}; ${callCode} at ${Math.round(exitedAt - tw)} ms, ${answeredAt === Infinity ? "before the call was answered" : `the call answered at ${Math.round(answeredAt - tw)} ms`}; ${callStop})`);
     } finally {
       signalled.resolve();
       embedHold = undefined;
@@ -2923,6 +2949,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
 
   const aborter = new AbortController();
   embedDelayMs = 700;
+  const goneAt = performance.now();
   const gone = fetch(BASE, { method: "POST", headers: AUTH, signal: aborter.signal, body: JSON.stringify({ jsonrpc: "2.0", id: 60, method: "tools/call", params: { name: "search_thoughts", arguments: { query: "a call whose client leaves" } } }) }).then(async (r) => { await r.text(); return "read"; }, () => "left");
   const quiet = console.warn;
   console.warn = () => {};
@@ -2934,9 +2961,13 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     // The server under test's own count, the MCP server's (SMD-2287 PR 4b).
     const running = worker.toolCallsRunning;
     const whileRunning = running();
-    await Bun.sleep(900);
-    assert(whileRunning === 1 && running() === 0,
-      `the server counts a tool call past its client leaving, and lets it go when the handler ends (${whileRunning} after the client left, ${running()} after)`);
+    // Waited for, to a bound of 3 s, where until SMD-4715 it was a fixed sleep of 0.9 s: the count falls as the handler
+    // ends, about 0.75 s from the call's start (its embedding takes 0.7 s), and must by 1.3 s. A count let go a second
+    // after its handler ended passed the wait alone, where main's sleep failed it (review pass 2).
+    for (let waited = 0; running() !== 0 && waited < 3_000; waited += 20) await Bun.sleep(20);
+    const fellMs = Math.round(performance.now() - goneAt);
+    assert(whileRunning === 1 && running() === 0 && fellMs < 1_300,
+      `the server counts a tool call past its client leaving, and lets it go when the handler ends (${whileRunning} after the client left, ${running()} after, at ${fellMs} ms of the call, within 1300)`);
   } finally {
     console.warn = quiet;
     embedDelayMs = 0;
