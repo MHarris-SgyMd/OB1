@@ -222,7 +222,6 @@ trap 'exit 130' INT
 # process group (a Ctrl-C at the terminal) ends that command too, at once.
 trap 'exit 129' HUP
 trap 'exit 143' TERM
-CONFIG_ERR=""
 CANARY_TMP=""
 # deploy/env-file.ts writes its own temporary file beside the one it is
 # given, <file>.<pid>.tmp, which no .gitignore pattern names (review pass 1).
@@ -238,7 +237,7 @@ ADVISED=""
 CANARY_PASSES=""
 cleanup() {
   local rc=$?
-  rm -f ${CONFIG_ERR:+"$CONFIG_ERR"} ${CANARY_TMP:+"$CANARY_TMP"}
+  rm -f ${CANARY_TMP:+"$CANARY_TMP"}
   [ -z "$CANARY_TMP" ] || rm -f "$CANARY_TMP".*.tmp
   if [ "$rc" != 0 ] && [ -z "$ADVISED" ]; then
     # The coordinator left stopped, its board-sync with no key of the canary's own: how to give it one.
@@ -365,24 +364,31 @@ command -v "$RUNTIME" >/dev/null 2>&1 || { echo "--runtime $RUNTIME is not on PA
 # `name:`, open-brain: compose renders a stub carrying that `name:`, so no
 # setting is interpolated, and its `name` is the project stable's `up` takes.
 # The runtime's compose first, then either other one on PATH, as tier.sh reads
-# its env file (compose quotes a name YAML would read otherwise, `"123"`); on
-# none, compose's own last word goes to stderr.
+# its env file (compose quotes a name YAML would read otherwise, `"123"`).
+# Compose's stderr is dropped, not relayed or kept: its words can quote a value
+# of the file, a password among them (SMD-3033; tier.sh's since SMD-2875). On
+# none, the caller names the command that shows them in the operator's own
+# terminal.
 read_project() {
-  local c out errf
-  errf="$(mktemp "${TMPDIR:-/tmp}/ob1-canary-project.XXXXXX")"
+  local c out
   for c in "$RUNTIME" docker podman; do
     command -v "$c" >/dev/null 2>&1 || continue
-    out="$(printf 'name: open-brain\nservices: {}\n' | "$c" compose --env-file "$1" -f - config 2>"$errf" | sed -n 's/^name: //p' | head -n 1 | tr -d "\"'")" || true
-    if [ -n "$out" ]; then rm -f "$errf"; printf '%s\n' "$out"; return 0; fi
+    out="$(printf 'name: open-brain\nservices: {}\n' | "$c" compose --env-file "$1" -f - config 2>/dev/null | sed -n 's/^name: //p' | head -n 1 | tr -d "\"'")" || true
+    if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
   done
-  sed $'s/\x1b\\[[0-9;]*m//g' "$errf" | grep -v -E 'Executing external compose provider|^Error: executing .*compose|^[[:space:]]*$' | tail -n 1 >&2 || true
-  rm -f "$errf"
   return 1
+}
+# The command that shows compose's reason for a failed read of an env file,
+# quoted for the operator to run: the file and the checkout's compose.yaml,
+# under a project when one is given. FILE [PROJECT]
+config_quiet() {
+  # shellcheck disable=SC2016 # the backticks quote a command for the reader
+  printf '`%q compose%s --env-file %q -f %q config --quiet`' "$RUNTIME" "${2:+ -p $2}" "$1" "$HERE/compose.yaml"
 }
 FROM_WHERE="--stable-project"
 if [ -z "$STABLE" ]; then
   if [ -n "${COMPOSE_PROJECT_NAME+set}" ]; then FROM_WHERE="COMPOSE_PROJECT_NAME in the shell, which wins over $ENV_FILE"; else FROM_WHERE="COMPOSE_PROJECT_NAME in $ENV_FILE, or compose.yaml's open-brain"; fi
-  STABLE="$(read_project "$ENV_FILE")" || { echo "could not read stable's project from $ENV_FILE through compose (its reason above); name it with --stable-project." >&2; exit 2; }
+  STABLE="$(read_project "$ENV_FILE")" || { echo "could not read stable's project from $ENV_FILE through compose; name it with --stable-project, or run $(config_quiet "$ENV_FILE") to see compose's reason." >&2; exit 2; }
 fi
 # Read; from here on the canary's compose takes its project from -p alone.
 unset COMPOSE_PROJECT_NAME
@@ -437,9 +443,12 @@ OWN_KEYS=""
 # this holds it empty for every compose call canary.sh makes besides (SMD-3312).
 # And OB1_PASSES, the coordinator's (SMD-3476): CANARY_PASSES, empty but in
 # step 6, so the shell's never reaches the canary.
+# The env file canary_compose reads: the canary's own once `up` has made it,
+# stable's before.
+compose_env() { if [ -f "$CANARY_ENV" ]; then printf '%s' "$CANARY_ENV"; else printf '%s' "$ENV_FILE"; fi; }
 canary_compose() {
-  local env="$ENV_FILE" fwd=()
-  [ ! -f "$CANARY_ENV" ] || env="$CANARY_ENV"
+  local env fwd=()
+  env="$(compose_env)"
   [ -n "$OWN_KEYS" ] || grep -qE "^[[:space:]]*(export[[:space:]]+)?OB1_FORWARDER_KEY=([^[:space:]#\"']|\"[^\"]|'[^'])" "$env" 2>/dev/null \
     || fwd=(OB1_FORWARDER_KEY=placeholder-until-canary-sh-mints-one)
   env ${fwd[@]+"${fwd[@]}"} SERVER_PORT="${PORT:-8000}" SERVER_BIND=127.0.0.1 OB1_TIER=canary COMPOSE_PROFILES="" OB1_PUBLIC_ORIGIN="" OB1_GIT_SHA="$GIT_SHA" LINEAR_COMMENT_API_KEY="" OB1_PASSES="$CANARY_PASSES" \
@@ -848,6 +857,33 @@ STABLE_PUBLISHED="$(published_port "$STABLE")"
 WAS_PUBLISHED="$(published_port)"
 
 if [ "$CMD" = down ]; then
+  # A compose command whose configuration fails to load falls back to the
+  # project the env file names, -p notwithstanding, and `compose down` then
+  # acts on whatever COMPOSE_PROJECT_NAME the file holds (review pass 4). The
+  # shell's wins over the file's, so every compose call of down's names the
+  # canary's project, that fallback included. (Not set for `up`, whose image
+  # names compose.yaml builds from it.)
+  export COMPOSE_PROJECT_NAME="$CANARY"
+  # Compose reads the env file before it does anything, and its error text
+  # about one can quote a value, a password among them (SMD-3033): a parse
+  # error, or one compose.yaml's rendering raises on a value of the file (a
+  # shm_size, a stop grace or a port compose cannot read quotes it). So the
+  # canary's compose.yaml is rendered here first, as `down` renders it
+  # (canary_compose, its -p and its shell), compose's stderr dropped, and a
+  # file that fails is refused before any call below would print its words.
+  # compose.yaml's required (`:?`) settings, which `down` itself only warns
+  # of, get a placeholder in the shell where the file sets none (review
+  # pass 2), as canary_compose gives the forwarder key one; never where it
+  # sets one, which the shell's would win over (review pass 3).
+  if ! (
+    for required in POSTGRES_PASSWORD MCP_ACCESS_KEYS; do
+      grep -qE "^[[:space:]]*(export[[:space:]]+)?$required=([^[:space:]#\"']|\"[^\"]|'[^'])" "$(compose_env)" 2>/dev/null || export "$required=placeholder-for-the-guard"
+    done
+    canary_compose config --quiet
+  ) > /dev/null 2>&1; then
+    echo "could not read $(compose_env) through compose, so down cannot run: run $(config_quiet "$(compose_env)" "$CANARY") to see compose's reason, and fix the file." >&2
+    exit 2
+  fi
   # compose's name for the file's `pgdata` volume, which `down --volumes`
   # removes by name, labelled or not: so it is looked for by name here too.
   VOLUME="${CANARY}_pgdata"
@@ -959,8 +995,10 @@ command -v bun > /dev/null 2>&1 || { echo "up needs bun on PATH: deploy/env-file
 # held none from SMD-2287 PR 5b, retired in PR 6b). A bare name is a service on the
 # network the server is on, and the canary's has none of stable's; an address
 # (a dotted name, IPv4 or IPv6) is reached as stable reaches it.
-CONFIG_ERR="$(mktemp "${TMPDIR:-/tmp}/ob1-canary-config.XXXXXX")"
-said="$(canary_compose config --format json 2>"$CONFIG_ERR" | python3 -c '
+# Compose's stderr is dropped, as read_project's is: its words can quote a
+# value of the env file it reads, the canary's own or stable's, a password
+# among them (SMD-3033). A failed read names the command that shows them.
+said="$(canary_compose config --format json 2>/dev/null | python3 -c '
 import json, sys
 from urllib.parse import urlparse
 services = json.load(sys.stdin)["services"]
@@ -984,7 +1022,7 @@ except ValueError:
     host, port = "", 0
 print("IMAGE=" + str(services["api"].get("image") or ""))
 print("REACH=" + (f"{host}:{port}" if host in HOSTS and port else f"{HOSTS[0]}:1"))
-')" || { echo "could not read the canary's configuration through \`$RUNTIME compose config --format json\` (Docker Compose v2): $(head -c 400 "$CONFIG_ERR")" >&2; exit 2; }
+')" || { echo "could not read the canary's configuration through \`$RUNTIME compose config --format json\` (Docker Compose v2): run $(config_quiet "$(compose_env)" "$CANARY") to see compose's reason." >&2; exit 2; }
 unreachable="$(grep -v -e '^OTLP=' -e '^IMAGE=' -e '^REACH=' <<<"$said" || true)"
 PROBE_IMAGE="$(sed -n 's/^IMAGE=//p' <<<"$said")"
 PROBE_REACH="$(sed -n 's/^REACH=//p' <<<"$said")"

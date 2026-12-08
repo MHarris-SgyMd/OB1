@@ -261,7 +261,7 @@ echo "went on"
   // ── what canary.sh hands the probe: its own lines that read the canary's configuration, run on configurations
   // of this suite's making. They are the one python3 program in the file that reads `compose config` for the api. ──
   const text = lines.join("\n");
-  const from = text.indexOf("canary_compose config --format json 2>\"$CONFIG_ERR\" | python3 -c '"), to = text.indexOf("')\" || { echo \"could not read the canary's configuration", from);
+  const from = text.indexOf("canary_compose config --format json 2>/dev/null | python3 -c '"), to = text.indexOf("')\" || { echo \"could not read the canary's configuration", from);
   const program = text.slice(text.indexOf("'", from) + 1, to);
   // canary.sh needs python3 for these lines, and so does this: named here, where one that is missing is said.
   const python3 = which("python3");
