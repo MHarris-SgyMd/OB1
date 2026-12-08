@@ -917,8 +917,10 @@ jobs:
       # `bun <file>` serves (SMD-1799) — their packages from this install: a
       # wrong or revoked key is refused, a read-scoped key is told so by a route
       # that writes and may only dry-run a worker, every copy is byte for
-      # byte auth.ts. Then every server on the SQL shim is started under `bun`
-      # for real and answered over its port (change 74). No database.
+      # byte auth.ts. Then every server that authenticates through
+      # _shared/auth.ts (the shim's, until SMD-3320 took the last off it) is
+      # started under `bun` for real and answered over its port (change 74).
+      # No database.
       - name: Scoped access keys reach every vendored server
         working-directory: integrations
         run: bun test-auth.ts
@@ -1846,15 +1848,15 @@ jobs:
 
       # Every vendored writer of a thought's content or vector goes through
       # update_thought or the 3-argument upsert_thought (change 69, SMD-1228):
-      # each is driven as deployed against this database — Daemonic Brain's schema
-      # plus the three sidecars and the log table the writers assume, dropped again at the end —
-      # and the row it leaves is compared with the row update_thought leaves
-      # for the same edit. Late in the job because it applies those sidecars.
+      # the files that cannot run say what those rules assume, and this suite
+      # reads them. The last writer it drove against this database, the
+      # editorial-policy auditor, is a client of the REST core since SMD-3320
+      # PR 3 (test-rest-sql [34] drives it); the suite needs no database now.
       - name: Install the vendored servers' pinned test dependencies
         working-directory: integrations
         run: bun install --frozen-lockfile
 
-      - name: Vendored writers leave what update_thought leaves
+      - name: Vendored writers' files say what the write path assumes
         working-directory: integrations
         run: bun test-writes.ts
         env:
@@ -4353,7 +4355,7 @@ jobs:
           retention-days: 14
 
   deploy-stack-auth:
-    name: "Full stack: a second brain, the edge proxy, the import runner and the authorization server"
+    name: "Full stack: a second brain, the edge proxy, the import runner, the typed-decision tier's image and the authorization server"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The stack as shipped: compose hands it the background slots' defaults (SMD-3379 PR 2b-2b).
@@ -4725,6 +4727,45 @@ jobs:
             fi
           done
           docker rm -f ob1-runner-egress
+
+      # SMD-4886: the typed-decision tier's image, which no job built. A
+      # jev/Dockerfile that no longer builds fails here, and so does a module
+      # serve.ts imports, itself or through another, that the image lacks,
+      # or a package its lockfile does not install: the build's resolve step
+      # names either. Not when an operator brings the jev profile up.
+      # Then the image is run as far as it goes with no network and no model
+      # (606 MB, fetched on a first start):
+      # - its entry point, told to fetch nothing, runs to its look for the
+      #   model's files and refuses, exit 1, naming a file it lacks. So
+      #   every module it imports at its start loads in the image, as the
+      #   image's user. The refusal's words are jev/fetch-model.ts's, and no
+      #   suite reads them for a file that is missing: this step does;
+      # - the two packages the engine imports once the model is there load,
+      #   and onnxruntime-node's native binding with them, the CPU provider
+      #   among its backends. The resolve step cannot see the binding, which
+      #   is required by a computed path and has no musl build: only a load
+      #   shows that it is there and fits the image.
+      # Not run: the fetch, the model's load, a decision and the healthcheck.
+      # The image's name is compose's own for a service that names none.
+      - name: The typed-decision tier's image builds, and runs as far as its model
+        working-directory: deploy
+        run: |
+          jev() { docker compose -f compose.yaml --profile jev "$@"; }
+          jev build jev
+          jev config --images > /tmp/jev-images.out
+          IMG="$(grep -E -- '-jev$' /tmp/jev-images.out || true)"
+          if [ -z "$IMG" ] || [ "$(printf '%s\n' "$IMG" | wc -l)" -ne 1 ]; then cat /tmp/jev-images.out >&2; echo "compose names no one image for the jev service: \"$IMG\"" >&2; exit 1; fi
+          rc=0; docker run --rm --network none "$IMG" --fetch-only --no-fetch > /tmp/jev-start.out 2>&1 || rc=$?
+          cat /tmp/jev-start.out
+          if [ "$rc" != 1 ] || ! grep -E '^jev: /models/[^ ]+ is missing, and fetching is off$' /tmp/jev-start.out > /dev/null; then
+            echo "expected serve.ts --fetch-only --no-fetch to reach its look for the model and refuse, exit 1, naming a file missing from /models (exit $rc)" >&2; exit 1
+          fi
+          docker run --rm --network none --entrypoint bun "$IMG" -e '
+            const [{ Tokenizer }, ort] = await Promise.all([import("@huggingface/tokenizers"), import("onnxruntime-node")]);
+            const backends = ort.listSupportedBackends().map((b) => b.name);
+            console.log(JSON.stringify({ tokenizer: typeof Tokenizer, session: typeof ort.InferenceSession.create, backends, platform: process.platform, arch: process.arch }));
+            if (typeof Tokenizer !== "function" || typeof ort.InferenceSession.create !== "function" || !backends.includes("cpu")) { console.error("expected the tokenizer, onnxruntime-node and its CPU provider to load in the image"); process.exit(1); }
+          '
 
       # SMD-2285: the authorization server as compose runs it. Its secrets are
       # --init's, into this job's deploy/.env. With one setting blanked, the
