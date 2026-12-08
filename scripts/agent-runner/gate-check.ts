@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
+  DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
   mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
@@ -499,10 +499,14 @@ export async function selfCheck(): Promise<number> {
         const r = Bun.spawnSync([GIT, ...args], { cwd: fixture, env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
         return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length, boundBytes: opts?.maxBytes };
       };
-      /** Each gated branch, with whether the gate's cap check and size.ts's bounds (run before it) agreed on it. */
+      const capCheck = (r: GateResult) => r.checks.find((c) => c.name === FILE_CHECK);
+      const binCheck = (r: GateResult) => r.checks.find((c) => c.name === "no binary file in the diff");
+      /** For a label: the gate's failed checks, or nothing when it passed. */
+      const said = (r: GateResult) => (r.pass ? "" : `: ${r.checks.filter((c) => !c.pass).map((c) => `${c.name} — ${c.detail}`).join("; ")}`);
+      /** The gated branches on which the gate's cap check and size.ts's bounds (run before it) disagreed. */
       const disagreed: string[] = [];
-      /** A branch of one commit per step on bigBase, each step's files over the base's; the gate's verdict on it. */
       let n = 0;
+      /** A branch on bigBase of one commit per step, each step's files laid over the base's; the gate's verdict. */
       const gated = (...steps: { files: Record<string, string | Buffer | null>; modes?: Record<string, string> }[]) => {
         const branch = `agent/smd-9-cap-${n++}`;
         let tip = bigBase;
@@ -510,18 +514,14 @@ export async function selfCheck(): Promise<number> {
         const r = gate(input({ base: bigBase, branch, sizeCapBytes: 3_000_000 }));
         const bounds = sizeProblem(bounded, bare, bigBase, tip);
         // Agreed: both pass, or the gate's cap check fails and the bounds refuse on the per-file cap itself.
-        const capPassed = r.checks.find((c) => c.name === FILE_CHECK)?.pass === true;
-        if (capPassed ? bounds !== null : bounds?.bound !== "file") disagreed.push(`${branch}: gate ${r.checks.find((c) => c.name === FILE_CHECK)?.detail || "pass"}, bounds ${bounds?.problem ?? "pass"}`);
+        if (capCheck(r)?.pass === true ? bounds !== null : bounds?.bound !== "file") disagreed.push(`${branch}: gate ${capCheck(r)?.detail || "pass"}, bounds ${bounds?.problem ?? "pass"}`);
         return r;
       };
-      const capCheck = (r: ReturnType<typeof gate>) => r.checks.find((c) => c.name === FILE_CHECK);
-      const binCheck = (r: ReturnType<typeof gate>) => r.checks.find((c) => c.name === "no binary file in the diff");
-      const said = (r: ReturnType<typeof gate>) => r.checks.filter((c) => !c.pass).map((c) => `${c.name} — ${c.detail}`).join("; ");
 
       const edited = gated({ files: { "big.ts": `${bigText}one more line of the suite\n` } });
-      await ok(() => edited.pass, `an edit to a text file the base holds over 1 MB passes the whole gate${edited.pass ? "" : `: ${said(edited)}`}`);
+      await ok(() => edited.pass, `an edit to a text file the base holds over 1 MB passes the whole gate${said(edited)}`);
       const shrunkExec = gated({ files: { "big.ts": bigText.slice(20) }, modes: { "big.ts": "100755" } });
-      await ok(() => shrunkExec.pass, `shrinking one, and making it executable, passes${shrunkExec.pass ? "" : `: ${said(shrunkExec)}`}`);
+      await ok(() => shrunkExec.pass, `shrinking one, and making it executable, passes${said(shrunkExec)}`);
       const atCap = gated({ files: { "big.ts": bigText + "g".repeat(GROWTH_CAP) } });
       await ok(() => capCheck(atCap)?.pass === true, `growing one by exactly ${GROWTH_CAP} bytes passes`);
       const pastCap = gated({ files: { "big.ts": bigText + "g".repeat(GROWTH_CAP + 1) } });
@@ -533,7 +533,7 @@ export async function selfCheck(): Promise<number> {
       const middle = gated({ files: { "big.ts": bigText + "m".repeat(GROWTH_CAP + 1) } }, { files: { "big.ts": `${bigText}x\n` } });
       await ok(() => capCheck(middle)?.pass === false && capCheck(middle)?.detail.includes("grown more than") === true, "a commit in the middle grown past the bound fails, though the last is within it");
       const fresh = gated({ files: { "new.ts": bigText } });
-      await ok(() => capCheck(fresh)?.pass === false && capCheck(fresh)?.detail.includes("new.ts (1200000 bytes, and no regular file over 1000000 bytes at that path on the base)") === true, "a new text file over 1 MB fails, the base's own big file's very bytes included");
+      await ok(() => capCheck(fresh)?.pass === false && capCheck(fresh)?.detail.includes("new.ts (1200000 bytes, and no regular file over 1000000 bytes at that path on the base)") === true, "a new text file over 1 MB fails, even a copy of the base's big file");
       const pushed = gated({ files: { "near.ts": `${nearText}${"n".repeat(20)}` } });
       await ok(() => capCheck(pushed)?.pass === false && capCheck(pushed)?.detail.includes("near.ts (1000010 bytes, 999990 on the base: pushed over 1000000)") === true, "a file the base holds under 1 MB, pushed over it, fails");
       const binEdit = gated({ files: { "big.dat": Buffer.concat([bigBin, Buffer.from("more")]) } });
@@ -543,42 +543,45 @@ export async function selfCheck(): Promise<number> {
       const lateNul = gated({ files: { "big.ts": `${bigText}\0` } });
       await ok(() => capCheck(lateNul)?.pass === true && binCheck(lateNul)?.pass === false, "a NUL added past the first 1 MB of the base's big text file fails as binary");
       const modeOnly = gated({ files: {}, modes: { "big.ts": "100755" } });
-      await ok(() => modeOnly.pass && capCheck(modeOnly)?.pass === true && binCheck(modeOnly)?.pass === true, `a mode change alone of the base's big text file passes${modeOnly.pass ? "" : `: ${said(modeOnly)}`}`);
+      await ok(() => modeOnly.pass && capCheck(modeOnly)?.pass === true && binCheck(modeOnly)?.pass === true, `a mode change alone of the base's big text file passes${said(modeOnly)}`);
       const binMode = gated({ files: {}, modes: { "big.dat": "100755" } });
       await ok(() => capCheck(binMode)?.pass === true && binCheck(binMode)?.pass === false, "a mode change alone of the base's big binary file fails as binary: the gate reads it whole");
       const deleted = gated({ files: { "big.ts": null, "near.ts": null } });
-      await ok(() => deleted.pass, `deleting the base's big files passes${deleted.pass ? "" : `: ${said(deleted)}`}`);
+      await ok(() => deleted.pass, `deleting the base's big files passes${said(deleted)}`);
       // Two paths whose bytes aren't UTF-8 read as one name: the bounds refuse the tree, whichever sorts first (keyed by
       // name, one would hide the other), and the gate fails the path, its blob unread.
       for (const [onBase, added] of [["big\xff.ts", "big\xfe.ts"], ["big\xfe.ts", "big\xff.ts"]]) {
         const entry = (name: string, content: string) => ({ mode: "100644", id: blobOf(content), name: Buffer.from(name, "latin1") });
-        const twinBase = commitOn(`main-with-${onBase.charCodeAt(3).toString(16)}`, base, treeOf([entry(onBase, bigText)]), "[core] a big file with a byte that isn't UTF-8 (SMD-1)\n");
+        const baseEntry = entry(onBase, bigText);
+        const twinBase = commitOn(`main-with-${onBase.charCodeAt(3).toString(16)}`, base, treeOf([baseEntry]), "[core] a big file with a byte that isn't UTF-8 (SMD-1)\n");
         const branch = `agent/smd-9-twin-${added.charCodeAt(3).toString(16)}`;
         const twinEntry = entry(added, `${bigText}other\n`);
-        const tip = commitOn(branch, twinBase, treeOf([entry(onBase, bigText), twinEntry]), "[core] add a twin (SMD-9)\n");
+        const tip = commitOn(branch, twinBase, treeOf([baseEntry, twinEntry]), "[core] add a twin (SMD-9)\n");
         const blobReads: string[][] = [];
         const counting = deps({ git: (args) => { if (args.includes("cat-file") && args.includes(twinEntry.id)) blobReads.push(args); return git(args, fixture); } });
         const twin = gate(input({ base: twinBase, branch, sizeCapBytes: 3_000_000, deps: counting }));
         const bounds = sizeProblem(bounded, bare, twinBase, tip);
-        await ok(() => bounds?.bound === "names" && /holds two paths that read as one name/.test(bounds.problem), `the bounds refuse a branch adding ${added === "big\xfe.ts" ? "a twin that sorts first" : "a twin that sorts last"} beside the base's big file`);
+        await ok(() => bounds?.bound === "names" && /holds two paths that read as one name/.test(bounds.problem), `the bounds refuse a branch adding a twin that sorts ${added === "big\xfe.ts" ? "first" : "last"} beside the base's big file`);
         await ok(() => twin.checks.find((c) => c.name === PATH_CHECK)?.pass === false && capCheck(twin)?.pass === true && binCheck(twin)?.pass === true && blobReads.length === 0, "and the gate fails its path, reading no blob of it");
         // Across trees: the commit that adds the twin deletes the base's file, so no tree holds both, and the new file's
         // decoded name is the base's. The bounds give it no allowance; the gate fails its path, reading no blob of it.
-        const swapped = commitOn(`agent/smd-9-swap-${added.charCodeAt(3).toString(16)}`, twinBase, treeOf([twinEntry]), "[core] swap the big file (SMD-9)\n");
+        const swapBranch = `agent/smd-9-swap-${added.charCodeAt(3).toString(16)}`;
+        const swapped = commitOn(swapBranch, twinBase, treeOf([twinEntry]), "[core] swap the big file (SMD-9)\n");
         const swapBounds = sizeProblem(bounded, bare, twinBase, swapped);
         await ok(() => swapBounds?.bound === "file" && swapBounds.problem.includes("at a path holding U+FFFD"), "the base's twin path deleted in the commit that adds the other takes no allowance from it");
-        const swapGate = gate(input({ base: twinBase, branch: `agent/smd-9-swap-${added.charCodeAt(3).toString(16)}`, sizeCapBytes: 3_000_000 }));
+        const swapGate = gate(input({ base: twinBase, branch: swapBranch, sizeCapBytes: 3_000_000 }));
         await ok(() => swapGate.checks.find((c) => c.name === PATH_CHECK)?.pass === false && capCheck(swapGate)?.pass === true, "and the gate fails its path");
         // A base that holds twins is the runner's to see to: its tree can't be read as git holds it.
         if (added === "big\xff.ts") {
-          const onTwins = commitOn("agent/smd-9-on-twins", tip, treeOf([entry(onBase, bigText), entry(added, `${bigText}other\n`), { mode: "100644", id: blobOf("x\n"), name: "x.txt" }]), "[core] a small change (SMD-9)\n");
+          const onTwins = commitOn("agent/smd-9-on-twins", tip, treeOf([baseEntry, twinEntry, { mode: "100644", id: blobOf("x\n"), name: "x.txt" }]), "[core] a small change (SMD-9)\n");
           const r = sizeProblem(bounded, bare, tip, onTwins);
           await ok(() => r?.bound === "unread" && /the base's tree \([0-9a-f]+\) holds two paths/.test(r.problem), "a base holding twins is a failed read, not a bound the branch is over");
           await ok(() => gate(input({ base: tip, branch: "agent/smd-9-on-twins" })).checks.find((c) => c.name === "each commit's changes read")?.detail.includes("two paths that read as one name") === true, "and the gate says so");
         }
       }
       await ok(() => disagreed.length === 0, `size.ts's bounds and the gate's cap check agree on every branch above${disagreed.length ? `: ${disagreed.join(" | ")}` : ""}`);
-      // The base's listing read with sizes, and one that doesn't parse is a failed read, not a base with no big file.
+      // The base's listing read with sizes, and one that doesn't parse is a failed read, not a base with no big file
+      // (on agent/smd-9-cap-0, `edited`'s branch, the section's first).
       const garbled = deps({ git: (args) => (args.includes("ls-tree") && args.includes("-l") ? { code: 0, stdout: "not a listing\0", stderr: "" } : git(args, fixture)) });
       const unparsed = gate(input({ base: bigBase, branch: "agent/smd-9-cap-0", sizeCapBytes: 3_000_000, deps: garbled }));
       await ok(() => unparsed.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("an entry the gate couldn't parse") === true && capCheck(unparsed)?.pass === false, "a base listing that doesn't parse is a failed read, and the edit is then refused");

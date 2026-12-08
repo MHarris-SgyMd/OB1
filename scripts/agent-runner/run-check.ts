@@ -1005,8 +1005,7 @@ export async function selfCheck(): Promise<number> {
       git(["-C", work, "commit", "-q", "-m", "mode"]);
       const moded = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
       git(["-C", work, "push", "-q", "origin", `${moded}:refs/heads/b5`]);
-      const modeOnly = sizeProblem(git, bare, base, moded);
-      ok(modeOnly === null, "a base file over 1 MB whose mode alone changes is within the bounds, as the gate passes it (SMD-4967)");
+      ok(sizeProblem(git, bare, base, moded) === null, "a base file over 1 MB whose mode alone changes is within the bounds, as the gate passes it (SMD-4967)");
       // The per-file cap holds the base's own big file to its bound, measured against the base, not each commit's parent;
       // a file over 1 MB the base doesn't hold at that path, or held under 1 MB, is refused (SMD-4967).
       const large = "L".repeat(2 * FILE_CAP);
@@ -1049,7 +1048,7 @@ export async function selfCheck(): Promise<number> {
         const twinTip = git(["-C", work, "commit-tree", twinTree, "-p", base, "-m", "twins"]).stdout.trim();
         git(["-C", work, "push", "-q", "origin", `+${twinTip}:refs/heads/b7`]);
         const twins = sizeProblem(git, bare, base, twinTip);
-        ok(twins?.bound === "names" && /holds two paths that read as one name/.test(twins.problem), `two paths that read as one name are refused, the 3 MB one ${b === "\xfe" ? "sorting first" : "sorting last"}`);
+        ok(twins?.bound === "names" && /holds two paths that read as one name/.test(twins.problem), `two paths that read as one name are refused, the 3 MB one sorting ${b === "\xfe" ? "first" : "last"}`);
       }
       // Each tree is listed once: the parent's is the last commit's, kept for it, and no older one is held.
       let listings = 0;
@@ -1061,8 +1060,8 @@ export async function selfCheck(): Promise<number> {
     const SMALL_BLOBS_CAP = 64 * 1024 * 1024;
     await section("the blobs the gate reads whole are bounded too: small patches over many big files (SMD-4635)", async () => {
       // 15 files of about 1 MB, then edits of one line in each, commit after commit: each edit is a new blob the gate
-      // reads whole (gate.ts checkDiff nulIn), though its patch is a few lines. Held at 64 MiB, not BLOBS_CAP's 256, to
-      // keep the fixture small: the bound is the same code.
+      // reads whole (gate.ts checkDiff nulIn), though its patch is a few lines. Held at 64 MiB, not BLOBS_CAP's
+      // 256 MiB, to keep the fixture small: the bound is the same code.
       const { bare, base } = freshRepo();
       const work = join(fixture, `blobs-${seq++}`);
       git(["clone", "-q", bare, work]);

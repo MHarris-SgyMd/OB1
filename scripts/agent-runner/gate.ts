@@ -14,10 +14,10 @@
  *   - every commit's changes, not only the net diff (a push carries every commit), read by blob id with no path passed
  *     back to git: none of the refused paths, no path a checkout would read as another (plain ASCII, no Windows name,
  *     no two names differing only in case), no file GitHub reads to render the branch, no new dependency, no file over
- *     1 MB but a regular file the base holds over it, grown within its bound (size.ts fileCapProblem, SMD-4967), none of a
- *     refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or textconv
- *     driver), the size cap; and no secret in any commit's added lines or names, its whole object, or any model text
- *     bound for the PR;
+ *     1 MB but a regular file the base holds over it, grown within its bound (size.ts fileCapProblem, SMD-4967), none
+ *     of a refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or
+ *     textconv driver), the size cap; and no secret in any commit's added lines or names, its whole object, or any
+ *     model text bound for the PR;
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check, since CI runs the branch's copy.
@@ -267,10 +267,10 @@ export function checkBranch(input: GateInput): { checks: Check[]; commits: Commi
  * commit, so a file one commit adds and the next removes is on GitHub all the same. Each commit's changes are read by
  * `diff-tree` (parseRaw, which says why no name can make a read miss), renames off, so a rename is its old path deleted
  * and its new one added. Per path: not refused, none a checkout would read as another, no file GitHub reads to render
- * the branch, no dependency file, no refused type, no symlink or submodule, no file over 1 MB but a file the base holds
- * over it at that path, grown within its bound (size.ts fileCapProblem), and no NUL anywhere in its blob (git's own
- * binary test reads only the first 8,000 bytes), one the base holds over 1 MB included. On the net diff: the size cap,
- * and the CI-check files the PR body names.
+ * the branch, no dependency file, no refused type, no symlink or submodule, no file over 1 MB but a regular file the
+ * base holds over it at that path, grown within its bound (size.ts fileCapProblem), and no NUL anywhere in its blob
+ * (git's own binary test reads only the first 8,000 bytes), one the base holds over 1 MB included. On the net diff:
+ * the size cap, and the CI-check files the PR body names.
  */
 export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Check[]; ciCheckFiles: string[] } {
   const { deps, base, branch } = input;
@@ -377,10 +377,12 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
         if (typeof bytes === "string") unread.push(`${c.hash.slice(0, 8)}: ${where}: ${bytes}`);
         else {
           const over = fileCapProblem(p, bytes, e.dstMode, baseTree?.get(p));
-          const nul = over === null ? nulIn(e.dstId) : false;
           if (over !== null) say(FILE_CHECK, `${where} (${over})`, c.hash);
-          else if (typeof nul === "string") unread.push(`${c.hash.slice(0, 8)}: ${where}: ${nul}`);
-          else if (nul) say("no binary file in the diff", where, c.hash);
+          else {
+            const nul = nulIn(e.dstId);
+            if (typeof nul === "string") unread.push(`${c.hash.slice(0, 8)}: ${where}: ${nul}`);
+            else if (nul) say("no binary file in the diff", where, c.hash);
+          }
         }
       }
     }

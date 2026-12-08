@@ -6,11 +6,11 @@
  * (SMD-4573) and its secret scan of every commit's patch.
  *
  *   - sizeProblem: at most COMMITS_CAP commits, each with one parent; each commit object at most COMMIT_OBJECT_CAP; no
- *     blob any commit adds or changes over FILE_CAP, in an intermediate commit too, but where the base holds a file over
- *     it at that path, grown by at most GROWTH_CAP (fileCapProblem, the gate's own rule, SMD-4967); the distinct blobs
- *     those commits add or change at most BLOBS_CAP in all and FILES_CAP in number; no two paths in a commit's tree
- *     that read as one name (parseTree, SMD-4967); and the commits' own patches, summed, at most PATCH_CAP. Each read
- *     it makes is bounded itself, a listing by LISTING_CAP.
+ *     blob any commit adds or changes over FILE_CAP, in an intermediate commit too, but a regular file the base holds
+ *     over it at that path, grown by at most GROWTH_CAP (fileCapProblem, the gate's own rule, SMD-4967); the distinct
+ *     blobs those commits add or change at most BLOBS_CAP in all and FILES_CAP in number; no two paths in a commit's
+ *     tree that read as one name (parseTree, SMD-4967); and the commits' own patches, summed, at most PATCH_CAP. Each
+ *     read it makes is bounded itself, a listing by LISTING_CAP.
  *   - boundedDiff: the net diff, read up to the size cap and no further.
  *
  * A branch over a bound is a work failure before any diff is written, any review session starts, or the gate reads it.
@@ -57,8 +57,8 @@ export const LISTING_CAP = 4 * 1024 * 1024;
 export const BLOBS_CAP = 256 * 1024 * 1024;
 /**
  * The most distinct blobs the commits may add or change, counted as BLOBS_CAP sums them: the gate starts two git
- * processes for each (gate.ts checkDiff, sizeOf and nulIn), so a branch under every byte cap could still keep it busy for an
- * hour. This repo's branches change at most 173 (2026-11-30).
+ * processes for each (gate.ts checkDiff, sizeOf and nulIn), so a branch under every byte cap could still keep it busy
+ * for an hour. This repo's branches change at most 173 (2026-11-30).
  */
 export const FILES_CAP = 2_000;
 
@@ -89,23 +89,21 @@ export type Tree = Map<string, { mode: string; id: string; size: number }>;
 const REGULAR = /^100(644|755)$/;
 
 /**
- * Why a blob of `bytes` with `mode`, at `path`, which the base holds as `onBase` (its entry in the base's tree, if any),
- * is over the per-file cap, in words naming its size on the base and in the branch and the rule it broke; null if it
- * isn't (SMD-4967). CLAUDE.md refuses binary blobs over 1 MB; the gate refuses any binary file (a NUL) and any refused
- * type on checks of their own, so this rule passes a regular file the base holds over FILE_CAP whatever it holds, and
- * the gate refuses a binary one. Paths are compared as the runner reads them, decoded: two paths in one tree that
- * decode to one name are refused before this rule is asked (parseTree), and a path holding U+FFFD, which a path of
- * other bytes in another tree (the base's) may decode to, takes no allowance. It refuses:
+ * Why a blob of `bytes` with `mode`, at `path`, which the base holds as `onBase` (its entry in the base's tree, if
+ * any), is over the per-file cap, in words naming its sizes and the rule it broke; null if it isn't (SMD-4967).
+ * CLAUDE.md refuses binary blobs over 1 MB; the gate refuses any binary file (a NUL) and any refused type on checks of
+ * their own, so this rule passes a regular file the base holds over FILE_CAP whatever it holds, and the gate refuses a
+ * binary one. Paths are compared as the runner reads them, decoded: two paths in one tree that decode to one name are
+ * refused before this rule is asked (parseTree), and a path holding U+FFFD, which a path of other bytes in another
+ * tree (the base's) may decode to, takes no allowance. It refuses:
  *   - a file over FILE_CAP that isn't a regular file in the branch (a symlink or a gitlink: git reads any other mode
  *     as 100644 or 100755);
  *   - one at a path holding U+FFFD: the base's `big\xff.ts`, deleted in the commit that adds `big\xfe.ts`, reads as
  *     the same name, so the new file would take the old one's allowance (the gate refuses the path too);
- *   - one the base holds no regular file at, under the same path (new in the branch, or a copy of the base's big file
- *     under another name);
+ *   - one at a path where the base holds no regular file (new in the branch, or a copy of the base's big file under
+ *     another name);
  *   - one the base holds at FILE_CAP or under, pushed over it;
  *   - one the base holds over FILE_CAP, grown more than GROWTH_CAP past its size there, in any commit.
- * A text file the base already holds over FILE_CAP may be edited within that bound: the suites and the consistency
- * checker are such files, and a worker fixing one edits it.
  */
 export function fileCapProblem(path: string, bytes: number, mode: string, onBase: { mode: string; size: number } | undefined): string | null {
   if (bytes <= FILE_CAP) return null;
@@ -157,15 +155,15 @@ const unreadWhy = (over: "stderr" | "unbounded", max: number): string => (over =
 const no = (bound: Bound, problem: string): SizeRefusal => ({ bound, problem });
 
 /**
- * A commit's tree as `ls-tree -r -l -z` lists it: each path's mode, object id and size (0 where ls-tree prints `-`, no
- * blob); or the refusal, when its listing is past its cap or can't be read.
+ * A commit's tree as `ls-tree -r -l -z` lists it (parseTree); or the refusal, when its listing is past its cap, can't
+ * be read, or holds two paths that read as one name.
  */
 function treeOf(git: GitRun, bareRepo: string, rev: string, whose: "branch" | "base" | "start"): Tree | SizeRefusal {
   const r = git(["-C", bareRepo, "ls-tree", "-r", "-l", "-z", "--full-tree", rev], { maxBytes: LISTING_CAP });
   const over = past(r, LISTING_CAP);
   const short = rev.slice(0, 12);
   const ofBranch = whose === "branch";
-  /** The tree, named for the record: the base's, or the commit the branch started from (main's, in a run the base). */
+  /** How the record names the tree: the base's, or that of the commit the branch started from (not the base). */
   const theTree = whose === "base" ? `the base's tree (${short})` : `the tree of the commit the branch started from (${short})`;
   // A listing past its cap in a commit of the branch is a bound the branch is over. In the base, or the commit it
   // started from, it is the runner's: no worker wrote it, so no run could pass. A read that failed is the runner's too.
@@ -192,7 +190,7 @@ function treeOf(git: GitRun, bareRepo: string, rev: string, whose: "branch" | "b
  * megabytes of fixtures.
  */
 export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: string, blobsCap: number = BLOBS_CAP): SizeRefusal | null {
-  // A cap that is no positive number (NaN, Infinity) would switch the bound off: the caller's, not the branch's.
+  // A cap that is no finite positive number (NaN, Infinity) would switch the bound off: the caller's, not the branch's.
   if (!Number.isFinite(blobsCap) || blobsCap < 1) return no("unread", `the blobs' cap (${blobsCap}) is not a positive number of bytes`);
   const list = git(["-C", bareRepo, "rev-list", "--reverse", "--parents", `--max-count=${COMMITS_CAP + 1}`, `${base}..${head}`], { maxBytes: LISTING_CAP });
   const listOver = past(list, LISTING_CAP);
@@ -201,16 +199,16 @@ export function sizeProblem(git: GitRun, bareRepo: string, base: string, head: s
   if (listOver || list.code !== 0) return no("unread", `its commits couldn't be listed: ${listOver ? unreadWhy(listOver, LISTING_CAP) : shown(list.stderr)}`);
   const commits = list.stdout.split("\n").filter((l) => l !== "").map((l) => l.split(" "));
   if (commits.length > COMMITS_CAP) return no("commits", `it holds more than ${COMMITS_CAP} commits over the base`);
+  const ofBranch = new Set(commits.map(([c]) => c));
   // The base's tree, for the per-file cap (fileCapProblem): held throughout, and the first commit's parent's when the
   // branch started from the base, as it does in a run.
-  const ofBranch = new Set(commits.map(([c]) => c));
   const baseTree = treeOf(git, bareRepo, base, "base");
   if (!(baseTree instanceof Map)) return baseTree;
   // A commit is read against its own parent's tree, which for the first is the commit the branch started from, not
   // necessarily the base. The last commit's tree is kept for its child, and no other: three parsed trees at most at
   // once, the base's among them.
-  let last: { rev: string; tree: Tree } | null = { rev: base, tree: baseTree };
-  const treeAt = (rev: string) => (last?.rev === rev ? last.tree : treeOf(git, bareRepo, rev, ofBranch.has(rev) ? "branch" : "start"));
+  let last: { rev: string; tree: Tree } = { rev: base, tree: baseTree };
+  const treeAt = (rev: string) => (last.rev === rev ? last.tree : treeOf(git, bareRepo, rev, ofBranch.has(rev) ? "branch" : "start"));
   let patch = 0;
   // The blobs the gate reads whole (gate.ts checkDiff nulIn), each once by its id: their sizes summed, and their
   // number counted (FILES_CAP).
