@@ -29,9 +29,9 @@ COPY server-portable/jev-contract.ts /app/server-portable/jev-contract.ts
 # the import runner's Dockerfile resolves its own: a module it imports, itself
 # or through another, that this file does not copy or the root .dockerignore
 # keeps out, or a package the lockfile does not install, fails the build and
-# is named, not a container that stops at its start. The two
-# packages are imported only once the model is fetched (verdict.ts), so a
-# start would name a missing one after 606 MB. Not resolved: the native
+# is named, not a container that stops at its start. verdict.ts imports
+# @huggingface/tokenizers and onnxruntime-node only once the model is fetched,
+# so a start would name a missing one after 606 MB. Not resolved: the native
 # binding onnxruntime-node requires by a computed path, which CI loads in the
 # built image (brain-checks.yml, deploy-stack-auth); and conformance.ts and
 # jevbench.ts, which the COPY above brings and nothing here runs.
