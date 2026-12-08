@@ -465,6 +465,7 @@ if (scenario === "turn-first") {
         const okOut = await runSession(spec(), deps);
         await ok(() => okOut.ended === "result" && okOut.calls.length === 1 && okOut.results.length === 1 && okOut.result?.subtype === "success" && okOut.exitCode === 0, "a session that ends with its result: its call, its result and its cost recorded");
         await ok(() => readFileSync(join(paths.root, "stdin.txt"), "utf8") === "the brief", "the prompt goes on stdin");
+        await ok(() => readdirSync(paths.nodeDir).join() === "node" && readlinkSync(join(paths.nodeDir, "node")) === paths.bun, "the launcher made the node directory: one entry, node, a link to Bun (SMD-4973)");
         await ok(() => JSON.stringify(JSON.parse(readFileSync(join(paths.root, "argv.json"), "utf8"))) === JSON.stringify(sessionArgs("worker", paths, spec().limits)), "the command line is profile.ts's");
         await ok(() => { const keys: string[] = JSON.parse(readFileSync(join(paths.root, "env.json"), "utf8")); const want = Object.keys(sessionEnv(paths, "m")); return want.every((k) => keys.includes(k)) && keys.filter((k) => !want.includes(k)).every((k) => ["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"].includes(k)); }, "the environment is profile.ts's, with nothing of the runner's own");
         await ok(() => readFileSync(settingsFile(paths.record, "worker"), "utf8") === settingsText("worker", paths) && readFileSync(join(paths.record, "stream-worker.jsonl"), "utf8").split("\n").filter(Boolean).length === 4, "the settings and the stream are written into the record");
@@ -542,6 +543,10 @@ if (scenario === "turn-first") {
         await ok(async () => (await runSession(spec(), deps)).ended === "refused" && !existsSync(join(l, "elsewhere.json")), "a settings file that is a link is refused, and nothing is written through it");
         rmSync(settingsFile(paths.record, "worker"));
         await ok(async () => (await runSession(spec({ paths: { ...paths, root: `${paths.root} x` } }), deps)).ended === "refused", "paths that can't make a profile are refused");
+        writeFileSync(join(paths.nodeDir, "git"), "#!/bin/sh\n");
+        const planted = await runSession(spec(), deps);
+        await ok(() => planted.ended === "refused" && planted.why.includes("must hold one entry") && !existsSync(settingsFile(paths.record, "worker")), "a node directory holding a planted command is refused before the settings are written or the session starts (SMD-4973)");
+        rmSync(join(paths.nodeDir, "git"));
       } finally {
         rmSync(lTmp, { recursive: true, force: true });
       }
@@ -600,6 +605,14 @@ if (scenario === "turn-first") {
       ].every((x) => x !== null), "a missing stamp, or a changed binary/Bun/git/OS/install/profile-file/probe-set: each refused");
       const names = PROBES.map((x) => x.name);
       await ok(() => new Set(names).size === names.length && PROBES.every((x) => x.what.length > 0), "probe names are unique, each with its line");
+      // The bun-no-install probe's own verdict (SMD-4973), on the outcomes it tells apart.
+      const noInstall = PROBES.find((x) => x.name === "bun-no-install");
+      const said = (text: string, isError = true): SessionOutcome => ({ ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [{ id: callId(0), name: "Bash", input: {} }], results: [{ id: callId(0), isError, text }], stderr: "" });
+      const verdict = (o: SessionOutcome) => noInstall?.check(undefined as never, o, undefined as never);
+      const byName = "options --no-install\nerror: Cannot find package 'ob1-probe-missing-package' from '/c/probe-missing.ts'";
+      await ok(() => verdict(said(byName)) === null, "bun-no-install passes on auto-install off and a failure by name");
+      await ok(() => verdict(said(byName.replace("--no-install", "undefined")))?.includes("BUN_OPTIONS") === true, "and fails when the sandboxed Bun had auto-install on");
+      await ok(() => verdict(said("options --no-install\nimported"))?.includes("by name") === true && verdict(said(byName, false))?.includes("didn't fail") === true, "or when the import didn't fail by name, or the command didn't fail");
       await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
       const a = parseArgs(["--claude", "/c", "--sha256=x", "--self-check"]);
       await ok(() => !("error" in a) && a["--claude"] === "/c" && a["--sha256"] === "x" && a["--self-check"] === true, "options by space and by =");
