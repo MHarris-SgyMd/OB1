@@ -4703,11 +4703,12 @@ jobs:
       # - its entry point, told to fetch nothing, runs to its look for the
       #   model's files and refuses, exit 1, naming the first it lacks. So
       #   every module it imports at its start loads in the image, as the
-      #   image's user;
+      #   image's user. The refusal's words are jev/fetch-model.ts's, and no
+      #   suite reads them for a file that is missing: this step does;
       # - the two packages the engine imports once the model is there load,
       #   and onnxruntime-node's native binding with them, the CPU provider
       #   among its backends. The resolve step cannot see the binding, which
-      #   is required by a computed path, and it has no musl build.
+      #   is required by a computed path; the binding has no musl build.
       # Not run: the fetch, the model's load, a decision and the healthcheck.
       # The image's name is compose's own for a service that names none.
       - name: The typed-decision tier's image builds, and runs as far as its model

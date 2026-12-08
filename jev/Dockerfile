@@ -26,9 +26,10 @@ COPY --from=deps /app/jev/node_modules ./node_modules
 COPY jev/*.ts jev/package.json ./
 COPY server-portable/jev-contract.ts /app/server-portable/jev-contract.ts
 # The imports of serve.ts, the entry point, are resolved here (SMD-4886), as
-# the import runner's Dockerfile resolves its own: a module it imports and
-# this file does not copy, or a package the lockfile does not install, fails
-# the build and is named, not a container that stops at its start. The two
+# the import runner's Dockerfile resolves its own: a module it imports, itself
+# or through another, that this file does not copy or the root .dockerignore
+# keeps out, or a package the lockfile does not install, fails the build and
+# is named, not a container that stops at its start. The two
 # packages are imported only once the model is fetched (verdict.ts), so a
 # start would name a missing one after 606 MB. Not resolved: the native
 # binding onnxruntime-node requires by a computed path, which CI loads in the
