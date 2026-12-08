@@ -113,9 +113,9 @@
 #      (SMD-2875):
 #      stable's half on stable's `data` (SMD-2583), which its Postgres
 #      container must be on, with stable's password alone, from stable's env
-#      file; the canary's half on the
-#      canary's `data` with the canary's password alone, from its own. The
-#      refresh copies stable's database settings, 014's HNSW bounds among them
+#      file; the canary's half on the canary's `data` with the canary's
+#      password alone, from its own. The refresh copies stable's database
+#      settings, 014's HNSW bounds among them
 #      (SMD-2037), and migrates the copy with this checkout. --no-refresh
 #      keeps the database or refuses: on a canary with no database to keep it
 #      is refused before anything changes, where a plain `up` would stand one
@@ -158,9 +158,9 @@
 # `down` removes the canary's containers and its own networks. It deregisters
 # the connector when `claude` has it at user scope and at a URL of the
 # canary's (a port of its proxy, on loopback), and says so when one by that
-# name is anything else, leaving it alone: a connector left at /canary/mcp on
-# stable's origin is stable's URL, not the canary's. An `up` on another port
-# without --connect names a connector left behind.
+# name is anything else, leaving it alone: one on stable's port at 127.0.0.1
+# or localhost is stable's, whatever its path (/canary/mcp among them). An
+# `up` on another port without --connect names a connector left behind.
 # --volumes also deletes the canary's database: when it is stamped canary,
 # marked by a refresh, or holds nothing (a first refresh that died before its
 # mark); a refusal puts its Postgres back as it was. With no canary volume
@@ -758,8 +758,8 @@ port_of() {
 }
 # The canary's published container in any state, or nothing: its forwarder
 # (SMD-2583), the one container of the project that publishes a port (none
-# for a canary still standing on stable's origin), so that `up` and `down`
-# know its port. Another project's (stable's) when one is named.
+# for a canary still standing on stable's origin), whose port `up` and
+# `down` read. Another project's (stable's) when one is named.
 published_id() {
   local id
   id="$("$RUNTIME" ps -aq --filter "label=com.docker.compose.project=${1:-$CANARY}" --filter "label=com.docker.compose.service=forwarder" | head -n 1)"
@@ -841,9 +841,8 @@ fi
 # is the canary's.
 STABLE_SERVER_PORT="$(env_file value "$ENV_FILE" SERVER_PORT 2>/dev/null)" || STABLE_SERVER_PORT=""
 STABLE_SERVER_PORT="${STABLE_SERVER_PORT:-8000}"
-# …and the one stable's forwarder publishes,
-# running or stopped, should the shell or an overlay have given it another
-# (review pass 2).
+# …and the one stable's forwarder publishes, running or stopped, should the
+# shell or an overlay have given it another (review pass 2).
 STABLE_PUBLISHED="$(published_port "$STABLE")"
 # The canary's own published port as this run begins (canary_ports).
 WAS_PUBLISHED="$(published_port)"
@@ -880,9 +879,9 @@ if [ "$CMD" = down ]; then
   fi
   VOLS=()
   [ $VOLUMES = 0 ] || VOLS=(--volumes)
-  # The connector is judged now, while the proxy container still says the
-  # canary's port, and removed after the compose down, so a down that fails
-  # leaves it registered.
+  # The connector is judged now, while the forwarder still says the canary's
+  # port, and removed after the compose down, so a down that fails leaves it
+  # registered.
   read_connector
   OURS_PORTS="$(canary_ports | sort -un)"
   SEEN_PORTS="$(tr '\n' ' ' <<<"$OURS_PORTS" | sed 's/ $//')"
@@ -902,8 +901,8 @@ if [ "$CMD" = down ]; then
       fi ;;
     other-scope) say "connector $NAME is in $CONN_SCOPE scope, not user — left as it is (claude mcp remove -s $CONN_SCOPE $NAME)" ;;
     foreign)
-      # One on stable's port on this host, the loopback names `ours` takes, is
-      # stable's, whatever its path: no --port makes it the canary's.
+      # One on stable's port at 127.0.0.1 or localhost (the hosts `ours` takes)
+      # is stable's, whatever its path: no --port makes it the canary's.
       at="$(endpoint_of "$CONN_URL")"
       on_host=""
       case "$CONN_URL" in http://127.0.0.1:*|http://localhost:*) on_host=1 ;; esac
@@ -1189,9 +1188,8 @@ if [ -n "$COORD_RUNNING" ]; then
   COORD_PENDING=1
 fi
 [ -z "$COORD_PENDING" ] || COORD_SAID=" The coordinator is stopped too: the next run that passes starts it again."
-# The canary's passes as its file now holds them, board-sync's among them
-# read here, the file final now, for the advice of a run that fails.
-PASSES_RAW=""
+# The canary's passes as its file holds them, board-sync's among them, read
+# once here for the advice of a run that fails.
 if ! PASSES_RAW="$(env_file value "$CANARY_ENV" OB1_PASSES)"; then
   echo "could not read OB1_PASSES from $CANARY_ENV through compose: fix the file, then re-run $RERUN." >&2
   exit 1

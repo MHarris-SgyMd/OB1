@@ -3782,8 +3782,8 @@ jobs:
       #     connector is left alone;
       #   - a volume by the canary's name that compose did not make, holding a
       #     table, is refused with nothing left running;
-      #   - a connector at /canary/mcp on stable's origin is stable's, and
-      #     left alone;
+      #   - a connector on stable's port, at /mcp or /canary/mcp, is stable's,
+      #     and left alone;
       #   - a last `down` removes its own connector, read from the env file's
       #     port.
       # The stack is the one it was: the same Postgres container, its thoughts,
@@ -4177,9 +4177,9 @@ jobs:
           # SMD-3154: up --no-refresh brings the canary level in place. A row
           # only the canary holds (a key in its ob1_config, which a refresh's
           # restore replaces) survives it, no tier half runs, and its ledger is
-          # current. The canary's env file names sleep and board-sync in
-          # OB1_PASSES: sleep is held by the coordinator while the file holds
-          # no OB1_WORKER_KEY, as this canary's does not: then up exits 1, said.
+          # current. The canary's env file is given OB1_PASSES=sleep,board-sync
+          # below: sleep is held by the coordinator while the file holds no
+          # OB1_WORKER_KEY, as this canary's does not: then up exits 1, said.
           cq "INSERT INTO ob1_config (key, value) VALUES ('ci_canary_only', 'kept') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
           # SMD-3312 review pass 2: LINEAR_API_KEY on two lines (compose reads
           # the last) is refused before anything changes, the coordinator

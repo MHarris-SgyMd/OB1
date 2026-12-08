@@ -1258,8 +1258,8 @@ carried to `index.ts`, reaches no server now: no header carries it to the REST
 core (`rest-client/README.md`), and `/mcp` has refused it since PR 5b. Mint
 its client a new key (`keygen.ts`) and drop the old one from
 `MCP_ACCESS_KEYS`. `canary.sh down` removes a canary's old `server` container
-(its `--remove-orphans`). **Rolling back** to a release from before it is the old
-`compose.yaml`, which builds and runs `server` again.
+(its `--remove-orphans`). **Rolling back** to a release from before it is
+the old `compose.yaml`, which builds and runs `server` again.
 
 **Upgrading a stack from before SMD-2583's forwarder** is one plain `compose
 up -d` (with its `-f` files and profiles): compose recreates the proxy without
@@ -4337,15 +4337,15 @@ in-place migration would keep as the canary's. `--no-refresh` is still
 accepted: it keeps, as a plain `up` does, and is refused on a canary with no
 database to keep (no volume, changing nothing; or one whose database holds
 no relations), where a plain `up` would stand one up. Either form
-builds its images while the canary serves, then stops its writers before its
-Postgres is touched, its servers and its coordinator (SMD-3476). Once the smoke
-has passed it recreates the coordinator on the new build, running the passes
-its env file's `OB1_PASSES` names (the canary's own, never stable's), board-sync
-as step 5 below says; a `sleep` or `workers` pass with no `OB1_WORKER_KEY` in
-the file is held, and `up` says so and exits 1. A run that fails after the stop says what it left
-stopped and how to go on. A running writer of another profile (the import
-runner, the database monitor) is refused before anything changes: stop it
-first.
+builds its images while the canary serves, then, before its Postgres is
+touched, stops its writers: its servers and its coordinator (SMD-3476). Once
+the smoke has passed it recreates the coordinator on the new build, running
+the passes its env file's `OB1_PASSES` names (the canary's own, never
+stable's), board-sync as step 5 below says; a `sleep` or `workers` pass with
+no `OB1_WORKER_KEY` in the file is held, and `up` says so and exits 1. A run
+that fails after the stop says what it left stopped and how to go on. A
+running writer of another profile (the import runner, the database monitor)
+is refused before anything changes: stop it first.
 
 The canary is `compose.yaml` again under the project `<stable>-canary` (SMD-2873):
 `open-brain-canary` beside the default stable, `ob1b-canary` beside a brain whose
@@ -4678,8 +4678,9 @@ stable is redeployed:
 own networks. It
 deregisters the connector only when `claude` has it at user scope and at a
 URL of the canary's: one of its ports on loopback (`127.0.0.1`,
-`localhost`), with any path and any `?key=`. A connector at stable's own
-`/mcp`, or at `/canary/mcp` on stable's origin, is never the canary's. An
+`localhost`), with any path and any `?key=`. A connector on stable's port
+at `127.0.0.1` or `localhost`, whatever its path (stable's own `/mcp`, or
+`/canary/mcp`), is never the canary's, and `down` names it as stable's. An
 `up` that moves the canary to another port without `--connect` leaves the
 connector where it was, and says how to move it: that old port is no longer
 the canary's from the next run, so remove the connector first, then
@@ -4688,9 +4689,8 @@ One at the root of the canary's port, the URL from before `/mcp`, is one
 the canary no longer answers since v2.0.0, when the root became the proxy's
 404 (SMD-2532); `up` says so, and `--connect` moves it to `/mcp`.
 The canary's ports are `--port`, its env file's `SERVER_PORT`, and the one
-its forwarder publishes, read from the
-container running or stopped (a reboot can leave it stopped: "After a
-reboot" above).
+its forwarder publishes, read from the container running or stopped (a
+reboot can leave it stopped: "After a reboot" above).
 `claude mcp get` shows the
 entry that wins for the current directory, so a local entry by the name
 hides a user one behind it. One by that name anywhere else, or in local or
