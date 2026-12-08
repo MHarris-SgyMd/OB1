@@ -3651,6 +3651,10 @@ jobs:
       #   file naming stable's port, and --port naming stable's;
       # - an empty --port, and a --stable-project no compose project could
       #   be named (a blank one would match every project's containers);
+      # - a stable env file compose cannot read, and a canary one at `down`
+      #   (broken, or holding a value compose.yaml cannot use), each refused
+      #   naming the command that shows compose's reason, never with
+      #   compose's words (SMD-3033);
       # - a port a container holds and one a host process listens on;
       # - a stable stamped or marked as a copy;
       # - a provider only stable's network has;
@@ -3717,6 +3721,27 @@ jobs:
           [ "$(names --env-file /tmp/ob1x.env --stable-project ob1y)" = "stable ob1y|canary ob1y-canary|connector ob1y-canary|env file /tmp/.env.ob1y-canary.local|" ] || { echo "--stable-project does not name the canary" >&2; exit 1; }
           [ "$(names)" = "stable open-brain|canary open-brain-canary|connector open-brain-canary|env file $PWD/.env.canary.local|" ] || { names >&2; echo "the default stable's canary is not open-brain-canary on .env.canary.local" >&2; exit 1; }
           rm -f /tmp/ob1x.env
+          # SMD-3033: an env file compose cannot read (an unterminated quote
+          # around a throwaway value on its POSTGRES_PASSWORD line) is refused
+          # naming the command that shows compose's reason, and none of
+          # compose's words, which quote the value, reach the output. So is a
+          # `down` whose canary env file compose cannot read, before any
+          # compose call that would show them.
+          BROKEN_VALUE="ci-smd3033-throwaway-$(openssl rand -hex 8)"
+          (umask 077 && printf 'POSTGRES_PASSWORD="%s\n' "$BROKEN_VALUE" > /tmp/ob1-broken.env)
+          refused "could not read stable's project from /tmp/ob1-broken.env through compose; name it with --stable-project, or run" --env-file /tmp/ob1-broken.env names
+          grep -F 'compose --env-file /tmp/ob1-broken.env -f ' /tmp/canary-refused.out | grep -F 'config --quiet` to see compose' || { cat /tmp/canary-refused.out >&2; echo "the refusal does not name the config --quiet command" >&2; exit 1; }
+          if grep -qF "$BROKEN_VALUE" /tmp/canary-refused.out; then echo "canary.sh printed a value of the env file compose could not read" >&2; exit 1; fi
+          refused "could not read /tmp/ob1-broken.env through compose, so down cannot run: run" --canary-env-file /tmp/ob1-broken.env down
+          grep -F 'compose -p open-brain-canary --env-file /tmp/ob1-broken.env -f ' /tmp/canary-refused.out || { cat /tmp/canary-refused.out >&2; echo "down's refusal does not name the canary's config --quiet command" >&2; exit 1; }
+          if grep -qF "$BROKEN_VALUE" /tmp/canary-refused.out; then echo "canary.sh down printed a value of the canary env file compose could not read" >&2; exit 1; fi
+          # …and one that parses but that compose.yaml's rendering quotes: a
+          # shm_size compose cannot read, in a file that sets the required
+          # settings, so that compose gets as far as the shm_size.
+          (umask 077 && printf 'POSTGRES_PASSWORD=ci-throwaway-pw\nMCP_ACCESS_KEYS=ci:write:%s\nPOSTGRES_SHM_SIZE=%s\n' "$(openssl rand -hex 32)" "$BROKEN_VALUE" > /tmp/ob1-broken.env)
+          refused "could not read /tmp/ob1-broken.env through compose, so down cannot run: run" --canary-env-file /tmp/ob1-broken.env down
+          if grep -qF "$BROKEN_VALUE" /tmp/canary-refused.out; then echo "canary.sh down printed a value of the canary env file that compose.yaml's rendering quotes" >&2; exit 1; fi
+          rm -f /tmp/ob1-broken.env
           refused "is a canary's" up --stable-project open-brain-canary
           # The image the stack already pulled holds the port as well as any.
           docker run -d --name ob1-port-squat -p 127.0.0.1:8011:5432 -e POSTGRES_PASSWORD=squat pgvector/pgvector:0.8.6-pg16

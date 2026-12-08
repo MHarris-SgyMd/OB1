@@ -4352,9 +4352,21 @@ The canary is `compose.yaml` again under the project `<stable>-canary` (SMD-2873
 env file names `COMPOSE_PROJECT_NAME=ob1b`. Stable's project is the one its env
 file names, as compose reads it, unless `--stable-project` names another.
 `canary.sh names` prints stable's project, the canary's, the connector and the
-canary's env file, and changes nothing. The read sees `COMPOSE_PROJECT_NAME`
-(the env file's, or the shell's, which wins); a stable brought up with `-p`, or
-with a `COMPOSE_FILE` overlay carrying a `name:` of its own, needs
+canary's env file, and changes nothing. A read compose fails is refused
+without compose's words, which can quote a value of the file, a password among
+them (SMD-3033): the refusal names the `compose --env-file … config --quiet`
+command that shows them in your own terminal, as `tier.sh`'s does. So does
+`up`'s read of the canary's configuration, and so does `down`, which first
+renders the canary's `compose.yaml`, so a value in the file that compose
+cannot use (a `POSTGRES_SHM_SIZE`, an `OB1_STOP_GRACE`) is refused without
+being quoted. Such a file is refused even where compose would still have gone
+down, falling back to the project the file names. That fallback ignores `-p`,
+so `down` also names the canary's project in its own shell, which compose
+takes over the file's, and the fallback lands on the canary. The read of
+stable's project sees
+`COMPOSE_PROJECT_NAME` (the env file's, or the shell's, which wins); a stable
+brought up with `-p`, or with a `COMPOSE_FILE` overlay carrying a `name:` of
+its own, needs
 `--stable-project`. A canary stood beside such a stable before SMD-2873 is
 `open-brain-canary`, whatever `--stable-project` said: take it down first with
 `--stable-project open-brain down`, since the next `up` stands `<stable>-canary`
@@ -4711,8 +4723,10 @@ On every PR, the deploy-stack-brains CI job runs `canary.sh` beside its stack, i
 two steps. The first is every refusal above, each with exit 2 and nothing
 started, stamped or registered: no port, a canary file naming stable's port,
 stable's port given, an empty `--port`, a `--stable-project` no project
-could be named, and a connector left at `/canary/mcp` among them. The second
-is the canary's life, in four `up`s:
+could be named, a stable env file compose cannot read and a canary one at
+`down` (the value compose's error would quote printed nowhere), and a connector
+left at `/canary/mcp` among them. The second is the canary's life, in four
+`up`s:
 - `up --port 8011 --connect` over a stable carrying the protective mark
   `stable`. The canary must answer at `127.0.0.1:8011/mcp` with tier
   `canary` and OAuth not configured, its env file must hold its own port,
