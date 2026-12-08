@@ -4685,10 +4685,12 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
       return Response.json({ ok: true });
     }
     // A capture the brain refuses, as an embedding provider's refusal would (review pass 2's page-before-store case).
+    // An empty window: this database holds future-dated thoughts, which every window reaches, so the window's list is answered empty here.
+    if (emptyWindow && url.startsWith(`${API}/v1/thoughts?`) && !new URL(url).searchParams.has("actor")) return Response.json({ thoughts: [] });
     if (captureRefused && url === `${API}/v1/thoughts` && (input instanceof Request ? input.method : init?.method ?? "GET") === "POST") return Response.json({ code: "STORE_UNAVAILABLE", retryable: true }, { status: 503 });
     return before(input as RequestInfo, init);
   }) as typeof fetch;
-  let slackRefuses = false, captureRefused = false;
+  let slackRefuses = false, captureRefused = false, emptyWindow = false;
   const audit = async (body: Record<string, unknown> | string, key = ENDPOINT_KEY, method = "POST") => {
     const r = await auditor.fetch(new Request("http://auditor.test/", { method, headers: { "x-brain-key": key, "content-type": "application/json" }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}) }));
     const text = await r.text();
@@ -4782,6 +4784,16 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     answer = { findings: [{ severity: "moderate", category: "gap", rule_violated: null, thought_ids: [priorId], description: "names a prior report", suggested_remediation: "none" }], slack_summary: "" };
     const outside = await audit({ days: 30, dry_run: true });
     assert(outside.status === 200 && outside.body.finding_count === 0, `a finding whose only ids are outside the corpus is dropped (${outside.status} ${String(outside.body.finding_count)})`);
+    // An empty window: a baseline report stored, the model not asked, chained to the last report (review pass 2: untested).
+    const askedBeforeEmpty = asked.length;
+    emptyWindow = true;
+    const empty = await audit({ days: 30 });
+    emptyWindow = false;
+    const emptyMeta = empty.status === 200 ? await metaOf(String(empty.body.stored_id)) : {};
+    const emptyText = empty.status === 200 ? ((await rest("GET", `/v1/thoughts/${String(empty.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "" : "";
+    assert(empty.status === 200 && empty.body.baseline === true && empty.body.finding_count === 0 && UUID_RE.test(String(empty.body.stored_id)) && asked.length === askedBeforeEmpty
+        && emptyMeta.kind === "audit_report" && emptyMeta.audit_thought_count === 0 && UUID_RE.test(String(emptyMeta.previous_audit_id)) && /Audit skipped LLM call/.test(emptyText),
+      `an empty window stores a baseline report chained to the last, the model not asked (${empty.status} ${JSON.stringify(empty.body).slice(0, 140)}; ${JSON.stringify(emptyMeta).slice(0, 140)})`);
 
     // Inputs the auditor refuses in its own words, and a prior_audit_count of 0 reads one as get_recent_audit_reports did.
     const noDays = await audit({ days: 0 });
