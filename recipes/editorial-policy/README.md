@@ -121,7 +121,7 @@ Keep one key for the auditor. Its reports are that key's own thoughts, and it fi
 
 **The brain's egress policy applies to the report's capture.** Under the default `deny`, with a model endpoint that isn't on the brain's machine, the report is stored without a vector or tags until a term lets the key's captures out: `OB1_EGRESS_ALLOW=actor:auditor` ([SETUP.md](../../SETUP.md)). The audit itself still succeeds. The auditor's own model call is outside the brain's gate: it sends the window's thoughts, up to 300 characters each, to OpenRouter. Don't run it on a brain whose thoughts must not leave it.
 
-**The extractor reads the report too.** A report is tagged like any capture, and the brain may propose open items from its remediation lines, opened by the auditor's key.
+**The extractor reads the report too.** A report is tagged like any capture, and the brain may propose open items from its remediation lines, opened by the auditor's key, again each week while a finding persists. SMD-4933 will let a capture opt out of proposing items.
 
 > **Upgrading from the shim-based auditor.**
 > 1. Mint the brain key above, and turn `/api` on (Prerequisites).
