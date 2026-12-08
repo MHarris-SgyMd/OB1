@@ -247,11 +247,13 @@ function* matchesOf(input, re) {
  * gives up on a search after a budget of backtracking steps and reports no match, with no error, and one search spends
  * that budget over every place it tries. The `credential assignment` rule's guard spends it on a value of dotted words,
  * which it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one
- * long dotted value, was missed and sent, and after 406 KiB of `OB1_API_KEY=` lines of one, a name the rule reads from
- * two starts (review pass 2). No other rule missed a key after 4 MB of any of 690 near-misses. A window is
- * SEARCH_WINDOW characters where a match may start, read with SEARCH_LEAD characters before it for the rules'
- * lookbehinds and SEARCH_TAIL after it for their lookaheads: 84 KiB, about a fifth of the shortest text that spent the
- * budget.
+ * long dotted value, was missed and sent, and after 376 KiB of `OB1_API_KEY=` lines of one, a name the rule reads from
+ * two starts (review passes 2 and 3). One other rule spends it only on a shape made to (`password assignment`, a getter
+ * whose default is the hook's own marker, from 515 KB); no other missed a key after 4 MB of any of 690 near-misses. The
+ * budget counts steps, but differs by platform: Linux's is about a tenth smaller than macOS's. A window is SEARCH_WINDOW
+ * characters where a match may start, read with SEARCH_LEAD characters before it for the rules' lookbehinds and
+ * SEARCH_TAIL after it for their lookaheads: 84 KiB, which goes four times or more into the shortest text that spent the
+ * budget on either.
  */
 export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
 

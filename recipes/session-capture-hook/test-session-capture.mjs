@@ -1046,8 +1046,8 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one long
   // dotted value, was missed and sent. A search that finds nothing in a long text now searches it again a window at a time
   // (searchFrom). The key is one only the hook's rule reads: db/sensitivity.ts's own wants `token` as a word. The
-  // densest shape found is a name the rule reads from two starts before a value of 78 dotted letters: one search of
-  // `OB1_API_KEY=` lines misses after 406 KiB (review pass 2), and a window reads 84 KiB.
+  // densest shape found is a name the rule reads from two starts before a long dotted value: one search of
+  // `OB1_API_KEY=` lines misses after 376 KiB on macOS (review passes 2 and 3), and a window reads 84 KiB.
   const { searchFrom, SEARCH_WINDOW, SEARCH_LEAD, SEARCH_TAIL } = await import(join(HERE, "lib", "secrets.mjs"));
   const key4714 = "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO", marker4714 = "[redacted:credential assignment]";
   const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
@@ -1056,14 +1056,20 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
       return { unit: unit.slice(0, 16), ok: f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
     });
   assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
-  // A window's read stays under the budget with room (review pass 2): one search of the credential rule over four
-  // windows' reads of the densest near-miss found reaches the key after them, where one over 600 KB of it does not.
-  const credential4714 = SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1], dense4714 = `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`;
-  const room4714 = [4 * (SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL), 600_000].map((n) => {
-    const g = new RegExp(credential4714.source, `${credential4714.flags}g`), t = dense4714.repeat(Math.floor(n / dense4714.length)) + key4714 + "\n";
-    return g.exec(t)?.index === t.length - key4714.length - 1;
-  });
-  assert(room4714.join() === "true,false", `one search of the credential rule over four windows' reads of \`OB1_API_KEY=\` and 78 dotted letters, the densest near-miss found, reaches the key after them, and over 600 KB of it does not: a window's read is under a fourth of what spends JSC's budget (SMD-4714) (${room4714})`);
+  // A window's read stays under the budget with room (review passes 2 and 3). The budget is the engine's and differs by
+  // platform (Linux's about a tenth smaller than macOS's, on Bun 1.4.3), so it is measured here: the length of the
+  // densest near-miss found, `OB1_API_KEY=` and 4,000 dotted letters a line, after which one search of the credential
+  // rule misses the key after it, must be three windows' reads or more.
+  const credential4714 = SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1], dense4714 = `OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`;
+  const hides4714 = (lines) => {
+    const g = new RegExp(credential4714.source, `${credential4714.flags}g`), t = dense4714.repeat(lines) + key4714 + "\n";
+    return g.exec(t)?.index !== t.length - key4714.length - 1;
+  };
+  let fits4714 = 1, hides4714At = Math.ceil(2e6 / dense4714.length);
+  const spends4714 = !hides4714(fits4714) && hides4714(hides4714At);
+  if (spends4714) while (hides4714At - fits4714 > 1) { const mid = (fits4714 + hides4714At) >> 1; if (hides4714(mid)) hides4714At = mid; else fits4714 = mid; }
+  const floor4714 = hides4714At * dense4714.length, reads4714 = floor4714 / (SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL);
+  assert(spends4714 && reads4714 >= 3, `one search of the credential rule over \`OB1_API_KEY=\` and 4,000 dotted letters a line, the densest near-miss found, misses the key after it only past three windows' reads, measured on this platform (SMD-4714) (${spends4714 ? `${floor4714} characters, ${reads4714.toFixed(2)} reads` : "no miss by 2 MB, or one at the first line"})`);
   // A search that finds a match finds the one it always did: the whole text is searched first, as before, and a spent
   // budget only hides a match. Searched a window at a time first, SMD-4713's chain of names was blanked from its last
   // window on, all before it sent. And a match a window finds runs on past it: it is matched again on the whole text.
