@@ -1,11 +1,11 @@
 // The suite's own, a preload: starts a REST core with the keyed /health's deadline shortened (SMD-4715).
 //
-//   OB1_TEST_HEALTH_DEADLINE_MS=1500 bun --preload ./test-short-deadline.ts api.ts
+//   OB1_TEST_HEALTH_DEADLINE_MS=2000 bun --preload ./test-short-deadline.ts api.ts
 //
 // deadlines.ts says `HEALTH_DEADLINE_MS = 2_500`, and nothing an operator sets changes it. test-server.ts's [13d]
 // holds a keyed /health in flight at a child's SIGTERM, against a database that never replies, and reads its answer
-// at that deadline; so it starts that child with the one number changed, and waits a second and a half, not two and
-// a half. The suite's own word, read by this preload and by nothing in the server. If the line is not there to change,
+// at that deadline; so it starts that child with the one number changed, and waits two seconds, not two and a half.
+// The suite's own word, read by this preload and by nothing in the server. If the line is not there to change,
 // or the value is not a whole number of milliseconds, this throws and the child does not start.
 import { plugin } from "bun";
 import { readFileSync } from "node:fs";
