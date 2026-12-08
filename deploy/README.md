@@ -5434,8 +5434,10 @@ reaches it: `end_listen_streams` ends it, by its caller's name. An order made
 within ten minutes of `auth`'s rebuild can be answered by a stream opened
 again under such a token, and a second order on that name is refused for 20
 minutes. Nothing tells an operator yet that such a stream is held. The MCP
-server is to end such a stream itself once its token has lapsed, which is
-not built (SMD-4493). Nothing yet asks which grants have ended, so no stream
+server is to end such a stream itself once its token has lapsed, where it
+has traded a token that names a grant since the stream was opened: against
+an `auth` that is not rebuilt it ends none. That is not built (SMD-4493).
+Nothing yet asks which grants have ended, so no stream
 is ended for its grant (`../docs/mcp-listen-streams.md`, decision 5).
 
 The server keeps a list of ended grants in its store, each under that digest

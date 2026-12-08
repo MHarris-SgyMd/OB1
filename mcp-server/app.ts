@@ -763,11 +763,6 @@ export function createMcpApp(deps: McpDeps): Hono {
       for (const s of heldStreams) if (s.grant !== undefined) grants.add(s.grant);
       return [...grants];
     };
-    listen.ungranted = () => {
-      let ungranted = 0;
-      for (const s of heldStreams) if (s.ungranted) ungranted++;
-      return ungranted;
-    };
     listen.endGrants = (grants) => {
       // The stop's gate, as `end` has it.
       if (drainEndedNow()) return 0;
@@ -778,6 +773,11 @@ export function createMcpApp(deps: McpDeps): Hono {
         ended++;
       }
       return ended;
+    };
+    listen.ungranted = () => {
+      let ungranted = 0;
+      for (const s of heldStreams) if (s.ungranted) ungranted++;
+      return ungranted;
     };
   }
   /** What the handler is given for one request: no token and no identity of the SDK's, only the function that builds the caller's server. */

@@ -151,6 +151,16 @@ const firstMessage = (text: string): Record<string, unknown> | null => {
   const line = text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
   return line ? JSON.parse(line) : null;
 };
+/** What a listen asks for in the rows: the one thing this server could send. */
+const listenParams = { notifications: { toolsListChanged: true } };
+/** An event stream's messages, one for each `data:` line. */
+const framesOf = (text: string) => text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)) as { method?: string; params?: { notifications?: unknown }; result?: { resultType?: unknown } });
+/** Waits, two seconds at most, for what a row is about to read, and says whether it came. */
+const until = async (ok: () => boolean) => { for (let waited = 0; !ok() && waited < 2_000; waited += 10) await Bun.sleep(10); return ok(); };
+/** A stream's last event with the blank line that ends it, or nothing where its text ends in none: a client reads no event without that line (review pass 1). */
+const lastFrame = (text: string) => (text.endsWith("\n\n") ? text.slice(text.lastIndexOf("event: message")) : "");
+/** The closing frames among a text's whole events, each ended by its blank line. */
+const closings = (text: string) => text.split("\n\n").slice(0, -1).filter((event) => framesOf(event).some((f) => f.result?.resultType === "complete")).length;
 /** An answer's stream, read a while at a time and never past its deadline, so a stream that stays open is said to. */
 const reading = (r: Response) => {
   const reader = r.body!.getReader();
@@ -1026,7 +1036,6 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const text = Promise.race([r.text().then((t) => { endedAt = performance.now(); return t; }, (e: Error) => { endedAt = performance.now(); return `(dropped: ${e.message})`; }), Bun.sleep(deadlineMs).then(() => "(still open)")]);
     return { text, endedAt: () => endedAt };
   };
-  const listenParams = { notifications: { toolsListChanged: true } };
   const capabilityOf = async (e: Awaited<ReturnType<typeof start>>) =>
     ((firstMessage(await (await e.send("server/discover", {}, "read-raw")).text())?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
 
@@ -1829,11 +1838,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
   // An app that holds listen streams: three at most, two under one name, and a stall bound of 200 ms, so a row can outlast it.
   const streams = createListenStreams(true, 3, 2);
   const holding = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: (l) => said.push(l), listen: streams, keepalive: { intervalMs: 20, maxMs: 200 } });
-  const listenParams = { notifications: { toolsListChanged: true } };
   const ask = (key: string, params: unknown = listenParams, opts: RpcOpts = {}) =>
     Promise.race([Promise.resolve(holding.fetch(requestFor("subscriptions/listen", params, key, { modern: true, ...opts }))), Bun.sleep(5_000).then(() => new Response("(never answered)", { status: 599 }))]);
-  const framesOf = (text: string) => text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)) as { method?: string; params?: { notifications?: unknown }; result?: { resultType?: unknown } });
-  const until = async (ok: () => boolean) => { for (let waited = 0; !ok() && waited < 2_000; waited += 10) await Bun.sleep(10); return ok(); };
   /** An answer's text, read under a deadline: a stream held open where an answer in one piece was due is said, and holds the suite up no longer. */
   const textUnder = (r: Response): Promise<string> => Promise.race([r.text().catch((e: Error) => `(unread: ${e.message})`), Bun.sleep(500).then(() => "(still open)")]);
   /** A refusal's body, read under a deadline: a stream held open where a refusal was due is said, and holds the suite up no longer. */
@@ -2240,10 +2246,6 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         const answered = await app.fetch(new Request(made.url, { method: "POST", headers: made.headers, body: JSON.stringify(body) }));
         return Object.assign(reading(answered), { headers: JSON.stringify([...answered.headers]) });
       };
-      /** A stream's last event with the blank line that ends it, or nothing where its text ends in none: a client reads no event without that line (review pass 1). */
-      const lastFrame = (text: string) => (text.endsWith("\n\n") ? text.slice(text.lastIndexOf("event: message")) : "");
-      /** The closing frames among a text's whole events, each ended by its blank line. */
-      const closings = (text: string) => text.split("\n\n").slice(0, -1).filter((event) => framesOf(event).some((f) => f.result?.resultType === "complete")).length;
       const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : 1);
       const LAPTOP = { name: "laptop", digest: hashKey("write-raw") }, CHATGPT = { name: "chatgpt", digest: hashKey("read-raw") };
       // The SDK's own side of each stream made from here, counted: its listen router's teardown closes the stream's
@@ -3612,8 +3614,9 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const grantStop = { cut: false, drainEnded: false };
     const grantStreams = createListenStreams(true, 8, 6);
     const grantApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: (line) => grantWarned.push(line), listen: grantStreams, stop: grantStop });
-    const listenParams = { notifications: { toolsListChanged: true } };
     type Fetching = { fetch: (r: Request) => Response | Promise<Response> };
+    /** The request `askUnder` made last: its record says whether it was refused at its key. */
+    let lastAsked: Request | undefined;
     /** A request at the public resource as a 2026-07-28 client sends it, under a token as a bearer or a key in its header. */
     const askUnder = async (app: Fetching, method: string, params: unknown, cred: { token: string } | { key: string }, change: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m, opts: RpcOpts & { marked?: boolean } = {}) => {
       const made = requestFor(method, params, "token" in cred ? cred.token : cred.key, { modern: true, via: "token" in cred ? "bearer" : "header", ...opts });
@@ -3626,16 +3629,13 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
       lastAsked = new Request(`${ORIGIN}/mcp`, { method: "POST", headers: made.headers, body, signal: opts.signal });
       return app.fetch(lastAsked);
     };
-    /** The request `askUnder` made last: its record says whether it was refused at its key. */
-    let lastAsked: Request | undefined;
     /** A listen so sent, by an id of the row's choosing, its answer read a while at a time. */
     const listenUnder = async (app: Fetching, cred: { token: string } | { key: string }, id: unknown = "listen:0", opts: { marked?: boolean } = {}) => {
       const answered = await askUnder(app, "subscriptions/listen", listenParams, cred, (message) => ({ ...message, id }), opts);
       return Object.assign(reading(answered), { headers: answered.headers, said: JSON.stringify([...answered.headers]) });
     };
-    const until = async (ok: () => boolean) => { for (let waited = 0; !ok() && waited < 2_000; waited += 10) await Bun.sleep(10); return ok(); };
-    const lastFrame = (text: string) => (text.endsWith("\n\n") ? text.slice(text.lastIndexOf("event: message")) : "");
-    const closings = (text: string) => text.split("\n\n").slice(0, -1).filter((event) => event.includes('"resultType":"complete"')).length;
+    /** An answer's headers but its length, in order of name: what a refusal's shape is beside its status and body. */
+    const headersOf = (answered: { headers: Headers }) => [...answered.headers].filter(([name]) => name !== "content-length").sort(([a], [b]) => (a < b ? -1 : 1));
     /** Every run of sixteen characters of a grant's digest: what a row looks for in what the server says. */
     const runsOf = (grant: string) => Array.from({ length: grant.length - 15 }, (_, i) => grant.slice(i, i + 16));
     const NAME = "oauth:operator+connector-w";
@@ -3666,7 +3666,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const heldSaid = JSON.stringify(grantStreams.held());
     assert(grantStreams.count === 6 && same(grantStreams.grants().sort(), [G1, G2].sort()) && grantStreams.ungranted() === 2 && grantStreams.held().every((c) => same(Object.keys(c), ["name", "digest"]))
       && same(grantStreams.held().map((c) => c.name).sort(), ["laptop", NAME]) && grantStreams.held().find((c) => c.name === NAME)?.digest === subjectHash(ISSUER, "operator", "connector-w"),
-      `the grants held streams name, once each: two tokens of one grant name it once, and another grant of the same client, under the same name and digest, is another; the two streams whose tokens named none are counted, a key's is neither (${grantStreams.count} open, ${grantStreams.grants().length} grant(s), ${grantStreams.ungranted()} with none; ${JSON.stringify(grantStreams.held().map((c) => c.name))})`);
+      `the grants held streams name, once each: two tokens of one grant name it once, and another grant of the same client, under the same name and digest, is another; the two streams whose tokens named none are counted, a key's is neither; and the callers the REST core is asked of are each a name and a registry digest, with nothing of a grant (${grantStreams.count} open, ${grantStreams.grants().length} grant(s), ${grantStreams.ungranted()} with none; ${JSON.stringify(grantStreams.held().map((c) => c.name))})`);
     const endsBefore = endsSaid().length;
     const none = [grantStreams.endGrants([]), grantStreams.endGrants([G3]), grantStreams.endGrants([G1.slice(1), `${G1} `, G1.toLowerCase(), NAME, subjectHash(ISSUER, "operator", "connector-w"), "undefined", ""])];
     assert(same(none, [0, 0, 0]) && grantStreams.count === 6 && endsSaid().length === endsBefore && !(await s1.read(50)).ended && !(await sNone.read(50)).ended,
@@ -3677,13 +3677,12 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
       const ended = grantStreams.endGrants([G3, G1]);
       return { ended, places: grantStreams.count, grants: grantStreams.grants(), unsaid: grantStreams.unsaid(), again: grantStreams.endGrants([G1]) };
     });
-    const [ended, placesAtOnce] = [atOnce.ended, atOnce.places];
     const [e1, e1Again] = [await s1.read(500), await s1Again.read(500)];
     const others = [await s2.read(60), await sNone.read(20), await sBad.read(20), await sKey.read(20)];
     const saidOf = endsSaid().slice(endsBefore);
-    assert(ended === 2 && placesAtOnce === 4 && e1.ended && e1Again.ended && closings(e1.text) === 1 && closings(e1Again.text) === 1 && lastFrame(e1.text).includes('"id":"listen:0"') && lastFrame(e1Again.text).includes('"id":7')
+    assert(atOnce.ended === 2 && atOnce.places === 4 && e1.ended && e1Again.ended && closings(e1.text) === 1 && closings(e1Again.text) === 1 && lastFrame(e1.text).includes('"id":"listen:0"') && lastFrame(e1Again.text).includes('"id":7')
       && e1.text === lastFrame(e1.text) && e1Again.text === lastFrame(e1Again.text) && same(atOnce.grants, [G2]) && atOnce.unsaid === 4 && atOnce.again === 0,
-      `a grant named second of two has its streams ended, the two tokens' both: each is sent one closing frame, with its own request's id, and nothing else, and ended, its place given back as it is ended; in that same turn the grant is named no longer, its ends are said, and ending it again ends nothing (${ended} ended, ${placesAtOnce} open at once, ${closings(e1.text)} and ${closings(e1Again.text)} closing frame(s); ${JSON.stringify([atOnce.grants.length, atOnce.unsaid, atOnce.again])})`);
+      `a grant named second of two has its streams ended, the two tokens' both: each is sent one closing frame, with its own request's id, and nothing else, and ended, its place given back as it is ended; in that same turn the grant is named no longer, its ends are said, and ending it again ends nothing (${atOnce.ended} ended, ${atOnce.places} open at once, ${closings(e1.text)} and ${closings(e1Again.text)} closing frame(s); ${JSON.stringify([atOnce.grants.length, atOnce.unsaid, atOnce.again])})`);
     assert(saidOf.length === 2 && saidOf.every((l) => l.end === "grant_ended" && l.agent === NAME && typeof l.held_ms === "number" && Object.keys(l).every((k) => ["ts", "door", "event", "agent", "end", "held_ms", "trace"].includes(k))),
       `…each end recorded \`grant_ended\`, under the caller's name, with a time held and nothing more (${JSON.stringify(saidOf.map((l) => [l.end, l.agent]))})`);
     assert(others.every((o) => !o.ended && o.text === "") && same(grantStreams.grants(), [G2]) && grantStreams.ungranted() === 2 && grantStreams.unsaid() === 4,
@@ -3775,8 +3774,6 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const pastBound = refusedIn((await pastBoundListen.read(500)).text);
     const listedAtBound = refusedIn((await (await quietly(() => listenUnder(refusing, { token: g1 }, "listen:3"))).read(500)).text);
     const codesSaid = lines.slice(linesBefore).filter((l) => l.outcome === "refused").map((l) => l.code);
-    /** An answer's headers but its length, in order of name: what a refusal's shape is beside its status and body. */
-    const headersOf = (answered: { headers: Headers }) => [...answered.headers].filter(([name]) => name !== "content-length").sort(([a], [b]) => (a < b ? -1 : 1));
     assert(same(refusedMore, [-32001, -32001, -32001]) && atBound === 2 && pastBound.error?.code === -32603 && listedAtBound.error?.code === -32001
       && same(codesSaid, ["LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_CALLER_FULL", "LISTEN_GRANT_ENDED"])
       && same(headersOf(refusedListen), headersOf(pastBoundListen)) && headersOf(refusedListen).length > 0,
@@ -3899,22 +3896,22 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     // second asking on: a request the handler refuses in its own words, its header naming the listen and its body
     // another method, is asked of once, and answered as the handler answers it; and a listen whose first asking
     // ends the stop's drain is refused at its second all the same, where endGrants would end nothing.
-    const aloneStop = { cut: false, drainEnded: false };
-    let [askedAlone, drainAtFirst] = [0, false];
+    const onceStop = { cut: false, drainEnded: false };
+    let [askedOnce, drainAtFirst] = [0, false];
     const onceStreams = createListenStreams(true, 4, 2);
     onceStreams.listed = (grant) => {
-      if (drainAtFirst && askedAlone === 0) aloneStop.drainEnded = true;
-      return grant === G1 && ++askedAlone > 1;
+      if (drainAtFirst && askedOnce === 0) onceStop.drainEnded = true;
+      return grant === G1 && ++askedOnce > 1;
     };
-    const onceApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: onceStreams, stop: aloneStop });
+    const onceApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: onceStreams, stop: onceStop });
     const handlers = await askUnder(onceApp, "subscriptions/listen", listenParams, { token: g1 }, (message) => ({ ...message, method: "tools/list" }));
     const handlersBody = refusedIn(await handlers.text());
-    const handlersAt = [handlers.status, askedAlone, onceStreams.count];
-    [askedAlone, drainAtFirst] = [0, true];
+    const handlersAt = [handlers.status, askedOnce, onceStreams.count];
+    [askedOnce, drainAtFirst] = [0, true];
     const atDrain = await listenUnder(onceApp, { token: g1 }, "listen:at-the-drain");
     const atDrainBody = refusedIn((await atDrain.read(500)).text);
-    const atDrainAt = [aloneStop.drainEnded, askedAlone, onceStreams.count, onceStreams.endGrants([G1])];
-    aloneStop.drainEnded = false;
+    const atDrainAt = [onceStop.drainEnded, askedOnce, onceStreams.count, onceStreams.endGrants([G1])];
+    onceStop.drainEnded = false;
     await atDrain.close();
     await until(() => onceStreams.count === 0);
     assert(same(handlersAt, [400, 1, 0]) && handlersBody.error?.code !== -32001 && typeof handlersBody.error?.code === "number"
