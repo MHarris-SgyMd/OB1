@@ -92,8 +92,19 @@ function brain(): { call: (name: string, input: Record<string, unknown>) => Prom
   } catch {
     throw new Error("BRAIN_URL is not a usable URL (not shown): an http or https origin, or an origin and a path, with no query, fragment or credentials");
   }
-  return { call: (name, input) => rest.call(name as never, input as never, { key }) };
+  return {
+    call: async (name, input) => {
+      try {
+        return await rest.call(name as never, input as never, { key });
+      } catch (e) {
+        throw new BrainUnreachable(`${name}: the brain's REST core at BRAIN_URL (not shown) did not answer (${(e as Error).name})`);
+      }
+    },
+  };
 }
+
+/** A call that got no answer — the core away, refused, the timeout — after which a capture may or may not have landed. */
+class BrainUnreachable extends Error {}
 
 /** A refusal's words for an error: its status, code and problem, never a key. */
 const refused = (what: string, a: Answer) => {
@@ -147,12 +158,12 @@ interface AuditResult {
 // ── Data fetching ────────────────────────────────────────────────────────
 type Brain = ReturnType<typeof brain>;
 
-/** The key this run calls with, by its name: whose thoughts its own reports are. */
-async function whoAmI(b: Brain): Promise<string> {
+/** The key this run calls with: its name, whose thoughts its own reports are, and its scope. */
+async function whoAmI(b: Brain): Promise<{ name: string; scope: string }> {
   const a = await b.call("whoami", {});
-  const name = (a.body as { name?: unknown } | null)?.name;
+  const { name, scope } = (a.body ?? {}) as { name?: unknown; scope?: unknown };
   if (!a.ok || typeof name !== "string") throw refused("whoami", a);
-  return name;
+  return { name, scope: typeof scope === "string" ? scope : "unknown" };
 }
 
 /** A report this auditor's key wrote: kind audit_report, written through the key of this name. */
@@ -182,14 +193,24 @@ async function listPages(b: Brain, input: Record<string, unknown>, pages: number
   return { thoughts, whole: false };
 }
 
-/** The window's newest `corpusMax()` thoughts, oldest first for the prompt; `readFrom` the oldest read when the window held more. */
+/** How many pages of 1,000 one audit reads at most, the thoughts it leaves out included: a day of imported fragments is read past. */
+const CORPUS_PAGES_MAX = 50;
+
+/**
+ * The window's newest `corpusMax()` thoughts the audit keeps, oldest first for the prompt; `readFrom` the oldest
+ * thought read when the window held more than it audits (review pass 2: the cap counted the thoughts left out, so a
+ * thousand fresh fragments emptied the audit).
+ */
 async function fetchAuditCorpus(b: Brain, days: number, me: string): Promise<{ corpus: Thought[]; readFrom: string | null }> {
   const max = corpusMax();
-  const page = Math.min(max, 1000);
-  const { thoughts, whole } = await listPages(b, { days, sort: "newest", limit: page }, Math.ceil(max / page), (got) => got.length >= max);
-  const read = thoughts.slice(0, max);
-  const cut = !whole || thoughts.length > max;
-  return { corpus: read.filter((t) => !leftOut(t, me)).reverse(), readFrom: cut ? (read.at(-1)?.created_at ?? null) : null };
+  const kept = (got: Thought[]) => got.filter((t) => !leftOut(t, me));
+  const { thoughts, whole } = await listPages(b, { days, sort: "newest", limit: 1000 }, CORPUS_PAGES_MAX, (got) => kept(got).length >= max);
+  const keep = kept(thoughts);
+  const corpus = keep.slice(0, max);
+  const cut = !whole || keep.length > max;
+  // The oldest thought audited, or, with none kept, the oldest read.
+  const oldest = corpus.at(-1) ?? thoughts.at(-1);
+  return { corpus: [...corpus].reverse(), readFrom: cut ? (oldest?.created_at ?? null) : null };
 }
 
 /** This key's last `limit` reports, the newest first: its own thoughts of kind audit_report (list_thoughts' actor filter). */
@@ -337,7 +358,7 @@ function buildUserMessage(
     : "(no prior audit reports — this is the baseline run)";
 
   return `Audit window: last ${windowDays} days
-Corpus size: ${corpus.length} thoughts (excluding fragments, digests, dossiers, and prior audit reports)
+Corpus size: ${corpus.length} thoughts (excluding fragments, digests, dossiers, and this auditor's own earlier reports)
 
 # Recent thoughts (chronological)
 ${corpusBlock || "(empty corpus)"}
@@ -355,6 +376,7 @@ const storable = (s: string) => s.replace(/\u0000/g, "").replace(/[\uD800-\uDBFF
 async function callAuditor(
   systemPrompt: string,
   userMessage: string,
+  corpusIds: ReadonlySet<string>,
 ): Promise<{ findings: Finding[]; slack_summary: string }> {
   const r = await fetch(`${OPENROUTER_BASE}/chat/completions`, {
     method: "POST",
@@ -437,10 +459,10 @@ async function callAuditor(
       continue;
     }
 
-    // Filter thought_ids to only well-formed UUIDs. The LLM occasionally
-    // truncates or hallucinates IDs; bad IDs break the suggested_remediation.
+    // Filter thought_ids to well-formed UUIDs of thoughts in the corpus. The LLM occasionally
+    // truncates or hallucinates IDs, or names a prior report's; bad IDs break the suggested_remediation.
     const validIds = f.thought_ids.filter(
-      (x: unknown) => typeof x === "string" && UUID_RE.test(x),
+      (x: unknown) => typeof x === "string" && UUID_RE.test(x) && corpusIds.has(x.toLowerCase()),
     );
     const hadIds = f.thought_ids.length > 0;
     if (hadIds && validIds.length === 0) {
@@ -606,41 +628,57 @@ const handler = async (req: Request): Promise<Response> => {
       return new Response("unauthorized", { status: 401 });
     }
 
-    const body = req.method === "POST"
-      ? await req.json().catch(() => ({}))
-      : {};
-
-    // list_thoughts takes more than 0 and at most 365,000 days: refused here in the auditor's words (review pass 1).
-    const days: number = body.days === undefined ? 30 : body.days;
-    if (typeof days !== "number" || !Number.isFinite(days) || days <= 0 || days > 365_000) {
-      return new Response(JSON.stringify({ ok: false, error: "days must be a number of days, more than 0 and at most 365000" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    // POST alone, and a body that is a JSON object or nothing: a GET, or a body with a typo, ran a real audit that stored
+    // and paged until review pass 2.
+    if (req.method !== "POST") return reply(405, { error: "POST only: the schedule's body, or none for the defaults" });
+    const raw = await req.text();
+    let body: Record<string, unknown> = {};
+    if (raw.trim()) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); } catch { parsed = undefined; }
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return reply(400, { error: "the body must be a JSON object, or empty" });
+      body = parsed as Record<string, unknown>;
     }
-    const postSlackFlag: boolean = body.post_to_slack ?? true;
-    const dryRun: boolean = body.dry_run ?? false;
+    // list_thoughts takes more than 0 and at most 365,000 days: refused here in the auditor's words (review pass 1).
+    const days = body.days === undefined ? 30 : body.days;
+    if (typeof days !== "number" || !Number.isFinite(days) || days <= 0 || days > 365_000) {
+      return reply(400, { error: "days must be a number of days, more than 0 and at most 365000" });
+    }
+    for (const flag of ["post_to_slack", "dry_run"] as const) {
+      if (body[flag] !== undefined && typeof body[flag] !== "boolean") return reply(400, { error: `${flag} must be true or false` });
+    }
+    if (body.prior_audit_count !== undefined && (typeof body.prior_audit_count !== "number" || !Number.isFinite(body.prior_audit_count))) {
+      return reply(400, { error: "prior_audit_count must be a number" });
+    }
+    const postSlackFlag = body.post_to_slack !== false;
+    const dryRun = body.dry_run === true;
     // An audit stores a report and may post to Slack. A read-scoped key may
     // preview — dry_run does neither — and nothing more.
     if (!canWrite(principal) && !dryRun) {
       return new Response("forbidden: this key is read-scoped; only dry_run is allowed", { status: 403 });
     }
     // At least one, as get_recent_audit_reports read (GREATEST(p_limit, 1)), and at most 20.
-    const priorAuditCount: number = Number.isFinite(body.prior_audit_count)
-      ? Math.min(20, Math.max(1, Math.floor(body.prior_audit_count)))
-      : 4;
+    const priorAuditCount = typeof body.prior_audit_count === "number" ? Math.min(20, Math.max(1, Math.floor(body.prior_audit_count))) : 4;
 
     const b = brain();
     const me = await whoAmI(b);
-    const { corpus, readFrom } = await fetchAuditCorpus(b, days, me);
-    if (readFrom) console.warn(`auditor read the window's newest ${corpusMax()} thoughts, back to ${readFrom}; the older are not audited this run (AUDITOR_CORPUS_MAX)`);
-    const priorAudits = await fetchPriorAudits(b, priorAuditCount, me);
+    // A brain key that cannot write would pay the model and page Slack, then fail the store, every run (review pass 2).
+    if (!dryRun && me.scope !== "write") {
+      return reply(500, { dry_run: dryRun, error: `BRAIN_KEY is ${me.scope}-scoped: a real run stores its report through capture_thought, which needs a write key (only dry_run is allowed)` });
+    }
+    const { corpus, readFrom } = await fetchAuditCorpus(b, days, me.name);
+    if (readFrom) console.warn(`auditor audits the window's newest ${corpus.length} thoughts, back to ${readFrom}; the older are not audited this run (AUDITOR_CORPUS_MAX)`);
+    const priorAudits = await fetchPriorAudits(b, priorAuditCount, me.name);
 
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
     const now = new Date().toISOString();
 
+    let result: AuditResult;
     if (corpus.length === 0) {
-      // Empty window — produce an explicit baseline-style audit.
-      const baselineResult: AuditResult = {
+      // Empty window — produce an explicit baseline-style audit, the model not asked.
+      result = {
         audit_window: { start: since, end: now, thought_count: 0 },
-        read_from: null,
+        read_from: readFrom,
         previous_audit_id: priorAudits[0]?.id ?? null,
         policy_version: POLICY_VERSION,
         findings: [],
@@ -648,95 +686,71 @@ const handler = async (req: Request): Promise<Response> => {
         baseline_note:
           "No synthesizable thoughts in window. Audit skipped LLM call; storing empty report for time-series continuity (R8.3).",
       };
-      let storedId: string | null = null;
-      if (!dryRun) storedId = await storeAuditReport(b, baselineResult);
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          stored_id: storedId,
-          finding_count: 0,
-          posted_to_slack: false,
-          baseline: true,
-        }),
-        { headers: { "Content-Type": "application/json" } },
-      );
+    } else {
+      const { findings, slack_summary } = await callAuditor(buildSystemPrompt(), buildUserMessage(corpus, priorAudits, days), new Set(corpus.map((c) => c.id.toLowerCase())));
+      result = {
+        audit_window: { start: since, end: now, thought_count: corpus.length },
+        read_from: readFrom,
+        previous_audit_id: priorAudits[0]?.id ?? null,
+        policy_version: POLICY_VERSION,
+        findings,
+        slack_summary,
+        baseline_note:
+          priorAudits.length === 0
+            ? "First audit run — no prior audits to chain against. This becomes the baseline."
+            : null,
+      };
     }
-
-    const systemPrompt = buildSystemPrompt();
-    const userMessage = buildUserMessage(corpus, priorAudits, days);
-    const { findings, slack_summary } = await callAuditor(
-      systemPrompt,
-      userMessage,
-    );
-
-    const result: AuditResult = {
-      audit_window: { start: since, end: now, thought_count: corpus.length },
-      read_from: readFrom,
-      previous_audit_id: priorAudits[0]?.id ?? null,
-      policy_version: POLICY_VERSION,
-      findings,
-      slack_summary,
-      baseline_note:
-        priorAudits.length === 0
-          ? "First audit run — no prior audits to chain against. This becomes the baseline."
-          : null,
+    const counts = {
+      finding_count: result.findings.length,
+      critical_count: result.findings.filter((f) => f.severity === "critical").length,
+      moderate_count: result.findings.filter((f) => f.severity === "moderate").length,
+      minor_count: result.findings.filter((f) => f.severity === "minor").length,
+      ...(corpus.length === 0 ? { baseline: true } : {}),
+      dry_run: dryRun,
     };
-
-    const criticalCount = findings.filter((f) => f.severity === "critical").length;
     // A boolean: the answer's posted_to_slack was the summary's text until SMD-3320 PR 3's suite read it.
-    const shouldPostSlack =
-      Boolean(postSlackFlag && !dryRun && criticalCount > 0 && slack_summary.trim());
+    const shouldPostSlack = Boolean(postSlackFlag && !dryRun && counts.critical_count > 0 && result.slack_summary.trim());
 
     // The page first: the store is a capture, which the brain's embedding provider can refuse, and a critical finding
-    // is paged whatever the store does (review pass 1). Each failure is said in the answer, the other kept.
+    // is paged whatever the store does (review pass 1). Each failure is said in the answer and the log, the other kept.
     let slackError: string | null = null;
     if (shouldPostSlack) {
       try {
-        await postToSlack(SLACK_DIGEST_CHANNEL, slack_summary);
+        await postToSlack(SLACK_DIGEST_CHANNEL, result.slack_summary);
       } catch (e) {
         slackError = (e as Error).message;
+        console.error(`auditor: ${slackError}`);
       }
     }
+    const posted = shouldPostSlack && !slackError;
     let storedId: string | null = null;
     if (!dryRun) {
       try {
         storedId = await storeAuditReport(b, result);
       } catch (e) {
         console.error("auditor error:", e);
-        return new Response(
-          JSON.stringify({ ok: false, error: `${(e as Error).message}: the report was not stored`, posted_to_slack: shouldPostSlack && !slackError, ...(slackError ? { slack_error: slackError } : {}) }),
-          { status: 500, headers: { "Content-Type": "application/json" } },
-        );
+        // No answer at all (the core away, the timeout) may still have stored it: a rerun could store a second.
+        const fate = e instanceof BrainUnreachable ? "the report may not have been stored" : "the report was not stored";
+        return reply(500, { ...counts, posted_to_slack: posted, error: `${(e as Error).message}: ${fate}`, ...(slackError ? { slack_error: slackError } : {}) });
       }
     }
-    if (slackError) {
-      return new Response(
-        JSON.stringify({ ok: false, error: slackError, stored_id: storedId, posted_to_slack: false }),
-        { status: 500, headers: { "Content-Type": "application/json" } },
-      );
-    }
-
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        stored_id: storedId,
-        finding_count: findings.length,
-        critical_count: criticalCount,
-        moderate_count: findings.filter((f) => f.severity === "moderate").length,
-        minor_count: findings.filter((f) => f.severity === "minor").length,
-        posted_to_slack: shouldPostSlack,
-        dry_run: dryRun,
-      }),
-      { headers: { "Content-Type": "application/json" } },
-    );
+    console.log(`auditor: ${dryRun ? "dry run" : `stored ${storedId}`}, ${counts.finding_count} findings (${counts.critical_count} critical), ${posted ? "paged Slack" : "no page"}${readFrom ? `, read back to ${readFrom}` : ""}`);
+    if (slackError) return reply(500, { ...counts, stored_id: storedId, posted_to_slack: false, error: slackError });
+    return reply(200, { ...counts, stored_id: storedId, posted_to_slack: posted });
   } catch (err) {
     console.error("auditor error:", err);
-    return new Response(
-      JSON.stringify({ ok: false, error: (err as Error).message }),
-      { status: 500, headers: { "Content-Type": "application/json" } },
-    );
+    return reply(500, { error: (err as Error).message });
   }
 };
+
+/** Every answer of the handler but the gate's: one shape, `ok` from the status, the counts where a run got that far. */
+function reply(status: number, fields: Record<string, unknown>): Response {
+  return new Response(
+    JSON.stringify({ ok: status === 200, stored_id: null, posted_to_slack: false, ...fields }),
+    { status, headers: { "Content-Type": "application/json" } },
+  );
+}
 
 export default {
   port: Number(process.env.PORT || 8000),

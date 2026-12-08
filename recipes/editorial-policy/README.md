@@ -109,7 +109,7 @@ Without this step, the auditor has nothing to enforce — the rules need to be l
 
 ### Step 3: Give the auditor a brain key
 
-The auditor reads the window with `list_thoughts` and stores its report with `capture_thought`, so its key needs both: `write`. A `read` key can only run a `dry_run`, and a `capture` key can't read. On the machine that runs the brain, from its checkout, as [Getting Started](../../docs/01-getting-started.md) mints the stack's keys:
+The auditor reads the window with `list_thoughts` and stores its report with `capture_thought`, so its key needs both: `write`. With a `read` key the auditor runs only a `dry_run`, and refuses a real run before it asks the model; a `capture` key can't read. On the machine that runs the brain, from its checkout, as [Getting Started](../../docs/01-getting-started.md) mints the stack's keys:
 
 ```bash
 bun server-portable/keygen.ts --name auditor --scope write   # a name no key has had: a name twice stops the REST core
@@ -117,7 +117,7 @@ bun server-portable/keygen.ts --name auditor --scope write   # a name no key has
 
 Keep the **key** for `BRAIN_KEY`. Add the **line** after a comma in `MCP_ACCESS_KEYS` in `deploy/.env`, then run the stack's `up -d` again, `compose.api-public.yaml` named with the rest: a `restart` keeps the old keys. Then mark the key an agent's, so the report's declared `agent` trust is recorded as the key's kind allows: `SELECT set_agent_kind('auditor', 'agent');` in the brain's database.
 
-Keep one key for the auditor. Its reports are that key's own thoughts, and it finds its earlier reports among the key's newest thousand: a report another key writes with `kind: "audit_report"` is audited like any thought, never taken for a previous audit. A new key starts a new chain, and a key that writes much else (the install's own key, say) can push its last report out of that read; the run's log says so.
+Keep one key for the auditor. Its reports are that key's own thoughts, and it finds its earlier reports among the key's newest thousand: a report another key writes with `kind: "audit_report"` is audited like any thought, never taken for a previous audit. A new key starts a new chain, and the old key's reports are then audited like any thought. A key that writes much else (the install's own key, say) can push its last report out of that read; the run's log says so.
 
 **The brain's egress policy applies to the report's capture.** Under the default `deny`, with a model endpoint that isn't on the brain's machine, the report is stored without a vector or tags until a term lets the key's captures out: `OB1_EGRESS_ALLOW=actor:auditor` ([SETUP.md](../../SETUP.md)). The audit itself still succeeds. The auditor's own model call is outside the brain's gate: it sends the window's thoughts, up to 300 characters each, to OpenRouter. Don't run it on a brain whose thoughts must not leave it.
 
@@ -165,7 +165,9 @@ bun --no-install recipes/editorial-policy/auditor/index.ts
 
 `--no-install` makes a skipped install fail the start, naming the package, rather than have Bun fetch an unpinned one.
 
-The two Slack variables are read only when a run posts (`post_to_slack: true` and a critical finding); a run without them fails on the post and still stores its report, so either set them or schedule with `post_to_slack: false`. The post comes before the store, so a store the brain refuses still pages a critical finding.
+The two Slack variables are read only when a run posts (`post_to_slack: true` and a critical finding); a run without them fails on the post and still stores its report, so either set them or schedule with `post_to_slack: false`. The post comes before the store, so a store the brain refuses still pages a critical finding. A failed post is in the run's log and the answer, and the report is stored all the same.
+
+A run that fails after the page pages again when you rerun it. A store the brain refused answers "the report was not stored"; a store that got no answer, the brain away or the call timed out, answers "may not have been stored", since the capture may have landed: look for it (`list_thoughts` with `actor` set to the auditor's key name) before a rerun stores a second.
 
 `PORT` unset is 8000, which the compose stack publishes, so give it another. `integrations/test-auth.ts` starts it this way in CI, and `server-portable/test-rest-sql.ts` [34] drives an audit through the REST core against Postgres. Nothing else calls it, so it needs no public URL: the scheduler in Step 6 runs on the same machine and dials `127.0.0.1`, and `OB1_LISTEN_HOST=127.0.0.1` above keeps it listening there alone.
 
@@ -183,7 +185,7 @@ The URL carries the key, the environment its hash. If your Postgres has `pg_cron
 
 ### Step 7: Smoke test
 
-Fire a one-off dry run (no Slack post, no audit_report stored):
+Fire a one-off dry run (no Slack post, no audit_report stored, the model asked all the same):
 
 ```bash
 curl -sS -X POST "http://127.0.0.1:8787/?key=<YOUR-AUDITOR-KEY>" \
@@ -191,7 +193,7 @@ curl -sS -X POST "http://127.0.0.1:8787/?key=<YOUR-AUDITOR-KEY>" \
   -d '{"days": 30, "post_to_slack": false, "dry_run": true}'
 ```
 
-You should see structured JSON with `findings: []` (or actual findings if your brain has a few weeks of captures already).
+You should see `"ok": true` with the run's counts, `finding_count` 0 on a young brain, and `stored_id` null. The findings themselves are in a real run's stored report. The auditor takes a `POST` only (a `GET` is a 405), and a body that is a JSON object or nothing: a body that doesn't parse, or a flag that isn't `true` or `false`, is a 400, so a typo never runs a real audit.
 
 ## Expected Outcome
 
@@ -204,9 +206,12 @@ After the first scheduled run, you'll see:
 A typical critical finding looks like:
 
 ```
-*Critical: 1 contradiction*
-• Project X status (R6.1) — capture A says "shipped" (thought_id 9f3…), capture B says "blocked on legal" (thought_id e21…). Surface for resolution.
+*:mag: Brain audit — 1 critical, 2 moderate, 0 minor*
+• [R6.1] contradiction: Project X status — one capture says "shipped", a later one "blocked on legal"
+_See audit_report for full findings._
 ```
+
+A finding names the thoughts it is about by id, and only thoughts the audit read: an id the model made up, or a previous report's, is dropped, and a finding left with none is dropped with it.
 
 ## Troubleshooting
 
@@ -214,16 +219,18 @@ A typical critical finding looks like:
 
 Solution: `AUDITOR_ACCESS_KEYS` isn't in the auditor's environment, or the `?key=…` in your cron line is not the key whose hash it holds (the URL carries the key, the environment its hash). Check the `bun` command and the cron URL. A 403 means the key's entry is `read`-scoped: a scheduled run stores a report, so it needs `write`; only a `dry_run` is allowed on `read`.
 
-**Issue: The audit answers 500 with `audit_report capture: HTTP 403`**
+**Issue: The audit answers 500 with `BRAIN_KEY is read-scoped`**
 
-Solution: `BRAIN_KEY` is a `read` key. It can list and dry-run, but storing the report is a capture, which needs a `write` key (Step 3). The other brain-side answers:
+Solution: `BRAIN_KEY` is a `read` key. It can list and dry-run, but storing the report is a capture, which needs a `write` key (Step 3). The auditor refuses the run before it asks the model or pages anyone. The other brain-side answers:
 
-- `whoami: HTTP 404`: `/api` is off (name `compose.api-public.yaml` on the stack's `up`), or `BRAIN_URL` lacks its `/api`.
+- `whoami: the brain's REST core at BRAIN_URL (not shown) did not answer`: nothing answered at `BRAIN_URL`, or not in time. Check the stack is up and the URL's host and port from the auditor's machine. Any call can fail this way, and the answer names it first; when it was the store, the answer says the report "may not have been stored" (Step 5).
+- `whoami: HTTP 404`: `/api` is off (name `compose.api-public.yaml` on the stack's `up`), or `BRAIN_URL`'s path is wrong: it ends in `/api` when it goes through the stack's proxy, and in nothing when it points straight at the REST core.
 - `whoami: HTTP 401`: the brain doesn't know `BRAIN_KEY` yet: its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again after it was added.
 - `list_thoughts: HTTP 403`: `BRAIN_KEY` is a `capture` key, which can't read.
 - `BRAIN_URL and BRAIN_KEY must be set`: the `bun` command lacks one of them.
 - `BRAIN_URL is not a usable URL`: it has a query, a fragment or credentials in it, or no `http(s)://`; the answer doesn't repeat it.
-- A 400 `days must be a number of days`: the schedule's `days` is 0, negative or past 365000.
+- A 400 `days must be a number of days`: the schedule's `days` is 0, negative or past 365000. A 400 `the body must be a JSON object` or `… must be true or false`: the schedule's body doesn't parse, or a flag is quoted (`"false"`).
+- `audit_report capture: HTTP 503 …: the report was not stored`: the brain refused the store, its embedding provider down, say; a critical finding was paged first. Rerun once it answers.
 
 **Issue: Auditor runs but finds nothing useful**
 
@@ -239,7 +246,7 @@ Solution: set `post_to_slack: false` in the schedule's body, in Step 6's cron li
 
 **Issue: I want the audit history queryable from MCP**
 
-Solution: the reports are thoughts. `list_thoughts` with `actor` set to the auditor's key name lists them newest first, and `search_thoughts` with `filter: {"kind": "audit_report"}` finds them by meaning; `fetch` returns a report's structured findings.
+Solution: the reports are thoughts. `list_thoughts` with `actor` set to the auditor's key name lists them newest first, and `search_thoughts` with `filter: {"kind": "audit_report"}` finds them by meaning once they are embedded: a report stored without a vector, under the egress policy in Step 3, is listed but not searched. `fetch` returns a report's structured findings.
 
 ## Customisation Notes
 

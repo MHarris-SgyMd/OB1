@@ -4680,13 +4680,17 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
       return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
     }
     if (url.startsWith("https://slack.com/")) {
+      if (slackRefuses) return Response.json({ ok: false, error: "channel_not_found" });
       posted.push(JSON.parse(String(init?.body ?? "{}")));
       return Response.json({ ok: true });
     }
+    // A capture the brain refuses, as an embedding provider's refusal would (review pass 2's page-before-store case).
+    if (captureRefused && url === `${API}/v1/thoughts` && (input instanceof Request ? input.method : init?.method ?? "GET") === "POST") return Response.json({ code: "STORE_UNAVAILABLE", retryable: true }, { status: 503 });
     return before(input as RequestInfo, init);
   }) as typeof fetch;
-  const audit = async (body: Record<string, unknown>, key = ENDPOINT_KEY) => {
-    const r = await auditor.fetch(new Request("http://auditor.test/", { method: "POST", headers: { "x-brain-key": key, "content-type": "application/json" }, body: JSON.stringify(body) }));
+  let slackRefuses = false, captureRefused = false;
+  const audit = async (body: Record<string, unknown> | string, key = ENDPOINT_KEY, method = "POST") => {
+    const r = await auditor.fetch(new Request("http://auditor.test/", { method, headers: { "x-brain-key": key, "content-type": "application/json" }, ...(method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}) }));
     const text = await r.text();
     let json: Record<string, unknown> = {};
     try { json = JSON.parse(text); } catch { json = { text }; }
@@ -4734,20 +4738,50 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
 
     // A dry run, and a read endpoint key: nothing stored, no page; the read key's real run refused.
     const askedBefore = asked.length;
+    // With a critical finding to page (review pass 2: under an empty answer the dry run's page was never put to the test).
+    answer = { findings: [{ severity: "critical", category: "contradiction", rule_violated: "R6.1", thought_ids: [seenId], description: "a dry run's finding", suggested_remediation: "nothing" }], slack_summary: "*:mag: Brain audit — 1 critical*" };
+    const pagedBeforeDry = posted.length;
     const dry = await audit({ days: 30, dry_run: true }, PEEK_KEY);
     const peek = await audit({ days: 30 }, PEEK_KEY);
-    assert(dry.status === 200 && dry.body.stored_id === null && dry.body.dry_run === true && asked.length === askedBefore + 1 && peek.status === 403 && posted.length === 1,
-      `a read endpoint key's dry run asks the model and stores nothing; its real run is refused (${dry.status} ${JSON.stringify(dry.body).slice(0, 120)}; ${peek.status})`);
+    assert(dry.status === 200 && dry.body.stored_id === null && dry.body.dry_run === true && dry.body.critical_count === 1 && dry.body.posted_to_slack === false && asked.length === askedBefore + 1 && peek.status === 403 && posted.length === pagedBeforeDry,
+      `a read endpoint key's dry run asks the model, stores nothing and pages no one though a finding is critical; its real run is refused (${dry.status} ${JSON.stringify(dry.body).slice(0, 140)}; ${peek.status})`);
 
-    // A read-scoped brain key: it lists, and its capture is refused and said; a critical finding is paged first, whatever the store does (review pass 1).
+    // A read-scoped brain key: refused before the model is asked or anyone paged (review pass 2), said without the key.
     answer = { findings: [{ severity: "critical", category: "contradiction", rule_violated: "R6.1", thought_ids: [seenId], description: "still disagrees", suggested_remediation: "check it" }], slack_summary: "*:mag: Brain audit — 1 critical*" };
-    const pagedBefore = posted.length;
+    const pagedBefore = posted.length, askedBeforeRead = asked.length;
     process.env.BRAIN_KEY = KEYS.reader;
     const readOnly = await audit({ days: 30 });
     process.env.BRAIN_KEY = KEYS.writer;
-    assert(readOnly.status === 500 && /audit_report capture: HTTP 403.*the report was not stored/.test(String(readOnly.body.error)) && !String(readOnly.body.error).includes(KEYS.reader)
-        && readOnly.body.posted_to_slack === true && posted.length === pagedBefore + 1,
-      `with a read-scoped brain key the report's capture is refused and said without the key, the critical finding paged before it all the same (${readOnly.status} ${String(readOnly.body.error)}; paged ${posted.length - pagedBefore})`);
+    assert(readOnly.status === 500 && /BRAIN_KEY is read-scoped/.test(String(readOnly.body.error)) && !String(readOnly.body.error).includes(KEYS.reader) && asked.length === askedBeforeRead && posted.length === pagedBefore,
+      `with a read-scoped brain key a real run is refused before the model or Slack, and the answer says why without the key (${readOnly.status} ${String(readOnly.body.error)})`);
+    // A store the brain refuses still pages the critical finding first (review pass 1), and says the report was not stored.
+    captureRefused = true;
+    const refusedStore = await audit({ days: 30 });
+    captureRefused = false;
+    assert(refusedStore.status === 500 && /audit_report capture: HTTP 503 STORE_UNAVAILABLE: the report was not stored/.test(String(refusedStore.body.error)) && refusedStore.body.posted_to_slack === true && posted.length === pagedBefore + 1,
+      `a report the brain refuses to store: the critical finding is paged first, and the answer says the report was not stored (${refusedStore.status} ${String(refusedStore.body.error)})`);
+    // Slack refusing: the report is stored all the same, the answer a 500 naming the post (review pass 2: and the log).
+    slackRefuses = true;
+    const noSlack = await audit({ days: 30 });
+    slackRefuses = false;
+    assert(noSlack.status === 500 && /Slack post failed: channel_not_found/.test(String(noSlack.body.error)) && UUID_RE.test(String(noSlack.body.stored_id)) && noSlack.body.posted_to_slack === false,
+      `a Slack post refused: the report is stored, and the answer is a 500 naming the post (${noSlack.status} ${JSON.stringify(noSlack.body).slice(0, 160)})`);
+    // The brain away: the call that got no answer is named, the URL not.
+    process.env.BRAIN_URL = "http://127.0.0.1:1";
+    const away = await audit({ days: 30, dry_run: true });
+    process.env.BRAIN_URL = API;
+    assert(away.status === 500 && /^whoami: the brain's REST core at BRAIN_URL \(not shown\) did not answer/.test(String(away.body.error)) && !String(away.body.error).includes("127.0.0.1"),
+      `an unreachable brain names the call that got no answer, not the URL (${away.status} ${String(away.body.error)})`);
+    // POST alone, and a body that is a JSON object with flags of their type (review pass 2: a GET or a typo ran a real audit).
+    const storedBefore = ((await rest("GET", `/v1/thoughts?actor=writer&limit=1`, undefined, KEYS.reader)).body as { thoughts?: { id: string }[] }).thoughts?.[0]?.id;
+    const shapes = [await audit({}, ENDPOINT_KEY, "GET"), await audit('{"days": 30, "dry_run": true,}'), await audit("null"), await audit({ post_to_slack: "false" }), await audit({ dry_run: "yes" })];
+    const storedAfter = ((await rest("GET", `/v1/thoughts?actor=writer&limit=1`, undefined, KEYS.reader)).body as { thoughts?: { id: string }[] }).thoughts?.[0]?.id;
+    assert(shapes[0].status === 405 && shapes.slice(1).every((s) => s.status === 400) && storedAfter === storedBefore,
+      `a GET is a 405, and a body that does not parse, is no object, or holds a flag that is no boolean is a 400, nothing stored (${shapes.map((s) => s.status).join(", ")})`);
+    // A finding naming a thought outside the corpus is dropped (review pass 2: a prior report's id, or one the model made).
+    answer = { findings: [{ severity: "moderate", category: "gap", rule_violated: null, thought_ids: [priorId], description: "names a prior report", suggested_remediation: "none" }], slack_summary: "" };
+    const outside = await audit({ days: 30, dry_run: true });
+    assert(outside.status === 200 && outside.body.finding_count === 0, `a finding whose only ids are outside the corpus is dropped (${outside.status} ${String(outside.body.finding_count)})`);
 
     // Inputs the auditor refuses in its own words, and a prior_audit_count of 0 reads one as get_recent_audit_reports did.
     const noDays = await audit({ days: 0 });
@@ -4775,8 +4809,10 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
     const cutPrompt = blocks(asked.at(-1)?.user ?? "").corpus;
     const mc = await metaOf(String(cut.body.stored_id));
     const cutText = ((await rest("GET", `/v1/thoughts/${String(cut.body.stored_id)}`, undefined, KEYS.reader)).body as { text?: string }).text ?? "";
+    // The oldest thought audited: read_from is exactly its time (review pass 2: it was only checked to be a string).
+    const [{ at: middleAt }] = (await sql`SELECT created_at AS at FROM thoughts WHERE id = ${String(middle.body.id)}::uuid`) as { at: Date }[];
     assert(cut.status === 200 && cutPrompt.includes(`[id=${newest.body.id},`) && cutPrompt.includes(`[id=${middle.body.id},`) && !cutPrompt.includes(`[id=${older.body.id},`)
-        && cutPrompt.indexOf(String(middle.body.id)) < cutPrompt.indexOf(String(newest.body.id)) && typeof mc.audit_read_from === "string" && mc.audit_thought_count === ahead + 2 && /Read in part/.test(cutText),
+        && cutPrompt.indexOf(String(middle.body.id)) < cutPrompt.indexOf(String(newest.body.id)) && typeof mc.audit_read_from === "string" && Math.abs(new Date(mc.audit_read_from as string).getTime() - middleAt.getTime()) < 1 && mc.audit_thought_count === ahead + 2 && /Read in part/.test(cutText),
       `past AUDITOR_CORPUS_MAX the newest thoughts are audited, oldest first in the prompt, and the report says it read in part and from when (${cut.status}; read_from ${String(mc.audit_read_from)}, count ${String(mc.audit_thought_count)}; ${ahead} dated ahead; read in part said ${/Read in part/.test(cutText)})`);
 
     // Findings capped at 40, the most severe first, and fitted to capture's 32 KiB: the minor dropped first, the counts kept whole.
