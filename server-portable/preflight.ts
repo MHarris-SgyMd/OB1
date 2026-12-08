@@ -301,9 +301,11 @@ function priorityUngrantedWords(ungranted: readonly string[]): string {
 }
 
 /**
- * A loopback or private-network endpoint — Ollama, LM Studio, vLLM on the same
- * host or compose network — needs no credential. Anything reachable over the
- * internet does, and a missing key there is a hard failure rather than a warning.
+ * Whether an endpoint's NAME is local: a loopback or private-network address,
+ * the host aliases, the compose service name — Ollama, LM Studio, vLLM on the
+ * same host or compose network. The egress row's hint for a local name not
+ * declared reads it alone; the credential rule below reads it beside the
+ * declaration.
  */
 function isLocalEndpoint(url: string): boolean {
   try {
@@ -312,8 +314,20 @@ function isLocalEndpoint(url: string): boolean {
     return false;
   }
 }
-const localEmbeddings = isLocalEndpoint(embEndpoint.base);
-const localChat = isLocalEndpoint(chatEndpoint.base);
+/**
+ * Local for the credential rule, the model provider rows and the probe at
+ * start: the name is local (isLocalEndpoint), or the operator declared the
+ * endpoint local — its own `local`, as the egress gate reads it (OB1_LLM_LOCAL;
+ * OB1_CHAT_LOCAL for a chat endpoint of its own, either knob at a shared base).
+ * A union, not a replacement (SMD-2893): an undeclared loopback, host alias or
+ * `ollama` reads as before, and a declared endpoint is local under any name — a
+ * second Ollama container, a LAN host — so it needs no key and is probed at
+ * start, where judging by the name alone failed it "not local" in the same run
+ * whose egress row called it declared local. A local endpoint needs no
+ * credential; anything else does, and a missing key there is a hard failure.
+ */
+const localEmbeddings = embEndpoint.local || isLocalEndpoint(embEndpoint.base);
+const localChat = chatEndpoint.local || isLocalEndpoint(chatEndpoint.base);
 /** Migration 014's exposure and remedy, once for the checks below. */
 const EXPOSURE =
   "a filtered match_thoughts call — direct SQL or a community integration's metadata filter; the server's own search_thoughts sends no filter — silently returns fewer rows than match";
@@ -844,9 +858,13 @@ if (resolvedEmbed.decider) {
  * names a key that IS set for the other endpoint and is not sent to this one
  * — embed.ts's rule that a different endpoint gets only its own credential,
  * said where an operator expecting the inherited key would look for it
- * (SMD-1902).
+ * (SMD-1902). `local` is the union above (localEmbeddings, localChat), and
+ * `declareKnob` the knob that declares this endpoint local, named by the row
+ * when it did (SMD-2893). The failure's remedy does not offer the declaration:
+ * on a hosted base it would pass the row with no key and switch the egress
+ * gate off for it; the egress row offers it, beside what it does (review).
  */
-function credentialRow(row: string, at: ProviderEndpoint, local: boolean, keyKnob: string, baseKnob: string, unshared?: string): void {
+function credentialRow(row: string, at: ProviderEndpoint, local: boolean, declareKnob: string, keyKnob: string, baseKnob: string, unshared?: string): void {
   const aside = unshared ? ` — ${unshared} belongs to the other endpoint and is not sent here` : "";
   // Userinfo in the base is a credential too, sent as Basic — unless a key
   // takes the one Authorization header (embed.ts, SMD-2885).
@@ -860,7 +878,9 @@ function credentialRow(row: string, at: ProviderEndpoint, local: boolean, keyKno
         `Remove the user and password from ${baseKnob}, or unset ${setKnob} to send them as Basic.`);
   }
   if (!at.key) {
-    if (local) {
+    if (at.local) {
+      add(row, "ok", `not required for an endpoint declared local (${declareKnob})${aside}`);
+    } else if (local) {
       add(row, "ok", `not required for a local endpoint${aside}`);
     } else {
       add(row, "fail", `no ${keyKnob}, and ${shownBase(at)} is not local${aside}`,
@@ -869,12 +889,19 @@ function credentialRow(row: string, at: ProviderEndpoint, local: boolean, keyKno
     return;
   }
   add(row, "ok", `set (${at.key.length} chars)`);
-  if (local) {
+  if (at.local) {
+    // A declaration left over from a local setup beside a hosted base and its
+    // key is the case worth the words: the gate does not judge what goes there.
+    add(row, "warn", `a key is set but the endpoint is declared local (${declareKnob}) — it will be sent anyway, and the egress gate does not judge what goes there`,
+        `Unset the key if this endpoint is on this machine or its private network and needs none; if it is not, unset ${declareKnob} so the gate judges it.`);
+  } else if (local) {
     add(row, "warn", "a key is set but the endpoint is local — it will be sent anyway",
         "Unset it to keep local traffic credential-free.");
   }
 }
-credentialRow("provider credential", embEndpoint, localEmbeddings, "OB1_LLM_API_KEY or OPENROUTER_API_KEY", "OB1_LLM_BASE_URL");
+/** The knob that declares this endpoint local (egress.ts's localKnob, over this run's two endpoints). */
+const knobFor = (which: "embeddings" | "chat") => localKnob({ embeddings: embEndpoint, chat: chatEndpoint }, which);
+credentialRow("provider credential", embEndpoint, localEmbeddings, knobFor("embeddings"), "OB1_LLM_API_KEY or OPENROUTER_API_KEY", "OB1_LLM_BASE_URL");
 if (chatIsOwn) {
   // The same base spelled twice shares the embeddings key (embed.ts); only a
   // chat endpoint that stands alone — a different base, or its own userinfo
@@ -888,7 +915,7 @@ if (chatIsOwn) {
     // are not set (second review pass).
     add("chat credential", "ok", "the embeddings endpoint's — OB1_CHAT_BASE_URL names the same base, so the provider credential row is this one's too");
   } else {
-    credentialRow("chat credential", chatEndpoint, localChat, "OB1_CHAT_API_KEY", "OB1_CHAT_BASE_URL", unshared);
+    credentialRow("chat credential", chatEndpoint, localChat, knobFor("chat"), "OB1_CHAT_API_KEY", "OB1_CHAT_BASE_URL", unshared);
   }
 }
 
@@ -911,8 +938,10 @@ if (chatIsOwn) {
  * untrusted certificate, anything unclassified, a failure through a proxy — but since
  * SMD-2890 a resolved name with nothing answering yet only warns, and the
  * server starts degraded (startsDegraded, provider-health.ts): a port typo
- * outside a container is now that warning. A hosted endpoint is not
- * dialled here: it costs a credential to prove anything about, which is --deep.
+ * outside a container is now that warning. Local is the credential rule's
+ * union since SMD-2893: a name local, or the endpoint declared local under any
+ * name. A hosted endpoint is not dialled here: it costs a credential to prove
+ * anything about, which is --deep.
  */
 const LOCAL_PROBE_TIMEOUT_MS = PROVIDER_PROBE_TIMEOUT_MS;
 const LOCAL_PROBE_SECONDS = `${LOCAL_PROBE_TIMEOUT_MS / 1000} s`;
@@ -1110,10 +1139,17 @@ async function probeLocal(row: string, at: ProviderEndpoint, knob: string, degra
         (proxy ? `Add ${host} to NO_PROXY (and no_proxy) for the server, or unset ${proxy} for it. Otherwise: ` : "") + (kind === "tls" ? TLS_REMEDY : probeRemedy(at.base, knob)));
   }
 }
+// Local is the credential rule's union (SMD-2893): a declared endpoint is
+// dialled under any name — a second Ollama container, a LAN host — so one not
+// up yet starts degraded as a loopback does, and the server's re-probe
+// (probeable, provider-health.ts) reads the same rule the row promises.
 if (localEmbeddings) await probeLocal("provider endpoint", embEndpoint, "OB1_LLM_BASE_URL", DEGRADED.embeddings);
-// A chat endpoint at the same base is the same socket: one probe. Its own
-// local base is its own row, so a down chat server fails by its own name.
-if (chatIsOwn && chatEndpoint.base !== embEndpoint.base && localChat) await probeLocal("chat endpoint", chatEndpoint, "OB1_CHAT_BASE_URL", DEGRADED.chat);
+// A chat endpoint at the same base is the same socket: one probe, unless only
+// the chat endpoint is local there — its own key and OB1_CHAT_LOCAL beside an
+// undeclared embeddings endpoint under a name not local — when the chat row is
+// that socket's. Its own local base is its own row, so a down chat server
+// fails by its own name.
+if (chatIsOwn && localChat && (chatEndpoint.base !== embEndpoint.base || !localEmbeddings)) await probeLocal("chat endpoint", chatEndpoint, "OB1_CHAT_BASE_URL", DEGRADED.chat);
 
 // ── Egress: what may leave the box (SMD-1903) ───────────────────────────────
 
@@ -1189,8 +1225,8 @@ const EMB_REFUSED = MEND.intervalS > 0
 const CHAT_REFUSED = "captures land untagged (no topics, no type), the entity and consolidation passes fail every row they claim, and an enabled plugin's model call (ctx.model) is refused unless an OB1_EGRESS_ALLOW plugin: term names it";
 /**
  * One row per endpoint: declared local (the gate does not apply), or what
- * leaves and under what rule. An endpoint the credential rule above CALLS
- * local but nothing declared so is the upgrade case — every stack from
+ * leaves and under what rule. An endpoint whose NAME is local (isLocalEndpoint)
+ * but nothing declared so is the upgrade case — every stack from
  * before the gate — said with its one-line fix: the gate treats it as remote,
  * declared and not guessed, and under the default that refuses every call.
  * `chat`: the endpoint takes the chat calls, a plugin's model call among them.

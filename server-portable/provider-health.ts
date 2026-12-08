@@ -195,8 +195,14 @@ export function isLoopback(host: string, addresses: string[] = []): boolean {
   return one(host) || addresses.some(one);
 }
 
-/** An endpoint the server may dial with no credential and no content: preflight's local rule (loopback, a private network, the host aliases, the stack's own service names). */
-export function probeable(at: Pick<ProviderEndpoint, "base">): boolean {
+/**
+ * An endpoint the server may dial with no credential and no content: preflight's local rule — its name local
+ * (loopback, a private network, the host aliases, the stack's own service names), or the endpoint declared local
+ * (OB1_LLM_LOCAL; OB1_CHAT_LOCAL at its base) under any name (SMD-2893). Preflight probes a declared one at start
+ * and promises this re-probe on its row, so the two read one rule.
+ */
+export function probeable(at: Pick<ProviderEndpoint, "base" | "local">): boolean {
+  if (at.local) return true;
   try {
     return isLocalHostname(new URL(at.base).hostname, [...LOCAL_PROVIDER_SERVICES]);
   } catch {

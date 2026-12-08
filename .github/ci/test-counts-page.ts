@@ -78,14 +78,14 @@ function selfCheck(): never {
     line("db/test-live.ts", "shard rest", "db-live", 1048),
     line("db/test-schema.ts", "width 8", "db-schema", 3127),
     line("db/test-schema.ts", "width 8", "db-schema", 3127),
-    line("compat/supabase-sql/test-compat.ts", null, "compat-shim", 295, { skipped: 2 }),
+    line("dashboard/test-oauth.ts", null, "portable-server", 295, { skipped: 2 }),
     line("a|b.ts", null, "x", 1, { failed: 1, passed: 0, docFailed: 1 }),
-  ], { "db-live": { result: "success" }, "db-schema": { result: "success" }, "compat-shim": { result: "success" }, x: { result: "failure" }, "data-layer": { result: "success" }, "deploy-stack": { result: "skipped" } }, at);
+  ], { "db-live": { result: "success" }, "db-schema": { result: "success" }, "portable-server": { result: "success" }, x: { result: "failure" }, "data-layer": { result: "success" }, "deploy-stack": { result: "skipped" } }, at);
   const rows = page.split("\n").filter((l) => l.startsWith("| `"));
   check(rows.length === 5, `one row a suite and variant, a repeated line once (${rows.length} rows)`);
-  check(rows[0].startsWith("| `a\\|b.ts`") && rows[1].startsWith("| `compat/") && rows[2].includes("shard rest") && rows[3].includes("shard sleep") && rows[4].startsWith("| `db/test-schema.ts`"),
+  check(rows[0].startsWith("| `a\\|b.ts`") && rows[1].startsWith("| `dashboard/") && rows[2].includes("shard rest") && rows[3].includes("shard sleep") && rows[4].startsWith("| `db/test-schema.ts`"),
     "rows sorted by path, then variant; a pipe in a cell escaped");
-  check(rows[1].includes("| whole | 295 | 295 | 0 | 2 | compat-shim |"), "a run with no variant is the whole suite, its skips in their column");
+  check(rows[1].includes("| whole | 295 | 295 | 0 | 2 | portable-server |"), "a run with no variant is the whole suite, its skips in their column");
   check(rows[0].includes("| 0 | 1 (+1 doc) |"), "a failed doc check beside the failures");
   check(page.includes("[`0123456789ab`](https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567)") && page.includes("2026-10-31T12:00:00Z"), "the commit, linked, and the time, to the second");
   check(page.includes("did not succeed, whose rows may be missing or partial: `x` (failure), `deploy-stack` (skipped)."), "the jobs that did not succeed, by result");

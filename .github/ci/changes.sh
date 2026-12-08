@@ -81,7 +81,7 @@ scripts/check-consistency.ts	data-layer
 .github/ci/auth-settings.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/held-cases.sh	deploy-stack
 .github/ci/changes.sh
-.github/ci/test-counts-page.ts	compat-shim
+.github/ci/test-counts-page.ts
 .github/workflows/release.yml
 .github/workflows/release-steps.yml
 .github/workflows/ci-shift.yml
@@ -98,7 +98,7 @@ db/ci-parity.sh	"
 # watch, so their lists lack whatever a container reads through a mount
 # (deploy-stack's lacks two files today; watching, each would skip almost no
 # pull request: one reads half the tree, and the other has git read all of it
-# back), and compat-shim, which greps the whole tree. Check 56 holds each name
+# back). Check 56 holds each name
 # to a gated job and its cells, and each gated job to this list or to its
 # reason.
 MAP_LISTS="portable-server db-schema replay-gate data-layer preflight-rest db-live.rest db-live.sleep db-live.long db-live.extract db-live.sweep db-live.claims deploy-stack-auth deploy-stack-observability auth-poc"

@@ -250,9 +250,11 @@ default and "local" is declared, never guessed: a stack from before the gate tha
 points at Ollama by address needs `OB1_LLM_LOCAL=1`, and preflight's `embeddings
 egress` row says so with the line.
 
-A local endpoint — local by its hostname, the credential rule's sense and not
-`OB1_LLM_LOCAL`'s: loopback, a private address, the `ollama` service name, the two
-host aliases — is dialled once on every start, with or without `--deep`: the
+A local endpoint — local by its hostname (loopback, a private address, the
+`ollama` service name, the two host aliases), or declared local
+(`OB1_LLM_LOCAL`, `OB1_CHAT_LOCAL`) under any name: the credential rule's
+sense, the union since SMD-2893 — needs no key and is dialled once on every
+start, with or without `--deep`: the
 name resolved first, then one `GET /models`, no body, no credential, 2.5 s
 each, and any HTTP answer but a 5xx, 408 or 429 passes the
 `provider endpoint` row (a `chat endpoint` row for a chat base of its own). A
