@@ -88,7 +88,8 @@ export interface ListenStreams {
    * the grant its token named as the stream was opened, by the digest the authorization server lists an ended grant
    * under, and keeps it for its whole life. What is asked of that server, to learn whether each has ended. A key
    * caller's stream names none, and neither does one opened under a token that named none (`ungranted`). A grant
-   * is among them until its last stream is closed, the stop's own word for it said or not.
+   * is among them until its last stream is closed or ended alone, the stop's own word for it said or not: a grant
+   * whose streams `endGrants` has just ended is among them no longer.
    */
   grants: () => string[];
   /**
@@ -105,8 +106,10 @@ export interface ListenStreams {
   ungranted: () => number;
   /**
    * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
-   * token that names it, before a place is taken. Set by what asks that server; as it comes, no grant is listed, and
-   * no listen is refused for its grant.
+   * token that names it, before a place is taken. Set by what asks that server, and by that alone: one set after
+   * it replaces it. As it comes, no grant is listed, and no listen is refused for its grant. The route asks it at
+   * every listen under a token that names a grant, twice, before a place is taken and as the stream is held, and
+   * asks it plainly: it must answer at once and throw nothing, as a read of this server's memory does.
    */
   listed: (grant: string) => boolean;
   /**

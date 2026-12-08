@@ -3565,8 +3565,8 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     // What names no grant: a claim of another shape, in each place a shape can fail, and of another type.
     const NOT_GRANTS: unknown[] = [G1.slice(1), `${G1}A`, `${G1.slice(0, 42)}B`, `${G1.slice(0, 42)}=`, `+${G1.slice(1)}`, `/${G1.slice(1)}`, `${G1.slice(0, 20)} ${G1.slice(21)}`, `${G1}\n`, ` ${G1}`, "", 7, null, true, [G1], { digest: G1 }];
     const named = NOT_GRANTS.map((claim) => grantOf({ [GRANT_CLAIM]: claim }));
-    assert(grantOf({ [GRANT_CLAIM]: G1 }) === G1 && grantOf({ [GRANT_CLAIM]: G2, other: G1 }) === G2 && named.every((g) => g === undefined) && grantOf({}) === undefined && grantOf({ grant: G1, ob1_Grant: G1 }) === undefined && grantOf(null) === undefined,
-      `a token names its grant by a claim of a digest's shape and by nothing else: one a character short or long, ending in a character no digest ends in, padded, holding a +, a /, a space or a line's end, empty, of another type, or under another name, names none (${JSON.stringify(named.map((g) => g === undefined))})`);
+    assert(grantOf({ [GRANT_CLAIM]: G1 }) === G1 && grantOf({ [GRANT_CLAIM]: G2, other: G1 }) === G2 && named.every((g) => g === undefined) && grantOf({}) === undefined && grantOf({ grant: G1, ob1_Grant: G1 }) === undefined && grantOf(null) === undefined && grantOf(Object.create({ [GRANT_CLAIM]: G1 }) as Record<string, unknown>) === undefined,
+      `a token names its grant by a claim of a digest's shape and by nothing else: one a character short or long, ending in a character no digest ends in, padded, holding a +, a /, a space or a line's end, empty, of another type, under another name, or inherited and not the payload's own, names none (${JSON.stringify(named.map((g) => g === undefined))})`);
 
     // The trade gives the grant with a token it traded, and with no other answer.
     const tokenOf = (claims: Record<string, unknown>) => mint({ sub: "operator", scope: "brain:write", aud: `${ORIGIN}/mcp`, client_id: "connector-w", ...claims });
@@ -3587,8 +3587,19 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const lapsedToken = await exchanger.exchange(await tokenOf({ [GRANT_CLAIM]: G3, exp: Math.floor(clock / 1000) - 1 }));
     assert(refusals.every((x) => !("grant" in (x as object)) && (x as { status: string }).status !== "ok") && same(lapsedToken, { status: "invalid" }) && !JSON.stringify(refusals).includes(G3.slice(0, 16)),
       `a token that is not traded gives no grant, whatever it names: refused by the authorization server, that server away, busy, limiting or answering short, or lapsed before the trade (${JSON.stringify(refusals.map((x) => (x as { status: string }).status))})`);
+    // A kept trade's claims under another signature are another token: traded anew, and given no grant where that
+    // trade is refused (review pass 1: a trade kept by the token's first two parts failed older rows only where two
+    // tokens of one payload were minted in one second).
+    const forged = `${g1.split(".").slice(0, 2).join(".")}.${g2.split(".")[2]}`;
+    const tradesBeforeForged = trades;
+    asMode = "invalid_grant";
+    const forgedAnswer = await exchanger.exchange(forged);
+    asMode = "ok";
+    const keptAfterForged = await exchanger.exchange(g1);
+    assert(forged !== g1 && forged.split(".")[1] === g1.split(".")[1] && same(forgedAnswer, { status: "invalid" }) && trades === tradesBeforeForged + 1 && same(keptAfterForged, first),
+      `a token with a kept trade's claims and another signature is traded anew, and refused there gives no grant; the kept trade still answers for its own token (${JSON.stringify(forgedAnswer)}; ${trades - tradesBeforeForged} trade)`);
 
-    // Streams under two tokens of one grant, one of another grant of the same client, one that names none, and a key's.
+    // Streams under two tokens of one grant, one of another grant of the same client, two that name none, and a key's.
     const lines: Record<string, unknown>[] = [];
     const logBefore = useRequestLog((l) => lines.push(JSON.parse(l) as Record<string, unknown>));
     const endsSaid = () => lines.filter((l) => l.event === "listen_end");
@@ -3599,13 +3610,15 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const listenParams = { notifications: { toolsListChanged: true } };
     type Fetching = { fetch: (r: Request) => Response | Promise<Response> };
     /** A request at the public resource as a 2026-07-28 client sends it, under a token as a bearer or a key in its header. */
-    const askUnder = async (app: Fetching, method: string, params: unknown, cred: { token: string } | { key: string }, change: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m, opts: RpcOpts = {}) => {
+    const askUnder = async (app: Fetching, method: string, params: unknown, cred: { token: string } | { key: string }, change: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m, opts: RpcOpts & { marked?: boolean } = {}) => {
       const made = requestFor(method, params, "token" in cred ? cred.token : cred.key, { modern: true, via: "token" in cred ? "bearer" : "header", ...opts });
-      return app.fetch(new Request(`${ORIGIN}/mcp`, { method: "POST", headers: made.headers, body: JSON.stringify(change(await made.json() as Record<string, unknown>)) }));
+      // `marked`: under a byte-order mark, which the SDK's handler reads past and a plain parse does not.
+      const body = `${opts.marked ? String.fromCharCode(0xfeff) : ""}${JSON.stringify(change(await made.json() as Record<string, unknown>))}`;
+      return app.fetch(new Request(`${ORIGIN}/mcp`, { method: "POST", headers: made.headers, body, signal: opts.signal }));
     };
     /** A listen so sent, by an id of the row's choosing, its answer read a while at a time. */
-    const listenUnder = async (app: Fetching, cred: { token: string } | { key: string }, id: unknown = "listen:0") => {
-      const answered = await askUnder(app, "subscriptions/listen", listenParams, cred, (message) => ({ ...message, id }));
+    const listenUnder = async (app: Fetching, cred: { token: string } | { key: string }, id: unknown = "listen:0", opts: { marked?: boolean } = {}) => {
+      const answered = await askUnder(app, "subscriptions/listen", listenParams, cred, (message) => ({ ...message, id }), opts);
       return Object.assign(reading(answered), { headers: answered.headers, said: JSON.stringify([...answered.headers]) });
     };
     const until = async (ok: () => boolean) => { for (let waited = 0; !ok() && waited < 2_000; waited += 10) await Bun.sleep(10); return ok(); };
@@ -3614,33 +3627,43 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     /** Every run of sixteen characters of a grant's digest: what a row looks for in what the server says. */
     const runsOf = (grant: string) => Array.from({ length: grant.length - 15 }, (_, i) => grant.slice(i, i + 16));
     const NAME = "oauth:operator+connector-w";
-    const [s1, s1Again, s2, sNone, sBad, sKey] = [await listenUnder(grantApp, { token: g1 }), await listenUnder(grantApp, { token: g1Again }, 7), await listenUnder(grantApp, { token: g2 }), await listenUnder(grantApp, { token: ungrantedToken }), await listenUnder(grantApp, { token: misshapen }), await listenUnder(grantApp, { key: "write-raw" })];
+    // What is printed while the streams are opened, ended and refused is kept, to be read below for what it may not
+    // say (review pass 1: kept around the ends alone, a grant printed at a refusal passed).
+    const printed: string[] = [];
+    const quietly = async <T>(run: () => T | Promise<T>): Promise<T> => {
+      const [logWas, errorWas, warnWas] = [console.log, console.error, console.warn];
+      console.log = console.error = console.warn = (...a: unknown[]) => void printed.push(a.join(" "));
+      try {
+        return await run();
+      } finally {
+        [console.log, console.error, console.warn] = [logWas, errorWas, warnWas];
+      }
+    };
+    const [s1, s1Again, s2, sNone, sBad, sKey] = await quietly(async () => [await listenUnder(grantApp, { token: g1 }), await listenUnder(grantApp, { token: g1Again }, 7), await listenUnder(grantApp, { token: g2 }), await listenUnder(grantApp, { token: ungrantedToken }), await listenUnder(grantApp, { token: misshapen }), await listenUnder(grantApp, { key: "write-raw" })]);
     const opened = [s1, s1Again, s2, sNone, sBad, sKey];
     for (const s of opened) await s.read(50);
-    assert(grantStreams.count === 6 && same(grantStreams.grants().sort(), [G1, G2].sort()) && grantStreams.ungranted() === 2
+    // The callers to ask the REST core of, whole: each a name and a digest, and nothing of a grant (review pass 1).
+    const heldSaid = JSON.stringify(grantStreams.held());
+    assert(grantStreams.count === 6 && same(grantStreams.grants().sort(), [G1, G2].sort()) && grantStreams.ungranted() === 2 && grantStreams.held().every((c) => same(Object.keys(c), ["name", "digest"]))
       && same(grantStreams.held().map((c) => c.name).sort(), ["laptop", NAME]) && grantStreams.held().find((c) => c.name === NAME)?.digest === subjectHash(ISSUER, "operator", "connector-w"),
       `the grants held streams name, once each: two tokens of one grant name it once, and another grant of the same client, under the same name and digest, is another; the two streams whose tokens named none are counted, a key's is neither (${grantStreams.count} open, ${grantStreams.grants().length} grant(s), ${grantStreams.ungranted()} with none; ${JSON.stringify(grantStreams.held().map((c) => c.name))})`);
     const endsBefore = endsSaid().length;
     const none = [grantStreams.endGrants([]), grantStreams.endGrants([G3]), grantStreams.endGrants([G1.slice(1), `${G1} `, G1.toLowerCase(), NAME, subjectHash(ISSUER, "operator", "connector-w"), "undefined", ""])];
     assert(same(none, [0, 0, 0]) && grantStreams.count === 6 && endsSaid().length === endsBefore && !(await s1.read(50)).ended && !(await sNone.read(50)).ended,
       `no grant, a grant no stream names, and what is no held grant (a digest cut short, padded or in lower case, the caller's name, its registry digest, the word undefined, nothing) end nothing (${none}; ${grantStreams.count} open)`);
-    // What is printed as the streams are ended is kept, to be read below for what it may not say.
-    const printed: string[] = [];
-    const [logWas, errorWas, warnWas] = [console.log, console.error, console.warn];
-    console.log = console.error = console.warn = (...a: unknown[]) => void printed.push(a.join(" "));
-    let ended = -1;
-    try {
-      ended = grantStreams.endGrants([G3, G1]);
-    } finally {
-      [console.log, console.error, console.warn] = [logWas, errorWas, warnWas];
-    }
-    const placesAtOnce = grantStreams.count;
+    // What holds in the turn the streams are ended, before anything of their own ends is read (review pass 1: read
+    // after a wait, a stream ended for its grant and still kept by the server passed).
+    const atOnce = await quietly(() => {
+      const ended = grantStreams.endGrants([G3, G1]);
+      return { ended, places: grantStreams.count, grants: grantStreams.grants(), unsaid: grantStreams.unsaid(), again: grantStreams.endGrants([G1]) };
+    });
+    const [ended, placesAtOnce] = [atOnce.ended, atOnce.places];
     const [e1, e1Again] = [await s1.read(500), await s1Again.read(500)];
     const others = [await s2.read(60), await sNone.read(20), await sBad.read(20), await sKey.read(20)];
     const saidOf = endsSaid().slice(endsBefore);
     assert(ended === 2 && placesAtOnce === 4 && e1.ended && e1Again.ended && closings(e1.text) === 1 && closings(e1Again.text) === 1 && lastFrame(e1.text).includes('"id":"listen:0"') && lastFrame(e1Again.text).includes('"id":7')
-      && e1.text === lastFrame(e1.text) && e1Again.text === lastFrame(e1Again.text),
-      `a grant named second of two has its streams ended, the two tokens' both: each is sent one closing frame, with its own request's id, and nothing else, and ended, its place given back as it is ended (${ended} ended, ${placesAtOnce} open at once, ${closings(e1.text)} and ${closings(e1Again.text)} closing frame(s))`);
+      && e1.text === lastFrame(e1.text) && e1Again.text === lastFrame(e1Again.text) && same(atOnce.grants, [G2]) && atOnce.unsaid === 4 && atOnce.again === 0,
+      `a grant named second of two has its streams ended, the two tokens' both: each is sent one closing frame, with its own request's id, and nothing else, and ended, its place given back as it is ended; in that same turn the grant is named no longer, its ends are said, and ending it again ends nothing (${ended} ended, ${placesAtOnce} open at once, ${closings(e1.text)} and ${closings(e1Again.text)} closing frame(s); ${JSON.stringify([atOnce.grants.length, atOnce.unsaid, atOnce.again])})`);
     assert(saidOf.length === 2 && saidOf.every((l) => l.end === "grant_ended" && l.agent === NAME && typeof l.held_ms === "number" && Object.keys(l).every((k) => ["ts", "door", "event", "agent", "end", "held_ms", "trace"].includes(k))),
       `…each end recorded \`grant_ended\`, under the caller's name, with a time held and nothing more (${JSON.stringify(saidOf.map((l) => [l.end, l.agent]))})`);
     assert(others.every((o) => !o.ended && o.text === "") && same(grantStreams.grants(), [G2]) && grantStreams.ungranted() === 2 && grantStreams.unsaid() === 4,
@@ -3665,17 +3688,41 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     answer = answerWas;
     const called = await askUnder(grantApp, "tools/list", {}, { token: g1 });
     const calledSaid = `${JSON.stringify([...called.headers])}\n${await called.text()}`;
-    const everySaid = [JSON.stringify(lines), healthSaid, grantWarned.join("\n"), printed.join("\n"), calledSaid, ...opened.map((s) => s.said), s1New.said, e1.text, e1Again.text, e2.text].join("\n");
-    assert(![G1, G2].some((g) => runsOf(g).some((run) => everySaid.includes(run))) && healthSaid.includes('"callers"') && healthSaid.includes(NAME) && calledSaid.includes('"tools"') && lines.some((l) => l.rpc === "subscriptions/listen" && l.agent === NAME),
-      "no run of sixteen characters of either grant is in a line, on keyed /health, in a warning, in what is printed as a stream is ended, or in an answer's headers or body, a call's too");
-    // Once the stop's drain has ended, the streams are the stop's: no grant's end ends one alone.
+    const everySaid = [JSON.stringify(lines), healthSaid, grantWarned.join("\n"), printed.join("\n"), calledSaid, ...opened.map((s) => s.said), s1New.said, e1.text, e1Again.text, e2.text, heldSaid, JSON.stringify(grantStreams.held())].join("\n");
+    assert(![G1, G2].some((g) => runsOf(g).some((run) => everySaid.includes(run))) && healthSaid.includes('"callers"') && healthSaid.includes(NAME) && calledSaid.includes('"tools"') && lines.some((l) => l.rpc === "subscriptions/listen" && l.agent === NAME) && heldSaid.includes(NAME),
+      "no run of sixteen characters of either grant is in a line, on keyed /health, in a warning, in what is printed as a stream is opened or ended, among the callers the REST core is asked of, or in an answer's headers or body, a call's too");
+    // Once the stop's drain has ended, the streams are the stop's: no grant's end ends one alone. They are still
+    // held, and their grants still named, until the stop closes them.
     grantStop.drainEnded = true;
-    const atStop = [grantStreams.endGrants([G1]), grantStreams.count];
+    const atStop = [grantStreams.endGrants([G1]), grantStreams.count, grantStreams.grants().length, grantStreams.ungranted()];
     grantStop.drainEnded = false;
-    assert(same(atStop, [0, 4]) && !(await s1New.read(30)).ended, `once the stop's drain has ended a grant's end ends nothing: the streams are the stop's (${atStop})`);
+    assert(same(atStop, [0, 4, 1, 2]) && !(await s1New.read(30)).ended, `once the stop's drain has ended a grant's end ends nothing: the streams are the stop's, still held, their grant still named and the two with none still counted (${atStop})`);
     for (const s of [s1New, sNone, sBad, sKey]) await s.close();
     await until(() => grantStreams.count === 0);
     assert(grantStreams.count === 0 && same(grantStreams.grants(), []) && grantStreams.ungranted() === 0 && grantStreams.unsaid() === 0, `with every stream closed no grant is named and none is counted as naming none (${grantStreams.count} open, ${grantStreams.grants().length} grant(s), ${grantStreams.ungranted()} with none)`);
+    // By the grant alone (review pass 1: every stream above is one name's, with a registry digest, and an end by one
+    // name alone, or one that passed over a caller with no digest, passed). Two names under one grant, a third stream
+    // under another, on a REST core whose whoami gives no digest, so that none of them is a caller to ask of.
+    const undigested = { ...tokenRest, call: async (...args: Parameters<typeof tokenRest.call>) => {
+      const answered = await tokenRest.call(...args);
+      if ((args[0] as string) !== "whoami" || !answered.body || typeof answered.body !== "object") return answered;
+      const { digest: _digest, ...body } = answered.body as Record<string, unknown>;
+      return { ...answered, body };
+    } } as typeof tokenRest;
+    const aloneStreams = createListenStreams(true, 4, 4);
+    const aloneApp = createMcpApp({ rest: undigested, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: aloneStreams, stop: { cut: false, drainEnded: false } });
+    const [x1, x2] = [await mint({ sub: "operator", scope: "brain:write", aud: `${ORIGIN}/mcp`, client_id: "connector-x", [GRANT_CLAIM]: G1 }), await mint({ sub: "operator", scope: "brain:write", aud: `${ORIGIN}/mcp`, client_id: "connector-x", [GRANT_CLAIM]: G2 })];
+    const [a1, aX1, aX2] = [await listenUnder(aloneApp, { token: g1 }), await listenUnder(aloneApp, { token: x1 }), await listenUnder(aloneApp, { token: x2 })];
+    for (const a of [a1, aX1, aX2]) await a.read(50);
+    const aloneAt = [aloneStreams.count, aloneStreams.held().length, aloneStreams.unasked(), aloneStreams.grants().length];
+    const aloneEndsBefore = endsSaid().length;
+    const aloneEnded = aloneStreams.endGrants([G1]);
+    const [a1End, aX1End, aX2Still] = [await a1.read(500), await aX1.read(500), await aX2.read(50)];
+    const aloneAgents = endsSaid().slice(aloneEndsBefore).map((l) => `${l.end} ${l.agent}`).sort();
+    assert(same(aloneAt, [3, 0, 3, 2]) && aloneEnded === 2 && a1End.ended && aX1End.ended && closings(a1End.text) === 1 && closings(aX1End.text) === 1 && !aX2Still.ended && same(aloneAgents, [`grant_ended ${NAME}`, "grant_ended oauth:operator+connector-x"]) && same(aloneStreams.grants(), [G2]),
+      `a grant's end is by the grant alone: its streams under two names are both ended, on a REST core that gave no digest for either, and the other grant's stream under one of those names is kept (${aloneAt}; ${aloneEnded} ended; ${JSON.stringify(aloneAgents)})`);
+    await aX2.close();
+    await until(() => aloneStreams.count === 0);
 
     // A listen under a token whose grant this server knows as listed is refused, before a place is taken.
     const asked: unknown[] = [];
@@ -3683,45 +3730,96 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     refusingStreams.listed = (grant) => { asked.push(grant); return grant === G1; };
     const refusing = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: (line) => grantWarned.push(line), listen: refusingStreams, stop: { cut: false, drainEnded: false } });
     const linesBefore = lines.length;
-    const refusedListen = await listenUnder(refusing, { token: g1 }, "listen:9");
+    const printedBefore = printed.length;
+    const refusedListen = await quietly(() => listenUnder(refusing, { token: g1 }, "listen:9"));
     const refusedText = (await refusedListen.read(500)).text;
     const refusedBody = (() => { try { return JSON.parse(refusedText) as { jsonrpc?: unknown; id?: unknown; error?: { code?: unknown; message?: unknown } }; } catch { return {}; } })();
     const refusedLine = lines.slice(linesBefore).find((l) => l.rpc === "subscriptions/listen") ?? {};
     assert(refusedListen.status === 200 && /^application\/json\b/.test(refusedListen.type) && same(refusedBody, { jsonrpc: "2.0", id: "listen:9", error: { code: -32001, message: LISTEN_GRANT_ENDED_MESSAGE } })
       && refusedLine.outcome === "refused" && refusedLine.code === "LISTEN_GRANT_ENDED" && refusedLine.status === 200 && refusedLine.agent === NAME && refusedListen.headers.get("access-control-allow-origin") !== null
+      && /the sign-in this token was issued under has ended/.test(LISTEN_GRANT_ENDED_MESSAGE) && /Sign in again\.$/.test(LISTEN_GRANT_ENDED_MESSAGE)
       && refusingStreams.count === 0 && same(refusingStreams.grants(), []) && !runsOf(G1).some((run) => `${refusedText}${refusedListen.said}${JSON.stringify(refusedLine)}`.includes(run)),
       `a listen under a token whose grant is listed: refused, a 200 carrying -32001, the request's id and words that say to sign in again, its line \`refused\` LISTEN_GRANT_ENDED under the caller's name; no stream is held, and nothing of it names the grant (${refusedListen.status} ${refusedText.slice(0, 160)}; ${JSON.stringify([refusedLine.outcome, refusedLine.code, refusedLine.status])}; open ${refusingStreams.count})`);
     // …before a place: refused asks hold none of the name's two, and at the name's bound the grant is still what refuses it.
     const heldOther = await listenUnder(refusing, { token: g2 });
     await heldOther.read(50);
     const refusedMore: unknown[] = [];
-    for (let n = 0; n < 3; n++) refusedMore.push(JSON.parse((await (await listenUnder(refusing, { token: g1Again })).read(500)).text).error?.code);
+    for (let n = 0; n < 3; n++) refusedMore.push(JSON.parse((await (await quietly(() => listenUnder(refusing, { token: g1Again }))).read(500)).text).error?.code);
     const heldSecond = await listenUnder(refusing, { token: g2 }, "listen:1");
     await heldSecond.read(50);
     const atBound = refusingStreams.count;
-    const pastBound = JSON.parse((await (await listenUnder(refusing, { token: g2 }, "listen:2")).read(500)).text) as { error?: { code?: number } };
-    const listedAtBound = JSON.parse((await (await listenUnder(refusing, { token: g1 }, "listen:3")).read(500)).text) as { error?: { code?: number } };
+    const pastBoundListen = await listenUnder(refusing, { token: g2 }, "listen:2");
+    const pastBound = JSON.parse((await pastBoundListen.read(500)).text) as { error?: { code?: number } };
+    const listedAtBound = JSON.parse((await (await quietly(() => listenUnder(refusing, { token: g1 }, "listen:3"))).read(500)).text) as { error?: { code?: number } };
     const codesSaid = lines.slice(linesBefore).filter((l) => l.outcome === "refused").map((l) => l.code);
+    /** An answer's headers but its length, in order of name: what a refusal's shape is beside its status and body. */
+    const headersOf = (answered: { headers: Headers }) => [...answered.headers].filter(([name]) => name !== "content-length").sort(([a], [b]) => (a < b ? -1 : 1));
     assert(same(refusedMore, [-32001, -32001, -32001]) && atBound === 2 && pastBound.error?.code === -32603 && listedAtBound.error?.code === -32001
-      && same(codesSaid, ["LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_CALLER_FULL", "LISTEN_GRANT_ENDED"]),
-      `…before a place is taken: three more refused asks, under another token of the grant, leave the name both its places for a grant that is not listed; at the name's bound that grant is refused for the bound, and the listed one still for its grant (${refusedMore}; ${atBound} open; ${JSON.stringify(codesSaid)})`);
+      && same(codesSaid, ["LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_CALLER_FULL", "LISTEN_GRANT_ENDED"])
+      && same(headersOf(refusedListen), headersOf(pastBoundListen)) && headersOf(refusedListen).length > 0,
+      `…before a place is taken: three more refused asks, under another token of the grant, leave the name both its places for a grant that is not listed; at the name's bound that grant is refused for the bound, and the listed one still for its grant, under the headers the bound's refusal has and no other (${refusedMore}; ${atBound} open; ${JSON.stringify(codesSaid)}; ${JSON.stringify(headersOf(refusedListen).map(([name]) => name))})`);
+    // A body under a byte-order mark, which the SDK's handler reads: its refusal carries its id, for its grant and at
+    // a bound alike, and a notification so sent is still owed no answer (review pass 1: read plainly, the id was null
+    // and the notification answered with a body, at a bound too, as before this piece).
+    const markedListed = JSON.parse((await (await listenUnder(refusing, { token: g1 }, "listen:marked", { marked: true })).read(500)).text) as { id?: unknown; error?: { code?: number } };
+    const markedAtBound = JSON.parse((await (await listenUnder(refusing, { token: g2 }, "listen:marked-too", { marked: true })).read(500)).text) as { id?: unknown; error?: { code?: number } };
+    const markedNoted = await askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { notification: true, marked: true });
+    const markedNotedText = await markedNoted.text();
+    assert(same([markedListed.id, markedListed.error?.code], ["listen:marked", -32001]) && same([markedAtBound.id, markedAtBound.error?.code], ["listen:marked-too", -32603]) && markedNoted.status === 202 && markedNotedText === "" && refusingStreams.count === 2,
+      `a listen whose body begins with a byte-order mark is refused under its own id, for its grant and at a bound, and a notification so sent is answered 202 with no body (${JSON.stringify([markedListed.id, markedListed.error?.code, markedAtBound.id, markedAtBound.error?.code])}; ${markedNoted.status} ${JSON.stringify(markedNotedText)})`);
     // A notification by that name is owed no answer; the token's calls are served; and what names no listed grant is admitted.
-    const noted = await askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { notification: true });
+    const noted = await quietly(() => askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { notification: true }));
     const notedText = await noted.text();
     const notedLine = lines.at(-1) ?? {};
     const servedCall = await askUnder(refusing, "tools/list", {}, { token: g1 });
     const servedTools = ((firstMessage(await servedCall.text())?.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
+    // …and a call as a 2025-era client sends it, with no envelope (review pass 1: every call above is 2026-07-28's).
+    const olderMade = requestFor("tools/list", {}, g1, { via: "bearer" });
+    const olderCall = await refusing.fetch(new Request(`${ORIGIN}/mcp`, { method: "POST", headers: olderMade.headers, body: await olderMade.text() }));
+    const olderTools = ((firstMessage(await olderCall.text())?.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
+    const printedAtRefusals = printed.slice(printedBefore).join("\n");
+    // A refusal is the end of its request: its client going afterwards writes nothing more.
+    const gone = new AbortController();
+    await (await askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { signal: gone.signal })).text();
+    const [linesAtGone, warnedAtGone, printedAtGone] = [lines.length, grantWarned.length, printed.length];
+    await quietly(async () => {
+      gone.abort();
+      await Bun.sleep(30);
+    });
+    assert(lines.length === linesAtGone && grantWarned.length === warnedAtGone && printed.length === printedAtGone,
+      `a client that goes after its listen was refused for its grant has abandoned nothing: no line, no warning (${lines.length - linesAtGone} line(s); ${JSON.stringify([...grantWarned.slice(warnedAtGone), ...printed.slice(printedAtGone)])})`);
     await heldOther.close();
     await heldSecond.close();
     await until(() => refusingStreams.count === 0);
     const admitted = [await listenUnder(refusing, { token: ungrantedToken }), await listenUnder(refusing, { key: "write-raw" })];
     for (const s of admitted) await s.read(50);
     const admittedOpen = refusingStreams.count;
-    assert(noted.status === 202 && notedText === "" && notedLine.outcome === "refused" && notedLine.code === "LISTEN_GRANT_ENDED" && notedLine.status === 202 && servedCall.status === 200 && servedTools > 0
-      && admittedOpen === 2 && asked.length > 0 && asked.every((g) => g === G1 || g === G2),
-      `a notification by that name under the listed grant is refused bare, a 202; the same token's call is served; and a token that names no grant and a key are admitted, nothing asking whether a grant they do not name is listed (${noted.status}; ${servedCall.status}, ${servedTools} tools; ${admittedOpen} open; asked of ${new Set(asked).size} grant(s))`);
+    assert(noted.status === 202 && notedText === "" && notedLine.outcome === "refused" && notedLine.code === "LISTEN_GRANT_ENDED" && notedLine.status === 202 && servedCall.status === 200 && servedTools > 0 && olderCall.status === 200 && olderTools === servedTools
+      && admittedOpen === 2 && asked.length > 0 && asked.every((g) => g === G1 || g === G2) && ![G1, G2].some((g) => runsOf(g).some((run) => printedAtRefusals.includes(run))),
+      `a notification by that name under the listed grant is refused bare, a 202; the same token's call is served, as a 2025-era client sends it too; a token that names no grant and a key are admitted, nothing asking whether a grant they do not name is listed; and nothing printed at a refusal names a grant (${noted.status}; ${servedCall.status}, ${servedTools} tools, ${olderCall.status}, ${olderTools}; ${admittedOpen} open; asked of ${new Set(asked).size} grant(s))`);
     for (const s of admitted) await s.close();
     await until(() => refusingStreams.count === 0);
+    // A grant learned as listed while a stream of it was being opened, after the refusal's check and before the stream
+    // was held: the stream is ended as it is held (review pass 1: both readers held a stream under a listed grant
+    // that way, by having the first asking answer no and list the grant). Here the first asking of the grant is
+    // answered no and every later one yes.
+    let askedOfG1 = 0;
+    const racingStreams = createListenStreams(true, 4, 2);
+    racingStreams.listed = (grant) => grant === G1 && ++askedOfG1 > 1;
+    const racing = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: racingStreams, stop: { cut: false, drainEnded: false } });
+    const racingEndsBefore = endsSaid().length;
+    const raced = await listenUnder(racing, { token: g1 }, "listen:raced");
+    const racedRead = await raced.read(500);
+    const racedAt = [racingStreams.count, racingStreams.grants().length, racingStreams.unsaid(), askedOfG1];
+    const racedEnds = endsSaid().slice(racingEndsBefore).map((l) => `${l.end} ${l.agent}`);
+    const racedNext = JSON.parse((await (await listenUnder(racing, { token: g1 }, "listen:raced-next")).read(500)).text) as { error?: { code?: number } };
+    const racedOther = await listenUnder(racing, { token: g2 });
+    await racedOther.read(50);
+    assert(raced.status === 200 && /^text\/event-stream\b/.test(raced.type) && racedRead.ended && closings(racedRead.text) === 1 && lastFrame(racedRead.text).includes('"id":"listen:raced"') && same(racedAt, [0, 0, 0, 2]) && same(racedEnds, [`grant_ended ${NAME}`])
+      && racedNext.error?.code === -32001 && racingStreams.count === 1 && same(racingStreams.grants(), [G2]),
+      `a grant learned as listed while its stream was being opened: the stream is ended as it is held, with its closing frame, its place given back and its end recorded \`grant_ended\`, so none stays held under a listed grant; the next ask is refused, and another grant's listen is held (${raced.status}, ended ${racedRead.ended}, ${closings(racedRead.text)} closing frame(s); ${racedAt}; ${JSON.stringify(racedEnds)}; ${racedNext.error?.code}; ${racingStreams.count} open)`);
+    await racedOther.close();
+    await until(() => racingStreams.count === 0);
     // As it comes no grant is listed; and a server that holds no stream refuses none for its grant.
     const plain = createListenStreams(true, 2, 2);
     const unheld = createListenStreams(false);

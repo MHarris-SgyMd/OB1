@@ -103,10 +103,11 @@ export const GRANT_CLAIM = "ob1_grant";
 
 /**
  * The grant a token's claims name, or undefined where they name none: a token from an authorization server built
- * before the claim, or a claim that is not a digest's shape, which names no grant that server could list.
+ * before the claim, or a claim that is not a digest's shape, which names no grant that server could list. The claim
+ * is the payload's own member, and nothing it inherits.
  */
 export function grantOf(claims: Record<string, unknown> | null): string | undefined {
-  const grant = claims?.[GRANT_CLAIM];
+  const grant = claims !== null && Object.hasOwn(claims, GRANT_CLAIM) ? claims[GRANT_CLAIM] : undefined;
   return typeof grant === "string" && GRANT_DIGEST.test(grant) ? grant : undefined;
 }
 
