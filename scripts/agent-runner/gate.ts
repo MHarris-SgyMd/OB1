@@ -14,9 +14,10 @@
  *   - every commit's changes, not only the net diff (a push carries every commit), read by blob id with no path passed
  *     back to git: none of the refused paths, no path a checkout would read as another (plain ASCII, no Windows name,
  *     no two names differing only in case), no file GitHub reads to render the branch, no new dependency, no file over
- *     1 MB or of a refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff
- *     or textconv driver), the size cap; and no secret in any commit's added lines or names, its whole object, or any
- *     model text bound for the PR;
+ *     1 MB but a regular file the base holds over it, grown within its bound (size.ts fileCapProblem, SMD-4967), none of a
+ *     refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or textconv
+ *     driver), the size cap; and no secret in any commit's added lines or names, its whole object, or any model text
+ *     bound for the PR;
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check, since CI runs the branch's copy.
@@ -24,6 +25,7 @@
 
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
+import { fileCapProblem, parseTree, type Tree } from "./size.ts";
 
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
@@ -172,6 +174,8 @@ export function parseNameStatus(zOutput: string): DiffEntry[] {
 /** The check names a reader of the record sees for a commit's message and for its paths. */
 export const MESSAGE_CHECK = "each message is plain text, as its object holds it";
 export const PATH_CHECK = "no path a checkout would read as another, or the gate can't read as git holds it";
+/** The per-file cap's check name (size.ts fileCapProblem, SMD-4967). */
+export const FILE_CHECK = "no file over 1 MB but the base's own, grown within its bound";
 
 const ok = (name: string, detail = ""): Check => ({ name, pass: true, detail });
 const bad = (name: string, detail: string): Check => ({ name, pass: false, detail });
@@ -263,9 +267,10 @@ export function checkBranch(input: GateInput): { checks: Check[]; commits: Commi
  * commit, so a file one commit adds and the next removes is on GitHub all the same. Each commit's changes are read by
  * `diff-tree` (parseRaw, which says why no name can make a read miss), renames off, so a rename is its old path deleted
  * and its new one added. Per path: not refused, none a checkout would read as another, no file GitHub reads to render
- * the branch, no dependency file, no refused type, no symlink or submodule, no file over 1 MB, and no NUL anywhere in
- * its blob (git's own binary test reads only the first 8,000 bytes). On the net diff: the size cap, and the CI-check
- * files the PR body names.
+ * the branch, no dependency file, no refused type, no symlink or submodule, no file over 1 MB but a file the base holds
+ * over it at that path, grown within its bound (size.ts fileCapProblem), and no NUL anywhere in its blob (git's own
+ * binary test reads only the first 8,000 bytes), one the base holds over 1 MB included. On the net diff: the size cap,
+ * and the CI-check files the PR body names.
  */
 export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Check[]; ciCheckFiles: string[] } {
   const { deps, base, branch } = input;
@@ -315,28 +320,35 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
       byFold.get(k)?.add(name);
     }
   };
-  for (const rev of [base, branch]) {
-    const names = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev]);
-    if (names.code !== 0) unread.push(`the names in ${shown(rev, 12)}: ${shown(names.stderr)}`);
-    else for (const n of names.stdout.split("\0")) if (n !== "") note(n);
-  }
+  // The base's names, with each file's mode and size for the per-file cap (fileCapProblem); the head's names alone.
+  const baseList = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-l", "-z", "--full-tree", base]);
+  const baseParsed = baseList.code === 0 ? parseTree(baseList.stdout) : null;
+  const baseTree: Tree | null = baseParsed instanceof Map ? baseParsed : null;
+  if (baseTree === null) unread.push(`the names in ${shown(base, 12)}: ${baseParsed === "unparsed" ? "an entry the gate couldn't parse" : baseParsed === "twins" ? "two paths that read as one name" : shown(baseList.stderr)}`);
+  else for (const n of baseTree.keys()) note(n);
+  const names = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", branch]);
+  if (names.code !== 0) unread.push(`the names in ${shown(branch, 12)}: ${shown(names.stderr)}`);
+  else for (const n of names.stdout.split("\0")) if (n !== "") note(n);
   for (const { entries } of perCommit) for (const e of entries) note(e.path);
-  // Each blob is read once, by its id, however many commits or paths name it.
-  type BlobRead = { bytes: number; nul: boolean } | string;
-  const blobs = new Map<string, BlobRead>();
-  const readBlob = (id: string): BlobRead => {
-    const known = blobs.get(id);
+  // Each blob is read once, by its id, however many commits or paths name it: its size, then (unless the per-file cap
+  // refuses it) its content for a NUL.
+  const sizes = new Map<string, number | string>();
+  const sizeOf = (id: string): number | string => {
+    const known = sizes.get(id);
     if (known !== undefined) return known;
     const size = deps.git(["-C", input.bareRepo, "cat-file", "-s", id]);
     const bytes = Number(size.stdout.trim());
-    let got: BlobRead;
-    if (size.code !== 0 || size.stdout.trim() === "" || !Number.isFinite(bytes)) got = "its size couldn't be read";
-    else if (bytes > 1_000_000) got = { bytes, nul: false };
-    else {
-      const blob = deps.git(["-C", input.bareRepo, "cat-file", "blob", id]);
-      got = blob.code !== 0 ? "its content couldn't be read" : { bytes, nul: blob.stdout.includes("\0") };
-    }
-    blobs.set(id, got);
+    const got = size.code !== 0 || size.stdout.trim() === "" || !Number.isFinite(bytes) ? "its size couldn't be read" : bytes;
+    sizes.set(id, got);
+    return got;
+  };
+  const nuls = new Map<string, boolean | string>();
+  const nulIn = (id: string): boolean | string => {
+    const known = nuls.get(id);
+    if (known !== undefined) return known;
+    const blob = deps.git(["-C", input.bareRepo, "cat-file", "blob", id]);
+    const got = blob.code !== 0 ? "its content couldn't be read" : blob.stdout.includes("\0");
+    nuls.set(id, got);
     return got;
   };
   for (const { c, entries } of perCommit) {
@@ -356,12 +368,20 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
       if (REFUSED_EXT.test(p)) say("no refused file type", where, c.hash);
       if (e.dstMode === "120000") say("no symlink or submodule", `${where} (symlink)`, c.hash);
       else if (e.dstMode === "160000") say("no symlink or submodule", `${where} (submodule)`, c.hash);
-      else {
-        // A blob, read by its id: its size, then (at 1 MB or under) every byte for a NUL.
-        const b = readBlob(e.dstId);
-        if (typeof b === "string") unread.push(`${c.hash.slice(0, 8)}: ${where}: ${b}`);
-        else if (b.bytes > 1_000_000) say("no file over 1 MB", `${where} (${b.bytes} bytes)`, c.hash);
-        else if (b.nul) say("no binary file in the diff", where, c.hash);
+      // A path that failed the path check (not plain ASCII, a hidden character, a Windows name) has failed the gate
+      // already: its blob is not read, so nothing is read here that size.ts's bounds, keyed by the decoded path, may
+      // have read under another name (SMD-4967).
+      else if (problem === null) {
+        // A blob, read by its id: its size against the per-file cap, then (within it) every byte for a NUL.
+        const bytes = sizeOf(e.dstId);
+        if (typeof bytes === "string") unread.push(`${c.hash.slice(0, 8)}: ${where}: ${bytes}`);
+        else {
+          const over = fileCapProblem(p, bytes, e.dstMode, baseTree?.get(p));
+          const nul = over === null ? nulIn(e.dstId) : false;
+          if (over !== null) say(FILE_CHECK, `${where} (${over})`, c.hash);
+          else if (typeof nul === "string") unread.push(`${c.hash.slice(0, 8)}: ${where}: ${nul}`);
+          else if (nul) say("no binary file in the diff", where, c.hash);
+        }
       }
     }
   }
@@ -378,7 +398,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   checks.push(verdict("no new dependency"));
   checks.push(verdict("no refused file type"));
   checks.push(verdict("no symlink or submodule"));
-  checks.push(verdict("no file over 1 MB"));
+  checks.push(verdict(FILE_CHECK));
   // The textual diff for the size cap: --text so a file marked binary still shows, --no-ext-diff/--no-textconv so no
   // diff driver the runner's config names can run or rewrite the content (in a bare repo the branch's own .gitattributes
   // doesn't apply, so this guards the runner's config, not the branch).

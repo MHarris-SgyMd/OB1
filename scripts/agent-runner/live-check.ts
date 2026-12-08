@@ -914,9 +914,14 @@ export async function selfCheck(): Promise<number> {
       bounded.record.step = "review";
       bounded.record.gate = null;
       bounded.record.bound = "file";
-      bounded.record.notes = ["the worker's branch is over the runner's bounds (a file over 1000000 bytes in a commit): commit abc adds or changes a file over 1000000 bytes: secret-plan.txt (2000000 bytes)"];
+      bounded.record.notes = ["the worker's branch is over the runner's bounds (a file over 1000000 bytes in a commit: new at that path, pushed over from the base's size, grown more than 262144 bytes past it, at a path that may not be UTF-8, or not a regular file): commit abc adds or changes a file over 1000000 bytes beyond the base's: secret-plan.txt (2000000 bytes, and no regular file over 1000000 bytes at that path on the base)"];
       const boundedBody = handbackComment(bounded);
-      ok(boundedBody.includes("Bounds: the worker's branch was over the runner's bounds — a file over 1000000 bytes in a commit.") && !boundedBody.includes("secret-plan"), "a run ended over the bounds names which, in the runner's words, and no file name");
+      ok(boundedBody.includes("Bounds: the worker's branch was over the runner's bounds — a file over 1000000 bytes in a commit: new at that path, pushed over from the base's size, grown more than 262144 bytes past it, at a path that may not be UTF-8, or not a regular file.") && !boundedBody.includes("secret-plan"), "a run ended over the bounds names which, in the runner's words, and no file name");
+      const named = fakeResult("work-failure", kept);
+      named.record.step = "review";
+      named.record.gate = null;
+      named.record.bound = "names";
+      ok(handbackComment(named).includes("Bounds: the worker's branch was over the runner's bounds — two paths in a commit that read as one name (a byte that isn't UTF-8)."), "the twin-path bound (SMD-4967) is named in the runner's words too");
       const odd = fakeResult("work-failure", kept);
       (odd.record as { bound?: unknown }).bound = "toString";
       ok(handbackComment(odd).includes("over the runner's bounds — see the record"), "a bound the runner doesn't know (a record edited by hand) reads as see the record");
