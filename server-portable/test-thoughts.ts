@@ -3109,10 +3109,24 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
       "past an hour, a fraction, a sign or a unit: the default, said");
   }
 
-  // What is probed: preflight's local rule.
-  assert(probeable({ base: "http://127.0.0.1:11434/v1" }) && probeable({ base: "http://ollama:11434/v1" }) && probeable({ base: "http://host.docker.internal:11434/v1" }) && probeable({ base: "http://192.168.1.5:11434/v1" }),
-    "loopback, the profile's service, a host alias and a private address are probed");
-  assert(!probeable({ base: "https://openrouter.ai/api/v1" }) && !probeable({ base: "not a url" }), "a hosted endpoint, or a base that is not a URL, is not");
+  // What is probed: preflight's local rule — a local name, or the endpoint declared local (SMD-2893).
+  assert(probeable({ base: "http://127.0.0.1:11434/v1", local: false }) && probeable({ base: "http://ollama:11434/v1", local: false }) && probeable({ base: "http://host.docker.internal:11434/v1", local: false }) && probeable({ base: "http://192.168.1.5:11434/v1", local: false }),
+    "loopback, the profile's service, a host alias and a private address are probed, undeclared");
+  assert(!probeable({ base: "https://openrouter.ai/api/v1", local: false }) && !probeable({ base: "not a url", local: false }), "a hosted endpoint, or a base that is not a URL, is not");
+  {
+    // Declared, under a name the host-name rule does not know: the endpoint as the server resolves it, its `local` the
+    // egress gate's. OB1_LLM_LOCAL for the embeddings endpoint; OB1_CHAT_LOCAL for a chat endpoint of its own.
+    const STUB = "http://stub:11434/v1";
+    const declared = resolveEmbedConfig({ OB1_LLM_BASE_URL: STUB, OB1_LLM_LOCAL: "1" }).embeddings;
+    const undeclared = resolveEmbedConfig({ OB1_LLM_BASE_URL: STUB }).embeddings;
+    assert(probeable(declared) && !probeable(undeclared),
+      `an endpoint declared local (OB1_LLM_LOCAL) at an unknown name is probed, and the same endpoint undeclared is not (${probeable(declared)}, ${probeable(undeclared)})`);
+    const HOSTED = { OB1_LLM_BASE_URL: "https://openrouter.ai/api/v1", OB1_LLM_API_KEY: "k", OB1_CHAT_BASE_URL: "http://chat-stub:8080/v1" };
+    const chatDeclared = resolveEmbedConfig({ ...HOSTED, OB1_CHAT_LOCAL: "1" });
+    const chatUndeclared = resolveEmbedConfig(HOSTED).chat;
+    assert(probeable(chatDeclared.chat) && !probeable(chatUndeclared) && !probeable(chatDeclared.embeddings),
+      "…and a chat endpoint of its own declared by OB1_CHAT_LOCAL is probeable, the same undeclared is not, and the hosted embeddings endpoint beside it is not either");
+  }
 
   // One probe: an HTTP answer is answering (a 5xx, 408 or 429 aside, below); a refusal and a silence are outages, in providerDown's words.
   {
@@ -3220,6 +3234,12 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
     await sleep(300);
     assert(hosted.reprobeS === null && h2.state().status === "unknown", "hosted: no loop, no probe, the state unknown");
     hosted.stop();
+    // The same name declared local (SMD-2893): the loop runs, as preflight's row promises. Stopped at once, its probe
+    // in flight writes nothing.
+    const h3 = createProviderHealth({ base: () => "x", log: () => {} });
+    const declaredLoop = startProviderReprobe(h3, { endpoint: () => ({ base: "https://provider.invalid/v1", local: true }) as never, intervalS: 1 });
+    declaredLoop.stop();
+    assert(declaredLoop.reprobeS === 1, `declared local under a name not local: the loop runs (reprobeS ${declaredLoop.reprobeS})`);
   }
 
   // Review pass 1. A late outage: a call begun before the provider was last
