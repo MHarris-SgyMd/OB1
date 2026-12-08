@@ -1086,7 +1086,8 @@ export function selfCheck(): number {
 
 /**
  * macOS's launchctl, by its full path, so no PATH entry stands in for it: its exit code and both streams; -1 and the
- * reason when it couldn't be started or ran past 30 seconds (launchd may still act on a request it had).
+ * reason when it couldn't be started, ran past 30 seconds or was ended by a signal (launchd may still act on a request
+ * it had).
  */
 const realLaunchctl: Launchctl = (args) => {
   const r = spawnSync("/bin/launchctl", args, { encoding: "utf8", timeout: 30_000 });
@@ -1141,7 +1142,7 @@ if (import.meta.main) {
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
     failed += report.lines.filter((l) => !l.ok).length;
-    // The schedule's job, when there is one (cut 3c-3): one that every tick's run would be refused under is a failure.
+    // The schedule's job (cut 3c-3), optional: one that would be refused, wouldn't start, or runs something else fails.
     const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
     console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);
     if (job.ok === false) failed++;

@@ -1,7 +1,7 @@
 /**
- * schedule-check.ts — the offline self-check of cut 3c-3 (SMD-4087): the schedule's launchd job (schedule.ts), written,
- * loaded, replaced, removed and read back on a temp home, with launchctl stood in for. No key, no network, no signal,
- * and no real launchctl: nothing here loads a job. CI runs it (`bun scripts/agent-runner/schedule-check.ts --self-check`).
+ * schedule-check.ts — the offline self-check of cut 3c-3 (SMD-4087): the schedule's launchd job (schedule.ts),
+ * written, loaded, replaced, removed and read back on a temp home, with launchctl stood in for. No key, no network,
+ * no signal, and no real launchctl: nothing here loads a job. CI runs it as below.
  *
  *   bun scripts/agent-runner/schedule-check.ts --self-check
  */
@@ -11,7 +11,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { APP_KEY_FILE } from "./github.ts";
-import { lockTick } from "./gates.ts";
+import { TICK_LOCK, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { INSTALL_DIR, copyClaude } from "./install.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
@@ -20,28 +20,41 @@ import { JOB_LABEL, SETTLE_MS, SETTLE_TRIES, SETUP_LOCK, TICK_MINUTES, TICK_SCRI
 
 const UID = 501;
 const MAINTAINER = "00000000-0000-4000-8000-000000000000";
+/** The runner's config, as a tick reads it. */
+const CONFIG = { initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api" };
+/** The GitHub App's part of the config, which `--publish` needs. */
 const APP = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923" };
+/** The runner's keys, of the right shapes and none real. */
+const KEYS = { "brain.key": `${"ab".repeat(32)}\n`, "linear.key": `lin_api_${"k".repeat(24)}\n`, "anthropic.key": `sk-ant-${"x".repeat(24)}\n` };
 
-/** `launchctl print`'s answer for a loaded job, in its own layout: the arguments a line each, indented by two tabs; a pid while it runs. */
+/**
+ * `launchctl print`'s answer for a loaded job, in its own layout: the arguments a line each, indented by two tabs; a
+ * pid while it runs.
+ */
 const printOf = (argv: string[], pid: number | null = null): string => [`gui/${UID}/${JOB_LABEL} = {`, `\tactive count = ${pid === null ? 0 : 1}`, `\tstate = ${pid === null ? "not running" : "running"}`, ...(pid === null ? [] : [`\tpid = ${pid}`]), "", `\tprogram = ${argv[0]}`, "\targuments = {", ...argv.map((a) => `\t\t${a}`), "\t}", "", "\tenvironment = {", "\t\tPATH => /usr/bin:/bin", "\t}", "}"].join("\n");
 
 /**
  * A stand-in launchctl, as strict as launchd: `print` of a job not loaded exits 113, a bootstrap of a loaded job 37, a
- * bootout of one not loaded 3, and a bootstrap loads the arguments of the plist as it then is. `fail` makes a
- * subcommand exit 5 for its first n calls (Infinity: always); `lagging` keeps a booted-out job printed as loaded for
- * that many more prints; `args` overrides the arguments `print` shows (another launchd's layout, or another job's).
- * `failButLoad` and `failButUnload` exit 5 having done it all the same, and `bootoutNoAnswer` gives no answer (-1, a
- * timeout) having done it; `hiddenFirst` hides a loaded job from the first prints; `loadsAfter` shows a bootstrapped job only
- * after that many prints; `printFails` makes the first prints fail (exit 1, a timeout), and `throws` a subcommand
- * throw (no launchctl to spawn); `running` is the pid of a tick the job runs. The hooks run inside a bootout or a
- * bootstrap and may set `later` (prints failing, or a subcommand throwing, from then on).
+ * bootout of one not loaded 3, and a bootstrap loads the arguments of the plist as it then is. The options:
+ * - `loaded`: the arguments of a job already loaded.
+ * - `fail`: a bootout or a bootstrap exits 5 for its first n calls (Infinity: always).
+ * - `failButLoad`, `failButUnload`: a bootstrap or a bootout exits 5 having done it all the same.
+ * - `bootoutNoAnswer`: a bootout gives no answer (-1, a timeout) having done it.
+ * - `lagging`: a booted-out job is still printed as loaded for that many more prints.
+ * - `hiddenFirst`: a loaded job is hidden from the first n prints. `loadsAfter`: a bootstrapped job shows only after n.
+ * - `printFails`: the first n prints fail, with exit 1, or with `printCode` and a timeout's words.
+ * - `args`: the arguments `print` shows instead (another job's), or "none" for no arguments block (another layout).
+ * - `running`: the pid of a tick the job is running, which `print` shows.
+ * - `throws`: that subcommand throws, as when there is no launchctl to spawn.
+ * - `onBootout`, `onBootstrap`: run inside the call, once it has done its work. They may set `later`: prints that
+ *   fail, or a subcommand that throws, from then on.
  */
 function fakeLaunchctl(o: { loaded?: string[]; fail?: Partial<Record<"bootout" | "bootstrap", number>>; lagging?: number; args?: string[] | "none"; failButLoad?: boolean; failButUnload?: boolean; throws?: string; running?: number; printFails?: number; printCode?: number; loadsAfter?: number; hiddenFirst?: number; bootoutNoAnswer?: boolean; onBootout?: () => void; onBootstrap?: () => void } = {}): { run: Launchctl; calls: string[][]; argv: () => string[] | null; later: { printFails: number; throws: string } } {
   let argv: string[] | null = o.loaded ?? null;
   let lag = 0;
   let unseen = o.hiddenFirst ?? 0;
   let printFails = o.printFails ?? 0;
-  /** The hooks may set these during a call: a print that fails, or throws, from then on. */
+  /** The hooks may set these: prints that fail, or a subcommand that throws, from then on. */
   const later = { printFails: 0, throws: "" };
   const calls: string[][] = [];
   const failures: Record<string, number> = { ...o.fail };
@@ -112,6 +125,10 @@ export async function selfCheck(): Promise<number> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "schedule-check-")));
   let homes = 0;
 
+  /** The runner's config written to `runnerDir`: the plain one unless another is given. */
+  const writeConfig = (runnerDir: string, config: object = CONFIG): void => writeFileSync(join(runnerDir, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  /** One of the runner's keys written to `runnerDir`, owner-only. */
+  const writeKey = (runnerDir: string, name: keyof typeof KEYS): void => writeFileSync(join(runnerDir, name), KEYS[name], { mode: 0o600 });
   type Home = { home: string; state: string; runnerDir: string; install: string; bun: string; claude: Job["claude"]; host: Host; writeStamp: (over?: Record<string, unknown>) => void };
   /**
    * A home as a ready runner has it: the state directory with an install, the runner's copy of a Claude Code and a
@@ -142,16 +159,21 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(join(state, STAMP_FILE), JSON.stringify({ at: "t", claude, host, install, profile, probes: [], ...over }));
     };
     writeStamp();
-    writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api" }), { mode: 0o600 });
-    writeFileSync(join(runnerDir, "brain.key"), `${"ab".repeat(32)}\n`, { mode: 0o600 });
-    writeFileSync(join(runnerDir, "linear.key"), `lin_api_${"k".repeat(24)}\n`, { mode: 0o600 });
-    writeFileSync(join(runnerDir, "anthropic.key"), `sk-ant-${"x".repeat(24)}\n`, { mode: 0o600 });
+    writeConfig(runnerDir);
+    for (const name of ["brain.key", "linear.key", "anthropic.key"] as const) writeKey(runnerDir, name);
     return { home, state, runnerDir, install, bun, claude, host, writeStamp };
   };
   const io = (h: Home, launchctl: Launchctl, sleeps: number[] = []) => ({ home: h.home, state: h.state, runnerDir: h.runnerDir, bun: h.bun, uid: UID, launchctl, host: null, now: new Date("2026-12-07T15:00:00Z"), sleep: (ms: number) => { sleeps.push(ms); } });
   const unio = (h: Home, launchctl: Launchctl, sleeps: number[] = []) => ({ home: h.home, state: h.state, uid: UID, launchctl, now: new Date(), sleep: (ms: number) => { sleeps.push(ms); } });
   const jobOf = (h: Home, publish = false): Job => ({ bun: h.bun, install: h.install, state: h.state, claude: h.claude, publish, log: logPath(h.home) });
   const text = (r: { lines: string[] }): string => r.lines.join("\n");
+  /** The GitHub App's config, and a key for it (a fresh RSA key, none real): what `--publish` needs. */
+  const withApp = (h: Home): void => {
+    writeConfig(h.runnerDir, { ...CONFIG, ...APP });
+    writeFileSync(join(h.runnerDir, APP_KEY_FILE), generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString(), { mode: 0o600 });
+  };
+  /** `setup.ts verify`'s line for the job on `h`, launchd answering through `launchctl`. */
+  const verifyOf = (h: Home, launchctl: Launchctl) => jobReport({ home: h.home, state: h.state, runnerDir: h.runnerDir, uid: UID, launchctl });
 
   try {
     await section("the job's command line and plist (decision 1)", () => {
@@ -220,21 +242,38 @@ export async function selfCheck(): Promise<number> {
 
     await section("launchd refusing, or slow", () => {
       const h = homeWithStamp();
+      // A bootstrap refused: tried three times, then failed with launchd's words.
       const sleeps: number[] = [];
       const flaky = fakeLaunchctl({ fail: { bootstrap: 2 } });
       const tried = schedule(io(h, flaky.run, sleeps), false);
-      ok(tried.ok && flaky.calls.filter((c) => c[0] === "bootstrap").length === 3 && sleeps.length === 2, "a bootstrap refused is tried again, three times in all, a second apart");
+      ok(tried.ok && flaky.calls.filter((c) => c[0] === "bootstrap").length === 3 && sleeps.length === 2 && sleeps.every((ms) => ms === SETTLE_MS), "a bootstrap refused is tried again, three times in all, a second apart");
       const fresh = homeWithStamp();
       const refusing = fakeLaunchctl({ fail: { bootstrap: Infinity } });
       const no = schedule(io(fresh, refusing.run), false);
       ok(!no.ok && text(no).includes("Input/output error") && text(no).includes(`launchctl enable gui/${UID}/${JOB_LABEL}`) && text(no).includes("Login Items") && text(no).includes("tries it again at the next login") && !text(no).includes("Setup.ts") && readFileSync(plistPath(fresh.home), "utf8") === jobPlist(jobOf(fresh)), "one refused three times fails with launchctl's words and how to turn a disabled job on; the plist is kept");
 
+      // Nothing changed: the bootout refused, or something refused before it.
       const before = readFileSync(plistPath(h.home), "utf8");
       const oldJob = jobArgv({ ...jobOf(h), publish: true });
       const stuck = fakeLaunchctl({ loaded: oldJob, fail: { bootout: Infinity } });
       const kept = schedule(io(h, stuck.run), false);
       ok(!kept.ok && text(kept).includes("Nothing was written. launchd may yet unload it") && !text(kept).includes("runs on") && !stuck.calls.some((c) => c[0] === "bootstrap") && readFileSync(plistPath(h.home), "utf8") === before && JSON.stringify(stuck.argv()) === JSON.stringify(oldJob), "a bootout refused changes nothing: the plist on disk and the job launchd runs stay as they were");
+      const unknown = fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), publish: true }), printFails: 1 });
+      const plistBefore = readFileSync(plistPath(h.home), "utf8");
+      const blind = schedule(io(h, unknown.run), false);
+      ok(!blind.ok && text(blind).includes("exit 1") && text(blind).includes("can't be told") && !unknown.calls.some((c) => c[0] === "bootout" || c[0] === "bootstrap") && readFileSync(plistPath(h.home), "utf8") === plistBefore, "a print that fails (exit 1) is no answer: nothing booted out, nothing written");
+      if (existsSync("/usr/bin/chflags")) {
+        for (const [what, path] of [["plist", plistPath(h.home)], ["log", logPath(h.home)]] as const) {
+          writeFileSync(plistPath(h.home), jobPlist(jobOf(h)));
+          const pinned = fakeLaunchctl({ loaded: jobArgv(jobOf(h)) });
+          Bun.spawnSync(["/usr/bin/chflags", "uchg", path]);
+          const refusedPinned = schedule(io(h, pinned.run), false);
+          Bun.spawnSync(["/usr/bin/chflags", "nouchg", path]);
+          ok(!refusedPinned.ok && text(refusedPinned).includes("can't be changed") && text(refusedPinned).includes("runs on as it was") && !pinned.calls.some((c) => c[0] === "bootout"), `the ${what} flagged immutable: refused before the bootout, the old job left running (macOS)`);
+        }
+      }
 
+      // A bootout launchd finishes late, or never.
       const lag = fakeLaunchctl({ loaded: oldJob, lagging: 2 });
       const lagSleeps: number[] = [];
       const waited = schedule(io(h, lag.run, lagSleeps), false);
@@ -245,6 +284,7 @@ export async function selfCheck(): Promise<number> {
       ok(!gaveUp.ok && text(gaveUp).includes("still loaded after 5 seconds") && text(gaveUp).includes("launchd may yet unload it: wait a moment") && !never.calls.some((c) => c[0] === "bootstrap"), "one never finished is given up, nothing bootstrapped over it, saying launchd may yet unload it");
       ok(SETTLE_TRIES === 6 && SETTLE_MS === 1000 && neverSleeps.length === 5 && neverSleeps.every((ms) => ms === 1000) && never.calls.filter((c) => c[0] === "print").length === 7, "five seconds is six looks a second apart (after the look that found it loaded)");
 
+      // The log swapped during the bootout, after it was checked.
       const raced = (name: string, swap: (log: string) => void, says: string): void => {
         const r = homeWithStamp();
         const first = fakeLaunchctl();
@@ -256,6 +296,7 @@ export async function selfCheck(): Promise<number> {
       raced("the log swapped for a pipe", (log) => { rmSync(log); Bun.spawnSync(["mkfifo", log]); }, "changed since it was checked");
       raced("the log swapped for another name of a file", (log) => { rmSync(log); writeFileSync(`${log}.notes`, "mine\n", { mode: 0o644 }); linkSync(`${log}.notes`, log); }, "changed since it was checked");
 
+      // What launchd shows after the bootstrap decides.
       const other = fakeLaunchctl({ args: ["/another/job"] });
       const wrong = schedule(io(h, other.run), false);
       ok(!wrong.ok && text(wrong).includes("has a job loaded with other arguments") && text(wrong).includes("unschedule --now") && !text(wrong).includes("no job is loaded"), "a bootstrap after which launchd shows other arguments fails, saying that job is loaded and how to clear it");
@@ -264,17 +305,16 @@ export async function selfCheck(): Promise<number> {
       ok(quietDone.ok && text(quietDone).includes("showed no arguments"), "a print with no arguments block (another launchd's layout) is judged by loaded alone, and said so");
       const halfway = fakeLaunchctl({ failButLoad: true });
       const said = schedule(io(h, halfway.run), false);
-      ok(said.ok && text(said).includes("answered exit 37") && text(said).includes("but launchd has the job loaded") && halfway.calls.filter((c) => c[0] === "bootstrap").length === 2 && jobReport({ home: h.home, state: h.state, runnerDir: h.runnerDir, uid: UID, launchctl: halfway.run }).ok === true, "a bootstrap that exits non-zero but loads the job as written: done, its exit said, and verify agrees");
+      ok(said.ok && text(said).includes("answered exit 37") && text(said).includes("but launchd has the job loaded") && halfway.calls.filter((c) => c[0] === "bootstrap").length === 2 && verifyOf(h, halfway.run).ok === true, "a bootstrap that exits non-zero but loads the job as written: done, its exit said, and verify agrees");
       const lateSleeps: number[] = [];
       const late = fakeLaunchctl({ loadsAfter: 2 });
       const lateDone = schedule(io(h, late.run, lateSleeps), false);
       ok(lateDone.ok && lateSleeps.length === 2, "a job launchd shows only a moment after its bootstrap is waited on");
+      const blindAfter = fakeLaunchctl({ onBootstrap: () => { blindAfter.later.printFails = 1; } });
+      const cantTell = schedule(io(h, blindAfter.run), false);
+      ok(!cantTell.ok && text(cantTell).includes("can't be told") && text(cantTell).includes("verify") && !text(cantTell).includes("no job was loaded"), "a print that fails after the bootstrap: never said done, nor said not loaded");
 
-      const unknown = fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), publish: true }), printFails: 1 });
-      const plistBefore = readFileSync(plistPath(h.home), "utf8");
-      const blind = schedule(io(h, unknown.run), false);
-      ok(!blind.ok && text(blind).includes("exit 1") && text(blind).includes("can't be told") && !unknown.calls.some((c) => c[0] === "bootout" || c[0] === "bootstrap") && readFileSync(plistPath(h.home), "utf8") === plistBefore, "a print that fails (a timeout) is no answer: nothing booted out, nothing written");
-
+      // The old job booted out, then a failure: each says how far it got.
       const old = jobArgv({ ...jobOf(h), publish: true });
       const outThenRefused = fakeLaunchctl({ loaded: old, fail: { bootstrap: Infinity } });
       const left = schedule(io(h, outThenRefused.run), false);
@@ -284,7 +324,7 @@ export async function selfCheck(): Promise<number> {
       ok(!thrownAfter.ok && text(thrownAfter).includes("The old job was booted out and its plist deleted. The new plist is written and its bootstrap sent"), "the old job booted out, then a throw at the bootstrap: said how far it got (sent, since it may have reached launchd)");
       const st = fakeLaunchctl({ loaded: old, onBootout: () => { st.later.throws = "print"; } });
       const midSettle = schedule(io(h, st.run), false);
-      ok(!midSettle.ok && text(midSettle).includes("A bootout of the old job was sent, and whether launchd unloaded it can't be told"), "a bootout answered, then a throw while it is waited on: said as sent, never as done");
+      ok(!midSettle.ok && text(midSettle).includes("A bootout of the old job was sent, and whether launchd unloaded it can't be told") && !text(midSettle).includes("booted out"), "a bootout answered, then a throw while it is waited on: said as sent, never as done");
       const unloadedAnyway = fakeLaunchctl({ loaded: old, failButUnload: true, fail: { bootstrap: Infinity } });
       const saidGone = schedule(io(h, unloadedAnyway.run), false);
       ok(!saidGone.ok && text(saidGone).includes("(the old job was booted out and its plist deleted)"), "a bootout that exits non-zero but unloads the job, then a refused bootstrap: the old job said booted out, as launchd shows");
@@ -292,7 +332,7 @@ export async function selfCheck(): Promise<number> {
       // A bootstrap launchd takes, answering 37 (still loading), whose job shows only later.
       const answers37: Launchctl = (a) => (a[0] === "bootstrap" ? { ...loading.run(a), code: 37, out: "Bootstrap failed: 37: Operation already in progress" } : loading.run(a));
       const stillLoading = schedule(io(h, answers37), false);
-      ok(!stillLoading.ok && text(stillLoading).includes("The job may still be loading") && !text(stillLoading).includes("launchctl enable") && loading.calls.filter((c) => c[0] === "bootstrap").length === 1, "a bootstrap launchd answers as still loading (37): not tried again, no turn-it-on advice, verify named");
+      ok(!stillLoading.ok && text(stillLoading).includes("The job may still be loading") && text(stillLoading).includes("setup.ts verify") && !text(stillLoading).includes("launchctl enable") && loading.calls.filter((c) => c[0] === "bootstrap").length === 1, "a bootstrap launchd answers as still loading (37): not tried again, no turn-it-on advice, verify named");
       const late0 = fakeLaunchctl({ loaded: old, loadsAfter: 99 });
       const late0Said = schedule(io(h, late0.run), false);
       ok(!late0Said.ok && text(late0Said).includes("The job may still be loading") && !text(late0Said).includes("launchctl enable"), "a bootstrap answered 0 whose job doesn't show in five seconds: said as maybe still loading, no turn-it-on advice");
@@ -302,19 +342,8 @@ export async function selfCheck(): Promise<number> {
       const noAnswer = fakeLaunchctl({ loaded: old, bootoutNoAnswer: true, lagging: 99 });
       const noAnswerSaid = schedule(io(h, noAnswer.run), false);
       ok(!noAnswerSaid.ok && text(noAnswerSaid).includes("launchctl bootout gave no answer (spawnSync /bin/launchctl ETIMEDOUT, after 30 seconds)") && !text(noAnswerSaid).includes("exit -1") && text(noAnswerSaid).includes("may yet unload"), "a bootout that gave no answer (timed out): said as no answer, never as an exit");
-      if (existsSync("/usr/bin/chflags")) {
-        for (const [what, path] of [["plist", plistPath(h.home)], ["log", logPath(h.home)]] as const) {
-          writeFileSync(plistPath(h.home), jobPlist(jobOf(h)));
-          const pinned = fakeLaunchctl({ loaded: jobArgv(jobOf(h)) });
-          Bun.spawnSync(["/usr/bin/chflags", "uchg", path]);
-          const refusedPinned = schedule(io(h, pinned.run), false);
-          Bun.spawnSync(["/usr/bin/chflags", "nouchg", path]);
-          ok(!refusedPinned.ok && text(refusedPinned).includes("can't be changed") && text(refusedPinned).includes("runs on as it was") && !pinned.calls.some((c) => c[0] === "bootout"), `the ${what} flagged immutable: refused before the bootout, the old job left running (macOS)`);
-        }
-      }
-      const blindAfter = fakeLaunchctl({ onBootstrap: () => { blindAfter.later.printFails = 1; } });
-      const cantTell = schedule(io(h, blindAfter.run), false);
-      ok(!cantTell.ok && text(cantTell).includes("can't be told") && text(cantTell).includes("verify"), "a print that fails after the bootstrap: never said done, nor said not loaded");
+
+      // A throw under the tick lock.
       const thrown = schedule(io(h, fakeLaunchctl({ throws: "bootstrap" }).run), false);
       const after = lockTick(h.state, new Date());
       ok(!thrown.ok && text(thrown).includes("ENOENT") && after.ok, "a throw under the tick lock is said, not thrown, and the lock let go");
@@ -341,10 +370,6 @@ export async function selfCheck(): Promise<number> {
         const after = [stateOf(plistPath(h.home)), stateOf(logPath(h.home))];
         ok(!r.ok && text(r).includes(says) && JSON.stringify(after) === JSON.stringify(before) && lc.calls.length === 0, `${name}: refused (${says}), nothing written, launchctl never run`);
       };
-      const appConfig = (h: Home): void => {
-        writeFileSync(join(h.runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...APP }), { mode: 0o600 });
-        writeFileSync(join(h.runnerDir, APP_KEY_FILE), generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString(), { mode: 0o600 });
-      };
       refusedBefore("a state directory others can read", (h) => chmodSync(h.state, 0o755), "chmod 700");
       refusedBefore("no probe stamp", (h) => rmSync(join(h.state, STAMP_FILE)), "no probe stamp");
       refusedBefore("a stamp naming no Claude Code version", (h) => h.writeStamp({ claude: { path: h.claude.path, sha256: h.claude.sha256 } }), "names no Claude Code");
@@ -361,13 +386,13 @@ export async function selfCheck(): Promise<number> {
       refusedBefore("a runner directory others can read", (h) => chmodSync(h.runnerDir, 0o755), "chmod 700");
       refusedBefore("no config", (h) => rmSync(join(h.runnerDir, "config.json")), "no config at");
       refusedBefore("a config that is a link", (h) => { writeFileSync(join(h.home, "cfg.json"), readFileSync(join(h.runnerDir, "config.json"))); rmSync(join(h.runnerDir, "config.json")); symlinkSync(join(h.home, "cfg.json"), join(h.runnerDir, "config.json")); }, "every tick would be refused");
-      refusedBefore("a config with no restUrl", (h) => writeFileSync(join(h.runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent" }), { mode: 0o600 }), "restUrl");
+      refusedBefore("a config with no restUrl", (h) => writeConfig(h.runnerDir, { initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent" }), "restUrl");
       refusedBefore("no brain key", (h) => rmSync(join(h.runnerDir, "brain.key")), "no brain key");
       refusedBefore("no Linear key", (h) => rmSync(join(h.runnerDir, "linear.key")), "no Linear key");
       refusedBefore("no Anthropic key", (h) => rmSync(join(h.runnerDir, "anthropic.key")), "no Anthropic key");
       refusedBefore("an Anthropic key others can read", (h) => chmodSync(join(h.runnerDir, "anthropic.key"), 0o644), "owner-only");
       refusedBefore("--publish with no App in the config", () => {}, "with --publish, every publishing tick would be refused at its start: --publish needs the GitHub App", true);
-      refusedBefore("--publish with a read token that can't be read", (h) => { appConfig(h); writeFileSync(join(h.runnerDir, "github.token"), "not a token\n", { mode: 0o600 }); }, "github.token doesn't hold a github key", true);
+      refusedBefore("--publish with a read token that can't be read", (h) => { withApp(h); writeFileSync(join(h.runnerDir, "github.token"), "not a token\n", { mode: 0o600 }); }, "github.token doesn't hold a github key", true);
       refusedBefore("Bun not there", (h) => rmSync(h.bun), "Bun isn't a file");
       refusedBefore("Bun given by a relative path, there from here", (h) => { h.bun = relative(process.cwd(), h.bun); }, "Bun isn't a file");
       refusedBefore("the plist's path a link", (h) => { mkdirSync(join(h.home, "Library", "LaunchAgents"), { recursive: true }); symlinkSync(join(h.home, "elsewhere"), plistPath(h.home)); }, "must be a regular file, not a link");
@@ -420,11 +445,10 @@ export async function selfCheck(): Promise<number> {
       const lc = fakeLaunchctl();
       const done = schedule(io(viaLink, lc.run), false);
       ok(done.ok && installPath(viaLink.state) === h.install && lc.argv()?.[3] === join(h.install, TICK_SCRIPT), "a home reached through a link: the install by its real path, as the stamp has it");
-      ok(jobReport({ home: viaLink.home, state: viaLink.state, runnerDir: viaLink.runnerDir, uid: UID, launchctl: lc.run }).ok === true, "and verify, given the same home, reads it as good");
+      ok(verifyOf(viaLink, lc.run).ok === true, "and verify, given the same home, reads it as good");
 
       const p = homeWithStamp();
-      writeFileSync(join(p.runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...APP }), { mode: 0o600 });
-      writeFileSync(join(p.runnerDir, APP_KEY_FILE), generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString(), { mode: 0o600 });
+      withApp(p);
       mkdirSync(join(p.home, "Library", "Logs"), { recursive: true });
       writeFileSync(logPath(p.home), "an earlier tick's line\n", { mode: 0o644 });
       const plc = fakeLaunchctl();
@@ -432,18 +456,25 @@ export async function selfCheck(): Promise<number> {
       ok(pub.ok && plc.argv()?.at(-1) === "--publish" && text(pub).includes("publishing (--publish)"), "with the App's config and key, --publish is written into the job");
       ok((statSync(logPath(p.home)).mode & 0o777) === 0o600 && readFileSync(logPath(p.home), "utf8") === "an earlier tick's line\n", "a log others could read is made 0600, its lines kept");
       const off = schedule(io(p, plc.run), false);
-      ok(off.ok && !plc.argv()?.includes("--publish") && jobReport({ home: p.home, state: p.state, runnerDir: p.runnerDir, uid: UID, launchctl: plc.run }).text.includes("not publishing"), "scheduled again without --publish: launchd runs it without, and verify says so");
+      ok(off.ok && !plc.argv()?.includes("--publish") && verifyOf(p, plc.run).text.includes("not publishing"), "scheduled again without --publish: launchd runs it without, and verify says so");
     });
 
     await section("setup.ts unschedule", () => {
       const h = homeWithStamp();
       const lc = fakeLaunchctl();
-      schedule(io(h, lc.run), false);
+      // The job written again and loaded on lc. It throws when schedule refuses, so no case runs on a job not there.
+      const rearm = (): void => {
+        const r = schedule(io(h, lc.run), false);
+        if (!r.ok) throw new Error(`schedule refused: ${text(r)}`);
+      };
+      // schedule is refused while the tick lock is held or can't be taken: then the plist alone is written, by hand.
+      const writePlist = (): void => writeFileSync(plistPath(h.home), jobPlist(jobOf(h)));
+      rearm();
       const un = unschedule(unio(h, lc.run), false);
       ok(un.ok && lc.argv() === null && !existsSync(plistPath(h.home)) && existsSync(logPath(h.home)), "the job booted out, its plist deleted, the log kept");
       const none = unschedule(unio(h, fakeLaunchctl().run), false);
       ok(none.ok && text(none).includes("wasn't loaded") && text(none).includes("there was no"), "with no job, it says so and succeeds");
-      schedule(io(h, lc.run), false);
+      rearm();
       const hidden = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), hiddenFirst: 1 });
       const secondLook = unschedule(unio(h, hidden.run), false);
       ok(secondLook.ok && hidden.argv() === null && text(secondLook).includes("unloaded") && !existsSync(plistPath(h.home)), "a job launchd shows only at a second look (a bootstrap it was finishing): booted out, not left loaded with no plist");
@@ -451,49 +482,53 @@ export async function selfCheck(): Promise<number> {
       const noPlist = unschedule(unio(h, orphan.run), false);
       ok(noPlist.ok && orphan.argv() === null && text(noPlist).includes("unloaded"), "a job loaded with no plist is booted out");
 
-      schedule(io(h, lc.run), false);
+      rearm();
       const held = lockTick(h.state, new Date(), 4242);
       const waits = unschedule(unio(h, lc.run), false);
       ok(held.ok && !waits.ok && text(waits).includes("--now") && lc.argv() !== null && existsSync(plistPath(h.home)), "a tick running holds it back, naming --now; the job is left as it was");
       const otherPid = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), running: 999 });
       const notTheHolder = unschedule(unio(h, otherPid.run), true);
       ok(notTheHolder.ok && text(notTheHolder).includes("(pid 999) hadn't taken the tick lock") && text(notTheHolder).includes("holding the tick lock (pid 4242) wasn't the job's") && !text(notTheHolder).includes("cut off"), "--now with the lock held by a tick by hand (4242) and the job's tick just started (999): neither said cut off, the hand tick said to run on");
-      schedule(io(h, lc.run), false);
+      writePlist();
       const byHand = unschedule(unio(h, lc.run), true);
       ok(byHand.ok && lc.argv() === null && text(byHand).includes("wasn't the job's") && !text(byHand).includes("cut off"), "--now with the lock held but the job running nothing: a tick by hand, said to run on, never said cut off");
-      schedule(io(h, lc.run), false);
+      writePlist();
       // The job's own tick holds the tick lock: its pid is the lock's holder (4242, taken above).
       const running = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), running: 4242 });
       const stopped = unschedule(unio(h, running.run), true);
       ok(stopped.ok && running.argv() === null && text(stopped).includes("(pid 4242) was cut off (SIGTERM)") && text(stopped).includes("step 0 settles its run") && !existsSync(plistPath(h.home)), "--now with the job running a tick: booted out, that tick said cut off, and step 0 to settle its run later");
       if (held.ok) held.release();
+      const fresh = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), running: 777 });
+      const freshTick = unschedule(unio(h, fresh.run), false);
+      ok(freshTick.ok && text(freshTick).includes("(pid 777) hadn't taken the tick lock") && !text(freshTick).includes("cut off"), "the job's tick running while the lock was free here: it hadn't the lock, so it is never said cut off");
 
-      schedule(io(h, lc.run), false);
-      const blind = unschedule(unio(h, fakeLaunchctl({ loaded: jobArgv(jobOf(h)), printFails: 1 }).run), false);
-      ok(!blind.ok && text(blind).includes("can't be told") && existsSync(plistPath(h.home)), "a print that fails: nothing booted out, the plist kept");
+      rearm();
+      const blindLc = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), printFails: 1 });
+      const blind = unschedule(unio(h, blindLc.run), false);
+      ok(!blind.ok && text(blind).includes("can't be told") && !blindLc.calls.some((c) => c[0] === "bootout") && existsSync(plistPath(h.home)), "a print that fails: nothing booted out, the plist kept");
 
-      schedule(io(h, lc.run), false);
-      rmSync(join(h.state, "tick.lock"), { force: true });
-      mkdirSync(join(h.state, "tick.lock"));
+      rearm();
+      rmSync(join(h.state, TICK_LOCK), { force: true });
+      mkdirSync(join(h.state, TICK_LOCK));
       const broken = unschedule(unio(h, lc.run), false);
       ok(!broken.ok && text(broken).includes("--now unloads the job regardless") && lc.argv() !== null, "a tick lock that can't be taken at all holds it back too, naming --now");
       const brokenPid = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), running: 555 });
       const cantTell = unschedule(unio(h, brokenPid.run), true);
       ok(cantTell.ok && text(cantTell).includes("(pid 555) was ended; the tick lock can't be taken") && !text(cantTell).includes("cut off"), "--now with a broken tick lock and the job's tick running: said ended, whether it had a run can't be told");
-      schedule(io(h, lc.run), false);
+      writePlist();
       const regardless = unschedule(unio(h, lc.run), true);
       ok(regardless.ok && lc.argv() === null && !existsSync(plistPath(h.home)) && !text(regardless).includes("cut off") && !text(regardless).includes("wasn't the job's"), "and --now unloads it regardless, with no tick said cut off");
-      rmSync(join(h.state, "tick.lock"), { recursive: true });
+      rmSync(join(h.state, TICK_LOCK), { recursive: true });
 
-      schedule(io(h, lc.run), false);
+      rearm();
       const lagSleeps: number[] = [];
       const lag = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), lagging: 2 });
       const slow = unschedule(unio(h, lag.run, lagSleeps), false);
       ok(slow.ok && lagSleeps.length >= 2 && !existsSync(plistPath(h.home)), "a bootout launchd finishes late is waited on");
-      schedule(io(h, lc.run), false);
+      rearm();
       const never = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), lagging: 99 });
       const gaveUp = unschedule(unio(h, never.run), false);
-      ok(!gaveUp.ok && text(gaveUp).includes("still loaded after 5 seconds") && text(gaveUp).includes("plist is kept") && existsSync(plistPath(h.home)), "one never finished: said as still unloading, not as failed, and the plist kept");
+      ok(!gaveUp.ok && text(gaveUp).includes("still loaded after 5 seconds") && text(gaveUp).includes("plist is kept") && text(gaveUp).includes("launchd may yet unload it: setup.ts unschedule again in a moment") && existsSync(plistPath(h.home)), "a bootout answered but never finished: said as still unloading (launchd may yet unload it, unschedule again), not as failed, and the plist kept");
       const stuck = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), fail: { bootout: Infinity } });
       const kept = unschedule(unio(h, stuck.run), false);
       ok(!kept.ok && text(kept).includes("answered exit 5") && text(kept).includes("plist is kept") && text(kept).includes("may yet unload it") && existsSync(plistPath(h.home)), "a bootout refused keeps the plist, saying launchd may yet unload the job");
@@ -517,12 +552,6 @@ export async function selfCheck(): Promise<number> {
       ok(process.getuid?.() === 0 || (!racedOut.ok && text(racedOut).includes("unloaded") && text(racedOut).includes("couldn't be deleted") && text(racedOut).includes("next login") && raced.argv() === null && existsSync(plistPath(h.home))), "the plist's delete failing after the bootout (LaunchAgents made read-only meanwhile): the job said unloaded and the plist kept, back at the next login, never a throw");
       const throwing = unschedule(unio(h, fakeLaunchctl({ loaded: jobArgv(jobOf(h)), throws: "print" }).run), false);
       ok(!throwing.ok && text(throwing).includes("ENOENT") && text(throwing).includes("Nothing was changed"), "launchctl throwing: said, not thrown");
-      const fresh = fakeLaunchctl({ loaded: jobArgv(jobOf(h)), running: 777 });
-      const freshTick = unschedule(unio(h, fresh.run), false);
-      ok(freshTick.ok && text(freshTick).includes("(pid 777) hadn't taken the tick lock") && !text(freshTick).includes("cut off"), "the job's tick running while the lock was free here: it hadn't the lock, so it is never said cut off");
-      schedule(io(h, lc.run), false);
-      const slowOut = unschedule(unio(h, fakeLaunchctl({ loaded: jobArgv(jobOf(h)), lagging: 99 }).run), false);
-      ok(!slowOut.ok && text(slowOut).includes("still loaded after 5 seconds") && text(slowOut).includes("launchd may yet unload it: setup.ts unschedule again in a moment"), "a bootout answered but not finished: the plist kept, saying launchd may yet unload it");
       rmSync(plistPath(h.home));
       symlinkSync(join(h.home, "elsewhere"), plistPath(h.home));
       const linked = unschedule(unio(h, fakeLaunchctl().run), false);
@@ -532,7 +561,7 @@ export async function selfCheck(): Promise<number> {
     await section("setup.ts verify's line for the job", () => {
       const h = homeWithStamp();
       const lc = fakeLaunchctl();
-      const report = (launchctl: Launchctl = lc.run) => jobReport({ home: h.home, state: h.state, runnerDir: h.runnerDir, uid: UID, launchctl });
+      const report = (launchctl: Launchctl = lc.run) => verifyOf(h, launchctl);
       const none = report();
       ok(none.ok === null && none.text.includes("setup.ts schedule installs it"), "no job: said, and no failure (it is optional)");
       const orphan = report(fakeLaunchctl({ loaded: ["/the/old/bun"] }).run);
@@ -542,17 +571,18 @@ export async function selfCheck(): Promise<number> {
       schedule(io(h, lc.run), false);
       const good = report();
       ok(good.ok === true && good.text.includes("each quarter hour") && good.text.includes("not publishing"), "a loaded job as schedule writes it, on the stamp's Claude Code and Bun: good, saying whether it publishes");
-      ok(report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), publish: true }) }).run).text.includes("other arguments than"), "launchd running other arguments than the plist (the plist written again since it was loaded): a failure");
+      const otherArgs = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), publish: true }) }).run);
+      ok(otherArgs.ok === false && otherArgs.text.includes("other arguments than"), "launchd running other arguments than the plist (the plist written again since it was loaded): a failure");
       const bare = report(fakeLaunchctl({ loaded: jobArgv(jobOf(h)), args: "none" }).run);
       ok(bare.ok === true && bare.text.includes("launchd showed no arguments"), "with no arguments in print's answer, judged by loaded alone, and said so");
-      writeFileSync(join(h.runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...APP }), { mode: 0o600 });
-      writeFileSync(join(h.runnerDir, APP_KEY_FILE), generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString(), { mode: 0o600 });
+      withApp(h);
       schedule(io(h, lc.run), true);
-      ok(report().ok === true && report().text.includes("publishing"), "a publishing job with its App: good");
+      const publishing = report();
+      ok(publishing.ok === true && publishing.text.endsWith(", publishing"), "a publishing job with its App: good");
       rmSync(join(h.runnerDir, APP_KEY_FILE));
       const appGone = report();
       ok(appGone.ok === false && appGone.text.includes("every tick would be refused at its start") && appGone.text.includes("App"), "a publishing job whose App key is gone since: a failure, every tick would be refused");
-      writeFileSync(join(h.runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api" }), { mode: 0o600 });
+      writeConfig(h.runnerDir);
       schedule(io(h, lc.run), false);
       const unloaded = report(fakeLaunchctl().run);
       ok(unloaded.ok === false && unloaded.text.includes("hasn't loaded it"), "written but not loaded: a failure");
@@ -576,11 +606,13 @@ export async function selfCheck(): Promise<number> {
       edited("no calendar interval", (s) => s.replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, ""), "isn't as setup.ts schedule writes it");
       const goneBun = join(h.home, "gone-bun");
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: goneBun }));
-      ok(report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun }) }).run).text.includes("Bun is gone"), "a job whose Bun is gone: a failure");
+      const bunGone = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun }) }).run);
+      ok(bunGone.ok === false && bunGone.text.includes("Bun is gone"), "a job whose Bun is gone: a failure");
       const otherBun = join(h.home, "other-bun");
       writeFileSync(otherBun, "#!/bin/sh\n# another Bun\n", { mode: 0o755 });
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: otherBun }));
-      ok(report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: otherBun }) }).run).text.includes("not the one the probes ran on"), "a job on another Bun than the probes': a failure");
+      const bunOther = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: otherBun }) }).run);
+      ok(bunOther.ok === false && bunOther.text.includes("not the one the probes ran on"), "a job on another Bun than the probes': a failure");
       writeFileSync(plist, good0);
       const stampText = readFileSync(join(h.state, STAMP_FILE), "utf8");
       h.writeStamp({ claude: undefined });
@@ -590,6 +622,10 @@ export async function selfCheck(): Promise<number> {
       rmSync(join(h.install, TICK_SCRIPT));
       const noTick = report();
       ok(noTick.ok === false && noTick.text.includes("no tick at"), "an install moved to a commit with no tick: a failure");
+      mkdirSync(join(h.install, TICK_SCRIPT));
+      const tickDir = report();
+      rmSync(join(h.install, TICK_SCRIPT), { recursive: true });
+      ok(tickDir.ok === false && tickDir.text.includes("no tick at"), "a directory where the tick goes: a failure, as schedule refuses it");
       writeFileSync(join(h.install, TICK_SCRIPT), "// the tick\n");
       chmodSync(plist, 0o000);
       const unreadable = report();
@@ -599,16 +635,17 @@ export async function selfCheck(): Promise<number> {
       const bunUnread = report();
       chmodSync(h.bun, 0o755);
       ok(process.getuid?.() === 0 || (bunUnread.ok === false && bunUnread.text.includes("can't be read")), "a Bun that can't be read: a failure, not a throw");
-      ok(report(fakeLaunchctl({ loaded: jobArgv(jobOf(h)), throws: "print" }).run).text.includes("threw"), "launchctl throwing: a failure, not a throw");
+      const threw = report(fakeLaunchctl({ loaded: jobArgv(jobOf(h)), throws: "print" }).run);
+      ok(threw.ok === false && threw.text.includes("threw"), "launchctl throwing: a failure, not a throw");
       const noAnswer = report(fakeLaunchctl({ loaded: jobArgv(jobOf(h)), printFails: 1, printCode: -1 }).run);
       ok(noAnswer.ok === false && noAnswer.text.includes("gave no answer (ended by SIGTERM after 30 seconds)"), "a print that gave no answer (timed out): said so");
       rmSync(join(h.runnerDir, "anthropic.key"));
       const noAnthropic = report();
-      writeFileSync(join(h.runnerDir, "anthropic.key"), `sk-ant-${"x".repeat(24)}\n`, { mode: 0o600 });
+      writeKey(h.runnerDir, "anthropic.key");
       ok(noAnthropic.ok === false && noAnthropic.text.includes("every run would be refused (each tick would still run step 0)") && !noAnthropic.text.includes("every tick would be refused"), "the Anthropic key removed since: a failure said as every run's, ticks still running step 0");
       rmSync(join(h.runnerDir, "brain.key"));
       const noKey = report();
-      writeFileSync(join(h.runnerDir, "brain.key"), `${"ab".repeat(32)}\n`, { mode: 0o600 });
+      writeKey(h.runnerDir, "brain.key");
       ok(noKey.ok === false && noKey.text.includes("every tick would be refused at its start") && noKey.text.includes("brain key"), "a key removed since: a failure, every tick would be refused");
       const blindReport = report(fakeLaunchctl({ loaded: jobArgv(jobOf(h)), printFails: 1 }).run);
       ok(blindReport.ok === false && blindReport.text.includes("can't be told"), "a print that fails: a failure, saying it can't be told");

@@ -26,8 +26,8 @@ import { sha256Hex } from "./profile.ts";
 /** The job's launchd label (decision 1). */
 export const JOB_LABEL = "local.ob1.agent-runner";
 /**
- * A tick each quarter hour (the maintainer's 15 minutes, 2026-12-07), by the clock: launchd runs a calendar time missed
- * while the Mac slept once on waking, where a `StartInterval` firing missed in sleep is lost (launchd.plist(5)).
+ * A tick each quarter hour (the maintainer's 15 minutes, 2026-12-07), by the clock: a calendar time missed while the
+ * Mac slept is run once on waking, where a `StartInterval` firing missed in sleep is lost (launchd.plist(5)).
  */
 export const TICK_MINUTES = [0, 15, 30, 45] as const;
 /** The job's log, in `~/Library/Logs`, as the other launch agents on this Mac keep theirs. */
@@ -36,11 +36,18 @@ export const JOB_LOG = "ob1-agent-runner.log";
 export const TICK_SCRIPT = join("scripts", "agent-runner", "tick.ts");
 /** launchd's own PATH for an agent; the runner names every binary it starts by its full path regardless. */
 const JOB_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-/** How long a bootout or a bootstrap is waited on to show in `launchctl print` (launchd finishes either on its own time): six looks, five seconds. */
+/**
+ * How long a bootout or a bootstrap is waited on to show in `launchctl print` (launchd finishes either in its own
+ * time): six looks a second apart, five seconds.
+ */
 export const SETTLE_TRIES = 6;
 export const SETTLE_MS = 1000;
 /** `launchctl print`'s exit for a service it doesn't have; any other non-zero exit says nothing of the job. */
 const NO_SUCH_SERVICE = 113;
+/** `launchctl bootstrap`'s exit for a job launchd is still loading (EINPROGRESS). */
+const ALREADY_LOADING = 37;
+/** `launchctl bootstrap`'s catch-all exit (EIO), which a job turned off in launchd gets. */
+const GENERIC_REFUSAL = 5;
 
 /**
  * `launchctl`, as the caller runs it: the exit code and what it printed, both streams together. A negative code is no
@@ -151,7 +158,9 @@ const after = (argv: string[], flag: string): string | null => {
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
 };
 
-/** The probe stamp's Claude Code and the Bun it ran on, each null when the stamp doesn't name it as probes.ts writes it. */
+/**
+ * The probe stamp's Claude Code and the Bun it ran on, each null when the stamp doesn't name it as probes.ts writes it.
+ */
 function stampOf(state: string): { claude: Job["claude"] | null; bunSha: string | null } {
   try {
     const stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")) as { claude?: { path?: unknown; sha256?: unknown; version?: unknown }; host?: { bunSha?: unknown } };
@@ -178,8 +187,8 @@ function fileProblem(path: string, oneLink = false, writable = true): string | n
   if (st.isSymbolicLink() || !st.isFile()) return `${path} must be a regular file, not a link`;
   if (st.uid !== process.getuid?.()) return `${path} must be yours`;
   if (oneLink && st.nlink !== 1) return `${path} has ${st.nlink} names: it must be a file of its own, not another name of one`;
-  // A file flagged immutable or append-only can't be written, deleted or renamed over, whatever its directory allows.
   if (!writable) return null;
+  // A file flagged immutable or append-only can't be written, deleted or renamed over, whatever its directory allows.
   try {
     accessSync(path, constants.W_OK);
   } catch {
@@ -197,7 +206,10 @@ function readHolder(path: string): string | null {
   }
 }
 
-/** Why `dir` can't hold the job's plist or log: there and not a directory one can write. Null when it can, or isn't there (made). */
+/**
+ * Why `dir` can't hold the job's plist or log: there, and not a directory one can write. Null when it can, or isn't
+ * there (`schedule` makes it).
+ */
 function dirProblem(dir: string): string | null {
   let st;
   try {
@@ -227,6 +239,15 @@ function dirProblem(dir: string): string | null {
  * which says nothing of the job.
  */
 export type Printed = { state: "loaded"; args: string[] | null; pid: number | null } | { state: "none" } | { state: "unknown"; why: string };
+
+/** How a launchctl call's answer is said: "answered" for exit 0, else its exit and words, or that it gave no answer. */
+function answer(sub: string, r: { code: number; out: string }): string {
+  if (r.code === 0) return `launchctl ${sub} answered`;
+  const words = r.out.trim().slice(0, 200);
+  return r.code < 0 ? `launchctl ${sub} gave no answer (${words || "no words"})` : `launchctl ${sub} answered exit ${r.code}${words ? ` (${words})` : ""}`;
+}
+
+/** `launchctl print` for the job, read as a `Printed`. */
 function printed(launchctl: Launchctl, uid: number): Printed {
   const r = launchctl(["print", `gui/${uid}/${JOB_LABEL}`]);
   if (r.code === 0) {
@@ -234,24 +255,44 @@ function printed(launchctl: Launchctl, uid: number): Printed {
     return { state: "loaded", args: printedArgs(r.out), pid: pid ? Number(pid[1]) : null };
   }
   if (r.code === NO_SUCH_SERVICE) return { state: "none" };
-  return { state: "unknown", why: r.code < 0 ? `launchctl print gave no answer (${r.out.trim().slice(0, 200) || "no words"})` : `launchctl print answered exit ${r.code}${r.out.trim() ? ` (${r.out.trim().slice(0, 200)})` : ""}` };
+  return { state: "unknown", why: answer("print", r) };
 }
 
-/** Polls `launchctl print` until the job is `want` (loaded or none), up to SETTLE_TRIES looks a second apart; what it last answered. */
+/**
+ * Polls `launchctl print` until the job is `want` (loaded or none), up to SETTLE_TRIES looks SETTLE_MS apart; returns
+ * what it last answered.
+ */
 function settle(launchctl: Launchctl, uid: number, want: "loaded" | "none", sleep: (ms: number) => void): Printed {
   for (let tries = 1; ; tries++) {
-    const now = printed(launchctl, uid);
-    if (now.state === want || tries >= SETTLE_TRIES) return now;
+    const seen = printed(launchctl, uid);
+    if (seen.state === want || tries >= SETTLE_TRIES) return seen;
     sleep(SETTLE_MS);
   }
 }
 
-/** The temp file a plist is written through: dot-named and not ending in .plist, so one a crash leaves is never read as a job. */
+/**
+ * Boots the job out and waits to see it gone: null once it is, else what launchd answered and showed, with `what`
+ * naming the job in the words.
+ */
+function bootOut(io: { launchctl: Launchctl; uid: number; sleep: (ms: number) => void }, what: string): string | null {
+  const sent = io.launchctl(["bootout", `gui/${io.uid}/${JOB_LABEL}`]);
+  const gone = settle(io.launchctl, io.uid, "none", io.sleep);
+  if (gone.state === "none") return null;
+  return `${answer("bootout", sent)}, ${gone.state === "unknown" ? `then ${gone.why}, so whether ${what} is still loaded can't be told` : `but ${what} was still loaded after 5 seconds`}`;
+}
+
+/**
+ * The temp file a plist is written through: dot-named and not ending in .plist, so one a crash leaves is never read as
+ * a job.
+ */
 export function tempPathFor(path: string): string {
   return join(dirname(path), `.${JOB_LABEL}.${randomBytes(6).toString("hex")}.tmp`);
 }
 
-/** `text` written to `path` whole, at `mode` whatever the umask, through a new file renamed over it, never through a link. */
+/**
+ * `text` written to `path` whole, at `mode` whatever the umask, through a new file renamed over it, never through a
+ * link.
+ */
 function writeWhole(path: string, text: string, mode: number): void {
   const tmp = tempPathFor(path);
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
@@ -276,7 +317,7 @@ function writeWhole(path: string, text: string, mode: number): void {
 
 /** A fetch for `loadRunner`'s local checks alone: it makes no request, and this one refuses any. */
 const noFetch = (async () => {
-  throw new Error("setup.ts schedule makes no request");
+  throw new Error("the schedule's checks make no request");
 }) as unknown as typeof fetch;
 
 export type ScheduleIo = { home: string; state: string; runnerDir: string; bun: string; uid: number; launchctl: Launchctl; host: Host | null; now: Date; sleep: (ms: number) => void };
@@ -292,6 +333,9 @@ function lockSetup(state: string, now: Date): { ok: true; release: () => void } 
   // flock answers -1 for any failure, not only a lock held elsewhere (lock.ts).
   return { ok: false, held: lock.held, why: lock.held ? `${join(state, SETUP_LOCK)} is held${holder ? ` by pid ${holder.pid}, since ${holder.since}` : ""}: another setup.ts schedule or unschedule is running, so run this once it ends; if none is, the filesystem may not support flock` : lock.problem };
 }
+
+/** The refusal's words for a tick lock held, as `schedule` and `unschedule` both say them. */
+const tickRunning = (state: string): string => `a tick is running (the tick lock, ${join(state, TICK_LOCK)}, is held)`;
 
 /**
  * What a tick would refuse, with `publish` as the job passes it: its own checks before any request (live-run.ts
@@ -313,18 +357,15 @@ export function startProblem(home: string, runnerDir: string, publish: boolean):
   return null;
 }
 
-/** How a bootout's answer is said: "answered" for 0, else its exit and words. */
-const answer = (sub: string, out: { code: number; out: string }): string => (out.code === 0 ? `launchctl ${sub} answered` : out.code < 0 ? `launchctl ${sub} gave no answer (${out.out.trim().slice(0, 200) || "no words"})` : `launchctl ${sub} answered exit ${out.code}${out.out.trim() ? ` (${out.out.trim().slice(0, 200)})` : ""}`);
-
 /**
  * Write the job and load it, in place of any loaded before: `publish` adds `--publish` to the tick. Everything a tick
  * would refuse at its start is checked before anything is written: the state directory is the runner's alone; the
  * probe stamp covers the install and its Claude Code as they are now (install.ts `stampReport`, the check `setup.ts
  * verify` makes); the install holds the tick; `startProblem` finds nothing; Bun is a file; the plist and the log are
  * regular files of this user's, or not there, in directories that can be written. A refusal there changes nothing.
- * Then, holding the setup lock and the tick lock, so neither `unschedule` nor a tick runs meanwhile: the old job booted
- * out and seen gone, and its plist deleted; the log made 0600; the plist written; the new job bootstrapped; and
- * launchd's own answer decides. Every failure after the bootout says how far it got, by `phase`.
+ * Then, holding the setup lock and the tick lock, so no other `schedule`, no `unschedule` and no tick runs meanwhile:
+ * the old job booted out and seen gone, and its plist deleted; the log made 0600; the plist written; the new job
+ * bootstrapped; and launchd's own answer decides. Every failure after the bootout says how far it got, by `phase`.
  */
 export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines: string[] } {
   const no = (why: string): { ok: boolean; lines: string[] } => ({ ok: false, lines: [`✗ ${why}`] });
@@ -351,11 +392,11 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
   const lock = lockTick(io.state, io.now);
   if (!lock.ok) {
     setup.release();
-    return refuse(lock.held ? `a tick is running (the tick lock, ${join(io.state, "tick.lock")}, is held): install the schedule once it ends` : lock.problem);
+    return refuse(lock.held ? `${tickRunning(io.state)}: install the schedule once it ends` : lock.problem);
   }
   let phase: "start" | "bootout sent" | "old gone" | "old plist deleted" | "bootstrap sent" = "start";
   let hadOld = false;
-  // What a failure after the bootout leaves, said by how far it got.
+  // What a failure leaves, said by how far it got (`start`: nothing was booted out yet).
   const left = (): string => {
     const old = hadOld ? "The old job was booted out and its plist deleted" : "";
     switch (phase) {
@@ -367,15 +408,15 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
     }
   };
   try {
-    // The old job goes first, and is seen gone, so a failure before the write leaves no job to run on what was asked to change.
+    // The old job goes first, and is seen gone, so a failure before the write leaves no job running on what was asked
+    // to change.
     const before = printed(io.launchctl, io.uid);
     if (before.state === "unknown") return refuse(`${before.why}: whether a job is loaded can't be told`);
     if (before.state === "loaded") {
       hadOld = true;
       phase = "bootout sent";
-      const out = io.launchctl(["bootout", `gui/${io.uid}/${JOB_LABEL}`]);
-      const gone = settle(io.launchctl, io.uid, "none", io.sleep);
-      if (gone.state !== "none") return no(`${answer("bootout", out)}, ${gone.state === "unknown" ? `then ${gone.why}, so whether the old job is still loaded can't be told` : "but the old job was still loaded after 5 seconds"}. Nothing was written. launchd may yet unload it: wait a moment, then setup.ts schedule again.`);
+      const notGone = bootOut(io, "the old job");
+      if (notGone !== null) return no(`${notGone}. Nothing was written. launchd may yet unload it: wait a moment, then setup.ts schedule again.`);
       phase = "old gone";
       if (existsSync(plist)) unlinkSync(plist);
       phase = "old plist deleted";
@@ -397,21 +438,22 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
     const job: Job = { bun: io.bun, install, state: io.state, claude, publish, log };
     mkdirSync(dirname(plist), { recursive: true, mode: 0o700 });
     writeWhole(plist, jobPlist(job), 0o644);
-    // launchd can refuse a bootstrap made just after a bootout, while it still holds the old job: tried three times.
+    // launchd can refuse a bootstrap made just after a bootout, while it still holds the old job: tried three times,
+    // unless launchd answers that it is still loading the job (ALREADY_LOADING).
     phase = "bootstrap sent";
     let boot = io.launchctl(["bootstrap", `gui/${io.uid}`, plist]);
     for (let tries = 1; boot.code !== 0 && boot.code !== ALREADY_LOADING && tries < 3; tries++) {
       io.sleep(SETTLE_MS);
       boot = io.launchctl(["bootstrap", `gui/${io.uid}`, plist]);
     }
-    // Judged by what launchd then has loaded, whatever bootstrap answered: its exit can be non-zero for a job it loaded.
-    const now = settle(io.launchctl, io.uid, "loaded", io.sleep);
+    // Judged by what launchd then has loaded, whatever bootstrap answered: it can exit non-zero for a job it loaded.
+    const seen = settle(io.launchctl, io.uid, "loaded", io.sleep);
     const want = jobArgv(job);
     const booted = answer("bootstrap", boot);
     const oldNote = hadOld ? " (the old job was booted out and its plist deleted)" : "";
-    if (now.state === "unknown") return no(`${booted}, then ${now.why}: whether the job is loaded can't be told${oldNote}. The new plist is written: run setup.ts verify in a moment.`);
-    if (now.state === "loaded" && now.args !== null && JSON.stringify(now.args) !== JSON.stringify(want)) return no(`${booted}, but launchd has a job loaded with other arguments than ${plist}'s${oldNote}: setup.ts unschedule --now, then setup.ts schedule again.`);
-    if (now.state === "none") {
+    if (seen.state === "unknown") return no(`${booted}, then ${seen.why}: whether the job is loaded can't be told${oldNote}. The new plist is written: run setup.ts verify in a moment.`);
+    if (seen.state === "loaded" && seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(want)) return no(`${booted}, but launchd has a job loaded with other arguments than ${plist}'s${oldNote}: setup.ts unschedule --now, then setup.ts schedule again.`);
+    if (seen.state === "none") {
       const why = boot.code === 0 || boot.code === ALREADY_LOADING ? "The job may still be loading: run setup.ts verify in a moment, and if it shows no job, setup.ts schedule again" : boot.code === GENERIC_REFUSAL ? `A job turned off in launchd (System Settings, General, Login Items, or \`launchctl disable\`) is refused so: turn it on (\`launchctl enable gui/${io.uid}/${JOB_LABEL}\`), then setup.ts schedule again` : "Run setup.ts schedule again";
       return no(`${booted}, but no job was loaded after 5 seconds${oldNote}. The new plist is written, so launchd tries it again at the next login. ${why}.`);
     }
@@ -420,7 +462,7 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
       lines: [
         `✓ ${JOB_LABEL} loaded: a tick at :${TICK_MINUTES.map((m) => String(m).padStart(2, "0")).join(", :")} each hour, from ${install}, on Claude Code ${claude.version} at ${claude.path}, ${publish ? "publishing (--publish)" : "not publishing"}`,
         ...(boot.code !== 0 ? [`  ${booted}, but launchd has the job loaded.`] : []),
-        ...(now.args === null ? ["  launchd's answer showed no arguments: the job loaded is taken to be the one just bootstrapped."] : []),
+        ...(seen.args === null ? ["  launchd's answer showed no arguments: the job loaded is taken to be the one just bootstrapped."] : []),
         `  Its plist: ${plist}. Its log: ${log}.`,
         `  To stop new runs while step 0 goes on settling the runner's runs, write the kill switch (${join(io.runnerDir, "disabled")}); to remove the job, setup.ts unschedule.`,
       ],
@@ -433,20 +475,18 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
   }
 }
 
-/** bootstrap's exit for a job launchd is still loading (EINPROGRESS), and its catch-all (EIO), which a disabled job gets. */
-const ALREADY_LOADING = 37;
-const GENERIC_REFUSAL = 5;
-
 export type UnscheduleIo = { home: string; state: string; uid: number; launchctl: Launchctl; now: Date; sleep: (ms: number) => void };
 
 /**
- * Unload the job and delete its plist; the log is kept. Another `setup.ts schedule` or `unschedule` running refuses it,
- * `now` or not; a tick running, or a tick lock that can't be taken at all, holds it back unless `now`. With `now` and
- * the job running a tick (launchd shows its pid), launchd sends that tick SIGTERM, which ends it at once: the runner
- * keeps no handler for it (SMD-4929), so the run's sessions, each in a process group of its own, run on to their own
- * turn and budget caps, and the run's record and claim stay as they were until step 0 (at a tick after `setup.ts
- * schedule`, or `live-run.ts --execute` by hand) finds the dead run, ends what is left of it and hands it back. A tick
- * started by hand holds the same lock, and runs on.
+ * Unload the job and delete its plist; the log is kept. Another `setup.ts schedule` or `unschedule` running refuses
+ * it, `now` or not, and so does a plist that couldn't be deleted, before anything is booted out. A tick running, or a
+ * tick lock or setup lock that can't be taken at all, holds it back unless `now`.
+ *
+ * With `now` and the job running a tick that holds the tick lock (launchd shows its pid, and the lock's file names it),
+ * launchd sends that tick SIGTERM, which ends it at once: the runner keeps no handler for it (SMD-4929), so the run's
+ * sessions, each in a process group of its own, run on to their own turn and budget caps, and the run's record and
+ * claim stay as they were until step 0 (at a tick after `setup.ts schedule`, or `live-run.ts --execute` by hand) finds
+ * the dead run, ends what is left of it and hands it back. A tick started by hand holds the same lock, and runs on.
  */
 export function unschedule(io: UnscheduleIo, now: boolean): { ok: boolean; lines: string[] } {
   const no = (why: string): { ok: boolean; lines: string[] } => ({ ok: false, lines: [`✗ ${why}`] });
@@ -454,12 +494,13 @@ export function unschedule(io: UnscheduleIo, now: boolean): { ok: boolean; lines
   const problem = fileProblem(plist) ?? (existsSync(plist) ? dirProblem(dirname(plist)) : null);
   if (problem) return no(`${problem}. Nothing was changed: the job, if loaded, runs on.`);
   const setup = existsSync(io.state) ? lockSetup(io.state, io.now) : null;
-  // One held refuses it, --now or not; one that can't be taken at all (not another run) holds it back only without --now.
+  // A setup lock held refuses it, --now or not; one that can't be taken at all (not another run) holds it back
+  // only without --now.
   if (setup && !setup.ok && (setup.held || !now)) return no(`${setup.why}. Nothing was changed.${setup.held ? "" : " setup.ts unschedule --now unloads the job regardless."}`);
   const lock = existsSync(io.state) ? lockTick(io.state, io.now) : null;
   if (lock && !lock.ok && !now) {
-    setup?.ok && setup.release();
-    return no(lock.held ? `a tick is running (the tick lock, ${join(io.state, "tick.lock")}, is held): unschedule once it ends, or with --now, which cuts off a tick the job started (see the README's "Stopping it")` : `${lock.problem}. setup.ts unschedule --now unloads the job regardless.`);
+    if (setup?.ok) setup.release();
+    return no(lock.held ? `${tickRunning(io.state)}: unschedule once it ends, or with --now, which cuts off a tick the job started (see the README's "Stopping it")` : `${lock.problem}. setup.ts unschedule --now unloads the job regardless.`);
   }
   let phase: "start" | "bootout sent" | "unloaded" = "start";
   try {
@@ -473,9 +514,8 @@ export function unschedule(io: UnscheduleIo, now: boolean): { ok: boolean; lines
     if (before.state === "unknown") return no(`${before.why}: whether the job is loaded can't be told. Nothing was changed.`);
     if (before.state === "loaded") {
       phase = "bootout sent";
-      const out = io.launchctl(["bootout", `gui/${io.uid}/${JOB_LABEL}`]);
-      const gone = settle(io.launchctl, io.uid, "none", io.sleep);
-      if (gone.state !== "none") return no(`${answer("bootout", out)}, ${gone.state === "unknown" ? `then ${gone.why}, so whether the job is still loaded can't be told` : "but the job was still loaded after 5 seconds"}. The plist is kept. launchd may yet unload it: setup.ts unschedule again in a moment.`);
+      const notGone = bootOut(io, "the job");
+      if (notGone !== null) return no(`${notGone}. The plist is kept. launchd may yet unload it: setup.ts unschedule again in a moment.`);
       phase = "unloaded";
       lines.push(`✓ ${JOB_LABEL} unloaded`);
       // Cut off only a tick of the job's that holds the tick lock (its file names the holder's pid): one that hadn't
@@ -495,7 +535,7 @@ export function unschedule(io: UnscheduleIo, now: boolean): { ok: boolean; lines
     } else lines.push(`· there was no ${plist}`);
     return { ok: true, lines };
   } catch (e) {
-    return no(`${(e as Error).message}. ${phase === "start" ? "Nothing was changed." : phase === "bootout sent" ? "A bootout was sent, and whether launchd unloaded the job can't be told: setup.ts unschedule again in a moment." : `The job was unloaded; ${plist} is still there: setup.ts unschedule again.`}`);
+    return no(`${(e as Error).message}. ${phase === "start" ? "Nothing was changed." : phase === "bootout sent" ? "A bootout was sent, and whether launchd unloaded the job can't be told: setup.ts unschedule again in a moment." : `The job was unloaded; ${existsSync(plist) ? `${plist} is still there: setup.ts unschedule again` : "its plist is gone"}.`}`);
   } finally {
     if (lock?.ok) lock.release();
     if (setup?.ok) setup.release();
@@ -503,11 +543,11 @@ export function unschedule(io: UnscheduleIo, now: boolean): { ok: boolean; lines
 }
 
 /**
- * What `setup.ts verify` says of the job: a `null` mark for no job (it is optional), `ok` when the plist is exactly what
- * `setup.ts schedule` would write now (the install's tick, the stamp's Claude Code, the state directory, the log), a
- * tick would start (`startProblem`, with the plist's `--publish`), its Bun is the one the probes ran on, and launchd has
- * it loaded with those arguments (or shows none); not ok (a failure) otherwise: every tick would then be refused, or
- * never start, or run something else.
+ * What `setup.ts verify` says of the job: a `null` mark for no job (it is optional). `ok` when the plist is exactly
+ * what `setup.ts schedule` would write now (the install's tick, the stamp's Claude Code, the state directory, the log),
+ * its Bun is there and the one the probes ran on, the install's tick is there, a tick would start (`startProblem`, with
+ * the plist's `--publish`), and launchd has it loaded with those arguments (or shows none). Not ok (a failure)
+ * otherwise: every tick would then be refused, or never start, or run something else. It never throws.
  */
 export function jobReport(io: { home: string; state: string; runnerDir: string; uid: number; launchctl: Launchctl }): { ok: boolean | null; text: string } {
   const bad = (text: string): { ok: boolean; text: string } => ({ ok: false, text: `schedule: ${text}` });
@@ -544,14 +584,14 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
       return bad(`the job's Bun (${job.argv[0]}) can't be read: ${(e as Error).message}`);
     }
     if (stamp.bunSha !== null && bunSha !== stamp.bunSha) return bad(`the job's Bun (${job.argv[0]}) is not the one the probes ran on, so every run would be refused: run the probes again on it`);
-    if (!existsSync(tick)) return bad(`the install has no tick at ${tick}: move it to a commit that has one (setup.ts checkout)`);
+    if (!existsSync(tick) || !statSync(tick).isFile()) return bad(`the install has no tick at ${tick}: move it to a commit that has one (setup.ts checkout)`);
     const start = startProblem(io.home, io.runnerDir, publish);
     if (start !== null) return bad(start);
-    const now = printed(io.launchctl, io.uid);
-    if (now.state === "unknown") return bad(`${now.why}: whether the job is loaded can't be told`);
-    if (now.state === "none") return bad(`${plist} is written but launchd hasn't loaded it: setup.ts schedule again`);
-    if (now.args !== null && JSON.stringify(now.args) !== JSON.stringify(job.argv)) return bad(`launchd runs other arguments than ${plist} names: setup.ts schedule again`);
-    return { ok: true, text: `schedule: ${JOB_LABEL} loaded${now.args === null ? " (launchd showed no arguments)" : ""}, a tick each quarter hour, ${publish ? "publishing" : "not publishing"}` };
+    const seen = printed(io.launchctl, io.uid);
+    if (seen.state === "unknown") return bad(`${seen.why}: whether the job is loaded can't be told`);
+    if (seen.state === "none") return bad(`${plist} is written but launchd hasn't loaded it: setup.ts schedule again`);
+    if (seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(job.argv)) return bad(`launchd runs other arguments than ${plist} names: setup.ts schedule again`);
+    return { ok: true, text: `schedule: ${JOB_LABEL} loaded${seen.args === null ? " (launchd showed no arguments)" : ""}, a tick each quarter hour, ${publish ? "publishing" : "not publishing"}` };
   } catch (e) {
     return bad(`reading the job threw: ${(e as Error).message}`);
   }
