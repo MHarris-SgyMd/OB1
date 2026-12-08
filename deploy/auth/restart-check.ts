@@ -66,15 +66,15 @@
  * names the grant by the SHA-256 of that id, as base64url, and neither
  * carries the id (SMD-4493). That read is from 127.0.0.1, the address
  * `--admin` dials, and each `--admin` run counts eight failures toward
- * that address's 20 in 15 minutes (nine on a stack with a second tier). So
- * three `--admin` runs on one server with no restart between reach the
- * limit: the third is turned away (429), and so is a `--hold-grant` after
- * it. `--admin` holds the admin listener (admin.ts, on 3001) to its rules:
+ * that address's 20 in 15 minutes (nine on a stack with a second tier, ten
+ * with a third). So three `--admin` runs on one server with no restart
+ * between reach the limit: the third is turned away (429), the second on a
+ * stack of three tiers, and so is a `--hold-grant` after it. `--admin` holds the admin listener (admin.ts, on 3001) to its rules:
  * no credential, another client's own and a wrong secret are 401, the GUI's
  * lists the grants, and the routes refuse other methods and shapes. And the
  * MCP servers' route there, `POST /ended-grants` (SMD-4493): no credential,
- * the GUI's own and a wrong secret are 401, in the words the page of grants'
- * 401 has; the `mcp` client's is answered, each digest asked given back in
+ * the GUI's own and a wrong secret are 401, each in the words the page of
+ * grants' 401 has; the `mcp` client's is answered, each digest asked given back in
  * the order asked, and so is another tier's client's where the stack has
  * that tier; a question of another shape or of more than 256 digests is 400
  * and names nothing it was sent; a body of 16 KiB is read and one a byte
@@ -87,12 +87,14 @@
  * nor --hold-grant's read has used: 20
  * wrong secrets each 401, the 21st 429 with a Retry-After, and the GUI's own
  * credentials from that address 429 too — the failure limit, 20 in the window
- * (review passes 1 and 2). Ten of the 20 are the `mcp` client's wrong secrets
- * at the MCP servers' route, which answered that client from this address
- * before them and answers it 429 after: a credential refused there is one of
- * the address's 20, and an address turned away is turned away there too
- * (SMD-4493). It leaves that address locked out for the window; nothing else
- * dials it.
+ * (review passes 1 and 2). Nine of the 20 are the `mcp` client's wrong
+ * secrets at the MCP servers' route, which answered that client from this
+ * address before them and answers it 429 after: a credential refused there
+ * is one of the address's 20, and an address turned away is turned away there
+ * too (SMD-4493). Two more are each route by a method it does not take, with
+ * no credential: 401 as any path is, not the 405 that would tell a caller
+ * with nothing that a route is there. It leaves that address locked out for
+ * the window; nothing else dials it.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --end-grants > ended.json
  *   compose restart auth
@@ -554,8 +556,10 @@ if (process.argv.includes("--register")) {
   const [one, other] = made(2);
   const bare = await question(JSON.stringify({ digests: [one] }), null);
   rows.push(["the route of ended grants with no credential is 401, in the words the page of grants' 401 has", bare.status === 401 && bare.text === JSON.stringify(none.body)]);
-  rows.push(["the GUI's own credentials are 401 there", (await question(JSON.stringify({ digests: [one] }), gui)).status === 401]);
-  rows.push(["the MCP service's id with a wrong secret is 401 there", (await question(JSON.stringify({ digests: [one] }), basic("mcp", `${mcpSecret}x`))).status === 401]);
+  const asGui = await question(JSON.stringify({ digests: [one] }), gui);
+  rows.push(["the GUI's own credentials are 401 there, in those words", asGui.status === 401 && asGui.text === bare.text]);
+  const wrongSecret = await question(JSON.stringify({ digests: [one] }), basic("mcp", `${mcpSecret}x`));
+  rows.push(["the MCP service's id with a wrong secret is 401 there, in those words", wrongSecret.status === 401 && wrongSecret.text === bare.text]);
   const unknown = await askEnded(mcpSecret, [one, other, one]);
   rows.push(["the MCP service's credentials are answered there: each digest asked, in the order asked, a grant never ended not listed", unknown.status === 200 && unknown.listed?.join() === "false,false,false"]);
   // Another tier's MCP server, where this stack has one: its own client, with its own secret.
@@ -567,18 +571,21 @@ if (process.argv.includes("--register")) {
   rows.push(["a question of no digest is answered with none", none0.status === 200 && none0.listed?.length === 0]);
   const byGetEnded = await raw("/ended-grants", { headers: { authorization: mcp } });
   rows.push(["the route by GET is 405, naming POST", byGetEnded.status === 405 && byGetEnded.allow === "POST"]);
-  const refusals: [string, string][] = [
-    ["not JSON", "digests"],
-    ["no body", ""],
-    ["a list, not an object", JSON.stringify([one])],
-    ["no list at digests", JSON.stringify({ digests: one })],
-    ["a digest cut short", JSON.stringify({ digests: [one, other.slice(1)] })],
-    ["43 characters whose last is not one a digest ends in", JSON.stringify({ digests: [`${one.slice(0, 42)}B`] })],
-    ["257 digests", JSON.stringify({ digests: made(257) })],
+  // Each with something of its own in it, which its refusal must not say back; a question of no body has nothing to say back.
+  const many = made(257);
+  const refusals: [string, string, string][] = [
+    ["not JSON", `digests ${one}`, one],
+    ["no body", "", ""],
+    ["a list, not an object", JSON.stringify([one]), one],
+    ["no list at digests", JSON.stringify({ digests: one }), one],
+    ["a digest cut short", JSON.stringify({ digests: [one, other.slice(1)] }), other.slice(1)],
+    ["43 characters whose last is not one a digest ends in", JSON.stringify({ digests: [`${one.slice(0, 42)}B`] }), one.slice(0, 42)],
+    ["257 digests", JSON.stringify({ digests: many }), many[0]],
+    ["one digest 257 times", JSON.stringify({ digests: many.map(() => one) }), one],
   ];
-  for (const [what, body] of refusals) {
+  for (const [what, body, sent] of refusals) {
     const r = await question(body);
-    rows.push([`a question that is ${what} is 400, and says nothing of what it was sent`, r.status === 400 && r.text.includes('"invalid_request"') && !r.text.includes(one) && !r.text.includes(other.slice(1))]);
+    rows.push([`a question that is ${what} is 400${sent ? ", and says nothing of what it was sent" : ""}`, r.status === 400 && r.text.includes('"invalid_request"') && (!sent || !r.text.includes(sent))]);
   }
   rows.push(["256 digests are a question", (await askEnded(mcpSecret, made(256))).listed?.length === 256]);
   // A body of exactly the bound, 16 KiB, and one byte more: the member beside `digests` is not read, and pads it.
@@ -612,16 +619,18 @@ if (process.argv.includes("--register")) {
   const atRoute = (secret: string) => fetch(`http://${own}:3001/ended-grants`, { method: "POST", headers: { authorization: `Basic ${btoa(`mcp:${encodeURIComponent(secret)}`)}` }, body: JSON.stringify({ digests: [] }) }).then(answered);
   const before = await atRoute(mcpSecret);
   const refused: number[] = [];
-  for (let i = 0; i < 10; i++) refused.push((await at(`${guiSecret}-wrong-${i}`)).status, (await atRoute(`${mcpSecret}-wrong-${i}`)).status);
+  for (let i = 0; i < 9; i++) refused.push((await at(`${guiSecret}-wrong-${i}`)).status, (await atRoute(`${mcpSecret}-wrong-${i}`)).status);
+  // Each route by a method it does not take, with no credential: refused as any path is, 401 and counted, the route unread. It is 405 only once its path's credentials are given.
+  refused.push((await fetch(`http://${own}:3001/ended-grants`).then(answered)).status, (await fetch(`http://${own}:3001/grants`, { method: "POST" }).then(answered)).status);
   const past = await at(`${guiSecret}-wrong`);
   const right = await at(guiSecret);
   const rightAtRoute = await atRoute(mcpSecret);
   const holds = before.status === 200 && refused.every((c) => c === 401) && past.status === 429 && Number(past.retry) > 0 && right.status === 429 && rightAtRoute.status === 429;
   if (!holds) {
-    console.error(`the admin listener's failure limit from ${own}: the MCP service's question before any failure answered ${before.status}; 20 wrong secrets, 10 the GUI's on the page of grants and 10 the MCP service's at its route, answered ${[...new Set(refused)].join("/")}, the 21st ${past.status} (Retry-After ${past.retry ?? "none"}), the GUI's right one after them ${right.status} and the MCP service's right one at its route ${rightAtRoute.status}: not 200, 401 x20, then 429 for the address on both`);
+    console.error(`the admin listener's failure limit from ${own}: the MCP service's question before any failure answered ${before.status}; 20 refused, 9 wrong secrets of the GUI's on the page of grants, 9 of the MCP service's at its route and each route by another method with no credential, answered ${[...new Set(refused)].join("/")}, the 21st ${past.status} (Retry-After ${past.retry ?? "none"}), the GUI's right one after them ${right.status} and the MCP service's right one at its route ${rightAtRoute.status}: not 200, 401 x20, then 429 for the address on both`);
     process.exit(1);
   }
-  console.log(`the admin listener: 20 wrong secrets 401, 10 of them the MCP service's at its route, the 21st turned away (429, Retry-After ${past.retry} s), the GUI's own credentials from that address too, and the MCP service's own at its route`);
+  console.log(`the admin listener: 20 refused credentials 401, 9 of them the MCP service's wrong secrets at its route and 2 none at all on a route by another method, the 21st turned away (429, Retry-After ${past.retry} s), the GUI's own credentials from that address too, and the MCP service's own at its route`);
 } else if (process.argv.includes("--end-grants")) {
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
   const origin = process.env.OB1_PUBLIC_ORIGIN ?? "";

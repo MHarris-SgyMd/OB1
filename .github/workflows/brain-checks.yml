@@ -5047,9 +5047,10 @@ jobs:
       # core with none is not, and the proxy routes nothing to it; and
       # --end-grants and --ended ask it of the four grants, before their
       # ends, after them and after the restart, and hold its answers to the
-      # list's; and ten of --admin-lockout's 20 wrong secrets are the `mcp`
-      # client's at the route, where the address turned away is turned away
-      # too.
+      # list's; and nine of --admin-lockout's 20 refused credentials are the
+      # `mcp` client's wrong secrets at the route, where the address turned
+      # away is turned away too, and two are each route by another method
+      # with no credential, 401 and not 405.
       - name: The operator GUI signs in through the authorization server
         working-directory: deploy
         run: |

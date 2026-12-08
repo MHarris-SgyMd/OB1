@@ -13,8 +13,10 @@
  * The static clients:
  * - `gui`, the operator GUI: a confidential client using authorization code
  *   with PKCE, for the stable tier's REST core;
- * - `mcp` (stable) and `mcp-<tier>`, each tier's MCP server: token exchange
- *   only, from its own tier's `/mcp` to its own tier's REST core;
+ * - `mcp` (stable) and `mcp-<tier>`, each tier's MCP server: at the token
+ *   endpoint, token exchange only, from its own tier's `/mcp` to its own
+ *   tier's REST core; its credentials also ask the admin listener which
+ *   grants are listed as ended (admin.ts);
  * - one service client per entry in OB1_AUTH_SERVICES: client credentials,
  *   for the named tiers' REST cores, with the named scopes.
  * Each one's secret is OB1_AUTH_SECRET_<ID> (secretName).
