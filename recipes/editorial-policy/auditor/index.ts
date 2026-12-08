@@ -111,11 +111,19 @@ function brain(): { call: (name: string, input: Record<string, unknown>) => Prom
 const unanswered = (message: string) => Object.assign(new Error(message), { mayHaveLanded: true });
 const mayHaveLanded = (e: unknown) => typeof e === "object" && e !== null && (e as { mayHaveLanded?: unknown }).mayHaveLanded === true;
 
-/** A refusal's words for an error: its status, code and problem, never a key. */
+/** A refusal's words for an error: its status, code, problem and reason, never a key. */
 const refused = (what: string, a: Answer) => {
-  const b = (a.body ?? {}) as { code?: unknown; problem?: unknown };
-  return new Error(`${what}: HTTP ${a.status}${typeof b.code === "string" ? ` ${b.code}` : ""}${typeof b.problem === "string" ? ` (${b.problem})` : ""}`);
+  const b = (a.body ?? {}) as { code?: unknown; problem?: unknown; reason?: unknown };
+  const why = [b.problem, b.reason].filter((x): x is string => typeof x === "string").join("; ");
+  return new Error(`${what}: HTTP ${a.status}${typeof b.code === "string" ? ` ${b.code}` : ""}${why ? ` (${why})` : ""}`);
 };
+
+/**
+ * The core's fault codes, as its telemetry counts them (FAILED, STORE_UNAVAILABLE): a throw anywhere in the capture,
+ * a commit whose answer was lost included, so the report may have landed. EMBEDDING_PROVIDER_ERROR, a fault there too,
+ * refuses before the write, so it is no maybe here.
+ */
+const FAULT_CODES = new Set(["FAILED", "STORE_UNAVAILABLE"]);
 
 // ── Types ────────────────────────────────────────────────────────────────
 interface Thought {
@@ -524,7 +532,7 @@ function buildAuditContent(result: AuditResult): string {
     `Window: ${result.audit_window.start} → ${result.audit_window.end} (${result.audit_window.thought_count} thoughts)`,
   );
   lines.push(`Policy: v${result.policy_version}`);
-  if (result.read_from) lines.push(`Read in part: the window's newest ${result.audit_window.thought_count} thoughts, back to ${result.read_from}`);
+  if (result.read_from && result.audit_window.thought_count > 0) lines.push(`Read in part: the window's newest ${result.audit_window.thought_count} thoughts, back to ${result.read_from}`);
   if (result.previous_audit_id) {
     lines.push(`Previous audit: ${result.previous_audit_id}`);
   }
@@ -557,7 +565,7 @@ function buildAuditContent(result: AuditResult): string {
   }
 
   if (result.findings.length === 0) {
-    lines.push(result.read_from ? "_No findings in the thoughts audited. The window's older thoughts were not read this run._" : "_No findings. Brain looks clean for this window._");
+    lines.push(result.read_from ? "_No findings in the thoughts audited. The window's older thoughts were not audited this run._" : "_No findings. Brain looks clean for this window._");
   }
 
   return lines.join("\n").trim();
@@ -596,11 +604,13 @@ async function storeAuditReport(b: Brain, result: AuditResult): Promise<string> 
   const a = await b.call("capture_thought", { content: buildAuditContent(result), source: "auditor-function", trust: "agent", metadata: reportMetadata(result) });
   const id = (a.body as { id?: unknown } | null)?.id;
   if (a.ok && typeof id === "string") return id;
-  // The core's own refusal carries its code: that store did not happen. A gateway's 5xx (the core gone after its
-  // commit, a tunnel's timeout) or an answer without an id says nothing of the store (review pass 3: a report that
-  // landed behind a 502 was said not stored, and the rerun stored a second and paged again).
+  // The core's refusal carries its code, on a 4xx or its own 501 or 503: that store did not happen. A fault's code
+  // (review pass 4: a commit whose answer was lost came back STORE_UNAVAILABLE, the report stored), a gateway's 502 or
+  // 504 even with a code of its own, or an answer without an id says nothing of the store (review pass 3: a report
+  // that landed behind a 502 was said not stored, and the rerun stored a second and paged again).
   const code = (a.body as { code?: unknown } | null)?.code;
-  if (!a.ok && typeof code === "string") throw refused("audit_report capture", a);
+  const refusal = typeof code === "string" && !FAULT_CODES.has(code) && (a.status < 500 || a.status === 501 || a.status === 503);
+  if (!a.ok && refusal) throw refused("audit_report capture", a);
   throw unanswered(refused("audit_report capture", a).message);
 }
 
@@ -706,9 +716,11 @@ const handler = async (req: Request): Promise<Response> => {
         policy_version: POLICY_VERSION,
         findings: [],
         slack_summary: "",
-        baseline_note: readFrom
+        // A broken chain is said here too (review pass 4: only a report the model was asked for said it).
+        baseline_note: (readFrom
           ? `Read ${read} thoughts, back to ${readFrom}, and kept none: each was of a kind the audit leaves out. The window's older thoughts were not read. Audit skipped LLM call.`
-          : "No synthesizable thoughts in window. Audit skipped LLM call; storing empty report for time-series continuity (R8.3).",
+          : "No synthesizable thoughts in window. Audit skipped LLM call; storing empty report for time-series continuity (R8.3).")
+          + (priorAudits.length === 0 && !prior.whole ? ` ${noPrior}` : ""),
       };
     } else {
       const { findings, slack_summary } = await callAuditor(buildSystemPrompt(), buildUserMessage(corpus, priorAudits, days), new Set(corpus.map((c) => c.id.toLowerCase())));
