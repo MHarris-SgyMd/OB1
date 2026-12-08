@@ -485,16 +485,16 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
   // agree. reembed.ts --status takes the same shell.
 
   const sql = new SQL({ url: URL_, max: 1 });
-  // The ledger records every file but 030, a gap at 030 alone: 030 is
-  // pending, and a PLAIN run (the compose stack's, which gates the server on
-  // it) must not fail with a bare "does not exist". 030 is taken by name: of
-  // its two prerequisites a through-020 schema has 015's table and lacks
+  // With 030's row deleted below, the ledger records every file but 030: 030
+  // is pending, and a PLAIN run (the compose stack's, which gates the server
+  // on it) must not fail with a bare "does not exist". 030 is taken by name:
+  // of its two prerequisites a through-020 schema has 015's table and lacks
   // 021's embedding_model column, so it fails by name. migrate.ts tries only
   // the files its ledger lacks (the rows below that skip 030 as recorded,
   // and [11]'s, hold that), so of the core's files the plain run tries 030
   // alone. Were anything else the failure point, the assertion below
-  // fails; where the run reached a file, its label quotes the run's first
-  // FAILED line, which names that file, and a refusal before any file is in
+  // fails: where the run reached a file, its label quotes the run's first
+  // FAILED line, which names that file; a refusal before any file shows in
   // the output it prints (SMD-4728: the list of every later migration and
   // the count guard that stood here caught nothing this assertion does not).
   const the030 = MIGRATIONS.find((f) => f.startsWith("030_"))!;
