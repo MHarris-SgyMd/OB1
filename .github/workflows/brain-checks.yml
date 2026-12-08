@@ -382,6 +382,14 @@ jobs:
       # session, no claim, no key, no network, no signal.
       - name: The agent runner's tick
         run: bun scripts/agent-runner/tick-check.ts --self-check
+      # SMD-4087 cut 3c-3: the schedule's launchd job (schedule.ts) — the
+      # plist (Bun with no env file or bunfig, the install's tick, the probe
+      # stamp's Claude Code, a tick every 15 minutes), written and loaded,
+      # replaced, refused before anything is written, unloaded, and read back
+      # by setup.ts verify — on a temp home, launchctl stood in for. No key,
+      # no network, no signal, and no job loaded.
+      - name: The agent runner's launchd job
+        run: bun scripts/agent-runner/schedule-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
