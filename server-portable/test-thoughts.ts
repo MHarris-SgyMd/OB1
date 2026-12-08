@@ -3276,8 +3276,9 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   // failing after, is passed over, its clock started before its GET. The
   // listener holds the probe's connection open, a call answers, and the
   // listener ends it: the probe's outcome, waited for, must come after the
-  // answer and change nothing (no clock waited out: the bound, 5 s, is a
-  // backstop, wide of a stalled poll; review pass 1).
+  // answer and change nothing. No clock is waited out: the probe's bound,
+  // 5 s, only keeps it from timing out before the call answers, however long
+  // a poll stalls (review pass 1; review pass 2 named it).
   {
     let held: { end(): void } | undefined;
     const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(sk) { held = sk; }, data() {} } });
@@ -3309,19 +3310,21 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   // a timeout alone filed as a call's passed), then 200. With no call given,
   // each outage stays the probe's, and the GET that answers ends it; filed as
   // a call's, it would stand until a capture or a search answered. The state
-  // after each outage is kept as it is noted.
+  // after each outage is kept as it is noted, and the server answers by what
+  // has been noted (review pass 2): a 503 until one is, then silence until a
+  // timeout is, then 200. A GET slower than the row's bound is one more
+  // timeout, not a failure.
   {
-    let gets = 0;
-    const flaky = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (++gets === 1 ? new Response("", { status: 503 }) : gets === 2 ? new Promise<Response>(() => {}) : Response.json({ object: "list", data: [] })) });
     const h = createProviderHealth({ base: () => "x", log: () => {} });
     const after: ReturnType<typeof h.state>[] = [];
+    const noted = (reason: string) => after.some((s) => s.status === "unreachable" && s.reason === reason);
+    const flaky = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => (!noted("provider_503") ? new Response("", { status: 503 }) : !noted("provider_timeout") ? new Promise<Response>(() => {}) : Response.json({ object: "list", data: [] })) });
     const watched: typeof h = { ...h, noteDown: (down, seen) => { h.noteDown(down, seen); after.push(h.state()); } };
     const loop = startProviderReprobe(watched, { endpoint: () => ({ base: `http://127.0.0.1:${flaky.port}/v1` }) as never, intervalS: 1, intervalMs: INTERVAL_MS, probeTimeoutMs: 2 * INTERVAL_MS });
     try {
       const ended = await until(() => h.state().status === "answering", 4000);
       const last = h.state();
-      const [a, b] = after;
-      assert(after.length === 2 && a.status === "unreachable" && a.reason === "provider_503" && a.clears === "probe" && b.status === "unreachable" && b.reason === "provider_timeout" && b.clears === "probe"
+      assert(noted("provider_503") && noted("provider_timeout") && after.every((s) => s.status === "unreachable" && s.clears === "probe")
         && ended && last.status === "answering" && last.by === "probe",
         `the probe's own 503 and timeout: the probe's to end, and the next GET that answers ends it (${JSON.stringify(after)} then ${JSON.stringify(last)})`);
     } finally { loop.stop(); flaky.stop(true); }
@@ -3375,14 +3378,18 @@ console.log("\n[16] The provider's state (SMD-2890): a change is one line, an ou
   }
   // A failure providerDown does not classify is an outage still, in the
   // fallback's words (SMD-4867 review pass 1): a status line that does not
-  // parse, its connection kept open (ended, it reads as a reset, which
-  // providerDown does classify).
+  // parse, its connection kept open so that only the parser fails the fetch.
+  // The words name the error's code, read from the same fetch made directly
+  // (review pass 2: any word passed).
   {
     const garbled = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(sk) { sk.write("HTTP/1.1 abc\r\n\r\n"); }, open() {} } });
     try {
-      const odd = await probeProvider({ base: `http://127.0.0.1:${garbled.port}/v1` }, 20 * INTERVAL_MS);
-      assert(odd?.reason === "provider_unreachable" && /^the call failed \(\w+\)$/.test(odd.detail) && !/TimeoutError/.test(odd.detail),
-        `an answer that does not parse: an outage, in the fallback's words (${JSON.stringify(odd)})`);
+      const url = `http://127.0.0.1:${garbled.port}/v1`;
+      const thrown = await fetch(`${url}/models`, { redirect: "manual", signal: AbortSignal.timeout(20 * INTERVAL_MS) }).then(() => undefined, (e: unknown) => e as { code?: unknown });
+      const code = typeof thrown?.code === "string" && thrown.code ? thrown.code : undefined;
+      const odd = await probeProvider({ base: url }, 20 * INTERVAL_MS);
+      assert(code !== undefined && odd?.reason === "provider_unreachable" && odd.detail === `the call failed (${code})`,
+        `an answer that does not parse: an outage, in the fallback's words, naming the error's code (${JSON.stringify(odd)}; the fetch's code ${JSON.stringify(code)})`);
     } finally { garbled.stop(true); }
   }
 
