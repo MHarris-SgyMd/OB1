@@ -315,8 +315,8 @@ export function safeJson(value: unknown): string {
 
 /** What the dry run reads through: Linear, a command runner, fetch, and the keys it already read. */
 export type Deps = { gql: Gql; run: Runner; fetch: Fetch; keys: { brain: string | null; github: string | null } };
-/** The dry run's answer: every verdict, why claims couldn't be read (when they couldn't), and the ticket a run would take. */
-export type DryRun = { tickets: number; claimsNote: string | null; taken: string | null; verdicts: Verdict[] };
+/** The dry run's answer: every verdict, why claims couldn't be read (when they couldn't), the ticket a run would take, and the board its verdicts were read from (the tick takes its tickets from it, cut 3c-2b). */
+export type DryRun = { tickets: number; claimsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Awaited<ReturnType<typeof readBoard>> };
 
 /**
  * Gathers the facts and applies the rule. Reads only: every request is a GET or a GraphQL query, and none follows a
@@ -330,7 +330,7 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   const candidates = board.tickets.filter((t) => firstReasons(t, rules).length === 0).map((t) => t.identifier);
   const { facts, claimsNote } = await readWorkFacts(cfg, { run: deps.run, fetch: deps.fetch, brainKey: deps.keys.brain, githubToken: deps.keys.github }, candidates);
   const verdicts = select(board.tickets, facts, rules);
-  return { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts };
+  return { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
 }
 
 /** The dry run as text: a line per ticket, its reasons under it, and what a run would take. Untrusted text is shown on one line, made printable. */
@@ -446,8 +446,10 @@ export async function main(io: Io): Promise<number> {
     }
     const safeFetch = noRedirect(io.fetch);
     const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github } });
-    const masked = JSON.parse(mask(JSON.stringify(result))) as DryRun;
-    io.out(opts["--json"] ? safeJson(masked) : render(masked, cfg));
+    // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
+    const { board: _board, ...shown } = result;
+    const masked = JSON.parse(mask(JSON.stringify(shown))) as Omit<DryRun, "board">;
+    io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board }, cfg));
     return 0;
   } catch (e) {
     io.err(`dry-run: a read failed: ${shown(mask((e as Error).message), 400)}`);
@@ -496,6 +498,8 @@ const QUERY_HASHES = {
 };
 
 async function selfCheck(): Promise<number> {
+  /** An empty board, for a DryRun built by hand to render. */
+  const NO_BOARD: DryRun["board"] = { readyLabelId: "", handedBackLabelId: "", tickets: [] };
   let passed = 0;
   let failed = 0;
   /** One case. Its check runs inside, so a throw fails this case by name and the cases after it still run. */
@@ -660,7 +664,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => shown(`a${" ".repeat(61)}b`, 120) === "a b" && shown("a\t\n\r b", 120) === "a b" && shown("x".repeat(200), 120).length === 120 && shown("x".repeat(200), 120).endsWith("…") && [...shown("😀".repeat(200), 120)].length === 120, "shown closes whitespace runs and cuts long text by code points");
     const js = safeJson({ t: hostile });
     await ok(() => JSON.parse(js).t === hostile && hidden.filter((cp) => cp > 0x1f).every((cp) => !js.includes(chr(cp))) && !js.includes(esc) && js.includes(`${BACKSLASH}udb80${BACKSLASH}udc00`), "the JSON escapes every hidden code point, astral ones as surrogate pairs, and reads back the same");
-    const forged = render({ tickets: 1, claimsNote: `tier ${esc}[2J`, taken: null, verdicts: [{ identifier: "SMD-1", title: `t${" ".repeat(61)}  SMD-999    take  x\n  SMD-998    take  y`, take: false, reasons: [`r${esc}[1A`, `pad${chr(0x2800).repeat(70)}SMD-997 take z`] }] }, cfg);
+    const forged = render({ tickets: 1, board: NO_BOARD, claimsNote: `tier ${esc}[2J`, taken: null, verdicts: [{ identifier: "SMD-1", title: `t${" ".repeat(61)}  SMD-999    take  x\n  SMD-998    take  y`, take: false, reasons: [`r${esc}[1A`, `pad${chr(0x2800).repeat(70)}SMD-997 take z`] }] }, cfg);
     await ok(() => !forged.split("\n").some((l) => /^\s*SMD-99[789]/.test(l)) && !forged.includes(esc) && !forged.includes(chr(0x2800)) && forged.includes("<U+001B>[2J"), "a title, reason or claims note can't forge a line, pad itself out to wrap into one, or reach the terminal raw");
     const masked = masker(["lin_api_" + "m".repeat(20), null, "ab".repeat(32)]);
     await ok(() => masked(`x lin_api_${"m".repeat(20)} y ${"ab".repeat(32)}${"ab".repeat(32)}`) === "x <a key> y <a key><a key>" && masker([null])("plain") === "plain", "a key's value, wherever it appears, is masked");
@@ -1020,7 +1024,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => commands.every((c) => c.cmd[0] === "git" && c.cmd.slice(1, 1 + GIT_SAFE.length).join(" ") === GIT_SAFE.join(" ")) && local("for-each-ref")?.cmd.slice(1 + GIT_SAFE.length).join(" ") === "-C /home/x/src/repo for-each-ref --format=%(objectname) %(refname:lstrip=2) refs/heads" && local("worktree")?.cmd.slice(1 + GIT_SAFE.length).join(" ") === "-C /home/x/src/repo worktree list --porcelain", "every git call starts with the safe arguments, and the main checkout's branches, named whole, and worktrees are read there");
     const text = render(result, cfg);
     await ok(() => text.includes("A run would take SMD-10.") && text.includes("  SMD-13     skip  t\n      - branch smd-13-local (no PR)") && text.includes("reads only"), "the text names the ticket a run would take, and lists each skip with its reasons");
-    await ok(() => render({ tickets: 1, claimsNote: null, taken: null, verdicts: [{ identifier: "SMD-1", title: "t", take: false, reasons: ["x"] }] }, cfg).endsWith("A run would take nothing: every ticket has a reason above.") && render({ tickets: 0, claimsNote: null, taken: null, verdicts: [] }, cfg).endsWith("A run would take nothing."), "with nothing taken, the last line says why: every ticket has a reason, or there is none");
+    await ok(() => render({ tickets: 1, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [{ identifier: "SMD-1", title: "t", take: false, reasons: ["x"] }] }, cfg).endsWith("A run would take nothing: every ticket has a reason above.") && render({ tickets: 0, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [] }, cfg).endsWith("A run would take nothing."), "with nothing taken, the last line says why: every ticket has a reason, or there is none");
     const before = sent.length;
     const blind = await dryRun(noUrl, { gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: null } });
     await ok(() => blind.taken === null && blind.claimsNote !== null && render(blind, noUrl).includes("would take nothing, since claims can't be read") && !sent.slice(before).some((s) => s.url.includes("pulls?state=all")), "with claims unreadable it takes nothing, says why, and looks up no branch's PRs");
@@ -1095,7 +1099,7 @@ async function selfCheck(): Promise<number> {
       await ok(() => linearCall?.init?.redirect === "manual" && (linearCall?.init as { verbose?: boolean }).verbose === false && (linearCall?.init as { tls?: { rejectUnauthorized?: boolean } }).tls?.rejectUnauthorized === true && JSON.stringify(linearCall?.init?.headers).includes(linearKey) && linearCall?.init?.signal instanceof AbortSignal, "main hands Linear's client the no-redirect fetch, with the runner's own key and an abort signal");
       await ok(() => readdirSync(tmpRoot).length === 0, "main removes the temporary home git ran with");
       title = `Fix ${chr(0x202e)}gnp.exe`;
-      await ok(async () => (await main(io({ argv: ["--json"] }))) === 0 && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.title === title && !(lines.at(-1) ?? "").includes(chr(0x202e)), "--json prints the verdicts as JSON, a bidi character escaped");
+      await ok(async () => (await main(io({ argv: ["--json"] }))) === 0 && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.title === title && !(lines.at(-1) ?? "").includes(chr(0x202e)) && !("board" in JSON.parse(lines.at(-1) ?? "{}")), "--json prints the verdicts as JSON, a bidi character escaped, without the board they came from (cut 3c-2b)");
       title = "t";
       mkdirSync(join(root, "alt"));
       writeFileSync(join(root, "alt", "conf.json"), configBody, { mode: 0o600 });

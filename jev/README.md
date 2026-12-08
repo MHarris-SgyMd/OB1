@@ -42,7 +42,12 @@ transformers.js on ten prompts.
 ## The contract
 
 `server-portable/jev-contract.ts` is the whole of it — no imports, read by
-this service and by the client:
+this service and by the client. The two Python tiers (`h2o/`, `decider/`) load
+`contract.py`, its request rule ported answer for answer: `contract-cases.json`
+holds the rule's answers to a table of bodies, and `test-jev.ts` [1] holds the
+TypeScript rule to it as `test_contract.py` holds the Python one, which that
+suite also compares with `jevRequestProblem` itself, run in Bun, on drawn and
+built bodies (SMD-4746).
 
 | Route | Answer |
 | --- | --- |
