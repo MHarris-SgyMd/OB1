@@ -52,8 +52,8 @@
  * Bun picks, with the environment its README documents, asks it over HTTP for the
  * one thing that proves it is that server authenticating, and stops it. Every
  * file in the tree that imports `_shared/auth.ts` and exports the entry shape
- * is started, or this fails (the SQL shim's importers were, until it retired
- * with SMD-3216).
+ * is started, or this fails (the SQL shim's importers were, until SMD-3320
+ * PR 3 took the last off it).
  *
  * Run: bun install && bun test-auth.ts   (in integrations/)
  */

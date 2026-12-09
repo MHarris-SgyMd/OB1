@@ -3,7 +3,8 @@
 > **In Daemonic Brain (SMD-3318) — moved to `db/`.** The export now lives in
 > [`db/backup.ts`](../../db/backup.ts), a `db/` script on Bun's Postgres
 > client. The original `backup-brain.mjs` reached the brain as a PostgREST
-> client, then through the SQL shim (SMD-2144), retired with SMD-3216. This page is kept as a pointer; the script is gone.
+> client, then through the SQL shim (SMD-2144), retired with SMD-3216. This
+> page is kept as a pointer; the script is gone.
 
 <div align="center">
 

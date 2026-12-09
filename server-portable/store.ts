@@ -131,8 +131,8 @@ export type ThoughtHybridMatch = {
  * `2026-09-14T16:27:09.123456+00:00`, or `infinity`; and the SQL shim, which
  * handed back a finite Date as its `toISOString` string from FORK.md change 73
  * (SMD-1544) until it retired with SMD-3216, gave the string form in JS's
- * spelling. (PostgREST, the
- * JSON source this was first written for, left with its store in SMD-3152.)
+ * spelling. (PostgREST, the JSON source this was first written for, left with
+ * its store in SMD-3152.)
  * Nothing else may format a timestamp: a `String()` on the Date
  * gave a locale string once, and a bare cast gave each caller its client's
  * shape (SMD-1040; FORK.md §52 has the history).
@@ -3784,9 +3784,8 @@ export function isPostgresUrl(value: string | undefined): boolean {
  * DATABASE_URL first; else SUPABASE_URL when it holds a postgres:// URL — the
  * spelling the SQL shim took (retired with SMD-3216), so a deployment of a
  * shim-migrated vendored server beside this one set that name once and both
- * read it. An
- * https:// SUPABASE_URL is never dialled as Postgres (missingDatabaseUrl says
- * so).
+ * read it. An https:// SUPABASE_URL is never dialled as Postgres
+ * (missingDatabaseUrl says so).
  */
 export function databaseUrl(env: StoreEnv): { url: string; from: "DATABASE_URL" | "SUPABASE_URL" } | null {
   if (env.DATABASE_URL) return { url: env.DATABASE_URL, from: "DATABASE_URL" };

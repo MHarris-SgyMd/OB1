@@ -158,7 +158,7 @@
  *      db/migrations/ (17e, SMD-2041)
  *  18. the type-checked directories — server-portable/, db/, evals/,
  *      scripts/, jev/, deploy/auth/, rest-client/ (SMD-2287) and mcp-server/
- *      (the SQL shim's directory left with the shim, SMD-3216 PR 1) — share
+ *      (the SQL shim's directory left with SMD-3216 PR 1) — share
  *      one type surface and CI checks each: every one pins @types/bun, typescript and @types/node in devDependencies at the
  *      value server-portable pins (TypeScript dedupes a package by name and
  *      version, so one directory bumping alone loads two bun-types into the
@@ -2388,9 +2388,9 @@ function checkThoughtWritesAround() {
 //     (none today: the seven Edge Function files it counted, the
 //     local-brain-no-mcp recipe's five and the cost recipe's two, left the
 //     tree with SMD-1800).
-// Its second half held a file that imported the SQL shim (retired with SMD-3216)
-// to specifiers Bun resolves, through the files it imported; it retired with
-// the shim, which no file imports now (SMD-3216 PR 1).
+// Its second half held a file that imported the SQL shim to specifiers Bun
+// resolves, through the files it imported; it retired with the shim
+// (SMD-3216 PR 1).
 // Comments, string contents and regex literals are not code, and a template
 // literal's `${…}` expressions are: members are read with the former blanked
 // (line numbers kept). Scanned: every .ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs

@@ -216,8 +216,12 @@ async function handler(req: Request): Promise<Response> {
     if (isEdit) {
       if (!UPDATE_ON_EDIT) return new Response("ok", { status: 200 });
       // The thought this message was captured as, by its key: the brain re-embeds the new text. A change of text
-      // declares its trust afresh, so the edit says `ingested` again (review pass 1: without it the trust cleared).
-      const a = await brain.call("update_thought", { id: key, content: messageText, metadata_patch: { edited: true, trust: "ingested" } }, { key: BRAIN_KEY });
+      // declares its trust afresh, and one declaring none clears it, so the edit says `ingested` again.
+      const a = await brain.call("update_thought", {
+        id: key,
+        content: messageText,
+        metadata_patch: { edited: true, trust: "ingested" },
+      }, { key: BRAIN_KEY });
       // No thought keeps this message's key: it was never captured (edited before its first delivery, say), or its
       // text was a thought already under another key (`held`, below), which an edit here does not reach.
       if (a.status === 404 && (a.body as { code?: unknown } | null)?.code === "NOT_FOUND") {
@@ -225,7 +229,8 @@ async function handler(req: Request): Promise<Response> {
         return new Response("ok", { status: 200 });
       }
       if (!a.ok) return failed("update", chatId, messageId, a.status, a.body);
-      // An answer with no body (an empty 200 from a proxy) says nothing of the update: retried, as an edit is safe to repeat.
+      // An answer with no body (an empty 200 from a proxy) says nothing of the update: retried, as an edit is safe
+      // to repeat.
       if (a.body === null || typeof a.body !== "object") return new Response("error", { status: 500 });
       await replyInTelegram(chatId, messageId, "Updated the captured thought");
       return new Response("ok", { status: 200 });
@@ -429,7 +434,7 @@ Action items: follow up with Sam about pricing draft
 
 ## Expected Outcome
 
-Text messages sent to your configured chat are captured by the brain, which embeds, tags and stores each, typically within a few seconds. Each captured message gets a threaded confirmation listing its inferred type, topics, people, and action items. A duplicate webhook delivery returns the thought its message was captured as, by its key, and posts no second confirmation (save for a message whose text another key held, 4c, and deliveries of one message that arrive at the same moment, which may each be answered). Each thought the bot captures or takes over is the bot key's, of `ingested` trust. When `UPDATE_ON_EDIT=true`, editing a Telegram message updates its thought in place. Non-text updates (stickers, photos without captions, join events, bot messages) are silently ignored.
+Text messages sent to your configured chat are captured by the brain, which embeds, tags and stores each, typically within a few seconds. Each captured message gets a threaded confirmation listing its inferred type, topics, people, and action items. A duplicate webhook delivery returns the thought its message was captured as, by its key, and posts no second confirmation (save for a message whose text another key held, 4c, and deliveries of one message that arrive at the same moment, which may each be answered). Each thought the bot captures or takes over is the bot key's, of `ingested` trust. When `UPDATE_ON_EDIT=true`, editing a Telegram message updates its thought in place (save for a text another key held, 4c). Non-text updates (stickers, photos without captions, join events, bot messages) are silently ignored.
 
 ---
 

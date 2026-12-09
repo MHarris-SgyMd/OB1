@@ -162,11 +162,13 @@ async function handler(req: Request): Promise<Response> {
 
     if (!a.ok) {
       const { code, retryable } = (a.body ?? {}) as { code?: unknown; retryable?: unknown };
-      console.error(`capture_thought: HTTP ${a.status} ${typeof code === "string" ? code : ""}`);
-      // A refusal a retry can clear (the brain busy): said so, for the message to be sent again (Slack's retry isn't captured).
-      // A 5xx with no word of the brain's on it is something in front of the brain (a proxy's 502 or 504): resend, too.
+      const refusal = `HTTP ${a.status}${typeof code === "string" ? ` ${code}` : ""}`;
+      console.error(`capture_thought: ${refusal}`);
+      // A refusal a retry can clear (the brain busy) is said so, for the message to be sent again: Slack's retry isn't
+      // captured. So is a 5xx with no word of the brain's on it, from something in front of the brain (a proxy's 502
+      // or 504).
       const again = retryable === true || (retryable === undefined && a.status >= 500) ? ". Send the message again." : "";
-      await replyInSlack(channel, messageTs, `Failed to capture: HTTP ${a.status}${typeof code === "string" ? ` ${code}` : ""}${again}`);
+      await replyInSlack(channel, messageTs, `Failed to capture: ${refusal}${again}`);
       return new Response("ok", { status: 200 });
     }
 
@@ -179,7 +181,8 @@ async function handler(req: Request): Promise<Response> {
     // The extractor's tags come back to a key that can read; a capture-only key is told the capture landed. A text the
     // brain held already is that thought.
     const tags = captured.tags ?? {};
-    let confirmation = `${captured.existed === true ? "Already in the brain as" : "Captured as"} *${typeof tags.type === "string" ? plain(tags.type) : "thought"}*`;
+    const prefix = captured.existed === true ? "Already in the brain as" : "Captured as";
+    let confirmation = `${prefix} *${typeof tags.type === "string" ? plain(tags.type) : "thought"}*`;
     if (Array.isArray(tags.topics) && tags.topics.length > 0)
       confirmation += ` - ${tags.topics.map(plain).join(", ")}`;
     if (Array.isArray(tags.people) && tags.people.length > 0)
@@ -231,7 +234,7 @@ Replace the values with:
 
 ### Put It Behind HTTPS
 
-Slack calls this server from its side, so it needs an HTTPS URL that reaches port 8789. The sample checks no Slack signature — anyone who learns the URL can post an event shaped like Slack's and store a thought — so keep the URL private, or add Slack's signing-secret check before exposing it for long — the same TLS proxy or tunnel that fronts the compose stack ([Run a Vendored Server, Step 5](../../primitives/deploy-remote-mcp/README.md#step-5-put-it-behind-https)); with the proxy on this host, add `OB1_LISTEN_HOST=127.0.0.1` to the command above, so the server listens on the loopback alone. That URL is your **Capture URL**.
+Slack calls this server from its side, so it needs an HTTPS URL that reaches port 8789 — the same TLS proxy or tunnel that fronts the compose stack ([Run a Vendored Server, Step 5](../../primitives/deploy-remote-mcp/README.md#step-5-put-it-behind-https)); with the proxy on this host, add `OB1_LISTEN_HOST=127.0.0.1` to the command above, so the server listens on the loopback alone. That URL is your **Capture URL**. The sample checks no Slack signature — anyone who learns the URL can post an event shaped like Slack's and store a thought — so keep the URL private, or add Slack's signing-secret check before exposing it for long.
 
 Save this URL — you'll need it in Step 4.
 
@@ -283,7 +286,8 @@ Every message you post in your Slack capture channel is captured by the brain, w
 - Classifies it by type (observation, task, idea, reference, person_note)
 - Tags it with topics, people, action items, and dates (where applicable)
 - Stores it as a thought of the bot key's, of `ingested` trust
-- Is confirmed with a threaded reply, naming the type and topics when the key can read
+
+The server confirms each message with a threaded reply, naming the type and topics when the bot's key can read.
 
 You can now search for these thoughts using any MCP-connected AI (Claude Desktop, ChatGPT, Claude Code, etc.) via the Daemonic Brain MCP server from the main guide.
 
@@ -305,7 +309,7 @@ Slack retries webhook delivery if it doesn't get a response within 3 seconds. Th
 
 ### The server answers but nothing lands in the database
 
-Read the server's output and the reply in Slack: `Failed to capture: the brain did not answer` means nothing answered at `BRAIN_URL` (send the message again once it does); `HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`; `HTTP 503 BUSY … Send the message again` means the brain was busy, and a resend will land; `HTTP 502 … Send the message again` or `HTTP 504 …` means something in front of the brain (its proxy, a tunnel) answered for it; `HTTP 503 EMBEDDING_PROVIDER_ERROR` means the brain's own model provider refused the request — its key or model, which the brain's operator fixes at `OB1_LLM_BASE_URL`'s provider before a resend lands, or the text itself (too long, say), which no resend fixes; the brain's log says which. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
+Read the server's output and the reply in Slack: `Failed to capture: the brain did not answer` means nothing answered at `BRAIN_URL` (send the message again once it does); `HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`; `HTTP 503 BUSY … Send the message again` means the brain was busy, and a resend will land; `HTTP 502 …` or `HTTP 504 …`, each with `Send the message again`, means something in front of the brain (its proxy, a tunnel) answered for it; `HTTP 503 EMBEDDING_PROVIDER_ERROR` means the brain's own model provider refused the request — its key or model, which the brain's operator fixes at `OB1_LLM_BASE_URL`'s provider before a resend lands, or the text itself (too long, say), which no resend fixes; the brain's log says which. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
 
 ### No confirmation reply in Slack
 

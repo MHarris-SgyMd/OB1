@@ -588,8 +588,8 @@ Deliberate. Recorded so nobody assumes they were missed.
   and its CI job retired with SMD-3216, once the last file it served, the
   editorial-policy auditor, became a REST client (SMD-3320). The hand ports —
   `recipes/thought-enrichment`'s three scripts (SMD-2139),
-  `recipes/brain-backup`'s and `recipes/lint-sweep`'s (SMD-2144) — were
-  driven as deployed by `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
+  `recipes/brain-backup`'s and `recipes/lint-sweep`'s (SMD-2144) — were driven
+  as deployed by `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
   `db/lint-sweep.ts` and `db/backfill-metadata.ts` (SMD-3318, [50], [26] and
   [51]), and the enrichment retired for the core's re-tag worker,
   `db/retag.ts` (SMD-2298, [29]).
