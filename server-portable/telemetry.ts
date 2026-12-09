@@ -932,11 +932,14 @@ export function endsWithStream(trace: RequestTrace, signal: AbortSignal): Stream
  *   then sent a closing frame and ended;
  * - `ordered`: the server ended it because an operator ordered its caller's streams ended (SMD-4493,
  *   `end_listen_streams`). Written first, and the stream then ended, as a `revoked` one is. It is the one record
- *   that an order was applied.
+ *   that an order was applied;
+ * - `grant_ended`: the server ended it because the grant its caller's token named has ended at the authorization
+ *   server (SMD-4493, decision 5). Written first, and the stream then ended, as a `revoked` one is. Its caller
+ *   stands, and a sign-in again is a new grant.
  * None is a failure, and none is a request's outcome: a stream's request ended `ok` when the stream opened.
  */
-export type ListenEnd = "client" | "stop" | "server" | "revoked" | "ordered";
-const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server", "revoked", "ordered"]);
+export type ListenEnd = "client" | "stop" | "server" | "revoked" | "ordered" | "grant_ended";
+const LISTEN_ENDS: ReadonlySet<string> = new Set<ListenEnd>(["client", "stop", "server", "revoked", "ordered", "grant_ended"]);
 
 /** A listen stream's end, as the route knows it: whose stream, how it ended, how long it was held, and its opening request's trace id. */
 export interface ListenEndRecord {
