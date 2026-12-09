@@ -41,8 +41,9 @@
 //   expires (at most 600 s), when its refresh fails and it signs in again;
 //   a trade kept here lives no longer than that token (review pass 2,
 //   measured against deploy/auth). That is of its calls: its listen streams
-//   are ended sooner, by the pass that asks the authorization server which
-//   grants have ended (listen-pass.ts, SMD-4493). A subject revoked in the
+//   are ended by the pass that asks the authorization server which grants
+//   have ended (listen-pass.ts, SMD-4493), within a minute of a revocation,
+//   and ten minutes after a client's own sign-out. A subject revoked in the
 //   registry is refused at the next call, as the REST core checks every one.
 // - The endpoint is plain HTTP by its mesh name: inside the stack's network,
 //   as the authorization server's health probe is, and nowhere else.

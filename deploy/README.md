@@ -2348,8 +2348,10 @@ A server that holds listen streams (the MCP server, once SMD-4347's last PR
 turns them on; none does yet) says how many are open, in two places (SMD-4458).
 A server that holds none sends no such series and has no such field. A stream
 is open from the answer that holds it until its connection ends, the server
-stops, the server ends it because its caller no longer stands, or an operator
-orders its caller's streams ended (both below).
+stops, or the server ends it: because its caller no longer stands, because an
+operator orders its caller's streams ended, because the grant its caller's
+token was issued under has ended, or because that token named no grant and
+has lapsed (each below).
 Whether its client still reads it is not asked. A client that is frozen keeps
 its place. A client that has vanished keeps it until whatever faces it gives
 up on it: a quarter of an hour where that was a Linux kernel or a podman
@@ -2468,17 +2470,20 @@ are held under have ended. A stream opened under an OAuth token keeps the
 grant that token names ("Authorization server", below), and the MCP server
 asks that server's admin listener, `POST /ended-grants` on port 3001 of the
 mesh, under its own credentials as the `mcp` client (`OB1_AUTH_SECRET_MCP`).
-The two questions are asked side by side, each with its own ten seconds, and
-neither waits on the other: with the REST core away a listed grant's streams
-are ended all the same, and with the authorization server away a revoked
-caller's are. A grant that is listed has its streams ended at that pass: each
-is sent a closing frame, its place comes back, and its end is `grant_ended`
-(below). So a grant you revoke on the GUI's page of grants, or one the
-authorization server ends for a token used twice, loses its streams within a
-minute and that pass's ten seconds. A grant its client signed out of is listed
-600 s after the sign-out, and loses its streams at the pass after that. A
-stream whose caller is revoked and whose grant is listed at one pass is ended
-`revoked`.
+The two questions are sent side by side, each request with its own ten
+seconds, and no answer to one leaves the other's answer standing: with the
+REST core away a listed grant's streams are ended all the same, and with the
+authorization server away a revoked caller's are. The pass ends streams once
+both questions have their answers or their ten seconds, so with either
+server away that pass's ends come up to ten seconds later. A grant that is
+listed has its streams ended at that pass: each is sent a closing frame, its
+place comes back, and its end is `grant_ended` (below). So a grant you revoke
+on the GUI's page of grants, or one the authorization server ends for a token
+used twice, loses its streams at the next pass: a minute at most, and that
+pass's requests, which have ten seconds each. A grant its client signed out
+of is listed 600 s after the sign-out, and loses its streams at the pass
+after that. A stream whose caller is revoked and whose grant is listed at one
+pass is ended `revoked`.
 
 The MCP server remembers a grant it was told is listed for 11 minutes, one
 past the ten an access token lasts, and asks of it no more meanwhile. A listen
@@ -2487,12 +2492,23 @@ The server does not ask as a listen arrives. So a listen under a grant that
 ended since the last pass is admitted, and its stream ended at the next. And
 `mcp` restarted has forgotten what it was told: a token of an ended grant,
 where it has not lapsed, opens a stream once more, which the next pass ends
-(59.9 s on, measured once on a scratch stack). The memory is bounded at 1024 grants, the one told
-longest ago forgotten first, and a grant forgotten is asked of again where a
-stream names it. A pass's second question is one request: the server holds
-256 streams at most, and the route takes 256 grants. While no stream names a
-grant nothing is asked, and a stack without the authorization server asks
-nothing.
+(seen once on a scratch stack). The memory is bounded at 1024 grants, the one
+told longest ago forgotten first, and a grant forgotten is asked of again
+where a stream names it. A pass's second question is one request: the server
+holds 256 streams at most, and the route takes 256 grants. While no stream
+names a grant nothing is asked, but for an outage left open (below), and a
+stack without the authorization server asks nothing. The MCP server asks as
+the `mcp` client alone: the route takes a tier's credentials too
+(`mcp-canary`, `mcp-working`), and no MCP server asks under them.
+
+Some ended grants are not reached. A grant that lapses at its 30 days is not
+listed, and its streams are kept. After the authorization server's store is
+restored from a copy, or wiped, a grant ended since the copy was taken is
+listed no longer: its streams are asked of, answered as not listed, and kept.
+`end_listen_streams` ends such streams, by their caller's name. And a grant
+that a restore brings back live is refused its listens here for what is left
+of the 11 minutes, where this server had been told of its end: its client,
+refused three times, may ask no more until its session restarts.
 
 With no answer no stream is ended for its grant. The MCP server writes one
 line as that begins, and none while it lasts:
@@ -2508,8 +2524,8 @@ grants have ended, N s after it first did not`. The cause is one of:
 | -- | -- |
 | `the authorization server was not reached`, `no answer within 10 s` | `auth` is away, starting or slow: its own log says why |
 | `503: the list of ended grants not read` | The authorization server could not read its store. Its log has a line for each such answer, `the list of ended grants could not be read for the admin listener: …` |
-| `401: this server's credentials refused there, …` | `auth` holds another `OB1_AUTH_SECRET_MCP` than `mcp` was started with, as when the secret changed in `deploy/.env` and `auth` alone was recreated; or `auth` was built before the route. The trade of a caller's token is made with the same secret: recreate `mcp` and `auth` from the one env file |
-| `429: this server's address turned away for a while, …` | The admin listener turns an address away for the rest of 15 minutes after twenty requests whose credentials it refused. A pass a minute makes fifteen in that time, so it follows a 401 only where something else on `mcp`'s address was refused there too |
+| `401: this server's credentials refused there, …` | `auth` holds another `OB1_AUTH_SECRET_MCP` than `mcp` was started with, as when the secret changed in `deploy/.env` and `auth` alone was recreated. The trade of a caller's token is made with the same secret, so token callers' requests fail too, each once the trade kept for its token has lapsed: recreate `mcp` and `auth` from the one env file. Or `auth` was built before the route, and tokens are traded as ever: rebuild `auth` ("Upgrades", below) |
+| `429: this server's address turned away for a while, …` | The admin listener turns an address away for the rest of 15 minutes after twenty requests whose credentials it refused. A pass a minute makes fifteen in that time, so a wrong secret alone reads 401 at every pass and never this: for a 429, something else at `mcp`'s address was refused there too |
 | `400: …` or `413: …` | A question the route does not take: `mcp` and `auth` of two builds |
 | `a 200 that does not give each grant asked back, listed or not` | Not the authorization server's own answer to this question: something between `mcp` and `auth`, or the two of two builds |
 | a bare status, as `500` | The authorization server's own answer of that status: its log says why |
@@ -2522,21 +2538,28 @@ no stream names a grant (then of no grant), so that it ends when the
 authorization server answers again and not whenever such a stream is next
 held; `mcp` restarted holds no outage. Its two lines and their records are
 all that say it: the gauge above, `listen`'s `pass` on keyed `/health` and
-the alert read the REST core's question alone. With `auth` stopped for four
-and a half minutes on a scratch stack, the cause read `no answer within 10 s`,
-every stream was kept, and the line that ended it read 300 s (measured once,
-SMD-4493); a pass's ends wait on both questions, so with `auth` away a
-revoked caller's streams are ended up to ten seconds later.
+the alert read the REST core's question alone. Where `auth` cannot read its
+list, or was built before the route, nothing else fails either: tokens are
+traded and calls served, the line was written once, when it began, and the
+streams of grants that end meanwhile are kept until the question is answered.
+With `auth` stopped for four and a half minutes on a scratch stack, the cause
+read `no answer within 10 s`, every stream was kept, and the line that ended
+it read 300 s (measured once, SMD-4493).
 
 A stream held under a token that names no grant, as an `auth` built before
 the claim issues ("Authorization server", below), has no grant to ask of. One
-line says so while any is held, on a server that asks the second question:
-`listen pass: N listen streams held under a token that names no grant, …`.
+line says so, written once for as long as any such stream is held, on a
+server that asks the second question: `listen pass: N listen streams held
+under a token that names no grant, …`. It counts them and names no caller.
 The server ends such a stream itself, at a pass, once its token has lapsed,
 where it has traded a token that names a grant, any caller's, since the
 stream was opened: the sign that `auth` was rebuilt. Its end is `ungranted`
-(below). Against an `auth` that is not rebuilt no such token is traded and
-none is ended; `end_listen_streams` ends one, by its caller's name. A key
+(below), and the stream its client opens next names its grant. Against an
+`auth` that is not rebuilt no such token is traded and none is ended. After
+a rebuild, such a stream is kept until some token caller's token is next
+traded, as at a sign-in or at the first request under a refreshed token: on
+a server whose one session asks nothing more, that may be never.
+`end_listen_streams` ends such a stream, by its caller's name. A key
 caller's stream is under no token, and is none of these.
 
 An operator can order one caller's streams ended (SMD-4493), on a server
@@ -2705,8 +2728,8 @@ at its own bound on a full server is `LISTEN_SERVER_FULL`. `listen` is what to
 read the line against, as it is when asked, not as it was at the refusal. No
 setting changes the bounds. A place comes back when a client closes its
 stream, its connection ends, or the server ends the stream, of a caller
-that no longer stands, under an operator's order or of a grant that has
-ended, and not before: a
+that no longer stands, under an operator's order, of a grant that has
+ended or under a lapsed token that named no grant, and not before: a
 caller at its bound has that many streams open, or left open. Restarting
 `mcp` ends every stream, and is no lever to pull twice. What a client
 does when its stream ends is its own: Claude Code
@@ -2761,7 +2784,7 @@ from the stream's opening to its end. `end` says how it ended.
 | `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking. No stream is ended so yet: no server holds one |
 | `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. This end is the one record that an order was applied. No stream is ended so yet: no server holds one |
 | `grant_ended` | The server ended it because the grant its caller's token was issued under has ended at the authorization server (SMD-4493): a stream opened under an OAuth token keeps the grant that token names, for as long as it is held. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands: its calls are served until its token lapses, and a sign-in again is a new grant. A listen it asks for under a token of the ended grant is refused, `LISTEN_GRANT_ENDED`. No stream is ended so yet: no server holds one |
-| `ungranted` | The server ended it because it was opened under an OAuth token that named no grant, that token has lapsed, and the server has since traded a token that names one (SMD-4493): an authorization server built before the claim issued its token, and was rebuilt while the stream was held. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands, and its client's next stream is opened under a token that names its grant. No stream is ended so yet: no server holds one |
+| `ungranted` | The server ended it because it was opened under an OAuth token that named no grant, that token has lapsed, and the server has since traded a token that names one (SMD-4493): an authorization server built before the claim issued its token, and has been rebuilt since. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands, and its client's next stream is opened under a token that names its grant. No stream is ended so yet: no server holds one |
 
 None of the seven says a failure by itself, and none is in the alert for
 failed requests ("Alerts" below): a `client` end is a client done and a
@@ -2842,7 +2865,12 @@ and no more (measured once, `../docs/mcp-client-refresh.md`): by that, the
 way back to a stream is a sign-in again and then a new session. Neither line
 names the grant. Which grant ended, and how, is in the authorization server's
 log, by the grant's id and its client's ("Authorization server", below): the
-end's time and the caller's name are what join the two. None of that is met
+end's time and the caller's name are what join the two. A caller's name is
+one for every grant of its client, and a sign-out's end comes ten minutes
+after the authorization server's line, so the two do not always tell which
+grant. A caller whose stream was ended `ungranted` leaves that end; then,
+where its client is still there, an `ok` listen line as it opens its stream
+again; and its other requests go on as they were. None of that is met
 yet outside a scratch stack: no server holds a stream.
 
 A stop writes a `stop` line for each stream that was open, in the log of the
@@ -5537,7 +5565,8 @@ since the stream was opened: against an `auth` that is not rebuilt it ends
 none, and `end_listen_streams` ends one, by its caller's name. An order made
 within ten minutes of `auth`'s rebuild can be answered by a stream opened
 again under such a token, and a second order on that name is refused for 20
-minutes; that stream is the pass's to end, once its token has lapsed
+minutes; that stream is the pass's to end, once its token has lapsed and a
+token that names a grant has been traded since it was opened
 (`../docs/mcp-listen-streams.md`, decision 5).
 
 The server keeps a list of ended grants in its store, each under that digest
@@ -5721,11 +5750,13 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   GUI's page of grants (`/dashboard/grants`, SMD-3307 PR 3): its refresh
   tokens are refused at once, and the access token it holds lapses within
   ten minutes (the maintainer's choice of 2026-10-26: no revocation list for
-  calls). A listen stream held under the grant is ended sooner, on a server
-  that holds streams: at the MCP server's next pass after your revocation, a
-  minute at most, and at the pass after a client's own is listed, ten
-  minutes on; a listen under the grant is refused from that pass (SMD-4493;
-  "The same pass asks a second question", above).
+  calls). A listen stream held under the grant is ended by the MCP server,
+  on a server that holds streams (SMD-4493; "The same pass asks a second
+  question", above). After your revocation that is at its next pass, a
+  minute and that pass's requests at most, before the token lapses. After a
+  client's own it is at the pass after the grant is listed, ten minutes on,
+  when its last token has lapsed. A listen under the grant is refused from
+  that pass.
   The compromise steps under "Custody and backups" below end every grant.
 - **Upgrading past SMD-3064:** the one name `oauth:operator` is gone, and
   nothing that named it binds a client now. A ban on it in the registry no

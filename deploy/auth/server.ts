@@ -82,8 +82,8 @@
  * - `/healthz`, for compose.
  * And on a port of its own, ADMIN_PORT (3001), which no proxy rule routes to,
  * the admin listener the operator GUI's page of grants reads and revokes
- * through (SMD-3307 PR 3), and each tier's MCP server is to ask of ended
- * grants (SMD-4493; admin.ts says what it takes and answers).
+ * through (SMD-3307 PR 3), and the MCP server asks of ended grants
+ * (SMD-4493; admin.ts says what it takes and answers).
  * Each is matched on the request target's path as the library reads it, never
  * decoded or resolved. A target that is not a path (absolute-form, which only
  * a caller on the mesh can send: the proxy rewrites it), or that holds a

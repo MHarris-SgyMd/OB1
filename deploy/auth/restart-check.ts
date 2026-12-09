@@ -740,7 +740,7 @@ if (process.argv.includes("--register")) {
   try {
     const early = all.filter((d) => store.ended(d) !== null);
     if (early.length || store.listed(all).length) fail(`${early.length} of four live grants had an entry on the list of ended grants before any was ended, and ${store.listed(all).length} were listed`);
-    // The route the MCP server is to ask says the same of them, asked as the MCP server asks it.
+    // The route the MCP server asks says the same of them, asked as the MCP server asks it.
     const liveAsked = await askEnded(mcpSecret, all);
     if (liveAsked.listed?.join() !== "false,false,false,false") fail(`asked of four live grants, the admin listener's route of ended grants answered ${liveAsked.status}${liveAsked.listed ? ` and said ${liveAsked.listed.filter(Boolean).length} of them listed` : ", not each digest asked with a yes or no"}`);
 
@@ -836,7 +836,7 @@ if (process.argv.includes("--register")) {
     const asked = Math.floor(Date.now() / 1000);
     const listed = new Set(store.listed(ended.map((e) => e.digest)));
     const now = Math.floor(Date.now() / 1000);
-    // The route the MCP server is to ask, asked of the same four after the restart, its clock read the same way.
+    // The route the MCP server asks, asked of the same four after the restart, its clock read the same way.
     const route = await askEnded(mcpSecret, ended.map((e) => e.digest));
     const answered = Math.floor(Date.now() / 1000);
     const wrong: string[] = [];

@@ -232,7 +232,7 @@ export function createListenPass(deps: {
   streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string, said: ListenPassSaid) => void; intervalMs?: number; deadlineMs?: number; now?: () => number;
   /** The second question's asker (ended-grants.ts), where this server trades OAuth tokens: absent, the pass has no second question, and no grant is ever listed. */
   grants?: GrantsAsker;
-  /** When a token that names a grant was last traded (the exchanger's `granted`), by the clock `now` is: absent or null, no stream is ended for its token naming no grant. */
+  /** When a token that names a grant was last traded (the exchanger's `granted`), by the clock `now` is: absent or null, or on a pass with no second question, no stream is ended for its token naming no grant. */
   grantedAt?: () => number | null;
   /** The most grants in one question of the second, for a suite: the route's own bound as it comes. */
   grantsARequest?: number;
@@ -315,7 +315,7 @@ export function createListenPass(deps: {
     // Streams held under a token that named no grant: no grant's end reaches them. Said once for as long as any is
     // held, where this server has the second question to ask.
     const ungranted = askGrants ? streams.ungranted() : 0;
-    if (ungranted > 0 && !ungrantedSaid) warn(`listen pass: ${ungranted} listen stream${ungranted === 1 ? "" : "s"} held under a token that names no grant, as an authorization server built before SMD-4493's claim issues (rebuild \`auth\`): no grant's end reaches ${ungranted === 1 ? "it" : "them"}; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then by an operator's order`, { state: "ungranted", streams: ungranted });
+    if (ungranted > 0 && !ungrantedSaid) warn(`listen pass: ${ungranted} listen stream${ungranted === 1 ? "" : "s"} held under a token that names no grant, as an authorization server built before SMD-4493's claim issues (rebuild \`auth\`, where it is still such a build): no grant's end reaches ${ungranted === 1 ? "it" : "them"}; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then by an operator's order`, { state: "ungranted", streams: ungranted });
     ungrantedSaid = ungranted > 0;
     // The second question is asked beside the first: neither waits on the other's answer or its deadline.
     const grantsAsked = askGrants ? grantsQuestion() : null;
@@ -416,7 +416,8 @@ export function createListenPass(deps: {
     }
     // The streams opened under a token that named no grant, whose token has lapsed, where a token that names a
     // grant has been traded since: last, what is left after every other end.
-    const traded = deps.grantedAt?.() ?? null;
+    // Only where this server has the second question, as their line is: the two come and go together.
+    const traded = askGrants ? (deps.grantedAt?.() ?? null) : null;
     if (traded !== null) ended += streams.endUngranted(traded, now());
     // The second question's time with no answer: one line as it begins, with the first cause, and one as it ends.
     if (grants !== null && grants.requests > 0) {

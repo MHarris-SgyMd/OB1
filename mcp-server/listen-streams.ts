@@ -87,8 +87,8 @@ export interface ListenStreams {
   /**
    * The grants that held streams name, once each: the app's (SMD-4493, decision 5). A token caller's stream names
    * the grant its token named as the stream was opened, by the digest the authorization server lists an ended grant
-   * under, and keeps it for its whole life. What that server is to be asked of, to learn whether each has ended:
-   * nothing asks it yet. A key caller's stream names none, and neither does one opened under a token that named
+   * under, and keeps it for its whole life. What that server is asked of, to learn whether each has ended: the
+   * pass asks it (listen-pass.ts). A key caller's stream names none, and neither does one opened under a token that named
    * none (`ungranted`). A grant is among them until its last stream is closed or ended alone, the stop's own word
    * for it said or not: a grant whose streams `endGrants` has just ended is among them no longer.
    */
