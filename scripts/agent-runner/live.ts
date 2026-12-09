@@ -124,7 +124,21 @@ export type LiveResult = {
    * or a WORK_CLAIMED naming no holder it can read. Unset at every other stage.
    */
   claimBlock?: "other-key" | "own-key" | "none";
+  /**
+   * Set when the run ended because the install of the base's packages failed (SMD-4973), in the runner's words: the
+   * tick counts it as an outage, so a failure that recurs at every run (a lockfile out of step on `main`, a workflow form
+   * the runner refuses), which keeps the ticket's label, turns the kill switch on at its third tick in a row rather than
+   * taking the ticket again at every tick. Unset otherwise.
+   */
+  installFailed?: string;
 };
+
+/** The runner's words for a run that ended because the install of the base's packages failed (record.ts `packages`), or undefined. */
+export function installFailedOf(result: Pick<RunResult, "outcome" | "record">): string | undefined {
+  const pk = result.record.packages;
+  if (result.outcome !== "env-failure" || pk === undefined || pk.ok) return undefined;
+  return pk.failed !== null ? `the install of the base's packages stopped at ${pk.failed}` : "the base's packages couldn't be installed (the runner couldn't tell which directories to install, or refused one)";
+}
 
 /**
  * Whose claim was in the way, from the reply to a claim the live run couldn't make: the runner's own key's (any entry
@@ -452,14 +466,20 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   const wrote = unpublished !== null || result.outcome === null ? settleEnd(result.dir, outcome, ahead, stoppedRes, unpublished !== null) : settle(result.dir, (r) => { r.owed.push(...ahead); });
   if (!wrote) {
     owed.push(`the run's record couldn't be written, so nothing was handed back now: its claim is left held for step 0`);
-    return { stage: "ran", claimId, outcome, ran: true, handedBack: false, commented: false, released: "owed", owed, notes, prUrl: null, detail: "the run's record couldn't be written" };
+    return { stage: "ran", claimId, outcome, ran: true, handedBack: false, commented: false, released: "owed", owed, notes, prUrl: null, detail: "the run's record couldn't be written", ...installField(result) };
   }
   const done = await doHandBack(d, ready.base, input.cfg, result.dir, claimId, token, ident, kind, ahead, (relabelled, released) => {
     if (unpublished !== null) unpublished.released = released;
     return handbackComment(result, unpublished, relabelled);
   }, owed);
-  return { stage: "ran", claimId, outcome, ran: true, handedBack: done.handedBack, commented: done.commented, released: done.released, owed, notes, prUrl: null, detail: unpublished !== null ? `not published: ${unpublished.words}` : `ran: ${result.outcome ?? "gate passed"}` };
+  return { stage: "ran", claimId, outcome, ran: true, handedBack: done.handedBack, commented: done.commented, released: done.released, owed, notes, prUrl: null, detail: unpublished !== null ? `not published: ${unpublished.words}` : `ran: ${result.outcome ?? "gate passed"}`, ...installField(result) };
 }
+
+/** `installFailed` for a LiveResult, when the run's install failed. */
+const installField = (result: Pick<RunResult, "outcome" | "record">): { installFailed?: string } => {
+  const why = installFailedOf(result);
+  return why === undefined ? {} : { installFailed: why };
+};
 
 /** The directory of the run record that names `claimId`, or null when none can be read. */
 function recordOfClaim(state: string, claimId: string): string | null {

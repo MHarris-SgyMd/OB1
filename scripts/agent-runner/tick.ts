@@ -254,6 +254,10 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     // The brain went down between step 0 and the claim: as a brain not ready at step 0, the tick ends quietly.
     if (result.stage === "brain") { say(`${id}: ${mask(result.detail)}: this tick ends`); return 0; }
     say(`${id}: ${result.stage}`);
+    // A run whose install of the base's packages failed (SMD-4973) counts as an outage: one that recurs keeps the
+    // ticket's label, so it would be taken, claimed, commented on and released again at every tick; three in a row turn
+    // the kill switch on, with each one's reason, and any other tick breaks the row.
+    if (result.installFailed !== undefined && counting) return outage(`${id}: ${result.installFailed}`);
     return exitOf(result.stage);
   }
   say("no run: every candidate was refused before its claim, held by another key's claim, or closed");

@@ -157,7 +157,7 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
    * Check the kill switch, the hours, and the day's runs and spend.
    * Check that GitHub and Linear answer.
 
-   A refusal ends the tick quietly. An outage is recorded, and three ticks in a row ending in one write the kill switch, with the reason.
+   A refusal ends the tick quietly. An outage is recorded, and three ticks in a row ending in one write the kill switch, with the reason. A run that ended because the install of the base's packages failed counts as one (SMD-4973): one that recurs (a lockfile out of step on `main`, a workflow form the runner refuses) keeps the ticket's label, and would otherwise take the ticket again at every tick.
 2. **Select** one ticket (above). None: end the tick.
 3. **Claim.**
    * Write the run's record first: ticket, base commit, step.

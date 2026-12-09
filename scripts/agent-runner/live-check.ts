@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { handbackComment, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
+import { handbackComment, installFailedOf, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
 import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
 import type { RunInput, RunResult } from "./run.ts";
@@ -870,6 +870,16 @@ export async function selfCheck(): Promise<number> {
       await liveRun(e.input);
       const re = readRecord(er.dir);
       ok(re.owed.some((o) => o.kind === "move" && o.to === "Backlog") && !re.owed.some((o) => o.kind === "label"), "an env hand-back owes its move to Backlog alone, its label kept");
+      // A run ended by its install carries it on the live result, for the tick's count (SMD-4973); another env failure doesn't.
+      const ie = makeInput(join(root, "env-install"), { brain: "stable", claim: "claimed", release: "released" }, {}, "env-failure", { claimId: undefined });
+      const ir = runOf("env-install-run", "env-failure");
+      ir.record.packages = { ok: false, installed: ["scripts"], failed: "db" };
+      ie.input.deps.run = async () => ir;
+      const il = await liveRun(ie.input);
+      const oe = makeInput(join(root, "env-other"), { brain: "stable", claim: "claimed", release: "released" }, {}, "env-failure", { claimId: undefined });
+      oe.input.deps.run = async () => runOf("env-other-run", "env-failure");
+      const ol = await liveRun(oe.input);
+      ok(il.stage === "ran" && il.installFailed === "the install of the base's packages stopped at db" && ol.stage === "ran" && ol.installFailed === undefined, "the live result names a failed install, and only that");
       const h = publishing("over-write-owed", { handToPerson: true, acted: true, step: "precheck", reason: "pre-publish check failed" }, { updateFail: "all" });
       await liveRun(h.input);
       const ch = commentBody(h.gqlCalls);
@@ -938,6 +948,9 @@ export async function selfCheck(): Promise<number> {
       ok(handbackComment(unread).includes("Packages: the runner couldn't tell which directories to install, or refused one; the run's record says why."), "a failure before any install says so");
       const before = fakeResult("env-failure");
       ok(!handbackComment(before).includes("Packages:") && handbackComment(before).includes("An environment step did not answer"), "a run that never reached the install says nothing of packages");
+      // What the tick counts toward the kill switch (SMD-4973): a run ended by its install alone.
+      ok(installFailedOf(failedInstall) === "the install of the base's packages stopped at db" && installFailedOf(unread)?.startsWith("the base's packages couldn't be installed") === true, "a run ended by its install says where it stopped, or that it couldn't start, for the tick to count");
+      ok(installFailedOf(before) === undefined && installFailedOf(installedRun) === undefined && installFailedOf(fakeResult("work-failure")) === undefined, "a run that never reached the install, one whose install finished, and a work failure are not counted");
       return Promise.resolve();
     });
 

@@ -55,9 +55,9 @@ const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("n
  * What a stub `runTaken` answers for a ticket: the stage a run reached (with the claim in its way, if any), a refusal
  * (about the ticket or the run; Linear's rate limit, or its answer, said apart), or a throw.
  */
-type Answer = { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"] } | { refused: 1 | 2; scope?: "ticket" | "run"; limited?: boolean; answered?: boolean } | { throws: string };
-const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"] }): LiveResult => ({
-  stage: a.stage, claimId: null, outcome: null, ran: a.stage === "ran", handedBack: false, commented: false, released: "n/a", owed: [], notes: [], prUrl: null, detail: a.block || a.stage === "closed" || a.stage === "brain" ? `not claimed: held, the key lin_api_${"k".repeat(40)} in its words` : "done", ...(a.block ? { claimBlock: a.block } : {}),
+type Answer = { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string } | { refused: 1 | 2; scope?: "ticket" | "run"; limited?: boolean; answered?: boolean } | { throws: string };
+const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string }): LiveResult => ({
+  stage: a.stage, claimId: null, outcome: null, ran: a.stage === "ran", handedBack: false, commented: false, released: "n/a", owed: [], notes: [], prUrl: null, detail: a.block || a.stage === "closed" || a.stage === "brain" ? `not claimed: held, the key lin_api_${"k".repeat(40)} in its words` : "done", ...(a.block ? { claimBlock: a.block } : {}), ...(a.installFailed ? { installFailed: a.installFailed, outcome: "env-failure" as const } : {}),
 });
 /** The tickets that reached `runTaken`, in order. */
 const ranIds = (d: { ran: { id: string }[] }): string => d.ran.map((r) => r.id).join(", ");
@@ -308,6 +308,25 @@ export async function selfCheck(): Promise<number> {
       ok(capped.code === 0 && capped.out.includes("no run: day:") && capped.out.includes("3 run(s) started on 2026-12-07") && capped.ran.length === 0, "three runs already started today: no run, said");
       const sleepy = await drive({ caffeinate: false });
       ok(sleepy.code === 0 && sleepy.out.includes("no run: there is no /usr/bin/caffeinate") && sleepy.out.includes("step 0:") && sleepy.ran.length === 0, "no caffeinate: step 0 runs, but no run starts");
+    });
+
+    await section("a run whose install of the base's packages failed counts as an outage: three in a row turn the kill switch on (SMD-4973)", async () => {
+      const { runner, state } = dirs();
+      const failing = { "SMD-9": { stage: "ran" as const, installFailed: "the install of the base's packages stopped at db" } };
+      const first = await drive({ runner, state, answers: failing });
+      ok(first.code === 0 && first.ran.length === 1 && first.out.includes("an outage, 1 in a row: SMD-9: the install of the base's packages stopped at db"), "the first: the run ran, and its failed install is counted, said with where it stopped");
+      ok(readOutages(state).outages.count === 1, "the count kept in outages.json");
+      const second = await drive({ runner, state, answers: failing });
+      ok(second.out.includes("an outage, 2 in a row") && !existsSync(join(runner, KILL_SWITCH)), "the second: counted, the switch still off");
+      const third = await drive({ runner, state, answers: failing });
+      ok(third.out.includes("an outage, 3 in a row") && third.out.includes("The kill switch is now on") && existsSync(join(runner, KILL_SWITCH)) && readFileSync(join(runner, KILL_SWITCH), "utf8").includes("SMD-9: the install of the base's packages stopped at db"), "the third in a row turns the kill switch on, its reason naming the ticket and where the install stopped");
+      const after = await drive({ runner, state, answers: failing });
+      ok(after.ran.length === 0 && after.out.includes("no run: kill switch:"), "and no ticket is taken again until a person clears it");
+      const fresh = dirs();
+      await drive({ runner: fresh.runner, state: fresh.state, answers: failing });
+      await drive({ runner: fresh.runner, state: fresh.state, answers: failing });
+      const fine = await drive({ runner: fresh.runner, state: fresh.state });
+      ok(fine.ran.length === 1 && !existsSync(join(fresh.state, OUTAGES_FILE)) && !existsSync(join(fresh.runner, KILL_SWITCH)), "a run whose install didn't fail breaks the row: the count is cleared");
     });
 
     await section("outages: GitHub or Linear not answering, the gates open, counted; three turning the kill switch on", async () => {
