@@ -1523,6 +1523,12 @@ if (store === "sql") {
     add("SUPABASE_SERVICE_ROLE_KEY", "warn", "set but unused with the SQL store",
         "Remove SUPABASE_SERVICE_ROLE_KEY: it was the retired PostgREST store's (SMD-3152).");
   }
+  // A postgres:// SUPABASE_URL was read in DATABASE_URL's place, the SQL shim's spelling, until the alias went with the
+  // shim (SMD-4739 part 2): one set now is read by nothing, said so on an upgrade, DATABASE_URL set or not (review pass 1).
+  if (env.SUPABASE_URL) {
+    add("SUPABASE_URL", "warn", "set, and read by nothing: the connection string is DATABASE_URL alone (SMD-4739)",
+        "Remove SUPABASE_URL, and set DATABASE_URL to the brain's postgres:// connection string.");
+  }
 }
 
 // The generated version module against the tree it sits in (SMD-2041 review
@@ -1568,9 +1574,8 @@ if (configFailed) {
       add("schema", "ok", `thoughts table reachable, ${n} row(s)`);
     } catch (e) {
       const msg = (e as Error).message;
-      // The migrator takes the connection string by name; say the variable
-      // that holds it here (the alias included).
-      const urlArg = conn ? "$DATABASE_URL" : "<the brain's postgres:// connection string>";
+      // The migrator takes the connection string by name: the store was built, so DATABASE_URL holds it.
+      const urlArg = "$DATABASE_URL";
       /** GRANT CONNECT for the connection string's database and user, each as the server reads it (no case folding); placeholders where the URL names none. */
       const connectGrant = (url: string) => {
         let db = "<the database>", user = "<the role>";
