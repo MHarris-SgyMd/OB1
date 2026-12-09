@@ -2573,7 +2573,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         const [began, over] = outage.said;
         const ok = outage.said.length === 2 && began.state === "unanswered" && outage.lines[0].includes(`(${began.cause})`) && began.requests === 1 && began.unanswered === 1 && over.state === "answered" && over.after_s >= 0
           && same(first, { asked: 1, answered: 0, ended: 0 }) && same(second, first) && same(third, { asked: 1, answered: 1, ended: 0 }) && standingStreams.count === 1 && outage.lines.length === 2 && line.test(outage.lines[0])
-          && /no listen stream is ended on its word meanwhile.*asked again every 60 s$/.test(outage.lines[0]) && /^listen pass: answered again, \d+ s after it first had no answer$/.test(outage.lines[1]) && !outage.lines.join(" ").includes(LAPTOP.digest.slice(0, 16))
+          && /no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every 60 s$/.test(outage.lines[0]) && /^listen pass: answered again, \d+ s after it first had no answer$/.test(outage.lines[1]) && !outage.lines.join(" ").includes(LAPTOP.digest.slice(0, 16))
           && isTime(answeredBefore) && isTime(during?.unanswered_since) && during?.answered === answeredBefore && isTime(after?.answered) && after?.unanswered_since === null;
         if (!ok) unanswered.push(`${what}: ${JSON.stringify([first, second, third, outage.lines, during, after])}`);
       }
@@ -2681,7 +2681,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       stubClock += 30_000;
       const secondsInPart = stubbed.pass.unansweredS();
       assert(same(manyPass, { asked: 2, answered: 2, ended: 2 }) && same(manySizes, [256, 44]) && same(longPass, { asked: 3, answered: 1, ended: 1 }) && same(endedByStub.map((c) => c.digest[0]), ["a"]) && stubbed.lines.length === 1
-        && /^listen pass: the REST core did not say whether some callers stand, in 2 of its 3 requests \(503: the agent registry not read\): none of their listen streams is ended on its word meanwhile/.test(stubbed.lines[0])
+        && /^listen pass: the REST core did not say whether some callers stand, in 2 of its 3 requests \(503: the agent registry not read\): none of their listen streams is ended as a revoked caller's or under an operator's order meanwhile/.test(stubbed.lines[0])
         && longView?.answered === new Date(6_000_000).toISOString() && longView.unanswered_since === new Date(6_000_000).toISOString() && secondsInPart === 30
         && same(stubbed.said[0], { state: "unanswered", cause: "503: the agent registry not read", requests: 3, unanswered: 2 }),
         `300 callers are asked of in two requests, 256 at most in one; three whose names are 400 KiB each in three, under the route's bound on a body; and requests with no answer leave their own callers alone, the other's answer standing, in one line that says how many and the first's cause, keyed /health saying a request was answered then and one has had no answer since then, from which the gauge counts (${JSON.stringify(manyPass)}, ${JSON.stringify(manySizes)}; ${JSON.stringify(longPass)}, ended ${JSON.stringify(endedByStub.map((c) => c.digest[0]))})`);
@@ -3991,14 +3991,14 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           `the authorization server's own route answers this server's question: each grant asked, in order, listed or not, a question of none with none, and one of ${ENDED_GRANTS_MAX}; one grant more, or what is no digest, is refused whole, 400, and another secret or the GUI's own credentials 401 (${[told.status, none.status, most.status, tooMany.status, noDigest.status, wrongSecret.status, guisOwn.status]})`);
         const answers: unknown[] = [{ grants: [{ digest: G1, listed: true }] }, { grants: [{ digest: G1, listed: true }, { digest: G2, listed: false }, { digest: G3, listed: false }] }, { grants: [{ digest: G2, listed: false }, { digest: G1, listed: true }] },
           { grants: [{ digest: G1, listed: true }, { digest: G3, listed: false }] }, { grants: [{ digest: G1, listed: "true" }, { digest: G2, listed: false }] }, { grants: [{ digest: G1, listed: 1 }, { digest: G2, listed: 0 }] },
-          { grants: [{ digest: G1 }, { digest: G2, listed: false }] }, { grants: [null, { digest: G2, listed: false }] }, { grants: null }, { grants: { [G1]: true, [G2]: false } }, {}, null, "listed", [true, false]];
+          { grants: [{ digest: G1 }, { digest: G2, listed: false }] }, { grants: [null, { digest: G2, listed: false }] }, { grants: null }, { grants: { [G1]: true, [G2]: false } }, {}, null, "listed", [true, false], { grants: [{ digest: G1.replace(/[a-zA-Z]/, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())), listed: true }, { digest: G2, listed: false }] }];
         const whole = answers.map((body) => listedOf([G1, G2], body));
         const causes = [noGrantsAnswerOf(401, undefined, 10_000), noGrantsAnswerOf(429, undefined, 10_000), noGrantsAnswerOf(400, undefined, 10_000), noGrantsAnswerOf(413, undefined, 10_000), noGrantsAnswerOf(503, undefined, 10_000), noGrantsAnswerOf(500, undefined, 10_000),
           noGrantsAnswerOf(200, undefined, 10_000), noGrantsAnswerOf(null, Object.assign(new Error("x"), { name: "TimeoutError" }), 10_000), noGrantsAnswerOf(null, new TypeError("refused"), 10_000)];
         assert(whole.every((w) => w === null) && same(listedOf([G1, G2], { grants: [{ digest: G1, listed: true, way: "sign-out" }, { digest: G2, listed: false }], more: 1 }), [true, false])
           && /^401: this server's credentials refused there, OB1_AUTH_SECRET_MCP/.test(causes[0]) && /^429: this server's address turned away/.test(causes[1]) && /^400: the question refused for its shape/.test(causes[2]) && /^413: the question refused/.test(causes[3])
           && causes[4] === "503: the list of ended grants not read" && causes[5] === "500" && /^a 200 that does not give each grant asked back/.test(causes[6]) && causes[7] === "no answer within 10 s" && causes[8] === "the authorization server was not reached",
-          `an answer is a 200 that gives each grant asked back, in order, with a true or a false, whatever else it holds: fewer, more, another order, another grant, a word or a number for the boolean, none, or another shape is no answer; and each cause is said by its status and what it means here (${JSON.stringify(whole.map((w) => w === null))}; ${JSON.stringify(causes.map((c) => c.slice(0, 24)))})`);
+          `an answer is a 200 that gives each grant asked back, in order, with a true or a false, whatever else it holds: fewer, more, another order, another grant, the grant in another case, a word or a number for the boolean, none, or another shape is no answer; and each cause is said by its status and what it means here (${JSON.stringify(whole.map((w) => w === null))}; ${JSON.stringify(causes.map((c) => c.slice(0, 24)))})`);
 
         // The exchanger's word on a token that names a grant, and a token's lapse.
         let xclock = Date.now();
@@ -4152,14 +4152,14 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           const second = await pass.run();
           oddly = null;
           const said = passSaid.filter((s) => s.said.state === "grants_unanswered");
-          // A pass comes back at its deadline, 0.3 s here, and not at a multiple of it: two seconds is far past it.
-          const good = took < 2_000 && same(ran, { asked: 1, answered: 1, ended: 0, grants: { asked: 1, answered: 0 } }) && same(second, ran) && passStreams.count === 2 && !passStreams.listed(G2) && passSaid.length === 1 && said.length === 1
+          // A pass comes back at its deadline, 0.3 s here, and not at five times it: 1.2 s leaves a stalled loop 0.9 s.
+          const good = took < 1_200 && same(ran, { asked: 1, answered: 1, ended: 0, grants: { asked: 1, answered: 0 } }) && same(second, ran) && passStreams.count === 2 && !passStreams.listed(G2) && passSaid.length === 1 && said.length === 1
             && cause.test(String(said[0].said.cause)) && said[0].said.requests === 1 && said[0].said.unanswered === 1 && said[0].line.includes(String(said[0].said.cause)) && /no listen stream is ended for its grant meanwhile, and it is asked again every 60 s$/.test(said[0].line)
             && !runsOf(G2).some((run) => JSON.stringify(passSaid).includes(run));
           if (!good) unanswered.push(`${what}: ${JSON.stringify(ran)}, ${JSON.stringify(passSaid.map((s) => s.said))}, ${passStreams.count} open, back in ${Math.round(took)} ms`);
         }
         assert(unanswered.length === 0 && !(await pHeld.read(30)).ended,
-          `no answer to the second question ends nothing, the first question answered all the same: the server not reached, no answer or a stalled body past the deadline, each status but a 200, and a 200 that is no whole answer each leave the listed grant's stream held and the grant not known as listed, the pass back within two seconds, with one line for two passes, its cause by the status and never the answer's words, and no grant in it (${NO_ANSWERS.length} ways; ${JSON.stringify(unanswered)})`);
+          `no answer to the second question ends nothing, the first question answered all the same: the server not reached, no answer or a stalled body past the deadline, each status but a 200, and a 200 that is no whole answer each leave the listed grant's stream held and the grant not known as listed, the pass back within 1.2 seconds, with one line for two passes, its cause by the status and never the answer's words, and no grant in it (${NO_ANSWERS.length} ways; ${JSON.stringify(unanswered)})`);
         // …through the real route: a list that cannot be read is 503 there, with the authorization server's own line; and it is answered again.
         pass = passOver();
         passSaid.length = 0;
@@ -4242,7 +4242,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         const partRun = await pass.run();
         oddly = null;
         const partSizes = routeSaw.map((q) => q.length);
-        const partSaid = passSaid.map((s) => [s.said.state, s.said.requests, s.said.unanswered, /in 1 of its 2 requests/.test(s.line)]);
+        const partSaid = passSaid.map((s) => [s.said.state, s.said.requests, s.said.unanswered, /in 1 of its 2 requests \(503: the list of ended grants not read\): none of their listen streams is ended for its grant meanwhile, and it is asked again every 60 s$/.test(s.line)]);
         const wholeRun = await pass.run();
         for (const part of parts) await part.read(500);
         assert(same(partRun.grants, { asked: 2, answered: 1 }) && partRun.ended === 2 && same(partSizes, [2]) && same(partSaid, [["grants_unanswered", 2, 1, true]]) && same(wholeRun.grants, { asked: 1, answered: 1 }) && wholeRun.ended === 1
@@ -4380,7 +4380,6 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           `the ends of one pass come in an order, and the first reason names a stream's end: a listed grant's before an order's, a revoked caller's before a token that named no grant, and an order's before such a token (${JSON.stringify(inOrderRun)}; ${JSON.stringify(inOrderEnds)}; ${passStreams.count} open)`);
 
         // The two questions are asked side by side: each is sent before the other is answered.
-        pass = passOver();
         const sideEvents: string[] = [];
         const slowRest = { ...tokenRest, call: async (...args: Parameters<typeof tokenRest.call>) => {
           if ((args[0] as string) !== "callers_standing") return tokenRest.call(...args);
@@ -4506,7 +4505,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         const loneLines = passSaid.filter((s) => s.said.state === "ungranted").map((s) => s.line);
         await loneAgain.close();
         await until(() => passStreams.count === 0);
-        assert(passSaid.length === 2 && loneLines.length === 2 && loneLines.every((line) => /^listen pass: 1 listen stream held under a token that names no grant, .*: no grant's end reaches it; each is ended once its token has lapsed/.test(line)),
+        assert(passSaid.length === 2 && loneLines.length === 2 && loneLines.every((line) => /^listen pass: 1 listen stream held under a token that names no grant, .*: no grant's end reaches it; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then an operator's order can end one$/.test(line)),
           `the line for streams held under a token that names no grant is written once for as long as any is held, of one stream in the singular, and again once such a stream is held anew (${passSaid.length} line(s): ${JSON.stringify(loneLines.map((line) => line.slice(0, 60)))})`);
 
         // The bound on the grants remembered, as it comes: 1,024, the first told forgotten first.
@@ -4619,6 +4618,58 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           `a second question unanswered as the stop's drain ends is neither said nor kept: no line then, and none that says it is answered again at a pass after (${JSON.stringify(stoppedAway)}; ${JSON.stringify(afterStoppedAway)}; ${JSON.stringify(statesSaid())})`);
         await bothAway.close();
         await until(() => passStreams.count === 0);
+
+        // ── Since the third review: more that no row held (each by a mutant of a reader's that passed). ──
+        // A stream whose token named no grant, ended in a pass that asks the authorization server nothing, no stream
+        // naming a grant: the ordinary case after a rebuild. And what holds in the very turn of that end.
+        pass = passOver();
+        passSaid.length = 0;
+        routeSaw.length = 0;
+        const [soleUngranted, soleKey] = [await opening({ token: ungrantedToken }, "listen:sole-ungranted"), await opening({ key: "write-raw" }, "listen:sole-key")];
+        [tradedNamed, skew] = [Date.now() + 1_000, lapse];
+        const soleRun = await pass.run();
+        // Read before the client reads its stream's end: the place is back and the stream no longer held, and a second end ends nothing.
+        const soleAtOnce = [passStreams.count, passStreams.ungranted(), passStreams.endUngranted(Date.now() + 2_000, Date.now() + lapse)];
+        [tradedNamed, skew] = [null, 0];
+        const soleEnd = await soleUngranted.read(500);
+        const soleKeyHeld = !(await soleKey.read(30)).ended;
+        await soleKey.close();
+        await until(() => passStreams.count === 0);
+        assert(same(soleRun, { asked: 1, answered: 1, ended: 1, grants: { asked: 0, answered: 0 } }) && routeSaw.length === 0 && same(soleAtOnce, [1, 0, 0]) && soleEnd.ended && closings(soleEnd.text) === 1 && soleKeyHeld,
+          `a stream whose token named no grant is ended where no stream names a grant and the authorization server is asked nothing; and in the turn of that end its place is back, it is no longer among those held, and a second end ends nothing (${JSON.stringify(soleRun)}; ${routeSaw.length} question(s); ${soleAtOnce})`);
+
+        // A pass that takes time, by the clock: what it keeps, ends and says is counted from where the clock stands as
+        // it does so, and not from the pass's start. The second pass's answer takes 40 s, and a token lapses in them.
+        const slowExp = Math.floor(Date.now() / 1000) + 600;
+        const slowUngranted = await opening({ token: await tokenOf({ jti: "a slow pass", exp: slowExp }) }, "listen:slow-ungranted");
+        pass = passOver();
+        passSaid.length = 0;
+        const slowListed = await opening({ token: g1 }, "listen:slow-listed");
+        // The second pass begins 20 s before the lapse, and the first 100 s before that.
+        const slowStartsAt = slowExp * 1000 - Date.now() - 20_000;
+        skew = slowStartsAt - 100_000;
+        oddly = () => json({ error: "temporarily_unavailable" }, 503);
+        const slowFirst = await pass.run();
+        skew = slowStartsAt;
+        onList.add(G1);
+        tradedNamed = Date.now() + 1_000;
+        oddly = (req) => { skew += 40_000; return fetch(req); };
+        const slowFrom = endsSaid().length;
+        const slowSecond = await pass.run();
+        oddly = null;
+        onList.clear();
+        tradedNamed = null;
+        const slowEnds = endsSaid().slice(slowFrom).map((l) => l.end).sort();
+        const slowAfterS = Number(passSaid.find((s) => s.said.state === "grants_answered")?.said.after_s);
+        skew += LISTED_GRANT_REMEMBERED_MS - 10_000;
+        const slowStillListed = passStreams.listed(G1);
+        skew += 20_000;
+        const slowForgotten = !passStreams.listed(G1);
+        for (const s of [slowUngranted, slowListed]) await s.read(500);
+        skew = 0;
+        assert(slowFirst.ended === 0 && same(slowSecond, { asked: 1, answered: 1, ended: 2, grants: { asked: 1, answered: 1 } }) && same(slowEnds, ["grant_ended", "ungranted"]) && slowAfterS >= 140 && slowAfterS <= 142
+          && slowStillListed && slowForgotten && same(statesSaid(), ["ungranted", "grants_unanswered", "grants_answered"]) && passStreams.count === 0,
+          `a pass whose answer takes 40 s by the clock: a token that lapses in them is lapsed for it, a grant it is told of is remembered 660 s from the telling, and the time with no answer is counted to where the clock then stands (${JSON.stringify(slowSecond)}; ${JSON.stringify(slowEnds)}; ${slowAfterS} s; still listed 650 s on ${slowStillListed}, forgotten 670 s on ${slowForgotten})`);
       } finally {
         oddly = null;
         routeServer.closeAllConnections();

@@ -6074,7 +6074,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     // answers again; its body the line as `message` and what it says as fields; under no span; no request's record
     // more; and nothing thrown.
     const { sayListenPass } = await import("./telemetry.ts");
-    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended on its word meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every 60 s";
     const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";
     const GRANTS_UNANSWERED = "listen pass: the authorization server did not say which grants have ended (503: the list of ended grants not read): no listen stream is ended for its grant meanwhile, and it is asked again every 60 s";
     const GRANTS_ANSWERED = "listen pass: the authorization server says again which grants have ended, 240 s after it first did not";
@@ -6107,7 +6107,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       && JSON.stringify(passSaid[4].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1, message: ORDERS_UNREAD })
       && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" })
       && JSON.stringify(passSaid[6].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1, message: GRANTS_UNANSWERED })
-      && JSON.stringify(passSaid[7].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_answered", after_s: 240, message: GRANTS_ANSWERED }) && bodyOf(passSaid[8]).state === "ungranted" && bodyOf(passSaid[8]).streams === 3,
+      && JSON.stringify(passSaid[7].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_answered", after_s: 240, message: GRANTS_ANSWERED }) && JSON.stringify(passSaid[8].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "ungranted", streams: 3, message: "listen pass: 3 listen streams held under a token that names no grant" }),
       `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again, that an operator's orders are read again or that the authorization server answers again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).

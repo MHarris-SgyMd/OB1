@@ -6,7 +6,8 @@
 // for it. A caller answered `revoked` (the registry's word) or `unknown` (a key whose line has gone from the key
 // list, or that was rotated) has its streams ended, each with a closing frame (the app's `end`). `stands` ends
 // nothing, and so does no answer: any answer but a 200 that gives each pair asked back with its standing, a call
-// that throws, or one past the pass's own deadline. The streams are then kept and the next pass asks again.
+// that throws, or one past the pass's own deadline. No stream is then ended as a revoked caller's,
+// and the next pass asks again; what the pass's second question ends, below, it ends all the same.
 //
 // An outage, once met, is asked after until it ends: with no stream held, and so no caller to ask of, the pass then
 // asks of one pair that names no caller (the maintainer's word of 2026-11-29). Left unasked, an outage still open as
@@ -315,7 +316,7 @@ export function createListenPass(deps: {
     // Streams held under a token that named no grant: no grant's end reaches them. Said once for as long as any is
     // held, where this server has the second question to ask.
     const ungranted = askGrants ? streams.ungranted() : 0;
-    if (ungranted > 0 && !ungrantedSaid) warn(`listen pass: ${ungranted} listen stream${ungranted === 1 ? "" : "s"} held under a token that names no grant, as an authorization server built before SMD-4493's claim issues (rebuild \`auth\`, where it is still such a build): no grant's end reaches ${ungranted === 1 ? "it" : "them"}; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then only an operator's order ends one`, { state: "ungranted", streams: ungranted });
+    if (ungranted > 0 && !ungrantedSaid) warn(`listen pass: ${ungranted} listen stream${ungranted === 1 ? "" : "s"} held under a token that names no grant, as an authorization server built before SMD-4493's claim issues (rebuild \`auth\`, where it is still such a build): no grant's end reaches ${ungranted === 1 ? "it" : "them"}; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then an operator's order can end one`, { state: "ungranted", streams: ungranted });
     ungrantedSaid = ungranted > 0;
     // The second question is sent beside the first: neither is held back for the other's answer or its deadline.
     // The pass's ends wait on both.
@@ -448,8 +449,8 @@ export function createListenPass(deps: {
     } else if (unansweredSince === null) {
       unansweredSince = madeAt;
       warn(answered === 0
-        ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended on its word meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`
-        : `listen pass: the REST core did not say whether some callers stand, in ${requests.length - answered} of its ${requests.length} requests (${why}): none of their listen streams is ended on its word meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`,
+        ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every ${everyS} s`
+        : `listen pass: the REST core did not say whether some callers stand, in ${requests.length - answered} of its ${requests.length} requests (${why}): none of their listen streams is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every ${everyS} s`,
         { state: "unanswered", cause: why, requests: requests.length, unanswered: requests.length - answered });
     }
     // The orders unread: by the answers this pass had, one that gave none beginning it and all that spoke of them

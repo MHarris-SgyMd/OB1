@@ -938,8 +938,8 @@ export function endsWithStream(trace: RequestTrace, signal: AbortSignal): Stream
  *   stands, and a sign-in again is a new grant;
  * - `ungranted`: the server ended it because the token it was opened under named no grant and has lapsed, while
  *   the authorization server now issues tokens that name one (SMD-4493, the maintainer's answer of 2026-12-08).
- *   Written first, and the stream then ended, as a `revoked` one is. Its caller stands, and its client opens a
- *   stream again under a token that names its grant.
+ *   Written first, and the stream then ended, as a `revoked` one is. Its caller stands, and the stream its
+ *   client opens next names its grant, where the authorization server still issues the claim.
  * None is a failure, and none is a request's outcome: a stream's request ended `ok` when the stream opened.
  */
 export type ListenEnd = "client" | "stop" | "server" | "revoked" | "ordered" | "grant_ended" | "ungranted";
