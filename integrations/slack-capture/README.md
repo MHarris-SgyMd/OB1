@@ -111,12 +111,17 @@ const SLACK_CAPTURE_CHANNEL = process.env.SLACK_CAPTURE_CHANNEL!;
 const brain = createRestClient({ baseUrl: BRAIN_URL, timeoutMs: 60_000 });
 
 async function replyInSlack(channel: string, threadTs: string, text: string): Promise<void> {
-  await fetch("https://slack.com/api/chat.postMessage", {
+  const r = await fetch("https://slack.com/api/chat.postMessage", {
     method: "POST",
     headers: { "Authorization": `Bearer ${SLACK_BOT_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify({ channel, thread_ts: threadTs, text }),
   });
+  const d = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+  if (!d.ok) console.error(`chat.postMessage: ${d.error}`);
 }
+
+// Text from the extractor, as Slack shows it: `&`, `<` and `>` escaped, so a tag of `<!here>` notifies no one.
+const plain = (s: unknown) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 async function handler(req: Request): Promise<Response> {
   try {
@@ -156,21 +161,23 @@ async function handler(req: Request): Promise<Response> {
     }
 
     if (!a.ok) {
-      const code = (a.body as { code?: unknown } | null)?.code;
+      const { code, retryable } = (a.body ?? {}) as { code?: unknown; retryable?: unknown };
       console.error(`capture_thought: HTTP ${a.status} ${typeof code === "string" ? code : ""}`);
-      await replyInSlack(channel, messageTs, `Failed to capture: HTTP ${a.status}${typeof code === "string" ? ` ${code}` : ""}`);
+      // A refusal a retry can clear (the brain busy): said so, for the message to be sent again (Slack's retry isn't captured).
+      const again = retryable === true ? ". Send the message again." : "";
+      await replyInSlack(channel, messageTs, `Failed to capture: HTTP ${a.status}${typeof code === "string" ? ` ${code}` : ""}${again}`);
       return new Response("ok", { status: 200 });
     }
 
     // The extractor's tags come back to a key that can read; a capture-only key is told the capture landed.
     const tags = (a.body as { tags?: Record<string, unknown> } | null)?.tags ?? {};
-    let confirmation = `Captured as *${typeof tags.type === "string" ? tags.type : "thought"}*`;
+    let confirmation = `Captured as *${typeof tags.type === "string" ? plain(tags.type) : "thought"}*`;
     if (Array.isArray(tags.topics) && tags.topics.length > 0)
-      confirmation += ` - ${tags.topics.join(", ")}`;
+      confirmation += ` - ${tags.topics.map(plain).join(", ")}`;
     if (Array.isArray(tags.people) && tags.people.length > 0)
-      confirmation += `\nPeople: ${tags.people.join(", ")}`;
+      confirmation += `\nPeople: ${tags.people.map(plain).join(", ")}`;
     if (Array.isArray(tags.action_items) && tags.action_items.length > 0)
-      confirmation += `\nAction items: ${tags.action_items.join("; ")}`;
+      confirmation += `\nAction items: ${tags.action_items.map(plain).join("; ")}`;
 
     await replyInSlack(channel, messageTs, confirmation);
     return new Response("ok", { status: 200 });
@@ -290,7 +297,7 @@ Slack retries webhook delivery if it doesn't get a response within 3 seconds. Th
 
 ### The server answers but nothing lands in the database
 
-Read the server's output and the reply in Slack: `Failed to capture: the brain did not answer` means nothing answered at `BRAIN_URL` (send the message again once it does); `HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
+Read the server's output and the reply in Slack: `Failed to capture: the brain did not answer` means nothing answered at `BRAIN_URL` (send the message again once it does); `HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`; `HTTP 503 BUSY … Send the message again` means the brain was busy, and a resend will land; `HTTP 503 EMBEDDING_PROVIDER_ERROR (…)` means the brain's own model provider refused its key or model, and it stores nothing until its operator fixes `OB1_LLM_BASE_URL`'s provider. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
 
 ### No confirmation reply in Slack
 
