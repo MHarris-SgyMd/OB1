@@ -130,11 +130,14 @@ Bold-led paragraphs, in this order, each only if it applies:
   headed `| Pass | Finding | Caught | Fix |`. Not a paragraph per pass: the
   prose is in the pass's commit body, where `(caught: …)` tags live and
   `scripts/mechanism-yield.ts` reads them. A finding worth more than a row is
-  worth a follow-up ticket. The table's shape is held by review alone. A table
-  begun before SMD-4874, of December 2026, may say `cold read` or `CI`, as
-  this page did until then, or head its columns otherwise: it keeps its own
-  words, in a row added later too. In a table begun since, the last two
-  columns:
+  worth a follow-up ticket. Check 16 holds a fragment's header and its Caught
+  cells (SMD-5025); what a Fix cell says, and which findings get a row, are
+  held by review. A table begun before SMD-4874, of December 2026, may say
+  `cold read` or `CI`, as this page did until then, or head its columns
+  otherwise: it keeps its own words, in a row added later too, and
+  `scripts/fragments.ts` names the fragments that have one
+  (`REVIEW_TABLES_BEFORE`), which check 16 does not read. In a table begun
+  since, the last two columns:
   - **Caught** is what caught the finding, in the word a commit's
     `(caught: …)` tag takes for it: `cold-read`, `run-it`, `mutant`,
     `walkthrough` or `automated`. MAINTAINING.md's "Review passes: what caught

@@ -145,7 +145,10 @@
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
  *      fragmentProblems, which the release step runs too; the file's name,
- *      title and line cap are check 15's
+ *      title and line cap are check 15's. A record's review table is headed
+ *      `| Pass | Finding | Caught | Fix |`, and its Caught cells take the
+ *      words of a commit's `(caught: …)` tag, but in the fragments written
+ *      before that was held, which fragments.ts names (SMD-5025)
  *  17. CHANGELOG.md follows Keep a Changelog 1.1.0 (Unreleased first, versions
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
@@ -737,9 +740,10 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
-import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
+import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
-import { RECORD_HEADINGS, fragmentProblems, fragmentRecord, parseFragment, recordTitle } from "./fragments.ts";
+import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems } from "./fragments.ts";
+import { MECHANISMS } from "./commit-grammar.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -4612,7 +4616,24 @@ const KAC_HEADINGS = new Set(["Added", "Changed", "Deprecated", "Removed", "Fixe
  * to a file (SMD-1917). A path to another fragment is not: the cut numbers every
  * fragment and rewrites no mention, so a fragment names a change by its ticket, or
  * pins the path to a commit (SMD-2047).
+ *
+ * A record's review table (SMD-5025): changes/README.md gives its header and the
+ * words of its Caught column since SMD-4874, and review alone held them. Of the
+ * 18 tables then written with that page in their tree, 17 were in its words; the
+ * other, smd-4867's, passed two review passes and a tidy read. fragmentProblems
+ * reads the table too now (reviewTableProblems), for every fragment that
+ * REVIEW_TABLES_BEFORE does not name: the 76 written before this, which keep
+ * their own words. The rule's probes are below, and the list's: a name on it
+ * whose file is in changes/ with nothing for the rule to find comes off.
  */
+
+/** What is wrong with a list of fragments whose review tables are not read (REVIEW_TABLES_BEFORE), given the fragments on disk: a name that is no fragment's, which would be passed over as a file not there; and a name whose file is there with its review tables as the page gives them, or with none, which needs no place on the list. A name with no file is passed over: not merged yet, or numbered by a release. In the fragments' order, then the stray names'. */
+function reviewTableListProblems(fragments: { name: string; text: string }[], list: ReadonlySet<string>): [name: string, problem: string][] {
+  const out: [string, string][] = [];
+  for (const f of fragments) if (list.has(f.name) && reviewTableProblems(parseFragment(f.text)?.body ?? f.text).length === 0) out.push([f.name, "is named in REVIEW_TABLES_BEFORE (scripts/fragments.ts), the fragments whose review tables are not read, and its review tables are as changes/README.md gives them, or it has none — take its name off the list, so that a later edit of its table is read"]);
+  for (const name of list) if (!FRAGMENT_NAME.test(name)) out.push([name, "is no fragment's name, and REVIEW_TABLES_BEFORE (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named"]);
+  return out;
+}
 
 function checkFragments() {
   const goodFrag = "---\ntype: added\nbump: minor\ntickets: [SMD-1804, SMD-1805]\nmigrations: [044]\n---\n\n## Changelog\nThe fork gets a version (SMD-1804, SMD-1805).\n\n## FORK\nA title (SMD-1804 / 1805)\n\nBody citing SMD-1804, migration 044 and change 79.\n";
@@ -4681,8 +4702,68 @@ function checkFragments() {
   if (!fragmentProblems(longRun).some((p) => p.includes("changes/smd-2-pr-3.md"))) fail(SELF, "check 16 no longer finds a path to a fragment after 200,000 digits that only open as one (its own probe)");
   if (performance.now() - began > 2_000) fail(SELF, `check 16 took ${Math.round(performance.now() - began)} ms to read past 200,000 digits that only open as a fragment's path: the path rule repeats within a repeat (its own probe)`);
 
+  // The review table's rule (SMD-5025). T is a record with one table under the lead; each probe's why says the
+  // one thing that is wrong with it, and `says` is words of the problem it must get.
+  const H = "| Pass | Finding | Caught | Fix |", D = "| --- | --- | --- | --- |";
+  const T = (header: string, ...rows: string[]) => `A title (SMD-1)\n\n**Review passes.**\n\n${header}\n${D}\n${rows.join("\n")}\n`;
+  const row = (caught: string) => `| 1 | a finding | ${caught} | a fix |`;
+  for (const [body, why] of [
+    [T(H, row("cold-read")), "a table as the page gives it"],
+    [T(H, ...MECHANISMS.map(row), row("cold-read, run-it"), row("run-it, mutant, walkthrough")), "each of the five words, and two and three with a comma and a space between"],
+    [T("|Pass|Finding|Caught|Fix|", row("mutant")).replace(D, "| :-- | --- | --: | --- |"), "the header by its cells, whatever its spacing, over a delimiter row with colons"],
+    [T(H, "| tidy | a sentence | cold-read | reworded |", "| 2 | `a \\| b` read as two | run-it | 0123abc |"), "a pass that is no number, a pipe written `\\|` in a cell, and a commit for a fix"],
+    ["A title (SMD-1)\n\n**Why.** No pass found anything.\n", "no table at all"],
+    ["A title (SMD-1)\n\n**Review passes.** Two passes, and neither changed the mechanism.\n\n**Not taken.**\n\n| Item | Decided |\n| --- | --- |\n| a | b |\n", "the lead with prose under it, and a table of another kind under the next lead"],
+    [`A title (SMD-1)\n\n**Why.**\n\n| Item | Passes | Finding it |\n| --- | --- | --- |\n| a | 2 | b |\n\n**Review passes.**\n\n${H}\n${D}\n${row("automated")}\n\n| File | Read as |\n| --- | --- |\n| a | cold read |\n`, "tables that are no review table before the lead and after its own"],
+    [`A title (SMD-1)\n\nThe old shape, quoted:\n\n\`\`\`markdown\n| Pass | Finding | Caught by | Fix |\n| --- | --- | --- | --- |\n| 1 | x | cold read | y |\n\`\`\`\n`, "a table of the old shape quoted in a fence"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n`, "a table set in under a bullet"],
+    ["A title (SMD-1)\n\n**Measured after.**\n\n| Pass | Seconds |\n| --- | --- |\n| 1 | 12 |\n\n| Finding | Rows |\n| --- | --- |\n| a | cold read |\n", "a table with a Pass cell and no Finding cell, and one with a Finding cell and no Pass cell, under no Review passes lead"],
+    ["A title (SMD-1)\n\nIt was headed so, a line of prose with no delimiter row under it:\n\n| Pass | Finding | Caught by | Fix |\n\nand is not now.\n", "a line that begins with a pipe and is no table"],
+  ] as const) if (reviewTableProblems(body).length) fail(SELF, `check 16 refuses ${why}: ${reviewTableProblems(body).join("; ")} (its own non-probe, SMD-5025)`);
+  for (const [body, why, says] of [
+    [T("| Pass | Finding | Caught by | Fix |", row("cold-read")), "a column headed `Caught by`", "is headed `| Pass | Finding | Caught by | Fix |`"],
+    [T("| pass | finding | caught | fix |", row("cold-read")), "a header in lower case", "is headed `| pass | finding | caught | fix |`"],
+    [T("| Pass | Finding | Caught | Fix commit |", row("cold-read")), "a column headed `Fix commit`", "is headed `| Pass | Finding | Caught | Fix commit |`"],
+    [T("| Pass | Finding | Fix | Caught |", "| 1 | a finding | a fix | cold-read |"), "the last two columns the other way round", "is headed `| Pass | Finding | Fix | Caught |`"],
+    [T("| PR | Pass | Finding | Caught | Fix |", "| 2 | 1 | a finding | cold-read | a fix |").replace(D, D + " --- |"), "a fifth column", "is headed `| PR | Pass | Finding | Caught | Fix |`"],
+    [T("| Pass | Finding | Caught | Fix | Commit |", "| 1 | a finding | cold-read | a fix | 0123abc |").replace(D, D + " --- |"), "a fifth column after the four", "is headed `| Pass | Finding | Caught | Fix | Commit |`"],
+    [T("| Pass | Found | Caught by | Fixed |", row("cold-read")), "a table under the lead whose header has no Finding cell: the lead alone makes it a review table", "is headed `| Pass | Found | Caught by | Fixed |`"],
+    [T("| Pass | Finding | Caught by | Fix |", row("cold-read")).replace("**Review passes.**\n\n", ""), "a table under no lead whose header has Pass and Finding: the header alone makes it one", "is headed `| Pass | Finding | Caught by | Fix |`"],
+    [T(H, row("cold-read")) + `\n**Review passes of the second pull request.**\n\n| Pass | Finding | Caught by | Fix |\n${D}\n${row("mutant")}\n`, "a second review table, headed otherwise than the first", "is headed `| Pass | Finding | Caught by | Fix |`"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  | Pass | Finding | Caught by | Fix |\n  ${D}\n  ${row("walkthrough")}\n`, "a table set in under a bullet, headed otherwise", "is headed `| Pass | Finding | Caught by | Fix |`"],
+    [T(H, row("cold read")), "`cold read`, as the page had it until SMD-4874", "says `cold read` (row 1) under Caught"],
+    [T(H, row("CI")), "`CI`, which is `automated`", "says `CI` (row 1) under Caught"],
+    [T(H, row("cold-read; run-it")), "two words with a semicolon between", "says `cold-read; run-it` (row 1)"],
+    [T(H, row("cold-read,run-it")), "two words with a comma and no space", "says `cold-read,run-it` (row 1)"],
+    [T(H, row("Cold-read")), "a word with a capital", "says `Cold-read` (row 1)"],
+    [T(H, row("`cold-read`")), "a word in a code span", "says ``cold-read`` (row 1)"],
+    [T(H, row("cold-read (second reviewer)")), "a word with a note after it", "says `cold-read (second reviewer)` (row 1)"],
+    [T(H, row("")), "an empty Caught cell", "says `` (row 1) under Caught"],
+    [T(H, row("mutant"), row("mutants"), row("run-it"), row("mutants")), "a wrong word in the second and fourth rows of four, each row named", "says `mutants` (row 2, 4) under Caught"],
+    [T(H, row("cold-read"), "| 2 | `a | b` read as two | run-it | a fix |"), "a row that a pipe in a code span splits into five cells", "row 2 of its review table has not the header's four cells"],
+  ] as const) {
+    const got = reviewTableProblems(body);
+    if (!got.some((p) => p.includes(says))) fail(SELF, `check 16 no longer catches ${why} in a review table: it said ${JSON.stringify(got)}, not "…${says}…" (its own probe, SMD-5025)`);
+  }
+  // …and the list (REVIEW_TABLES_BEFORE): a fragment it names keeps its table's words, one it does not name is
+  // read, and the list holds no name it need not. The four cases of reviewTableListProblems, and the two of
+  // fragmentProblems with a name.
+  const FM = (ticket: string) => `---\ntype: added\nbump: minor\ntickets: [${ticket}]\n---\n\n## Changelog\nx (${ticket})\n\n## Record\n`;
+  const oldTable = T("| Pass | Finding | Caught by | Fix |", row("cold read")), newTable = T(H, row("cold-read"));
+  const [listed] = [...REVIEW_TABLES_BEFORE], listedTicket = `SMD-${Number(/^smd-(\d+)/.exec(listed ?? "")?.[1])}`;
+  if (listed === undefined) fail(SELF, "check 16's list of fragments written before the review table's rule is empty: take the list, its probes and its rule out together (SMD-5025)");
+  else {
+    if (fragmentProblems(FM(listedTicket) + oldTable.replace("(SMD-1)", `(${listedTicket})`), listed).length) fail(SELF, `check 16 reads the review table of ${listed}, which REVIEW_TABLES_BEFORE names (its own non-probe, SMD-5025)`);
+    if (!fragmentProblems(FM("SMD-1") + oldTable, "smd-1.md").some((p) => p.includes("is headed"))) fail(SELF, "check 16 no longer reads the review table of a fragment REVIEW_TABLES_BEFORE does not name (its own probe, SMD-5025)");
+    if (!fragmentProblems(FM("SMD-1") + oldTable).some((p) => p.includes("is headed"))) fail(SELF, "check 16 no longer reads the review table of a fragment given with no name (its own probe, SMD-5025)");
+    const cases = reviewTableListProblems([{ name: "smd-1.md", text: FM("SMD-1") + oldTable }, { name: "smd-2.md", text: FM("SMD-2") + newTable }, { name: "smd-3.md", text: FM("SMD-3") + "A title (SMD-3)\n\nNo table.\n" }, { name: "smd-5.md", text: FM("SMD-5") + oldTable }, { name: "smd-6.md", text: FM("SMD-6") + newTable }], new Set(["smd-1.md", "smd-2.md", "smd-3.md", "smd-4.md", "notes.md"]));
+    const want = ["smd-2.md: is named", "smd-3.md: is named", "notes.md: is no fragment's name"];
+    if (cases.length !== want.length || want.some((w, k) => !`${cases[k][0]}: ${cases[k][1]}`.startsWith(w))) fail(SELF, `check 16 no longer holds its list as written: it said ${JSON.stringify(cases.map(([n, p]) => `${n}: ${p.slice(0, 30)}`))}, not ${JSON.stringify(want)} — of five names, one's table differs (kept), one's is in the page's words and one has none (each to come off), one has no file (passed over), and one is no fragment's name; two more fragments, not named, are not the list's, whatever their tables say (SMD-5025)`);
+  }
+
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
   for (const f of changesOnDisk().fragments) for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} (SMD-1804)`);
+  for (const [name, problem] of reviewTableListProblems(changesOnDisk().fragments, REVIEW_TABLES_BEFORE)) fail(FRAGMENT_NAME.test(name) ? `changes/${name}` : "scripts/fragments.ts", `${FRAGMENT_NAME.test(name) ? "" : `\`${name}\` `}${problem} (check 16, SMD-5025)`);
 }
 checkFragments();
 

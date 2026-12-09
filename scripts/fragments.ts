@@ -9,6 +9,7 @@
  * what CI would (SMD-1917). Plain string work, no Bun API.
  */
 import { FRAGMENT, ticketsOf } from "./changes-index.ts";
+import { MECHANISMS } from "./commit-grammar.ts";
 
 /** Front matter as parsed: a scalar per key, or a list for `[a, b]` / `- item` forms. */
 export type FragmentFrontMatter = Record<string, string | string[]>;
@@ -98,6 +99,100 @@ export function recordTitle(record: string): string {
 export const FRAGMENT_TYPES = new Set(["added", "changed", "deprecated", "removed", "fixed", "security"]);
 export const BUMPS = new Set(["major", "minor", "patch"]);
 
+/** The cells changes/README.md gives the header of a record's review table ("The shape of the record"). */
+export const REVIEW_TABLE_HEADER = ["Pass", "Finding", "Caught", "Fix"];
+
+/**
+ * The fragments whose review tables are not read (SMD-5025): each was written
+ * before the rule below was held, and its table says otherwise than the page
+ * does (`cold read`, `Caught by`, a header in lower case). changes/README.md
+ * lets a table begun before SMD-4874 keep its own words, and a merged record
+ * is history. They are named, where a date would need git's history: the 69
+ * fragments on main at 5f993955 whose tables differ, three of them begun
+ * after SMD-4874 merged (smd-4087-cut-3c-2b, smd-4715-pr-5, smd-4867), and the
+ * seven of SMD-4446's third pull request, begun before it and open as this is
+ * written. A fragment not named here is read. A name whose file is not in
+ * changes/ is passed over: a fragment not merged yet, or one a release has
+ * numbered, which is what every name here becomes at the next cut; the list
+ * can be emptied then. Check 16 refuses a name whose file is there and whose
+ * tables are in the page's words, so the list holds no fragment it need not.
+ */
+export const REVIEW_TABLES_BEFORE: ReadonlySet<string> = new Set([
+  "smd-2298.md", "smd-2435-pr-3c-2.md", "smd-2435-pr-3c-3.md", "smd-2929-pr-2b.md",
+  "smd-2929.md", "smd-3318.md", "smd-3319-pr-2.md", "smd-3319-pr-3.md",
+  "smd-3319.md", "smd-3320-pr-2.md", "smd-3320.md", "smd-3379.md",
+  "smd-3656.md", "smd-3887.md", "smd-4087-cut-3b-3c.md", "smd-4087-cut-3b-3d.md",
+  "smd-4087-cut-3c-1.md", "smd-4087-cut-3c-2a.md", "smd-4087-cut-3c-2b.md", "smd-4087.md",
+  "smd-4338.md", "smd-4378.md", "smd-4382.md", "smd-4384.md",
+  "smd-4440.md", "smd-4446-pr-3a-1.md", "smd-4446-pr-3a-2.md", "smd-4446-pr-3a-3.md",
+  "smd-4446-pr-3c-1.md", "smd-4446-pr-3c-2.md", "smd-4446-pr-3c-3.md", "smd-4446-pr-3d-1.md",
+  "smd-4446.md", "smd-4458.md", "smd-4459.md", "smd-4468.md",
+  "smd-4493-pr-3b.md", "smd-4493-pr-4a.md", "smd-4493-pr-4b-1.md", "smd-4493-pr-4b-2.md",
+  "smd-4493.md", "smd-4495.md", "smd-4513.md", "smd-4540.md",
+  "smd-4574.md", "smd-4589.md", "smd-4594.md", "smd-4596.md",
+  "smd-4599.md", "smd-4605.md", "smd-4607.md", "smd-4627.md",
+  "smd-4635.md", "smd-4715-pr-1.md", "smd-4715-pr-2.md", "smd-4715-pr-3.md",
+  "smd-4715-pr-4.md", "smd-4715-pr-5.md", "smd-4716.md", "smd-4717.md",
+  "smd-4718.md", "smd-4721.md", "smd-4723.md", "smd-4730.md",
+  "smd-4739-part-1.md", "smd-4743.md", "smd-4748.md", "smd-4749.md",
+  "smd-4750.md", "smd-4768.md", "smd-4769.md", "smd-4773.md",
+  "smd-4781.md", "smd-4812.md", "smd-4838.md", "smd-4867.md",
+]);
+
+/** A table row's cells: split at each `|` no backslash escapes, as GitHub's tables split a row (one in a code span splits it too), the outer pipes and each cell's spaces taken off. */
+const rowCells = (line: string): string[] => line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim());
+
+/**
+ * What is wrong with a record's review tables, in words — nothing when each is
+ * as changes/README.md's "Review passes" gives it (SMD-4874; held since
+ * SMD-5025): headed `| Pass | Finding | Caught | Fix |`, every row of four
+ * cells, and each Caught cell one or more of the words a commit's
+ * `(caught: …)` tag takes (commit-grammar.ts's MECHANISMS), with a comma and a
+ * space between. The reading is taken from the 131 fragments main held at
+ * 5f993955: a review table is a table whose header has a Pass cell and a
+ * Finding cell, in any case (117 tables there), or the first table under a
+ * `**Review passes.**` lead, before the next bold lead or heading (two more,
+ * headed `| Pass | Found | Caught by | Fixed |`). A table is a line that
+ * begins `|` with a delimiter row under it; one in a ``` fence is a quotation
+ * and is not read. Not read: what a Pass, a Finding or a Fix cell says; whether
+ * a record whose passes found something has a table at all (one fragment
+ * there has the lead and prose under it); and a review table under another
+ * header and no such lead.
+ */
+export function reviewTableProblems(body: string): string[] {
+  const lines = body.replace(/^```[\s\S]*?^```/gm, (m) => m.replace(/[^\n]/g, " ")).split("\n").map((l) => l.trim());
+  const problems: string[] = [];
+  const given = `\`| ${REVIEW_TABLE_HEADER.join(" | ")} |\``;
+  let lead = false; // under a `**Review passes.**` lead, no table and no other lead or heading since
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\*\*review pass/i.test(l)) lead = true;
+    else if (/^(?:\*\*[^*]+\*\*|#{1,6} )/.test(l)) lead = false;
+    if (!l.startsWith("|") || !/^\|[\s:|-]+\|$/.test(lines[i + 1] ?? "")) continue;
+    const header = rowCells(l), low = header.map((c) => c.toLowerCase());
+    const rows: string[] = [];
+    let j = i + 2;
+    for (; j < lines.length && lines[j].startsWith("|"); j++) rows.push(lines[j]);
+    const isReview = lead || (low.includes("pass") && low.includes("finding"));
+    lead = false;
+    i = j - 1;
+    if (!isReview) continue;
+    if (header.length !== REVIEW_TABLE_HEADER.length || header.some((c, k) => c !== REVIEW_TABLE_HEADER[k])) {
+      problems.push(`its review table is headed \`${l}\`, where changes/README.md ("The shape of the record") gives ${given} — head it so; its rows are not read until it is`);
+      continue;
+    }
+    const split: number[] = [], said = new Map<string, number[]>();
+    rows.forEach((r, k) => {
+      const cells = rowCells(r);
+      if (cells.length !== REVIEW_TABLE_HEADER.length) split.push(k + 1);
+      else if (cells[2].split(", ").some((w) => !MECHANISMS.includes(w))) said.set(cells[2], [...(said.get(cells[2]) ?? []), k + 1]);
+    });
+    if (split.length) problems.push(`row ${split.join(", ")} of its review table has not the header's four cells: a \`|\` inside a cell splits it, in a code span too — write it \`\\|\``);
+    if (said.size) problems.push(`its review table says ${[...said].map(([w, at]) => `\`${w}\` (row ${at.join(", ")})`).join(", ")} under Caught, where changes/README.md gives the words a commit's \`(caught: …)\` tag takes — ${MECHANISMS.join(", ")} — one or more of them, with a comma and a space between; CI is \`automated\``);
+  }
+  return problems;
+}
+
 /**
  * What is wrong with a fragment's text, in words — nothing when it is well
  * formed: front matter naming a Keep a Changelog type, a bump the migrations it
@@ -112,6 +207,8 @@ export const BUMPS = new Set(["major", "minor", "patch"]);
  * second line, `## ` sub-headings of its own kept, and no numbered heading; and
  * no path to a fragment, since the cut numbers every one and rewrites no mention
  * (a path pinned to a commit, `<sha>:changes/smd-N.md`, still resolves; SMD-2047).
+ * Its review tables are as reviewTableProblems reads them, unless `name` is one
+ * REVIEW_TABLES_BEFORE names (SMD-5025).
  */
 export function fragmentProblems(text: string, name?: string): string[] {
   const problems: string[] = [];
@@ -187,6 +284,7 @@ export function fragmentProblems(text: string, name?: string): string[] {
   // long near-match costs its length once), and is a path to a fragment when
   // its name is one FRAGMENT takes: a stray's name, quoted, points at no record.
   const paths = [...new Set([...body.matchAll(/([0-9a-f]{7,40}:)?changes\/(smd-\d[a-z0-9-]*\.md)/g)].filter((m) => !m[1] && FRAGMENT.test(m[2])).map((m) => m[0]))];
+  if (!(name && REVIEW_TABLES_BEFORE.has(name))) problems.push(...reviewTableProblems(body));
   if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record", or "SMD-NNNN's record of PR 2" for one pull request's) instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
   return problems;
 }
