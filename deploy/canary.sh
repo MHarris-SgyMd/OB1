@@ -268,6 +268,14 @@ if ! { [ -f "$HERE/forwarding.sh" ] && [ -r "$HERE/forwarding.sh" ] && "$BASH" -
 fi
 # shellcheck source=deploy/forwarding.sh
 . "$HERE/forwarding.sh"
+# lib.sh's runtime pick and project read, shared with tier.sh (SMD-4335),
+# tested for as forwarding.sh is.
+if ! { [ -f "$HERE/lib.sh" ] && [ -r "$HERE/lib.sh" ] && "$BASH" -n "$HERE/lib.sh"; }; then
+  echo "deploy/lib.sh is not beside canary.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
+  exit 2
+fi
+# shellcheck source=deploy/lib.sh
+. "$HERE/lib.sh"
 # Set once stable's project is known (SMD-2873): <stable>-canary.
 CANARY=""
 
@@ -350,52 +358,21 @@ unset MCP_ACCESS_KEYS MCP_ACCESS_KEY OB1_FORWARDER_KEY OB1_HOOK_SECRETS OB1_PLUG
 SHELL_LINEAR=""
 while IFS= read -r name; do SHELL_LINEAR+="${!name}"$'\n'; unset "$name"; done < <(compgen -e | grep -iE '^LINEAR_' || true)
 
-if [ -z "$RUNTIME" ]; then
-  if command -v docker >/dev/null 2>&1; then RUNTIME=docker
-  elif command -v podman >/dev/null 2>&1; then RUNTIME=podman
-  else echo "neither docker nor podman is on PATH." >&2; exit 2
-  fi
-fi
-command -v "$RUNTIME" >/dev/null 2>&1 || { echo "--runtime $RUNTIME is not on PATH." >&2; exit 2; }
+pick_runtime
 
-# Stable's project (SMD-2873): one env file is one brain, so the project is the
-# one stable's env file names — COMPOSE_PROJECT_NAME as compose reads it, the
-# shell's winning as it does for stable's own `up` — else compose.yaml's
-# `name:`, open-brain: compose renders a stub carrying that `name:`, so no
-# setting is interpolated, and its `name` is the project stable's `up` takes.
-# The runtime's compose first, then either other one on PATH, as tier.sh reads
-# its env file (compose quotes a name YAML would read otherwise, `"123"`).
-# Compose's stderr is dropped: its words can quote a value of the file, a
-# password among them (SMD-3033; tier.sh drops them since SMD-2875). Where no
-# compose reads the file, the caller names the command that shows them in the
-# operator's own terminal.
-read_project() {
-  local c out
-  for c in "$RUNTIME" docker podman; do
-    command -v "$c" >/dev/null 2>&1 || continue
-    out="$(printf 'name: open-brain\nservices: {}\n' | "$c" compose --env-file "$1" -f - config 2>/dev/null | sed -n 's/^name: //p' | head -n 1 | tr -d "\"'")" || true
-    if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
-  done
-  return 1
-}
-# The command that shows compose's reason for a failed read of an env file,
-# quoted for the operator to run: the file and the checkout's compose.yaml,
-# under a project when one is given. FILE [PROJECT]
-config_quiet() {
-  # shellcheck disable=SC2016 # the backticks quote a command for the reader
-  printf '`%q compose%s --env-file %q -f %q config --quiet`' "$RUNTIME" "${2:+ -p $2}" "$1" "$HERE/compose.yaml"
-}
+# Stable's project (SMD-2873): the one stable's env file names, read by lib.sh's
+# read_project; the shell's COMPOSE_PROJECT_NAME wins, as it does for stable's
+# own `up`.
 FROM_WHERE="--stable-project"
 if [ -z "$STABLE" ]; then
-  if [ -n "${COMPOSE_PROJECT_NAME+set}" ]; then FROM_WHERE="COMPOSE_PROJECT_NAME in the shell, which wins over $ENV_FILE"; else FROM_WHERE="COMPOSE_PROJECT_NAME in $ENV_FILE, or compose.yaml's open-brain"; fi
+  FROM_WHERE="$(project_where "$ENV_FILE")"
   STABLE="$(read_project "$ENV_FILE")" || { echo "could not read stable's project from $ENV_FILE through compose; name it with --stable-project, or run $(config_quiet "$ENV_FILE") to see compose's reason." >&2; exit 2; }
 fi
 # Read; from here on the canary's compose takes its project from -p (`down`
 # also sets COMPOSE_PROJECT_NAME to that project, below).
 unset COMPOSE_PROJECT_NAME
-# A compose project's name, as compose allows one: anything else would reach the
-# runtime's label filter, where a blank value matches every project's containers.
-[[ "$STABLE" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "stable's project ($FROM_WHERE) takes a compose project name (lower-case letters, digits, - and _): '$STABLE'" >&2; exit 2; }
+# A compose project's name, as compose allows one (lib.sh's is_project_name).
+is_project_name "$STABLE" || { echo "stable's project ($FROM_WHERE) takes a compose project name (lower-case letters, digits, - and _): '$STABLE'" >&2; exit 2; }
 # A canary is <stable>-canary, so a project of that form is a canary's, and has none of its own.
 case "$STABLE" in *-canary) echo "stable's project, $STABLE ($FROM_WHERE), is a canary's: name the stable it stands beside." >&2; exit 2 ;; esac
 CANARY="$STABLE-canary"

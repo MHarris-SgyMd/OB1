@@ -423,7 +423,8 @@ jobs:
       # calls, read as whole lines; the block after the second, run with
       # stubs for what it calls; its lines that say what to probe, run on
       # configurations of the suite's making; and canary.sh itself, run
-      # without forwarding.sh beside it and beside one that does not parse.
+      # without forwarding.sh beside it and beside one that does not parse,
+      # and so for lib.sh (SMD-4335).
       - name: forwarding.sh against stub runtimes and a stub script
         run: bun deploy/test-forwarding-sh.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone
@@ -917,8 +918,10 @@ jobs:
       # `bun <file>` serves (SMD-1799) — their packages from this install: a
       # wrong or revoked key is refused, a read-scoped key is told so by a route
       # that writes and may only dry-run a worker, every copy is byte for
-      # byte auth.ts. Then every server on the SQL shim is started under `bun`
-      # for real and answered over its port (change 74). No database.
+      # byte auth.ts. Then every server that authenticates through
+      # _shared/auth.ts (the shim's, until SMD-3320 took the last off it) is
+      # started under `bun` for real and answered over its port (change 74).
+      # No database.
       - name: Scoped access keys reach every vendored server
         working-directory: integrations
         run: bun test-auth.ts
@@ -1846,15 +1849,15 @@ jobs:
 
       # Every vendored writer of a thought's content or vector goes through
       # update_thought or the 3-argument upsert_thought (change 69, SMD-1228):
-      # each is driven as deployed against this database — Daemonic Brain's schema
-      # plus the three sidecars and the log table the writers assume, dropped again at the end —
-      # and the row it leaves is compared with the row update_thought leaves
-      # for the same edit. Late in the job because it applies those sidecars.
+      # the files that cannot run say what those rules assume, and this suite
+      # reads them. The last writer it drove against this database, the
+      # editorial-policy auditor, is a client of the REST core since SMD-3320
+      # PR 3 (test-rest-sql [34] drives it); the suite needs no database now.
       - name: Install the vendored servers' pinned test dependencies
         working-directory: integrations
         run: bun install --frozen-lockfile
 
-      - name: Vendored writers leave what update_thought leaves
+      - name: Vendored writers' files say what the write path assumes
         working-directory: integrations
         run: bun test-writes.ts
         env:
@@ -4353,7 +4356,7 @@ jobs:
           retention-days: 14
 
   deploy-stack-auth:
-    name: "Full stack: a second brain, the edge proxy, the import runner and the authorization server"
+    name: "Full stack: a second brain, the edge proxy, the import runner, the typed-decision tier's image and the authorization server"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The stack as shipped: compose hands it the background slots' defaults (SMD-3379 PR 2b-2b).
@@ -4725,6 +4728,45 @@ jobs:
             fi
           done
           docker rm -f ob1-runner-egress
+
+      # SMD-4886: the typed-decision tier's image, which no job built. A
+      # jev/Dockerfile that no longer builds fails here, and so does a module
+      # serve.ts imports, itself or through another, that the image lacks,
+      # or a package its lockfile does not install: the build's resolve step
+      # names either. Not when an operator brings the jev profile up.
+      # Then the image is run as far as it goes with no network and no model
+      # (606 MB, fetched on a first start):
+      # - its entry point, told to fetch nothing, runs to its look for the
+      #   model's files and refuses, exit 1, naming a file it lacks. So
+      #   every module it imports at its start loads in the image, as the
+      #   image's user. The refusal's words are jev/fetch-model.ts's, and no
+      #   suite reads them for a file that is missing: this step does;
+      # - the two packages the engine imports once the model is there load,
+      #   and onnxruntime-node's native binding with them, the CPU provider
+      #   among its backends. The resolve step cannot see the binding, which
+      #   is required by a computed path and has no musl build: only a load
+      #   shows that it is there and fits the image.
+      # Not run: the fetch, the model's load, a decision and the healthcheck.
+      # The image's name is compose's own for a service that names none.
+      - name: The typed-decision tier's image builds, and runs as far as its model
+        working-directory: deploy
+        run: |
+          jev() { docker compose -f compose.yaml --profile jev "$@"; }
+          jev build jev
+          jev config --images > /tmp/jev-images.out
+          IMG="$(grep -E -- '-jev$' /tmp/jev-images.out || true)"
+          if [ -z "$IMG" ] || [ "$(printf '%s\n' "$IMG" | wc -l)" -ne 1 ]; then cat /tmp/jev-images.out >&2; echo "compose names no one image for the jev service: \"$IMG\"" >&2; exit 1; fi
+          rc=0; docker run --rm --network none "$IMG" --fetch-only --no-fetch > /tmp/jev-start.out 2>&1 || rc=$?
+          cat /tmp/jev-start.out
+          if [ "$rc" != 1 ] || ! grep -E '^jev: /models/[^ ]+ is missing, and fetching is off$' /tmp/jev-start.out > /dev/null; then
+            echo "expected serve.ts --fetch-only --no-fetch to reach its look for the model and refuse, exit 1, naming a file missing from /models (exit $rc)" >&2; exit 1
+          fi
+          docker run --rm --network none --entrypoint bun "$IMG" -e '
+            const [{ Tokenizer }, ort] = await Promise.all([import("@huggingface/tokenizers"), import("onnxruntime-node")]);
+            const backends = ort.listSupportedBackends().map((b) => b.name);
+            console.log(JSON.stringify({ tokenizer: typeof Tokenizer, session: typeof ort.InferenceSession.create, backends, platform: process.platform, arch: process.arch }));
+            if (typeof Tokenizer !== "function" || typeof ort.InferenceSession.create !== "function" || !backends.includes("cpu")) { console.error("expected the tokenizer, onnxruntime-node and its CPU provider to load in the image"); process.exit(1); }
+          '
 
       # SMD-2285: the authorization server as compose runs it. Its secrets are
       # --init's, into this job's deploy/.env. With one setting blanked, the
@@ -5776,148 +5818,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  compat-shim:
-    name: supabase-js compatibility shim
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code != 'false' && !contains(format(' {0} ', needs.changes.outputs.skip), ' compat-shim '))) }}
-    # Where report() appends each suite run's counts (db/test-support.ts's
-    # recordCount): publish-test-counts has why (SMD-3614).
-    env:
-      OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
-
-    steps:
-      # db-live's "Start Postgres in the background" has why (SMD-3474).
-      - name: Start Postgres in the background
-        run: |
-          pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
-          (set +e
-           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
-           rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
-        env:
-          IMAGE: pgvector/pgvector:0.8.6-pg16
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # portable-server's step after its checkout has why (SMD-2435).
-      - name: Mark the checkout, for the job's reads
-        id: reads-mark
-        run: bash .github/ci/reads.sh mark
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.3"
-
-      - name: Install
-        working-directory: compat/supabase-sql
-        run: bun install --frozen-lockfile
-
-      - name: Typecheck
-        working-directory: compat/supabase-sql
-        run: bunx tsc --noEmit
-
-      # db-live's "Wait for Postgres" has why (SMD-3196, SMD-3474).
-      - name: Wait for Postgres
-        run: |
-          started() {
-            local deadline=$((SECONDS + 180))
-            until [ -s "$RUNNER_TEMP/postgres-start.rc" ]; do
-              [ "$SECONDS" -lt "$deadline" ] || { echo "Postgres's pull and start did not end within 180 s:" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
-              sleep 0.2
-            done
-            [ "$(cat "$RUNNER_TEMP/postgres-start.rc")" = 0 ] || { echo "Postgres's pull or start failed (exit $(cat "$RUNNER_TEMP/postgres-start.rc")):" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
-            failed=$(grep -c '^pull try [0-9] failed' "$RUNNER_TEMP/postgres-start.log" || true)
-            if [ "$failed" -gt 0 ]; then echo "::warning::pgvector's pull took $((failed + 1)) tries"; cat "$RUNNER_TEMP/postgres-start.log"; fi
-          }
-          ready() {
-            local deadline=$((SECONDS + 60)) why
-            until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do
-              if [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ]; then why="exited"
-              elif [ "$SECONDS" -ge "$deadline" ]; then why="did not accept a TCP connection within 60 s"
-              else sleep 0.2; continue; fi
-              echo "Postgres in container $1 $why" >&2; docker logs "$1" 2>&1 | tail -20 >&2; exit 1
-            done
-          }
-          started
-          ready postgres
-
-      # Every file the codemod lists depends on this behaving exactly like supabase-js. A shim that is
-      # merely close is worse than none — they would inherit the differences with
-      # no failing test to find them.
-      - name: Conformance against real Postgres
-        working-directory: compat/supabase-sql
-        run: bun test-compat.ts
-        env:
-          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
-
-      # Every migrated file must still parse, and the codemod must round-trip
-      # byte-for-byte so a migration is always reversible.
-      - name: Migrated files parse
-        run: |
-          # Read filenames a line at a time, not word-split from $(…) (SC2013),
-          # and keep the loop in this shell (not a pipe subshell) so `fail`
-          # survives it — process substitution feeds the while (SMD-1808).
-          fail=0
-          while IFS= read -r f; do
-            bun build "$f" --target=bun --external '*' --outfile /dev/null >/dev/null 2>&1 \
-              || { echo "does not parse: $f"; fail=1; }
-          done < <(grep -rl 'MIGRATED OFF SUPABASE' --include='*.ts' --include='*.mjs' --include='*.js' \
-                     --exclude-dir=node_modules --exclude-dir=.git . | grep -v scripts/)
-          exit $fail
-
-      - name: Codemod round-trips losslessly
-        run: |
-          bun scripts/migrate-to-sql-shim.ts --revert >/dev/null
-          bun scripts/migrate-to-sql-shim.ts --apply --all >/dev/null
-          if ! git diff --quiet; then
-            echo "apply→revert→apply is not idempotent:" >&2
-            git diff --stat >&2
-            exit 1
-          fi
-          echo "round-trip clean"
-
-      # This job's suite counts, for publish-test-counts (SMD-3614): on a push
-      # to main alone, the one run that publishes them, and after a failed
-      # step too, so the page shows what ran.
-      - name: Keep the suites' counts
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-counts-compat-shim
-          path: /tmp/ob1-test-counts/
-          if-no-files-found: warn
-          retention-days: 7
-
-      # db-live's "Postgres's log, and its removal" has why (SMD-3474).
-      - name: Postgres's log, and its removal
-        if: always()
-        run: |
-          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
-          for c in postgres; do
-            echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
-            docker rm -f "$c" > /dev/null 2>&1 || true
-          done
-
-      # portable-server's "The job's reads" has why (SMD-2435).
-      - name: The job's reads
-        if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' }}
-        run: bash .github/ci/reads.sh list compat-shim
-        env:
-          JOB_STATUS: ${{ job.status }}
-
-      - name: Keep the job's reads
-        if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reads-compat-shim
-          path: ${{ runner.temp }}/reads/
-          if-no-files-found: warn
-          retention-days: 14
-
   # ── The suites' counts, published (SMD-3614) ────────────────────────────────
   # A suite's assertion total is a fact about a commit's run, so it is written
   # where the run is: the wiki's Test-counts page, not a doc that every PR
@@ -5942,7 +5842,7 @@ jobs:
     name: Publish the suites' counts to the wiki
     runs-on: ubuntu-24.04
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest, compat-shim]
+    needs: [portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
     permissions:
       contents: write
     timeout-minutes: 5
@@ -6077,7 +5977,6 @@ jobs:
       - deploy-stack-auth
       - deploy-stack-observability
       - auth-poc
-      - compat-shim
       - commit-lint
       - workflow-lint
       - publish-test-counts
@@ -6085,7 +5984,7 @@ jobs:
       - name: Every job succeeded, or was skipped where MAY_SKIP allows it
         env:
           NEEDS: ${{ toJSON(needs) }}
-          MAY_SKIP: ${{ format('commit-lint publish-test-counts {0}', needs.changes.result == 'success' && (needs.changes.outputs.code == 'false' && 'portable-server db-schema replay-gate db-live data-layer preflight-rest deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability auth-poc compat-shim' || needs.changes.outputs.skip) || '') }}
+          MAY_SKIP: ${{ format('commit-lint publish-test-counts {0}', needs.changes.result == 'success' && (needs.changes.outputs.code == 'false' && 'portable-server db-schema replay-gate db-live data-layer preflight-rest deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability auth-poc' || needs.changes.outputs.skip) || '') }}
         run: |
           # shellcheck disable=SC2016 # jq's variables, not the shell's
           not_passed=$(jq -r --arg may_skip "$MAY_SKIP" '
