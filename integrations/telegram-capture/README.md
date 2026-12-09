@@ -138,12 +138,20 @@ function messageKey(chatId: number, messageId: number): string {
 }
 
 async function replyInTelegram(chatId: number, replyToMessageId: number, text: string): Promise<void> {
-  const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    // Plain text: under parse_mode Markdown an `_` in a code or a tag fails the whole reply (HTTP 400).
-    body: JSON.stringify({ chat_id: chatId, reply_to_message_id: replyToMessageId, text }),
-  });
+  let r: Response;
+  try {
+    r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // Plain text: under parse_mode Markdown an `_` in a code or a tag fails the whole reply (HTTP 400).
+      body: JSON.stringify({ chat_id: chatId, reply_to_message_id: replyToMessageId, text }),
+    });
+  } catch (err) {
+    // Said by its name and code alone: the error Bun throws carries the URL, and the URL holds the bot's token.
+    const e = err as { name?: string; code?: string };
+    console.error(`sendMessage: no answer (${e.name ?? "Error"}${e.code ? ` ${e.code}` : ""})`);
+    return;
+  }
   if (!r.ok) console.error(`sendMessage: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
 }
 
@@ -217,6 +225,8 @@ async function handler(req: Request): Promise<Response> {
         return new Response("ok", { status: 200 });
       }
       if (!a.ok) return failed("update", chatId, messageId, a.status, a.body);
+      // An answer with no body (an empty 200 from a proxy) says nothing of the update: retried, as an edit is safe to repeat.
+      if (a.body === null || typeof a.body !== "object") return new Response("error", { status: 500 });
       await replyInTelegram(chatId, messageId, "Updated the captured thought");
       return new Response("ok", { status: 200 });
     }
@@ -232,7 +242,10 @@ async function handler(req: Request): Promise<Response> {
     }, { key: BRAIN_KEY });
 
     if (!a.ok) return failed("capture", chatId, messageId, a.status, a.body);
-    const captured = (a.body ?? {}) as { keyed?: unknown; existed?: unknown; tags?: Record<string, unknown> };
+    const captured = (a.body ?? {}) as { id?: unknown; keyed?: unknown; existed?: unknown; tags?: Record<string, unknown> };
+    // An answer that names no thought (an empty 200 from a proxy) says nothing of the capture: retried, which the
+    // message's key makes safe.
+    if (typeof captured.id !== "string") return new Response("error", { status: 500 });
     // A retried delivery: its key names the thought already, which holds this text (`recaptured`) or its edit
     // (`matched`). Nothing new to say.
     if (captured.keyed === "recaptured" || captured.keyed === "matched") return new Response("ok", { status: 200 });
@@ -243,7 +256,7 @@ async function handler(req: Request): Promise<Response> {
     await replyInTelegram(chatId, messageId, buildConfirmation(captured.tags ?? {}, prefix));
     return new Response("ok", { status: 200 });
   } catch (err) {
-    console.error("Function error:", err);
+    console.error(`Function error: ${(err as Error).name}: ${(err as Error).message}`);
     return new Response("error", { status: 500 });
   }
 }
@@ -416,7 +429,7 @@ Action items: follow up with Sam about pricing draft
 
 ## Expected Outcome
 
-Text messages sent to your configured chat are captured by the brain, which embeds, tags and stores each, typically within a few seconds. Each captured message gets a threaded confirmation listing its inferred type, topics, people, and action items. A duplicate webhook delivery returns the thought its message was captured as, by its key, and posts no second confirmation (save for a message whose text another key held: 4c). Each thought the bot captures or takes over is the bot key's, of `ingested` trust. When `UPDATE_ON_EDIT=true`, editing a Telegram message updates its thought in place. Non-text updates (stickers, photos without captions, join events, bot messages) are silently ignored.
+Text messages sent to your configured chat are captured by the brain, which embeds, tags and stores each, typically within a few seconds. Each captured message gets a threaded confirmation listing its inferred type, topics, people, and action items. A duplicate webhook delivery returns the thought its message was captured as, by its key, and posts no second confirmation (save for a message whose text another key held, 4c, and deliveries of one message that arrive at the same moment, which may each be answered). Each thought the bot captures or takes over is the bot key's, of `ingested` trust. When `UPDATE_ON_EDIT=true`, editing a Telegram message updates its thought in place. Non-text updates (stickers, photos without captions, join events, bot messages) are silently ignored.
 
 ---
 
@@ -435,10 +448,10 @@ Non-admin bots only see messages that @-mention them. Either promote the bot to 
 Look at `metadata.telegram_message_id` and `metadata.client_key` on the duplicates. One message keeps one key, so two thoughts with the same message id mean they were captured under different chat ids or before this version of the sample. If the message ids are different, something upstream is replaying messages, which is not Telegram's usual behavior.
 
 **The bot replies "Failed to capture: HTTP …"**
-Each of these is final: the bot says it once and answers Telegram 200, so the update is not sent again. `HTTP 401`: the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again). `HTTP 403 REFUSED_CLIENT_KEY_SCOPE`: the key is `capture`-scoped; the bot needs `write`. `HTTP 404`: `/api` is off, or `BRAIN_URL` lacks its `/api`. `HTTP 503 EMBEDDING_PROVIDER_ERROR (…)`: the brain's own model provider refused its key or model, and the brain stores nothing until its operator fixes `OB1_LLM_BASE_URL`'s provider; send the message again then.
+Each of these is final: the bot says it once and answers Telegram 200, so the update is not sent again. `HTTP 401`: the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again). `HTTP 403 REFUSED_CLIENT_KEY_SCOPE`: the key is `capture`-scoped; the bot needs `write`. `HTTP 404`: `/api` is off, or `BRAIN_URL` lacks its `/api`. `HTTP 503 EMBEDDING_PROVIDER_ERROR`: the brain's own model provider refused the request — its key or model, which the brain's operator fixes at `OB1_LLM_BASE_URL`'s provider before a resend lands, or the text itself (too long, say), which no resend fixes; the brain's log says which.
 
 **Nothing in the chat, and nothing stored**
-The brain didn't answer, or answered that a retry may clear it (`BUSY`, `STORE_UNAVAILABLE`: `retryable: true`). The bot answers Telegram 500 and logs it, and Telegram sends the update again until it lands, for up to 24 hours. A provider that doesn't answer is no refusal: the brain stores the thought without its vector or tags, as for any capture.
+The brain didn't answer, answered that a retry may clear it (`BUSY`, `STORE_UNAVAILABLE`: `retryable: true`), or something in front of it answered without the brain's word (a proxy's 502 or 504, an empty answer). The bot answers Telegram 500 and logs it, and Telegram sends the update again until it lands, for up to 24 hours. A brain that is misconfigured (a migration missing, a model width that doesn't match) answers `STORE_UNAVAILABLE` too, every time: if the updates never land, the brain's log says why. A provider that doesn't answer is no refusal: the brain stores the thought without its vector or tags, as for any capture.
 
 ---
 

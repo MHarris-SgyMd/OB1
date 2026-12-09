@@ -164,14 +164,22 @@ async function handler(req: Request): Promise<Response> {
       const { code, retryable } = (a.body ?? {}) as { code?: unknown; retryable?: unknown };
       console.error(`capture_thought: HTTP ${a.status} ${typeof code === "string" ? code : ""}`);
       // A refusal a retry can clear (the brain busy): said so, for the message to be sent again (Slack's retry isn't captured).
-      const again = retryable === true ? ". Send the message again." : "";
+      // A 5xx with no word of the brain's on it is something in front of the brain (a proxy's 502 or 504): resend, too.
+      const again = retryable === true || (retryable === undefined && a.status >= 500) ? ". Send the message again." : "";
       await replyInSlack(channel, messageTs, `Failed to capture: HTTP ${a.status}${typeof code === "string" ? ` ${code}` : ""}${again}`);
       return new Response("ok", { status: 200 });
     }
 
-    // The extractor's tags come back to a key that can read; a capture-only key is told the capture landed.
-    const tags = (a.body as { tags?: Record<string, unknown> } | null)?.tags ?? {};
-    let confirmation = `Captured as *${typeof tags.type === "string" ? plain(tags.type) : "thought"}*`;
+    const captured = (a.body ?? {}) as { id?: unknown; existed?: unknown; tags?: Record<string, unknown> };
+    // An answer that names no thought (an empty 200 from a proxy) says nothing of the capture.
+    if (typeof captured.id !== "string") {
+      await replyInSlack(channel, messageTs, "Failed to capture: the brain's answer named no thought. Send the message again.");
+      return new Response("ok", { status: 200 });
+    }
+    // The extractor's tags come back to a key that can read; a capture-only key is told the capture landed. A text the
+    // brain held already is that thought.
+    const tags = captured.tags ?? {};
+    let confirmation = `${captured.existed === true ? "Already in the brain as" : "Captured as"} *${typeof tags.type === "string" ? plain(tags.type) : "thought"}*`;
     if (Array.isArray(tags.topics) && tags.topics.length > 0)
       confirmation += ` - ${tags.topics.map(plain).join(", ")}`;
     if (Array.isArray(tags.people) && tags.people.length > 0)
@@ -182,7 +190,7 @@ async function handler(req: Request): Promise<Response> {
     await replyInSlack(channel, messageTs, confirmation);
     return new Response("ok", { status: 200 });
   } catch (err) {
-    console.error("Function error:", err);
+    console.error(`Function error: ${(err as Error).name}: ${(err as Error).message}`);
     return new Response("error", { status: 500 });
   }
 }
@@ -297,7 +305,7 @@ Slack retries webhook delivery if it doesn't get a response within 3 seconds. Th
 
 ### The server answers but nothing lands in the database
 
-Read the server's output and the reply in Slack: `Failed to capture: the brain did not answer` means nothing answered at `BRAIN_URL` (send the message again once it does); `HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`; `HTTP 503 BUSY … Send the message again` means the brain was busy, and a resend will land; `HTTP 503 EMBEDDING_PROVIDER_ERROR (…)` means the brain's own model provider refused its key or model, and it stores nothing until its operator fixes `OB1_LLM_BASE_URL`'s provider. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
+Read the server's output and the reply in Slack: `Failed to capture: the brain did not answer` means nothing answered at `BRAIN_URL` (send the message again once it does); `HTTP 401` means the brain doesn't know `BRAIN_KEY` (its line isn't in `MCP_ACCESS_KEYS`, or the stack wasn't brought `up -d` again); `HTTP 404` means `/api` is off or `BRAIN_URL` lacks its `/api`; `HTTP 503 BUSY … Send the message again` means the brain was busy, and a resend will land; `HTTP 502 … Send the message again` or `HTTP 504 …` means something in front of the brain (its proxy, a tunnel) answered for it; `HTTP 503 EMBEDDING_PROVIDER_ERROR` means the brain's own model provider refused the request — its key or model, which the brain's operator fixes at `OB1_LLM_BASE_URL`'s provider before a resend lands, or the text itself (too long, say), which no resend fixes; the brain's log says which. A thought the brain stored without its vector or tags is its model provider's or egress policy's matter, as for any capture.
 
 ### No confirmation reply in Slack
 
