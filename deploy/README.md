@@ -4900,9 +4900,9 @@ canary, the trees and the dumps, and exits 2:
 - **The canary is `canary.sh`'s.** Its project comes from `canary.sh names`.
   `--runtime` is handed on, and so are `--stable-project` and
   `--canary-env-file`, for a canary stood up with them. Its containers are
-  found by the two labels `canary.sh` filters on, a stopped one too and never
-  a one-off `compose run`. Of a container's environment the script prints
-  the commit stamp alone.
+  found by `deploy/lib.sh`'s `containers_of`: a stopped one too, and never a
+  one-off `compose run`. Of a container's environment the script prints the
+  commit stamp alone.
 - **One upgrade at a time.** `canary.sh up` holds no lock: two sessions that
   upgrade one canary at once are not kept apart by this script either, past
   the second read of the stamp in step 5.
