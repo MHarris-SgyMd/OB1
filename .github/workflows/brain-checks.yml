@@ -4071,8 +4071,8 @@ jobs:
           docker compose -p open-brain-canary --env-file .env.canary.local -f compose.yaml run -d --no-deps --name ci-coordinator-oneoff --entrypoint sleep coordinator 3600 > /dev/null
           [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "com.docker.compose.oneoff"}}' ci-coordinator-oneoff)" = "true True" ] || { echo "the coordinator's one-off did not start as a running one-off" >&2; exit 1; }
           lookup() { bash -c 'set -euo pipefail; RUNTIME=docker; HERE=.; . ./lib.sh; containers_of "$@"' lookup "$@"; }
-          if ! { own_ids="$(lookup open-brain-canary coordinator)" && all_ids="$(lookup open-brain-canary coordinator --oneoffs)" && oneoff_id="$(docker ps -q --filter name=^ci-coordinator-oneoff$)"; }; then echo "a lookup of the canary's coordinators failed" >&2; exit 1; fi
-          { [ -z "$own_ids" ] && [ -n "$oneoff_id" ] && [ "$all_ids" = "$oneoff_id" ]; } || { echo "lib.sh's containers_of did not leave the coordinator's one-off out, and find it when asked for one-offs" >&2; exit 1; }
+          if ! { own_ids="$(lookup open-brain-canary coordinator)" && with_oneoffs="$(lookup open-brain-canary coordinator --oneoffs)" && oneoff_id="$(docker ps -q --filter name=^ci-coordinator-oneoff$)"; }; then echo "a lookup of the canary's coordinators failed" >&2; exit 1; fi
+          { [ -z "$own_ids" ] && [ -n "$oneoff_id" ] && [ "$with_oneoffs" = "$oneoff_id" ]; } || { echo "lib.sh's containers_of did not leave the coordinator's one-off out, and find it when asked for one-offs" >&2; exit 1; }
           # SMD-3155: --refresh, since a plain up now keeps the canary's database
           # and this one is to bring stable's new thought.
           rc=0; SERVER_BIND=0.0.0.0 ./canary.sh up --refresh > /tmp/canary-wrong.out 2>&1 || rc=$?

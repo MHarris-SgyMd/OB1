@@ -206,7 +206,7 @@ trap 'interrupted $?' INT TERM HUP
 first() { local all; all="$("$@")" || return 0; printf '%s\n' "${all%%$'\n'*}"; }
 # The canary's container for a service, by lib.sh's containers_of, as canary.sh's container_of finds it: never a
 # one-off `compose run`; unlike it, a stopped one too (a canary a failed up left stopped is still the canary). Its
-# state is lib.sh's status_of, and running.
+# state is read with lib.sh's status_of and running.
 box() { first containers_of "$CANARY" "$1" --all; }
 # NAME's value in a container's environment, or nothing. The environment goes through a pipe that keeps the one
 # name: nothing of it is printed but what the caller prints, and the callers print the commit stamp alone.

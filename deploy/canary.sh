@@ -662,8 +662,8 @@ for (const role of (await Bun.stdin.text()).split("\n").filter(Boolean)) {
 }
 GIT_SHA="${OB1_GIT_SHA:-$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo unknown)}"
 
-# A running container of a project's service, by compose's labels: its name,
-# or nothing. The service's own, never a `compose run` one-off (SMD-4738).
+# A running container of a project's service, by lib.sh's containers_of: its
+# name, or nothing. The service's own, never a `compose run` one-off (SMD-4738).
 container_of() {
   local id
   id="$(containers_of "$1" "$2" | head -n 1)"
@@ -1469,8 +1469,9 @@ fi
 # image step 4 built from this checkout, with the file as it is now; every
 # coordinator container of the canary's project goes first, stopped or not
 # and one-offs among them (one compose did not make, by hand, would collide
-# with the name; a one-off the stop above stopped is left no more). A start
-# that then fails says so itself, since an earlier advice silences the trap.
+# with the name; a one-off the stop above stopped would be left behind). A
+# start that then fails says so itself, since an earlier advice silences the
+# trap.
 read -ra named_passes <<<"$(printf '%s' "$PASSES_RAW" | tr ',' ' ')"
 CANARY_PASSES=""
 for pass in ${named_passes[@]+"${named_passes[@]}"}; do

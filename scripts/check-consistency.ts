@@ -2983,10 +2983,10 @@ function checkPublishedPorts() {
         project_where: "canary.sh and tier.sh call",
         is_project_name: "canary.sh and tier.sh call",
         config_quiet: "canary.sh and tier.sh call",
-        containers_of: "canary.sh and canary-upgrade.sh call (SMD-4738)",
-        services_of: "canary.sh calls (SMD-4738)",
-        status_of: "canary.sh and canary-upgrade.sh call (SMD-4738)",
-        running: "canary-upgrade.sh calls (SMD-4738)",
+        containers_of: "canary.sh and canary-upgrade.sh call",
+        services_of: "canary.sh calls",
+        status_of: "canary.sh and canary-upgrade.sh call",
+        running: "canary-upgrade.sh calls",
       };
       const libPath = join(ROOT, "deploy", "lib.sh");
       const LIB_FUNCTIONS = existsSync(libPath) ? [...readFileSync(libPath, "utf8").matchAll(/^[ \t]*(?:function[ \t]+([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*)[ \t]*\([ \t]*\))/gm)].map((m) => m[1] ?? m[2]) : [];
@@ -3008,7 +3008,7 @@ function checkPublishedPorts() {
         let at = 0, acc = "";
         for (const [n, l] of codeLines(raw)) {
           if (acc === "") at = n;
-          if (/\\$/.test(l)) { acc += `${l.slice(0, -1)} `; continue; }
+          if (l.endsWith("\\")) { acc +=`${l.slice(0, -1)} `; continue; }
           out.push([at, acc + l]);
           acc = "";
         }
@@ -3030,8 +3030,8 @@ function checkPublishedPorts() {
           if (/\bRUNTIME=["']?(?:docker|podman)\b/.test(l)) fail(`deploy/${script}:${n}`, `picks its runtime itself (sets RUNTIME to ${/podman/.test(l) ? "podman" : "docker"}), where lib.sh's pick_runtime is the one pick (SMD-4335)`);
         }
         for (const [n, l] of commandLines(raw)) {
-          if (/label=com\.docker\.compose\.service=/.test(l)) fail(`deploy/${script}:${n}`, `finds a service's containers by compose's labels itself, where lib.sh's containers_of is the lookup, and says whether it takes stopped and one-off (\`compose run\`) containers (SMD-4738)`);
-          if (/\b(?:canary_)?compose\b[^;&|]*?\sps\b/.test(l)) fail(`deploy/${script}:${n}`, `lists a service's containers through compose's own \`ps\`, which makes its own choice on one-offs (it takes them with -a), where lib.sh's containers_of is the lookup and says whether it takes stopped and one-off containers (SMD-4738)`);
+          if (/label=com\.docker\.compose\.service=/.test(l)) fail(`deploy/${script}:${n}`, `finds a service's containers by compose's labels itself, where lib.sh's containers_of is the lookup and says whether it takes stopped and one-off (\`compose run\`) containers (SMD-4738)`);
+          if (/\b(?:canary_)?compose\b[^;&|]*?\sps\b/.test(l)) fail(`deploy/${script}:${n}`, `lists a service's containers through compose's own \`ps\`, which makes its own choice on one-offs (it takes them with -a), where lib.sh's containers_of is the lookup and says whether it takes stopped and one-off (\`compose run\`) containers (SMD-4738)`);
         }
         for (const [i, l] of raw.entries()) {
           const f = definesLib(l);
@@ -3054,11 +3054,13 @@ function checkPublishedPorts() {
           // …and calls read_project on a code line: a read of the script's own, with no stub, would pass the rest.
           if (!lines.some(([, l]) => /\$\(read_project "\$/.test(l))) fail(`deploy/${script}`, `reads the stack's project with lib.sh's read_project (\`$(read_project "$FILE")\`) on no code line, so its project read is not the compose stub's (SMD-2873, SMD-4335)`);
           // canary.sh asks for no project's containers by label itself at all: a service's through containers_of, the
-          // services running through services_of (SMD-4738).
-          if (script === "canary.sh") for (const [n, l] of commandLines(raw)) if (/label=com\.docker\.compose\.project=/.test(l)) fail(`deploy/${script}:${n}`, `asks for a project's containers by compose's label itself, where lib.sh's containers_of and services_of are the lookups (SMD-4738)`);
-          // …and takes one-offs only where it stops or removes every coordinator: container_of, published_id and
-          // down's Postgres check want the service's own container, which a `compose run` is not (SMD-4738).
-          if (script === "canary.sh") for (const [n, l] of commandLines(raw)) if (/\bcontainers_of\b.*--oneoffs\b/.test(l) && !/\bcontainers_of "\$(?:CANARY|\{CANARY\})" coordinator\b/.test(l)) fail(`deploy/${script}:${n}`, `takes \`compose run\` one-offs (--oneoffs) for a lookup other than the coordinator's stop and removal, where the service's own container is the one meant (SMD-4738)`);
+          // services running through services_of; and it takes one-offs only where it stops or removes every
+          // coordinator: container_of, published_id and down's Postgres check want the service's own container, which
+          // a `compose run` is not (SMD-4738).
+          if (script === "canary.sh") for (const [n, l] of commandLines(raw)) {
+            if (/label=com\.docker\.compose\.project=/.test(l)) fail(`deploy/${script}:${n}`, `asks for a project's containers by compose's label itself, where lib.sh's containers_of and services_of are the lookups (SMD-4738)`);
+            if (/\bcontainers_of\b.*--oneoffs\b/.test(l) && !/\bcontainers_of "\$(?:CANARY|\{CANARY\})" coordinator\b/.test(l)) fail(`deploy/${script}:${n}`, `takes \`compose run\` one-offs (--oneoffs) for a lookup other than the coordinator's stop and removal, where the service's own container is the one meant (SMD-4738)`);
+          }
         }
         // Each allowed text, and the stub, is taken out of the code; the name must then be gone.
         for (const [n, l] of lines) if (ok.reduce((s, r) => s.replace(r, ""), l.split(stub).join("")).includes(name)) fail(`deploy/${script}:${n}`, `names ${name} outside the project read (${JSON.stringify(l.trim().slice(0, 80))}): the project follows the env file, and compose.yaml's name is the read's fallback alone (SMD-2873)`);

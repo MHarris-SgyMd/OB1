@@ -29,8 +29,8 @@
 #                           (running, exited, restarting…), or nothing.
 #   running ID              0 where that state is running.
 #
-# Past pick_runtime's two, each script keeps its own refusals and their exit
-# codes. These read the script's RUNTIME, and HERE, its deploy/ directory, and
+# Past pick_runtime's two and containers_of's one (a choice it does not know,
+# 2), each script keeps its own refusals and their exit codes. These read the script's RUNTIME, and HERE, its deploy/ directory, and
 # set RUNTIME alone. project_where reads the shell's COMPOSE_PROJECT_NAME, as
 # read_project's compose does: a script calls both before it unsets that.
 
@@ -86,21 +86,17 @@ config_quiet() {
 # which compose puts on each container `up` makes. A caller that must reach a
 # one-off too (a stop of every writer) says so with --oneoffs.
 containers_of() {
-  local project="$1" service="$2" all="" oneoffs=""
+  local project="$1" service="$2" all="" own="label=com.docker.compose.oneoff=False"
   shift 2
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=a ;;
-      --oneoffs) oneoffs=1 ;;
+      --oneoffs) own="" ;;
       *) echo "containers_of: no such choice: $1" >&2; return 2 ;;
     esac
     shift
   done
-  if [ -n "$oneoffs" ]; then
-    "$RUNTIME" ps "-${all}q" --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service"
-  else
-    "$RUNTIME" ps "-${all}q" --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service" --filter "label=com.docker.compose.oneoff=False"
-  fi
+  "$RUNTIME" ps "-${all}q" --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service" ${own:+--filter "$own"}
 }
 
 # The service of each running container of a project, one-offs among them: a
