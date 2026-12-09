@@ -243,10 +243,10 @@ export async function selfCheck(): Promise<number> {
       { command: "bun x.ts", dir: ".", ok: null, resumed: true },
     ];
     const ran = buildPrBody(body({ checks }), clean);
-    const section = ran.slice(ran.indexOf("### Checks the worker ran"));
-    ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(section) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(section) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(section), "each check: how it ended, the resume's marked, where it ran, and the command");
-    ok(/```\npassed/.test(section) && section.includes("CI runs them.") && !section.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
-    ok(section.includes("Those not marked (resume) ran before the resume, on the commit the review read.") && !buildPrBody(body({ checks: checks.filter((c) => !c.resumed) }), clean).includes("Those not marked"), "with a resume's checks beside them, the unmarked are said to predate it; alone, nothing is said");
+    const listed = ran.slice(ran.indexOf("### Checks the worker ran"));
+    ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(listed) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(listed) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(listed), "each check: how it ended, the resume's marked, where it ran, and the command");
+    ok(/```\npassed/.test(listed) && listed.includes("CI runs them.") && !listed.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
+    ok(listed.includes("Those not marked (resume) ran before the resume, on the commit the review read.") && !buildPrBody(body({ checks: checks.filter((c) => !c.resumed) }), clean).includes("Those not marked"), "with a resume's checks beside them, the unmarked are said to predate it; alone, nothing is said");
     const capped = buildPrBody(body({ checks, checksOmitted: 7 }), clean);
     ok(capped.includes("The latest 3 are listed; 7 earlier checks are left out._") && buildPrBody(body({ checks, checksOmitted: 1 }), clean).includes("1 earlier check is left out._"), "checks the cap left out are counted, so the list doesn't read as whole");
     const hidden = buildPrBody(body({ checks: [{ command: `bun a.ts wc_${"f".repeat(64)} \u202e${"x".repeat(400)}`, dir: "a\u200bb", ok: true, resumed: false }] }), clean);

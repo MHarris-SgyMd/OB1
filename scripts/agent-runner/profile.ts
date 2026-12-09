@@ -169,9 +169,10 @@ export function profileProblem(written: string, role: Role, p: SessionPaths, uid
 
 /**
  * The environment a session starts with, and nothing else: no credential, no SSH agent, Claude Code's temp directory
- * the session's own, Bun's transpiler cache and auto-install off, Bun, the runner's `node` link to it and git's own binary first on the PATH (the sandboxed shell is
- * no login shell, so the PATH stays as given), and the XDG directories inside the temp directory, so no tool reaches
- * for the maintainer's ~/.config and warns that the sandbox refused it.
+ * the session's own, Bun's transpiler cache and auto-install off, Bun, the runner's `node` link to it and git's own
+ * binary first on the PATH (the sandboxed shell is no login shell, so the PATH stays as given), and the XDG
+ * directories inside the temp directory, so no tool reaches for the maintainer's ~/.config and warns that the sandbox
+ * refused it.
  */
 export function sessionEnv(p: SessionPaths, user: string, baseUrl?: string): Record<string, string> {
   const env: Record<string, string> = {

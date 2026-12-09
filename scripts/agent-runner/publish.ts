@@ -68,7 +68,7 @@ export type PrBodyInput = {
   openFindings: string[];
   /** The directories whose base packages the runner installed before the worker started (run.ts). */
   installed: string[];
-  /** The checks the worker ran in its sandbox, as the runner read them from its calls (run.ts checksRan): each command is the worker's own text, its ending the runner's reading. The latest run.ts CHECKS_CAP. */
+  /** The checks the worker ran in its sandbox, as the runner read them from its calls (run.ts checksRan), the latest run.ts CHECKS_CAP: each command is the worker's own text, its ending the runner's reading. */
   checks: CheckRun[];
   /** How many earlier checks the cap left out. */
   checksOmitted: number;
@@ -211,7 +211,7 @@ function checksSection(checks: CheckRun[], omitted: number, scanSecrets: ScanSec
   return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them.${before}${earlier}_\n\n${fenced(lines)}`;
 }
 
-/** The facts section and the diff stat — the runner's own computed output, no model text (the diff stat still fenced, its file names being the branch's), and the checks the worker ran, fenced. */
+/** The facts section, the checks the worker ran and the diff stat — the runner's own computed output, with no model text but the worker's commands in the checks (fenced and scanned, checksSection) and the branch's file names in the diff stat (fenced). */
 function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   const parts: string[] = [];
   parts.push("## Agent runner — automated draft");

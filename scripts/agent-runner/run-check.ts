@@ -32,10 +32,10 @@ import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, LISTING
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
-/** A full SessionOutcome from a few fields; the rest are the empty defaults runSession would return. */
 /** A Bash call a stub session made: its command, and its result (an error, or none when `noResult`). */
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
 
+/** A full SessionOutcome from a few fields; the rest are the empty defaults runSession would return. */
 function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turns?: number | null; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[] }): SessionOutcome {
   const ended = p.ended ?? "result";
   const init: InitSummary | null = p.sessionId === null
@@ -88,13 +88,13 @@ export async function selfCheck(): Promise<number> {
     };
     writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
 
-    /** A fresh bare repository with one base commit on main (README.md, and any `seed` files), and that commit's sha. */
-    /** The base's install files every fresh repository carries, unless `bare` is asked: the workflow, naming one directory, and that directory's package files (SMD-4973). */
+    /** The base's install files every fresh repository carries, unless `noInstall` is asked: the workflow, naming one directory, and that directory's package files (SMD-4973). */
     const INSTALL_SEED: Record<string, string> = {
       [WORKFLOW]: "jobs:\n  checks:\n    steps:\n      - name: Install the package's pinned packages\n        working-directory: pkg\n        run: bun install --frozen-lockfile\n",
       "pkg/package.json": "{}\n",
       "pkg/bun.lock": "{}\n",
     };
+    /** A fresh bare repository with one base commit on main (README.md, INSTALL_SEED unless `noInstall`, and any `seed` files), and that commit's sha. */
     const freshRepo = (seed: Record<string, string> = {}, opts: { noInstall?: boolean } = {}): { bare: string; base: string } => {
       const id = `r${seq++}`;
       const bare = join(fixture, `${id}.git`);
@@ -1097,7 +1097,7 @@ export async function selfCheck(): Promise<number> {
       ok(thrown.result.outcome === "env-failure" && note(thrown.record, "the install in pkg didn't run to an exit: spawn ENOENT"), "an install that throws");
     });
 
-    await section("a base whose install the runner can't read installs nothing and is an environment failure (SMD-4973)", async () => {
+    await section("a base with no workflow, or one naming a directory without a lockfile, installs nothing and is an environment failure (SMD-4973)", async () => {
       const scenario = (repo: { bare: string; base: string }) => runScenario({ repo, worker: { first: { act: commitAndBundle("x\n"), report: WORKED, cost: 1 } }, review: { report: "unused" } });
       const none = await scenario(freshRepo({}, { noInstall: true }));
       ok(none.result.outcome === "env-failure" && none.installs.length === 0 && none.record.sessions.length === 0, "a base with no workflow: no install, no session");
@@ -1133,7 +1133,7 @@ export async function selfCheck(): Promise<number> {
       ok(checksRan(bash([{ command: "cd pkg" }, { command: "bun a.ts" }]), `${root}/`, false)[0]?.dir === "pkg", "a root given with a trailing slash is the same root");
     });
 
-    await section("the latest checks of both worker runs are handed on, the resume's marked, and how many the cap left out (SMD-4973)", async () => {
+    await section("the latest checks of the first run and a resume taken are handed on, the resume's marked, and how many the cap left out (SMD-4973)", async () => {
       const many: BashCall[] = Array.from({ length: CHECKS_CAP + 5 }, (_, i) => ({ command: `bun suite-${i}.ts` }));
       const { result } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, bash: [{ command: "cd pkg" }, { command: "bunx tsc --noEmit" }] }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3, bash: many } },
@@ -1168,7 +1168,7 @@ export async function selfCheck(): Promise<number> {
       ok(!nested.ok && /no working directory/.test(nested.problem), "a working-directory under env: is not the step's own");
       const borrowed = installDirs(wf(step(["run: bun install --frozen-lockfile"]) + step(["working-directory: a", "run: bun test.ts"])));
       ok(!borrowed.ok && /no working directory/.test(borrowed.problem), "a step without a working directory doesn't take the next step's");
-      const byDefault = installDirs(`jobs:\n  a:\n    defaults:\n      run:\n        working-directory: j\n    steps:\n      - run: bun install --frozen-lockfile\n  b:\n    steps:\n      - run: bun install --frozen-lockfile\n`.replace("jobs:", "defaults:\n  run:\n    working-directory: w\njobs:"));
+      const byDefault = installDirs(`defaults:\n  run:\n    working-directory: w\njobs:\n  a:\n    defaults:\n      run:\n        working-directory: j\n    steps:\n      - run: bun install --frozen-lockfile\n  b:\n    steps:\n      - run: bun install --frozen-lockfile\n`);
       ok(byDefault.ok && byDefault.dirs.join() === "j,w", "with no directory of its own, a step takes its job's default, else the workflow's, as Actions does");
       const prose = installDirs(`# a comment saying bun install --frozen-lockfile\n${wf(step(["name: Run bun install here", "working-directory: a", "run: bun install --frozen-lockfile"]) + step(["run: bun ci-check.ts", "working-directory: a"]) + step(["run: bun scripts/i18n.ts"]))}`);
       ok(prose.ok && prose.dirs.join() === "a", "a comment, a step's name, and a script named like a subcommand (ci-check.ts, i18n.ts) are not read as installs");
@@ -1222,9 +1222,7 @@ export async function selfCheck(): Promise<number> {
       const make = (files: Record<string, string>) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), t); } };
       make({ [WORKFLOW]: `jobs:\n  a:\n    steps:\n${["a", "b", "c"].map((d) => `      - working-directory: ${d}\n        run: bun install --frozen-lockfile\n`).join("")}`, "a/package.json": "{}", "a/bun.lock": "{}", "b/package.json": "{}", "b/bun.lock": "{}", "c/package.json": "{}", "c/bun.lock": "{}", "real/package.json": "{}", "real/bun.lock": "{}" });
       ok(dirProblem(root, "a") === null, "a directory with its package.json and bun.lock passes");
-      mkdirSync(join(root, "e"));
-      writeFileSync(join(root, "e", "package.json"), "{}");
-      writeFileSync(join(root, "e", "bun.lock"), "{}");
+      make({ "e/package.json": "{}", "e/bun.lock": "{}" });
       symlinkSync(join(root, "real"), join(root, "e", "node_modules"));
       ok(dirProblem(root, "e")?.includes("already holds a node_modules") === true, "a directory whose base holds a node_modules (a link above all) is refused: the install would write through it");
       symlinkSync(join(root, "real"), join(root, "linked"));

@@ -17,11 +17,10 @@
  * installs nothing, so a worker's edit to a lockfile reaches no install. Lifecycle scripts are off, so the install only
  * writes files: no package's script and no script of the base's package.json runs outside the sandbox. Measured on
  * main at 8fe55dc9 (Bun 1.4.3), the scripts change no `node_modules` of the ten directories it installs besides
- * compat/supabase-sql (gone from main since OB1 PR 1000). They would have run only
- * the dashboard's `prepare` (`svelte-kit sync`, which its `check` runs itself) and onnxruntime-node's postinstall
- * (evals, jev), which Bun blocks anyway as untrusted. The clonefile backend gives each file its own copy-on-write copy
- * (a link count of 1 measured). So a sandboxed command that writes into `node_modules` changes the clone alone, never
- * the cache.
+ * compat/supabase-sql (gone from main since OB1 PR 1000). They would have run only the dashboard's `prepare`
+ * (`svelte-kit sync`, which its `check` runs itself) and onnxruntime-node's postinstall (evals, jev), which Bun blocks
+ * anyway as untrusted. The clonefile backend gives each file its own copy-on-write copy (a link count of 1 measured).
+ * So a sandboxed command that writes into `node_modules` changes the clone alone, never the cache.
  *
  * Pure over an injected install (InstallRun) and the clock, so it runs on fixtures; bunInstaller is the one real spawn.
  */
@@ -144,10 +143,9 @@ export function installDirs(workflow: string): { ok: true; dirs: string[] } | { 
       // A shell other than bash could run the command anywhere (`bash -c 'cd x; {0}'`), the step's own or a default.
       const shell = step.shell ?? defaultRun(job, "shell") ?? defaultRun(doc, "shell");
       if (shell !== undefined && shell !== null && shell !== "bash") return { ok: false, problem: `${where} runs bun install under a shell of its own (${oneLine(String(shell), 60)}), which the runner doesn't read` };
-      const named = step["working-directory"] ?? defaultRun(job, "working-directory") ?? defaultRun(doc, "working-directory");
-      if (named === undefined || named === null) return { ok: false, problem: `${where} runs bun install with no working directory` };
-      if (typeof named !== "string") return { ok: false, problem: `${where} installs in a working directory that isn't text` };
-      const dir = named;
+      const dir = step["working-directory"] ?? defaultRun(job, "working-directory") ?? defaultRun(doc, "working-directory");
+      if (dir === undefined || dir === null) return { ok: false, problem: `${where} runs bun install with no working directory` };
+      if (typeof dir !== "string") return { ok: false, problem: `${where} installs in a working directory that isn't text` };
       if (!DIR.test(dir) || dir.split("/").some((s) => s === "." || s === ".." || s === ".git" || s === "node_modules")) return { ok: false, problem: `${where} installs in ${oneLine(dir, 80)}, which isn't a plain relative path` };
       if (!dirs.includes(dir)) dirs.push(dir);
     }
@@ -169,7 +167,7 @@ function walkProblem(clone: string, path: string, what: string): string | null {
   return null;
 }
 
-/** The reason `dir` can't be installed in the clone, or null: every segment a real directory (no link on the way), holding a regular package.json and bun.lock. */
+/** The reason `dir` can't be installed in the clone, or null: every segment a real directory (no link on the way), holding a regular package.json and bun.lock, and no node_modules of the base's, which the install would write through. */
 export function dirProblem(clone: string, dir: string): string | null {
   const walked = walkProblem(clone, dir, dir);
   if (walked) return walked;
@@ -188,6 +186,7 @@ export function dirProblem(clone: string, dir: string): string | null {
 function readWorkflow(clone: string): { ok: true; text: string } | { ok: false; problem: string } {
   const path = join(clone, WORKFLOW);
   let found;
+  // A path through a file throws (ENOTDIR): walkProblem, next, says which part isn't a directory.
   try { found = lstatSync(path, { throwIfNoEntry: false }); } catch { found = null; }
   if (found === undefined) return { ok: false, problem: `the base has no ${WORKFLOW}` };
   const walked = walkProblem(clone, WORKFLOW, `the base's ${WORKFLOW}`);
@@ -258,7 +257,7 @@ async function readTail(stream: ReadableStream<Uint8Array>, tail: { text: string
  * The real install: `bun` (the runner's own binary) with INSTALL_ARGS in `dir`, its environment the runner's making
  * (Bun's directory and the system's on the PATH, an empty home and the cache under the runner's state directory), stdin
  * closed. It stays in the runner's process group, so whatever ends the runner (a signal to its group, launchd's
- * bootout) ends the install with it. At its time limit it and the processes under it then are killed (SIGKILL), and it is
+ * bootout) ends the install with it. At its time limit it is killed (SIGKILL) with the processes then under it, and it is
  * said to have timed out only if it hadn't exited by then. Its output is kept as a tail of OUTPUT_KEEP characters and
  * read for at most PIPE_GRACE_MS after it exits, so a process it left holding the output can't keep the run waiting.
  */

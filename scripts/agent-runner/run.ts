@@ -170,6 +170,7 @@ export const CHECKS_CAP = 50;
 export const OUTSIDE_CLONE = "(outside the clone)";
 /** A check's directory when the runner can't tell it (`cd ~`, `cd -`, a variable). */
 export const UNKNOWN_DIR = "(unknown)";
+/** A Bash call counted as a check: `bun` or `bunx` as its first word. */
 const CHECK_COMMAND = /^(?:bunx|bun)(?:\s|$)/;
 /** `cd` and one argument, quoted or not, as the guard takes it. */
 const CD_COMMAND = /^cd\s+(?:'([^']*)'|"([^"]*)"|(\S+))$/;
