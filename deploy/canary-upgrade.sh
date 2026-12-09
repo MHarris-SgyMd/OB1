@@ -204,13 +204,10 @@ trap 'interrupted $?' INT TERM HUP
 # The first line of what a command prints, or nothing where it fails. Read whole, then cut: under pipefail a `head`
 # that stops early can fail the pipe that feeds it.
 first() { local all; all="$("$@")" || return 0; printf '%s\n' "${all%%$'\n'*}"; }
-# The canary's container for a service, by the two labels canary.sh's container_of filters on; unlike it, a stopped
-# one too (a canary a failed up left stopped is still the canary), and never a one-off `compose run`, which carries
-# the same two (Compose v2 labels it oneoff=True).
-box() { first "$RUNTIME" ps -aq --filter "label=com.docker.compose.project=$CANARY" --filter "label=com.docker.compose.service=$1" --filter "label=com.docker.compose.oneoff=False"; }
-# docker calls a container between two restarts Running too: its status is asked, as canary.sh asks it.
-status_of() { [ -z "$1" ] || "$RUNTIME" inspect --format '{{.State.Status}}' "$1" 2>/dev/null || true; }
-running() { [ "$(status_of "$1")" = running ]; }
+# The canary's container for a service, by lib.sh's containers_of, as canary.sh's container_of finds it: never a
+# one-off `compose run`; unlike it, a stopped one too (a canary a failed up left stopped is still the canary). Its
+# state is lib.sh's status_of, and running.
+box() { first containers_of "$CANARY" "$1" --all; }
 # NAME's value in a container's environment, or nothing. The environment goes through a pipe that keeps the one
 # name: nothing of it is printed but what the caller prints, and the callers print the commit stamp alone.
 environment() { "$RUNTIME" inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n "s/^$2=//p"; }
