@@ -80,8 +80,7 @@
 # growing to that. The job passes, and its list is written and taken as
 # before. It is what a walk of the whole checkout leaves, as the image builds'
 # was until PR 3c-3. Said of a job that watches, whatever became of its watch,
-# and of no other: one that greps the tree (compat-shim) lists every folder by
-# design, and is judged by no list. The list step's summary line says how many
+# and of no other. The list step's summary line says how many
 # of the tracked folders a list holds, for any job: a list that grows by less
 # than all of them draws no warning.
 #

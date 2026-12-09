@@ -20,14 +20,14 @@
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { answerCode, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
+import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 
@@ -764,7 +764,7 @@ export async function selfCheck(): Promise<number> {
     await section("a branch over the runner's bounds is a work failure before any diff is taken, written or reviewed (SMD-4635)", async () => {
       const bigCalls: GitCall[] = [];
       const big = await runScenario({ worker: { first: { act: commitFileAndBundle("big.txt", "a".repeat(FILE_CAP + 1)), report: WORKED } }, review: { report: "unused" }, wrapGit: spying(bigCalls) });
-      ok(refusedBeforeDiff(big) && big.record.bound === "file" && note(big.record, "over the runner's bounds") && note(big.record, `adds or changes a file over ${FILE_CAP} bytes: big.txt (${FILE_CAP + 1} bytes)`), "a commit adding a file over the gate's 1 MB is refused: no review session, no diff kept, no gate, the bound recorded as `file`");
+      ok(refusedBeforeDiff(big) && big.record.bound === "file" && note(big.record, "over the runner's bounds") && note(big.record, `adds or changes a file over ${FILE_CAP} bytes beyond the base's: big.txt (${FILE_CAP + 1} bytes, and no regular file over ${FILE_CAP} bytes at that path on the base)`), "a commit adding a file over the gate's 1 MB is refused: no review session, no diff kept, no gate, the bound recorded as `file`");
       ok(!askedDiffOrPatch(bigCalls), "and git is never asked for a diff or a patch of it");
       const overCalls: GitCall[] = [];
       const half = "b\n".repeat(300_000);
@@ -781,13 +781,13 @@ export async function selfCheck(): Promise<number> {
       const t = performance.now();
       const r = await runScenario({ worker: { first: { act: (ctx) => { bomb(ctx); bundleBytes = Bun.file(ctx.bundlePath).size; }, report: WORKED } }, review: { report: "unused" }, wrapGit: spying(calls) });
       const ms = Math.round(performance.now() - t);
-      ok(bundleBytes < 512 * 1024 && refusedBeforeDiff(r) && note(r.record, "bomb.txt (33554432 bytes)"), `a ${bundleBytes}-byte bundle whose commit holds 32 MiB is refused before any diff, review or gate`);
+      ok(bundleBytes < 512 * 1024 && refusedBeforeDiff(r) && note(r.record, "bomb.txt (33554432 bytes, and no regular file over"), `a ${bundleBytes}-byte bundle whose commit holds 32 MiB is refused before any diff, review or gate`);
       ok(!askedDiffOrPatch(calls), `with no diff or patch of it asked of git (the whole run took ${ms} ms)`);
     });
 
     await section("what a commit in the middle of the branch holds is bounded too: the gate reads every commit (SMD-4573, SMD-4635)", async () => {
       const middle = await runScenario({ worker: { first: { act: commitsAndBundle([{ "big.txt": "c".repeat(2 * FILE_CAP) }, { "big.txt": null, "f.txt": "the thing changed\n" }]), report: WORKED } }, review: { report: "unused" } });
-      ok(refusedBeforeDiff(middle) && middle.record.bound === "file" && note(middle.record, "big.txt (2000000 bytes)"), "a file over 1 MB that one commit adds and the next removes is refused, though the net diff is small");
+      ok(refusedBeforeDiff(middle) && middle.record.bound === "file" && note(middle.record, "big.txt (2000000 bytes, and no regular file over"), "a file over 1 MB that one commit adds and the next removes is refused, though the net diff is small");
       const many = await runScenario({ worker: { first: { act: commitsAndBundle(Array.from({ length: COMMITS_CAP + 1 }, (_, i) => ({ "f.txt": `v${i}\n` }))), report: WORKED } }, review: { report: "unused" } });
       ok(refusedBeforeDiff(many) && many.record.bound === "commits" && note(many.record, `more than ${COMMITS_CAP} commits`), `a branch of ${COMMITS_CAP + 1} commits is refused`);
       const longMsg = await runScenario({ worker: { first: { act: commitsAndBundle([{ "f.txt": "the thing changed\n" }], `[core] work (SMD-9)\n\n${"m".repeat(COMMIT_OBJECT_CAP)}`), report: WORKED } }, review: { report: "unused" } });
@@ -818,6 +818,20 @@ export async function selfCheck(): Promise<number> {
         review: { report: "unused" },
       });
       ok(refusedBeforeDiff(merged) && merged.record.bound === "parents" && note(merged.record, "2 parents, not one"), "a merge commit is refused, the bound recorded as `parents` (the gate refuses one too)");
+    });
+
+    await section("a run whose worker edits a text file the base holds over 1 MB passes the bounds, the review and the gate (SMD-4967)", async () => {
+      // The ticket's failure, whole: SMD-3330's worker edited scripts/check-consistency.ts (1.3 MB on main), and the run
+      // ended at the bounds. Here a 1.2 MB suite of lines on the base, and a worker that edits one line of it.
+      const suite = "a line of the suite\n".repeat(60_000);
+      const repo = freshRepo({ "suite.ts": suite });
+      const edit = (ctx: ActCtx): void => {
+        writeFileSync(join(ctx.root, "suite.ts"), suite.replace("a line of the suite\n", "an edited line of the suite\n"));
+        git(["-C", ctx.root, "add", "suite.ts"]);
+        commitAndBundle("the thing changed\n")(ctx);
+      };
+      const r = await runScenario({ repo, worker: { first: { act: edit, report: WORKED } }, review: { report: "No issues found." } });
+      ok(r.record.bound == null && r.result.gatePassed === true && readFileSync(diffFile(r.dir), "utf8").includes("+an edited line of the suite"), `the edit passes the bounds and the gate, its diff kept${r.result.gatePassed ? "" : `: ${r.record.notes.join(" | ")} ${r.record.gate?.failed.join(", ") ?? ""}`}`);
     });
 
     await section("a branch within the bounds passes them: a base's own big file, untouched, is no file the branch changes (SMD-4635)", async () => {
@@ -870,7 +884,7 @@ export async function selfCheck(): Promise<number> {
         review: { report: "Finding: do X." },
       });
       ok(/^[0-9a-f]{40}$/.test(preResume) && record.head === preResume && result.publishable?.head === preResume, "the pre-resume commit is the one gated and handed on");
-      ok(note(record, "resume's branch is over the runner's bounds (a file over") && note(record, `big.txt (${FILE_CAP + 1} bytes)`) && !note(record, "unusable"), "a note says the resume's branch was over the bounds, which bound and which file, in full, and not that its bundle was unusable");
+      ok(note(record, "resume's branch is over the runner's bounds (a file over") && note(record, `big.txt (${FILE_CAP + 1} bytes, and no regular file over`) && !note(record, "unusable"), "a note says the resume's branch was over the bounds, which bound and which file, in full, and not that its bundle was unusable");
       ok(!readFileSync(diffFile(dir), "utf8").includes("big.txt") && JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]), "the kept diff is the reviewed commit's, and its findings stay open");
       // Each file under 1 MB, the diff over the size cap: the pre-check passes it, and the bounded diff refuses it.
       let reviewed = "";
@@ -906,8 +920,7 @@ export async function selfCheck(): Promise<number> {
       git(["-C", work, "push", "-q", "origin", `${newMain}:refs/heads/main`]);
       const ahead = git(["-C", bare, "rev-list", `${newMain}..${small}`]).stdout.trim();
       ok(ahead === small && sizeProblem(git, bare, newMain, small) === null, "a branch started before main changed its big file is read against its own parent, not the new base: within the bounds");
-      const changed = sizeProblem(git, bare, base, newMain);
-      ok(changed?.bound === "file" && /adds or changes a file over/.test(changed.problem), "a commit that changes the big file is refused");
+      ok(sizeProblem(git, bare, base, newMain) === null, "a commit that edits the base's own big file, as text and no bigger, is within the bounds (SMD-4967)");
       const exact = boundedDiff(git, bare, base, small, Buffer.byteLength(git(["-C", bare, "diff", "--text", "--no-ext-diff", "--no-textconv", base, small]).stdout));
       ok(exact.ok && exact.text.includes("s.txt"), "a diff of exactly the cap is taken whole");
       const pastCap = boundedDiff(git, bare, base, small, 10);
@@ -921,7 +934,10 @@ export async function selfCheck(): Promise<number> {
       ok(tooMany?.bound === "tree" && /lists more than/.test(tooMany.problem), "a branch commit's tree listing past its cap is a bound the branch is over (`tree`), not the runner's failed read");
       // The commit the branch started from (main's) is no worker's: its listing past the cap is the runner's to see to.
       const baseTooMany = sizeProblem(listedPast(base), bare, base, small);
-      ok(baseTooMany?.bound === "unread" && /the commit the branch started from, lists more than/.test(baseTooMany.problem), "the base's own tree listing past its cap is the runner's failed read, not a bound the worker's branch is over");
+      ok(baseTooMany?.bound === "unread" && /the base's tree \([0-9a-f]+\) lists more than/.test(baseTooMany.problem), "the base's own tree listing past its cap is the runner's failed read, not a bound the worker's branch is over, and is named as the base's");
+      // The commit a branch started from, when it isn't the base (an older main), is no worker's either, and is named so.
+      const startTooMany = sizeProblem(listedPast(base), bare, newMain, small);
+      ok(startTooMany?.bound === "unread" && /the tree of the commit the branch started from \([0-9a-f]+\) lists more than/.test(startTooMany.problem), "the tree of the commit a branch started from, when not the base, past its cap is the runner's failed read, named as that commit's");
       // Only a commit's parents can run the commit listing past its cap (at most 101 commits are listed): an octopus.
       const octopus: RunDeps["git"] = (args, opts) => (args.includes("rev-list") ? pastListingCap(opts) : git(args, opts));
       const manyParents = sizeProblem(octopus, bare, base, small);
@@ -982,38 +998,126 @@ export async function selfCheck(): Promise<number> {
       git(["-C", work, "push", "-q", "origin", `${named}:refs/heads/b4`]);
       const shownName = sizeProblem(git, bare, base, named)?.problem ?? "";
       ok(shownName.includes("evil.txt") && !/[\u001b\u0007\u202e]/.test(shownName), "a file name with an escape sequence and a bidi override is shown printable");
-      // A mode change alone: the gate's diff-tree lists it and reads its blob, so a base file over 1 MB made executable is refused.
+      // A mode change alone: the gate's diff-tree lists it and reads its blob, so it is counted; a base file over 1 MB made
+      // executable is still the base's own file, its size unchanged (SMD-4967).
       git(["-C", work, "switch", "-q", "--detach", base]);
       git(["-C", work, "update-index", "--chmod=+x", "large.txt"]);
       git(["-C", work, "commit", "-q", "-m", "mode"]);
       const moded = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
       git(["-C", work, "push", "-q", "origin", `${moded}:refs/heads/b5`]);
-      const modeOnly = sizeProblem(git, bare, base, moded);
-      ok(modeOnly?.bound === "file" && /large\.txt \(2000000 bytes\)/.test(modeOnly.problem), "a base file over 1 MB whose mode alone changes is refused, as the gate would refuse it");
+      ok(sizeProblem(git, bare, base, moded) === null, "a base file over 1 MB whose mode alone changes is within the bounds, as the gate passes it (SMD-4967)");
+      // The per-file cap holds the base's own big file to its bound, measured against the base, not each commit's parent;
+      // a file over 1 MB the base doesn't hold at that path, or held under 1 MB, is refused (SMD-4967).
+      const large = "L".repeat(2 * FILE_CAP);
+      const tipOf = (...steps: Record<string, string>[]): string => {
+        git(["-C", work, "switch", "-q", "--detach", base]);
+        let t = base;
+        for (const s of steps) t = commit(s);
+        git(["-C", work, "push", "-q", "origin", `+${t}:refs/heads/b6`]);
+        return t;
+      };
+      ok(sizeProblem(git, bare, base, tipOf({ "large.txt": large + "x".repeat(GROWTH_CAP) })) === null, `the base's big file grown by exactly ${GROWTH_CAP} bytes is within the bounds`);
+      const grown = sizeProblem(git, bare, base, tipOf({ "large.txt": large + "x".repeat(GROWTH_CAP + 1) }));
+      ok(grown?.bound === "file" && grown.problem.includes(`large.txt (${2 * FILE_CAP + GROWTH_CAP + 1} bytes, ${2 * FILE_CAP} on the base: grown more than ${GROWTH_CAP})`), "grown by a byte more, it is refused, its sizes and the rule named");
+      const stepped = sizeProblem(git, bare, base, tipOf({ "large.txt": large + "x".repeat(200_000) }, { "large.txt": large + "x".repeat(400_000) }));
+      ok(stepped?.bound === "file" && stepped.problem.includes("grown more than"), "two commits each growing it 200 KB are refused: growth is measured against the base");
+      const copied = sizeProblem(git, bare, base, tipOf({ "copy.txt": large }));
+      ok(copied?.bound === "file" && copied.problem.includes(`copy.txt (${2 * FILE_CAP} bytes, and no regular file over ${FILE_CAP} bytes at that path on the base)`), "the base's big file copied to a new path is refused");
+      const midTip = tipOf({ "mid.txt": "m".repeat(900_000) }, { "mid.txt": "m".repeat(FILE_CAP + 1) });
+      const midBase = git(["-C", bare, "rev-parse", `${midTip}^`]).stdout.trim();
+      const pushedOver = sizeProblem(git, bare, midBase, midTip);
+      ok(pushedOver?.bound === "file" && pushedOver.problem.includes(`mid.txt (${FILE_CAP + 1} bytes, 900000 on the base: pushed over ${FILE_CAP})`), "a file the base holds under 1 MB, pushed over it, is refused");
+      // The base's big file turned into a symlink whose target is its own 2 MB blob: not a regular file in the branch.
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      const bigId = git(["-C", work, "rev-parse", `${base}:large.txt`]).stdout.trim();
+      git(["-C", work, "update-index", "--cacheinfo", `120000,${bigId},large.txt`]);
+      git(["-C", work, "commit", "-q", "-m", "link"]);
+      const linkTip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", work, "push", "-q", "origin", `+${linkTip}:refs/heads/b6`]);
+      const linked = sizeProblem(git, bare, base, linkTip);
+      ok(linked?.bound === "file" && linked.problem.includes(`large.txt (${2 * FILE_CAP} bytes, mode 120000: not a regular file, ${2 * FILE_CAP} on the base)`), "the base's big file made a symlink of 2 MB is refused as no regular file, its base size named");
+      // Two paths whose bytes aren't UTF-8 read as one name: keyed by it, one would hide the other from every bound here,
+      // whichever sorts first. Refused as the branch's, the bound `names` (SMD-4967).
+      for (const [a, b] of [["\xfe", "\xff"], ["\xff", "\xfe"]]) {
+        git(["-C", work, "switch", "-q", "--detach", base]);
+        const blobA = git(["-C", work, "hash-object", "-w", "--stdin"], { stdin: "small\n" }).stdout.trim();
+        const blobB = git(["-C", work, "hash-object", "-w", "--stdin"], { stdin: "z".repeat(3 * FILE_CAP) }).stdout.trim();
+        const tree = git(["-C", work, "write-tree"]).stdout.trim();
+        const listing = git(["-C", work, "ls-tree", "-z", tree]).stdout;
+        const twinTree = Bun.spawnSync([GIT, "-C", work, "mktree", "-z"], { stdin: Buffer.concat([Buffer.from(listing, "latin1"), Buffer.from(`100644 blob ${blobA}\tt${a}.txt\x00100644 blob ${blobB}\tt${b}.txt\x00`, "latin1")]), stdout: "pipe", env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" } }).stdout.toString().trim();
+        const twinTip = git(["-C", work, "commit-tree", twinTree, "-p", base, "-m", "twins"]).stdout.trim();
+        git(["-C", work, "push", "-q", "origin", `+${twinTip}:refs/heads/b7`]);
+        const twins = sizeProblem(git, bare, base, twinTip);
+        ok(twins?.bound === "names" && /holds two paths that read as one name/.test(twins.problem), `two paths that read as one name are refused, the 3 MB one sorting ${b === "\xfe" ? "first" : "last"}`);
+      }
       // Each tree is listed once: the parent's is the last commit's, kept for it, and no older one is held.
       let listings = 0;
       const listing: RunDeps["git"] = (args, opts) => { if (args.includes("ls-tree")) listings++; return git(args, opts); };
       ok(sizeProblem(listing, bare, base, wider) === null && listings === 3, `a branch of two commits lists three trees, its base's and each commit's once (${listings})`);
     });
 
+    /** The blobs' bound as the self-check holds it, rather than write BLOBS_CAP's hundreds of megabytes (SMD-4967). */
+    const SMALL_BLOBS_CAP = 64 * 1024 * 1024;
     await section("the blobs the gate reads whole are bounded too: small patches over many big files (SMD-4635)", async () => {
       // 15 files of about 1 MB, then edits of one line in each, commit after commit: each edit is a new blob the gate
-      // reads whole (gate.ts readBlob), though its patch is a few lines.
+      // reads whole (gate.ts checkDiff nulIn), though its patch is a few lines. Held at 64 MiB, not BLOBS_CAP's
+      // 256 MiB, to keep the fixture small: the bound is the same code.
       const { bare, base } = freshRepo();
       const work = join(fixture, `blobs-${seq++}`);
       git(["clone", "-q", bare, work]);
       const line = `${"b".repeat(989)}\n`;
       const names = Array.from({ length: 15 }, (_, i) => `big${i}.txt`);
       let tip = "";
-      for (let round = 0; round * names.length * 990_000 <= BLOBS_CAP; round++) {
+      for (let round = 0; round * names.length * 990_000 <= SMALL_BLOBS_CAP; round++) {
         for (const name of names) writeFileSync(join(work, name), `${round} ${name}\n${line.repeat(989)}`);
         git(["-C", work, "add", "-A"]);
         git(["-C", work, "commit", "-q", "-m", `round ${round}`]);
         tip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
       }
       git(["-C", work, "push", "-q", "origin", `${tip}:refs/heads/blobs`]);
-      const many = sizeProblem(git, bare, base, tip);
-      ok(many?.bound === "blobs" && /come to more than 67108864 bytes/.test(many.problem), "commits whose patches are small but whose new blobs pass 64 MiB in all are refused");
+      const many = sizeProblem(git, bare, base, tip, SMALL_BLOBS_CAP);
+      ok(many?.bound === "blobs" && many.problem.includes(`come to more than ${SMALL_BLOBS_CAP} bytes`), "commits whose patches are small but whose new blobs pass the cap in all are refused");
+      ok(sizeProblem(git, bare, base, tip) === null, "and the same branch is within BLOBS_CAP itself, the cap a run uses");
+    });
+
+    await section("edits of the base's own big file count among the blobs the gate reads whole (SMD-4967)", async () => {
+      // A 4 MB text file of lines on the base (db/test-live.ts is 3.6 MB), edited a line at a time, commit after commit:
+      // each version is within the per-file cap, and each is a new blob the gate reads whole for a NUL.
+      const { bare, base } = freshRepo({ "suite.ts": "a line of the suite\n".repeat(200_000) });
+      const work = join(fixture, `bigedits-${seq++}`);
+      git(["clone", "-q", bare, work]);
+      let tip = "";
+      for (let round = 0; round * 4_000_000 <= SMALL_BLOBS_CAP / 4; round++) {
+        appendFileSync(join(work, "suite.ts"), `round ${round}\n`);
+        git(["-C", work, "commit", "-q", "-am", `round ${round}`]);
+        tip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      }
+      git(["-C", work, "push", "-q", "origin", `${tip}:refs/heads/bigedits`]);
+      const first = git(["-C", bare, "rev-list", "--reverse", `${base}..${tip}`]).stdout.split("\n")[0];
+      ok(sizeProblem(git, bare, base, first, SMALL_BLOBS_CAP / 4) === null, "one edit of the base's 4 MB file is within the bounds");
+      const edits = sizeProblem(git, bare, base, tip, SMALL_BLOBS_CAP / 4);
+      ok(edits?.bound === "blobs" && edits.problem.includes(`come to more than ${SMALL_BLOBS_CAP / 4} bytes`), "edits of it whose versions pass the cap in all are refused as the blobs' bound");
+      // The cap a run uses, against the repo's biggest file (db/test-live.ts, 3,636,962 bytes on 2026-12-08): 60 versions
+      // of it, grown by the whole growth bound, fit, past a run's worker (one to three commits) and the most commits one
+      // merged PR made to the four big files (13).
+      ok(60 * (3_636_962 + GROWTH_CAP) <= BLOBS_CAP, "BLOBS_CAP holds 60 versions of db/test-live.ts grown by the whole bound");
+      // A run's call, with no cap passed, is held to BLOBS_CAP: 300 small new files whose listed sizes a stub git raises
+      // to 990,000 bytes each (297 MB in all, each under the per-file cap), so no fixture of that size is written.
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      for (let i = 0; i < 300; i++) writeFileSync(join(work, `t${i}.txt`), `${i}\n`);
+      git(["-C", work, "add", "-A"]);
+      git(["-C", work, "commit", "-q", "-m", "many"]);
+      const many = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", work, "push", "-q", "origin", `${many}:refs/heads/many`]);
+      const swollen: RunDeps["git"] = (args, opts) => {
+        const r = git(args, opts);
+        if (!(args.includes("ls-tree") && args.includes(many))) return r;
+        return { ...r, stdout: r.stdout.split("\0").map((e) => e.replace(/^(100644 blob [0-9a-f]+ +)\d+(\tt\d+\.txt)$/, "$1990000$2")).join("\0") };
+      };
+      const atRun = sizeProblem(swollen, bare, base, many);
+      ok(atRun?.bound === "blobs" && atRun.problem.includes(`come to more than ${BLOBS_CAP} bytes`) && sizeProblem(swollen, bare, base, many, 2 * BLOBS_CAP) === null, "a run's call, with no cap passed, refuses blobs past BLOBS_CAP, and a cap passed is the one held");
+      // A cap that is no positive number would switch the bound off: refused as the caller's, before any read.
+      ok([Number.NaN, Number.POSITIVE_INFINITY, 0].every((cap) => { const r = sizeProblem(git, bare, base, first, cap); return r?.bound === "unread" && /is not a positive number of bytes/.test(r.problem); }), "a blobs' cap of NaN, Infinity or 0 is refused as the caller's, not read as no bound");
     });
 
     await section("a clone that cannot be placed at the base is an environment failure", async () => {

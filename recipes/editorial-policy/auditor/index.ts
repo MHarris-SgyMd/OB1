@@ -24,7 +24,7 @@
 // Schedule: see schedule.sql in this recipe folder.
 
 // ob1-fork (SMD-3320 PR 3): a client of the brain's REST core through rest-client, where it
-// queried Postgres through the SQL shim (compat/supabase-sql) and stored its report with the
+// queried Postgres through the SQL shim (retired with SMD-3216) and stored its report with the
 // database's upsert_thought. The report is captured as the brain key's own thought (its
 // actor, its trust declared `agent`), embedded and tagged like any capture; its kind is
 // metadata.kind, since metadata.type is the extractor's (SMD-4769). Its earlier reports are

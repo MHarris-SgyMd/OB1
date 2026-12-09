@@ -268,6 +268,14 @@ if ! { [ -f "$HERE/forwarding.sh" ] && [ -r "$HERE/forwarding.sh" ] && "$BASH" -
 fi
 # shellcheck source=deploy/forwarding.sh
 . "$HERE/forwarding.sh"
+# lib.sh's runtime pick and project read, shared with tier.sh (SMD-4335),
+# tested for as forwarding.sh is.
+if ! { [ -f "$HERE/lib.sh" ] && [ -r "$HERE/lib.sh" ] && "$BASH" -n "$HERE/lib.sh"; }; then
+  echo "deploy/lib.sh is not beside canary.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
+  exit 2
+fi
+# shellcheck source=deploy/lib.sh
+. "$HERE/lib.sh"
 # Set once stable's project is known (SMD-2873): <stable>-canary.
 CANARY=""
 
@@ -350,52 +358,21 @@ unset MCP_ACCESS_KEYS MCP_ACCESS_KEY OB1_FORWARDER_KEY OB1_HOOK_SECRETS OB1_PLUG
 SHELL_LINEAR=""
 while IFS= read -r name; do SHELL_LINEAR+="${!name}"$'\n'; unset "$name"; done < <(compgen -e | grep -iE '^LINEAR_' || true)
 
-if [ -z "$RUNTIME" ]; then
-  if command -v docker >/dev/null 2>&1; then RUNTIME=docker
-  elif command -v podman >/dev/null 2>&1; then RUNTIME=podman
-  else echo "neither docker nor podman is on PATH." >&2; exit 2
-  fi
-fi
-command -v "$RUNTIME" >/dev/null 2>&1 || { echo "--runtime $RUNTIME is not on PATH." >&2; exit 2; }
+pick_runtime
 
-# Stable's project (SMD-2873): one env file is one brain, so the project is the
-# one stable's env file names — COMPOSE_PROJECT_NAME as compose reads it, the
-# shell's winning as it does for stable's own `up` — else compose.yaml's
-# `name:`, open-brain: compose renders a stub carrying that `name:`, so no
-# setting is interpolated, and its `name` is the project stable's `up` takes.
-# The runtime's compose first, then either other one on PATH, as tier.sh reads
-# its env file (compose quotes a name YAML would read otherwise, `"123"`).
-# Compose's stderr is dropped: its words can quote a value of the file, a
-# password among them (SMD-3033; tier.sh drops them since SMD-2875). Where no
-# compose reads the file, the caller names the command that shows them in the
-# operator's own terminal.
-read_project() {
-  local c out
-  for c in "$RUNTIME" docker podman; do
-    command -v "$c" >/dev/null 2>&1 || continue
-    out="$(printf 'name: open-brain\nservices: {}\n' | "$c" compose --env-file "$1" -f - config 2>/dev/null | sed -n 's/^name: //p' | head -n 1 | tr -d "\"'")" || true
-    if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
-  done
-  return 1
-}
-# The command that shows compose's reason for a failed read of an env file,
-# quoted for the operator to run: the file and the checkout's compose.yaml,
-# under a project when one is given. FILE [PROJECT]
-config_quiet() {
-  # shellcheck disable=SC2016 # the backticks quote a command for the reader
-  printf '`%q compose%s --env-file %q -f %q config --quiet`' "$RUNTIME" "${2:+ -p $2}" "$1" "$HERE/compose.yaml"
-}
+# Stable's project (SMD-2873): the one stable's env file names, read by lib.sh's
+# read_project; the shell's COMPOSE_PROJECT_NAME wins, as it does for stable's
+# own `up`.
 FROM_WHERE="--stable-project"
 if [ -z "$STABLE" ]; then
-  if [ -n "${COMPOSE_PROJECT_NAME+set}" ]; then FROM_WHERE="COMPOSE_PROJECT_NAME in the shell, which wins over $ENV_FILE"; else FROM_WHERE="COMPOSE_PROJECT_NAME in $ENV_FILE, or compose.yaml's open-brain"; fi
+  FROM_WHERE="$(project_where "$ENV_FILE")"
   STABLE="$(read_project "$ENV_FILE")" || { echo "could not read stable's project from $ENV_FILE through compose; name it with --stable-project, or run $(config_quiet "$ENV_FILE") to see compose's reason." >&2; exit 2; }
 fi
 # Read; from here on the canary's compose takes its project from -p (`down`
 # also sets COMPOSE_PROJECT_NAME to that project, below).
 unset COMPOSE_PROJECT_NAME
-# A compose project's name, as compose allows one: anything else would reach the
-# runtime's label filter, where a blank value matches every project's containers.
-[[ "$STABLE" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "stable's project ($FROM_WHERE) takes a compose project name (lower-case letters, digits, - and _): '$STABLE'" >&2; exit 2; }
+# A compose project's name, as compose allows one (lib.sh's is_project_name).
+is_project_name "$STABLE" || { echo "stable's project ($FROM_WHERE) takes a compose project name (lower-case letters, digits, - and _): '$STABLE'" >&2; exit 2; }
 # A canary is <stable>-canary, so a project of that form is a canary's, and has none of its own.
 case "$STABLE" in *-canary) echo "stable's project, $STABLE ($FROM_WHERE), is a canary's: name the stable it stands beside." >&2; exit 2 ;; esac
 CANARY="$STABLE-canary"
@@ -685,10 +662,11 @@ for (const role of (await Bun.stdin.text()).split("\n").filter(Boolean)) {
 }
 GIT_SHA="${OB1_GIT_SHA:-$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo unknown)}"
 
-# A running container of a project's service, by compose's labels: its name, or nothing.
+# A running container of a project's service, by lib.sh's containers_of: its
+# name, or nothing. The service's own, never a `compose run` one-off (SMD-4738).
 container_of() {
   local id
-  id="$("$RUNTIME" ps -q --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2" | head -n 1)"
+  id="$(containers_of "$1" "$2" | head -n 1)"
   [ -n "$id" ] || return 0
   "$RUNTIME" inspect -f '{{.Name}}' "$id" | sed 's|^/||'
 }
@@ -773,7 +751,7 @@ port_of() {
 # `down` read. Another project's (stable's) when one is named.
 published_id() {
   local id
-  id="$("$RUNTIME" ps -aq --filter "label=com.docker.compose.project=${1:-$CANARY}" --filter "label=com.docker.compose.service=forwarder" | head -n 1)"
+  id="$(containers_of "${1:-$CANARY}" forwarder --all | head -n 1)"
   if [ -n "$id" ] && [ -n "$(port_of "$id")" ]; then printf '%s\n' "$id"; fi
 }
 # The host port the canary's published container is bound to, running or
@@ -896,7 +874,7 @@ if [ "$CMD" = down ]; then
     if [ -z "$pg" ]; then
       # Stopped, or removed by a plain `down`: started on its volume to be
       # read, and put back as it was if the answer is no.
-      if [ -n "$("$RUNTIME" ps -aq --filter "label=com.docker.compose.project=$CANARY" --filter "label=com.docker.compose.service=postgres")" ]; then FOUND=stopped; else FOUND=absent; fi
+      if [ -n "$(containers_of "$CANARY" postgres --all)" ]; then FOUND=stopped; else FOUND=absent; fi
       canary_compose up -d --wait postgres >&2
       pg="$(container_of "$CANARY" postgres)"
     fi
@@ -1086,10 +1064,11 @@ fi
 # The writers `up` stops are its servers and its coordinator (SMD-3476); one
 # of another profile (the import runner, the database monitor) would write
 # through the refresh or the migration, so it is refused here, before
-# anything changes (SMD-3154).
-running="$("$RUNTIME" ps --filter "label=com.docker.compose.project=$CANARY" --format '{{.Label "com.docker.compose.service"}}')" \
+# anything changes (SMD-3154). A `compose run` of one writes as it does, so
+# one-offs count.
+services="$(services_of "$CANARY")" \
   || { echo "$RUNTIME ps failed, so up cannot tell which of the canary's services write — re-run $RERUN once it answers." >&2; exit 2; }
-others="$(grep -xE 'orchestration-runner|orchestration-runner-role|pg-monitor-role' <<<"$running" | sort -u | tr '\n' ' ')" || others=""
+others="$(grep -xE 'orchestration-runner|orchestration-runner-role|pg-monitor-role' <<<"$services" | sort -u | tr '\n' ' ')" || others=""
 [ -z "${others// /}" ] || { echo "the canary runs ${others% }, which would write while up changes its database — stop it first ($RUNTIME compose -p $CANARY stop ${others% }), then re-run $RERUN." >&2; exit 2; }
 STABLE_DB_NET="$(db_network_of "$STABLE_PG" "$STABLE")"
 [ -n "$STABLE_DB_NET" ] || [ $REFRESH = 0 ] || { echo "$STABLE_PG is not on ${STABLE}_data, so the refresh could not reach it — recreate stable's Postgres (compose up -d postgres)." >&2; exit 2; }
@@ -1106,7 +1085,7 @@ taken="$("$RUNTIME" ps --format '{{.Names}}|{{.Ports}}|{{.Label "com.docker.comp
 own=""
 own_id="$(published_id)"
 if [ -n "$own_id" ]; then
-  case "$("$RUNTIME" inspect -f '{{.State.Status}}' "$own_id" 2>/dev/null || true)" in
+  case "$(status_of "$own_id")" in
     running|stopping|restarting) own="$(published_port)" ;;
   esac
 fi
@@ -1218,8 +1197,9 @@ fi
 # SMD-3312). Stopped as the containers they are, by name, within the
 # service's 120 s grace: compose's own stop finds only a container this
 # compose file made. Every running one, not the first alone: a second (a
-# `compose run`) would write through the change too (SMD-3312 review pass 3).
-COORD_RUNNING="$("$RUNTIME" ps -q --filter "label=com.docker.compose.project=$CANARY" --filter "label=com.docker.compose.service=coordinator")"
+# `compose run`) would write through the change too (SMD-3312 review pass 3),
+# so one-offs are asked for (SMD-4738).
+COORD_RUNNING="$(containers_of "$CANARY" coordinator --oneoffs)"
 COORD_SAID=""
 if [ -n "$COORD_RUNNING" ]; then
   say "canary coordinator stopped for $FOR"
@@ -1487,16 +1467,18 @@ fi
 # its board current, and with LINEAR_COMMENT_API_KEY held empty, so it never
 # posts. Recreated, running before this run or not, so it runs the server
 # image step 4 built from this checkout, with the file as it is now; every
-# coordinator container of the canary's project goes first (one compose did
-# not make, by hand, would collide with the name). A start that then fails
-# says so itself, since an earlier advice silences the trap.
+# coordinator container of the canary's project goes first, stopped or not
+# and one-offs among them (one compose did not make, by hand, would collide
+# with the name; a one-off the stop above stopped would be left behind). A
+# start that then fails says so itself, since an earlier advice silences the
+# trap.
 read -ra named_passes <<<"$(printf '%s' "$PASSES_RAW" | tr ',' ' ')"
 CANARY_PASSES=""
 for pass in ${named_passes[@]+"${named_passes[@]}"}; do
   [ "$pass" != board-sync ] || [ -n "$BOARD_KEY" ] || continue
   CANARY_PASSES="${CANARY_PASSES:+$CANARY_PASSES,}$pass"
 done
-coord_cts="$("$RUNTIME" ps -aq --filter "label=com.docker.compose.project=$CANARY" --filter "label=com.docker.compose.service=coordinator")"
+coord_cts="$(containers_of "$CANARY" coordinator --all --oneoffs)"
 say "canary coordinator, on the new build (OB1_PASSES: ${CANARY_PASSES:-none}; the passes run from the canary's server image)"
 [ -z "$coord_cts" ] || printf '%s\n' "$coord_cts" | xargs "$RUNTIME" rm -f >/dev/null
 if ! canary_compose up -d --no-deps --force-recreate coordinator; then

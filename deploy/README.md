@@ -2007,8 +2007,8 @@ value that fails its rule is `?`, and a key with nothing to say is left out:
 | `tool` | the tool an MCP tool call names, a REST route runs or a mirror mirrors (the job routes' is `job_status`), from the manifest (`tools.ts`); a batch names none |
 | `agent` | the configured name of the key that authenticated — never the key; the single legacy `MCP_ACCESS_KEY` is named `MCP_ACCESS_KEY` |
 | `status` | the HTTP status (an MCP tool call is a 200 whatever the tool said). At the MCP endpoint, 0 when the client left before there was an answer — during the key check, the registry's answer, the body read or the transport's parse — and 408 when it was gone before the route ran; on an `abandoned` line from anywhere else, the status of the answer no one received (a REST body read the client cut off is the 500 it became), or 0 when the stop came before any answer |
-| `outcome` | on every request's line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500 — or its refusal is the brain's own embedding provider failing, `EMBEDDING_PROVIDER_ERROR`, SMD-2892); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED`, `STORE_UNAVAILABLE` or `EMBEDDING_PROVIDER_ERROR`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok` (but a listen refused at a bound, on a server that holds listen streams, is `refused` with its code, though it too is a 200, or the 202 of a notification). A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
-| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which), or at a bound on listen streams, `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL` (on a server that holds them: none yet, SMD-4347); the REST core's from its 4xx or 5xx answer |
+| `outcome` | on every request's line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500 — or its refusal is the brain's own embedding provider failing, `EMBEDDING_PROVIDER_ERROR`, SMD-2892); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED`, `STORE_UNAVAILABLE` or `EMBEDDING_PROVIDER_ERROR`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok` (but a listen refused at a bound or for its grant, on a server that holds listen streams, is `refused` with its code, though it too is a 200, or the 202 of a notification). A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
+| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which), or at a bound on listen streams, `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL`, or for a listen under a grant that has ended, `LISTEN_GRANT_ENDED` (each on a server that holds them: none yet, SMD-4347); the REST core's from its 4xx or 5xx answer |
 | `ms` | milliseconds from arrival to the line: a stream (an MCP answer, either server's job stream) to its end, including the time a slow reader takes to drain it; any other answer to its handing over, before its body is sent. A listen stream a server holds open is written at its opening: its `ms` is the time to open it, it has no `bytes`, and its end's line has `held_ms` (below) |
 | `bytes` | the bytes of a stream that ran to its end — an MCP answer's, either server's job stream's — the server's own keepalive frames apart (the MCP SDK transport's, every 15 s of a long call, are in the stream it writes, and counted) |
 | `trace` | the W3C trace id of the request's span (below): its own, or with `OB1_OTEL_TRUST_TRACEPARENT=1` — or at the REST core, for a request its forwarder carried — an incoming `traceparent`'s, continued — and with no collector set, a trusted incoming `traceparent`'s alone, so a line can still be found beside a trusted proxy's; absent otherwise. 32 hex digits, checked like any value |
@@ -2623,7 +2623,8 @@ at its own bound on a full server is `LISTEN_SERVER_FULL`. `listen` is what to
 read the line against, as it is when asked, not as it was at the refusal. No
 setting changes the bounds. A place comes back when a client closes its
 stream, its connection ends, or the server ends the stream, of a caller
-that no longer stands or under an operator's order, and not before: a
+that no longer stands, under an operator's order or of a grant that has
+ended, and not before: a
 caller at its bound has that many streams open, or left open. Restarting
 `mcp` ends every stream, and is no lever to pull twice. What a client
 does when its stream ends is its own: Claude Code
@@ -2634,6 +2635,18 @@ measured against a probe (SMD-4493): with its stream ended every 15 seconds,
 and in another session every 20, Claude Code opened a stream again five
 times, and after the sixth end made no attempt in the 75 and the 90 seconds
 watched. The six hours were not watched.
+
+A listen refused for its grant is a line whose `outcome` is `refused` and
+whose `code` is `LISTEN_GRANT_ENDED` (SMD-4493): its caller came by an OAuth
+token, and the grant that token was issued under has ended at the
+authorization server. A request's client was told so in a JSON-RPC error,
+with the code a refused key has (-32001), and to sign in again; a
+notification's was told nothing, its answer a 202. The grant is asked before
+either bound, so a listen refused for it keeps no place, and its line's code
+is the same at a bound. The refusal is of the listen alone: the same token's
+calls are served until the token lapses. No listen is refused so yet:
+no server holds a stream, and nothing yet asks the authorization server
+which grants have ended.
 
 On a server that holds listen streams, a stream's end writes a line of its own
 (SMD-4459), where the request lines go:
@@ -2663,8 +2676,9 @@ from the stream's opening to its end. `end` says how it ended.
 | `server` | The server ended it itself: a listen that asks for nothing this server sends is acknowledged and closed at once |
 | `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking. No stream is ended so yet: no server holds one |
 | `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. This end is the one record that an order was applied. No stream is ended so yet: no server holds one |
+| `grant_ended` | The server ended it because the grant its caller's token was issued under has ended at the authorization server (SMD-4493): a stream opened under an OAuth token keeps the grant that token names, for as long as it is held. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands: its calls are served until its token lapses, and a sign-in again is a new grant. A listen it asks for under a token of the ended grant is refused, `LISTEN_GRANT_ENDED`. No stream is ended so yet: no server holds one, and nothing yet asks the authorization server which grants have ended |
 
-None of the five says a failure by itself, and none is in the alert for
+None of the six says a failure by itself, and none is in the alert for
 failed requests ("Alerts" below): a `client` end is a client done and a
 connection dropped alike, and what follows it tells which.
 
@@ -2733,7 +2747,18 @@ and its other requests refused the same way. A caller refused by mistake
 reads the same, and has no stream until its session restarts. A caller an
 operator ordered ended leaves an `ordered` end for each stream it had opened
 before the order; then, where its client is still there, an `ok` listen line
-as it opens its stream again; and its other requests go on as they were.
+as it opens its stream again; and its other requests go on as they were. A
+caller whose grant ended is to leave a `grant_ended` end for each stream
+opened under that grant; then, if its client asks again under a token of it,
+listen lines whose `outcome` is `refused` and whose `code` is
+`LISTEN_GRANT_ENDED`; and its other requests served until that token lapses.
+Refused a listen at a bound, in the same shape, Claude Code asked three times
+and no more (measured once, `../docs/mcp-client-refresh.md`): by that, the
+way back to a stream is a sign-in again and then a new session. Neither line
+names the grant. Which grant ended, and how, is in the authorization server's
+log, by the grant's id and its client's ("Authorization server", below): the
+end's time and the caller's name are what join the two. None of that is met
+yet.
 
 A stop writes a `stop` line for each stream that was open, in the log of the
 container that stopped; its own two lines count them too, as it began ("N
@@ -4875,9 +4900,9 @@ canary, the trees and the dumps, and exits 2:
 - **The canary is `canary.sh`'s.** Its project comes from `canary.sh names`.
   `--runtime` is handed on, and so are `--stable-project` and
   `--canary-env-file`, for a canary stood up with them. Its containers are
-  found by the two labels `canary.sh` filters on, a stopped one too and never
-  a one-off `compose run`. Of a container's environment the script prints
-  the commit stamp alone.
+  found by `deploy/lib.sh`'s `containers_of`: a stopped one too, and never a
+  one-off `compose run`. Of a container's environment the script prints the
+  commit stamp alone.
 - **One upgrade at a time.** `canary.sh up` holds no lock: two sessions that
   upgrade one canary at once are not kept apart by this script either, past
   the second read of the stamp in step 5.
@@ -5415,9 +5440,19 @@ grant names that grant in a claim, `ob1_grant`: a digest of the grant's id,
 the same in a first token and in each refreshed one (SMD-4493,
 `auth/layout.ts`). A token for a REST core carries none. No setting governs
 the claim. It is there once `auth` is rebuilt ("Upgrades", below), and a
-token issued before that names no grant for its ten minutes. Nothing reads
-the claim yet: the MCP server is to end the listen streams of an ended grant
-by it, which is not built (`../docs/mcp-listen-streams.md`, decision 5).
+token issued before that names no grant for its ten minutes. The MCP server
+reads the claim, and keeps it with a listen stream opened under the token, so
+that the grant's end can end the stream. A stream opened under a token that
+names no grant names none for as long as it is held, and no grant's end
+reaches it: `end_listen_streams` ends it, by its caller's name. An order made
+within ten minutes of `auth`'s rebuild can be answered by a stream opened
+again under such a token, and a second order on that name is refused for 20
+minutes. Nothing tells an operator yet that such a stream is held. The MCP
+server is to end such a stream itself once its token has lapsed, where it
+has traded a token that names a grant since the stream was opened: against
+an `auth` that is not rebuilt it ends none. That is not built (SMD-4493).
+Nothing yet asks which grants have ended, so no stream
+is ended for its grant (`../docs/mcp-listen-streams.md`, decision 5).
 
 The server keeps a list of ended grants in its store, each under that digest
 (SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for
@@ -5459,8 +5494,9 @@ toward its limit, twenty failures from one address in 15 minutes, after
 which that address is answered 429 for the rest of them; a question it
 refuses for its shape (400, or 413 past 16 KiB) does not. No setting governs
 the route, and nothing asks it yet: the MCP server is to ask it of the
-grants its listen streams are held under and end a listed grant's streams,
-which is not built (`../docs/mcp-listen-streams.md`, decision 5).
+grants its listen streams are held under, and that asking is not built. What
+ends a listed grant's streams, and refuses a listen under one, is built
+(`../docs/mcp-listen-streams.md`, decision 5).
 
 If the list cannot be written as a grant ends (the store's disk full, or its
 file damaged), the log says so with the grant's id:

@@ -5,7 +5,7 @@ Solutions for issues that come up across Daemonic Brain's extensions, recipes an
 ## Connection Issues
 
 **"Cannot connect to the database" / `ECONNREFUSED` on start**
-- `SUPABASE_URL` is the Postgres connection string (`postgres://user:password@host:5432/openbrain`) — the SQL shim keeps supabase-js's variable name, but the value is a database URL, not a `https://…supabase.co` project URL
+- A vendored server reaches the brain through its REST core (`BRAIN_URL`, `https://<brain-host>/api`), not its database. `SUPABASE_URL` as a Postgres connection string was the SQL shim's name for it (the shim retired with SMD-3216)
 - From a shell on the host, the compose stack's database is not published (`deploy/README.md`, "What is reachable from where"); a recipe or integration server on the host reaches it only when the stack came up with `-f deploy/compose.host-ports.yaml`, or through its own connection string
 - A recipe's tables are the connecting role's own when that role applied the schema; otherwise grant them with `bun db/migrate.ts --grant <role>`. No `auth.uid()` stub is needed (SMD-1810). An extension's tables are its plugin's, made by the brain's migrator
 

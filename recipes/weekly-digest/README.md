@@ -8,7 +8,8 @@
 > Telegram with no egress handling at all — a **sink** that would read the
 > database and send its content from below the gate. Daemonic Brain's stack runs
 > no PostgREST (SETUP.md), so that script never ran here; rather than port a
-> sink onto `compat/supabase-sql`, SMD-2239 rebuilt it as the `db/` verb, where
+> sink onto the SQL shim (since retired, SMD-3216), SMD-2239 rebuilt it as
+> the `db/` verb, where
 > the synthesis and the Telegram send each pass the egress gate. This page is
 > kept as a pointer; the script is gone.
 
