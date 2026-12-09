@@ -1576,8 +1576,6 @@ if (configFailed) {
       add("schema", "ok", `thoughts table reachable, ${n} row(s)`);
     } catch (e) {
       const msg = (e as Error).message;
-      // The migrator takes the connection string by name: the store was built, so DATABASE_URL holds it.
-      const urlArg = "$DATABASE_URL";
       /** GRANT CONNECT for the connection string's database and user, each as the server reads it (no case folding); placeholders where the URL names none. */
       const connectGrant = (url: string) => {
         let db = "<the database>", user = "<the role>";
@@ -1701,7 +1699,7 @@ if (configFailed) {
                   }
                 : {
                     detail: `thoughts resolves to ${r.resolved}, another tool's table; the brain's public.thoughts does not exist`,
-                    remedy: `Apply the migrations, which build in public: cd db && bun migrate.ts --url ${urlArg}  and ${putAhead}: the server reads the first thoughts on the path.`,
+                    remedy: `Apply the migrations, which build in public: cd db && bun migrate.ts --url $DATABASE_URL  and ${putAhead}: the server reads the first thoughts on the path.`,
                   };
             } else if (r?.resolved && errno === "42501" && r.canSelect === false) {
               // --grant takes the name raw, so it goes to the shell quoted.
@@ -1747,7 +1745,7 @@ if (configFailed) {
             // exist under trust auth — under a password, 28P01 hides that — it
             // may not log in, or pg_hba.conf has no line for it).
             : conn && errno === "3D000"
-            ? `Correct the database name in $DATABASE_URL — or, for a new brain, create it (CREATE DATABASE, as a role that may) and apply the migrations: cd db && bun migrate.ts --url ${urlArg}`
+            ? `Correct the database name in $DATABASE_URL — or, for a new brain, create it (CREATE DATABASE, as a role that may) and apply the migrations: cd db && bun migrate.ts --url $DATABASE_URL`
             : conn && errno === "28000"
             ? `Check the role in $DATABASE_URL: the server refused it before any query — it must exist, be allowed to log in (LOGIN), and be admitted by pg_hba.conf from this host.`
             : conn && errno === "42501" && probeErrno === "42501"
@@ -1757,7 +1755,7 @@ if (configFailed) {
             : conn && errno === "42501"
             ? `Grant this role SELECT on public.thoughts — or, for the server's role, every privilege the capture path needs, as the tables' owner: cd db && bun migrate.ts --url <the owner's connection string> --grant <the role> — or, if it holds that, fix the row-level security policy on thoughts that refuses it.`
             : errno === "42P01" || /does not exist|relation/i.test(msg)
-            ? `Apply the migrations: cd db && bun migrate.ts --url ${urlArg}`
+            ? `Apply the migrations: cd db && bun migrate.ts --url $DATABASE_URL`
             : "Check credentials and network reachability to the database.");
     }
 

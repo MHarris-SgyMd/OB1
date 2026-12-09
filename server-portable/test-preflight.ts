@@ -182,12 +182,13 @@ if (want("1")) {
   const a = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: undefined, SUPABASE_URL: "postgres://u:hunter2@127.0.0.1:1/x" });
   assert(a.code === 1 && /✗\s+DATABASE_URL\s+OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(a.out)
          && /skipped — fix the configuration/.test(a.out) && !/hunter2/.test(a.out),
-         "a postgres:// SUPABASE_URL alone is not read: DATABASE_URL fails, the database is never dialled, and nothing of it is printed");
-  // …and is said to be read by nothing, alone or beside DATABASE_URL, so an upgrade knows what changed (review pass 1).
+         "a postgres:// SUPABASE_URL alone is not read: DATABASE_URL fails, the database is never dialled, and its password is not printed");
+  // …and is said to be read by none of the brain's servers, alone or beside DATABASE_URL, so an upgrade knows what
+  // changed (review pass 1).
   const both = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: undefined, DATABASE_URL: "postgres://u:hunter2@127.0.0.1:1/x", SUPABASE_URL: "postgres://v:hunter3@127.0.0.1:1/y" });
   assert([a, both].every((r) => /SUPABASE_URL\s+set, and read by none of the brain's servers: their connection string is DATABASE_URL alone/.test(r.out)) && !/hunter3/.test(both.out)
          && /→ Set DATABASE_URL/.test(fix(a.out, "SUPABASE_URL")) && !/DATABASE_URL/.test(fix(both.out, "SUPABASE_URL")),
-         "a set SUPABASE_URL is said to be read by none of the brain's servers, DATABASE_URL set or not, its fix asking for DATABASE_URL only when it is unset, and nothing of it printed");
+         "a set SUPABASE_URL is said to be read by none of the brain's servers, DATABASE_URL set or not, its fix asking for DATABASE_URL only when it is unset, and its password not printed");
 
   // The PostgREST store is retired (SMD-3152): its selection fails the
   // configuration by name, with store.ts's refusal as the fix, a connection

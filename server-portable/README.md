@@ -377,13 +377,12 @@ a generic plan is SMD-1464's to settle, so it recommends nothing.
 ## Choosing a data layer
 
 One store: `store-sql.ts`, Postgres directly through `Bun.sql`. It needs
-`DATABASE_URL`, and `OB1_STORE`
-stays unset (or `sql`). It became the default in FORK.md change 97 (SMD-1797)
-and the only store in SMD-3152, which retired the PostgREST store beside it and
-the Cloudflare Workers target that store was kept for: no brain ran either, and
-stable and canary run the compose stack. An `OB1_STORE` of `postgrest` is
-refused at start and by preflight's `store selection` row, naming the fix (unset
-it, set `DATABASE_URL`).
+`DATABASE_URL`, and `OB1_STORE` stays unset (or `sql`). It became the default in
+FORK.md change 97 (SMD-1797) and the only store in SMD-3152, which retired the
+PostgREST store beside it and the Cloudflare Workers target that store was kept
+for: no brain ran either, and stable and canary run the compose stack. An
+`OB1_STORE` of `postgrest` is refused at start and by preflight's
+`store selection` row, naming the fix (unset it, set `DATABASE_URL`).
 
 ### Two behaviours the SQL port had to preserve exactly
 
@@ -2284,8 +2283,9 @@ Daemonic Brain's first answer over there was a drift guard that grepped
 there is nothing to diverge from, so the guards are unnecessary and absent.
 
 `test-e2e-sql.ts` goes further: it boots the real server with `OB1_STORE` unset —
-the default store is what it drives — and drives the tools over real JSON-RPC against real Postgres. Only the model provider is stubbed, so the suite
-stays hermetic and free.
+the default store is what it drives — and drives the tools over real JSON-RPC
+against real Postgres. Only the model provider is stubbed, so the suite stays
+hermetic and free.
 
 `test-egress.ts` holds the egress gate (SMD-1903): the policy's parsing, "local"
 as a declaration, every term unit, a second opinion that can only refuse, the
