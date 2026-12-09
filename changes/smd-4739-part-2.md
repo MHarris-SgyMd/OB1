@@ -28,3 +28,9 @@ Part 2 of SMD-4739. Part 1 (OB1 PR 980) rewrote root.ts's header and dropped `in
 **The ticket's Verify grep** (`git grep -n SUPABASE_URL server-portable`) finds history (a `store.ts` docblock and the README's paragraph), preflight's warning that a set `SUPABASE_URL` is read by nothing, and the test rows that hold the alias gone.
 
 **Not here.** `SUPABASE_SERVICE_ROLE_KEY`'s "set but unused" warning in preflight stays: it is the retired PostgREST store's (SMD-3152), not the alias.
+
+**Review passes.**
+
+| Pass | Finding | Caught | Fix |
+| -- | -- | -- | -- |
+| 1 | A cold read, preflight and the server run under each case, and three alias-restored mutants (in `databaseUrl`, in `createStore` alone, in preflight alone), each killed: an upgrade that set only `SUPABASE_URL` was told to set `DATABASE_URL` but not that the old name is read no more, and one beside `DATABASE_URL` went unwarned where `SUPABASE_SERVICE_ROLE_KEY` is warned; preflight's migrator hint named the alias in a comment and kept a branch that could not run; two evals still cleared `SUPABASE_URL`; SMD-3216's sweep left `CONTRIBUTING.md`'s sample command and the troubleshooting primitive naming it | cold-read, run-it, mutant | d611833b |
