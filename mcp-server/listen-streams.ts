@@ -1,6 +1,6 @@
 // The 2026-07-28 listen streams this server holds (SMD-4347, docs/mcp-listen-streams.md): whether it holds them at
 // all, how many, what the entry's stop needs of them, and, since SMD-4493, whose they are and what ends one caller's,
-// one name's or one grant's.
+// one name's or one grant's, or those opened under a token that named no grant.
 //
 // A client opens `subscriptions/listen`, a POST whose answer is a stream that stays open. This server sends no
 // notification on it. Holding it is the point: a restart of this server ends the stream, and a client that sees its
@@ -106,6 +106,17 @@ export interface ListenStreams {
    */
   ungranted: () => number;
   /**
+   * Ends the streams that `ungranted` counts whose token has lapsed by `now` and that were opened before `traded`,
+   * and says how many: the app's, by the maintainer's answer of 2026-12-08 (SMD-4493, decision 5). `traded` is when
+   * a token that names a grant was last traded, which says that the authorization server issues such tokens: a
+   * stream opened before it under a token that named none is one whose client, asking again, comes with a token
+   * that names its grant. A stream opened since is kept: against an authorization server that names no grant in any
+   * token nothing is traded that names one, and nothing is ended. Both times are in milliseconds by `Date.now()`,
+   * the clock a stream's opening is kept by; a token's lapse is the token's own word. Each is ended as `end` ends
+   * one, and recorded `ungranted`. Nothing is ended once the stop's drain has ended, and it throws nothing.
+   */
+  endUngranted: (traded: number, now: number) => number;
+  /**
    * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
    * token that names it. Set by what asks that server, and by that alone: one set after it replaces it. As it comes,
    * no grant is listed, and no listen is refused for its grant. The app's route at `/mcp` asks it at every listen
@@ -124,5 +135,5 @@ export interface ListenStreams {
 
 /** An app's listen streams: the entry's with no argument, a suite's with what it tests. */
 export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: number = LISTEN_STREAMS_MAX, perCaller: number = LISTEN_STREAMS_PER_CALLER): ListenStreams {
-  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, endOrdered: () => 0, unasked: () => 0, grants: () => [], endGrants: () => 0, ungranted: () => 0, listed: () => false, passed: () => null };
+  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, endOrdered: () => 0, unasked: () => 0, grants: () => [], endGrants: () => 0, ungranted: () => 0, endUngranted: () => 0, listed: () => false, passed: () => null };
 }

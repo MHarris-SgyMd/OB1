@@ -1041,7 +1041,10 @@ services:
   # which the REST core refuses as a caller. On the mesh alone: no Postgres,
   # no model provider, nothing outward. On a stack configured with the
   # authorization server it trades each OAuth token there as the `mcp`
-  # client, OB1_AUTH_SECRET_MCP (SMD-2286). Its spans are open-brain-mcp's.
+  # client, OB1_AUTH_SECRET_MCP (SMD-2286), and under the same credentials
+  # asks its admin listener once a minute which of the grants its listen
+  # streams were opened under have ended (SMD-4493). Its spans are
+  # open-brain-mcp's.
   # Not the plugins' login password (plugin-env): it runs no plugin SQL, only
   # their tools' schemas, which OB1_PLUGINS names.
   mcp:

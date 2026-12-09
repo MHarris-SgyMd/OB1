@@ -155,8 +155,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   the pass has had no answer, `ob1.mcp.listen_pass.unanswered`;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
-  (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered` or
-  `grant_ended`) and how
+  (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered`,
+  `grant_ended` or `ungranted`) and how
   long it was held; with a log record and a point on `ob1.mcp.listen_stream.duration`
   where telemetry is sent.
 - **The keyed mirrors.** `/worker-status`, `/worker-retry-failed`,

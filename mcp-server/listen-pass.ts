@@ -31,7 +31,28 @@
 // one line as that begins and one as it ends. Nothing is asked for the orders' sake with no caller to ask of: at a
 // pass that finds none, a time of orders unread is over, with no line, and it is said again if one is asked of
 // again and an answer still gives none.
+//
+// The pass has a second question (decision 5), where this server trades OAuth tokens: it asks the authorization
+// server which of the grants that held streams name are on its list of ended grants (ended-grants.ts), and ends a
+// listed grant's streams, each with a closing frame (the app's `endGrants`). The two questions stand apart, asked
+// side by side: no answer to one ends none of the streams it asked about, leaves the other's answer standing, and
+// is said in a line of its own as it begins and as it ends. A grant it is told is listed it remembers, for a
+// token's lifetime and a minute, by the clock that tells the time of day: a listen under a token of that grant is
+// refused meanwhile (the app asks `listed`), so its streams are ended once and not at each pass, and the
+// authorization server is not asked of it again. A grant is marked before its streams are ended, in one turn: the
+// app's second asking finds it. With no grant to ask of, a time with no answer is asked after with a question of
+// none, as the first question's is with a pair that names no caller.
+//
+// And it ends a stream opened under a token that named no grant, once that token has lapsed, where a token that
+// names a grant has been traded since the stream was opened (the maintainer's answer of 2026-12-08): an
+// authorization server rebuilt with the claim issues such tokens, and the stream's client, asking again, comes with
+// one. Against an authorization server that names no grant in any token none is traded, and nothing is ended. One
+// line says that such streams are held, for as long as any is.
+//
+// Where one stream could be ended for more than one reason in a pass, the first of these names its end: its caller
+// no longer stands; its grant is listed; an operator's order; its token named no grant.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
+import { ENDED_GRANTS_MAX, listedOf, noGrantsAnswerOf, type GrantsAsker } from "./ended-grants.ts";
 import type { ListenStreams } from "./listen-streams.ts";
 
 /** How often a pass is made. */
@@ -62,6 +83,21 @@ const BYTES_A_REQUEST = 768 * 1024;
  */
 export const LISTEN_ORDERS_REMEMBERED = 1024;
 
+/**
+ * How long a grant told as listed is remembered: an access token's lifetime at the authorization server, 600 s
+ * (deploy/auth/layout.ts's ACCESS_TTL_S, written out, this server's image holding no deploy/auth), and a minute
+ * more, for a token a refresh already under way was issued as the grant ended. Past it no token of the grant is
+ * good, and none can open a stream.
+ */
+export const LISTED_GRANT_REMEMBERED_MS = 660_000;
+
+/**
+ * The most listed grants remembered, the grant told longest ago forgotten first: four times the server's own bound
+ * on streams, as the orders' is. A grant forgotten while a token of it is still good is admitted again, and its
+ * stream ended by the pass after.
+ */
+export const LISTED_GRANTS_REMEMBERED = 1024;
+
 /** The most characters of an order's id that are kept: the route's is 36. A longer one is no order of the route's shape. */
 const ORDER_ID_MAX = 64;
 
@@ -91,8 +127,12 @@ export type PassRest = { call: (name: "callers_standing", input: { callers: Pair
  */
 export type PassView = { answered: string | null; unanswered_since: string | null };
 
-/** What one pass did, for its caller and a suite: the requests it made, how many were answered, and the streams it ended, a revoked caller's and those under an order together. */
-export type PassResult = { asked: number; answered: number; ended: number };
+/**
+ * What one pass did, for its caller and a suite: the requests it made of the REST core, how many were answered, and
+ * the streams it ended, for whatever reason, together. `grants` is of its second question, the requests made of the
+ * authorization server and how many were answered: there only where the pass has that question to ask.
+ */
+export type PassResult = { asked: number; answered: number; ended: number; grants?: { asked: number; answered: number } };
 
 export interface ListenPass {
   /** Makes one pass now: the timer's, and a suite's. One at a time: asked for while one runs, it is that one. */
@@ -188,7 +228,17 @@ function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number):
  * streams' `passed`, which keyed /health reads. `now` is the clock, `Date.now` as it comes: an order is placed by it
  * against a stream's opening, which the app keeps by `Date.now`.
  */
-export function createListenPass(deps: { streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string, said: ListenPassSaid) => void; intervalMs?: number; deadlineMs?: number; now?: () => number }): ListenPass {
+export function createListenPass(deps: {
+  streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string, said: ListenPassSaid) => void; intervalMs?: number; deadlineMs?: number; now?: () => number;
+  /** The second question's asker (ended-grants.ts), where this server trades OAuth tokens: absent, the pass has no second question, and no grant is ever listed. */
+  grants?: GrantsAsker;
+  /** When a token that names a grant was last traded (the exchanger's `granted`), by the clock `now` is: absent or null, no stream is ended for its token naming no grant. */
+  grantedAt?: () => number | null;
+  /** The most grants in one question of the second, for a suite: the route's own bound as it comes. */
+  grantsARequest?: number;
+  /** The most listed grants remembered, for a suite: LISTED_GRANTS_REMEMBERED as it comes. */
+  grantsRemembered?: number;
+}): ListenPass {
   const { streams, rest, stopped, warn } = deps;
   const now = deps.now ?? Date.now;
   const [intervalMs, deadlineMs] = [deps.intervalMs ?? LISTEN_PASS_INTERVAL_MS, deps.deadlineMs ?? LISTEN_PASS_DEADLINE_MS];
@@ -206,10 +256,72 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
   const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
   streams.passed = () => ({ answered: iso(answeredAt), unanswered_since: iso(unansweredSince) });
 
+  // The second question (decision 5). The grants told as listed, each with the time until which it is remembered,
+  // the grant told last coming last; since when the question has had no answer; and whether the line for streams
+  // held under a token that names no grant has been written, for as long as any is held.
+  const askGrants = deps.grants;
+  const [grantsARequest, grantsRemembered] = [deps.grantsARequest ?? ENDED_GRANTS_MAX, deps.grantsRemembered ?? LISTED_GRANTS_REMEMBERED];
+  const listedUntil = new Map<string, number>();
+  let grantsUnansweredSince: number | null = null;
+  let ungrantedSaid = false;
+  const listedNow = (grant: string): boolean => {
+    const until = listedUntil.get(grant);
+    return until !== undefined && now() < until;
+  };
+  // What refuses a listen under a listed grant: the app asks it at each such listen. Set only where the pass has
+  // the question to ask: without it no grant is listed, as the streams come.
+  if (askGrants) streams.listed = listedNow;
+
+  /** The second question, asked of the grants held streams name that are not yet known as listed: what it was told, and how it went. */
+  const grantsQuestion = async (): Promise<{ requests: number; answered: number; why: string; listed: string[]; known: string[] }> => {
+    for (const [grant, until] of listedUntil) if (until <= now()) listedUntil.delete(grant);
+    // A grant already known as listed is not asked of again. No stream is held under one as the app refuses its
+    // listens; were one held all the same, it is ended with those the answer lists.
+    const [known, toAsk] = [[] as string[], [] as string[]];
+    for (const grant of streams.grants()) (listedNow(grant) ? known : toAsk).push(grant);
+    // No grant to ask of. With no time without an answer open nothing is asked. With one open, a question of no
+    // grant is, which the route answers with none: so that time ends when the authorization server answers again,
+    // and not whenever a stream next names a grant.
+    if (toAsk.length === 0 && grantsUnansweredSince === null) return { requests: 0, answered: 0, why: "", listed: [], known };
+    const requests: string[][] = toAsk.length === 0 ? [[]] : [];
+    for (let at = 0; at < toAsk.length; at += grantsARequest) requests.push(toAsk.slice(at, at + grantsARequest));
+    const listed: string[] = [];
+    let [answered, why] = [0, ""];
+    for (const asked of requests) {
+      let [status, thrown]: [number | null, unknown] = [null, undefined];
+      let told: boolean[] | null = null;
+      try {
+        const answer = await askGrants!(asked, { signal: AbortSignal.timeout(deadlineMs) });
+        status = answer.status;
+        if (status === 200) told = listedOf(asked, answer.body);
+      } catch (err) {
+        thrown = err;
+      }
+      if (told === null) {
+        // The first cause is the one said: a time with no answer is one line.
+        why ||= noGrantsAnswerOf(status, thrown, deadlineMs);
+        continue;
+      }
+      answered++;
+      for (const [i, is] of told.entries()) if (is) listed.push(asked[i]);
+    }
+    return { requests: requests.length, answered, why, listed, known };
+  };
+
   const once = async (): Promise<PassResult> => {
-    const nothing = { asked: 0, answered: 0, ended: 0 };
+    const nothing: PassResult = { asked: 0, answered: 0, ended: 0, ...(askGrants ? { grants: { asked: 0, answered: 0 } } : {}) };
     if (stopped()) return nothing;
     const madeAt = now();
+    // Streams held under a token that named no grant: no grant's end reaches them. Said once for as long as any is
+    // held, where this server has the second question to ask.
+    const ungranted = askGrants ? streams.ungranted() : 0;
+    if (ungranted > 0 && !ungrantedSaid) warn(`listen pass: ${ungranted} listen stream${ungranted === 1 ? "" : "s"} held under a token that names no grant, as an authorization server built before SMD-4493's claim issues (rebuild \`auth\`): no grant's end reaches ${ungranted === 1 ? "it" : "them"}; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then by an operator's order`, { state: "ungranted", streams: ungranted });
+    ungrantedSaid = ungranted > 0;
+    // The second question is asked beside the first: neither waits on the other's answer or its deadline.
+    const grantsAsked = askGrants ? grantsQuestion() : null;
+    // Awaited below, after the first question. A pass that throws before then leaves this one unawaited: what it
+    // might throw is marked as seen here, so that no rejection goes unhandled, and is thrown below where it is awaited.
+    grantsAsked?.catch(() => {});
     // Streams held for callers no digest was given for, by a REST core from before SMD-4493 or one that gave what is
     // none: they cannot be asked of, and are kept. Said once for as long as any is held.
     const unasked = streams.unasked();
@@ -227,8 +339,8 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
     // (Left standing through such a time, a later failure to read them wrote no line, and "read again" counted days.)
     const noCaller = callers.length === 0;
     if (noCaller) ordersUnreadSince = null;
-    if (noCaller && unansweredSince === null) return nothing;
-    const requests = noCaller ? [[NO_CALLER]] : requestsOf(callers);
+    // Nothing to ask the REST core: no caller, and no outage open.
+    const requests = noCaller ? (unansweredSince === null ? [] : [[NO_CALLER]]) : requestsOf(callers);
     const toEnd: Pair[] = [];
     /** The orders this pass was given, one a name: where two requests gave a name each its own, the one made later. */
     const ordered = new Map<string, { id: string; before: number }>();
@@ -269,10 +381,27 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
         if (other === undefined || before > other.before) ordered.set(name, { id: order.id, before });
       }
     }
+    const grants = grantsAsked === null ? null : await grantsAsked;
+    const grantsDid = grants === null ? {} : { grants: { asked: grants.requests, answered: grants.answered } };
     // The stop's drain ended while the pass asked: nothing is ended, the streams being the stop's, and nothing is
     // said or kept of this pass, no other following it.
-    if (stopped()) return { asked: requests.length, answered, ended: 0 };
+    if (stopped()) return { asked: requests.length, answered, ended: 0, ...grantsDid };
     let ended = toEnd.length > 0 ? streams.end(toEnd) : 0;
+    // The grants told as listed: each remembered first, so that the app refuses a listen under it from this turn,
+    // one that is being opened as this runs among them; then their streams ended, after the revoked, whose streams
+    // are theirs.
+    if (grants !== null) {
+      for (const grant of grants.listed) {
+        listedUntil.delete(grant);
+        listedUntil.set(grant, now() + LISTED_GRANT_REMEMBERED_MS);
+      }
+      for (const grant of listedUntil.keys()) {
+        if (listedUntil.size <= grantsRemembered) break;
+        listedUntil.delete(grant);
+      }
+      const toEndGrants = [...grants.listed, ...grants.known];
+      if (toEndGrants.length > 0) ended += streams.endGrants(toEndGrants);
+    }
     // An operator's orders, each applied once: across the whole pass, since one name can be in two requests, and
     // after the revoked, whose streams are theirs. Its id is remembered whatever it ended.
     const due = [...ordered].filter(([name, order]) => applied.get(name) !== order.id);
@@ -285,6 +414,28 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
       if (applied.size <= LISTEN_ORDERS_REMEMBERED) break;
       applied.delete(name);
     }
+    // The streams opened under a token that named no grant, whose token has lapsed, where a token that names a
+    // grant has been traded since: last, what is left after every other end.
+    const traded = deps.grantedAt?.() ?? null;
+    if (traded !== null) ended += streams.endUngranted(traded, now());
+    // The second question's time with no answer: one line as it begins, with the first cause, and one as it ends.
+    if (grants !== null && grants.requests > 0) {
+      if (grants.answered === grants.requests) {
+        if (grantsUnansweredSince !== null) {
+          const afterS = Math.max(0, Math.round((now() - grantsUnansweredSince) / 1000));
+          warn(`listen pass: the authorization server says again which grants have ended, ${afterS} s after it first did not`, { state: "grants_answered", after_s: afterS });
+        }
+        grantsUnansweredSince = null;
+      } else if (grantsUnansweredSince === null) {
+        grantsUnansweredSince = madeAt;
+        warn(grants.answered === 0
+          ? `listen pass: the authorization server did not say which grants have ended (${grants.why}): no listen stream is ended for its grant meanwhile, and it is asked again every ${everyS} s`
+          : `listen pass: the authorization server did not say whether some grants have ended, in ${grants.requests - grants.answered} of its ${grants.requests} requests (${grants.why}): their listen streams are kept meanwhile, and it is asked again every ${everyS} s`,
+          { state: "grants_unanswered", cause: grants.why, requests: grants.requests, unanswered: grants.requests - grants.answered });
+      }
+    }
+    // Nothing was asked of the REST core: nothing of its answers to keep or to say.
+    if (requests.length === 0) return { asked: 0, answered: 0, ended, ...grantsDid };
     if (answered > 0) answeredAt = now();
     if (answered === requests.length) {
       if (unansweredSince !== null) {
@@ -312,7 +463,7 @@ export function createListenPass(deps: { streams: ListenStreams; rest: PassRest;
       warn(`listen pass: an operator's orders are read again, ${afterS} s after an answer first gave none`, { state: "orders_read", after_s: afterS });
       ordersUnreadSince = null;
     }
-    return { asked: requests.length, answered, ended };
+    return { asked: requests.length, answered, ended, ...grantsDid };
   };
 
   /** One pass at a time: a pass asked for while one runs is that one. */
