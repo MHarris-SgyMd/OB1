@@ -151,6 +151,7 @@
  *   podman run --rm --network <project>_data --network <project>_egress --env-file deploy/.env \
  *     -e OB1_LLM_LOCAL=1 -e OB1_LLM_BASE_URL=http://host.containers.internal:11434/v1 \
  *     -e OB1_EMBEDDING_MODEL=qwen3-embedding:4b \
+ *     -e BUN_OPTIONS=--no-install \
  *     -v <worktree>:/repo -w /repo oven/bun:1.4.3-alpine \
  *     sh -c 'export DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/openbrain"; bun evals/eval-transitive-freshness.ts'
  *
