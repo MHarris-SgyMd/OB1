@@ -706,16 +706,16 @@
  *      git tracks or would track that names oven/bun has
  *      `ENV BUN_OPTIONS=--no-install`, as written, as the first line under
  *      its last FROM, which ends in no backslash, and names the variable on
- *      no other line; each service
- *      of such a compose file whose image names oven/bun has
- *      `BUN_OPTIONS: --no-install` in its environment, and no compose file
- *      writes the variable another way. Bun reads it as arguments ahead of
- *      its own, in every process that gets the container's environment. One
- *      written form for each kind of file, and no Dockerfile parsed. Not
- *      held: a process a program starts with an environment of its own
- *      making, an image that gets Bun with no line naming oven/bun, and a
- *      `run` of the stock image from a script or a workflow; its comment
- *      lists what else it leaves, each item weighed (SMD-4887)
+ *      no other line; each service of such a compose file whose image
+ *      names oven/bun has `BUN_OPTIONS: --no-install` in its environment,
+ *      and no compose file writes the variable another way. Bun reads it
+ *      as arguments ahead of its own, in every process that gets the
+ *      container's environment. One written form for each kind of file,
+ *      and no Dockerfile parsed. Not held: a process a program starts with
+ *      an environment of its own making, an image that gets Bun with no
+ *      line naming oven/bun, and a `run` of the stock image from a script
+ *      or a workflow; its comment lists what else it leaves, each item
+ *      weighed (SMD-4887)
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -13086,21 +13086,22 @@ checkIgnoreExceptions();
 // (bunContainersRead), an overlay, an ignored file and an untracked one
 // among its files. And a file in which no FROM line is read was told to put
 // the line under a FROM it lacks: it is told what is read as one, and one
-// whose last FROM ends in a backslash that the FROM is continued, where it
-// was told to put the line between the FROM and its image. That last is a
-// rule and not a message alone: such a file fails with the line under it
-// too. One that SMD-4872's review built passed so, a `FROM x \` in a
-// continued RUN with the line under it, whose image had no setting. The
-// rest is left as it is, each item accepted: the check is held to a
-// mistake, not to a file written against it. Not read:
+// whose last FROM ends in a backslash to write a FROM on one line and to
+// word another instruction's line otherwise, where it was told to put the
+// line between the FROM and its image. That last is a rule and not a
+// message alone: such a file fails with the line under it too. One that
+// SMD-4872's review built passed so, a `FROM x \` in a continued RUN with
+// the line under it, whose image had no setting. The rest is left as it is,
+// each item accepted: the check is held to a mistake, not to a file written
+// against it. Not read:
 //  - an image that gets Bun with no line naming oven/bun, a Dockerfile under
 //    a name that holds neither Dockerfile nor Containerfile, or inline in a
 //    compose file, one that begins with neither ARG nor FROM (a template),
 //    and a stage a build names as its target other than the last (no
 //    tracked build names one, as this is written);
 //  - a file written to be read otherwise than it looks: a line that begins
-//    FROM in a body with the line under it, where that line ends in no
-//    backslash (in a heredoc's; in an instruction continued under another
+//    FROM in a body with the line under it, where the FROM-like line ends in
+//    no backslash (in a heredoc's; in an instruction continued under another
 //    escape character), a first FROM or ARG parted from
 //    its words by a continued line, the variable's name split across a
 //    continued line or made from an ARG, a tag on an environment spelled
@@ -13125,7 +13126,7 @@ checkIgnoreExceptions();
 // where it now moves the one, which closes that shape and neither a
 // continued FROM nor a made name, for one more line in each of seven
 // install stages. A wider pattern for a tagged environment: it closes the
-// spellings it lists and no others. A new reading here is taken from a
+// spellings it lists and no others. A new reading here is to be taken from a
 // measured table of how the builder, compose or Bun reads the file: of the
 // rules SMD-4872 added by reasoning, two (a trim of a line's ends, a rule
 // for a Dockerfile's name) were each refuted by the review pass after it.
@@ -13183,7 +13184,7 @@ function bunComposeProblems(text: string, doc: unknown): { stock: string[]; prob
   if (stock.length && lines.some((l) => /^environment:\s*!/.test(l))) problems.push("has a line `environment: !…`, a YAML tag, beside a service on the oven/bun image: compose obeys the tag (`!reset` empties the mapping under it) and the parser here drops it, so what is left of that environment cannot be read — set the entries without a tag");
   return { stock, problems };
 }
-/** What check 60 reads under a root, and what is wrong there. The files are those git tracks there or would track (an untracked file it does not ignore), so a new one is read before its `git add` (SMD-4887), in name order. Each is taken by its name, for a compose file where COMPOSE_FILE takes it (an overlay, compose.<name>.yaml, too) and for a Dockerfile where isBunDockerfileName does. A name that is both (compose.Dockerfile.yaml) is a Dockerfile's where the file begins as one and a compose file's otherwise: taken for a Dockerfile alone, as it was, a compose file so named began as none and was read as nothing; taken for a compose file alone, a Dockerfile so named that holds the setting fails as YAML. A name that is no regular file on disk, as a link leads to it, is passed over: a tracked file deleted, a directory, a nested repository. (A link that loops, and a file that cannot be read, stop the checker, here as in the checks before this one.) The tree and the scratch repository's probe are both read through here, so what the probe holds is what the tree gets. */
+/** What check 60 reads under a root, and what is wrong there. The files, in name order, are those git tracks there or would track (an untracked file it does not ignore), so a new one is read before its `git add` (SMD-4887). Each is taken by its name, for a compose file where COMPOSE_FILE takes it (an overlay, compose.<name>.yaml, too) and for a Dockerfile where isBunDockerfileName does. A name that is both (compose.Dockerfile.yaml) is a Dockerfile's where the file begins as one and a compose file's otherwise: taken for a Dockerfile alone, as it was, a compose file so named began as none and was read as nothing; taken for a compose file alone, a Dockerfile so named that holds the setting would fail as YAML. A name that is no regular file on disk, or a link that leads to none, is passed over: a tracked file deleted, a directory, a nested repository. (A link that loops, and a file that cannot be read, stop the checker, here as in the checks before this one.) The tree and the probe's scratch repository are both read through here, so what the probe holds is what the tree gets. */
 function bunContainersRead(root: string, env: Record<string, string | undefined> = process.env): { read: [rel: string, kind: "dockerfile" | "compose"][]; onBun: string[]; stock: string[]; problems: [rel: string, problem: string][] } {
   const names = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, env, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean).sort();
   const read: [string, "dockerfile" | "compose"][] = [], onBun: string[] = [], stock: string[] = [], problems: [string, string][] = [];
@@ -13263,7 +13264,7 @@ function checkContainerBunInstall() {
     .filter((c) => JSON.stringify(c.got.stock) !== JSON.stringify(c.stock) || c.got.problems.length !== c.says.length || c.says.some((s, i) => !c.got.problems[i].includes(s))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongComposes.length) fail(SELF, `check 60 no longer reads its compose probes as written: ${JSON.stringify(wrongComposes)} — each case's why says what it holds (SMD-4872)`);
   // A scratch repository, read through the function the tree is read through (SMD-4887). In it: files git tracks (kept/, and out/forced.Dockerfile though it is ignored) and files it would track (new/) are read, an ignored one (the rest of out/) is not; an overlay's name is a compose file's; of two names that are both a compose file's and a Dockerfile's, the compose file is read as one and the Dockerfile as the other; a compose file that does not parse is reported; a name with a quote in it is read whole; a tracked file deleted and a link to a directory are passed over, and a link to a file is read. Every file but three lacks the setting or does not parse, so "fails" beside a name says the file was read and judged, not listed alone.
-  // The repository gets no variable of git's from this process: GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index. In their place it is given a configuration of its own, empty, an ignore file of its own, and a template directory of its own, so that no hooks and no ignore file come to it from the caller's (by GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT, which git reads from 2.32 and 2.31 on; an older git reads the caller's ~/.gitconfig here). HOME and XDG_CONFIG_HOME stay the caller's, since a `git` on the path may be a shim that finds the real one through them. Three variables are held out in any environment: a GIT_DIR, a GIT_INDEX_FILE and a GIT_QUARANTINE_PATH (one of those `git rev-parse --local-env-vars` does not name) are planted in this process's own environment for as long as the probe runs, each pointing inside the scratch directory, so a command that got them, by a filter that lets one through or by not being given the filtered environment at all, fails there and reaches no index but a planted one. Any other variable of git's is held out only where the caller has set it. After the probe the three are as the caller had them; what the checker's later commands need of that, the tree's own listing here, is that the planted GIT_DIR is gone.
+  // The repository gets no variable of git's from this process: GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index. In their place it is given a configuration of its own, empty, and an ignore file of its own (by GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT, which git reads from 2.32 and 2.31 on; an older git reads the caller's ~/.gitconfig here), and a template directory of its own, so that no hooks and no ignore file come to it from the caller's. HOME and XDG_CONFIG_HOME stay the caller's, since a `git` on the path may be a shim that finds the real one through them. That three variables are kept out is held in any environment: a GIT_DIR, a GIT_INDEX_FILE and a GIT_QUARANTINE_PATH (one that `git rev-parse --local-env-vars` does not name) are planted in this process's own environment for as long as the probe runs, each pointing inside the scratch directory, so a command that got them, by a filter that lets one through or by not being given the filtered environment at all, fails there and reaches no index but a planted one. That any other variable of git's is kept out is held only where the caller has set it. After the probe the three are as the caller had them; what the checker's later commands need of that, the tree's own listing here, is that the planted GIT_DIR is gone.
   const PLANTED = ["GIT_DIR", "GIT_INDEX_FILE", "GIT_QUARANTINE_PATH"];
   const callers = PLANTED.map((k) => process.env[k]);
   let scratch: string | null = null;
