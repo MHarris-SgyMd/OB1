@@ -13,9 +13,9 @@
 //   another issuer, any audience but exactly `<origin>/mcp`, or an expired
 //   or exp-less token is invalid without a call. The authorization server
 //   verifies the signature, the audience and the subject itself.
-// - One claim is read to be believed, and only once the trade has succeeded
-//   (SMD-4493, decision 5): `ob1_grant`, the grant the token was issued
-//   under, by a digest. The authorization server checks the token's
+// - Two claims are read to be believed, and only once the trade has
+//   succeeded (SMD-4493, decision 5). The first is `ob1_grant`, the grant
+//   the token was issued under, by a digest; the second is `exp`, below. The authorization server checks the token's
 //   signature as it trades, so a token it traded says what that server
 //   wrote. The grant is given with the exchanged token, and kept with a
 //   listen stream the caller opens (app.ts), so that the grant's end can
@@ -42,8 +42,9 @@
 //   a trade kept here lives no longer than that token (review pass 2,
 //   measured against deploy/auth). That is of its calls: its listen streams
 //   are ended by the pass that asks the authorization server which grants
-//   have ended (listen-pass.ts, SMD-4493), within a minute of a revocation,
-//   and ten minutes after a client's own sign-out. A subject revoked in the
+//   have ended (listen-pass.ts, SMD-4493): at the pass after a revocation,
+//   and at the pass after a client's own sign-out is listed, ten minutes on.
+//   A subject revoked in the
 //   registry is refused at the next call, as the REST core checks every one.
 // - The endpoint is plain HTTP by its mesh name: inside the stack's network,
 //   as the authorization server's health probe is, and nowhere else.
@@ -126,7 +127,8 @@ export function grantOf(claims: Record<string, unknown> | null): string | undefi
 
 /**
  * A token's claims, read without verifying it, or null when it is no JWT's shape: to refuse with, and never to
- * accept a token by. The one claim believed (`grantOf`) is believed of a token the authorization server has traded.
+ * accept a token by. The two claims believed, the grant (`grantOf`) and the lapse (`exp`), are believed of a token the
+ * authorization server has traded.
  */
 function claimsOf(token: string): Record<string, unknown> | null {
   const parts = token.split(".");

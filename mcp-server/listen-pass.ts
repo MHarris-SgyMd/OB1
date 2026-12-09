@@ -315,9 +315,10 @@ export function createListenPass(deps: {
     // Streams held under a token that named no grant: no grant's end reaches them. Said once for as long as any is
     // held, where this server has the second question to ask.
     const ungranted = askGrants ? streams.ungranted() : 0;
-    if (ungranted > 0 && !ungrantedSaid) warn(`listen pass: ${ungranted} listen stream${ungranted === 1 ? "" : "s"} held under a token that names no grant, as an authorization server built before SMD-4493's claim issues (rebuild \`auth\`, where it is still such a build): no grant's end reaches ${ungranted === 1 ? "it" : "them"}; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then by an operator's order`, { state: "ungranted", streams: ungranted });
+    if (ungranted > 0 && !ungrantedSaid) warn(`listen pass: ${ungranted} listen stream${ungranted === 1 ? "" : "s"} held under a token that names no grant, as an authorization server built before SMD-4493's claim issues (rebuild \`auth\`, where it is still such a build): no grant's end reaches ${ungranted === 1 ? "it" : "them"}; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then only an operator's order ends one`, { state: "ungranted", streams: ungranted });
     ungrantedSaid = ungranted > 0;
-    // The second question is asked beside the first: neither waits on the other's answer or its deadline.
+    // The second question is sent beside the first: neither is held back for the other's answer or its deadline.
+    // The pass's ends wait on both.
     const grantsAsked = askGrants ? grantsQuestion() : null;
     // Awaited below, after the first question. A pass that throws before then leaves this one unawaited: what it
     // might throw is marked as seen here, so that no rejection goes unhandled, and is thrown below where it is awaited.
@@ -431,7 +432,7 @@ export function createListenPass(deps: {
         grantsUnansweredSince = madeAt;
         warn(grants.answered === 0
           ? `listen pass: the authorization server did not say which grants have ended (${grants.why}): no listen stream is ended for its grant meanwhile, and it is asked again every ${everyS} s`
-          : `listen pass: the authorization server did not say whether some grants have ended, in ${grants.requests - grants.answered} of its ${grants.requests} requests (${grants.why}): their listen streams are kept meanwhile, and it is asked again every ${everyS} s`,
+          : `listen pass: the authorization server did not say whether some grants have ended, in ${grants.requests - grants.answered} of its ${grants.requests} requests (${grants.why}): none of their listen streams is ended for its grant meanwhile, and it is asked again every ${everyS} s`,
           { state: "grants_unanswered", cause: grants.why, requests: grants.requests, unanswered: grants.requests - grants.answered });
       }
     }
@@ -447,8 +448,8 @@ export function createListenPass(deps: {
     } else if (unansweredSince === null) {
       unansweredSince = madeAt;
       warn(answered === 0
-        ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`
-        : `listen pass: the REST core did not say whether some callers stand, in ${requests.length - answered} of its ${requests.length} requests (${why}): their listen streams are kept meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`,
+        ? `listen pass: the REST core did not say which callers stand (${why}): no listen stream is ended on its word meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`
+        : `listen pass: the REST core did not say whether some callers stand, in ${requests.length - answered} of its ${requests.length} requests (${why}): none of their listen streams is ended on its word meanwhile, a revoked caller's among them, and it is asked again every ${everyS} s`,
         { state: "unanswered", cause: why, requests: requests.length, unanswered: requests.length - answered });
     }
     // The orders unread: by the answers this pass had, one that gave none beginning it and all that spoke of them

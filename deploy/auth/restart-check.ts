@@ -143,7 +143,7 @@ const BASE = "http://127.0.0.1:3000/auth";
  * modes below read `ob1_grant` from it, the claim by which a token for an MCP
  * server names its grant (layout.ts GRANT_CLAIM, SMD-4493). Its name and its
  * value's making are written out in this file, not imported: they are what
- * the MCP server is to read, and a change to either fails here.
+ * the MCP server reads, and a change to either fails here.
  */
 function claimsOf(jwt: unknown): Record<string, unknown> | null {
   try {
@@ -158,7 +158,7 @@ function claimsOf(jwt: unknown): Record<string, unknown> | null {
  * The admin listener's route for an MCP server (admin.ts; SMD-4493): which of
  * some grants are listed as ended, asked as the `mcp` client, the stable
  * tier's MCP server. The path, the body's and the answer's shapes are written
- * out here, not imported: they are what the MCP server is to send and read.
+ * out here, not imported: they are what the MCP server sends and reads.
  * `listed` is the answer's yes or no for each digest, in the order asked, or
  * null where the answer is not a 200 of that shape for exactly those digests.
  */

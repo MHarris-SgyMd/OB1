@@ -746,7 +746,8 @@ const server = serve((req, res) => {
 // stands in front), on the token endpoint's numbers, though that endpoint
 // counts per address and client, and only behind a trusted proxy; an address
 // past them is refused for the rest of the window, its own right credentials
-// included, so a wrong secret ends in 429 there. The GUI and each MCP server
+// included, so a wrong secret tried often enough ends in 429 there: the MCP
+// server's question, once a minute, stays under the count. The GUI and each MCP server
 // dial from an address of their own, so neither's failures turn the other
 // away.
 const adminFailures = new WindowLimit(TOKEN_FAILURES.limit, TOKEN_FAILURES.windowMs);
