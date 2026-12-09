@@ -13082,16 +13082,22 @@ checkIgnoreExceptions();
 // reads a scratch repository through the function the tree is read through
 // (bunContainersRead), an overlay, an ignored file and an untracked one
 // among its files. And a file in which no FROM line is read was told to put
-// the line under a FROM it lacks: it is told what is read as one. The rest
-// is left as it is, each item accepted: the check is held to a mistake, not
-// to a file written against it. Not read:
+// the line under a FROM it lacks: it is told what is read as one, and one
+// whose last FROM ends in a backslash that the FROM is continued, where it
+// was told to put the line between the FROM and its image. That last fails
+// one file SMD-4872's review built and this passed: a `FROM x \` in a
+// continued RUN with the line under it, whose image had no setting. The
+// rest is left as it is, each item accepted: the check is held to a
+// mistake, not to a file written against it. Not read:
 //  - an image that gets Bun with no line naming oven/bun, a Dockerfile under
 //    a name that holds neither Dockerfile nor Containerfile, or inline in a
 //    compose file, one that begins with neither ARG nor FROM (a template),
 //    and a stage a build names as its target other than the last (no
 //    tracked build names one, as this is written);
 //  - a file written to be read otherwise than it looks: a line that begins
-//    FROM in a body with the line under it, a first FROM or ARG parted from
+//    FROM in a body with the line under it (in a heredoc's; in a continued
+//    instruction's only where that line ends in no backslash, as under
+//    another escape character), a first FROM or ARG parted from
 //    its words by a continued line, the variable's name split across a
 //    continued line or made from an ARG, a tag on an environment spelled
 //    another way (a quoted key, an anchor before it, the tag on its own
@@ -13141,15 +13147,17 @@ const shownLine = (l: string): string => l.replace(/[^\x20-\x7e]/g, (c) => `\\u$
 const isNoComment = (line: string): boolean => !line.startsWith("#");
 /** What the setting keeps from happening, for the messages that ask for it. */
 const BUN_FETCHES = "without it Bun fetches from npm, as a container starts, a package that a module with no node_modules directory above it imports and no install holds, at whatever version npm serves";
+/** Whether a file's lines, trimmed as dockerfileLines trims them, begin as a Dockerfile's do: with ARG or FROM, past the blank lines and the comments. */
+const beginsAsDockerfile = (lines: string[]): boolean => /^(?:ARG|FROM)\s/i.test(lines.find((l) => l !== "" && isNoComment(l)) ?? "");
 /** Whether a file named as a Dockerfile is one that names oven/bun outside a comment, and what is wrong with its BUN_OPTIONS line if so (null: nothing). One that does not begin with ARG or FROM, past its comments, is no Dockerfile. */
 function bunDockerfileProblem(text: string): { namesBun: boolean; problem: string | null } {
   const lines = dockerfileLines(text);
-  const begins = lines.find((l) => l !== "" && isNoComment(l));
-  if (begins === undefined || !/^(?:ARG|FROM)\s/i.test(begins) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
+  if (!beginsAsDockerfile(lines) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
   const from = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
   const under = lines.slice(from + 1).find((l) => l !== "" && isNoComment(l));
-  // No line is read as a FROM, in a file that begins with ARG then: it has none and builds nothing, or its FROM is parted from its image by a continued line, which the builder joins (built in review pass 1 of SMD-4887: the image held the setting) and this does not ("Not read", above). Either way "put that line under its last FROM" is advice the file cannot take as it is.
-  if (from < 0) return { namesBun: true, problem: `names oven/bun and begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it, so nothing is read as its last FROM for \`${NO_INSTALL_ENV}\` to stand under — write each FROM on one line with its image (one continued onto the next line is not read), and that line as the first under the last: ${BUN_FETCHES}. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  // A FROM continued onto the next line is joined by the builder and not here ("Not read", above), and it comes in two spellings, both built in review of SMD-4887 with the line under the image: each image held the setting. `FROM\` is no line this reads as a FROM, so in a file that begins with ARG none may be read at all, as in one that has none and builds nothing. `FROM \` is read as one, and what stands under it is its image: "put that line there" would part the two. Each is told to write the FROM on one line.
+  if (from < 0) return { namesBun: true, problem: `names oven/bun and begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it, so nothing is read as its last FROM for \`${NO_INSTALL_ENV}\` to stand under — write each FROM on one line with its image, not continued onto the next, and that line as the first under the last: ${BUN_FETCHES}. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  if (lines[from].endsWith("\\")) return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM, line ${from + 1} (\`${shownLine(lines[from])}\`), ends in a backslash, so the builder joins the next line to it and this does not: what stands under it is the rest of the FROM, not an instruction — write that FROM on one line with its image, and \`${NO_INSTALL_ENV}\` as the first line under it: ${BUN_FETCHES}` };
   if (under !== NO_INSTALL_ENV)
     return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is line ${from + 1} (\`${shownLine(lines[from])}\`), under which the first line is ${under === undefined ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
   const named = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS")).length;
@@ -13171,14 +13179,15 @@ function bunComposeProblems(text: string, doc: unknown): { stock: string[]; prob
   if (stock.length && lines.some((l) => /^environment:\s*!/.test(l))) problems.push("has a line `environment: !…`, a YAML tag, beside a service on the oven/bun image: compose obeys the tag (`!reset` empties the mapping under it) and the parser here drops it, so what is left of that environment cannot be read — set the entries without a tag");
   return { stock, problems };
 }
-/** What check 60 reads under a root, and what is wrong there. The files are those git tracks there or would track (an untracked file it does not ignore), so a new one is read before its `git add` (SMD-4887), in name order. Each is taken by its name: for a compose file where COMPOSE_FILE takes it, an overlay (compose.<name>.yaml) too, and only then for a Dockerfile (isBunDockerfileName), so a compose file whose name holds "dockerfile" is read as what it is and not passed over as a Dockerfile that begins as none. A name that is no regular file on disk, as a link leads to it, is passed over: a tracked file deleted, a directory, a nested repository. The tree and the scratch repository's probe are both read through here, so what the probe holds is what the tree gets. */
+/** What check 60 reads under a root, and what is wrong there. The files are those git tracks there or would track (an untracked file it does not ignore), so a new one is read before its `git add` (SMD-4887), in name order. Each is taken by its name, for a compose file where COMPOSE_FILE takes it (an overlay, compose.<name>.yaml, too) and for a Dockerfile where isBunDockerfileName does. A name that is both (compose.Dockerfile.yaml) is a Dockerfile's where the file begins as one and a compose file's otherwise: taken for a Dockerfile alone, as it was, a compose file so named began as none and was read as nothing; taken for a compose file alone, a Dockerfile so named that holds the setting fails as YAML. A name that is no regular file on disk, as a link leads to it, is passed over: a tracked file deleted, a directory, a nested repository. (A link that loops, and a file that cannot be read, stop the checker, here as in the checks before this one.) The tree and the scratch repository's probe are both read through here, so what the probe holds is what the tree gets. */
 function bunContainersRead(root: string, env: Record<string, string | undefined> = process.env): { read: [rel: string, kind: "dockerfile" | "compose"][]; onBun: string[]; stock: string[]; problems: [rel: string, problem: string][] } {
   const names = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, env, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean).sort();
   const read: [string, "dockerfile" | "compose"][] = [], onBun: string[] = [], stock: string[] = [], problems: [string, string][] = [];
   for (const rel of names) {
-    const kind = COMPOSE_FILE.test(posix.basename(rel)) ? "compose" : isBunDockerfileName(rel) ? "dockerfile" : null;
-    if (kind === null || !statSync(join(root, rel), { throwIfNoEntry: false })?.isFile()) continue;
+    const asCompose = COMPOSE_FILE.test(posix.basename(rel)), asDockerfile = isBunDockerfileName(rel);
+    if ((!asCompose && !asDockerfile) || !statSync(join(root, rel), { throwIfNoEntry: false })?.isFile()) continue;
     const t = readFileSync(join(root, rel), "utf8");
+    const kind = asDockerfile && (!asCompose || beginsAsDockerfile(dockerfileLines(t))) ? "dockerfile" : "compose";
     read.push([rel, kind]);
     if (kind === "dockerfile") {
       const got = bunDockerfileProblem(t);
@@ -13217,7 +13226,9 @@ function checkContainerBunInstall() {
     ["Bun's named by an ARG's default alone, the ARG in lower case", `arg BASE=oven/bun:1\nFROM \${BASE}\nCMD ["bun"]\n`, true, FIRST],
     ["the line with a U+FEFF after it, which Docker keeps in the value: a character outside printable ASCII is shown by its number, in the FROM line too", `FROM oven/bun:1 AS caf\u00E9\n${NO_INSTALL_ENV}\uFEFF\n`, true, `line 1 (\`FROM oven/bun:1 AS caf\\u00e9\`), ${FIRST} \`${NO_INSTALL_ENV}\\ufeff\``],
     ["…in a file with no FROM at all, which is told that none is read", "ARG BASE=oven/bun:1\n", true, "begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it"],
-    ["…and in one whose FROM is continued onto the next line, which builds and holds the setting: told the same, where it is told to write the FROM on one line", `ARG V=1\nFROM\\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "write each FROM on one line with its image (one continued onto the next line is not read)"],
+    ["…and in one whose FROM is continued onto the next line, which builds and holds the setting: told the same, where it is told to write the FROM on one line", `ARG V=1\nFROM\\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "write each FROM on one line with its image, not continued onto the next"],
+    ["…continued with a space before the backslash, which builds too and is read as the last FROM: told that it is continued, not to put the line between it and its image", `ARG V=1\nFROM \\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "line 2 (`FROM \\`), ends in a backslash, so the builder joins the next line to it and this does not"],
+    ["…and so where the continued FROM carries a flag and is the file's first line", `FROM --platform=$BUILDPLATFORM \\\n  oven/bun:1 AS x\n${NO_INSTALL_ENV}\n`, true, "write that FROM on one line with its image"],
     ["a script named for Dockerfiles that quotes an image begins as none, and is none", `#!/usr/bin/env bun\n// reads each FROM\nconst image = "oven/bun:1";\nFROM x\n`, false, null],
     ["an image that is not Bun's, a longer name that begins as Bun's, and Bun's in a comment alone", "# once FROM oven/bun:1\nFROM docker.io/library/alpine:3 AS a\nFROM example/oven/bunny:1 AS b\nFROM example/oven/bun-x:1\n", false, null],
   ];
@@ -13246,37 +13257,41 @@ function checkContainerBunInstall() {
   const wrongComposes = composes.map(([why, yaml, stock, says]) => { let doc: unknown; try { doc = Bun.YAML.parse(yaml); } catch (e) { doc = `unparsed: ${(e as Error).message}`; } return { why, stock, says, got: bunComposeProblems(yaml, doc) }; })
     .filter((c) => JSON.stringify(c.got.stock) !== JSON.stringify(c.stock) || c.got.problems.length !== c.says.length || c.says.some((s, i) => !c.got.problems[i].includes(s))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongComposes.length) fail(SELF, `check 60 no longer reads its compose probes as written: ${JSON.stringify(wrongComposes)} — each case's why says what it holds (SMD-4872)`);
-  // A scratch repository, read through the function the tree is read through (SMD-4887). In it: files git tracks (kept/, and out/forced.Dockerfile though it is ignored) and files it would track (new/) are read, an ignored one (the rest of out/) is not; an overlay's name is a compose file's, and so is a compose file's that holds "Dockerfile"; a name with a quote in it is read whole; a tracked file deleted and a link to a directory are passed over, and a link to a file is read. Every file but two lacks the setting, so "fails" beside a name says the file was read and judged, not listed alone. The repository has a home, a configuration and a template directory of its own, and gets no variable of git's from this process (GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index; GIT_TEMPLATE_DIR would bring a caller's hooks and ignore file into it). That none gets through is held here too: a GIT_DIR and a GIT_INDEX_FILE are planted first, both inside the scratch directory, and the repository and its index must be where they were asked for, not where those point.
+  // A scratch repository, read through the function the tree is read through (SMD-4887). In it: files git tracks (kept/, and out/forced.Dockerfile though it is ignored) and files it would track (new/) are read, an ignored one (the rest of out/) is not; an overlay's name is a compose file's; of two names that are both a compose file's and a Dockerfile's, the compose file is read as one and the Dockerfile as the other; a compose file that does not parse is reported; a name with a quote in it is read whole; a tracked file deleted and a link to a directory are passed over, and a link to a file is read. Every file but three lacks the setting or does not parse, so "fails" beside a name says the file was read and judged, not listed alone.
+  // The repository gets no variable of git's from this process: GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index, and GIT_TEMPLATE_DIR would bring a caller's hooks and ignore file into it. In their place it is given a configuration of its own, empty, an ignore file of its own, and a template directory of its own; HOME and XDG_CONFIG_HOME stay the caller's, since a `git` on the path may be a shim that finds the real one through them. That nothing gets through is held here, in any environment: a GIT_DIR, a GIT_INDEX_FILE and a GIT_QUARANTINE_PATH (one of the variables `git rev-parse --local-env-vars` does not name) are planted in this process's own environment for as long as the probe runs, each pointing inside the scratch directory, so a command that got them, by a filter that lets one through or by not being given the filtered environment at all, fails there and reaches no index but a planted one.
+  const PLANTED = ["GIT_DIR", "GIT_INDEX_FILE", "GIT_QUARANTINE_PATH"];
+  const callers = PLANTED.map((k) => process.env[k]);
   let scratch: string | null = null;
   try {
     scratch = mkdtempSync(join(tmpdir(), "ob1-check60-"));
-    const repo = join(scratch, "repo"), home = join(scratch, "home"), template = join(scratch, "template");
+    const repo = join(scratch, "repo"), config = join(scratch, "gitconfig"), ignore = join(scratch, "ignore"), template = join(scratch, "template");
     const GOOD_D = `FROM oven/bun:1\n${NO_INSTALL_ENV}\n`, BAD_D = `FROM oven/bun:1\nCMD ["bun"]\n`, GOOD_C = `services:\n  a:\n    ${STOCK}\n    ${ENTRY}`, BAD_C = `services:\n  a:\n    ${STOCK}\n`;
-    const files: [string, string][] = [[".gitignore", "out/\n"], ["kept/Dockerfile", GOOD_D], ["kept/compose.yaml", GOOD_C], ["kept/compose.extra.yaml", BAD_C], ["kept/docker-compose.yml", BAD_C], ["kept/compose.Dockerfile.yaml", BAD_C], ["kept/notes.yaml", BAD_C], ["kept/gone.Dockerfile", BAD_D],
-      ["new/x.Dockerfile", BAD_D], ['new/say "x".Dockerfile', BAD_D], ["new/compose.late.yaml", BAD_C], ["out/Dockerfile", BAD_D], ["out/compose.yaml", BAD_C], ["out/forced.Dockerfile", BAD_D]];
+    const files: [string, string][] = [[".gitignore", "out/\n"], ["kept/Dockerfile", GOOD_D], ["kept/compose.yaml", GOOD_C], ["kept/compose.extra.yaml", BAD_C], ["kept/docker-compose.yml", BAD_C], ["kept/compose.Dockerfile.yaml", BAD_C], ["kept/docker-compose.Dockerfile.yml", GOOD_D], ["kept/notes.yaml", BAD_C], ["kept/gone.Dockerfile", BAD_D],
+      ["new/x.Dockerfile", BAD_D], ['new/say "x".Dockerfile', BAD_D], ["new/compose.late.yaml", BAD_C], ["new/compose.broken.yaml", "services: [\n"], ["out/Dockerfile", BAD_D], ["out/compose.yaml", BAD_C], ["out/forced.Dockerfile", BAD_D]];
     for (const [rel, body] of files) {
       mkdirSync(dirname(join(repo, rel)), { recursive: true });
       writeFileSync(join(repo, rel), body);
     }
     symlinkSync("../kept", join(repo, "new/dir.Dockerfile"));
     symlinkSync("../out/Dockerfile", join(repo, "new/link.Dockerfile"));
-    mkdirSync(home);
     mkdirSync(template);
-    writeFileSync(join(home, ".gitconfig"), "");
-    const planted = { GIT_DIR: join(scratch, "planted"), GIT_INDEX_FILE: join(scratch, "planted-index") };
-    const env = { ...Object.fromEntries(Object.entries({ ...process.env, ...planted }).filter(([k]) => !k.startsWith("GIT_"))), HOME: home, XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
+    writeFileSync(config, "");
+    writeFileSync(ignore, "");
+    for (const k of PLANTED) process.env[k] = join(scratch, `planted-${k}`);
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: ignore };
     for (const args of [["init", "-q", `--template=${template}`], ["add", "--", ".gitignore", "kept"], ["add", "-f", "--", "out/forced.Dockerfile"]]) execFileSync("git", args, { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
-    if (!existsSync(join(repo, ".git/index"))) throw new Error("a GIT_DIR or GIT_INDEX_FILE planted in this process's environment reached the scratch repository's commands, as a hook's would: its index is not where it was made");
+    if (!existsSync(join(repo, ".git/index"))) throw new Error("the scratch repository's index is not where it was made: its `git add` wrote none there, as it would with a GIT_INDEX_FILE that reached it, or with a `git` on the path that is not git");
     rmSync(join(repo, "kept/gone.Dockerfile"));
     const got = bunContainersRead(repo, env);
     const failing = new Set(got.problems.map(([rel]) => rel));
     const read = got.read.map(([rel, kind]) => `${rel}: ${kind}${failing.has(rel) ? ", fails" : ""}`);
-    const want = ["kept/Dockerfile: dockerfile", "kept/compose.Dockerfile.yaml: compose, fails", "kept/compose.extra.yaml: compose, fails", "kept/compose.yaml: compose", "kept/docker-compose.yml: compose, fails", "new/compose.late.yaml: compose, fails", "new/link.Dockerfile: dockerfile, fails", 'new/say "x".Dockerfile: dockerfile, fails', "new/x.Dockerfile: dockerfile, fails", "out/forced.Dockerfile: dockerfile, fails"];
-    if (JSON.stringify(read) !== JSON.stringify(want)) fail(SELF, `check 60 no longer reads a scratch repository's files as written: it read ${JSON.stringify(read)}, not ${JSON.stringify(want)} — there kept/ is tracked, and out/forced.Dockerfile though ignored; new/ is not tracked yet; the rest of out/ is ignored; kept/gone.Dockerfile is deleted; new/dir.Dockerfile links to a directory and new/link.Dockerfile to a file; and each file but kept/Dockerfile and kept/compose.yaml lacks the setting (SMD-4887)`);
+    const want = ["kept/Dockerfile: dockerfile", "kept/compose.Dockerfile.yaml: compose, fails", "kept/compose.extra.yaml: compose, fails", "kept/compose.yaml: compose", "kept/docker-compose.Dockerfile.yml: dockerfile", "kept/docker-compose.yml: compose, fails", "new/compose.broken.yaml: compose, fails", "new/compose.late.yaml: compose, fails", "new/link.Dockerfile: dockerfile, fails", 'new/say "x".Dockerfile: dockerfile, fails', "new/x.Dockerfile: dockerfile, fails", "out/forced.Dockerfile: dockerfile, fails"];
+    if (JSON.stringify(read) !== JSON.stringify(want)) fail(SELF, `check 60 no longer reads a scratch repository's files as written: it read ${JSON.stringify(read)}, not ${JSON.stringify(want)} — there kept/ is tracked, and out/forced.Dockerfile though ignored; new/ is not tracked yet; the rest of out/ is ignored; kept/gone.Dockerfile is deleted; new/dir.Dockerfile links to a directory and new/link.Dockerfile to a file; kept/compose.Dockerfile.yaml is a compose file and kept/docker-compose.Dockerfile.yml a Dockerfile; new/compose.broken.yaml does not parse; and each other file but kept/Dockerfile and kept/compose.yaml lacks the setting (SMD-4887)`);
   } catch (e) {
     const said = String((e as { stderr?: unknown }).stderr ?? "").trim().split("\n")[0];
     fail(SELF, `check 60 could not read a scratch repository's files — ${(e as Error).message.split("\n")[0]}${said ? ` (${said})` : ""} — so nothing holds which files it reads (SMD-4887)`);
   } finally {
+    PLANTED.forEach((k, i) => { if (callers[i] === undefined) delete process.env[k]; else process.env[k] = callers[i]; });
     if (scratch !== null) rmSync(scratch, { recursive: true, force: true });
   }
   const tree = bunContainersRead(ROOT);
