@@ -11,7 +11,7 @@
  * This is the `db/` home for `recipes/thought-enrichment`'s
  * `backfill-type.mjs` and `backfill-sensitivity.mjs`, which wrote the `type`
  * and `sensitivity_tier` columns `schemas/enhanced-thoughts` adds, through
- * compat/supabase-sql (SMD-2139), which retires (SMD-3216). The core has
+ * the SQL shim (SMD-2139), retired with SMD-3216. The core has
  * neither column: a thought's type is `metadata.type`, and its tier
  * `metadata.sensitivity_tier`, the key the import recipes set and
  * `db/weekly-digest.ts` reads. So both passes write the metadata key; where

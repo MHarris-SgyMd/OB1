@@ -144,13 +144,16 @@ if [ -z "$BACKUPS" ]; then
   else echo "neither XDG_DATA_HOME nor HOME is set: name the dump's directory with --backups." >&2; exit 2
   fi
 fi
-if [ -z "$RUNTIME" ]; then
-  if command -v docker >/dev/null 2>&1; then RUNTIME=docker
-  elif command -v podman >/dev/null 2>&1; then RUNTIME=podman
-  else echo "neither docker nor podman is on PATH." >&2; exit 2
-  fi
+# lib.sh's runtime pick, shared with canary.sh and tier.sh (SMD-4335), tested for once the arguments are read, so
+# --help and a usage error answer without it. The file is tested for, and parsed by this bash, before it is sourced,
+# as those two test for it: a `.` that fails says only the shell's words.
+if ! { [ -f "$HERE/lib.sh" ] && [ -r "$HERE/lib.sh" ] && "$BASH" -n "$HERE/lib.sh"; }; then
+  echo "deploy/lib.sh is not beside canary-upgrade.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
+  exit 2
 fi
-command -v "$RUNTIME" >/dev/null 2>&1 || { echo "--runtime $RUNTIME is not on PATH." >&2; exit 2; }
+# shellcheck source=deploy/lib.sh
+. "$HERE/lib.sh"
+pick_runtime
 # The services that carry the build. The GUI is checked where the canary has one.
 SERVICES="api mcp coordinator app"
 

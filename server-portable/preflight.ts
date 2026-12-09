@@ -1508,7 +1508,8 @@ if (configuredIn(env.COMPOSE_PROFILES)) {
 
 // The connection string comes from DATABASE_URL, or from SUPABASE_URL when it
 // holds a postgres:// URL (store.ts:databaseUrl — the SQL shim's spelling, so a
-// box running a shim-migrated vendored server beside this one sets one name).
+// box that ran a shim-migrated vendored server beside this one set one name; the
+// shim retired with SMD-3216, and the alias is SMD-4739's).
 // Read here once and reused by every direct-connection check below, so the
 // checks cannot dial a different database from the one the store was built on.
 const conn = store === "sql" ? databaseUrl(env) : null;

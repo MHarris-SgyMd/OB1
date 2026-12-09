@@ -38,7 +38,10 @@ last="\${!#}"
 case "$1" in
   compose)
     case " $* " in *" --environment "*) grep -v '^#' "$envf"; exit 0 ;; esac
-    cat > /dev/null; echo "name: stubproject"; exit 0 ;;
+    cat > /dev/null
+    # STUB_COMPOSE_FAILS: compose cannot read the file, and says so quoting a value of it, as a real one can.
+    [ -z "$STUB_COMPOSE_FAILS" ] || { echo "failed to read $envf: line 1: unterminated quoted value \\"$STUB_COMPOSE_FAILS" >&2; exit 1; }
+    echo "name: \${STUB_PROJECT:-stubproject}"; exit 0 ;;
   network) exit 0 ;;
   buildx) exit 1 ;;
   build) cat > /dev/null; exit 0 ;;
@@ -158,6 +161,8 @@ const CANARY = ["--env-file", envB, "--from-env-file", envA, "--project", "pb", 
   const git = (cwd: string, args: string[]) => Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always", ...args], { cwd, env: gitEnv });
   for (const d of ["deploy", "db/migrations", "evals", "plugins/demo", "scripts/nested", "server-portable"]) Bun.spawnSync(["mkdir", "-p", join(scratch, d)]);
   writeFileSync(join(scratch, "deploy/tier.sh"), readFileSync(TIER_SH, "utf8"));
+  // What tier.sh sources from beside itself (SMD-4335), as a checkout holds it.
+  writeFileSync(join(scratch, "deploy/lib.sh"), readFileSync(join(HERE, "lib.sh"), "utf8"));
   writeFileSync(join(scratch, "db/tier.Dockerfile"), "FROM scratch\n");
   for (const f of ["db/tier.ts", "evals/e.ts", "plugins/demo/index.ts", "server-portable/zz.ts"]) writeFileSync(join(scratch, f), "// tracked\n");
   writeFileSync(join(scratch, "db/.env.test"), "POSTGRES_PASSWORD=tracked-leak\n");
@@ -240,6 +245,66 @@ refused("--from-project with --from-network", ["--env-file", envB, "--from-env-f
 refused("--from-env-file with both sides on one network (a canary file naming no project)", ["--env-file", envB, "--from-env-file", envA, "--refresh", "--from", "postgres", "--to", "postgres"], /--from-env-file names another brain, but both sides come out on stubproject_data/);
 refused("no verb", ["--env-file", envB, "--from", "postgres", "--to", "postgres"], /tier\.sh runs one of --refresh and --promote/);
 refused("POSTGRES_PASSWORD in the shell beside --from-env-file", CANARY, /POSTGRES_PASSWORD is set in the shell/, { POSTGRES_PASSWORD: "x" });
+// The project read, lib.sh's (SMD-4335): a file no compose reads is refused with tier.sh's own sentence, naming
+// the flag and the command that shows compose's reason, and none of compose's words, which can quote a value.
+{
+  const r = run(["--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], { STUB_COMPOSE_FAILS: "secret-in-the-file" });
+  ok(r.code === 2 && r.err.includes(`could not read the stack's project from ${envB} through compose; name it with --project, or run \`docker compose --env-file ${envB} -f ${join(HERE, "compose.yaml")} config --quiet\` to see compose's reason.`) && !(r.out + r.err).includes("secret-in-the-file"),
+    `an env file no compose reads: refused, exit 2, the command named, compose's words dropped (exit ${r.code}: ${r.err.trim()})`);
+  const f = run(["--env-file", envB, "--from-env-file", envA, "--project", "pb", "--refresh", "--from", "postgres", "--to", "postgres"], { STUB_COMPOSE_FAILS: "secret-in-the-file" });
+  ok(f.code === 2 && f.err.includes(`from ${envA} through compose; name it with --from-project,`) && !(f.out + f.err).includes("secret-in-the-file"), `…and --from-env-file's, naming --from-project (exit ${f.code}: ${f.err.trim()})`);
+}
+refused("a project no compose project takes, from the env file", ["--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], new RegExp(`the project \\(COMPOSE_PROJECT_NAME in ${envB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}, or compose\\.yaml's open-brain\\) takes a compose project name \\(lower-case letters, digits, - and _\\): 'Bad Name'`), { STUB_PROJECT: "Bad Name" });
+refused("…and from the shell's COMPOSE_PROJECT_NAME", ["--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], /the project \(COMPOSE_PROJECT_NAME in the shell, which wins over \S+b\.env\) takes a compose project name/, { STUB_PROJECT: "-x", COMPOSE_PROJECT_NAME: "-x" });
+// lib.sh's runtime pick: a --runtime not on PATH; no --runtime where neither docker nor podman is; and, with no
+// --runtime, the one it picks.
+{
+  const pick = (path: string, args: string[] = [], env: Record<string, string> = {}) => {
+    const p = Bun.spawnSync(["/bin/bash", TIER_SH, ...args, "--env-file", envB, "--refresh", "--from", "postgres", "--to", "postgres"], { env: { PATH: path, HOME: root, ...env }, stdout: "pipe", stderr: "pipe" });
+    return { code: p.exitCode, err: p.stderr.toString() };
+  };
+  // A PATH of its own: the tools named, from /usr/bin and /bin, and the links given.
+  const pathOf = (name: string, tools: string[], links: Record<string, string> = {}) => {
+    const dir = join(root, name);
+    Bun.spawnSync(["mkdir", "-p", dir]);
+    for (const tool of tools) { const at = Bun.which(tool, { PATH: "/usr/bin:/bin" }); if (at) Bun.spawnSync(["ln", "-sf", at, join(dir, tool)]); }
+    for (const [link, to] of Object.entries(links)) Bun.spawnSync(["ln", "-sf", to, join(dir, link)]);
+    return dir;
+  };
+  let p = pick(`${bin}:/usr/bin:/bin`, ["--runtime", "nerdctl"]);
+  ok(p.code === 2 && p.err === "--runtime nerdctl is not on PATH.\n", `a --runtime not on PATH: exit 2, saying so (exit ${p.code}: ${p.err.trim()})`);
+  p = pick(pathOf("none", ["git", "sed", "dirname", "head", "tr", "mkdir"]));
+  ok(p.code === 2 && p.err === "neither docker nor podman is on PATH.\n", `no --runtime, and neither docker nor podman on PATH: exit 2, saying so (exit ${p.code}: ${p.err.trim()})`);
+  // With no --runtime, the runtime picked is docker where both are on PATH, and podman where it alone is: read from
+  // the command the project read's refusal names, so neither stub gets past compose.
+  const named = (path: string) => {
+    const dir = join(root, `pick${++runN}`);
+    Bun.spawnSync(["mkdir", "-p", dir]);
+    writeFileSync(join(dir, "log"), "");
+    return pick(path, [], { STUB_LOG: join(dir, "log"), STUB_DIR: dir, STUB_COMPOSE_FAILS: "x" });
+  };
+  const podOnly = pathOf("podman-only", ["sed", "head", "tr", "cat", "grep", "dirname", "mkdir"], { podman: join(bin, "podman") });
+  const both = named(`${bin}:/usr/bin:/bin`), pod = named(podOnly);
+  ok(both.code === 2 && both.err.includes("or run `docker compose --env-file"), `no --runtime, docker and podman on PATH: docker (exit ${both.code}: ${both.err.trim()})`);
+  ok(pod.code === 2 && pod.err.includes("or run `podman compose --env-file"), `no --runtime, podman alone on PATH: podman (exit ${pod.code}: ${pod.err.trim()})`);
+}
+// tier.sh where lib.sh is not beside it, or does not parse: exit 2, saying so, before any runtime is called.
+{
+  for (const [what, lib] of [["no lib.sh beside it", null], ["a lib.sh with a merge's conflict marks", `<<<<<<< HEAD\n${readFileSync(join(HERE, "lib.sh"), "utf8")}=======\n>>>>>>> theirs\n`]] as const) {
+    const d = join(root, `nolib${++runN}`);
+    Bun.spawnSync(["mkdir", "-p", join(d, "deploy")]);
+    writeFileSync(join(d, "deploy/tier.sh"), readFileSync(TIER_SH, "utf8"));
+    if (lib !== null) writeFileSync(join(d, "deploy/lib.sh"), lib);
+    const logFile = join(d, "log");
+    writeFileSync(logFile, "");
+    const p = Bun.spawnSync(["bash", join(d, "deploy/tier.sh"), "--runtime", "docker", ...CANARY], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: d, STUB_LOG: logFile, STUB_DIR: d }, stdout: "pipe", stderr: "pipe" });
+    const err = p.stderr.toString();
+    ok(p.exitCode === 2 && err.includes(`deploy/lib.sh is not beside tier.sh (in ${join(d, "deploy")}), or this bash cannot parse it`) && readFileSync(logFile, "utf8") === "", `tier.sh with ${what}: exit 2, saying so, no runtime called (exit ${p.exitCode}: ${err.trim().split("\n").pop()})`);
+    // …and --help answers without it: the test comes once the arguments are read.
+    const h = Bun.spawnSync(["bash", join(d, "deploy/tier.sh"), "--help"], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root }, stdout: "pipe", stderr: "pipe" });
+    ok(h.exitCode === 2 && h.stderr.toString().includes("Run db/tier.ts's --refresh and --promote") && !h.stderr.toString().includes("lib.sh"), `…and with ${what}, --help answers as it does with it (exit ${h.exitCode})`);
+  }
+}
 {
   // A postgres:// --from on another network carries its own password: not refused.
   const r = run(["--env-file", envB, "--project", "pb", "--from-network", "pa_data", "--refresh", "--from", "postgres://postgres:given@postgres:5432/openbrain", "--to", "postgres"]);
