@@ -201,13 +201,14 @@ export const CHECK_COMMAND_CAP = 200;
  */
 function checksSection(checks: CheckRun[], omitted: number, scanSecrets: ScanSecrets): string {
   const heading = "### Checks the worker ran";
-  if (checks.length === 0) return `${heading}\n\nNone: the worker ran no \`bun\` or \`bunx\` command in its sandbox.`;
+  if (checks.length === 0) return `${heading}\n\nNone: the worker ran no \`bun\` or \`bunx\` command in the session that made the commit published.`;
   const ending = (c: CheckRun) => (c.ok === true ? "passed" : c.ok === false ? "did not pass" : "no result");
   const lines = checks.map((c) => `${ending(c).padEnd(12)} ${c.resumed ? "(resume) " : ""}in ${shownText(c.dir, 80)}: ${shownText(maskTokens(c.command), CHECK_COMMAND_CAP)}`).join("\n");
   const found = scanSecrets(lines);
   if (found.length > 0) return `${heading}\n\n_Withheld: the secret scanner flagged the commands (${found.length} finding(s)); the worker's transcript, kept with the run's record, has them._`;
+  const before = checks.some((c) => c.resumed) && checks.some((c) => !c.resumed) ? " Those not marked (resume) ran before the resume, on the commit the review read." : "";
   const earlier = omitted > 0 ? ` The latest ${checks.length} are listed; ${omitted} earlier ${omitted === 1 ? "check is" : "checks are"} left out.` : "";
-  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them.${earlier}_\n\n${fenced(lines)}`;
+  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them.${before}${earlier}_\n\n${fenced(lines)}`;
 }
 
 /** The facts section and the diff stat — the runner's own computed output, no model text (the diff stat still fenced, its file names being the branch's), and the checks the worker ran, fenced. */

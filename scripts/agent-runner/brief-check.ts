@@ -91,7 +91,9 @@ export async function selfCheck(): Promise<number> {
       ok(brief.includes("installed the base commit's locked packages in: `scripts`, `deploy/auth`."), "names each directory installed, in order");
       ok(/no network, and Bun's auto-install is off/.test(brief) && /fails by name/.test(brief), "says nothing more can be installed, and how a missing package fails");
       ok(brief.includes("`bunx tsc --noEmit`") && brief.includes("--self-check"), "names the typecheck and the self-checks as what runs there");
-      ok(["db/test-live.ts", "db/test-schema.ts", "server-portable/test-preflight.ts", "server-portable/test-thoughts.ts"].every((f) => brief.includes(f)) && /loopback included/.test(brief) && /CI runs those on the PR/.test(brief) && /Don't spend turns trying them/.test(brief), "names the suites that need a database or a local server, left to CI, and not to be tried");
+      const cant = brief.slice(brief.indexOf("- You can't run"));
+      ok(["db/test-live.ts", "server-portable/test-preflight.ts", "server-portable/test-thoughts.ts"].every((f) => cant.includes(f)) && /loopback included/.test(cant) && /CI runs those on the PR/.test(cant) && /Don't spend turns trying them/.test(cant), "names the suites that need a database server or a local server, left to CI, and not to be tried");
+      ok(!cant.split("\n")[0].includes("db/test-schema.ts") && /`db\/test-schema.ts` among them: it runs Postgres in-process/.test(brief), "and counts db/test-schema.ts among those that run there (PGlite, measured in the sandbox), not among those that can't");
       ok(/Enter a directory by its absolute path/.test(brief) && /a relative `cd` is refused/.test(brief), "says to enter a directory by its absolute path, since a relative cd is refused");
       ok(brief.indexOf("# What runs in your sandbox") > brief.indexOf("# What you may and may not do") && brief.indexOf("# What runs in your sandbox") < brief.indexOf("# Before you stop") && /that your sandbox can run \(above\)/.test(brief), "the section comes before the checks it asks for, which point back to it");
       const none = at([]);

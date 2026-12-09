@@ -5,8 +5,9 @@
  *
  *   - installDirs reads those directories from the base's own `.github/workflows/brain-checks.yml`, parsed as YAML:
  *     each step whose `run` is exactly `bun install --frozen-lockfile`, by its own `working-directory` (or the job's or
- *     the workflow's `defaults.run` one). A step that runs Bun's install in any other form (`bun i`, `bun ci`, an option
- *     before the subcommand, a block of commands) is refused, so a step CI adds in one is never left out without a word.
+ *     the workflow's `defaults.run` one). A step whose run holds another Bun command that installs (INSTALL_WORDS: `bun
+ *     i`, `bun ci`, `bun add`, `bun update`, …, an option before the subcommand, a block of commands) is refused, so a
+ *     step CI adds in one is never left out without a word.
  *   - preparePackages checks each directory (inside the clone, no link on the way, a package.json and a bun.lock) and
  *     installs them one by one, within the prepare phase's deadline. The first that fails ends it.
  *   - bunInstaller is the real install: the runner's own Bun with INSTALL_ARGS, in an environment the runner builds,
@@ -57,31 +58,54 @@ export type PackagesResult = { ok: true; installed: string[] } | { ok: false; in
 
 /** A directory CI installs, as the workflow names it: a relative path of plain segments, none of them `.` or `..`. */
 const DIR = /^[A-Za-z0-9_.@+-]+(\/[A-Za-z0-9_.@+-]+)*$/;
-/** The words that make a Bun command an install, wherever they follow it on its line. */
-const INSTALL_WORDS = new Set(["install", "i", "ci", "add"]);
+/** Bun's subcommands that install or relink packages: the ones `holdsInstall` reads (`bun pm` is not one of them). */
+export const INSTALL_WORDS = new Set(["install", "i", "ci", "add", "update", "remove", "rm", "link"]);
 /** Bun's options that take their value as the next word (`--cwd x`); any other option stands alone or carries `=value`. */
-const VALUE_OPTIONS = new Set(["--cwd", "-c", "--config", "--filter", "-F", "--env-file", "-r", "--preload"]);
-/** The first word from `from` that isn't an option or a value-taking option's value: Bun's subcommand, if any. */
+const VALUE_OPTIONS = new Set(["--cwd", "-c", "--config", "--filter", "-F", "--env-file", "-r", "--preload", "--tsconfig-override", "--elide-lines", "-d", "--define", "-l", "--loader"]);
+/** How many words past a Bun word its subcommand is looked for: enough for any options CI writes, and a bound that keeps the scan linear. */
+const SUBCOMMAND_REACH = 32;
+/** The first word from `from`, within SUBCOMMAND_REACH, that isn't an option or a value-taking option's value: Bun's subcommand, if any. */
 function subcommandAfter(words: string[], from: number): string | undefined {
-  for (let i = from; i < words.length; i++) {
+  for (let i = from; i < words.length && i < from + SUBCOMMAND_REACH; i++) {
     if (VALUE_OPTIONS.has(words[i])) { i++; continue; }
     if (!words[i].startsWith("-")) return words[i];
   }
   return undefined;
 }
-/** A word that names Bun: `bun`, a path ending in it (`~/.bun/bin/bun`), `bun.exe`, or a variable `$BUN` or `${BUN}`. */
-const namesBun = (word: string): boolean => /^bun(?:\.exe)?$/i.test(word.replace(/^\$\{?|\}$/g, "").split("/").pop() ?? "");
+/**
+ * A word that names Bun: `bun`, a path ending in it (`~/.bun/bin/bun`), `bun.exe`, or a variable named BUN, BUN_… or
+ * …_BUN (`$BUN`, `${BUN}`, `$BUN_BIN`, `${BUN:-bun}`).
+ */
+const namesBun = (word: string): boolean =>
+  /^\$\{?(?:BUN|BUN_[A-Za-z0-9_]*|[A-Za-z0-9_]*_BUN)(?::?[-=+?][^}]*)?\}?$/.test(word) || /^bun(?:\.exe)?$/i.test(word.split("/").pop() ?? "");
+
+/** A line with its shell comment dropped: from a `#` that starts a word outside quotes to the end. One pass. */
+function uncommented(line: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote !== null) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = null;
+    } else if (c === "\\") i++;
+    else if (c === "'" || c === '"') quote = c;
+    else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
 
 /**
- * Whether a run holds Bun's install in any form: a line, its comments dropped and a backslash-newline joined, whose
- * words (split at white space, the shell's punctuation and quotes) hold one naming Bun whose subcommand (the next word
- * that isn't an option or a known option's value) is `install`, `i`, `ci` or `add`. A word scan, in time linear in the
- * run, with no regular expression to backtrack. It errs loud: a line that only mentions one (`echo "run bun install"`)
- * is read as one, and refused, which the runner's self-check on this repository's own workflow catches before it lands.
+ * Whether a run holds a Bun command that installs: a line, its comments dropped (quotes kept in mind) and a
+ * backslash-newline joined, whose words (split at white space, the shell's punctuation and quotes) hold one naming Bun
+ * whose subcommand (the next word, within SUBCOMMAND_REACH, that isn't an option or a known option's value) is one of
+ * INSTALL_WORDS. A word scan, each word looked past at most SUBCOMMAND_REACH times, so its time is linear in the run,
+ * with no regular expression to backtrack. It errs loud: a line that only mentions one (`echo "run bun install"`) is
+ * read as one, and refused, which the runner's self-check on this repository's own workflow catches before it lands.
+ * It reads the steps' `run` alone: an action a step `uses`, or a reusable workflow a job calls, is not read.
  */
 export function holdsInstall(run: string): boolean {
   for (const raw of run.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
-    const line = raw.replace(/(?:^|\s)#.*$/, "").trim();
+    const line = uncommented(raw).trim();
     if (line === "") continue;
     const words = line.split(/[\s;&|()<>`"'\\]+/).filter((w) => w !== "");
     for (const [at, word] of words.entries()) {
@@ -163,7 +187,9 @@ export function dirProblem(clone: string, dir: string): string | null {
 /** Reads the clone's workflow: a regular file reached through no link, within WORKFLOW_CAP. */
 function readWorkflow(clone: string): { ok: true; text: string } | { ok: false; problem: string } {
   const path = join(clone, WORKFLOW);
-  if (!lstatSync(path, { throwIfNoEntry: false })) return { ok: false, problem: `the base has no ${WORKFLOW}` };
+  let found;
+  try { found = lstatSync(path, { throwIfNoEntry: false }); } catch { found = null; }
+  if (found === undefined) return { ok: false, problem: `the base has no ${WORKFLOW}` };
   const walked = walkProblem(clone, WORKFLOW, `the base's ${WORKFLOW}`);
   if (walked) return { ok: false, problem: walked };
   const st = lstatSync(path);

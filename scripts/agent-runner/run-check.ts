@@ -1203,15 +1203,18 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("holdsInstall reads Bun's install in any form a run holds, word by word, in linear time (SMD-4973)", () => {
-      for (const run of ["bun install --frozen-lockfile", "bun ci", "bun i", "bun add x", "$BUN install", "${BUN} install", "~/.bun/bin/bun install", "./node_modules/.bin/bun install", "/usr/bin/env bun install", "bunx bun install", "bun.exe install", "sh -c \"bun install\"", "bun \\\n  install --frozen-lockfile", "cd x && bun install", "bun --cwd x install", "bun --frozen-lockfile install", "echo \"use bun i\""]) {
+      for (const run of ["bun install --frozen-lockfile", "bun ci", "bun i", "bun add x", "$BUN install", "${BUN} install", "~/.bun/bin/bun install", "./node_modules/.bin/bun install", "/usr/bin/env bun install", "bunx bun install", "bun.exe install", "sh -c \"bun install\"", "bun update", "bun remove x", "bun rm x", "bun link", "echo \"step #1\" && bun install", "echo 'a #b'; bun install", "${#arr[@]}; bun install", "curl https://x/#frag && bun install", "$BUN_BIN install", "\"${BUN:-bun}\" install", "bun --tsconfig-override t.json install", "bun --filter \"*\" --elide-lines 0 install", "bun \\\n  install --frozen-lockfile", "cd x && bun install", "bun --cwd x install", "bun --frozen-lockfile install", "echo \"use bun i\""]) {
         ok(holdsInstall(run), `${JSON.stringify(run)} is read as an install`);
       }
-      for (const run of ["bun run install-hooks", "bunx some-installer", "bun test --install", "bun --cwd i test", "bun scripts/ci.ts", "bunyan install", "echo hi # bun install", "# bun install is done above\nbun test", "for i in 1 2; do bun x.ts $i; done", "bun pm cache rm"]) {
+      for (const run of ["bun run install-hooks", "bunx some-installer", "bun test --install", "bun --cwd i test", "bun scripts/ci.ts", "bunyan install", "echo hi # bun install", "# bun install is done above\nbun test", "for i in 1 2; do bun x.ts $i; done", "bun pm cache rm", "echo $NOTBUNX i", "bun run x.ts --" + " -a".repeat(40) + " install"]) {
         ok(!holdsInstall(run), `${JSON.stringify(run)} is not`);
       }
       const long = `bun ${"-a ".repeat(50_000)}x; bun i`;
-      const t0 = Date.now();
+      let t0 = Date.now();
       ok(holdsInstall(long) && Date.now() - t0 < 1000, `a long run of options before an install is read, and quickly (${Date.now() - t0} ms): no expression to backtrack`);
+      const chained = `${"bun --cwd ".repeat(200_000)}x`;
+      t0 = Date.now();
+      ok(!holdsInstall(chained) && Date.now() - t0 < 2000, `each Bun word looks a bounded way for its subcommand, so a chain of them stays linear (${Date.now() - t0} ms for 200,000)`);
     });
 
     await section("dirProblem and preparePackages: a directory is checked whole before any install, and the first failure ends the rest (SMD-4973)", async () => {
@@ -1248,6 +1251,11 @@ export async function selfCheck(): Promise<number> {
       symlinkSync(join(root, ".github"), join(linkedRoot, ".github"));
       const viaLink = await preparePackages(linkedRoot, Date.now() + 60_000, now, install({}));
       ok(!viaLink.ok && viaLink.problem.includes("reached through a link"), "a workflow reached through a link (.github a link) is refused, as a directory is");
+      const fileRoot = mkdtempSync(join(fixture, "pkf-"));
+      writeFileSync(join(fileRoot, ".github"), "not a directory\n");
+      let notDir: Awaited<ReturnType<typeof preparePackages>> | string;
+      try { notDir = await preparePackages(fileRoot, Date.now() + 60_000, now, install({})); } catch (e) { notDir = `threw: ${String(e)}`; }
+      ok(typeof notDir !== "string" && !notDir.ok && notDir.problem.includes("isn't under directories"), `a .github that is a file is a reason, not a throw that would end the run as a work failure (${typeof notDir === "string" ? notDir : notDir.ok ? "ok" : notDir.problem})`);
     });
 
     await section("bunInstaller runs the runner's Bun with the install's arguments, in an environment of its own, and stops at its limit (SMD-4973)", async () => {

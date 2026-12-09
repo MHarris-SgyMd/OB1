@@ -235,7 +235,7 @@ export async function selfCheck(): Promise<number> {
   await section("buildPrBody: the packages installed and the checks the worker ran, as the runner read them (SMD-4973)", () => {
     const b = buildPrBody(body({}), clean);
     ok(b.includes("**Packages installed:** `scripts`, `server-portable`, from the base's lockfiles before the worker started."), "names the directories installed");
-    ok(b.includes("### Checks the worker ran\n\nNone: the worker ran no `bun` or `bunx` command in its sandbox."), "a worker that ran no check is said so, in the runner's words");
+    ok(b.includes("### Checks the worker ran\n\nNone: the worker ran no `bun` or `bunx` command in the session that made the commit published."), "a worker that ran no check is said so, in the runner's words, of the commit published (a resume not taken may have run some)");
     ok(buildPrBody(body({ installed: [] }), clean).includes("**Packages installed:** none."), "with nothing installed, it says none");
     const checks = [
       { command: "bunx tsc --noEmit", dir: "scripts", ok: true, resumed: false },
@@ -245,7 +245,8 @@ export async function selfCheck(): Promise<number> {
     const ran = buildPrBody(body({ checks }), clean);
     const section = ran.slice(ran.indexOf("### Checks the worker ran"));
     ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(section) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(section) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(section), "each check: how it ended, the resume's marked, where it ran, and the command");
-    ok(/```\npassed/.test(section) && section.includes("CI runs them._") && !section.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
+    ok(/```\npassed/.test(section) && section.includes("CI runs them.") && !section.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
+    ok(section.includes("Those not marked (resume) ran before the resume, on the commit the review read.") && !buildPrBody(body({ checks: checks.filter((c) => !c.resumed) }), clean).includes("Those not marked"), "with a resume's checks beside them, the unmarked are said to predate it; alone, nothing is said");
     const capped = buildPrBody(body({ checks, checksOmitted: 7 }), clean);
     ok(capped.includes("The latest 3 are listed; 7 earlier checks are left out._") && buildPrBody(body({ checks, checksOmitted: 1 }), clean).includes("1 earlier check is left out._"), "checks the cap left out are counted, so the list doesn't read as whole");
     const hidden = buildPrBody(body({ checks: [{ command: `bun a.ts wc_${"f".repeat(64)} \u202e${"x".repeat(400)}`, dir: "a\u200bb", ok: true, resumed: false }] }), clean);
