@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 /**
  * test-writes.ts — every vendored writer of a thought's content or vector goes
- * through the functions that own them, and leaves what they leave.
+ * through the functions that own them, and leaves what they leave: since
+ * SMD-3320 PR 3 took the last one it drove off the SQL shim, the files that
+ * cannot run say what the rules assume, and this suite reads them.
  *
  * SMD-1228 (FORK.md change 69). Nine vendored files wrote `content` or
  * `embedding` on `thoughts` with a raw PostgREST update around update_thought
@@ -10,9 +12,9 @@
  * sample — and so
  * left 003/018's fingerprint describing the old text, 021's label describing
  * the old vector and 022's chunk rows of the old vector under the new one.
- * scripts/check-consistency.ts check 10 holds the text; this proves the
- * behaviour: each writer that can run is driven as deployed against a real
- * Postgres carrying Daemonic Brain's schema, and the row it leaves is compared
+ * scripts/check-consistency.ts check 10 holds the text; this proved the
+ * behaviour: each writer that could run was driven as deployed against a real
+ * Postgres carrying Daemonic Brain's schema, and the row it left was compared
  * with the row update_thought leaves for the same edit — the ticket's own
  * verify.
  *
@@ -22,9 +24,12 @@
  * auditor's report, a recipe's example capture, two Python recipes and two
  * README samples — and so left 003's fingerprint NULL (016's trigger does not
  * fill it; the row invisible to dedup, a later capture of the text a twin) and
- * 021's label NULL (a vector of unknown model). The auditor is driven here
- * (the receiver, readwise-capture, is the readwise plugin's hook since
- * SMD-2690, which captures through the core); the rest are read (bio's first run left with SMD-3319). Three more deployments write a raw row
+ * 021's label NULL (a vector of unknown model). The auditor was driven here
+ * until SMD-3320 PR 3 made it a client of the REST core, which captures its
+ * report (server-portable/test-rest-sql.ts [34] drives it); the receiver,
+ * readwise-capture, is the readwise plugin's hook since SMD-2690, which
+ * captures through the core; the rest are read (bio's first run left with
+ * SMD-3319). Three more deployments write a raw row
  * into a database of their own, where the functions are not, and say so in
  * their headers and READMEs — they are check 10's counted exceptions, read here.
  * The text guards below are spelling-sensitive by design: a rewrite of a
@@ -74,24 +79,13 @@
  * columns' uuid retype and its trust. It is the smart-ingest plugin since
  * SMD-2690, which writes through the core (test-plugin-ports.ts holds it).
  *
- * The files are imported as modules — each exports Bun's entry shape, and its
- * default export's `fetch` is the handler driven here (SMD-1799); every server
- * imports compat/supabase-sql itself since SMD-1798, and resolves its packages
- * through the install in integrations/ and the committed recipes/node_modules
- * link (SMD-1991). The model provider is stubbed — a unit vector keyed off the
- * text, so the vector a writer stored is recognisable — and
- * everything below the tool or route boundary is real; test-auth.ts is where
- * the servers start under bun for real.
- *
- * The database is Daemonic Brain's migrations plus a vendored sidecar the
- * writers assume: schemas/enhanced-thoughts (the columns the APIs write
- * beside the function — type, importance, sensitivity_tier …). Its tables and
- * functions are dropped before they are applied and again at the end, whether
- * or not the run finished (an aborted run's orphaned rows would meet the next
- * run's: agent-memory-api's write-back once short-circuited on one), because CI
- * shares one Postgres across the job; the three Supabase roles, and the
- * columns and indexes the enhanced sidecar adds to `thoughts`, stay until the
- * next suite's reset drops the table — nothing a later suite reads.
+ * The writers were imported as modules and driven against a real Postgres —
+ * Daemonic Brain's migrations, the enhanced-thoughts sidecar, the model
+ * provider stubbed — until the last of them, the auditor, left the shim
+ * (SMD-3320 PR 3). Its two suite-long guards went with the drive: no URL
+ * built on SUPABASE_URL (SMD-2110) and no
+ * header carrying the connection string (SMD-3875; the auditor's Referer,
+ * test-rest-sql [34] asserts it). The suite needs no database now.
  *
  * A limit of the fixture that change 77 (SMD-1588) removed, said here for the
  * record: until then the SQL shim handed a JS number array to a `vector`
@@ -100,243 +94,20 @@
  * input syntax for type vector") before this suite's column assertions —
  * loudly, but not where the labels say. The shim now binds a value by its
  * column's declared type, a `vector` column's as the JSON text Postgres
- * coerces, so that raw write succeeds here as it would over PostgREST, and
- * the assertions name the stale columns as the labels say.
+ * coerces, so that raw write succeeded here as it would over PostgREST, and
+ * the assertions named the stale columns as the labels say.
  *
- *   ../db/with-postgres.sh bun test-writes.ts
+ *   bun test-writes.ts
  */
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
+import { createAssert } from "../db/test-support.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
-const URL_ = requireDatabaseUrl("test-writes.ts");
 const { assert, report } = createAssert();
-
-// ── The schema, and the model the writers label their vectors with ───────────
-
-// Pinned, as test-e2e-sql.ts pins them: this suite asserts the data layer, not
-// the model choice, and every writer here spells the OpenRouter default — so
-// the brain is built at ITS width. Daemonic Brain's default is
-// qwen3-embedding:4b at 1024, where every one of these writers' vectors is
-// refused by the function and the capture or edit fails whole; that case is the
-// operator's to avoid (each README says so) and is not driven here.
-const DIM = 1536;
-const MODEL = "openai/text-embedding-3-small";
-await resetSchema(URL_, { dim: DIM, model: MODEL });
-const sql = new SQL({ url: URL_, max: 2 });
-
-const SIDECARS = ["schemas/enhanced-thoughts/schema.sql"];
-// The sidecars grant to no Supabase role since change 93 (SMD-1796), so none is created first — until SMD-1810 this
-// suite still created the three, and since CI ran it before test-tools.ts on one Postgres (until SMD-2311 retired
-// that suite), test-tools' "no Supabase role" probe met them on every run.
-/** What the sidecars create and the shared reset does not know: dropped before they are applied and at the end. */
-async function dropSidecars() {
-  for (const file of SIDECARS) {
-    const text = readFileSync(join(ROOT, file), "utf8");
-    for (const m of text.matchAll(/CREATE TABLE IF NOT EXISTS (?:public\.)?(\w+)/g)) await sql.unsafe(`DROP TABLE IF EXISTS public.${m[1]} CASCADE`);
-    for (const m of text.matchAll(/CREATE OR REPLACE FUNCTION (?:public\.)?(\w+)\s*\(/g)) await sql.unsafe(`DROP FUNCTION IF EXISTS public.${m[1]} CASCADE`);
-  }
-}
-await dropSidecars(); // an earlier run that aborted left its tables (CREATE TABLE IF NOT EXISTS keeps their rows)
-for (const file of SIDECARS) await sql.unsafe(readFileSync(join(ROOT, file), "utf8"));
-// The consolidation workers' log table, consolidation_log, left with them (SMD-3319): db/bio-profile.ts and
-// db/metadata-norm.ts write it where it exists, and test-live [52] and [53] drive them.
-
-// ── The model provider, stubbed ──────────────────────────────────────────────
-
-/** A unit vector on an axis chosen by the text — the same text, the same vector, so a stored one is recognisable. */
-function unit(text: string): number[] {
-  const v = new Array(DIM).fill(0);
-  v[[...text].reduce((n, ch) => (n + ch.charCodeAt(0)) % DIM, 0)] = 1;
-  return v;
-}
-const vec = (v: number[]) => `[${v.join(",")}]`;
-const STUB_METADATA = { type: "idea", summary: "stubbed", topics: ["stubbed"], tags: [], people: [], action_items: [], dates_mentioned: [], confidence: 0.9 };
-/** Every URL the stub was handed, suite long: none may begin postgres:// (SMD-2110; the tail asserts it). */
-const reached: string[] = [];
-/** The headers of every call, beside its URL: none may carry the connection string or its password (SMD-3875; the tail). */
-const sent: { url: string; headers: Headers }[] = [];
-globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(input instanceof Request ? input.url : input);
-  reached.push(url);
-  sent.push({ url, headers: new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)) });
-  if (!/openrouter\.ai|api\.openai\.com/.test(url)) throw new Error(`test-writes.ts: a writer reached ${url}; only the model provider is stubbed`);
-  const body = JSON.parse(String(init?.body ?? "{}"));
-  if (url.endsWith("/embeddings")) {
-    return Response.json({ data: [{ embedding: unit(String(body.input)) }] });
-  }
-  return Response.json({ choices: [{ message: { content: JSON.stringify(STUB_METADATA) } }] });
-}) as typeof fetch;
-
-// ── The servers' handlers; their packages from this directory's install ──────
-
-type Handler = (req: Request) => Response | Promise<Response>;
-// A recipe or integration imports STACK's packages (hono and zod) by bare name and has no install of its own beside it; they resolve
-// from integrations/node_modules, the integrations from under it and the recipes through the committed
-// recipes/node_modules link, which test-auth.ts holds (SMD-1991; this directory's since SMD-3747).
-
-// One key, presented as `x-brain-key`: the older single MCP_ACCESS_KEY, which
-// the servers on _shared/auth.ts accept with write scope (compared by digest).
-// No named key: its one witness here,
-// agent-memory-api's write-back (SMD-1541), is the agent-memory plugin since
-// SMD-2690, which names its caller through the core.
-const KEY = "one-write-key-for-every-writer";
-process.env.SUPABASE_URL = URL_;
-process.env.SUPABASE_SERVICE_ROLE_KEY = "stub";
-process.env.MCP_ACCESS_KEY = KEY;
-delete process.env.MCP_ACCESS_KEYS;
-process.env.OPENROUTER_API_KEY = "stub-openrouter-key"; // the writers' first-choice provider; its model name is the label
-for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_EMBEDDING_MODEL", "OPENAI_EMBEDDING_MODEL"]) delete process.env[name];
-// The auditor's key and Slack settings (read at import; Slack is never reached).
-process.env.AUDITOR_ACCESS_KEY = KEY;
-delete process.env.AUDITOR_ACCESS_KEYS;
-process.env.SLACK_BOT_TOKEN = "stub";
-process.env.SLACK_CAPTURE_CHANNEL = "C0STUB";
-
-async function load(rel: string): Promise<Handler> {
-  // The handler Bun would serve: the module's default export's `fetch` (SMD-1799); nothing stands in for `Deno`.
-  const mod = (await import(join(ROOT, rel))) as { default?: { fetch?: unknown } };
-  assert(typeof mod.default?.fetch === "function", `${rel} imports as a module and exports default { fetch }`);
-  return mod.default!.fetch as Handler;
-}
-
-// ── One request ──────────────────────────────────────────────────────────────
-
-const HEADERS = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": KEY };
-type Reply = { status: number; json: any; text: string; headers: Headers };
-// The writers log what they refuse, and the status is the assertion, so a request runs with console.error and
-// console.warn silenced. Counted, not saved-and-restored per call: two requests in flight at once (a Promise.all of
-// sends, SMD-2054) each saved what they found, and the second saved the first's silence and restored THAT — every
-// later failure of the suite, which assert() prints through console.error, vanished from the log while the tally
-// counted it. The console is restored when the last request in flight returns.
-const CONSOLE = { error: console.error, warn: console.warn };
-let inFlight = 0;
-async function send(handler: Handler, method: string, path: string, body?: unknown, key = KEY): Promise<Reply> {
-  if (inFlight++ === 0) { console.error = () => {}; console.warn = () => {}; }
-  let r: Response;
-  try {
-    const headers = { ...HEADERS, "x-brain-key": key };
-    r = await handler(new Request("http://writer.test" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }));
-  } finally {
-    if (--inFlight === 0) Object.assign(console, CONSOLE);
-  }
-  const text = await r.text();
-  const line = text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  let json: any = null;
-  try { json = line ? JSON.parse(line) : null; } catch { json = null; }
-  return { status: r.status, json, text, headers: r.headers };
-}
-
-// ── The rows: planted, read, and the oracle ──────────────────────────────────
-
-const BEFORE = "the previous text";
-/**
- * A thought as an older write left it: text, its fingerprint, a vector under a
- * label of its own, two chunk rows of that vector, and an origin in its
- * metadata (`source: "planted"`, so an edit's audit arm compares a value and
- * not NULL with NULL) — the state an edit must move whole. Distinct text per
- * row: the fingerprint index is unique.
- */
-async function plant(tag: string): Promise<string> {
-  const text = `${BEFORE} (${tag})`;
-  const [{ id }] = await sql`INSERT INTO thoughts (content, content_fingerprint, embedding, embedding_model, metadata)
-    VALUES (${text}, content_fingerprint_of(${text}), ${vec(unit(BEFORE))}::vector, 'model-before', '{"source": "planted"}'::jsonb) RETURNING id`;
-  await plantWindows(id);
-  return id as string;
-}
-/** Two chunk rows of the previous vector — 022's stale set, if an edit leaves them. */
-async function plantWindows(id: string) {
-  await sql`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding)
-    VALUES (${id}, 0, 'window 0', ${vec(unit(BEFORE))}::vector), (${id}, 1, 'window 1', ${vec(unit(BEFORE))}::vector)`;
-}
-type Row = { content: string; fp_ok: boolean; fp_set: boolean; embedding_model: string | null; has_vec: boolean; at_axis: boolean | null; chunks: number; metadata: Record<string, unknown>; updated_at: string };
-/** The row, with the three columns the ticket names judged: fingerprint of its own text, label, chunk count — and whether the vector is the text's. */
-async function row(id: string, text: string): Promise<Row> {
-  const [r] = await sql`SELECT content, content_fingerprint = content_fingerprint_of(content) AS fp_ok, content_fingerprint IS NOT NULL AS fp_set,
-      embedding_model, embedding IS NOT NULL AS has_vec, embedding = ${vec(unit(text))}::vector AS at_axis,
-      (SELECT count(*)::int FROM thought_chunks WHERE thought_id = t.id) AS chunks, metadata, updated_at
-    FROM thoughts t WHERE id = ${id}`;
-  return r as Row;
-}
-async function idOf(text: string): Promise<string | null> {
-  const rows = await sql`SELECT id FROM thoughts WHERE content = ${text}`;
-  return (rows[0]?.id as string) ?? null;
-}
-/** The same edit through update_thought itself, on a twin row: what the ticket says each writer must leave. */
-async function oracle(tag: string, text: string): Promise<Row> {
-  const id = await plant(`${tag} oracle`);
-  // Its own text: the writer's row holds `text`, and an edit into another row's text is DUPLICATE_CONTENT.
-  const own = `${text} (oracle)`;
-  const [{ r }] = await sql`SELECT update_thought(${id}::uuid, ${own}::text, ${{ via: "oracle" }}::jsonb, ${vec(unit(own))}::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, ${MODEL}::text) AS r`;
-  assert((r as { ok?: boolean }).ok === true, `${tag}: the oracle edit through update_thought itself succeeds`);
-  return row(id, own);
-}
-/** The columns an edit leaves, compared: fingerprint state, label, whether the vector is the text's, chunk count. */
-const asOracle = (a: Row, b: Row) => a.fp_ok === b.fp_ok && a.fp_set === b.fp_set && a.embedding_model === b.embedding_model && a.at_axis === b.at_axis && a.chunks === b.chunks;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** An edit's row, judged: what update_thought leaves, named column by column. */
-function judgeEdit(label: string, r: Row, o: Row, text: string) {
-  assert(r.content === text, `${label}: the text is the new text`);
-  assert(r.fp_set && r.fp_ok, `${label}: content_fingerprint is the new text's (003/018) — a raw update left the old one`);
-  assert(r.embedding_model === MODEL, `${label}: embedding_model is the model that made the vector (021) — a raw update left "model-before" (got ${r.embedding_model})`);
-  assert(r.has_vec && r.at_axis === true, `${label}: the vector is the new text's`);
-  assert(r.chunks === 0, `${label}: the previous vector's chunk rows are gone (022) — a raw update left ${2} (got ${r.chunks})`);
-  assert(asOracle(r, o), `${label}: fingerprint, label, vector and chunk rows are as update_thought leaves them for the same edit`);
-}
-/** A capture's row, judged: the 3-argument form's work — vector, label and fingerprint in one write. */
-function judgeCapture(label: string, r: Row, text: string) {
-  assert(r.content === text, `${label}: the text is stored`);
-  assert(r.fp_set && r.fp_ok, `${label}: content_fingerprint is the text's (003)`);
-  assert(r.has_vec && r.at_axis === true, `${label}: the vector is stored — the 2-argument form never took one`);
-  assert(r.embedding_model === MODEL, `${label}: embedding_model is the model that made it (021) — the raw update after the 2-argument form left NULL (got ${r.embedding_model})`);
-  assert(r.chunks === 0, `${label}: no chunk rows (the writer made none; nothing here plants any under a capture)`);
-}
-// The audit arms of SMD-1541 (008's row naming the key and the door) left with the last server that held a key, smart-ingest,
-// a plugin since SMD-2690: the plugins name their caller through the core, which test-plugin-ports.ts holds.
-// Everything below runs inside one try so the sidecars are dropped however it ends.
-try {
-
-// integrations/consolidation-workers/metadata-norm, driven here since SMD-1798, is db/metadata-norm.ts since SMD-3319
-// (test-live [53] drives it).
-
-// ── recipes/editorial-policy/auditor (SMD-1524) ──────────────────────────────
-
-{
-  const F = "recipes/editorial-policy/auditor/index.ts";
-  console.log(`\n[${F}]`);
-  const h = await load(F);
-  // A thought in the window for it to audit: it calls no model over none. (metadata-norm's rows were its thoughts until
-  // that worker left this suite, SMD-3319.)
-  await plant("auditor's sample");
-  // The stubbed model answers metadata, not findings: the auditor reads no findings and stores an empty report — no Slack.
-  const mark = sent.length;
-  const r = await send(h, "POST", "/", { days: 30, post_to_slack: false });
-  // SMD-3875: the model call's Referer is the fixed one, where it was SUPABASE_URL — the connection string, password and all.
-  // The message says the Referer only when it is the fixed one: any other value may be the password itself.
-  const REFERER = "https://github.com/NateBJones-Projects/OB1";
-  const asked = sent.slice(mark).filter((c) => c.url.endsWith("/chat/completions"));
-  assert(asked.length === 1 && asked[0].headers.get("http-referer") === REFERER,
-    `the audit's one model call sends the fixed Referer, never the connection string (${asked.length} calls; ${asked.map((c) => { const v = c.headers.get("http-referer"); return v === REFERER ? v : v === null ? "no Referer" : /postgres(ql)?:/.test(v) ? "a postgres:// URL" : "another value, withheld"; }).join(" ")})`);
-  assert(r.status === 200 && r.json?.ok === true && UUID.test(String(r.json?.stored_id)) && r.json?.finding_count === 0,
-    `an audit stores its report and answers its id (${r.status} ${JSON.stringify(r.json).slice(0, 100)})`);
-  const sid = String(r.json?.stored_id);
-  if (UUID.test(sid)) {
-    const [{ content }] = await sql`SELECT content FROM thoughts WHERE id = ${sid}`;
-    const report = await row(sid, content);
-    assert(report.fp_set && report.fp_ok, "the report's content_fingerprint is its text's (003) — the raw insert left NULL");
-    assert(!report.has_vec && report.embedding_model === null, "the report carries no vector and so no label — the 2-argument form, said in the file");
-    assert(report.metadata.type === "audit_report" && report.metadata.finding_count === 0 && Array.isArray(report.metadata.findings), "the structured findings ride in metadata");
-    const [audit] = await sql`SELECT actor_name, source FROM thought_audit WHERE thought_id = ${sid} AND action = 'capture'`;
-    assert(audit?.actor_name === "MCP_ACCESS_KEY" && audit?.source === "auditor-function", `008's audit row names the key that ran the audit (${audit?.actor_name} ${audit?.source})`);
-    assert(/Audit/i.test(content) && report.chunks === 0, "the text is the rendered report; no chunk rows");
-  }
-}
 
 // ── The files that cannot run here say what this test assumes ────────────────
 
@@ -372,7 +143,7 @@ for (const [file, readme] of [["recipes/vercel-neon-telegram/src/lib/db.ts", "re
 // The bio worker, driven here since SMD-1544, is db/bio-profile.ts since SMD-3319 (test-live [52] drives it).
 const DRIVEN: string[] = []; // repo-learning-coach's brain.ts retired (SMD-2923); agent-memory-api and smart-ingest are plugins (SMD-2690)
 const TEXT_ONLY = ["recipes/provenance-chains/mcp-tools.ts"];
-const DRIVEN_1524 = ["recipes/editorial-policy/auditor/index.ts"]; // readwise-capture is the readwise plugin since SMD-2690
+const DRIVEN_1524: string[] = []; // readwise-capture is the readwise plugin since SMD-2690; the auditor a REST client since SMD-3320 PR 3
 const TEXT_ONLY_1524: string[] = []; // adaptive-capture-classification's example capture is the adaptive-capture plugin since SMD-3320
 const BYPASS_1524 = ["recipes/vercel-neon-telegram/src/lib/db.ts"];
 const DRIVEN_1544: string[] = [];
@@ -388,32 +159,5 @@ for (const [ticket, files] of [["SMD-1228", [...DRIVEN, ...TEXT_ONLY]], ["SMD-15
 {
   assert(existsSync(join(ROOT, "scripts/check-consistency.ts")) && /function thoughtWritesAroundIn\(/.test(readFileSync(join(ROOT, "scripts/check-consistency.ts"), "utf8")),
     "scripts/check-consistency.ts check 10 holds the text of every file: no raw write of content or vector on thoughts");
-}
-// SMD-2110: an HTTP target comes from its own variable, never from SUPABASE_URL — the connection string in Daemonic Brain. Every
-// URL the stub was handed, by every writer this suite drove: no URL built on that variable.
-assert(reached.length > 0 && !reached.some((u) => /^postgres(ql)?:/.test(u) || u.includes("/functions/v1/")),
-  `no writer handed fetch() a postgres:// URL or a /functions/v1/ path, suite long (${reached.length} calls; ${reached.filter((u) => /^postgres(ql)?:/.test(u) || u.includes("/functions/v1/")).slice(0, 3).map((u) => u.replace(/\/\/[^/@]*@/, "//…@")).join(" ")})`); // userinfo redacted: it is the password
-// SMD-3875: nor a header. The auditor sent SUPABASE_URL to OpenRouter as its Referer. No header of any call, by any writer
-// this suite drove, carries the connection string, a postgres:// URL or the password. CI's DSN has a password of 7
-// characters; one shorter than PASSWORD_MIN ("stub", "key") is skipped, as the suite's own header values hold such words.
-{
-  const PASSWORD_MIN = 6;
-  const password = decodeURIComponent(new URL(URL_).password);
-  const checked = password.length >= PASSWORD_MIN;
-  const leaks = sent.flatMap((c) => [...c.headers].filter(([, v]) => v.includes(URL_) || /postgres(ql)?:\/\//.test(v) || (checked && v.includes(password))).map(([k]) => `${k} to ${new URL(c.url).host}`));
-  assert(sent.length > 0 && leaks.length === 0,
-    `no writer sent the connection string or its password in a header, suite long (${sent.length} calls${checked ? "" : `; this DSN's password is ${password === "" ? "empty" : `under ${PASSWORD_MIN} characters`}, so only its URL is checked`}; ${leaks.slice(0, 3).join(", ") || "none"})`); // names the header, never its value
-}
-
-} catch (e) {
-  // A throw is a failure with a tally, not a stack trace in place of one.
-  assert(false, `the suite threw: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
-} finally {
-  try {
-    await dropSidecars();
-  } catch (e) {
-    console.error(`test-writes.ts: dropping the sidecars failed — ${e instanceof Error ? e.message : String(e)}`);
-  }
-  await sql.close();
 }
 report();

@@ -225,10 +225,12 @@ const SEPARATOR = /["']?\s*[:=]|\s/y;
  * its match does, so the search always moves on; the check that it does keeps a rule added otherwise from looping.
  */
 function* matchesOf(input, re) {
-  // A copy with the `g` flag for each scan: the table's own objects stay stateless for exec.
-  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
-  for (let m; (m = g.exec(input));) {
+  // Copies with the `g` and `y` flags for each scan: the table's own objects stay stateless for exec.
+  const flags = re.flags.replace(/[gy]/g, "");
+  const g = new RegExp(re.source, `${flags}g`), y = new RegExp(re.source, `${flags}y`);
+  for (let from = 0, m; (m = searchFrom(input, g, y, from));) {
     yield m;
+    from = m.index + m[0].length;
     const v = m.indices?.groups?.v;
     if (!v) continue;
     let name = -1;
@@ -236,8 +238,53 @@ function* matchesOf(input, re) {
     else { SEPARATOR.lastIndex = v[1]; if (SEPARATOR.test(input)) name = v[1]; }
     let start = name;
     while (start > v[0] && /[A-Za-z0-9_-]/.test(input[start - 1])) start--;
-    if (start < name && start > m.index) g.lastIndex = start;
+    if (start < name && start > m.index) from = start;
   }
+}
+
+/**
+ * How much text one search reads, when a search of the whole text finds nothing (SMD-4714). Bun's regex engine (JSC)
+ * gives up on a search after a budget of backtracking steps and reports no match, with no error, and one search spends
+ * that budget over every place it tries. The `credential assignment` rule's guard spends it on a value of dotted words,
+ * which it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one
+ * long dotted value, was missed and sent, and after 376 KiB of such `OB1_API_KEY=` lines, a name the rule reads from
+ * two starts (review passes 2 and 3). One other rule spends it only on a shape made to (`password assignment`, a getter
+ * whose default is the hook's own marker, from 515 KB); no other missed a key after 4 MB of any of 690 near-misses. The
+ * budget counts steps, but differs by platform: Linux's is about a tenth smaller than macOS's. A window is SEARCH_WINDOW
+ * characters where a match may start, read with SEARCH_LEAD characters before it for the rules' lookbehinds and
+ * SEARCH_TAIL after it for their lookaheads: 84 KiB, which goes four times or more into the shortest text that spent the
+ * budget, on macOS and on Linux.
+ */
+export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
+
+/**
+ * The first match of `g` at or after `from`, within JSC's budget (SMD-4714). `g` and `y` are one rule with the `g` and
+ * the `y` flag. The text is searched whole first, as before: a spent budget only hides a match, never makes or moves
+ * one, so a match found so is the one `g.exec` always found. When none is found and the rest of the text is longer than
+ * SEARCH_WINDOW + SEARCH_TAIL, it may have been hidden, and the rest is searched a window at a time. A start a window
+ * finds is matched again by `y` on the whole text, at that place alone, and kept only if it matches there, so the match
+ * is the whole text's and runs on past the window; a start only the window's edges made (a lookbehind that read less
+ * than the text holds) is passed over, and the window searched on from the next place. A start past the window is left
+ * to the next window, which reads it with its own lead and tail. What a window cannot find is a start the rule decides
+ * only by reading before the window's lead or past its tail (review pass 1): a value with no white space whose first
+ * digit, or the end of its dotted words, lies past the tail, 16 KiB or more from its start. Such a key after a run that
+ * spent the budget is missed, as on main, whose search found nothing either.
+ */
+export function searchFrom(input, g, y, from) {
+  g.lastIndex = from;
+  const m = g.exec(input);
+  if (m || input.length - from <= SEARCH_WINDOW + SEARCH_TAIL) return m;
+  for (let at = from; at < input.length; at += SEARCH_WINDOW) {
+    const lead = Math.max(0, at - SEARCH_LEAD), piece = input.slice(lead, at + SEARCH_WINDOW + SEARCH_TAIL), stop = at + SEARCH_WINDOW - lead;
+    g.lastIndex = at - lead;
+    for (let w; (w = g.exec(piece)) && w.index < stop;) {
+      y.lastIndex = lead + w.index;
+      const whole = y.exec(input);
+      if (whole) return whole;
+      g.lastIndex = w.index + 1;
+    }
+  }
+  return null;
 }
 
 /**
