@@ -77,8 +77,12 @@
  *      in, empty (ENV_EXAMPLE_LIVE), and no tracked file is a .env (SMD-2685)
  *      or any env file (a name that starts `.env`, ends `.env` or holds
  *      `.env.`) but an .example, .sample or .template; and deploy/canary.sh and deploy/tier.sh
- *      read the stack's project through a stub carrying compose.yaml's own
- *      `name:` on one code line that reads an env file, and name it nowhere
+ *      read the stack's project through deploy/lib.sh, which they source:
+ *      a stub carrying compose.yaml's own `name:` on one code line of lib.sh
+ *      that reads an env file, and none of their own; they and
+ *      deploy/canary-upgrade.sh pick their runtime with lib.sh's pick_runtime,
+ *      set RUNTIME to no runtime of their own, and define none of lib.sh's
+ *      functions (SMD-4335); the files name compose.yaml's `name:` nowhere
  *      else in code but a short list (SMD-2873), canary.sh's env-file
  *      program, deploy/canary-env.py, naming it nowhere at all (SMD-4332).
  *      The files are parsed with Bun.YAML (SMD-1844); no other exceptions
@@ -2956,25 +2960,70 @@ function checkPublishedPorts() {
   try { tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0"); } catch (e) { console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 13 cannot tell a committed .env from an operator's own, and skips that rule)`); }
   for (const f of tracked ?? []) if (/^\.env$/i.test(f.split("/").at(-1) ?? "")) fail(f, "is a tracked .env — compose reads it with no --env-file, so what it sets (a COMPOSE_FILE naming a file no check reads, a port) reaches every stack run from here unrendered, and `git pull` writes it over an operator's own; untrack it (`git rm --cached`) and keep settings in .env.example (SMD-2685)");
     else if (/^\.env.|\.env$|\.env\./i.test(f.split("/").at(-1) ?? "") && !/\.(example|sample|template)$/i.test(f)) fail(f, "is a tracked env file — one env file is one brain (SMD-2873): a brain's own (.env.<name>.local), a canary's (.env.canary.local, .env.<stable>-canary.local), the temporary file deploy/canary.sh makes one in, and any other env file hold a database password or keys, and `git pull` writes it over the operator's own; untrack it (`git rm --cached`) and name a brain's .env.<name>.local, which the root .gitignore ignores, or an example .example, .sample or .template (SMD-2583, SMD-2873)");
-  // One env file is one brain (SMD-2873): canary.sh and tier.sh read the project from it, through a stub
-  // carrying compose.yaml's own `name:`, on one code line that reads an env file; no other code line names
-  // open-brain but the few each script is allowed (a fixed default, in any of bash's forms, is one).
+  // One env file is one brain (SMD-2873): canary.sh and tier.sh read the project from it through lib.sh, which
+  // each sources (SMD-4335): a stub carrying compose.yaml's own `name:`, on one code line of lib.sh that reads an
+  // env file, and no stub in either script. No other code line names open-brain but the few each file is allowed
+  // (a fixed default, in any of bash's forms, is one).
   {
     let name: string | undefined;
     try { name = (Bun.YAML.parse(readFileSync(join(ROOT, "deploy", "compose.yaml"), "utf8")) as { name?: unknown }).name as string | undefined; } catch { name = undefined; }
-    if (typeof name !== "string" || !name) fail("deploy/compose.yaml", "has no top-level `name:` Bun.YAML reads, which deploy/canary.sh and deploy/tier.sh fall back to (SMD-2873)");
+    if (typeof name !== "string" || !name) fail("deploy/compose.yaml", "has no top-level `name:` Bun.YAML reads, which deploy/lib.sh's project read, for canary.sh and tier.sh, falls back to (SMD-2873, SMD-4335)");
     else {
       const allowed: Record<string, RegExp[]> = {
-        "canary.sh": [/\[ "\$CANARY" = open-brain-canary \]/g, /compose\.yaml's default \(open-brain\)/g, /compose\.yaml's open-brain"/g],
-        "tier.sh": [/\bopen-brain-tier(-env)?\b/g, /compose\.yaml's open-brain"/g],
+        "lib.sh": [/compose\.yaml's open-brain"/g],
+        "canary.sh": [/\[ "\$CANARY" = open-brain-canary \]/g, /compose\.yaml's default \(open-brain\)/g],
+        "tier.sh": [/\bopen-brain-tier(-env)?\b/g],
       };
       const composeName: string = name;
+      // lib.sh's functions, read from its own definitions: the five the scripts call must be there, and no script may
+      // define one of them over lib.sh's (SMD-4335).
+      const LIB_CALLED = ["pick_runtime", "read_project", "project_where", "is_project_name", "config_quiet"];
+      const libPath = join(ROOT, "deploy", "lib.sh");
+      const LIB_FUNCTIONS = existsSync(libPath) ? [...readFileSync(libPath, "utf8").matchAll(/^[ \t]*(?:function[ \t]+([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*)[ \t]*\([ \t]*\))/gm)].map((m) => m[1] ?? m[2]) : [];
+      // The lib.sh function a line defines, if any: `f()`, `f ()` or `function f`, after a line's start, `;`, `&`, `|`,
+      // `{`, `(`, a case arm's `)`, or `then`, `do` or `else` as words of their own. Quoted text is taken out first,
+      // so that a message naming one defines nothing and a `#` inside quotes hides nothing, and then a trailing
+      // comment. `! f()` and `time f()` are not read: no script writes one.
+      const definesLib = (raw: string): string | undefined => {
+        const bare = raw.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/(^|\s)#.*$/, "$1");
+        return LIB_FUNCTIONS.find((f) => new RegExp(`(^|[;&|{()]|(?:^|[\\s;])(?:then|do|else)(?=\\s))\\s*(function\\s+${f}(?=[\\s({]|$)|${f}\\s*\\(\\s*\\))`).test(bare));
+      };
+      if (existsSync(libPath)) for (const f of LIB_CALLED) if (!LIB_FUNCTIONS.includes(f)) fail("deploy/lib.sh", `defines no ${f}, which ${f === "pick_runtime" ? "canary.sh, tier.sh and canary-upgrade.sh call" : "canary.sh and tier.sh call"}: the project read and the runtime pick are lib.sh's (SMD-2873, SMD-4335)`);
+      // A file's code lines, each with its number: a trailing ` # …` comment cut, comment and blank lines dropped.
+      const codeLines = (raw: string[]) => raw.map((l, i) => [i + 1, l.replace(/\s#.*$/, "")] as const).filter(([, l]) => !/^\s*(#|$)/.test(l));
+      // lib.sh's use in a script (canary.sh, tier.sh, canary-upgrade.sh), RAW its lines: it sources lib.sh on exactly
+      // one code line, calls pick_runtime as a statement of its own, sets RUNTIME to no runtime of its own (docker or
+      // podman, on any code line, in any quotes: a pick of its own), and defines none of lib.sh's functions over
+      // lib.sh's.
+      const LIB_SOURCED = /^(?:\.|source)[ \t]+"\$(?:HERE|\{HERE\})\/lib\.sh"$/;
+      const usesLib = (script: string, raw: string[]): void => {
+        const lines = codeLines(raw);
+        if (lines.filter(([, l]) => LIB_SOURCED.test(l.trim())).length !== 1) fail(`deploy/${script}`, `sources deploy/lib.sh, whose runtime pick and project read are the shared ones, on exactly one code line (\`. "$HERE/lib.sh"\`) (SMD-2873, SMD-4335)`);
+        if (!lines.some(([, l]) => l.trim() === "pick_runtime")) fail(`deploy/${script}`, `picks its runtime with lib.sh's pick_runtime, a statement of its own, on no code line (SMD-4335)`);
+        for (const [n, l] of lines) {
+          if (/\bRUNTIME=["']?(?:docker|podman)\b/.test(l)) fail(`deploy/${script}:${n}`, `picks its runtime itself (sets RUNTIME to ${/podman/.test(l) ? "podman" : "docker"}), where lib.sh's pick_runtime is the one pick (SMD-4335)`);
+        }
+        for (const [i, l] of raw.entries()) {
+          const f = definesLib(l);
+          if (f) fail(`deploy/${script}:${i + 1}`, `defines ${f}, which deploy/lib.sh defines: a script's own would stand in for the shared one after the \`.\` (SMD-2873, SMD-4335)`);
+        }
+      };
       for (const [script, ok] of Object.entries(allowed)) {
+        if (!existsSync(join(ROOT, "deploy", script))) { fail(`deploy/${script}`, `is not there, and check 13 reads it for the stack's project read (SMD-2873, SMD-4335)`); continue; }
         // The code part of each line: a trailing ` # …` comment is no code, and must not carry an allowed word past the check.
-        const lines = readFileSync(join(ROOT, "deploy", script), "utf8").split("\n").map((l, i) => [i + 1, l.replace(/\s#.*$/, "")] as const).filter(([, l]) => !/^\s*(#|$)/.test(l));
+        const raw = readFileSync(join(ROOT, "deploy", script), "utf8").split("\n");
+        const lines = codeLines(raw);
         const stub: string = `printf 'name: ${composeName}\\nservices: {}\\n'`;
         const stubs = lines.filter(([, l]) => l.includes(stub));
-        if (stubs.length !== 1 || !/--env-file/.test(stubs[0][1])) fail(`deploy/${script}`, `reads the stack's project through compose with a stub carrying compose.yaml's \`name: ${name}\` (${stub}) on exactly one code line, which reads an env file (--env-file), so its fallback is the project compose.yaml names (found on ${stubs.length}) (SMD-2873)`);
+        if (script === "lib.sh") {
+          if (stubs.length !== 1 || !/--env-file/.test(stubs[0][1])) fail(`deploy/${script}`, `reads the stack's project through compose with a stub carrying compose.yaml's \`name: ${name}\` (${stub}) on exactly one code line, which reads an env file (--env-file), so its fallback is the project compose.yaml names (found on ${stubs.length}) (SMD-2873)`);
+        } else {
+          // The two scripts make no read of their own: each sources lib.sh, whose read_project is the one (SMD-4335).
+          if (stubs.length !== 0) fail(`deploy/${script}`, `reads the stack's project through a stub of its own (${stub}, on ${stubs.length} code line${stubs.length === 1 ? "" : "s"}), where deploy/lib.sh's read_project is the one read: call that (SMD-2873, SMD-4335)`);
+          usesLib(script, raw);
+          // …and calls read_project on a code line: a read of the script's own, with no stub, would pass the rest.
+          if (!lines.some(([, l]) => /\$\(read_project "\$/.test(l))) fail(`deploy/${script}`, `reads the stack's project with lib.sh's read_project (\`$(read_project "$FILE")\`) on no code line, so its project read is not the compose stub's (SMD-2873, SMD-4335)`);
+        }
         // Each allowed text, and the stub, is taken out of the code; the name must then be gone.
         for (const [n, l] of lines) if (ok.reduce((s, r) => s.replace(r, ""), l.split(stub).join("")).includes(name)) fail(`deploy/${script}:${n}`, `names ${name} outside the project read (${JSON.stringify(l.trim().slice(0, 80))}): the project follows the env file, and compose.yaml's name is the read's fallback alone (SMD-2873)`);
       }
@@ -2993,9 +3042,11 @@ function checkPublishedPorts() {
       const upgrade = join(ROOT, "deploy", "canary-upgrade.sh");
       if (!existsSync(upgrade)) fail("deploy/README.md", "tells an operator to run deploy/canary-upgrade.sh, and the file is not there (SMD-4605)");
       else {
-        const code = readFileSync(upgrade, "utf8").split("\n").map((raw) => raw.replace(/\s#.*$/, "")).filter((l) => !/^\s*(#|$)/.test(l));
-        if (code.filter((l) => /canary\.sh" .*\bnames\)"/.test(l) && /--env-file/.test(l)).length !== 1) fail("deploy/canary-upgrade.sh", "takes the canary's project from `canary.sh names` for the env file on exactly one code line (SMD-4605): it reads no project of its own");
-        for (const [i, raw] of readFileSync(upgrade, "utf8").split("\n").entries()) {
+        const upgradeRaw = readFileSync(upgrade, "utf8").split("\n");
+        if (codeLines(upgradeRaw).filter(([, l]) => /canary\.sh" .*\bnames\)"/.test(l) && /--env-file/.test(l)).length !== 1) fail("deploy/canary-upgrade.sh", "takes the canary's project from `canary.sh names` for the env file on exactly one code line (SMD-4605): it reads no project of its own");
+        // Its runtime pick is lib.sh's, as canary.sh's and tier.sh's are (SMD-4335).
+        usesLib("canary-upgrade.sh", upgradeRaw);
+        for (const [i, raw] of upgradeRaw.entries()) {
           const l = raw.replace(/\s#.*$/, "").replace(/\/open-brain\/backups\b/g, "");
           if (!/^\s*(#|$)/.test(l) && l.includes(composeName)) fail(`deploy/canary-upgrade.sh:${i + 1}`, `names ${composeName} (${JSON.stringify(l.trim().slice(0, 80))}): canary-upgrade.sh takes the canary's project from \`canary.sh names\`, and the project follows the env file (SMD-2873, SMD-4605)`);
         }
@@ -10797,7 +10848,15 @@ function checkNoPipeIntoGrepQ() {
   } catch (e) {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 46 reads the workflows alone)`);
   }
-  for (const known of ["db/with-postgres.sh", ".github/ci/held-cases.sh"]) {
+  // …and what such a script sources from beside itself (`. "$HERE/x.sh"`, `source`, `${HERE}`), which runs under
+  // its pipefail and sets none of its own: deploy/lib.sh and deploy/forwarding.sh (SMD-4335).
+  for (const f of [...scripts]) {
+    for (const m of readFileSync(join(ROOT, f), "utf8").matchAll(/^[ \t]*(?:\.|source)[ \t]+"?\$(?:HERE|\{HERE\})\/([\w.-]+\.sh)"?[ \t]*(?:#.*)?$/gm)) {
+      const sourced = `${dirname(f)}/${m[1]}`;
+      if (!scripts.includes(sourced) && existsSync(join(ROOT, sourced))) scripts.push(sourced);
+    }
+  }
+  for (const known of ["db/with-postgres.sh", ".github/ci/held-cases.sh", "deploy/lib.sh", "deploy/forwarding.sh"]) {
     if (!scripts.includes(known)) fail(SELF, `check 46 does not list ${known}, which runs under pipefail — the reading is broken, not the tree clean`);
   }
   for (const f of [...workflows, ...scripts.sort()]) {
