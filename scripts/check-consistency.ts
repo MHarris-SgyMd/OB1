@@ -158,7 +158,7 @@
  *      db/migrations/ (17e, SMD-2041)
  *  18. the type-checked directories — server-portable/, db/, evals/,
  *      scripts/, jev/, deploy/auth/, rest-client/ (SMD-2287) and mcp-server/
- *      (compat/supabase-sql/ left with the SQL shim, SMD-3216 PR 1) — share
+ *      (the SQL shim's directory left with SMD-3216 PR 1) — share
  *      one type surface and CI checks each: every one pins @types/bun, typescript and @types/node in devDependencies at the
  *      value server-portable pins (TypeScript dedupes a package by name and
  *      version, so one directory bumping alone loads two bun-types into the
@@ -2388,9 +2388,9 @@ function checkThoughtWritesAround() {
 //     (none today: the seven Edge Function files it counted, the
 //     local-brain-no-mcp recipe's five and the cost recipe's two, left the
 //     tree with SMD-1800).
-// Its second half held a file that imported the SQL shim (compat/supabase-sql)
-// to specifiers Bun resolves, through the files it imported; it retired with
-// the shim, which no file imports now (SMD-3216 PR 1).
+// Its second half held a file that imported the SQL shim to specifiers Bun
+// resolves, through the files it imported; it retired with the shim
+// (SMD-3216 PR 1).
 // Comments, string contents and regex literals are not code, and a template
 // literal's `${…}` expressions are: members are read with the former blanked
 // (line numbers kept). Scanned: every .ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs
@@ -6165,7 +6165,7 @@ checkDestructiveSql();
 // SMD-1798 (the third of SMD-1795's seven). No vendored MCP server, API,
 // worker or script loads supabase-js, so running any of them needs no
 // Supabase project, PostgREST or service key. They reached the brain through
-// compat/supabase-sql, Bun's Postgres client in supabase-js's shape, until
+// the SQL shim, Bun's Postgres client in supabase-js's shape, until
 // that shim retired (SMD-3216 PR 1): a vendored file is now a client of the
 // brain's REST core (rest-client/), and one that adds operations to the brain
 // is a plugin (SMD-2310). supabase-js left the server with its PostgREST store
@@ -6886,7 +6886,7 @@ checkWorkflowPins();
 // decision is docs/vendored-disposition.md's "PostgREST-speaking scripts"
 // section: an import emits ingestion-contract items for db/ingest-records.ts
 // (SMD-1867, SMD-2136), a maintenance script was to reach Postgres through
-// compat/supabase-sql under bun and, since that shim retired (SMD-3216 PR 1),
+// the SQL shim under bun and, since that shim retired (SMD-3216 PR 1),
 // becomes a client of the REST core through rest-client/, three whose
 // capability the core already owns retire — one ticket each, filed under
 // SMD-2126. This holds the class where it stands and stops it growing back:

@@ -28,7 +28,7 @@ The decision table marks which rows are that direction, which the maintainer dec
 - **Scheduling.** board-sync's interval, sleep's work period and n8n's schedules are three separate clocks.
 
 **The extensions** sit where SMD-2308 left them, with three gaps:
-- **Plugins were decided as the destination** (`operator-surface-tiers.md` decisions 9–12): a plugin's operations join the brain's contract, and the brain's servers serve them behind the brain's keys. The mechanism is built (SMD-2310), and the example and the six extensions use it (SMD-2311). No consolidation worker runs on `compat/supabase-sql` now (SMD-3216): the entity-extraction worker retired, and `bio` and `metadata-norm` became `db/bio-profile.ts` and `db/metadata-norm.ts` as stopgaps (SMD-3319).
+- **Plugins were decided as the destination** (`operator-surface-tiers.md` decisions 9–12): a plugin's operations join the brain's contract, and the brain's servers serve them behind the brain's keys. The mechanism is built (SMD-2310), and the example and the six extensions use it (SMD-2311). No consolidation worker runs on the SQL shim (retired with SMD-3216): the entity-extraction worker retired, and `bio` and `metadata-norm` became `db/bio-profile.ts` and `db/metadata-norm.ts` as stopgaps (SMD-3319).
 - **A plugin runs inside the brain's servers**, so it must be curated, and its SQL needs a role boundary that one plugin cannot step out of (SMD-2756).
 - **A plugin has no way out of the brain.** Check 31 refuses `fetch` in plugin code, so anything that reaches an outside service has no home. n8n was chosen as Daemonic Brain's integration point for exactly that (SMD-1863), but `orchestration-tool.md`'s decision 7 kept it away from the brain's own tools.
 
@@ -176,7 +176,7 @@ Plugin tables stay where SMD-2310 put them: schema `plugin_<name>`, owned by rol
 
 ### The extension surface (main 32424f81)
 
-Read from the code. Every component below reaches Postgres through `compat/supabase-sql` today, none through a REST-core operation.
+Read from the code at that commit, when every component below reached Postgres through the SQL shim, none through a REST-core operation. None does now; the shim retired with SMD-3216. The six extensions are plugins (SMD-2311; meal-planning's `shared-server.ts` was not ported), and so are agent-memory-api, smart-ingest and readwise-capture (SMD-2690) and adaptive-capture-classification (SMD-3320). bio and metadata-norm are `db/bio-profile.ts` and `db/metadata-norm.ts`, and entity-extraction-worker retired (SMD-3319). editorial-policy's auditor is a REST-core client through `rest-client/`, and schema-aware-routing folded into professional-crm's `route_capture` (SMD-3320). slack-capture and telegram-capture are still README samples; each becomes a plugin (SMD-2101).
 
 | Component | Kind | Operations | Model calls | Outside hosts | Trigger |
 | --- | --- | --- | --- | --- | --- |

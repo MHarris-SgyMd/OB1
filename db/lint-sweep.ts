@@ -9,7 +9,7 @@
  *   bun db/lint-sweep.ts --url … --max-llm-calls 0                 # tiers 1 and 2 alone: no model call
  *
  * This is the `db/` home for what `recipes/lint-sweep/lint-sweep.js` did
- * through compat/supabase-sql (SMD-2144), which retires (SMD-3216): tiers 1
+ * through the SQL shim (SMD-2144), retired with SMD-3216: tiers 1
  * and 2 read on the core's tables (SMD-3318 PR 2), Tier 3 through the core's
  * provider and egress gate (PR 2b).
  *
