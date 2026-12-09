@@ -1506,10 +1506,7 @@ if (configuredIn(env.COMPOSE_PROFILES)) {
   }
 }
 
-// The connection string comes from DATABASE_URL, or from SUPABASE_URL when it
-// holds a postgres:// URL (store.ts:databaseUrl — the SQL shim's spelling, so a
-// box that ran a shim-migrated vendored server beside this one set one name; the
-// shim retired with SMD-3216, and the alias is SMD-4739's).
+// The connection string, DATABASE_URL (store.ts:databaseUrl).
 // Read here once and reused by every direct-connection check below, so the
 // checks cannot dial a different database from the one the store was built on.
 const conn = store === "sql" ? databaseUrl(env) : null;
@@ -1518,15 +1515,10 @@ if (store === "sql") {
     const { problem, fix } = missingDatabaseUrl(env);
     add("DATABASE_URL", "fail", problem, fix);
   } else {
-    add("DATABASE_URL", "ok",
-        maskUrl(conn.url) + (conn.from === "SUPABASE_URL" ? " (from SUPABASE_URL, which holds a postgres:// URL; DATABASE_URL is unset)" : ""));
+    add("DATABASE_URL", "ok", maskUrl(conn));
   }
   // The "unused" warns only once the connection string is in hand: with no
   // DATABASE_URL the fail line above is the one to act on (first review pass).
-  if (conn && env.SUPABASE_URL && conn.from !== "SUPABASE_URL") {
-    add("SUPABASE_URL", "warn", "set but unused with the SQL store",
-        "Remove SUPABASE_URL: the server reads it only as the connection string, and only while DATABASE_URL is unset.");
-  }
   if (conn && env.SUPABASE_SERVICE_ROLE_KEY) {
     add("SUPABASE_SERVICE_ROLE_KEY", "warn", "set but unused with the SQL store",
         "Remove SUPABASE_SERVICE_ROLE_KEY: it was the retired PostgREST store's (SMD-3152).");
@@ -1578,7 +1570,7 @@ if (configFailed) {
       const msg = (e as Error).message;
       // The migrator takes the connection string by name; say the variable
       // that holds it here (the alias included).
-      const urlArg = conn ? `$${conn.from}` : "<the brain's postgres:// connection string>";
+      const urlArg = conn ? "$DATABASE_URL" : "<the brain's postgres:// connection string>";
       /** GRANT CONNECT for the connection string's database and user, each as the server reads it (no case folding); placeholders where the URL names none. */
       const connectGrant = (url: string) => {
         let db = "<the database>", user = "<the role>";
@@ -1625,7 +1617,7 @@ if (configFailed) {
       if (conn && (errno === "42P01" || errno === "42501")) {
         try {
           const { SQL } = await import("bun");
-          const probe = new SQL({ url: conn.url, max: 1 });
+          const probe = new SQL({ url: conn, max: 1 });
           try {
             // The policies a SELECT by this role meets: FOR SELECT or ALL, TO
             // PUBLIC or a role whose privileges it has.
@@ -1748,11 +1740,11 @@ if (configFailed) {
             // exist under trust auth — under a password, 28P01 hides that — it
             // may not log in, or pg_hba.conf has no line for it).
             : conn && errno === "3D000"
-            ? `Correct the database name in $${conn.from} — or, for a new brain, create it (CREATE DATABASE, as a role that may) and apply the migrations: cd db && bun migrate.ts --url ${urlArg}`
+            ? `Correct the database name in $DATABASE_URL — or, for a new brain, create it (CREATE DATABASE, as a role that may) and apply the migrations: cd db && bun migrate.ts --url ${urlArg}`
             : conn && errno === "28000"
-            ? `Check the role in $${conn.from}: the server refused it before any query — it must exist, be allowed to log in (LOGIN), and be admitted by pg_hba.conf from this host.`
+            ? `Check the role in $DATABASE_URL: the server refused it before any query — it must exist, be allowed to log in (LOGIN), and be admitted by pg_hba.conf from this host.`
             : conn && errno === "42501" && probeErrno === "42501"
-            ? `The server refused this role at connection, before any query: grant it CONNECT on the database (${connectGrant(conn.url)}  as its owner), take out a setting $${conn.from} makes that the role may not (a parameter, or -c in options=), or, on PostgreSQL 17, see the login event triggers.`
+            ? `The server refused this role at connection, before any query: grant it CONNECT on the database (${connectGrant(conn)}  as its owner), take out a setting $DATABASE_URL makes that the role may not (a parameter, or -c in options=), or, on PostgreSQL 17, see the login event triggers.`
             // A query's refusal the probe could not explain (it failed, or
             // opened no connection): the table's privilege, or a policy.
             : conn && errno === "42501"
@@ -1769,7 +1761,7 @@ if (configFailed) {
     if (conn) {
       try {
         const { SQL } = await import("bun");
-        const sql = new SQL({ url: conn.url, max: 1 });
+        const sql = new SQL({ url: conn, max: 1 });
 
         // Before anything reads the schema: can this connection resolve the
         // bare `vector` type at all? pgvector installed into a schema off the
@@ -5864,7 +5856,7 @@ if (configFailed) {
         // unknown name is the plugins row's.
         if (pluginNames(env.OB1_PLUGINS).length > 0 && pluginProblem(env.OB1_PLUGINS) === null) {
           try {
-            const problems = await pluginTableProblems(sql, pluginNames(env.OB1_PLUGINS), conn.url, env.OB1_PLUGIN_DB_PASSWORD);
+            const problems = await pluginTableProblems(sql, pluginNames(env.OB1_PLUGINS), conn, env.OB1_PLUGIN_DB_PASSWORD);
             if (problems.length)
               add("plugin tables", "fail", problems.join("; "),
                   "Apply them: the compose migrator reads OB1_PLUGINS and OB1_PLUGIN_DB_PASSWORD from deploy/.env (docker compose run --rm migrate); by hand, cd db && OB1_PLUGINS=<the same names> OB1_PLUGIN_DB_PASSWORD=<the same secret> bun migrate.ts --url $DATABASE_URL (--dry-run lists them).");

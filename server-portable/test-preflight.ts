@@ -154,7 +154,7 @@ async function migrate(args: string[], env: Record<string, string | undefined> =
   return runScript(["bun", join(HERE, "..", "db", "migrate.ts"), ...args], { env: clean, cwd: join(HERE, "..", "db") });
 }
 
-const NO_DB = { DATABASE_URL: undefined, SUPABASE_URL: undefined };
+const NO_DB = { DATABASE_URL: undefined };
 
 if (SHARD !== undefined) console.log(`  shard: ${SHARD} (OB1_PREFLIGHT_SHARD)\n`);
 
@@ -176,40 +176,21 @@ if (want("1")) {
   assert(d.code === 1, "OB1_STORE unset without DATABASE_URL exits 1");
   assert(/store selection\s+OB1_STORE unset — sql, the only store/.test(d.out), "…the store selection line says unset means sql, the only store");
   assert(/DATABASE_URL\s+OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(d.out), "…the DATABASE_URL line says which selection wants it");
-  assert(!/SUPABASE_URL\s+not set/.test(d.out), "…and SUPABASE_URL is not asked for");
 
-  // An https:// SUPABASE_URL (the retired PostgREST store's base URL) is said
-  // not to be a connection string; no other store is offered (SMD-3152).
-  const h = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: undefined, SUPABASE_URL: "https://x.supabase.co" });
-  assert(h.code === 1, "an https:// SUPABASE_URL under the default exits 1");
-  assert(/SUPABASE_URL holds a non-postgres:\/\/ URL, not a connection string/.test(h.out) && !/OB1_STORE=postgrest/.test(h.out), "…said to be no connection string, with no other store offered");
-  assert(!/set but unused/.test(h.out), "…and not, two lines later, called unused beside the fail line it is part of");
-
-  // SUPABASE_URL holding a postgres:// URL is the connection string: the
-  // configuration passes, masked and attributed, and the run fails only at the
-  // unreachable database — the same failure [4] asserts for DATABASE_URL.
+  // A postgres:// SUPABASE_URL, the SQL shim's spelling, is no connection string since SMD-4739 part 2: DATABASE_URL
+  // alone is asked for, and the run stops at the configuration, the database never dialled.
   const a = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: undefined, SUPABASE_URL: "postgres://u:hunter2@127.0.0.1:1/x" });
-  assert(/DATABASE_URL\s+postgres:\/\/\*\*\*@127\.0\.0\.1:1\/x \(from SUPABASE_URL, which holds a postgres:\/\/ URL; DATABASE_URL is unset\)/.test(a.out),
-         "a postgres:// SUPABASE_URL is read as the connection string, masked, and said to be");
-  assert(!/hunter2/.test(a.out), "…with its password masked too");
-  assert(!/SUPABASE_URL\s+set but unused/.test(a.out), "…and not called unused");
-  // The ✗ glyph and the absence of the config-skip text are the teeth: with the
-  // alias ignored, DATABASE_URL fails and this line reads `·  schema  skipped —
-  // fix the configuration above first`, which a bare /schema/ also matched.
-  assert(a.code === 1 && /✗\s+schema\s+/.test(a.out) && !/skipped — fix the configuration/.test(a.out) && !/store selection\s+OB1_STORE=/.test(a.out),
-         "…so the run reaches the database and fails THERE (✗ schema, not the config skip), under the default selection");
-  // The direct-connection block dialled the alias: its first check carries the
-  // refused connection. Gated on env.DATABASE_URL by name — the first
-  // version — the block is skipped whole and this line is absent.
-  assert(/vector extension\s+could not verify/.test(a.out), "…and the direct-connection block dialled it too (vector extension carries the refused connection)");
+  assert(a.code === 1 && /✗\s+DATABASE_URL\s+OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(a.out)
+         && /skipped — fix the configuration/.test(a.out) && !/hunter2/.test(a.out),
+         "a postgres:// SUPABASE_URL alone is not read: DATABASE_URL fails, the database is never dialled, and nothing of it is printed");
 
   // The PostgREST store is retired (SMD-3152): its selection fails the
-  // configuration by name, with store.ts's refusal as the fix, whatever
-  // SUPABASE_URL holds, and the store is never built.
-  for (const url of ["https://stub.invalid", "postgres://u:hunter2@127.0.0.1:1/x"]) {
-    const m = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "postgrest", SUPABASE_URL: url });
+  // configuration by name, with store.ts's refusal as the fix, a connection
+  // string set or not, and the store is never built.
+  for (const env of [{}, { DATABASE_URL: "postgres://u:hunter2@127.0.0.1:1/x" }]) {
+    const m = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "postgrest", ...env });
     assert(m.code === 1 && /✗\s+store selection\s+OB1_STORE=postgrest — the PostgREST store, retired/.test(m.out),
-           `OB1_STORE=postgrest fails the store selection row, exit 1, with SUPABASE_URL ${url.split(":")[0]}:// (${row(m.out, "store selection").trim()})`);
+           `OB1_STORE=postgrest fails the store selection row, exit 1, ${"DATABASE_URL" in env ? "with" : "without"} DATABASE_URL (${row(m.out, "store selection").trim()})`);
     assert(fix(m.out, "store selection").trim() === `→ ${POSTGREST_RETIRED}`, `…with store.ts's refusal as its fix line (${fix(m.out, "store selection").trim().slice(0, 80)})`);
     assert(/data layer\s+skipped — fix the configuration/.test(m.out) && !/hunter2/.test(m.out), "…the store never built, and no password printed");
   }
