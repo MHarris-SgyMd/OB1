@@ -125,7 +125,7 @@ psql "$DATABASE_URL" -f recipes/my-recipe/schema.sql
 
 **2. Run the server:**
 \```bash
-PORT=8787 SUPABASE_URL='postgres://…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
+PORT=8787 BRAIN_URL='https://<brain-host>/api' BRAIN_KEY='…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
 \```
 ```
 

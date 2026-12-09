@@ -3056,7 +3056,7 @@ if (want("9")) {
   // run is (the stub is a loopback endpoint, so no credential is needed).
   const preflight = (): Promise<{ code: number; out: string }> => {
     const penv: Record<string, string | undefined> = { ...env, OB1_STORE: "sql", MCP_ACCESS_KEY: "x".repeat(64) };
-    for (const k of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
+    for (const k of ["SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
     const dir = join(HERE, "..", "server-portable");
     return runScript(["bun", join(dir, "preflight.ts")], { env: penv as Record<string, string>, cwd: dir });
   };
@@ -26643,7 +26643,7 @@ if (want("29")) {
       // The count, or what preflight said instead — the clause around it, or the end of its output (review pass 1).
       const lineageMarked = async (): Promise<string> => {
         const penv: Record<string, string | undefined> = { ...base, OB1_STORE: "sql", MCP_ACCESS_KEY: "x".repeat(64) };
-        for (const k of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
+        for (const k of ["SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY"]) delete penv[k];
         const dir = join(HERE, "..", "server-portable");
         const calls = bodies.length;
         const { out } = await runScript(["bun", join(dir, "preflight.ts")], { env: penv as Record<string, string>, cwd: dir });

@@ -116,7 +116,6 @@ process.env.OB1_METADATA_MODEL = "stub-meta";
 process.env.OB1_CHUNK_CONTEXT = "on";
 process.env.MCP_ACCESS_KEY = "ctx-key";
 delete process.env.OPENROUTER_API_KEY;
-delete process.env.SUPABASE_URL;
 
 const worker = await mcpUnderTest();
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");

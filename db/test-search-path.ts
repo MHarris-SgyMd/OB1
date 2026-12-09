@@ -80,7 +80,6 @@ function preflight(extraEnv: Record<string, string | undefined> = {}) {
     OB1_LLM_BASE_URL: "https://provider.invalid/v1",
     OB1_STORE: "sql",
     DATABASE_URL: URL_,
-    SUPABASE_URL: undefined,
     SUPABASE_SERVICE_ROLE_KEY: undefined,
     ...extraEnv,
   };
