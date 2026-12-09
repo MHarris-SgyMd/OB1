@@ -14,14 +14,14 @@ It removes no row. The follow-up tickets at the end do that, each with its evide
 
 ## Result
 
-- **Two test-live shards set the run's length, and nothing else does.** The sweep shard took 542 s and the rest shard 540 s (medians of three runs), against runs of 552, 561 and 563 s. Every other lane ended earlier: the database-free lane's two workers about 455 s each, test-schema's two widths 468 s one after the other, the pair lane 321 s (test-upgrade, beside test-preflight's first shard). Time cut from any other lane eases the load the timing rows run under (SMD-4712), but does not end a run sooner.
+- **Two test-live shards set the run's length, and nothing else does.** The sweep shard took 542 s and the rest shard 540 s (medians of three runs), against runs of 552, 561 and 559 s. Every other lane ended earlier: the database-free lane's two workers about 455 s each, test-schema's two widths 473 s one after the other, the pair lane 321 s (test-upgrade, beside test-preflight's first shard). Time cut from any other lane eases the load the timing rows run under (SMD-4712), but does not end a run sooner.
 - **Two sections are most of those two shards.** In the sweep shard, [38p] (re-embed's suspect isolation and back-off) took 359 s of 554. In the rest shard, [16] (consolidation through the claims) took 249 s of 604.
-- **test-schema holds 94 pins on which migration last defines a function.** They read the file tree, not the database, so they fail only when a migration redefines a function, and then they fail whatever the new body does. A stand-in migration redefining `update_thought` with 148's own text failed 14 rows. With the pins taken out, each of three broken bodies was still failed by five or six rows that test what the function does. The pins are SMD-4728's shape at scale: 92 commits between 2026-09-09 and 2026-11-20 edited a `startsWith` pin line.
-- **The outage logic three workers share is held by a two-second unit suite.** Seven mutants of `ProviderOutage` were each failed by `db/test-worker-bootstrap.ts`. No row of test-live's [10], [16] or [38p] failed a mutant the unit suite passed. Those sections' value is each worker's own wiring.
+- **test-schema holds 102 pins on which migration last defines a function**: 94 `lastDefinerOf(…).startsWith(…)` terms and 8 `.endsWith(…)`, held in 64 `assert` calls, 18 of which hold pins and nothing else. They read the file tree, not the database, so they fail only when a migration redefines a function, and then they fail whatever the new body does. A stand-in migration redefining `update_thought` with 148's own text failed 14 rows. With the literal pins on `update_thought` taken out, each of three broken bodies was still failed by five or six more rows, each reading the installed function from the database (its body's text, or what it does), not the migration files. The pins are SMD-4728's shape at scale: 92 commits between 2026-09-09 and 2026-11-20 edited a line holding a pin with literal arguments.
+- **The outage logic three workers share is held by a two-second unit suite.** Seven mutants of `ProviderOutage` were each failed by `db/test-worker-bootstrap.ts`. No row of test-live's [10], [16] or [38p] failed a mutant the unit suite passed. What those sections can add is each worker's own wiring, which this spike did not mutate.
 - **Two test-live rows repeat their neighbours.** In [10] (extraction) and [16] (consolidation), the "innocent first" ordering of the poison case failed under no mutant that the "poison first" ordering passed, across seven mutants, one aimed at the path it names. Both are open flake tickets.
 - **One row is skipped everywhere, by design.** test-jev's [9] to [11] need a 606 MB model that neither CI nor ci-parity fetches. Run by hand against the pinned model they pass, with every other row of the suite.
 - **test-mcp's tool-order row has teeth but a hand copy.** It is the only row a reordered `tools/list` fails. Its expected order is a list of 56 names that 17 tickets have edited.
-- **[38p] holds the sleep scheduler's re-embed limits alone.** Seven mutants of the bound, the period's cap and the back-off in `db/sleep.ts` were each failed by [38p], and six of them by no row of the unit suite, the only other suite they were run against; the seventh, a back-off that never doubles, the unit suite fails too. Its two longest scenarios, 60 and 52 s, hold four of the seven (S2 and S6, S1 and S5). The third, a 40 s inflow, no mutant here aimed at. Nothing to remove: a shorter [38p] means faster scenarios, which is SMD-4882's question, not this one's.
+- **Of the suites run against them, only [38p] holds the sleep scheduler's re-embed limits.** Seven mutants of the bound, the period's cap and the back-off in `db/sleep.ts` were each failed by [38p], and six of them by no row of the unit suite, the only other suite they were run against; the seventh, a back-off that never doubles, the unit suite fails too. Its two longest scenarios, 60 and 52 s, hold six of the seven: the 60 s case S2, S3, S6 and S7, the 52 s case S1, S5 and S6. Only S4's row lies outside them. The third longest, a 40 s inflow, no mutant here aimed at. Nothing to remove: a shorter [38p] means faster scenarios, which is SMD-4882's question, not this one's.
 
 ## How it was measured
 
@@ -33,10 +33,10 @@ Three ci-parity runs of main at f36da460, each started when no other ci-parity r
 |---|---|---|---|
 | 1 | 6.9, 5.3, 5.5 | 552 s | none |
 | 2 | 9.8, 20.2, 18.7 | 561 s | none; it began when the 15 minutes' wait ran out, the five-minute load at 20, and its times are in line with runs 1 and 4's |
-| 3 | 30.2, 19.6, 19.0 | 1,087 s | four; not counted: it began after the 15 minutes' wait, under another session's load |
-| 4 | 5.2, 7.8, 12.2 | 563 s | one: test-live [10]'s "innocent first" poison row (SMD-4586), see step 3 |
+| 3 | 30.2, 19.6, 19.0 | 1,074 s | eleven, most stopped at their 600 s limit; not counted: it began when the 15 minutes' wait ran out, under another session's load |
+| 4 | 5.2, 7.8, 12.2 | 559 s | one: test-live [10]'s "innocent first" poison row (SMD-4586), see step 3 |
 
-Runs 1, 2 and 4 are the ones used. Their medians, for the lanes that came nearest the run's length:
+A run's length is the one its log prints; the load at its start is the wrapper script's line, kept with the logs. Runs 1, 2 and 4 are the ones used. Their medians, for the lanes that came nearest the run's length:
 
 | Lane | Median | Runs 1, 2, 4 |
 |---|---|---|
@@ -45,7 +45,7 @@ Runs 1, 2 and 4 are the ones used. Their medians, for the lanes that came neares
 | test-live claims shard | 459 s | |
 | test-live sleep shard | 455 s | |
 | the database-free lane | 909 s of rows over two workers | |
-| test-schema, both widths one after the other | 468 s | |
+| test-schema, both widths one after the other | 473 s | 476, 468, 473 |
 | test-upgrade, the pair lane's longer row | 321 s | 321, 309, 322 |
 
 Rows were read from each run's own output: each row's lane and its seconds. The per-lane tables are at the end of this page. A row's seconds are its wall time beside every other lane, so they include the load the other lanes make.
@@ -57,23 +57,23 @@ Within a lane's row, sections were timed with `scripts/suite-sections.ts`, and t
 Three searches:
 
 - **Constant conditions.** No `assert(true …)` or self-comparison was found in any row's script, outside a fixture a self-check writes for its own run.
-- **Rows a pull request must edit.** For every script ci-parity runs, every line removed by a commit since 2026-09-01 was grouped by its text with the digits taken out, and the groups counted by distinct ticket. Only lines still in the tree were kept. SMD-4728's count guard, removed on 2026-12-09, tops the list at 103 tickets, which says the method finds that shape. The lines next after it are test-schema's last-definer pins and `restored` lists (9 to 20 tickets each) and test-mcp's tool order (17). The rest name a section's own migration and change only when it is renumbered.
+- **Rows a pull request must edit.** For every script ci-parity runs, every line removed by a commit since 2026-09-01 was grouped by its text with the digits taken out, and the groups counted by distinct ticket. SMD-4728's count guard, removed on 2026-12-09, tops the count at 103 tickets, which says the method finds that shape. Of the groups whose line is still in the tree, the three largest (22 to 25 tickets: `await Bun.sleep(4000);`, `await reapply("109");`, an `only:` filter naming one migration) each gather many different lines once the digits are taken out, not one line's edits. After them come test-schema's last-definer pins and a `restored` list (9 to 20 tickets each) and test-mcp's tool order (17). The rest name a section's own migration and change when it is renumbered.
 - **Skipped rows.** Runs 2, 3 and 4 set `OB1_TEST_COUNTS`, so every suite that reports through `createAssert` recorded its skips: 48 of the 130 rows do (the other 82 keep their own counters, SMD-4719, or are self-checks and typechecks). Only test-jev skipped any.
 
 Each finding was then tested with a scratch edit, in a scratch worktree outside this one:
 
 - **The last-definer pins.** A migration `162_smd4984_standin.sql` holding 148's text whole (its drop of the older forms and its ACL carry-over included, as a real redefinition carries them) was added, and `db/test-schema.ts` run in six ways:
 
-  | Stand-in | Pins on `update_thought` | Failed rows |
+  | Stand-in | The nine literal pins on `update_thought` | Failed rows |
   |---|---|---|
   | none | kept | 0 |
   | 148's text, unchanged | kept | 14 |
-  | 148's text, unchanged | taken out | 5 (other pins: a `restored` list, two `endsWith` pins, a sentinel comment's number, a restore that names 148) |
+  | 148's text, unchanged | taken out | 5: two more pins on `update_thought`, written with a variable in a loop, which the edit did not reach; a `restored` list; a sentinel comment's migration number; a restore that names 148 |
   | no review lock | taken out | 11: the 5, and 6 on the lock |
   | no fingerprint lock | taken out | 10: the 5, and 5 on the lock |
   | no metadata derivation | taken out | 10: the 5, and 5 on the tags' lineage |
 
-  So every broken body is failed without the pins, and an unchanged one fails only pins.
+  So each broken body fails rows beyond the pins' five, and an unchanged one fails only pins. For the fingerprint lock those rows read the function's installed text (its lock calls and their order), not a run of it; for the review lock, two of the six run it.
 - **test-mcp's order.** `tools/list` sorted by name fails one row, the order row; with that row taken out the suite passes. The row is the only one holding the order. What costs is its hand-written list, not the row.
 - **test-jev's skips.** Run with `JEV_TEST_MODEL_DIR` set to the pinned model, [9] to [11] pass.
 
@@ -83,7 +83,7 @@ The sample is where the run's length is: [38p] of the sweep shard and [16] of th
 
 The shared outage logic, `ProviderOutage` in `db/worker-bootstrap.ts`:
 
-| Mutant | test-worker-bootstrap (2 s) | [10] extraction | [16] consolidation | [38p] re-embed |
+| Mutant | test-worker-bootstrap (1 to 3 s) | [10] extraction | [16] consolidation | [38p] re-embed |
 |---|---|---|---|---|
 | P1 a suspect blamed at its fourth outage alone, not its third | 3 | 3 | 2 | 3 |
 | P2 isolation never ends at a thought no suspect | 1 | 1 | 0 | 0 |
@@ -95,16 +95,18 @@ The shared outage logic, `ProviderOutage` in `db/worker-bootstrap.ts`:
 
 The numbers are rows failed. The unmutated baseline failed one row once, [16]'s "innocent first" poison case, a known flake (SMD-4496).
 
-Which poison-case ordering failed, in [10] and [16]:
+Which poison-case ordering failed:
 
-| Mutant | poison first | innocent first |
-|---|---|---|
-| P1 | fails | fails |
-| P4 | fails | passes |
-| P6 ([10] only) | fails | passes |
-| P7, aimed at the innocent's retry after the poison fails | fails | passes |
+| Mutant | [10] poison first | [10] innocent first | [16] poison first | [16] innocent first |
+|---|---|---|---|---|
+| P1 | fails | fails | fails | fails |
+| P4 | fails | passes | fails | fails (the row the unmutated baseline failed too) |
+| P6 | fails | passes | passes | passes |
+| P7, aimed at the innocent's retry after the poison fails | fails | passes | fails | passes |
 
-The "innocent first" row's own check of that retry reads `!innocentLast || …`: true, and the retry unchecked, whenever the innocent was not the last thought the stub was called with.
+No mutant failed an innocent-first row that its poison-first sibling passed.
+
+Both orderings run one assertion, in a `for (const poisonFirst of [true, false])` loop. Its check of the innocent's retry after the poison fails reads `!innocentLast || …`: true, and the retry unchecked, in whichever run the innocent was not the last thought the stub was called with.
 
 The sleep scheduler's re-embed limits, in `db/sleep.ts`, against the unit suite and [38p]:
 
@@ -134,7 +136,7 @@ Rows failed together here are mostly one scenario's consecutive assertions: the 
 | 16.4 | a provider back 4 s after each crash, at a tenth of the shipped numbers |
 | 15.9 | the outage a thought failed alone leaves, passing the cap, begins no back-off |
 | 15.5 | a crash that hangs the provider |
-| 69.7 | the fourteen other rows, together (the 60 s case's four later rows among them); the section's setup, before its first row, took 11.2 s more |
+| 69.7 | the fourteen other rows, together (the 60 s case's four later rows among them); the run's start before its first row, Postgres's start among it, took 11.2 s more |
 
 The share rows (SMD-4384: the inflow, the share spent, a period ending with work left) were not aimed at by any mutant here; no finding is made about them.
 
@@ -145,23 +147,23 @@ The share rows (SMD-4384: the inflow, the share spent, a period ending with work
 Check 35 of `scripts/check-consistency.ts` already holds ci-parity's script and typecheck lines to the workflow's, both ways: a step CI runs that ci-parity lacks fails it, and so does a line of ci-parity no step runs. So no row runs in one and not the other except:
 
 - **What check 35 excuses** (`PARITY_NOT_RUN`): four jobs that need Docker (`deploy-stack`, `deploy-stack-brains`, `deploy-stack-auth`, `auth-poc`), `publish-test-counts`, and `scripts/check-landing.ts`, which reads a pull request's commit range.
-- **What check 35 does not read**, because it reads Bun scripts and typechecks only: `.github/ci/changes.sh --self-check` and `.github/ci/reads.sh --self-check` (repo-consistency), `jev/h2o/test_serve.py` (portable-server), commitlint, actionlint, and the `deploy-stack-observability` job's `smoke.sh`.
+- **What check 35 does not read**, because it reads Bun scripts and typechecks only: `.github/ci/changes.sh --self-check` and `.github/ci/reads.sh --self-check` (repo-consistency), `jev/h2o/test_serve.py` (portable-server), commitlint, actionlint and workflow-lint's `shellcheck .github/ci/*.sh`, and the `deploy-stack-observability` job's `smoke.sh`.
 - **What ci-parity adds**, none of it a row: its own checks that each lane ran the rows it was given (`free_count`, `ran_row`).
 
-Nothing ci-parity runs is missing from CI. Of what CI runs that ci-parity does not, the two `--self-check`s and the Python test are cheap and need no Docker; they are a candidate for ci-parity, not for removal, and out of this spike's scope.
+Nothing ci-parity runs is missing from CI. Of what CI runs that ci-parity does not, the two `--self-check`s, the shellcheck step and the Python test are cheap and need no Docker; they are a candidate for ci-parity, not for removal, and out of this spike's scope.
 
 ## What to do
 
 | Rows | Lane | Seconds | Evidence | What to do |
 |---|---|---|---|---|
-| test-schema's 94 last-definer pins and 5 `restored` lists | schema | under 1 | the stand-in migration (step 2) | remove the pins, keeping each assertion's other terms: **SMD-5022** |
+| test-schema's 102 last-definer pins and 5 `restored` lists | schema | under 1 | the stand-in migration (step 2) | remove the pins, keeping each assertion's other terms: **SMD-5022** |
 | test-live [10]'s and [16]'s "innocent first" poison rows | claims, rest | 10.4 and 10.7 | P1, P4, P6, P7 (step 3) | remove, or rewrite to hold the retry it names: **SMD-5024** |
 | test-mcp's tool-order row | database-free | 0 of its 44 | the sorted `tools/list` mutant | keep: the only row holding the order. Its 56-name list could be derived from the registration order, which would end its edits; not filed, as it removes nothing |
 | test-jev [9] to [11] | database-free | 0 (skipped) | passed by hand against the model | keep: a 606 MB model neither CI nor ci-parity fetches |
-| test-live [38p] | sweep | 359 | S1 to S7 (step 3) | keep: of the two suites run, the only one failing six of the seven |
-| test-worker-bootstrap's outage rows | database-free | 2 | P1 to P7 | keep: they fail every mutant of the shared outage logic, the live rows fewer |
+| test-live [38p] | sweep | 359 | S1 to S7 (step 3) | keep: of the two suites run against them, the only one failing six of the seven |
+| test-worker-bootstrap's outage rows | database-free | 1 to 3 | P1 to P7 | keep: they fail every mutant of the shared outage logic, the live rows fewer |
 
-Neither follow-up shortens a run by much. The two shards that set its length lose 10.7 s (rest, by SMD-5024) and nothing (sweep). The sweep shard's length is [38p]'s scenarios, which hold the scheduler's limits alone; the rest shard's is [16]'s, whose consolidation-specific wiring this spike did not mutate. What the run spends beyond those two shards is load on every other lane's timing rows (SMD-4712), and the flakes that load brings: both rows SMD-5024 removes are open flake tickets, and one failed in this spike's own quiet run.
+Neither follow-up shortens a run by much. The two shards that set its length lose 10.7 s (rest, by SMD-5024) and nothing (sweep). The sweep shard's length is [38p]'s scenarios, which, of the suites run against them, alone hold the scheduler's limits; the rest shard's is [16]'s, whose consolidation-specific wiring this spike did not mutate. What the run spends beyond those two shards is load on every other lane's timing rows (SMD-4712), and the flakes that load brings: both rows SMD-5024 removes are open flake tickets, and one failed in this spike's own quiet run.
 
 ## The rows by lane
 
