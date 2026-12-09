@@ -178,12 +178,15 @@ const CD_COMMAND = /^cd\s+(?:'([^']*)'|"([^"]*)"|(\S+))$/;
  * The checks a worker session ran, in order: each Bash call whose command starts with `bun` or `bunx`, in the
  * directory its `cd` calls left it in. A `cd` counts only when its result was no error; one to a place the runner
  * can't resolve (`~`, `-`, a variable) leaves the directory unknown, and one out of the clone is said as such. Each
- * session starts at the clone's root. The runner reads the calls and their results, never the worker's report.
+ * session starts at the clone's root. Claude Code 2.1.329 refuses a `cd` out of the clone with an error (measured), so
+ * OUTSIDE_CLONE is a guard rather than a label met. The runner reads the calls and their results, never the worker's
+ * report.
  */
 export function checksRan(out: SessionOutcome, root: string, resumed: boolean): CheckRun[] {
-  let cwd: string | null = root;
+  const top = resolve(root);
+  let cwd: string | null = top;
   const runs: CheckRun[] = [];
-  const shown = (at: string | null): string => (at === null ? UNKNOWN_DIR : at === root ? "." : at.startsWith(`${root}/`) ? relative(root, at) : OUTSIDE_CLONE);
+  const shown = (at: string | null): string => (at === null ? UNKNOWN_DIR : at === top ? "." : at.startsWith(`${top}/`) ? relative(top, at) : OUTSIDE_CLONE);
   for (const call of out.calls) {
     if (call.name !== "Bash") continue;
     const input = call.input as { command?: unknown } | null;
@@ -743,7 +746,6 @@ export async function run(input: RunInput): Promise<RunResult> {
     startSession(dir, "worker");
     const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
-    checks.push(...checksRan(r2, clone, true));
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
     if (take.takeable) {
       // The second read (SMD-4573): the review session, resumed, reads the resume's own changes, the diff of its commit
@@ -778,6 +780,8 @@ export async function run(input: RunInput): Promise<RunResult> {
         head = take.head;
         resumeKind = "taken";
         workerReport = r2.report || w.report;
+        // The resume's checks ran on the commit published; one not taken ran on changes the PR doesn't hold.
+        checks.push(...checksRan(r2, clone, true));
         ({ addressed, answers, added } = second);
         // Its net diff, taken within the bounds before the resume was takeable (takeResume).
         writeDiff(dir, take.diff);

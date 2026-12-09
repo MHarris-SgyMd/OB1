@@ -15,7 +15,8 @@
  * The install runs as the runner, outside the sandbox, with the network, on the base's lockfiles alone: the resume
  * installs nothing, so a worker's edit to a lockfile reaches no install. Lifecycle scripts are off, so the install only
  * writes files: no package's script and no script of the base's package.json runs outside the sandbox. Measured on
- * main at 8fe55dc9 (Bun 1.4.3), the scripts change no `node_modules` of the ten directories. They would have run only
+ * main at 8fe55dc9 (Bun 1.4.3), the scripts change no `node_modules` of the ten directories it installs besides
+ * compat/supabase-sql (gone from main since OB1 PR 1000). They would have run only
  * the dashboard's `prepare` (`svelte-kit sync`, which its `check` runs itself) and onnxruntime-node's postinstall
  * (evals, jev), which Bun blocks anyway as untrusted. The clonefile backend gives each file its own copy-on-write copy
  * (a link count of 1 measured). So a sandboxed command that writes into `node_modules` changes the clone alone, never
@@ -56,15 +57,43 @@ export type PackagesResult = { ok: true; installed: string[] } | { ok: false; in
 
 /** A directory CI installs, as the workflow names it: a relative path of plain segments, none of them `.` or `..`. */
 const DIR = /^[A-Za-z0-9_.@+-]+(\/[A-Za-z0-9_.@+-]+)*$/;
+/** The words that make a Bun command an install, wherever they follow it on its line. */
+const INSTALL_WORDS = new Set(["install", "i", "ci", "add"]);
+/** Bun's options that take their value as the next word (`--cwd x`); any other option stands alone or carries `=value`. */
+const VALUE_OPTIONS = new Set(["--cwd", "-c", "--config", "--filter", "-F", "--env-file", "-r", "--preload"]);
+/** The first word from `from` that isn't an option or a value-taking option's value: Bun's subcommand, if any. */
+function subcommandAfter(words: string[], from: number): string | undefined {
+  for (let i = from; i < words.length; i++) {
+    if (VALUE_OPTIONS.has(words[i])) { i++; continue; }
+    if (!words[i].startsWith("-")) return words[i];
+  }
+  return undefined;
+}
+/** A word that names Bun: `bun`, a path ending in it (`~/.bun/bin/bun`), `bun.exe`, or a variable `$BUN` or `${BUN}`. */
+const namesBun = (word: string): boolean => /^bun(?:\.exe)?$/i.test(word.replace(/^\$\{?|\}$/g, "").split("/").pop() ?? "");
+
 /**
- * Bun's install, in any form a `run` could hold: `bun`, any options, then `install`, `i`, `ci` or `add` as the
- * subcommand. Read over the whole run, so a block of commands that holds one is caught too.
+ * Whether a run holds Bun's install in any form: a line, its comments dropped and a backslash-newline joined, whose
+ * words (split at white space, the shell's punctuation and quotes) hold one naming Bun whose subcommand (the next word
+ * that isn't an option or a known option's value) is `install`, `i`, `ci` or `add`. A word scan, in time linear in the
+ * run, with no regular expression to backtrack. It errs loud: a line that only mentions one (`echo "run bun install"`)
+ * is read as one, and refused, which the runner's self-check on this repository's own workflow catches before it lands.
  */
-const ANY_INSTALL = /(?:^|[\s;&|(`])bun(?:\s+-{1,2}[\w-]+(?:[= ](?!install\b|i\b|ci\b|add\b)\S+)?)*\s+(?:install|i|ci|add)(?=\s|$|[;&|)])/;
+export function holdsInstall(run: string): boolean {
+  for (const raw of run.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+    const line = raw.replace(/(?:^|\s)#.*$/, "").trim();
+    if (line === "") continue;
+    const words = line.split(/[\s;&|()<>`"'\\]+/).filter((w) => w !== "");
+    for (const [at, word] of words.entries()) {
+      if (namesBun(word) && INSTALL_WORDS.has(subcommandAfter(words, at + 1) ?? "")) return true;
+    }
+  }
+  return false;
+}
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-/** A `defaults.run.working-directory`, when there is one. */
-const defaultDir = (holder: unknown): unknown => (isRecord(holder) && isRecord(holder.defaults) && isRecord(holder.defaults.run) ? holder.defaults.run["working-directory"] : undefined);
+/** A `defaults.run` key (`working-directory`, `shell`), when there is one. */
+const defaultRun = (holder: unknown, key: string): unknown => (isRecord(holder) && isRecord(holder.defaults) && isRecord(holder.defaults.run) ? holder.defaults.run[key] : undefined);
 
 /**
  * The directories the workflow installs, each once, in the order it first names them: every step whose `run` is
@@ -85,15 +114,17 @@ export function installDirs(workflow: string): { ok: true; dirs: string[] } | { 
       const where = `job ${oneLine(jobName, 60)}, step ${i + 1}`;
       const run = step.run.trim();
       if (run !== INSTALL_COMMAND) {
-        if (ANY_INSTALL.test(step.run)) return { ok: false, problem: `${where} runs Bun's install in a form the runner doesn't read: ${oneLine(step.run, 120)}` };
+        if (holdsInstall(step.run)) return { ok: false, problem: `${where} runs Bun's install in a form the runner doesn't read: ${oneLine(step.run, 120)}` };
         continue;
       }
-      // A shell of the step's own could run the command anywhere (`bash -c 'cd x; {0}'`): only the default is read.
-      if (step.shell !== undefined && step.shell !== "bash") return { ok: false, problem: `${where} runs bun install under a shell of its own (${oneLine(String(step.shell), 60)}), which the runner doesn't read` };
-      const named = step["working-directory"] ?? defaultDir(job) ?? defaultDir(doc);
+      // A shell other than bash could run the command anywhere (`bash -c 'cd x; {0}'`), the step's own or a default.
+      const shell = step.shell ?? defaultRun(job, "shell") ?? defaultRun(doc, "shell");
+      if (shell !== undefined && shell !== null && shell !== "bash") return { ok: false, problem: `${where} runs bun install under a shell of its own (${oneLine(String(shell), 60)}), which the runner doesn't read` };
+      const named = step["working-directory"] ?? defaultRun(job, "working-directory") ?? defaultRun(doc, "working-directory");
       if (named === undefined || named === null) return { ok: false, problem: `${where} runs bun install with no working directory` };
-      const dir = String(named);
-      if (!DIR.test(dir) || dir.split("/").some((s) => s === "." || s === "..")) return { ok: false, problem: `${where} installs in ${oneLine(dir, 80)}, which isn't a plain relative path` };
+      if (typeof named !== "string") return { ok: false, problem: `${where} installs in a working directory that isn't text` };
+      const dir = named;
+      if (!DIR.test(dir) || dir.split("/").some((s) => s === "." || s === ".." || s === ".git" || s === "node_modules")) return { ok: false, problem: `${where} installs in ${oneLine(dir, 80)}, which isn't a plain relative path` };
       if (!dirs.includes(dir)) dirs.push(dir);
     }
   }
@@ -124,6 +155,8 @@ export function dirProblem(clone: string, dir: string): string | null {
     try { st = lstatSync(join(clone, dir, f)); } catch { return `${dir} has no ${f}`; }
     if (!st.isFile()) return `${dir}/${f} isn't a regular file`;
   }
+  // The install writes node_modules from nothing: one the base holds (a link above all) would take its writes elsewhere.
+  if (lstatSync(join(clone, dir, "node_modules"), { throwIfNoEntry: false })) return `${dir} already holds a node_modules in the base`;
   return null;
 }
 
@@ -188,6 +221,8 @@ async function readTail(stream: ReadableStream<Uint8Array>, tail: { text: string
       if (done) break;
       tail.text = (tail.text + decoder.decode(value, { stream: true })).slice(-OUTPUT_KEEP);
     }
+  } catch {
+    // A stream that fails ends its reading: the install's exit still says how it went.
   } finally {
     reader.cancel().catch(() => {});
   }
@@ -197,7 +232,7 @@ async function readTail(stream: ReadableStream<Uint8Array>, tail: { text: string
  * The real install: `bun` (the runner's own binary) with INSTALL_ARGS in `dir`, its environment the runner's making
  * (Bun's directory and the system's on the PATH, an empty home and the cache under the runner's state directory), stdin
  * closed. It stays in the runner's process group, so whatever ends the runner (a signal to its group, launchd's
- * bootout) ends the install with it. At its time limit it and every process under it are killed (SIGKILL), and it is
+ * bootout) ends the install with it. At its time limit it and the processes under it then are killed (SIGKILL), and it is
  * said to have timed out only if it hadn't exited by then. Its output is kept as a tail of OUTPUT_KEEP characters and
  * read for at most PIPE_GRACE_MS after it exits, so a process it left holding the output can't keep the run waiting.
  */
