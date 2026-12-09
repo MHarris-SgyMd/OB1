@@ -705,7 +705,8 @@
  *  60. a container's Bun does not auto-install (SMD-4872): each Dockerfile
  *      git tracks or would track that names oven/bun has
  *      `ENV BUN_OPTIONS=--no-install`, as written, as the first line under
- *      its last FROM, and names the variable on no other line; each service
+ *      its last FROM, which ends in no backslash, and names the variable on
+ *      no other line; each service
  *      of such a compose file whose image names oven/bun has
  *      `BUN_OPTIONS: --no-install` in its environment, and no compose file
  *      writes the variable another way. Bun reads it as arguments ahead of
@@ -13059,9 +13060,11 @@ checkIgnoreExceptions();
 //    line can swallow it, and no later line that names the variable replaces
 //    it. The last FROM is the last line that begins so, which is Docker's
 //    unless a heredoc's body or a continued instruction holds such a line;
-//    the failure says which line was taken. A file whose last stage is
-//    another image's, an earlier one Bun's, is asked for the line too; it
-//    costs nothing there.
+//    the failure says which line was taken. That line ends in no
+//    backslash: the line under one that does is no instruction of its own,
+//    whatever it says (SMD-4887). A file whose last stage is another
+//    image's, an earlier one Bun's, is asked for the line too; it costs
+//    nothing there.
 //  - A compose file git tracks or would track, an overlay
 //    (compose.<name>.yaml) too: each service whose image names oven/bun has
 //    `BUN_OPTIONS: --no-install` in its environment; every line that names
@@ -13084,8 +13087,9 @@ checkIgnoreExceptions();
 // among its files. And a file in which no FROM line is read was told to put
 // the line under a FROM it lacks: it is told what is read as one, and one
 // whose last FROM ends in a backslash that the FROM is continued, where it
-// was told to put the line between the FROM and its image. That last fails
-// one file SMD-4872's review built and this passed: a `FROM x \` in a
+// was told to put the line between the FROM and its image. That last is a
+// rule and not a message alone: such a file fails with the line under it
+// too. One that SMD-4872's review built passed so, a `FROM x \` in a
 // continued RUN with the line under it, whose image had no setting. The
 // rest is left as it is, each item accepted: the check is held to a
 // mistake, not to a file written against it. Not read:
@@ -13095,9 +13099,9 @@ checkIgnoreExceptions();
 //    and a stage a build names as its target other than the last (no
 //    tracked build names one, as this is written);
 //  - a file written to be read otherwise than it looks: a line that begins
-//    FROM in a body with the line under it (in a heredoc's; in a continued
-//    instruction's only where that line ends in no backslash, as under
-//    another escape character), a first FROM or ARG parted from
+//    FROM in a body with the line under it, where that line ends in no
+//    backslash (in a heredoc's; in an instruction continued under another
+//    escape character), a first FROM or ARG parted from
 //    its words by a continued line, the variable's name split across a
 //    continued line or made from an ARG, a tag on an environment spelled
 //    another way (a quoted key, an anchor before it, the tag on its own
@@ -13114,8 +13118,8 @@ checkIgnoreExceptions();
 //  - that Bun reads the variable so is held by one CI step, on the server's
 //    image (brain-checks.yml); the other images are held by the line alone;
 //  - a file that is no Dockerfile, named as one, that begins `from …` or
-//    `arg …` and names oven/bun (a script, a note) fails, and the message
-//    says to rename it.
+//    `arg …` and names oven/bun (a script, a note) fails, and each of the
+//    three messages it can meet says to rename it.
 // Two remedies were weighed and not taken. The line under every FROM, not
 // the last alone: a line that begins FROM in a body would then add a demand
 // where it now moves the one, which closes that shape and neither a
@@ -13129,7 +13133,7 @@ const NO_INSTALL_ENV = "ENV BUN_OPTIONS=--no-install";
 const NO_INSTALL_ENTRY = "BUN_OPTIONS: --no-install";
 /** A line or an image reference that names oven/bun, and no longer name that begins so. */
 const NAMES_BUN = /oven\/bun(?![\w-])/;
-/** Whether check 60 takes a path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read only if it begins as a Dockerfile does (bunDockerfileProblem): a script named for Dockerfiles is none. */
+/** Whether check 60 takes a path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read as a Dockerfile only if it begins as one does (bunDockerfileProblem): a script named for Dockerfiles is none, and is read as nothing unless its name is a compose file's too (bunContainersRead). */
 const isBunDockerfileName = (rel: string): boolean => /(?:dockerfile|containerfile)/i.test(posix.basename(rel)) && !/\.(?:md|dockerignore)$/i.test(rel);
 /** Whether the builder trims a character off a line's ends: the white space Go counts as such, which is JavaScript's and U+0085 but no U+FEFF, so one after a value stays in it. */
 const isBuilderSpace = (c: string): boolean => c !== "\uFEFF" && /[\s\u0085]/.test(c);
@@ -13155,9 +13159,9 @@ function bunDockerfileProblem(text: string): { namesBun: boolean; problem: strin
   if (!beginsAsDockerfile(lines) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
   const from = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
   const under = lines.slice(from + 1).find((l) => l !== "" && isNoComment(l));
-  // A FROM continued onto the next line is joined by the builder and not here ("Not read", above), and it comes in two spellings, both built in review of SMD-4887 with the line under the image: each image held the setting. `FROM\` is no line this reads as a FROM, so in a file that begins with ARG none may be read at all, as in one that has none and builds nothing. `FROM \` is read as one, and what stands under it is its image: "put that line there" would part the two. Each is told to write the FROM on one line.
+  // A FROM continued onto the next line is joined by the builder and not here ("Not read", above), and it comes in two spellings, both built in review of SMD-4887 with the line under the image: each image held the setting. `FROM\` is no line this reads as a FROM, so in a file that begins with ARG none may be read at all, as in one that has none and builds nothing. `FROM \` is read as one, and "put that line there" would part it from its image. So a last line that begins FROM and ends in a backslash fails whatever stands under it, the line too: under such a line it is no instruction of its own. That fails the FROM-like line of a continued RUN or a heredoc's body as well, which failed before unless the line stood under it, and then passed with no setting in the image (SMD-4872's built file, a `FROM x \` in a RUN). The message cannot tell which it has, and says both remedies.
   if (from < 0) return { namesBun: true, problem: `names oven/bun and begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it, so nothing is read as its last FROM for \`${NO_INSTALL_ENV}\` to stand under — write each FROM on one line with its image, not continued onto the next, and that line as the first under the last: ${BUN_FETCHES}. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
-  if (lines[from].endsWith("\\")) return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM, line ${from + 1} (\`${shownLine(lines[from])}\`), ends in a backslash, so the builder joins the next line to it and this does not: what stands under it is the rest of the FROM, not an instruction — write that FROM on one line with its image, and \`${NO_INSTALL_ENV}\` as the first line under it: ${BUN_FETCHES}` };
+  if (lines[from].endsWith("\\")) return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM, line ${from + 1} (\`${shownLine(lines[from])}\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own. If that line is a FROM, write it on one line with its image, not continued onto the next, and \`${NO_INSTALL_ENV}\` as the first line under it: ${BUN_FETCHES}. If it is a line of another instruction (a heredoc's body, a continued RUN), it is taken for a FROM: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
   if (under !== NO_INSTALL_ENV)
     return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is line ${from + 1} (\`${shownLine(lines[from])}\`), under which the first line is ${under === undefined ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
   const named = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS")).length;
@@ -13227,8 +13231,9 @@ function checkContainerBunInstall() {
     ["the line with a U+FEFF after it, which Docker keeps in the value: a character outside printable ASCII is shown by its number, in the FROM line too", `FROM oven/bun:1 AS caf\u00E9\n${NO_INSTALL_ENV}\uFEFF\n`, true, `line 1 (\`FROM oven/bun:1 AS caf\\u00e9\`), ${FIRST} \`${NO_INSTALL_ENV}\\ufeff\``],
     ["…in a file with no FROM at all, which is told that none is read", "ARG BASE=oven/bun:1\n", true, "begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it"],
     ["…and in one whose FROM is continued onto the next line, which builds and holds the setting: told the same, where it is told to write the FROM on one line", `ARG V=1\nFROM\\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "write each FROM on one line with its image, not continued onto the next"],
-    ["…continued with a space before the backslash, which builds too and is read as the last FROM: told that it is continued, not to put the line between it and its image", `ARG V=1\nFROM \\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "line 2 (`FROM \\`), ends in a backslash, so the builder joins the next line to it and this does not"],
-    ["…and so where the continued FROM carries a flag and is the file's first line", `FROM --platform=$BUILDPLATFORM \\\n  oven/bun:1 AS x\n${NO_INSTALL_ENV}\n`, true, "write that FROM on one line with its image"],
+    ["…continued with a space before the backslash, which builds too and is read as the last FROM: told that the line ends in a backslash, not to put the line between it and its image", `ARG V=1\nFROM \\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "line 2 (`FROM \\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own"],
+    ["…and so where the continued FROM carries a flag, is the file's first line, and has its backslash hard against the image", `FROM --platform=$BUILDPLATFORM oven/bun:1\\\n  AS x\n${NO_INSTALL_ENV}\n`, true, "If that line is a FROM, write it on one line with its image, not continued onto the next"],
+    ["…and where the line that ends in a backslash is a continued RUN's, the line right under it and swallowed with it (SMD-4872's built file, whose image had no setting): it fails with the line there, and is told to word the line otherwise", `FROM oven/bun:1\nRUN echo \\\nFROM x \\\n${NO_INSTALL_ENV}\nCMD ["bun"]\n`, true, "line 3 (`FROM x \\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own. If that line is a FROM, write it on one line with its image, not continued onto the next, and `ENV BUN_OPTIONS=--no-install` as the first line under it: " + BUN_FETCHES + ". If it is a line of another instruction (a heredoc's body, a continued RUN), it is taken for a FROM: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it"],
     ["a script named for Dockerfiles that quotes an image begins as none, and is none", `#!/usr/bin/env bun\n// reads each FROM\nconst image = "oven/bun:1";\nFROM x\n`, false, null],
     ["an image that is not Bun's, a longer name that begins as Bun's, and Bun's in a comment alone", "# once FROM oven/bun:1\nFROM docker.io/library/alpine:3 AS a\nFROM example/oven/bunny:1 AS b\nFROM example/oven/bun-x:1\n", false, null],
   ];
@@ -13258,7 +13263,7 @@ function checkContainerBunInstall() {
     .filter((c) => JSON.stringify(c.got.stock) !== JSON.stringify(c.stock) || c.got.problems.length !== c.says.length || c.says.some((s, i) => !c.got.problems[i].includes(s))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongComposes.length) fail(SELF, `check 60 no longer reads its compose probes as written: ${JSON.stringify(wrongComposes)} — each case's why says what it holds (SMD-4872)`);
   // A scratch repository, read through the function the tree is read through (SMD-4887). In it: files git tracks (kept/, and out/forced.Dockerfile though it is ignored) and files it would track (new/) are read, an ignored one (the rest of out/) is not; an overlay's name is a compose file's; of two names that are both a compose file's and a Dockerfile's, the compose file is read as one and the Dockerfile as the other; a compose file that does not parse is reported; a name with a quote in it is read whole; a tracked file deleted and a link to a directory are passed over, and a link to a file is read. Every file but three lacks the setting or does not parse, so "fails" beside a name says the file was read and judged, not listed alone.
-  // The repository gets no variable of git's from this process: GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index, and GIT_TEMPLATE_DIR would bring a caller's hooks and ignore file into it. In their place it is given a configuration of its own, empty, an ignore file of its own, and a template directory of its own; HOME and XDG_CONFIG_HOME stay the caller's, since a `git` on the path may be a shim that finds the real one through them. That nothing gets through is held here, in any environment: a GIT_DIR, a GIT_INDEX_FILE and a GIT_QUARANTINE_PATH (one of the variables `git rev-parse --local-env-vars` does not name) are planted in this process's own environment for as long as the probe runs, each pointing inside the scratch directory, so a command that got them, by a filter that lets one through or by not being given the filtered environment at all, fails there and reaches no index but a planted one.
+  // The repository gets no variable of git's from this process: GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index. In their place it is given a configuration of its own, empty, an ignore file of its own, and a template directory of its own, so that no hooks and no ignore file come to it from the caller's (by GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT, which git reads from 2.32 and 2.31 on; an older git reads the caller's ~/.gitconfig here). HOME and XDG_CONFIG_HOME stay the caller's, since a `git` on the path may be a shim that finds the real one through them. Three variables are held out in any environment: a GIT_DIR, a GIT_INDEX_FILE and a GIT_QUARANTINE_PATH (one of those `git rev-parse --local-env-vars` does not name) are planted in this process's own environment for as long as the probe runs, each pointing inside the scratch directory, so a command that got them, by a filter that lets one through or by not being given the filtered environment at all, fails there and reaches no index but a planted one. Any other variable of git's is held out only where the caller has set it. After the probe the three are as the caller had them; what the checker's later commands need of that, the tree's own listing here, is that the planted GIT_DIR is gone.
   const PLANTED = ["GIT_DIR", "GIT_INDEX_FILE", "GIT_QUARANTINE_PATH"];
   const callers = PLANTED.map((k) => process.env[k]);
   let scratch: string | null = null;
