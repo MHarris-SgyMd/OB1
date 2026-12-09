@@ -15,8 +15,9 @@
  *
  * Outages: with the gates open, GitHub or Linear not answering at a read the tick makes for itself (the board, GitHub's
  * page, a read before the claim, a ticket read again) is an outage, counted, three in a row turning the kill switch on
- * (gates.ts); the selection's own reads, made just after both answered, are not counted. Every tick past the tick lock
- * that doesn't end in one breaks the row: the count is cleared when it ends. A rate limit, an answer that refuses
+ * (gates.ts), and so is a run that ended because the install of the base's packages failed (SMD-4973, live.ts
+ * `installFailed`); the selection's own reads, made just after both answered, are not counted. Every tick past the tick
+ * lock that doesn't end in one breaks the row: the count is cleared when it ends. A rate limit, an answer that refuses
  * (GitHub's or Linear's), or a failure that isn't the service's (thrown once Linear had answered) is no outage.
  *
  * Every line it says starts with the time and `tick:`, for launchd's log; the pieces say their own (`step 0:`,
@@ -254,6 +255,10 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     // The brain went down between step 0 and the claim: as a brain not ready at step 0, the tick ends quietly.
     if (result.stage === "brain") { say(`${id}: ${mask(result.detail)}: this tick ends`); return 0; }
     say(`${id}: ${result.stage}`);
+    // A run whose install of the base's packages failed (SMD-4973) counts as an outage: one that recurs keeps the
+    // ticket's label, so it would be taken, claimed, commented on and released again at every tick; three in a row turn
+    // the kill switch on, with each one's reason, and any other tick breaks the row.
+    if (result.installFailed !== undefined && counting) return outage(`${id}: ${result.installFailed}`);
     return exitOf(result.stage);
   }
   say("no run: every candidate was refused before its claim, held by another key's claim, or closed");
