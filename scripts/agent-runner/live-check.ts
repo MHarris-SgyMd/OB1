@@ -139,7 +139,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0 } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0, suites: { kind: "none" } } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */

@@ -59,6 +59,7 @@ import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
+import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -670,7 +671,7 @@ export function installDir(): string {
 
 /** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3 over both its reads, the $1 the resume and the review's second read each need, the prepare phase's 5 minutes (the clone and the installs), and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). */
 export const RUN_LIMITS: RunLimits = {
-  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 5 * 60_000,
+  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 5 * 60_000, suitesMs: SUITES_MS,
   workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
 };
 /** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
@@ -719,6 +720,8 @@ export type ExecCtx = {
   /** The package cache the clone's installs share (packages.ts CACHE_DIR), and the empty home they run with (HOME_DIR), under the state directory. */
   installCache: string;
   installHome: string;
+  /** The containers' Linux package cache (suites.ts LINUX_CACHE_DIR), under the state directory (SMD-4998). */
+  suitesCache: string;
 };
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
@@ -777,12 +780,27 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
     install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
+    suites: suitesRunner(ctx),
     runWorker: makeRunSession(ctx, "worker"),
     runReview: makeRunSession(ctx, "review"),
     workerTmp: ctx.workerTmp,
     commitlint: commitlintFor(ctx.install),
     scanSecrets,
     now: () => new Date(),
+  };
+}
+
+/**
+ * The container suites' seam (SMD-4998): podman found and answering, else said as not run (no machine up is no failure
+ * of the run), then suites.ts `runSuites` with the runner's git, podman, the Linux cache and a name of the run's own.
+ */
+function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
+  return async (req) => {
+    const podman = findPodman();
+    if (podman === null) return { kind: "not-run", why: `there is no podman at ${PODMAN_PATHS.join(", ")}` };
+    const problem = podmanProblem(podman, ctx.home);
+    if (problem) return { kind: "not-run", why: problem };
+    return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}` });
   };
 }
 
@@ -1204,7 +1222,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     install, bun: process.execPath, devGit, runnerGit: io.git,
     pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
     user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR),
+    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
   };
   const deps = runDepsFor(ctx, scanSecrets);
   const runInput: Omit<RunInput, "claimId"> = { state, ticket: built, base, bareRepo, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };

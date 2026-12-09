@@ -297,7 +297,8 @@ export async function selfCheck(): Promise<number> {
       chmodSync(open, 0o777);
       await ok(() => ensureNodeDir(open, process.execPath)?.includes("writable by no one else") === true, "a directory others can write is refused, whatever it holds");
       const plain = join(nd, "plain");
-      mkdirSync(plain);
+      // Owner-only whatever the umask (a 0002 umask makes it group-writable, which is refused for that reason first).
+      mkdirSync(plain, { mode: 0o700 });
       writeFileSync(join(plain, "node"), "not a link\n");
       await ok(() => ensureNodeDir(plain, process.execPath)?.includes("must hold one entry") === true, "a node that isn't a link is refused");
       const file = join(nd, "file");

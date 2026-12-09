@@ -38,7 +38,7 @@ import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } 
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, clonePath, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, reviewCheckout, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { bundleFile, clonePath, suitesCheckout, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, reviewCheckout, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
 import { cleanup } from "./run.ts";
 import { maskTokens } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
@@ -267,7 +267,7 @@ export function removeWorkTrees(dir: string): string | null {
     cleanup(dir);
     return null;
   } catch (first) {
-    for (const p of [clonePath(dir), reviewCheckout(dir)]) {
+    for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir)]) {
       if (!existsSync(p)) continue;
       for (const cmd of [["/usr/bin/chflags", "-R", "nouchg,nouappnd", p], ["/bin/chmod", "-R", "u+w", p]]) {
         try {

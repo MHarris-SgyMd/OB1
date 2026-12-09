@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
+import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
 
 const DAY = 86_400;
@@ -54,6 +54,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     installed: ["scripts", "server-portable"],
     checks: [],
     checksOmitted: 0,
+    suites: { kind: "none" },
     ...over,
   };
 }
@@ -253,6 +254,30 @@ export async function selfCheck(): Promise<number> {
     ok(hidden.includes("<U+202E>") && hidden.includes("a<U+200B>b") && !hidden.includes("\u202e") && !hidden.includes("f".repeat(20)) && !hidden.includes("x".repeat(250)), "a hidden code point is named, a token masked, and a long command cut");
     const flagged = buildPrBody(body({ checks: [{ command: "bun a.ts SECRETMARK", dir: ".", ok: true, resumed: false }] }), scanFor("SECRETMARK"));
     ok(flagged.includes("_Withheld: the secret scanner flagged the commands (1 finding(s))") && !flagged.includes("SECRETMARK"), "commands the scanner flags are withheld");
+  });
+
+  await section("buildPrBody: the suites the runner ran in a container, their endings in its words, a failure's tail fenced and scanned (SMD-4998)", () => {
+    const heading = "### Suites the runner ran in a container";
+    ok(buildPrBody(body({}), clean).includes(`${heading}\n\nNone: the branch changes no path that selects one of the runner's container suites.`), "none selected: said so");
+    const notRun = buildPrBody(body({ suites: { kind: "not-run", why: `podman doesn't answer wc_${"a".repeat(64)}` } }), clean);
+    ok(notRun.includes(`${heading}\n\nNot run: podman doesn't answer wc_…. CI runs these suites on this PR.`), "not run: why, a token masked, and that CI runs them");
+    const passed = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "server-portable/test-thoughts.ts", ok: true, ms: 21_400, tail: "PASS" }] } }), clean);
+    const ps = passed.slice(passed.indexOf(heading));
+    ok(/```\npassed\s+server-portable\/test-thoughts\.ts \(21 s\)\n```/.test(ps) && ps.includes("in a container with no network") && ps.includes("A failure doesn't stop this PR") && !ps.includes("PASS"), "each suite passed, with its time, fenced; a passing suite's output not shown");
+    const results = [
+      { suite: "server-portable/test-rest.ts", ok: false, ms: 3000, tail: `✗ boom \u202e\n@octocat ${"`".repeat(5)}` },
+      { suite: "mcp-server/test-mcp.ts", ok: null, ms: 300_000, tail: "slow\n(stopped at the step's time limit)" },
+      { suite: "jev/test-jev.ts", ok: true, ms: 2000, tail: "PASS" },
+    ];
+    const failed = buildPrBody(body({ suites: { kind: "ran", results } }), clean);
+    const fs = failed.slice(failed.indexOf(heading));
+    ok(/did not pass\s+server-portable\/test-rest\.ts/.test(fs) && /no result\s+mcp-server\/test-mcp\.ts \(300 s\)/.test(fs), "did not pass, and no result for one the time limit stopped");
+    ok(fs.includes("== server-portable/test-rest.ts\n✗ boom <U+202E>") && fs.includes("== mcp-server/test-mcp.ts\nslow") && !fs.includes("== jev/test-jev.ts") && fs.includes("(the branch's code's text, not the runner's)"), "the tail of each that didn't pass, hidden code points named, said to be the branch's text");
+    ok(/(`{6,})\n== server-portable/.test(fs) && fs.includes("@octocat"), "inside a fence longer than any run of backticks in it, so a mention doesn't render");
+    const long = buildPrBody(body({ suites: { kind: "ran", results: Array.from({ length: 9 }, (_, i) => ({ suite: `s${i}`, ok: false, ms: 1, tail: Array.from({ length: 20 }, () => "x".repeat(100)).join("\n") })) } }), clean);
+    ok(long.includes(`[truncated at ${SUITE_TAILS_CAP} characters]`) && long.length < 40_000, `the tails are cut at ${SUITE_TAILS_CAP} characters in all`);
+    const flagged = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, tail: "SECRETMARK" }] } }), scanFor("SECRETMARK"));
+    ok(flagged.includes("_The output of those that didn't pass is withheld: the secret scanner flagged it (1 finding(s))") && !flagged.includes("SECRETMARK") && /did not pass\s+a/.test(flagged), "a flagged tail is withheld, the endings still listed");
   });
 
   await section("buildPrBody: ciCheckFiles are capped so the facts block can't dominate", () => {

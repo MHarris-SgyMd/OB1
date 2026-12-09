@@ -26,7 +26,8 @@ import { dirname, join } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
-import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CONCURRENCY, HARDENING, SUITES, SUITE_IMAGE, installArgs, installsFor, probeVerdict, runSuites, suiteArgs, suitePath, suitesFor, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -169,6 +170,8 @@ export async function selfCheck(): Promise<number> {
       onSession?: (state: string) => void;
       /** The install of the base's packages (packages.ts); by default one that records each directory and exits 0. */
       install?: InstallRun;
+      /** The container suites' seam (SMD-4998); by default one that records each request and says every suite passed. */
+      suites?: RunDeps["suites"];
     };
 
     const runScenario = async (opts: ScenarioOpts) => {
@@ -179,7 +182,7 @@ export async function selfCheck(): Promise<number> {
       const ticket = opts.ticket ?? CLEAN_TICKET;
       const branch = branchFor(ticket.identifier, ticket.title);
       const bundlePath = join(workerTmp, "branch.bundle");
-      const limits: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, ...opts.limits };
+      const limits: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, suitesMs: 60_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, ...opts.limits };
       const bot = { name: "Agent Bot", email: "bot@runner" };
 
       // The installs the run asked for, each with the clone's HEAD and whether a session had started by then.
@@ -216,9 +219,17 @@ export async function selfCheck(): Promise<number> {
         return outcome({ ended: second.ended, report: second.report?.replaceAll("@@", code) ?? allAddressed, cost: second.cost ?? (opts.review.cost ?? 0.5) + 0.3, result: second.result, sessionId: "review-1" });
       };
 
+      // The suites' requests the run made, with whether the run's clone was still there then.
+      const suitesCalls: SuitesRequest[] = [];
+      const suitesSeam: RunDeps["suites"] = async (req) => {
+        suitesCalls.push(req);
+        mkdirSync(join(req.checkout, "server-portable"), { recursive: true });
+        return opts.suites ? opts.suites(req) : { kind: "ran", results: req.suites.map((x) => ({ suite: suitePath(x), ok: true, ms: 1, tail: "PASS" })) };
+      };
       const deps: RunDeps = {
         git: opts.wrapGit ? opts.wrapGit(git) : git,
         install,
+        suites: suitesSeam,
         runWorker,
         runReview,
         workerTmp,
@@ -227,7 +238,7 @@ export async function selfCheck(): Promise<number> {
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
-      return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls, installs, workerPrompts };
+      return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls, installs, workerPrompts, suitesCalls };
     };
 
     const note = (r: { notes: string[] }, s: string) => r.notes.some((n) => n.includes(s));
@@ -1375,7 +1386,8 @@ export async function selfCheck(): Promise<number> {
         "if [ -f big ]; then /usr/bin/yes 0123456789 | /usr/bin/head -c 3000000; echo; echo the end; exit 1; fi",
         "echo \"args $*\"",
         "echo \"cwd $(pwd)\"",
-        "echo \"pgid $(ps -o pgid= -p $$ | tr -d ' ')\"",
+        // The group from /proc where there is one (a slim Linux image has no ps), else from ps (macOS).
+        "if [ -r /proc/$$/stat ]; then echo \"pgid $(cut -d' ' -f5 /proc/$$/stat)\"; else echo \"pgid $(ps -o pgid= -p $$ | tr -d ' ')\"; fi",
         "/usr/bin/env | /usr/bin/sort",
         "exit 3",
         "",
@@ -1388,7 +1400,7 @@ export async function selfCheck(): Promise<number> {
       ok(out.code === 3 && !out.timedOut, "its exit code is the install's");
       ok(out.output.includes(`args ${INSTALL_ARGS.join(" ")}`) && INSTALL_ARGS.includes("--frozen-lockfile") && INSTALL_ARGS.includes("--ignore-scripts") && INSTALL_ARGS.includes("--backend=clonefile"), "it runs the install frozen, with lifecycle scripts off and the clonefile backend");
       ok(out.output.includes(`cwd ${dir}`), "in the directory asked");
-      const ownGroup = Bun.spawnSync(["/bin/ps", "-o", "pgid=", "-p", String(process.pid)], { stdout: "pipe" }).stdout.toString().trim();
+      const ownGroup = existsSync(`/proc/${process.pid}/stat`) ? readFileSync(`/proc/${process.pid}/stat`, "utf8").split(") ")[1].split(" ")[2] : Bun.spawnSync(["/bin/ps", "-o", "pgid=", "-p", String(process.pid)], { stdout: "pipe" }).stdout.toString().trim();
       ok(out.output.includes(`pgid ${ownGroup}`), `in the runner's own process group, so what ends the runner ends it (${ownGroup})`);
       const envNames = out.output.split("\n").filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split("=")[0]).filter((n) => n !== "PWD" && n !== "SHLVL" && n !== "_" && n !== "OLDPWD");
       ok(envNames.join() === "BUN_INSTALL_CACHE_DIR,HOME,NO_COLOR,PATH" && out.output.includes(`BUN_INSTALL_CACHE_DIR=${cache}`) && out.output.includes(`HOME=${home}`) && out.output.includes(`PATH=${root}:/usr/bin:/bin`), `its environment is the runner's making alone: its own home and cache (${envNames.join(",")})`);
@@ -1425,6 +1437,128 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(join(real, "package.json"), "{ \"name\": \"fixture\", \"private\": true, \"dependencies\": { \"y\": \"file:./y\", \"z\": \"file:./z\" } }\n");
       const outOfStep = await bunInstaller(process.execPath, home, cache)(real, 60_000);
       ok(outOfStep.code !== 0 && /lockfile had changes, but lockfile is frozen/.test(outOfStep.output), "a lockfile out of step with package.json fails, in Bun's words");
+    });
+
+    await section("the container suites: those a branch's changes select run after the gate, on the gated commit, and their results reach the record and the PR's input (SMD-4998)", async () => {
+      // A worker that changes server-portable/: the six suites that watch it are selected, with the directories they need.
+      const touch = (path: string, content: string) => ({ root, branch, bundlePath }: ActCtx): void => {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+        git(["-C", root, "add", "-A"]);
+        git(["-C", root, "commit", "-q", "-m", "[core] work (SMD-9)"]);
+        git(["-C", root, "bundle", "create", bundlePath, branch]);
+      };
+      const sp = await runScenario({ worker: { first: { act: touch("server-portable/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(sp.result.gatePassed === true && sp.suitesCalls.length === 1, "a run that passes the gate asks the seam once");
+      const req = sp.suitesCalls[0];
+      ok(req?.suites.map(suitePath).join() === "server-portable/test-thoughts.ts,server-portable/test-rest.ts,server-portable/test-server.ts,rest-client/test-client.ts,mcp-server/test-mcp.ts,integrations/test-auth.ts" && req.installs.join() === "server-portable,rest-client,mcp-server,integrations", "with the suites a server-portable change selects, and the directories they need");
+      ok(req?.head === sp.record.head && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit, its branch, a checkout of the run's own, from the bare repository");
+      ok(req !== undefined && req.deadline > Date.now() - 5_000 && req.deadline <= Date.now() + 60_000, "within the step's time (suitesMs)");
+      ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 6 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
+      ok(sp.result.publishable?.suites.kind === "ran" && sp.result.publishable.suites.results[0]?.tail === "PASS", "the PR's input keeps the outcome whole");
+      ok(!existsSync(join(sp.dir, "suites")), "the suites' checkout (the stand-in makes it) is deleted with the clone");
+
+      const docs = await runScenario({ worker: { first: { act: commitAndBundle("only a text file\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(docs.suitesCalls.length === 0 && docs.record.suites?.kind === "none" && docs.result.publishable?.suites.kind === "none", "a change no suite watches asks nothing, and says none");
+
+      const pkg = await runScenario({ worker: { first: { act: touch("server-portable/package.json", "{ \"changed\": true }\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(pkg.result.gatePassed === false && pkg.suitesCalls.length === 0 && pkg.record.suites === undefined, "a branch changing a package file fails the gate, so no suite runs: the install the step makes is always the base's");
+
+      const failing = await runScenario({ suites: async (r) => ({ kind: "ran", results: r.suites.map((x, i) => ({ suite: suitePath(x), ok: i === 0 ? false : true, ms: 5, tail: "boom" })) }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(failing.result.gatePassed === true && failing.result.outcome === null && failing.result.publishable?.suites.kind === "ran" && failing.result.publishable.suites.results[0]?.ok === false, "a suite that fails leaves the run passing, to publish: CI is the gate");
+
+      const thrown = await runScenario({ suites: async () => { throw new Error("podman went away"); }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(thrown.result.gatePassed === true && thrown.record.suites?.kind === "not-run" && thrown.record.suites.why.includes("podman went away"), "a seam that throws is said as not run, and the run still passes");
+
+      const gateFail = await runScenario({ commitlint: () => ({ ok: false, problems: ["bad"] }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(gateFail.result.gatePassed === false && gateFail.suitesCalls.length === 0 && gateFail.record.suites === undefined, "a run the gate fails runs no suite");
+    });
+
+    await section("the container suites' list: each a suite CI runs in its directory, each starting a server of its own, each needing only directories CI installs (SMD-4998)", () => {
+      const repoRoot = join(import.meta.dir, "..", "..");
+      const wf = Bun.YAML.parse(readFileSync(join(repoRoot, WORKFLOW), "utf8")) as { jobs: Record<string, { steps?: { run?: unknown; "working-directory"?: unknown }[] }> };
+      const ran = new Set<string>();
+      for (const job of Object.values(wf.jobs)) for (const step of job.steps ?? []) {
+        if (typeof step.run !== "string") continue;
+        const dir = typeof step["working-directory"] === "string" ? step["working-directory"] : ".";
+        for (const m of step.run.matchAll(/(?:^|[\s(])bun\s+([\w./-]+\.(?:ts|mjs))(?=[\s>)]|$)/gm)) ran.add(`${dir}::${m[1]}`);
+      }
+      for (const s of SUITES) {
+        ok(ran.has(`${s.dir}::${s.file}`), `${suitePath(s)}: a step of brain-checks.yml runs it in ${s.dir}`);
+        ok(/Bun\.serve\(|Bun\.listen\(|createServer\(/.test(readFileSync(join(repoRoot, s.dir, s.file), "utf8")), `${suitePath(s)}: it starts a server of its own (else the worker's sandbox could run it)`);
+      }
+      const installs = installDirs(readFileSync(join(repoRoot, WORKFLOW), "utf8"));
+      ok(installs.ok && SUITES.every((s) => s.needs.every((d) => installs.dirs.includes(d))), "each suite needs only directories CI installs");
+      ok(SUITES.every((s) => s.watch.length > 0 && s.watch.every((w) => w.endsWith("/"))), "each watches path prefixes that end at a directory");
+      ok(SUITE_IMAGE === /image: (docker\.io\/oven\/bun:[^\s]+)/.exec(readFileSync(join(repoRoot, "deploy", "compose.yaml"), "utf8"))?.[1], "the image is the repository's own Bun pin, by digest (deploy/compose.yaml)");
+    });
+
+    await section("suitesFor and installsFor (SMD-4998)", () => {
+      const pick = (paths: string[]) => suitesFor(paths).map(suitePath).join();
+      ok(pick(["jev/serve.ts"]) === "jev/test-jev.ts", "a change selects the suites watching its directory");
+      ok(pick(["rest-client/index.ts"]) === "rest-client/test-client.ts" && pick(["server-portable/a.ts"]).split(",").length === 6, "a client's suite watches its own directory and the REST core's");
+      ok(pick(["recipes/_shared/gmail.mjs", "deploy/federated/broker.ts"]) === "recipes/_shared/test-gmail.mjs,deploy/federated/test-broker.ts", "a root suite by its own directory");
+      ok(pick(["docs/x.md", "jevx/a.ts", "server-portable"]) === "", "nothing for other paths, a look-alike prefix, or a bare directory name");
+      ok(installsFor(suitesFor(["server-portable/a.ts"])).join() === "server-portable,rest-client,mcp-server,integrations" && installsFor(suitesFor(["recipes/_shared/x"])).length === 0, "the directories to install, each once, in order; none for a root suite");
+    });
+
+    await section("the containers' arguments: no network for a suite, the network only for the install, the hardening for both (SMD-4998)", () => {
+      const s = suiteArgs("n1", "/c", SUITES[0], 42.7);
+      ok(s.includes("--network") && s[s.indexOf("--network") + 1] === "none", "a suite runs with no network");
+      ok(HARDENING.every((h) => s.includes(h)) && ["--rm", "--init", "--cap-drop=ALL", "no-new-privileges"].every((h) => s.includes(h)), "with the hardening: removed at its end, an init as PID 1, no capability, no new privileges, bounded processes and memory");
+      ok(s.slice(s.indexOf(SUITE_IMAGE)).join(" ") === `${SUITE_IMAGE} timeout 42 bun test-thoughts.ts` && s[s.indexOf("-w") + 1] === "/w/server-portable" && s[s.indexOf("-v") + 1] === "/c:/w", "in its directory, under timeout at the step's time left, the checkout its only mount");
+      ok(suiteArgs("n2", "/c", SUITES[7], 10)[suiteArgs("n2", "/c", SUITES[7], 10).indexOf("-w") + 1] === "/w", "a root suite in the checkout's root");
+      const i = installArgs("n3", "/c", "/cache", ["a", "b/c"]);
+      ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === "cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress && cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress" && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
+    });
+
+    await section("runSuites on a stand-in container: the checkout, the install, three at a time, the deadline, and each ending (SMD-4998)", async () => {
+      const repo = freshRepo();
+      const br = "agent/smd-9-suites";
+      git(["-C", repo.bare, "branch", br, repo.base]);
+      const base = (o: Partial<Parameters<typeof runSuites>[0]> = {}): Parameters<typeof runSuites>[0] => ({
+        checkout: join(mkdtempSync(join(fixture, "sc-")), "co"), bareRepo: repo.bare, branch: br, head: repo.base, suites: SUITES.slice(0, 5), installs: ["server-portable"],
+        cacheDir: join(fixture, "lc"), deadline: Date.now() + 60_000, now: () => new Date(), git, container: async () => ({ code: 0, timedOut: false, output: "ok" }), name: "t", ...o,
+      });
+      let live = 0, most = 0;
+      const calls: string[][] = [];
+      const container: ContainerRun = async (args) => {
+        calls.push(args);
+        if (args.includes("sh")) return { code: 0, timedOut: false, output: "installed" };
+        live++; most = Math.max(most, live);
+        await Bun.sleep(20);
+        live--;
+        const file = args.at(-1);
+        return file === "test-rest.ts" ? { code: 1, timedOut: false, output: "\x1b[31m✗ boom\x1b[0m\nline two" } : file === "test-server.ts" ? { code: 143, timedOut: false, output: "slow" } : { code: 0, timedOut: false, output: "PASS" };
+      };
+      const input = base({ container });
+      const out = await runSuites(input);
+      ok(existsSync(join(input.checkout, "README.md")) && git(["-C", input.checkout, "rev-parse", "HEAD"]).stdout.trim() === repo.base, "the checkout is the branch at the gated commit");
+      ok(calls[0]?.includes("sh") && calls.length === 6, "the install first, then each suite");
+      ok(most === CONCURRENCY, `at most ${CONCURRENCY} suites at once, and as many as that (${most})`);
+      ok(out.kind === "ran" && out.results.map((r) => `${r.suite}:${r.ok}`).join() === "server-portable/test-thoughts.ts:true,server-portable/test-rest.ts:false,server-portable/test-server.ts:null,rest-client/test-client.ts:true,mcp-server/test-mcp.ts:true", "each ending in SUITES' order: passed, not passed, and no result for one timeout ended (143)");
+      ok(out.kind === "ran" && out.results[1].tail === "✗ boom\nline two" && out.results[2].tail.endsWith("(stopped at the step's time limit)"), "a tail without terminal escapes; a time-out says so");
+      const failedInstall = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: "error: lockfile had changes" }) }));
+      ok(failedInstall.kind === "not-run" && failedInstall.why === "the install in a container exited 1: error: lockfile had changes", "an install that fails is not run, with its words");
+      const late = await runSuites(base({ deadline: Date.now() - 1 }));
+      ok(late.kind === "not-run" && late.why.includes("time ran out before the install"), "no time for the install: not run");
+      const noInstall = base({ installs: [], suites: [SUITES[7]], deadline: Date.now() + 500, container });
+      const tooLate = await runSuites(noInstall);
+      ok(tooLate.kind === "ran" && tooLate.results[0].ok === null && tooLate.results[0].tail.includes("time ran out first"), "a suite whose turn comes with too little time left isn't started, said so");
+      const badHead = await runSuites(base({ head: "0".repeat(40) }));
+      ok(badHead.kind === "not-run" && badHead.why.includes("couldn't be put at"), "a head the branch doesn't hold: not run");
+      const threw = await runSuites(base({ container: async (args) => { if (args.includes("sh")) return { code: 0, timedOut: false, output: "" }; throw new Error("spawn failed"); } }));
+      ok(threw.kind === "ran" && threw.results.every((r) => r.ok === null && r.tail === "spawn failed"), "a container that can't start is no result, with why");
+      ok((await runSuites(base({ suites: [] }))).kind === "none", "no suites: none");
+    });
+
+    await section("probeVerdict: the container's own loopback answers, nothing outside it does (SMD-4998)", () => {
+      const good = "own-server own\nhost host.containers.internal unreachable\nhost host.docker.internal unreachable\nhost 127.0.0.1 unreachable\ninternet unreachable";
+      ok(probeVerdict(good) === null, "its own server answered, the host's three ways and the internet didn't: pass");
+      ok(probeVerdict(good.replace("host 127.0.0.1 unreachable", "host 127.0.0.1 REACHED host-listener"))?.includes("outside the container answered") === true, "the host reached: fail");
+      ok(probeVerdict(good.replace("internet unreachable", "internet REACHED 200"))?.includes("outside the container answered") === true, "the internet reached: fail");
+      ok(probeVerdict(good.replace("own-server own", "own-server FAILED x"))?.includes("own server didn't answer") === true, "its own loopback closed (the suites couldn't run): fail");
+      ok(probeVerdict("own-server own")?.includes("incomplete") === true, "an output cut short: fail");
     });
 
     await section("an unbriefable ticket (a hidden character in the title) is a work failure before any session", async () => {
@@ -1587,7 +1721,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("resumeDecision applies the budget rule", () => {
-      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 0, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
+      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 0, suitesMs: 0, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
       ok(resumeDecision(["f"], 2, L).resume === true && resumeDecision(["f"], 2, L).budgetUsd === 8, "with findings and $8 left, resume with $8");
       ok(resumeDecision(["f"], 9.6, L).resume === false, "with only $0.40 left, no resume");
       ok(resumeDecision([], 2, L).resume === false, "with no findings, no resume");
@@ -1595,7 +1729,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("secondReviewRoom leaves the second read what the first left of the review's money and time (SMD-4573)", () => {
-      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 0, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
+      const L: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 0, suitesMs: 0, workerMs: 0, reviewMs: 600_000, resumeMs: 0, secondReviewMinMs: 300_000 };
       const r = secondReviewRoom(0.5, 120_000, L);
       ok(r.ok && r.budgetUsd === 2.5 && r.timeMs === 480_000, "after $0.50 and 2 minutes, $2.50 and 8 minutes are left");
       ok(secondReviewRoom(2, 300_000, L).ok, "exactly $1 and 5 minutes left is room");

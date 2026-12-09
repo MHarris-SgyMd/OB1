@@ -26,8 +26,9 @@ import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief,
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
+import { installsFor, suitesFor, type Suite, type SuitesOutcome } from "./suites.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
-import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
+import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { oneLine } from "./text.ts";
@@ -55,6 +56,12 @@ export type RunDeps = {
   git: GitRun;
   /** One install of the base's packages in a directory of the clone (packages.ts `bunInstaller`); a test stands in. */
   install: InstallRun;
+  /**
+   * The runner's own suites after the gate (suites.ts `runSuites`, SMD-4998): the checkout to make of the gated commit,
+   * the suites and the directories to install, and the step's deadline. The real one finds podman and its cache; a test
+   * stands in.
+   */
+  suites: (req: SuitesRequest) => Promise<SuitesOutcome>;
   /** Runs a worker session — the first run, or the resume when `req.resume` is set. */
   runWorker: RunSession;
   /** Runs a review session — its first read, or its second (SMD-4573) when `req.resume` is set. */
@@ -84,6 +91,8 @@ export type RunLimits = {
   secondReviewMinUsd: number;
   /** The prepare phase's time, the clone and the installs together (5 minutes, docs "Limits"): the installs stop at it. */
   prepareMs: number;
+  /** The runner's container suites after the gate (5 minutes, docs "Limits"; SMD-4998). */
+  suitesMs: number;
   workerMs: number;
   /** The review's time, over both its reads. */
   reviewMs: number;
@@ -153,7 +162,31 @@ export type Publishable = {
   checks: CheckRun[];
   /** How many earlier checks the cap left out, which the PR body says. */
   checksOmitted: number;
+  /** The suites the runner ran itself after the gate, in containers with no network (SMD-4998). */
+  suites: SuitesOutcome;
 };
+
+/** What a run asks of the container suites' seam (RunDeps `suites`). */
+export type SuitesRequest = { checkout: string; bareRepo: string; branch: string; head: string; suites: Suite[]; installs: string[]; deadline: number };
+
+/**
+ * The runner's container suites for a gated commit (SMD-4998): those its changes over the base select (suites.ts
+ * `suitesFor`), run through the seam within `suitesMs`. The gate has refused any change to a package file, so the
+ * install is the base's. A diff that can't be taken, or a seam that throws, is said as not run: the step never stops a
+ * publish.
+ */
+async function containerSuites(dir: string, base: string, head: string, branch: string, input: RunInput, deps: RunDeps): Promise<SuitesOutcome> {
+  const diff = deps.git(["-C", input.bareRepo, "diff", "--name-only", "-z", "--no-renames", base, head]);
+  if (diff.code !== 0) return { kind: "not-run", why: `the branch's changed paths couldn't be read (${trunc(diff.stderr)})` };
+  const changed = diff.stdout.split("\0").filter((p) => p !== "");
+  const chosen = suitesFor(changed);
+  if (chosen.length === 0) return { kind: "none" };
+  try {
+    return await deps.suites({ checkout: suitesCheckout(dir), bareRepo: input.bareRepo, branch, head, suites: chosen, installs: installsFor(chosen), deadline: deps.now().getTime() + input.limits.suitesMs });
+  } catch (e) {
+    return { kind: "not-run", why: `the step failed: ${trunc(String((e as Error)?.message ?? e))}` };
+  }
+}
 
 /**
  * One check the worker ran: a Bash call of `bun` or `bunx` (a typecheck, a suite, a self-check, or any script), as the
@@ -435,6 +468,7 @@ const trunc = (s: string, n = 200): string => oneLine(s ?? "", n);
 export function cleanup(dir: string): void {
   rmSync(clonePath(dir), { recursive: true, force: true });
   rmSync(reviewCheckout(dir), { recursive: true, force: true });
+  rmSync(suitesCheckout(dir), { recursive: true, force: true });
 }
 
 /**
@@ -844,6 +878,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.gate = summary; });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
 
+  // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
+  // with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
+  const suites = await containerSuites(dir, base, gated, branch, input, deps);
+  updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms }) => ({ suite, ok, ms })) } : suites; });
+
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
   const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
@@ -865,6 +904,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       installed,
       checks: checks.slice(-CHECKS_CAP),
       checksOmitted: Math.max(0, checks.length - CHECKS_CAP),
+      suites,
     },
   };
 }
