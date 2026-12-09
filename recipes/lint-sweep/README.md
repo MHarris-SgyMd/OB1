@@ -5,8 +5,8 @@
 > Postgres client that reads the core's tables; Tier 3, a model's reading of
 > sampled thoughts, goes through the brain's own chat endpoint and egress gate.
 > The original `lint-sweep.js` reached the brain as a PostgREST
-> client, then through `compat/supabase-sql` (SMD-2144), which retires
-> (SMD-3216). The script is gone; `views.sql` stays (below).
+> client, then through the SQL shim (SMD-2144), retired with SMD-3216. The
+> script is gone; `views.sql` stays (below).
 
 ![Community Contribution](https://img.shields.io/badge/OB1_COMMUNITY-Approved_Contribution-2ea44f?style=for-the-badge&logo=github)
 

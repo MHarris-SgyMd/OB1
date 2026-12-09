@@ -1,6 +1,6 @@
 # Provenance Chains Pipeline
 
-> **In Daemonic Brain (SMD-2126).** `backfill.mjs` and `eval.mjs` reach the brain as PostgREST clients — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port onto `compat/supabase-sql` under `bun` (`SUPABASE_URL` a `postgres://` string; the `node` commands below become `bun`) (`mcp-tools.ts` takes an injected client and is driven there by test-writes) is SMD-2142; the decision for the class is in `docs/vendored-disposition.md`.
+> **In Daemonic Brain (SMD-2126).** `backfill.mjs` and `eval.mjs` reach the brain as PostgREST clients — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). SMD-2142 retires the recipe and `schemas/provenance-chains` instead (decided 2026-10-25; it was to go onto the SQL shim, retired with SMD-3216): core migration 025 owns derivation, and these scripts PATCH derivation columns around it (`mcp-tools.ts` takes an injected client; test-writes reads its text); the decision for the class is in `docs/vendored-disposition.md`.
 
 > Backfill, evaluate, and query the derivation relationships added by the Provenance Chains schema — so Daemonic Brain can answer "show me why I believe X" and "what downstream artifacts cite this atomic thought?"
 

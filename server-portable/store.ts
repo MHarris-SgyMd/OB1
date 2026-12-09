@@ -128,10 +128,11 @@ export type ThoughtHybridMatch = {
  * form the store's types promise. They disagree: Bun.sql (the SQL store)
  * returns a Date, or the number ±Infinity for an infinite timestamp; JSON
  * carries a string in Postgres's own spelling —
- * `2026-09-14T16:27:09.123456+00:00`, or `infinity`; and `compat/supabase-sql`,
- * which hands back a finite Date as its `toISOString` string since FORK.md
- * change 73 (SMD-1544), gives the string form in JS's spelling. (PostgREST, the
- * JSON source this was first written for, left with its store in SMD-3152.)
+ * `2026-09-14T16:27:09.123456+00:00`, or `infinity`; and the SQL shim, which
+ * handed back a finite Date as its `toISOString` string from FORK.md change 73
+ * (SMD-1544) until it retired with SMD-3216, gave the string form in JS's
+ * spelling. (PostgREST, the JSON source this was first written for, left with
+ * its store in SMD-3152.)
  * Nothing else may format a timestamp: a `String()` on the Date
  * gave a locale string once, and a bare cast gave each caller its client's
  * shape (SMD-1040; FORK.md §52 has the history).
@@ -3752,9 +3753,9 @@ export type PluginSql = <R = Record<string, unknown>>(strings: TemplateStringsAr
 export type StoreEnv = {
   /**
    * Holding a postgres:// URL, the SQL store's connection string (see
-   * databaseUrl): compat/supabase-sql reads a Postgres URL from this name for
-   * every vendored server migrated onto it, so a box running one of those
-   * beside this server sets one variable, not two.
+   * databaseUrl): the SQL shim (retired with SMD-3216) read a Postgres URL
+   * from this name for every vendored server migrated onto it, so a box
+   * running one of those beside this server set one variable, not two.
    */
   SUPABASE_URL?: string;
   /** The SQL store's connection string. Read before SUPABASE_URL. */
@@ -3781,10 +3782,10 @@ export function isPostgresUrl(value: string | undefined): boolean {
 /**
  * The SQL store's connection string and which variable supplied it:
  * DATABASE_URL first; else SUPABASE_URL when it holds a postgres:// URL — the
- * spelling compat/supabase-sql takes, so a deployment of a shim-migrated
- * vendored server beside this one sets that name once and both read it. An
- * https:// SUPABASE_URL is never dialled as Postgres (missingDatabaseUrl says
- * so).
+ * spelling the SQL shim took (retired with SMD-3216), so a deployment of a
+ * shim-migrated vendored server beside this one set that name once and both
+ * read it. An https:// SUPABASE_URL is never dialled as Postgres
+ * (missingDatabaseUrl says so).
  */
 export function databaseUrl(env: StoreEnv): { url: string; from: "DATABASE_URL" | "SUPABASE_URL" } | null {
   if (env.DATABASE_URL) return { url: env.DATABASE_URL, from: "DATABASE_URL" };

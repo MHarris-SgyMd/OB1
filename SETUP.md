@@ -697,7 +697,6 @@ or patient-adjacent data, wherever you host it.
 - `server-portable/README.md` — the server and the REST core, and their data layer
 - `mcp-server/README.md` — the MCP server at `/mcp`, a client of the REST core
 - `dashboard/README.md` — the operator GUI at `/dashboard`, a client of the REST core
-- `compat/supabase-sql/README.md` — running recipes and integrations without PostgREST
 - `evals/README.md` — how the local models were chosen, and how to re-run it
 - `deploy/README.md` — the compose stack in detail
 - `MAINTAINING.md` — the version scheme, cutting a release, CI and its checks
