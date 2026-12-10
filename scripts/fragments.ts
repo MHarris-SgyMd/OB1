@@ -119,12 +119,13 @@ export const REVIEW_TABLE_HEADER = ["Pass", "Finding", "Caught", "Fix"];
  * SMD-4446's third piece, one each, begun before it and open as this is
  * written.
  * A name whose file is not in changes/ is passed over: not merged yet, or
- * numbered by a release. Check 16 refuses an entry whose file is there
- * without the table, or with the table as the page gives it, so no entry
- * outlives its table; and the list may be emptied at any time that leaves
- * the checker passing.
+ * numbered by a release, after which the entry exempts nothing and stays
+ * until it is taken out. Check 16 refuses an entry whose file is there
+ * without the table, or with the table as the page gives it, and a name or
+ * a mark given twice; the list may be emptied at any time that leaves the
+ * checker passing.
  */
-export const REVIEW_TABLES_BEFORE: ReadonlyMap<string, readonly string[]> = new Map([
+export const REVIEW_TABLE_ENTRIES: readonly (readonly [name: string, marks: readonly string[]])[] = [
   ["smd-2298.md", ["32ef545c"]],
   ["smd-2435-pr-3c-2.md", ["f8d419aa"]],
   ["smd-2435-pr-3c-3.md", ["b834a8a0"]],
@@ -201,7 +202,9 @@ export const REVIEW_TABLES_BEFORE: ReadonlyMap<string, readonly string[]> = new 
   ["smd-4812.md", ["4f2e1069"]],
   ["smd-4838.md", ["b2c9377b"]],
   ["smd-4867.md", ["41b35a60"]],
-]);
+];
+/** REVIEW_TABLE_ENTRIES by fragment: the marks of the review tables in it that are not read. */
+export const REVIEW_TABLES_BEFORE: ReadonlyMap<string, readonly string[]> = new Map(REVIEW_TABLE_ENTRIES);
 
 /**
  * A table row's cells, as GitHub's tables split a row (GFM, "Tables"): at each
@@ -244,31 +247,43 @@ export type ReviewTable = { header: string; rows: string[]; print: string; byLea
  * are not read.
  *
  * What a table is follows GitHub's rules (GFM, "Tables"), since that is where a
- * record is read: a line with a pipe and, under it, a delimiter row of as many
- * cells, each of hyphens with a colon at either end or none; its rows are the
- * lines under that, to the first blank line, heading, quotation or fence. The
+ * record is read, as far as a reader of single lines can: a line with a pipe
+ * and, under it, a delimiter row of as many cells, each of hyphens with a
+ * colon at either end or none (a row of one cell with a pipe in it: a bare
+ * `---` under a line is a heading's rule); its rows are the lines under that,
+ * to the first blank line, heading, quotation, list item, rule or fence. The
  * pipes that open and close a line may be left out. A fenced block is not read
  * (CommonMark, "Fenced code blocks"): from a line that begins with three or
- * more backticks or tildes, set in or not, to a line of as many or more of the
- * same and nothing else, or to the end; a line of backticks with a backtick
- * after them opens none, being a code span.
+ * more backticks or tildes to a line of as many or more of the same and
+ * nothing else, or to the end; a line of backticks with a backtick after them
+ * opens none, being a code span. A line is read without the list markers it
+ * opens with, so a fence, a lead or a table may stand on an item's own line;
+ * and without its indent, so where a block ends by its indent alone is not
+ * known (below).
  *
  * Which table is a review table is taken from the records themselves, the 131
  * fragments and 530 numbered files on main at 5f993955: a table whose header
  * has a Pass cell and a Finding cell, in any case and with its emphasis marks
  * off (117 tables in the fragments, 326 in the numbered files), or the first
- * table under a `**Review passes` lead, in a bullet or not, before the next
+ * table under a `**Review passes` lead, in a list item or not, before the next
  * line that begins with bold or is a heading (two more in the fragments, 16
  * in the numbered files, each a review table under other headers).
  *
  * Not read: what a Pass, a Finding or a Fix cell says; whether a record whose
  * passes found something has a table at all; a review table under another
  * header and no such lead, or under a lead worded otherwise (`**Review.**`,
- * `**Review pass 1.**`, a heading); a table in a quotation (`> | …`), in an
- * HTML comment or in a block set in four spaces under no list.
+ * `**Review pass 1.**`, a heading); a table in a quotation (`> | …`).
+ * Read otherwise than GitHub shows it, each for want of the indent: a table
+ * in an HTML comment or block, or set in four spaces under no list, is read;
+ * a fence that its list item ends unclosed is taken to run on; a fence line
+ * set in four spaces opens and closes; a line of raw HTML right under a
+ * table's last row is taken for a row.
  */
 export function reviewTables(body: string): ReviewTable[] {
-  const lines: (string | null)[] = body.split("\n").map((l) => l.trim());
+  const ITEM = /^(?:[-*+]|\d{1,9}[.)])(?: +|$)/, RULE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+  const raw = body.split("\n").map((l) => l.trim());
+  // Each line without the list markers it opens with.
+  const lines: (string | null)[] = raw.map((l) => { let t = l; while (ITEM.test(t)) t = t.replace(ITEM, ""); return t; });
   // Fenced blocks out: null is a line of one, its opener and closer too.
   for (let i = 0, open: string | null = null; i < lines.length; i++) {
     const l = lines[i]!;
@@ -280,15 +295,15 @@ export function reviewTables(body: string): ReviewTable[] {
       lines[i] = null;
     }
   }
-  const isDelimiter = (l: string, n: number): boolean => { const cells = rowCells(l); return cells.length === n && cells.every((c) => /^:?-+:?$/.test(c)); };
-  const given = `\`| ${REVIEW_TABLE_HEADER.join(" | ")} |\``, shown = (l: string) => (l.length > 120 ? `${l.slice(0, 120)}…` : l);
+  const isDelimiter = (l: string, n: number): boolean => { const cells = rowCells(l); return (n > 1 || l.includes("|")) && cells.length === n && cells.every((c) => /^:?-+:?$/.test(c)); };
+  const given = `\`| ${REVIEW_TABLE_HEADER.join(" | ")} |\``, shown = (l: string) => (l.length > 120 ? `${l.slice(0, 120)}…` : l); // a header or a Caught cell as a message shows it
   const tables: ReviewTable[] = [];
   let lead = false; // under a `**Review passes` lead, no table and no other lead or heading since
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     if (l === null) continue;
-    if (/^(?:[-*+] +)?\*\*review passes\b/i.test(l)) lead = true;
-    else if (/^(?:[-*+] +)?\*\*|^#{1,6}(?: |$)/.test(l)) lead = false;
+    if (/^\*\*review passes\b/i.test(l)) lead = true;
+    else if (/^\*\*|^#{1,6}(?: |$)/.test(l)) lead = false;
     const next = lines[i + 1];
     if (!l.includes("|") || next == null || !isDelimiter(next, rowCells(l).length)) continue;
     const header = rowCells(l), plain = header.map((c) => c.replace(/[*_`]/g, "").trim().toLowerCase());
@@ -296,7 +311,7 @@ export function reviewTables(body: string): ReviewTable[] {
     let j = i + 2;
     for (; j < lines.length; j++) {
       const r = lines[j];
-      if (r === null || r === "" || /^#{1,6}(?: |$)|^>/.test(r)) break;
+      if (r === null || r === "" || /^#{1,6}(?: |$)|^>/.test(r) || ITEM.test(raw[j]) || RULE.test(raw[j])) break;
       rows.push(r);
     }
     const named = plain.includes("pass") && plain.includes("finding"), isReview = lead || named;
@@ -324,6 +339,8 @@ export function reviewTables(body: string): ReviewTable[] {
     }
     tables.push({ header: l, rows, print: tablePrint(l, rows[0] ?? ""), byLead, problems });
   }
+  // With more than one review table, each problem says which it is of.
+  if (tables.length > 1) tables.forEach((t, k) => { t.problems = t.problems.map((p) => p.replace("its review table", `its review table ${k + 1} of ${tables.length}`)); });
   return tables;
 }
 

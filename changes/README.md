@@ -138,7 +138,7 @@ Bold-led paragraphs, in this order, each only if it applies:
   until then, or head its columns otherwise: it keeps its own words, in a row
   added later too. Check 16 does not read the tables that said otherwise than
   this page when it began to read, three of them begun since SMD-4874:
-  `scripts/fragments.ts` names each (`REVIEW_TABLES_BEFORE`). Every other
+  `scripts/fragments.ts` names each (`REVIEW_TABLE_ENTRIES`). Every other
   table in a fragment is read, a new one in an older fragment too. In a table
   begun since, the last two columns:
   - **Caught** is what caught the finding, in the word a commit's

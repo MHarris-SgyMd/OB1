@@ -742,7 +742,7 @@ import { fileURLToPath } from "node:url";
 import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
 import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
-import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables } from "./fragments.ts";
+import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
 import { MECHANISMS } from "./commit-grammar.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
@@ -4621,31 +4621,12 @@ const KAC_HEADINGS = new Set(["Added", "Changed", "Deprecated", "Removed", "Fixe
  * words of its Caught column since SMD-4874, and review alone held them. Of the
  * 18 tables then written with that page in their tree, 17 were in its words; the
  * other, smd-4867's, passed a second review pass and a tidy read. fragmentProblems
- * reads the tables too now (reviewTables), but for those REVIEW_TABLES_BEFORE
- * names, by their fragment and their own mark: the 86 written before this, which
- * keep their own words. The rule's probes are below, and the list's: an entry
- * whose file is in changes/ without its table, or with it as the page gives it,
- * comes off.
+ * reads the tables too now (reviewTables), but for those REVIEW_TABLE_ENTRIES
+ * names, by their fragment and their own mark: the 86 that said otherwise when
+ * it began to, which keep their own words. The rule's probes are below, and the
+ * list's (reviewTableListProblems, below): an entry whose file is in changes/
+ * without its table, or with it as the page gives it, comes off.
  */
-
-/** What is wrong with a list of the review tables that are not read (REVIEW_TABLES_BEFORE), given the fragments on disk, in the list's order: a name that is no fragment's, which would be passed over as a file not there; a name with no table's mark, or with one that is not eight hex digits; and, where the name's file is there, a mark that no review table of it has (the table's header or first row has changed, or a later fragment has taken the name) or a mark whose table is as the page gives it. Each is an entry that exempts nothing, or need exempt nothing. A name with no file is passed over: not merged yet, or numbered by a release. */
-function reviewTableListProblems(fragments: { name: string; text: string }[], list: ReadonlyMap<string, readonly string[]>): [name: string, problem: string][] {
-  const out: [string, string][] = [], OFF = "take the mark off REVIEW_TABLES_BEFORE (scripts/fragments.ts), and the name with its last mark";
-  for (const [name, marks] of list) {
-    if (!FRAGMENT_NAME.test(name)) { out.push([name, "is no fragment's name, and REVIEW_TABLES_BEFORE (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named"]); continue; }
-    if (marks.length === 0) out.push([name, "is named in REVIEW_TABLES_BEFORE with no table's mark, so it exempts nothing — take the name off"]);
-    for (const m of marks) if (!/^[0-9a-f]{8}$/.test(m)) out.push([name, `\`${m}\` is no table's mark (eight hex digits, as tablePrint gives) — ${OFF}`]);
-    const f = fragments.find((x) => x.name === name);
-    if (f === undefined) continue;
-    const tables = reviewTables(parseFragment(f.text)?.body ?? f.text);
-    for (const m of marks.filter((x) => /^[0-9a-f]{8}$/.test(x))) {
-      const t = tables.find((x) => x.print === m);
-      if (t === undefined) out.push([name, `no review table of it has the mark ${m}, which REVIEW_TABLES_BEFORE gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`]);
-      else if (t.problems.length === 0) out.push([name, `its review table marked ${m} in REVIEW_TABLES_BEFORE is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`]);
-    }
-  }
-  return out;
-}
 
 function checkFragments() {
   const goodFrag = "---\ntype: added\nbump: minor\ntickets: [SMD-1804, SMD-1805]\nmigrations: [044]\n---\n\n## Changelog\nThe fork gets a version (SMD-1804, SMD-1805).\n\n## FORK\nA title (SMD-1804 / 1805)\n\nBody citing SMD-1804, migration 044 and change 79.\n";
@@ -4730,26 +4711,33 @@ function checkFragments() {
     [T(H, "| tidy | a sentence | cold-read | reworded |", "| 2 | `a \\| b` read as two | run-it | 0123abc |", "| 3 | a backslash, `a\\\\` | mutant | |"), "a pass that is no number, a pipe written `\\|` in a cell, a commit for a fix, and a Fix left empty"],
     ["A title (SMD-1)\n\n**Why.** No pass found anything.\n", "no table at all"],
     [`A title (SMD-1)\n\n**Review passes.** Two passes, and neither changed the mechanism.\n\n**Not taken.**\n\n${OTHER}`, "the lead with prose under it, and a table of another kind under the next lead"],
-    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n### Measured\n\n${OTHER}`, "a heading between the lead and a table of another kind"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n### Measured\n\n${OTHER}\n**Review passes.** Again.\n\n###### Measured\n\n${OTHER}`, "a heading between the lead and a table of another kind, of the third level and of the sixth"],
     [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n- **Measured after:**\n\n  ${OTHER.replace(/\n(?=.)/g, "\n  ")}`, "a bold lead in a bullet between the lead and a table of another kind"],
-    [`A title (SMD-1)\n\n**Review pass 1.** A reader.\n\n${OTHER}\n**Review.** Another.\n\n${OTHER}\n**Review passing is not the point.**\n\n${OTHER}`, "leads worded otherwise than `**Review passes`, each over a table of another kind"],
+    [`A title (SMD-1)\n\n**Review pass 1.** A reader.\n\n${OTHER}\n**Review.** Another.\n\n${OTHER}\n**Review passing is not the point.**\n\n${OTHER}\nSee **Review passes** below.\n\n${OTHER}\n**Review passesby.**\n\n${OTHER}`, "leads worded otherwise than `**Review passes`, the words in a line's middle and the words run on, each over a table of another kind"],
     [`A title (SMD-1)\n\n**Why.**\n\n| Item | Passes | Finding it |\n| --- | --- | --- |\n| a | 2 | b |\n\n**Review passes.**\n\n${table(H, row("automated"))}\n| File | Read as |\n| --- | --- |\n| a | cold read |\n`, "tables that are no review table before the lead and after its own"],
     ["A title (SMD-1)\n\n**Measured after.**\n\n| Pass | Seconds |\n| --- | --- |\n| 1 | 12 |\n\n| Finding | Rows |\n| --- | --- |\n| a | cold read |\n", "a table with a Pass cell and no Finding cell, and one with a Finding cell and no Pass cell, under no Review passes lead"],
     [`A title (SMD-1)\n\nThe old shape, quoted:\n\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n`, "a table of the old shape quoted in a fence"],
     [`A title (SMD-1)\n\n- The old shape, quoted under a bullet:\n\n  ${FENCE}\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n~~~\n${table(OLD, oldRow)}~~~\n`, "the old shape in a fence set in under a bullet, and in a fence of tildes"],
     [`A title (SMD-1)\n\n${FENCE}${FENCE[0]}\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n${table(OLD, oldRow)}${FENCE}${FENCE[0]}\n`, "the old shape in a fence of four backticks, around lines of three"],
     [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}js\n${table(OLD, oldRow)}`, "the old shape in a fence that is never closed: a line with backticks in its middle, and one of three with a word after them, close none"],
+    [`A title (SMD-1)\n\n${FENCE}\n~~~\n${table(OLD, oldRow)}`, "the old shape in a fence of backticks that is never closed: a line of tildes closes none"],
+    [`A title (SMD-1)\n\n~~~ a \`code\` word\n${table(OLD, oldRow)}~~~\n\n- ${FENCE}sh\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n${table(H, row("mutant"))}`, "the old shape in a fence of tildes whose opener holds a backtick, and in one opened on a list item's own line; the page's table after them is read and passes"],
     [T(H, row("run-it")) + "### Measured\n> a quotation\n", "a heading right under the table's last row, which ends it"],
+    [T(H, row("run-it")) + "> a quotation | of two cells\n", "a quotation right under the table's last row, which ends it"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n- **Not taken.** A list item right under the table's last row ends it.\n\n${table(H, row("mutant"))}1. so does a numbered one\n\n${table(H, row("run-it"))}---\n\n${table(H, row("automated"))}* * *\n`, "a list item or a rule right under a table's last row, which ends it as GitHub does"],
+    [T(H, "| 1 | a cell that ends in a backslash \\\\| cold-read | a fix |"), "a backslash escaped by a backslash and then a pipe, which is a cell's end"],
+    ["A title (SMD-1)\n\n| a | b |\n" + FENCE + "\nquoted\n" + FENCE + "\n\nThe last line has a pipe and nothing under it:\n\n| a | b |", "a line with pipes right above a fence, and one that is the text's last"],
     [T(H, row("run-it")) + `${FENCE}\nquoted\n${FENCE}\n${oldRow}\n`, "a fence right under the table's last row, which ends it: a line with pipes after the fence is no row"],
     [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n`, "a table set in under a bullet"],
     [`A title (SMD-1)\n\nIt was headed so, a line of prose with no delimiter row under it:\n\n${OLD}\n\nand is not now.\n`, "a line with pipes and no delimiter row under it"],
-    [`A title (SMD-1)\n\n**Review passes.**\n\n${OLD}\n| --- | --- | --- |\n${oldRow}\n\n${OLD}\n| | | | |\n${oldRow}\n\n${OLD}\n|:|:|:|:|\n${oldRow}\n\nPass and Finding\n---\n`, "lines GitHub shows as no table: a delimiter row of another count of cells, one of empty cells, one of colons alone, and a line with no pipe over a rule"],
+    [`A title (SMD-1)\n\n**Review passes.**\n\n${OLD}\n| --- | --- | --- |\n${oldRow}\n\n${OLD}\n| | | | |\n${oldRow}\n\n${OLD}\n|:|:|:|:|\n${oldRow}\n\n${OLD}\n| x- | - | - | - |\n${oldRow}\n\n${OLD}\n| - | - | - | -x |\n${oldRow}\n\nPass and Finding\n---\n\n**Review passes.**\n\n| Pass and Finding |\n---\n`, "lines GitHub shows as no table: a delimiter row of another count of cells, one of empty cells, one of colons alone, one with a letter in its first cell or its last, and a line with no pipe, or one cell between pipes, over a bare rule"],
   ] as const) if (reviewTableProblems(body).length) fail(SELF, `check 16 refuses ${why}: ${reviewTableProblems(body).join("; ")} (its own non-probe, SMD-5025)`);
   for (const [body, why, want] of [
     [T(OLD, oldRow), "a column headed `Caught by`: told so once, its rows not read", [headed(OLD)]],
     [T("| pass | finding | caught | fix |", row("cold-read")), "a header in lower case", [headed("| pass | finding | caught | fix |")]],
     [`A title (SMD-1)\n\n${table("| PASS | finding | caught | fix |", row("cold-read"))}`, "a header in capitals and in lower case under no lead: its Pass and Finding cells make it a review table in any case", [headed("| PASS | finding | caught | fix |")]],
     [`A title (SMD-1)\n\n${table("| **Pass** | **Finding** | **Caught** | **Fix** |", row("cold-read"))}`, "a header in bold under no lead", [headed("| **Pass** | **Finding** | **Caught** | **Fix** |")]],
+    [`A title (SMD-1)\n\n${table("| _Pass_ | \`Finding\` | Caught by | Fix |", row("cold-read"))}`, "a header with a cell in italics and one in a code span under no lead", [headed("| _Pass_ | `Finding` | Caught by | Fix |")]],
     [`A title (SMD-1)\n\n${table(OLD, row("cold-read"))}`, "a table under no lead whose header has Pass and Finding: the header alone makes it one", [headed(OLD)]],
     [T("| Pass | Finding | Caught | Fix commit |", row("cold-read")), "a column headed `Fix commit`", [headed("| Pass | Finding | Caught | Fix commit |")]],
     [T("| Pass | Finding | Fix | Caught |", "| 1 | a finding | a fix | cold-read |"), "the last two columns the other way round", [headed("| Pass | Finding | Fix | Caught |")]],
@@ -4759,13 +4747,18 @@ function checkFragments() {
     [T("| Round | Finding | Caught | Fix |", row("cold-read")), "a first column headed otherwise, which the lead alone makes a review table", [ledTo("| Round | Finding | Caught | Fix |")]],
     [T(FOUND, row("cold-read")), "a table under the lead whose header has no Finding cell: the lead alone makes it a review table", [ledTo(FOUND)]],
     [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${FOUND}\n  ${D}\n  ${row("cold-read")}\n`, "the same under the lead in a bullet", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n*   **Review passes.**\n\n    ${FOUND}\n    ${D}\n    ${row("cold-read")}\n\n1. + **Review passes.**\n\n     ${FOUND}\n     ${D}\n     ${row("cold-read")}\n`, "the same under the lead in a bullet of another mark with spaces after it, and in a bullet in a numbered item: each told, and which of the two", ["its review table 1 of 2, the first table under its `**Review passes` lead, is headed", "its review table 2 of 2, the first table under its `**Review passes` lead, is headed"]],
+    [`A title (SMD-1)\n\n- ${OLD}\n  ${D}\n  ${oldRow}\n`, "the old shape with its header on a list item's own line", [headed(OLD)]],
     [`A title (SMD-1)\n\n**REVIEW PASSES**, three:\n\n${table(FOUND, row("cold-read"))}`, "the same under the lead in capitals, with words after it", [ledTo(FOUND)]],
     [`A title (SMD-1)\n\n**Review passes.** Two.\n#x is no heading\n\n${table(FOUND, row("cold-read"))}`, "the same with a line between that begins `#x`, which is no heading and ends no lead", [ledTo(FOUND)]],
-    [T(H, row("cold-read")) + `\n**Review passes of the second pull request.**\n\n${table(OLD, row("mutant"))}`, "a second review table, headed otherwise than the first", [headed(OLD)]],
+    [T(H, row("cold-read")) + `\n**Review passes of the second pull request.**\n\n${table(OLD, row("mutant"))}`, "a second review table, headed otherwise than the first: told which of the two", [`its review table 2 of 2 is headed \`${OLD}\`, where`]],
+    [T(H, row("cold read")) + `\n**Review passes of the second pull request.**\n\n${table(H, row("mutant"), "| 2 | a finding |")}\n**Review passes of the third.**\n\n${table(H, row("CI"))}`, "three review tables, the first and the third with a wrong word and the second with a short row: each told, and which of the three", ["its review table 1 of 3 says `cold read` (row 1) under Caught, where", "row 2 of its review table 2 of 3 has fewer cells than the header's four", "its review table 3 of 3 says `CI` (row 1) under Caught, where"]],
     [T(OLD, oldRow).replace(D, "| :-- | :-: | --: | --- |"), "the old shape over a delimiter row with colons, which is a table all the same", [headed(OLD)]],
     [`A title (SMD-1)\n\nPass | Finding | Caught by | Fix\n--- | --- | --- | ---\n1 | a finding | cold read | a fix\n`, "the old shape with no pipe at its lines' ends, which GitHub shows as a table", [headed("Pass | Finding | Caught by | Fix")]],
     [T(OLD, oldRow).replace(D, "| --- | --- | --- | ---"), "the old shape over a delimiter row with no closing pipe", [headed(OLD)]],
     [`A title (SMD-1)\n\n${FENCE}\nquoted\n${FENCE}\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape between two fences", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~~\nquoted\n~~~ \n\n${FENCE}\nquoted\n${FENCE}${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence of tildes closed by tildes with a space after them, and one of backticks closed by a longer run", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~struck~~ and \`\`code\`\` open no fence:\n\n~~x~~ y\n\n\`\`x\`\` y\n\n${table(OLD, oldRow)}`, "the old shape after lines that begin with two tildes and with two backticks, which open no fence", [headed(OLD)]],
     [`A title (SMD-1)\n\n${FENCE}--flag${FENCE} is the switch.\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape after a line that begins with a code span of three backticks, which opens no fence", [headed(OLD)]],
     [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence whose inside has a line with backticks in its middle, which closes none", [headed(OLD)]],
     [T(H, row("cold read")), "`cold read`, as the page had it until SMD-4874", [says("`cold read` (row 1)")]],
@@ -4778,12 +4771,14 @@ function checkFragments() {
     [T(H, row("Cold-read")), "a word with a capital", [says("`Cold-read` (row 1)")]],
     [T(H, row("`cold-read`")), "a word in a code span", [says("``cold-read`` (row 1)")]],
     [T(H, row("cold-read (second reviewer)")), "a word with a note after it", [says("`cold-read (second reviewer)` (row 1)")]],
+    [T(H, row("cold\\-read")), "a word with an escaped hyphen, which keeps its backslash", [says("`cold\\-read` (row 1)")]],
     [T(H, row("")), "an empty Caught cell", [says("`` (row 1)")]],
     [T(H, row("mutant"), row("mutants"), row("run-it"), row("mutants"), row("cold read")), "two wrong words in five rows, each with its rows", [says("`mutants` (row 2, 4)", "`cold read` (row 5)")]],
     [T(H, row("cold-read"), "| 2 | `a | b` read as two | run-it | a fix |"), "a row that a pipe in a code span splits into five cells", ["row 2 of its review table has more cells than the header's four: a `|` inside a cell splits it"]],
     [T(H, row("cold-read"), "| 2 | a finding | run-it | a fix ||"), "a row with a cell after its fourth", ["row 2 of its review table has more cells than the header's four"]],
     [T(H, "| 1 | a finding | cold-read |"), "a row of three cells", ["row 1 of its review table has fewer cells than the header's four"]],
-    [T(H, row("cold-read")) + "**Not taken.** A line right under the table is a row of it.\n", "a line with no blank line between it and the table, which GitHub shows as a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "**Not taken.** A line of prose right under the table is a row of it.\n", "a line of prose with no blank line between it and the table, which GitHub shows as a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "#x | y\n", "a line that begins `#x` right under the table, which is no heading and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
     [T(H, "| 1 | a finding |", "| 2 | `a | b` | run-it | a fix |", row("cold read")), "a short row, a split row and a wrong word in one table, each told", ["row 1 of its review table has fewer cells", "row 2 of its review table has more cells", says("`cold read` (row 3)")]],
   ] as [string, string, string[]][]) {
     const got = reviewTableProblems(body);
@@ -4798,6 +4793,7 @@ function checkFragments() {
     [T(H, "| 1 | `a | b` | run-it | a fix |"), "row 1 of its review table has more cells than the header's four: a `|` inside a cell splits it, in a code span too — write it `\\|`"],
     [T(H, row("cold read")), `its review table says \`cold read\` (row 1) under Caught, ${WORDS}`],
     [T(`| Pass | Finding | Caught by | ${"x".repeat(200)} |`, oldRow), `its review table is headed \`${`| Pass | Finding | Caught by | ${"x".repeat(200)} |`.slice(0, 120)}…\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so; its rows are not read until it is`],
+    [T(H, row("y".repeat(200))), `its review table says \`${"y".repeat(120)}…\` (row 1) under Caught, ${WORDS}`],
   ] as const) if (JSON.stringify(reviewTableProblems(body)) !== JSON.stringify([want])) fail(SELF, `check 16 no longer words a review table's problem as written: it said ${JSON.stringify(reviewTableProblems(body))}, not ${JSON.stringify([want])} (its own probe, SMD-5025)`);
   // …and the tables that are not read (REVIEW_TABLES_BEFORE), here a list of the probe's own: a table it names
   // under its fragment's name keeps its words, in a row added later too, and no other table does — the same
@@ -4816,22 +4812,67 @@ function checkFragments() {
     [frag(1, oldTable + `\n**Review passes of the second pull request.**\n\n${table(OLD, "| 1 | a later finding | cold read | a fix |")}`).text, "smd-1.md", 1, "a second table of the old shape added to the named fragment: the named one kept, the other told"],
     [frag(3, oldTable + `\n**Review passes of the second pull request.**\n\n${table("| pass | finding | caught | fix |", oldRow)}`).text, "smd-3.md", 2, "two tables of old shapes in a fragment the list does not name: each told"],
   ] as [string, string | undefined, number, string][]) if (tableProblems(text, name).length !== n) fail(SELF, `check 16 no longer reads ${why} as written: ${n} problem(s) of its review tables, where it said ${JSON.stringify(tableProblems(text, name))} (its own probe, SMD-5025)`);
+  // …a table's mark: of its header line and its first row, whatever stands under them, by its code points.
+  for (const [got, want, why] of [
+    [tablePrint(OLD, "| 1 | x | cold read | y |"), "55a5d687", "the mark of a header and a first row"],
+    [markOf(T(OLD, "| 1 | x | cold read | y |", row("mutant"))), "55a5d687", "the mark of a table with a second row, which is its header's and its first row's"],
+    [tablePrint("| Pass | Fix \u{1F642} |", ""), "a97c54bd", "the mark of a header with a character past the basic plane and no row"],
+  ] as const) if (got !== want) fail(SELF, `check 16 no longer marks a review table as written: ${why} is ${got}, not ${want} — every entry of REVIEW_TABLE_ENTRIES is such a mark (its own probe, SMD-5025)`);
   // …and the list itself: no entry that exempts nothing, or that need exempt nothing.
+  const M = markOf(oldTable), OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
   const listed = reviewTableListProblems(
     [frag(1, oldTable), frag(2, newTable), frag(3, T(OLD, "| 1 | another finding | cold read | a fix |")), frag(5, oldTable), frag(6, oldTable), frag(7, newTable), frag(8, oldTable)],
-    new Map([["smd-1.md", [markOf(oldTable)]], ["smd-2.md", [markOf(newTable)]], ["smd-3.md", [markOf(oldTable)]], ["smd-4.md", [markOf(oldTable)]], ["notes.md", [markOf(oldTable)]], ["smd-5.md", []], ["smd-6.md", ["0123abcg", markOf(oldTable)]]]),
-  ).map(([name, problem]) => `${name}: ${problem}`);
-  const wantListed = ["smd-2.md: its review table marked ", "smd-3.md: no review table of it has the mark ", "notes.md: is no fragment's name", "smd-5.md: is named in REVIEW_TABLES_BEFORE with no table's mark", "smd-6.md: `0123abcg` is no table's mark"];
-  if (listed.length !== wantListed.length || wantListed.some((w, k) => !listed[k].startsWith(w))) fail(SELF, `check 16 no longer holds its list of the tables it does not read as written: it said ${JSON.stringify(listed.map((l) => l.slice(0, 70)))}, where these begin its problems, in order: ${JSON.stringify(wantListed)} — of seven names, the first's table is there and differs (kept), the second's is as the page gives, the third's is not in its file, the fourth has no file (passed over), the fifth is no fragment's name, the sixth has no mark and the seventh a mark that is none beside a good one; three more fragments are not the list's, whatever their tables say (SMD-5025)`);
+    [["smd-1.md", [M]], ["smd-2.md", [markOf(newTable)]], ["smd-3.md", [M]], ["smd-4.md", [M]], ["notes.md", [M]], ["smd-5.md", []], ["smd-6.md", ["0123abcg", M, M.toUpperCase(), M.slice(1), `${M}0`, M]], ["smd-1.md", [M]], ["smd-9.md", ["xyz"]]],
+  ).map((x) => `${x.onDisk ? "changes/" : "the list, of "}${x.name}: ${x.problem}`);
+  const wantListed = [
+    `changes/smd-2.md: its review table marked ${markOf(newTable)} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`,
+    `changes/smd-3.md: no review table of it has the mark ${M}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`,
+    "the list, of notes.md: is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named",
+    "changes/smd-5.md: is named in REVIEW_TABLE_ENTRIES with no table's mark, so it exempts nothing — take the name off",
+    `changes/smd-6.md: \`0123abcg\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — ${OFF}`,
+    `changes/smd-6.md: \`${M.toUpperCase()}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — ${OFF}`,
+    `changes/smd-6.md: \`${M.slice(1)}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — ${OFF}`,
+    `changes/smd-6.md: \`${M}0\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — ${OFF}`,
+    `changes/smd-6.md: the mark ${M} is given twice — ${OFF}`,
+    "changes/smd-1.md: is named twice in REVIEW_TABLE_ENTRIES, and the later entry alone is read — give the fragment one entry with all its marks",
+    `the list, of smd-9.md: \`xyz\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — ${OFF}`,
+  ];
+  if (JSON.stringify(listed) !== JSON.stringify(wantListed)) fail(SELF, `check 16 no longer holds its list of the tables it does not read as written: it said ${JSON.stringify(listed)}, not ${JSON.stringify(wantListed)} — of nine entries, the first's table is there and differs (kept), the second's is as the page gives, the third's is not in its file, the fourth has no file (passed over), the fifth is no fragment's name, the sixth has no mark, the seventh has four marks of no mark's shape and one twice beside a good one, the eighth is the first's name again, and the ninth has no file and a mark of no mark's shape; two more fragments are not the list's, whatever their tables say (SMD-5025)`);
 
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
   for (const f of changesOnDisk().fragments) {
     const ofTables = new Set(reviewTableProblems(parseFragment(f.text)?.body ?? "", new Set(REVIEW_TABLES_BEFORE.get(f.name))));
     for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} ${ofTables.has(p) ? "(check 16, SMD-5025)" : "(SMD-1804)"}`);
   }
-  for (const [name, problem] of reviewTableListProblems(changesOnDisk().fragments, REVIEW_TABLES_BEFORE)) fail(FRAGMENT_NAME.test(name) ? `changes/${name}` : "scripts/fragments.ts", `${FRAGMENT_NAME.test(name) ? "" : `\`${name}\` `}${problem} (check 16, SMD-5025)`);
+  for (const x of reviewTableListProblems(changesOnDisk().fragments, REVIEW_TABLE_ENTRIES)) fail(x.onDisk ? `changes/${x.name}` : "scripts/fragments.ts", `${x.onDisk ? "" : `\`${x.name}\` `}${x.problem} (check 16, SMD-5025)`);
 }
 checkFragments();
+
+/** What is wrong with the list of the review tables that are not read (REVIEW_TABLE_ENTRIES), given the fragments on disk, in the list's order: a name that is no fragment's, which would be passed over as a file not there; a name given twice, of which a Map keeps the later alone; a name with no table's mark, with one that is not eight hex digits in lower case, or with one twice; and, where the name's file is there, a mark that no review table of it has (the table's header or first row has changed, or a later fragment has taken the name) or a mark whose table is as the page gives it. Each is an entry that exempts nothing, or need exempt nothing. A name with no file is passed over, once its shape is read: not merged yet, or numbered by a release. `onDisk` says whether the problem is of the fragment's file or of the list alone. */
+function reviewTableListProblems(fragments: { name: string; text: string }[], entries: readonly (readonly [string, readonly string[]])[]): { name: string; problem: string; onDisk: boolean }[] {
+  const out: { name: string; problem: string; onDisk: boolean }[] = [], OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+  const seen = new Set<string>();
+  for (const [name, marks] of entries) {
+    const f = fragments.find((x) => x.name === name), say = (problem: string) => out.push({ name, problem, onDisk: f !== undefined });
+    if (!FRAGMENT_NAME.test(name)) { say("is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named"); continue; }
+    if (seen.has(name)) say("is named twice in REVIEW_TABLE_ENTRIES, and the later entry alone is read — give the fragment one entry with all its marks");
+    seen.add(name);
+    if (marks.length === 0) say("is named in REVIEW_TABLE_ENTRIES with no table's mark, so it exempts nothing — take the name off");
+    const good = marks.filter((m, k) => {
+      if (!/^[0-9a-f]{8}$/.test(m)) { say(`\`${m}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — ${OFF}`); return false; }
+      if (marks.indexOf(m) !== k) { say(`the mark ${m} is given twice — ${OFF}`); return false; }
+      return true;
+    });
+    if (f === undefined) continue;
+    const tables = reviewTables(parseFragment(f.text)?.body ?? f.text);
+    for (const m of good) {
+      const t = tables.find((x) => x.print === m);
+      if (t === undefined) say(`no review table of it has the mark ${m}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`);
+      else if (t.problems.length === 0) say(`its review table marked ${m} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`);
+    }
+  }
+  return out;
+}
 
 /**
  * 17a: CHANGELOG.md is Keep a Changelog 1.1.0 — Unreleased first, released
