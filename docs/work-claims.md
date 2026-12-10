@@ -95,7 +95,7 @@ Release at merge or abandon, before removing the worktree:
 - **Before you ask for the merge,** renew. A refusal saying the claim was taken over means someone else may have built the work: tell the user instead of merging.
 - **After the merge, or the abandon,** call `release_claim` with the id, the token and a `reason` (the merged PR, or why the work was dropped). Once it lands, delete the token file and any marker beside it, with `rm -f`; on `CLAIM_UNATTRIBUTED`, keep both (`CLAIM_UNATTRIBUTED`).
 - **If the merge happened after your session ended,** the next session in the worktree releases first (step 4).
-- **Board-sync releases** every claim on a ticket once it is Done, Canceled or a Duplicate, at its next pass (SMD-3600). `release_claim` then answers `already_released`, naming board-sync and the reason, and the hook's next renewal leaves an `.ended.json`. Either way the release is done: delete the token file and any marker beside it. Board-sync sees tickets, not PRs: a piece's claim on a ticket still open is yours to release. If the board closes a multi-PR ticket at its first PR's merge, the other pieces' claims go too: tell the user, who reopens the ticket or files the rest as a ticket of its own.
+- **Board-sync releases** every claim on a ticket once it is Done, Canceled or a Duplicate, at its next pass (SMD-3600). `release_claim` then answers `already_released`, naming board-sync and the reason, and the hook's next renewal leaves an `.ended.json`. Either way, once your work has merged, the release is done: delete the token file and any marker beside it. Before it merged, the ticket closed under you: `CLAIM_RELEASED`. Board-sync sees tickets, not PRs: a piece's claim on a ticket still open is yours to release. If the board closes a multi-PR ticket at its first PR's merge, the other pieces' claims go too: tell the user, who reopens the ticket or files the rest as a ticket of its own.
 
 ## Step 7: a lost token
 
@@ -138,15 +138,15 @@ Not a refusal but a fact on a reply. A ticket that is Done, Canceled or a Duplic
 
 ### `already_released`
 
-`release_claim`'s answer for a claim that had already ended, naming who ended it and why. When board-sync ended it because its ticket closed, the release is done (step 6): delete the token file and any marker beside it. When it was taken over, or released by someone else before your work merged, handle it as `CLAIM_RELEASED`.
+`release_claim`'s answer for a claim that had already ended, naming who ended it and why. When board-sync ended it because its ticket closed after your work merged, the release is done (step 6): delete the token file and any marker beside it. Before your work merged, the ticket closed under you, and when it was taken over, or released by someone else, handle it as `CLAIM_RELEASED`.
 
 ### `CLAIM_NOT_YOURS`
 
 The key, or the token, is not the claim's.
+- **On `set_claim_waiting`:** renew, and handle what the renewal answers (step 4, and its code's section here). A stamp refused never blocks the work.
 - **Your own key, another token:** another session of yours holds it, or this session lost its token. Give the user the claim's label from `list_claims`. If this session lost the token, follow step 7.
 - **Another key:** the claim is not yours. Leave its work alone, and tell the user who holds it.
 - **A forced release:** only an operator key may release another holder's claim. A session holds an agent key ("Keys"): ask the user.
-- **On `set_claim_waiting`:** renew, and handle what the renewal answers (step 5).
 
 ### `CLAIM_NOT_FOUND`
 

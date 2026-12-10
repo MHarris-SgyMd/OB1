@@ -736,8 +736,10 @@
  *      sections are the same, and docs/work-claims.md has a heading for
  *      each reply code a claim tool can give, read from the code types and
  *      list_claims' outcome in server-portable/core/claims.ts. Not held: a
- *      code the server's words give that no type names, the hook's own
- *      marker codes, and whether a section's handling is right
+ *      code the server's words give that no exported `…Code` type or
+ *      `Outcome<…>` in that file names (a type left unexported, or imported
+ *      from another file), the hook's own marker codes, and whether a
+ *      section's handling is right
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -14572,9 +14574,10 @@ const CLAIMS_CORE_TS = "server-portable/core/claims.ts";
  * and the text after it went uncompared).
  */
 function claimCore(text: string): string | null {
-  const at = text.indexOf(CLAIM_CORE_HEADING);
-  if (at < 0) return null;
-  const lines = text.slice(at + CLAIM_CORE_HEADING.length).split("\n");
+  // The heading on a line of its own (review pass 2: an index search found it inside a `####` heading too).
+  const found = /^### Claim your work\n/m.exec(text);
+  if (!found) return null;
+  const lines = text.slice(found.index + CLAIM_CORE_HEADING.length).split("\n");
   let fenced = false;
   let end = lines.length;
   for (let i = 0; i < lines.length; i++) {
@@ -14611,6 +14614,7 @@ function checkClaimRule() {
   if (JSON.stringify(claimCodesUncovered(["X_ONE", "X_TWO", "X_THREE", "X_6"], ref)) !== JSON.stringify(["X_TWO", "X_THREE"])) fail(SELF, `check 62 no longer finds a code with no heading of its own (SMD-5061)`);
   const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
   if (claimCore(doc) !== `${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore`) fail(SELF, `check 62 no longer cuts a "Claim your work" section at the next heading of its level, past a fenced block's # line (SMD-5061)`);
+  if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
   const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
   for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
     if (!codes.includes(known)) fail(SELF, `check 62 does not read ${known} from ${CLAIMS_CORE_TS} — the reading is broken, not the tree clean (SMD-5061)`);
