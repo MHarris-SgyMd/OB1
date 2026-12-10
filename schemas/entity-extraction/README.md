@@ -4,7 +4,7 @@
 
 ## Positioning
 
-`entity-extraction` is automatic extraction from the `thoughts` content you already have. It adds a typed entity table, an edges table with evidence + confidence, a queue for async processing, and a trigger that enqueues new thoughts for you. Pair it with the companion `integrations/entity-extraction-worker/` edge function (opens in a separate PR) to actually run the extraction.
+`entity-extraction` is automatic extraction from the `thoughts` content you already have. It adds a typed entity table, an edges table with evidence + confidence, a queue for async processing, and a trigger that enqueues new thoughts for you. Nothing in this repository runs the extraction against it: the vendored worker that did retired (SMD-3319), and the brain's own extract pass (`db/extract-entities.ts`) writes the core's `ob1_entities` instead.
 
 The `recipes/ob-graph/` manual graph this README used to compare itself with retired (SMD-2920): a relationship you state yourself is a thought, and extraction makes the edge.
 
@@ -14,7 +14,7 @@ The `recipes/ob-graph/` manual graph this README used to compare itself with ret
 - **`edges`** — Typed relationships (`co_occurs_with`, `works_on`, `uses`, `related_to`, `member_of`, `located_in`) with support counts and confidence scores.
 - **`thought_entities`** — Evidence-bearing links: which thought mentions which entity, in what role, with what extraction confidence, from which source.
 - **`entity_extraction_queue`** — Async work queue. Tracks attempt counts, errors, and content fingerprints so the worker can skip no-op updates.
-- **`consolidation_log`** — Audit trail for dedup merges, metadata fixes, and bio synthesis.
+- **`consolidation_log`** — Audit trail for dedup merges, metadata fixes, and bio synthesis. In Daemonic Brain, `db/bio-profile.ts` and `db/metadata-norm.ts` write a row here where the table exists (SMD-3319).
 - A trigger on `thoughts` enqueues new/updated rows automatically, skipping system-generated artifacts and fingerprint no-ops.
 
 ## Prerequisites
@@ -22,7 +22,7 @@ The `recipes/ob-graph/` manual graph this README used to compare itself with ret
 - Working Daemonic Brain setup (see [`docs/01-getting-started.md`](../../docs/01-getting-started.md))
 - A Postgres with the `thoughts` table, `match_thoughts` and `upsert_thought` — Daemonic Brain's stack, or a Supabase project
 - The `content_fingerprint` column on `thoughts` (`db/migrations/003`, applied by the core setup)
-- **Optional but recommended:** [`schemas/enhanced-thoughts/`](../enhanced-thoughts/) for the `type` / `sensitivity_tier` / `source_type` columns the extraction worker uses for gating
+- **Optional but recommended:** [`schemas/enhanced-thoughts/`](../enhanced-thoughts/) for the `type` / `sensitivity_tier` / `source_type` columns the retired extraction worker used for gating (SMD-3319)
 
 ## Credential Tracker
 
@@ -52,7 +52,7 @@ SUPABASE (from your Open Brain setup)
    ```
 
 7. *(Optional — existing brains only)* To backfill the extraction queue with pre-existing thoughts, uncomment and run the backfill section at the bottom of `schema.sql`
-8. Install the companion [`integrations/entity-extraction-worker/`](../../integrations/entity-extraction-worker/) edge function to actually process the queue (separate PR)
+8. Nothing in this repository processes the queue: the vendored worker that did retired (SMD-3319), and the brain's own extract pass (`db/extract-entities.ts`, run by sleep) writes the core's `ob1_entities` instead
 
 ## Expected Outcome
 
@@ -103,4 +103,4 @@ Solution: The trigger only fires on new inserts or updates. For pre-existing tho
 Solution: The trigger function reads `NEW.content_fingerprint` from the thoughts table. This column is `db/migrations/003`'s, applied by the core setup. If missing, run the core migrations (`bun db/migrate.ts`) first, then re-run this migration.
 
 **Issue: entities table has duplicate entries**
-Solution: The `UNIQUE (entity_type, normalized_name)` constraint prevents exact duplicates. If you see near-duplicates (e.g., "JavaScript" and "javascript"), these have different canonical names but the same normalized name should be caught. The extraction worker is responsible for consistent normalization.
+Solution: The `UNIQUE (entity_type, normalized_name)` constraint prevents exact duplicates. If you see near-duplicates (e.g., "JavaScript" and "javascript"), these have different canonical names but the same normalized name should be caught. Whatever fills the table is responsible for consistent normalization (the vendored worker that did retired, SMD-3319).

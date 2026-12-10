@@ -2989,23 +2989,19 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ function: "merge_thought_provenance_metadata(uuid, jsonb)", privileges: Object.freeze(["EXECUTE"]), since: "schemas/provenance-chains" }),
     Object.freeze({ function: "merge_thought_eval_metadata(uuid, jsonb)",       privileges: Object.freeze(["EXECUTE"]), since: "schemas/provenance-chains" }),
   ]),
-  // The recipe SQL files a brain applies as a schema — six files creating
+  // The recipe SQL files a brain applies as a schema — five files creating
   // tables or views, applied by hand as each README says (SMD-1810; the list
   // is test-support's CONTRIB_SCHEMA_FILES). Upstream granted most of these
-  // TO service_role (adaptive-capture's four TO authenticated; lint-sweep's
-  // views nothing) and ENABLEd RLS on most with policies on auth.uid(); all
-  // cut. No function is REVOKEd FROM PUBLIC (none is SECURITY DEFINER, and
-  // there is no PostgREST here to expose one), so EXECUTE stays PUBLIC's and
-  // no function row is needed. ob-graph, repo-learning-coach and
-  // work-operating-model-activation retired (SMD-2920, SMD-2923).
+  // TO service_role (lint-sweep's views nothing) and ENABLEd RLS on most with
+  // policies on auth.uid(); all cut. No function is REVOKEd FROM PUBLIC (none
+  // is SECURITY DEFINER, and there is no PostgREST here to expose one), so
+  // EXECUTE stays PUBLIC's and no function row is needed. ob-graph,
+  // repo-learning-coach and work-operating-model-activation retired (SMD-2920,
+  // SMD-2923); adaptive-capture-classification's four tables went with its
+  // move to the adaptive-capture plugin, whose tables are its own (SMD-3320).
   // Every id is a uuid or text: no sequence rows. The privileges are
   // upstream's own for its roles.
   recipes: Object.freeze([
-    // recipes/adaptive-capture-classification (upstream's SELECT, INSERT, UPDATE to its API role, kept — the recipe deletes nothing)
-    Object.freeze({ table: "correction_learnings",    privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "recipes/adaptive-capture-classification" }),
-    Object.freeze({ table: "classification_outcomes", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "recipes/adaptive-capture-classification" }),
-    Object.freeze({ table: "capture_thresholds",      privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "recipes/adaptive-capture-classification" }),
-    Object.freeze({ table: "ab_comparisons",          privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "recipes/adaptive-capture-classification" }),
     // recipes/brain-health-monitoring/ops-views.sql (seven views; the last two exist only where schemas/entity-extraction is applied, and are skipped until then; the ingestion summary retired with schemas/smart-ingest, SMD-2690)
     Object.freeze({ view: "ops_source_volume_24h",       privileges: Object.freeze(["SELECT"]), since: "recipes/brain-health-monitoring" }),
     Object.freeze({ view: "ops_recent_thoughts",         privileges: Object.freeze(["SELECT"]), since: "recipes/brain-health-monitoring" }),
