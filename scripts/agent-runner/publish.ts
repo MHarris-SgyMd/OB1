@@ -161,6 +161,25 @@ function fenced(text: string): string {
   return `${f}\n${text}\n${f}`;
 }
 
+/**
+ * Text cut to its last `max` code points, a line the cut splits dropped and the cut marked at the top: a suite's tail,
+ * whose end (its failures, its summary) matters most.
+ */
+function lastOf(text: string, max: number): string {
+  const cps = [...text];
+  if (cps.length <= max) return text;
+  const kept = cps.slice(-max).join("");
+  const whole = kept.indexOf("\n");
+  return `…[cut to its last ${max} characters]\n${whole === -1 ? kept : kept.slice(whole + 1)}`;
+}
+
+/** Text as an inline code span delimited by more backticks than any run inside it, so the text can't close it. */
+function codeSpan(text: string): string {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const d = "`".repeat(longest + 1);
+  return `${d} ${text} ${d}`;
+}
+
 /** Cut text to a cap on code points, marking where it was cut; never splits inside a surrogate pair. */
 function cap(text: string, max: number): string {
   const cps = [...text];
@@ -196,7 +215,7 @@ export function unreviewedLine(sessions: SessionCost[]): string | null {
 /** The most of one check's command the PR body shows. */
 export const CHECK_COMMAND_CAP = 200;
 
-/** The most of the failed suites' output tails the PR body shows, in all: each tail gets an even share of it. */
+/** The most of the failed suites' output tails the PR body shows, in all: each tail gets an even share of it (its fence and its name's line besides). */
 export const SUITE_TAILS_CAP = 6_000;
 
 /**
@@ -231,13 +250,13 @@ function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string
   const share = Math.floor(SUITE_TAILS_CAP / failed.length);
   const tails = failed.map((r) => {
     const masked = maskTokens(r.tail);
-    return { r, masked, shown: cap(masked.split("\n").map((l) => shownText(l, 300)).join("\n"), share) };
+    return { r, masked, shown: lastOf(masked.split("\n").map((l) => shownText(l, 300)).join("\n"), share) };
   });
   const found = scanSecrets(tails.map((t) => t.masked).join("\n\n"));
   const flagged = found.length > 0 ? found : scanSecrets(tails.map((t) => t.shown).join("\n\n"));
   if (flagged.length > 0) return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\n_The output of those that didn't pass is withheld: the secret scanner flagged it (${flagged.length} finding(s)). CI's run of the same suites shows it._`;
-  const parts = tails.map(({ r, shown }) => `\`${shownText(r.suite, 120)}\`${r.note === "the container didn't start" ? " (the error starting its container, Bun's or podman's words)" : ""}:\n\n${fenced(shown)}`);
-  return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\nThe output's tail of each that didn't pass, as its container printed it (not the runner's words), each cut at ${share} characters:\n\n${parts.join("\n\n")}`;
+  const parts = tails.map(({ r, shown }) => `${codeSpan(shownText(r.suite, 120))}${r.note === "the container didn't start" ? " (the error starting its container, Bun's or podman's words)" : ""}:\n\n${fenced(shown)}`);
+  return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\nThe output's tail of each that didn't pass, as its container printed it (not the runner's words), the end of each kept, each up to ${share} characters:\n\n${parts.join("\n\n")}`;
 }
 
 /**

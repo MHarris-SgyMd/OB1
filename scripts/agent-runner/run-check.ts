@@ -1595,6 +1595,7 @@ export async function selfCheck(): Promise<number> {
       const i = installArgs("n3", "/c", "/cache", ["a", "b/c"], 42.7);
       ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === `exec 2>&1; { cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}a (exit $rc)"; exit $rc; } && { cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}b/c (exit $rc)"; exit $rc; }` && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
       ok(i.slice(i.indexOf(SUITE_IMAGE), -1).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 sh -c`, "under timeout at its limit, as a suite is");
+      ok(i[i.indexOf("--tmpfs") + 1] === "/w/.git:ro,size=4k,notmpcopyup" && i.indexOf("--tmpfs") > i.indexOf("/c:/w"), "the checkout's .git hidden from the install under an empty read-only tmpfs, mounted over the checkout, nothing copied into it");
     });
 
     await section("runSuites on a stand-in container: the checkout, the install, three at a time, the deadline, and each ending (SMD-4998)", async () => {
@@ -1641,7 +1642,7 @@ export async function selfCheck(): Promise<number> {
       ok(out.kind === "ran" && out.results[1].tail === "✗ boom\nline two" && out.results.every((r) => r.note === null), "a tail without terminal escapes; no runner's note on an exit");
       ok(limits.length === 6 && limits.every((l) => l.inner + 5000 < l.host && l.host <= 300_000 && l.host - l.inner >= STOP_MARGIN_MS), "each container's own timeout, its SIGKILL included, ends before the runner's limit, which is the step's deadline");
       const startOrder = calls.filter((a) => !a.includes("sh")).map((a) => a.at(-1));
-      ok(startOrder.slice(0, 3).join() === "test-server.ts,test-mcp.ts,test-thoughts.ts", `the longest start first, so a slow install cuts the short ones (${startOrder.join(",")})`);
+      ok(startOrder.slice(0, 3).join() === "test-server.ts,test-mcp.ts,test-rest.ts", `the longest start first, so a slow install cuts the short ones (${startOrder.join(",")})`);
       // The list drifted from the base: a directory the base lacks isn't installed, its suites are not run; the rest run.
       const drift = freshRepo(Object.fromEntries([...SUITES.map((x) => [suitePath(x), "// a suite\n"]), ...installsFor(SUITES).filter((d) => d !== "jev").flatMap((d) => [[`${d}/package.json`, "{}\n"], [`${d}/bun.lock`, "{}\n"]])]));
       const driftCalls: string[][] = [];
@@ -1715,11 +1716,11 @@ export async function selfCheck(): Promise<number> {
       let clock143 = Date.now();
       const spoof143 = await runSuites(base({ deadline: clock143 + 60_000, now: () => new Date(clock143), container: async () => { clock143 += 55_000; return { code: 143, timedOut: false, output: `${FAILED_IN}evil (exit 0)\nfetching` }; } }));
       ok(spoof143.kind === "not-run" && spoof143.why.startsWith("the install in a container ran out of the step's time: ") && !spoof143.why.includes(" in evil"), `an install the container's own timeout stopped names no directory (${spoof143.kind === "not-run" ? spoof143.why : spoof143.kind})`);
-      // An escape left open ends at its line: the lines after it stay; a C1 CSI goes with its parameters.
+      // An escape left open ends at its line: the lines after it stay; a C1 control goes alone, its parameters kept.
       const openOsc = await runSuites(base({ installs: [], suites: [SUITES[0]], container: async () => ({ code: 1, timedOut: false, output: "line one\n\x1b]0;a title\nline two\n\x9b31mred\n2 failed" }) }));
       ok(openOsc.kind === "ran" && openOsc.results[0].tail === "line one\nline two\n31mred\n2 failed", `an unterminated OSC loses only its own line; a C1 control goes alone, never a character after it, which could be a path's (${openOsc.kind === "ran" ? JSON.stringify(openOsc.results[0].tail) : openOsc.kind})`);
       // A short suite's floor is its own: with 15 s left after the margin, test-gmail (1 s) runs, test-thoughts (22 s) doesn't.
-      ok(floorMs(SUITES[7]) === 6000 && floorMs(SUITES[0]) === 27_000 && floorMs(SUITES[8]) === 86_000, "a suite's floor: its measured length and 5 s");
+      ok(floorMs(SUITES[7]) === 7000 && floorMs(SUITES[0]) === 28_000 && floorMs(SUITES[2]) === 91_000, "a suite's floor: its length measured with three lanes going, and 5 s");
       // Late in the step, the long suites are not started, so they leave the lanes to the short ones, which run.
       const late60 = await runSuites(base({ installs: [], suites: SUITES, deadline: Date.now() + STOP_MARGIN_MS + 60_000 }));
       const notStarted = late60.kind === "ran" ? late60.results.filter((r) => r.note === "not run: the step's time ran out first").map((r) => r.suite).join() : "";

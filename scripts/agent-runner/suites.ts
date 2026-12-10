@@ -49,8 +49,9 @@ export const LINUX_CACHE_DIR = "bun-cache-linux";
 /**
  * A suite the runner runs: its file and working directory (as CI runs it), the directories it needs installed, the
  * entry files it starts at run time by a working directory and a name, which no scan of its text finds (run-check.ts
- * follows their imports as its own), and about how long it takes, in seconds (measured in a container), so the longest
- * start first and a slow install cuts the short ones, not the long.
+ * follows their imports as its own), and about how long it takes, in seconds: the longest each took in the end-to-end
+ * runs with three lanes going (passes 2 to 8), not alone, which is up to a third quicker. The longest start first, and
+ * a suite starts only with that and 5 s left (floorMs).
  */
 export type Suite = { file: string; dir: string; needs: string[]; starts?: string[]; expectS: number };
 
@@ -62,14 +63,14 @@ export type Suite = { file: string; dir: string; needs: string[]; starts?: strin
  * names): test-server starts the MCP server, which imports the REST client; test-auth's auditor server imports it too.
  */
 export const SUITES: Suite[] = [
-  { file: "test-thoughts.ts", dir: "server-portable", needs: ["server-portable"], expectS: 22 },
-  { file: "test-rest.ts", dir: "server-portable", needs: ["server-portable"], expectS: 21 },
-  { file: "test-server.ts", dir: "server-portable", needs: ["server-portable", "mcp-server", "rest-client"], starts: ["server-portable/api.ts", "mcp-server/index.ts"], expectS: 70 },
-  { file: "test-client.ts", dir: "rest-client", needs: ["rest-client", "server-portable"], expectS: 3 },
-  { file: "test-mcp.ts", dir: "mcp-server", needs: ["mcp-server", "rest-client", "server-portable"], expectS: 63 },
+  { file: "test-thoughts.ts", dir: "server-portable", needs: ["server-portable"], expectS: 23 },
+  { file: "test-rest.ts", dir: "server-portable", needs: ["server-portable"], expectS: 24 },
+  { file: "test-server.ts", dir: "server-portable", needs: ["server-portable", "mcp-server", "rest-client"], starts: ["server-portable/api.ts", "mcp-server/index.ts"], expectS: 86 },
+  { file: "test-client.ts", dir: "rest-client", needs: ["rest-client", "server-portable"], expectS: 4 },
+  { file: "test-mcp.ts", dir: "mcp-server", needs: ["mcp-server", "rest-client", "server-portable"], expectS: 80 },
   { file: "test-jev.ts", dir: "jev", needs: ["jev"], expectS: 2 },
-  { file: "test-auth.ts", dir: "integrations", needs: ["integrations", "rest-client", "server-portable"], expectS: 2 },
-  { file: "recipes/_shared/test-gmail.mjs", dir: ".", needs: [], expectS: 1 },
+  { file: "test-auth.ts", dir: "integrations", needs: ["integrations", "rest-client", "server-portable"], expectS: 4 },
+  { file: "recipes/_shared/test-gmail.mjs", dir: ".", needs: [], expectS: 2 },
   { file: "deploy/federated/test-broker.ts", dir: ".", needs: [], expectS: 81 },
 ];
 
@@ -119,7 +120,10 @@ export const SUITE_ONLY = ["--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=177
 export function installArgs(name: string, checkout: string, cacheDir: string, dirs: string[], limitS: number): string[] {
   // One stream (`exec 2>&1`), so bun's error and the line naming the directory arrive in the order the script wrote them.
   const script = `exec 2>&1; ${dirs.map((d) => `{ cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}${d} (exit $rc)"; exit $rc; }`).join(" && ")}`;
-  return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
+  // The checkout's .git is hidden under an empty read-only tmpfs: with the network on, nothing the install runs can plant
+  // a filter driver, a hook or a worktree for the host's switch to the gated commit to act on (measured: the write is
+  // refused, the host's .git untouched). `notmpcopyup`, or podman copies the .git's 200 MB into it and the start fails.
+  return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "--tmpfs", "/w/.git:ro,size=4k,notmpcopyup", "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
 }
 
 /** The line an install's script prints last when a directory's install fails: this, the directory, its exit. */
