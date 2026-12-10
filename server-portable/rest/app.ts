@@ -602,19 +602,19 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   // listen streams ended (decision 4, migration 160): the name's latest order,
   // its `id`, when it was made (`at`) and how long ago that was as its row was
   // read (`ageSeconds`), both by the database's clock, so the asker need
-  // compare no clock of its own with it. The MCP server is to end that name's
-  // streams once for each id. The orders are read after the revocations and
-  // are never this answer's failure: where they cannot be read (a database
-  // before 160, a role without the grant, a held table, a read past its
-  // second) every pair is answered with its standing and no order, the answer
-  // says so (`ordersRead: false`; true says every order on a name asked of is
-  // in the answer), and one line here says so as that begins and one as it
-  // ends, by the read begun last where several overlap. So an order made
-  // meanwhile waits for a pass that can read it, and a revocation is never
-  // failed by an order. It can wait on one: the read's statement is cut at a
-  // second and its lock wait sooner, and what is outside those (a connection
-  // from the pool, the transaction's own round trips) has no bound here but
-  // the asker's.
+  // compare no clock of its own with it. The MCP server ends that name's
+  // streams once for each id, those opened before it. The orders are read
+  // after the revocations and are never this answer's failure: where they
+  // cannot be read (a database before 160, a role without the grant, a held
+  // table, a read past its second) every pair is answered with its standing
+  // and no order, the answer says so (`ordersRead: false`; true says every
+  // order on a name asked of is in the answer), and one line here says so as
+  // that begins and one as it ends, by the read begun last where several
+  // overlap. So an order made meanwhile waits for a pass that can read it,
+  // and a revocation is never failed by an order. It can wait on one: the
+  // read's statement is cut at a second and its lock wait sooner, and what is
+  // outside those (a connection from the pool, the transaction's own round
+  // trips) has no bound here but the asker's.
   app.post("/v1/callers/standing", async (c) => {
     const named = traceOf(c.req.raw);
     if (named) named.route = c.req.routePath;

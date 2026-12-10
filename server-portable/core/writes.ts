@@ -20,7 +20,7 @@ import { decideCalls, type EgressSubject } from "../egress.ts";
 import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore } from "../store.ts";
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
-import { EVIDENCE_LIMITS, META_KEYS_MAX, META_VALUE_MAX, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
+import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
@@ -54,10 +54,43 @@ const META_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
  * of a closed ticket's claims trusts (migration 118), so a key that could write one could end other keys' claims.
  */
 const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
-export const RESERVED_META: ReadonlySet<string> = new Set<string>([...TAG_KEYS, "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key"]);
+// `evidence` is append_thought_evidence's list (SMD-2690): with nested values a capture could otherwise plant entries
+// fetch shows as evidence, or fill the list so every append is refused (SMD-4769).
+export const RESERVED_META: ReadonlySet<string> = new Set<string>([...TAG_KEYS, "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key", "evidence"]);
 const TICKET_META = new Set<string>(TICKET_META_KEYS);
+const SCALAR_META = new Set<string>(META_SCALAR_KEYS);
 
-/** The refusal for a bad `metadata` argument, or null when it is clean (or absent). Checked before the model calls, as the other shape refusals are. */
+/** A string jsonb holds as itself: no NUL, which it refuses, and no lone surrogate, which JSON.stringify writes as an escape it refuses. */
+const storable = (s: string) => !s.includes(String.fromCharCode(0)) && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+/**
+ * What is wrong with a caller's metadata value, at `depth` (a key's own value is 1): `too_deep` for an array or object
+ * past META_DEPTH_MAX; `bad_text` for a string or an object's key that jsonb cannot hold (a NUL, a lone surrogate) —
+ * refused here, rather than fail the write after the model calls; `bad_number` for a number JSON cannot carry (`1e400`
+ * parses to Infinity, which would be stored as null); `bad_value` for anything else JSON does not carry as itself.
+ */
+function valueProblem(v: unknown, depth: number): MetadataProblem | null {
+  if (v === null || typeof v === "boolean") return null;
+  if (typeof v === "number") return Number.isFinite(v) ? null : "bad_number";
+  if (typeof v === "string") return storable(v) ? null : "bad_text";
+  if (typeof v !== "object") return "bad_value";
+  if (depth > META_DEPTH_MAX) return "too_deep";
+  for (const [name, x] of Object.entries(v)) {
+    if (!Array.isArray(v) && !storable(name)) return "bad_text";
+    const problem = valueProblem(x, depth + 1);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/**
+ * The refusal for a bad `metadata` argument, or null when it is clean (or absent). Checked before the model calls, as
+ * the other shape refusals are. `kind` is a word as a key is; any other key the brain reads (META_SCALAR_KEYS) a
+ * string, number or boolean of at most META_VALUE_MAX UTF-16 units; any other key any JSON value within the depth, and
+ * the whole within META_BYTES_MAX bytes as compact UTF-8 JSON (SMD-4769: a REST client's structured report in one
+ * write). The bound is this capture's: a write key's re-capture of a text merges these keys onto the row's (080), as
+ * it always has.
+ */
 function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean): Refusal | null {
   if (metadata === undefined) return null;
   const at = (problem: MetadataProblem, rest: { key?: string; count?: number; length?: number } = {}): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem, ...rest });
@@ -68,9 +101,18 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     if (RESERVED_META.has(k)) return at("reserved_key", { key: k });
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
     const v = metadata[k];
-    if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return at("bad_value", { key: k });
-    if (typeof v === "string" && v.length > META_VALUE_MAX) return at("value_too_long", { key: k, length: v.length });
+    if (SCALAR_META.has(k)) {
+      // `kind`'s own rule first, over the type and the length: a kind is a word, so a number, a list or one of 41 to 200
+      // characters was told another key's rule and then refused by this one (review passes 2, 3).
+      if (k === "kind" && (typeof v !== "string" || !META_KEY_RE.test(v))) return at("bad_kind", { key: k });
+      if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return at("bad_value", { key: k });
+      if (typeof v === "string" && v.length > META_VALUE_MAX) return at("value_too_long", { key: k, length: v.length });
+    }
+    const problem = valueProblem(v, 1);
+    if (problem) return at(problem, { key: k });
   }
+  const bytes = Buffer.byteLength(JSON.stringify(metadata), "utf8");
+  if (bytes > META_BYTES_MAX) return at("too_large", { length: bytes });
   return null;
 }
 

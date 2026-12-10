@@ -243,6 +243,7 @@ import { digestOf, markerAnswers } from "./bench-oracle.ts";
 import type { OracleAnswer, OracleCache } from "./bench-oracle.ts";
 import { BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, HNSW_BOUNDS, HNSW_SEEDS, parseSetConfig } from "./config.mjs";
 import { assertDistinctBackends, closedLoop, summarise } from "./bench-load.ts";
+import { median } from "./bench-common.ts";
 import type { LoadRun, Mix, Slot, SlotLoad } from "./bench-load.ts";
 
 const cli = commandLine("bench-hnsw.ts", { plans: "none" }, { note: "the rest of its knobs are OB1_BENCH_* environment variables" });
@@ -967,8 +968,6 @@ const WHOLE_TABLE = "whole table";
 
 /** A filter for a tier: `{"tiers": ["t1"]}` — array containment, one key. */
 const tierFilter = (key: string) => JSON.stringify({ tiers: [key] });
-
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 /** Row counts asked for in section A; the last is the function's own ceiling, timed too. */
 const ASKS = [10, 20, 50, 100, 200, 500];

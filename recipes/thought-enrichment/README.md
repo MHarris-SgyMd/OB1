@@ -6,8 +6,8 @@
 > decided 2026-11-15: "not a second re-tag path". `backfill-type.mjs` and
 > `backfill-sensitivity.mjs` are
 > [`db/backfill-metadata.ts`](../../db/backfill-metadata.ts). Until then the
-> scripts reached the brain through `compat/supabase-sql` (SMD-2139), which
-> retires (SMD-3216). This page is kept as a pointer; the scripts are gone.
+> scripts reached the brain through the SQL shim (SMD-2139), retired with
+> SMD-3216. This page is kept as a pointer; the scripts are gone.
 
 ![Community Contribution](https://img.shields.io/badge/OB1_COMMUNITY-Approved_Contribution-2ea44f?style=for-the-badge&logo=github)
 

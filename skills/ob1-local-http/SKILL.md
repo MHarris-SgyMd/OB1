@@ -83,9 +83,17 @@ own later re-capture is still weighed) or `unweighed` (your key has no kind).
 `label.stamp` is the label after: `actorKind`, `actorName`, `trust`.
 The operator's `POST /v1/thoughts/{id}/reset-capture-stamp` reopens a settled
 row. Optional fields: `metadata`
-(at most eight lower-case keys with string, number or boolean values; the
-brain's own keys such as `type` and `topics` are refused -- its extractor sets
-them), `trust` (`ingested` for text copied in from elsewhere), `supersedes`
+(at most 32 keys of 2-40 lower-case letters, digits and underscores starting
+with a letter, each any JSON value nested at most four arrays or objects deep
+(the key's own value is the first level), at most 32 KiB in all as compact
+UTF-8 JSON; name the kind of thought with `kind`, a word of the same rule such
+as `audit_report`; `sensitivity_tier`, `project`, `priority`, `due_date`,
+`confidence`, `summary_model` and the ticket keys (`issue`, `ticket`,
+`status`, `status_type`, `linear_updated_at`, which a capture-scoped key is
+refused) each take one string, number or boolean of at most 200 UTF-16 units;
+the brain's own keys such
+as `type`, `topics` and `evidence` are refused -- its extractor and
+`append_thought_evidence` set them), `trust` (`ingested` for text copied in from elsewhere), `supersedes`
 (the id of a thought this one replaces).
 
 ### Search
@@ -117,7 +125,9 @@ curl -sS "$BRAIN_URL/v1/thoughts?limit=20" \
   -H "x-brain-key: $BRAIN_KEY"
 ```
 
-Optional filters: `type=task`, `topic=…`, `person=…`, `days=7`. The reply is
+Optional filters: `type=task`, `topic=…`, `person=…`, `days=7`. `type` is the
+extractor's word; a caller's own `kind` is not a filter here, but a search's
+`filter` finds it (`{"filter": {"kind": "audit_report"}}`). The reply is
 `{"thoughts":[…]}`, newest first.
 
 ## Output

@@ -54,6 +54,7 @@
  *   bun test-jev.ts
  */
 
+import { readFileSync } from "node:fs";
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createAssert } from "../db/test-support.ts";
@@ -98,6 +99,23 @@ section("[1] jevRequestProblem — one rule for the client and the service");
   }
   const at = jevRequestProblem({ decisions: [binary(0), binary(1), { ...binary(2), context: "" }] });
   assert(at?.startsWith("decision 2:") === true, `the problem names the decision's index (${at})`);
+  // jev/contract-cases.json: this rule's answer to each of a table of bodies, which jev/test_contract.py holds the
+  // Python tiers' jev/contract.py to, word for word (SMD-4746). A message changed here and not there fails this row
+  // until the table is changed, and then that suite until contract.py is.
+  // {"$repeat": s, "n": k} is the string s k times over, or k copies of any other value, as test_contract.py reads it.
+  const expand = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(expand);
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if ("$repeat" in o && "n" in o) return typeof o.$repeat === "string" ? o.$repeat.repeat(o.n as number) : Array.from({ length: o.n as number }, () => expand(o.$repeat));
+      return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, expand(x)]));
+    }
+    return v;
+  };
+  const cases = JSON.parse(readFileSync(new URL("./contract-cases.json", import.meta.url), "utf8")) as { name: string; body: unknown; problem: string | null }[];
+  const stale = cases.filter((c) => jevRequestProblem(expand(c.body)) !== c.problem);
+  assert(cases.length >= 50 && stale.length === 0,
+    `jevRequestProblem gives jev/contract-cases.json's answer to each of its ${cases.length} bodies, the answers the Python tiers are held to${stale.length ? `; not to: ${stale.slice(0, 3).map((c) => `${c.name} (now ${JSON.stringify(jevRequestProblem(expand(c.body)))})`).join("; ")}` : ""}`);
 }
 
 // ── [2] The prompt, as the reference engine writes it ───────────────────────

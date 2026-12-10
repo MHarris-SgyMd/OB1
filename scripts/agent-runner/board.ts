@@ -13,7 +13,7 @@
  * still owed (step 0 retries it), so it never leaves the ticket half-moved without a record.
  */
 
-import { strict, type Gql } from "../../db/linear-api.ts";
+import { isRateLimited, strict, type Gql } from "../../db/linear-api.ts";
 import type { Config } from "./facts.ts";
 import { oneLine as cut } from "./text.ts";
 
@@ -102,25 +102,80 @@ export function entityNotFound(message: string): boolean {
   return /^Linear GraphQL error: .*\bEntity not found\b/i.test(message) || (/^Linear returned HTTP 400\b/.test(message) && /"message"\s*:\s*"Entity not found/i.test(message));
 }
 
+/** Someone a ticket is assigned or delegated to (cut 3b-3b): Linear's name for them, when it gave one. */
+export type Person = { name: string | null };
 /**
  * A ticket's state and labels as Linear has them now (cut 3b-3a): step 0's reconcile reads them before it retries an
- * owed move or relabel, so a late retry never undoes what a person did meanwhile. `gone` when Linear has no such ticket
- * (deleted), or answers it under another identifier (moved to another team): a person's act, so what was owed on it is
- * dropped.
+ * owed move or relabel, so a late retry never undoes what a person did meanwhile, and whom it is assigned or delegated
+ * to, a published run's hand-over (cut 3b-3b). `gone` when Linear has no such ticket (deleted), or answers it under
+ * another identifier (moved to another team): a person's act, so what was owed on it is dropped. `limited` when Linear's
+ * rate limit failed the read, `answered` when it failed other than by Linear not answering (`linearDown`): Linear refused
+it, answered what can't be read, or the read failed after Linear's answer.
  */
-export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[] } | { ok: false; detail: string; gone?: true };
-const TICKET_NOW_QUERY = `query($id: String!) { issue(id: $id) { identifier state { name type } labelIds } }`;
+export type TicketNow = { ok: true; state: { name: string; type: string }; labelIds: string[]; assignee: Person | null; delegate: Person | null } | { ok: false; detail: string; gone?: true; limited?: true; answered?: true };
+
+/**
+ * Whether a failed Linear read was Linear answering, though not as asked: an HTTP status other than 408, 429 or a 5xx,
+ * a GraphQL error, no data, or a board it answered that can't be read (the initiative or a label found other than once,
+ * more tickets than are read). The schedule's tick counts these as no outage, as it counts GitHub's refusals (SMD-4087 cut
+ * 3c-2b review pass 4); no answer, a 408, a 5xx or a body that isn't JSON is Linear not answering. A rate limit is told
+ * apart by `isRateLimited`.
+ */
+export function linearRefused(e: unknown): boolean {
+  if (isRateLimited(e)) return false;
+  const message = String((e as Error)?.message ?? e);
+  const status = /^Linear (?:returned|answered) HTTP (\d{3})/.exec(message);
+  if (status) {
+    const n = Number(status[1]);
+    return !(n === 408 || n >= 500);
+  }
+  return /^(Linear GraphQL error|Linear returned no data|Linear has \d+ initiatives|team .* has \d+ labels named|more than \d+ labelled tickets)/.test(message);
+}
+const FROM_LINEAR = Symbol("thrown by a Linear request");
+
+/**
+ * `gql` with every error its own request throws marked as Linear's (SMD-4087 cut 3c-2b review pass 5): a fetch that
+ * failed, a timeout, an HTTP status, a body that isn't JSON. An error thrown once Linear has answered (a GraphQL error,
+ * a board that can't be read, a fault in the runner's own reading of the answer) is not marked, so `linearDown` never
+ * takes it for Linear not answering. A thrown value that can't carry the mark is wrapped in an Error that does.
+ */
+export function markedLinear(gql: Gql): Gql {
+  return (async (query: string, variables?: Record<string, unknown>) => {
+    try {
+      return await gql(query, variables);
+    } catch (e) {
+      const marked = typeof e === "object" && e !== null && Object.isExtensible(e) ? e : new Error(String((e as Error | null)?.message ?? e), { cause: e });
+      Object.defineProperty(marked, FROM_LINEAR, { value: true });
+      throw marked;
+    }
+  }) as Gql;
+}
+
+/**
+ * Whether a failed read was Linear not answering: an error its request threw (`markedLinear`) that is neither a rate
+ * limit (`isRateLimited`) nor a refusal (`linearRefused`), so no answer, a timeout, a 408, a 5xx or a body that isn't
+ * JSON. Only these are the schedule's tick's outages (cut 3c-2b review passes 4, 5); every other failure is a person's.
+ */
+export function linearDown(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as Record<symbol, unknown>)[FROM_LINEAR] === true && !isRateLimited(e) && !linearRefused(e);
+}
+
+const TICKET_NOW_QUERY = `query($id: String!) { issue(id: $id) { identifier state { name type } labelIds assignee { id name } delegate { id name } } }`;
 export async function ticketNow(gql: Gql, identifier: string): Promise<TicketNow> {
   try {
-    const data = await strict<{ issue: { identifier: string; state: { name: string; type: string } | null; labelIds: string[] } | null }>(gql, TICKET_NOW_QUERY, { id: identifier });
+    type Who = { id?: unknown; name?: unknown } | null | undefined;
+    const data = await strict<{ issue: { identifier: string; state: { name: string; type: string } | null; labelIds: string[]; assignee?: Who; delegate?: Who } | null }>(gql, TICKET_NOW_QUERY, { id: identifier });
     const issue = data.issue;
     if (issue && issue.identifier !== identifier) return { ok: false, detail: `${identifier} is ${cut(String(issue.identifier))} now`, gone: true };
     if (!issue) return { ok: false, detail: `Linear has no ${identifier}`, gone: true };
-    if (!issue.state || !Array.isArray(issue.labelIds)) return { ok: false, detail: `Linear answered no state and labels for ${identifier}` };
-    return { ok: true, state: { name: issue.state.name, type: issue.state.type }, labelIds: issue.labelIds };
+    if (!issue.state || !Array.isArray(issue.labelIds)) return { ok: false, detail: `Linear answered no state and labels for ${identifier}`, answered: true };
+    const person = (w: Who): Person | null => (w && typeof w === "object" ? { name: typeof w.name === "string" && w.name.trim() ? cut(w.name, 80) : null } : null);
+    return { ok: true, state: { name: issue.state.name, type: issue.state.type }, labelIds: issue.labelIds, assignee: person(issue.assignee), delegate: person(issue.delegate) };
   } catch (e) {
     const detail = `reading ${identifier}'s state failed: ${oneLine(e)}`;
-    return entityNotFound((e as Error)?.message ?? "") ? { ok: false, detail, gone: true } : { ok: false, detail };
+    // Only Linear not answering is said bare: the schedule's tick counts it as an outage, and a rate limit or any
+    // other failure as none (SMD-4087 cut 3c-2b review passes 3 to 5).
+    return entityNotFound((e as Error)?.message ?? "") ? { ok: false, detail, gone: true } : isRateLimited(e) ? { ok: false, detail, limited: true } : linearDown(e) ? { ok: false, detail } : { ok: false, detail, answered: true };
   }
 }
 
