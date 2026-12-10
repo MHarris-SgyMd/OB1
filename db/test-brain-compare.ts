@@ -924,6 +924,15 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
   ok(same.code === 0 && /^replayed 1 of 1 distinct logged searches in the most recent page of 127\.0\.0\.1:\d+'s log \(0 skipped\)$/m.test(same.out) && /what moved: nothing — 127\.0\.0\.1:\d+ returns 127\.0\.0\.1:\d+'s ids on the one replayed\./.test(same.out),
     `--diff: the canary answering as stable does passes, with the window and the counts (${same.code}: ${same.out.split("\n").slice(-2).join(" | ")})`);
   ok(!same.out.includes(KEY), "--diff prints no key");
+  // Whose (SMD-5056): a log of the reading key's own searches is said under the counts and in the report's source; a
+  // log of every key's says neither, and an empty own log says whose it is beside "logged no searches".
+  const own = await gate({ log: { ...logged(["q", "keyword"]), keys: "own" }, hits: { q: [uid(1)] } }, { hits: { q: [uid(1)] } });
+  const whose = /^replayed 1 of 1 distinct logged searches in the most recent page of 127\.0\.0\.1:\d+'s log \(0 skipped\)\nwhose: this key's own searches only — 127\.0\.0\.1:\d+ lists every key's only to a key it classifies operator; pass the operator's key as --from-key to replay every key's \(SMD-5056\)\.$/m;
+  ok(own.code === 0 && whose.test(own.out) && own.out.includes("(this key's own searches only: a key the brain does not classify operator lists no other key's)") && !/^whose:/m.test(same.out),
+    `--diff over one key's own searches says so under the counts and in the source; over every key's, neither (${own.out.split("\n").filter((l) => l.startsWith("whose")).join(" | ")})`);
+  const ownEmpty = await gate({ log: { ...logged(), keys: "own" } }, {});
+  ok(ownEmpty.code === 3 && /^whose: this key's own searches only/m.test(ownEmpty.out) && /logged no searches in the window/.test(ownEmpty.out),
+    `--diff over an empty own log says whose it is beside "logged no searches", still exit 3 (${ownEmpty.code})`);
 
   const moved = await gate({ log: logged(["q", "keyword"], ["r", "hybrid"]), hits: { q: [uid(1), uid(2)], r: [uid(3)] } }, { hits: { q: [uid(2), uid(1)], r: [uid(3)] } });
   ok(moved.code === 1 && moved.out.includes("what moved: 1 of 2 replayed searches returned different ids") && /• \[keyword\] "q": reordered/.test(moved.out),
