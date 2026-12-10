@@ -66,9 +66,14 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
 
 /** Why 163's read cannot be made on a brain, as its catalog says it: the function is not there, or this role holds no SELECT on the parts' table. */
 export type PartsUnread = "no_function" | "ungranted";
-/** Each reason as the log says it. */
+/**
+ * Each reason as the log says it. PR 3c-3's review pass 6: the first named the plain run alone. That mends a brain
+ * before the file; on one past it, whose function was dropped or renamed by hand, a plain run skips the recorded
+ * file and a re-apply puts the function back, as the validity reply's note says of the same state. Review pass 7:
+ * with the stop that run needs, as preflight's remedy and that note say it.
+ */
 export const PARTS_UNREAD_WHY: Record<PartsUnread, string> = {
-  no_function: "no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts)",
+  no_function: "no settled_parts_on is on this brain: the migration that makes it is not applied (bun db/migrate.ts), or it is recorded and the function was dropped since (bun db/migrate.ts --reapply runs every file again, with the server and every worker stopped)",
   ungranted: "this server's role holds no SELECT on the settled_parts table (a grant of its columns alone is not counted): preflight's settled parts row has the grant",
 };
 /**

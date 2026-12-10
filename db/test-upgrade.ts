@@ -8343,6 +8343,201 @@ console.log("\n[20cz] Migration 163: onto a populated brain at the file before i
   await sql.close();
 }
 
+console.log("\n[20da] Migration 164: onto a populated brain at the file before it — refused by name without 163's settled_parts_on or a table the read reads, the read left as it was; then applied: the parts standing are kept as they are, and every thought answers as it did with one key more, the accepted parts standing on it in its text's order beside a state that has not moved, superseded or unchallenged, a pending part in none and an empty list for a thought with none; a role that may not read the parts gets null and part in unread under a custom plan and a generic one, never a permission error, and one that may reads the mark; a re-apply is a no-op (SMD-4446 PR 3c-3)");
+{
+  const the164 = MIGRATIONS.find((f) => /^\d{3}_partly_settled\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the164.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the164 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
+  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const KEY = "consolidate:stub+writer@p4d6";
+  const part = async (o: string, n: string, statement: string, shown: string) =>
+    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(o)}, ${await fp(n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  type Mark = { total: number; parts: { part: string; other: string; other_is: string; group: string; word: string; edited: boolean; shown_by_in_text: boolean }[] };
+  type T = { id: string; found: boolean; validity: { state: string; found: string; settled?: Mark | null }; unread: string[] };
+  const read = async (ids: string[]) => ((await sql`SELECT thought_validity(${sql.array(ids, "UUID")}::uuid[]) AS r`)[0].r as { thoughts: T[] }).thoughts;
+  // The answer less the mark: what the read said before the file.
+  const lessMark = (ts: T[]) => JSON.stringify(ts.map((t) => { const { settled: _mark, ...rest } = t.validity; return { ...t, validity: rest }; }));
+  const marked = async () => String((await sql`SELECT obj_description('thought_validity(uuid[])'::regprocedure, 'pg_proc') AS c`)[0].c).includes(`Since migration ${NUM} (SMD-4446) validity carries settled beside its state`);
+  const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at, reviewed_at::text AS reviewed_at FROM settled_parts ORDER BY id`);
+  const apply164 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the164 }).then(() => "applied", (e: Error) => e.message);
+
+  // A brain at the file before it: a pair with three parts, two of them accepted and one pending; a superseded
+  // thought with an accepted part; and a thought no part names.
+  const O = await thought("upgrade 164: the count stands at 40; the review is open; the rota is Ana's");
+  const N = await thought("upgrade 164: the count is 52 now; the review closed; the rota went to Cy");
+  const SO = await thought("upgrade 164: the gate opens at nine"), SN = await thought("upgrade 164: the gate opens at ten now");
+  const BARE = await thought("upgrade 164: a thought no part names");
+  const second = await part(O, N, "the review is open", "the review closed");
+  const first = await part(O, N, "the count stands at 40", "the count is 52 now");
+  const undecided = await part(O, N, "the rota is Ana's", "the rota went to Cy");
+  const gate = await part(SO, SN, "the gate opens at nine", "the gate opens at ten now");
+  await sql`SELECT review_settled_part(${second}::uuid, 'accept')`;
+  await sql`SELECT review_settled_part(${first}::uuid, 'accept')`;
+  await sql`SELECT review_settled_part(${gate}::uuid, 'accept')`;
+  await sql`UPDATE thoughts SET supersedes = ${SO}::uuid WHERE id = ${SN}::uuid`;
+  const ALL = [O, N, SO, SN, BARE];
+  const before = await read(ALL);
+  const partsBefore = await parts();
+
+  // Without 163's read the file is refused by name, and without a table the read reads, by that one. The read
+  // stays the one the brain had: no mark, and every answer as it was.
+  await sql`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
+  const without = await apply164();
+  await sql`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`;
+  await sql`ALTER TABLE ob1_superseded_by RENAME TO ob1_superseded_by_away`;
+  const withoutRead = await apply164();
+  await sql`ALTER TABLE ob1_superseded_by_away RENAME TO ob1_superseded_by`;
+  // Review pass 3: the last number is the read's file's, from the tree. It was text here, so a renumber that moved
+  // this file's own number and left that one passed.
+  const NEEDS = `migration ${NUM} needs 016, 029, 042, 046, 050, 061, 063, 068, 114, 134, 139, 149, 151 and ${MIGRATIONS.find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))!.slice(0, 3)}; this schema lacks `;
+  assert(without === `${NEEDS}settled_parts_on(uuid[], int)` && withoutRead === `${NEEDS}ob1_superseded_by` && !(await marked())
+         && JSON.stringify(await read(ALL)) === JSON.stringify(before) && before.every((t) => !("settled" in t.validity)),
+    `without 163's settled_parts_on the file is refused by name, and without a table the read reads, by that one; the read stays the brain's own, with no mark and every answer as it was (${without}; ${withoutRead})`);
+
+  const applied = await apply164();
+  const after = await read(ALL);
+  const by = (id: string) => after.find((t) => t.id === id)!;
+  const said = (id: string) => `${by(id).validity.state}/${by(id).validity.settled?.total}/${(by(id).validity.settled?.parts ?? []).map((p) => (p.part === first ? "first" : p.part === second ? "second" : p.part === gate ? "gate" : "other")).join("+")}`;
+  assert(applied === "applied" && (await marked()) && (await parts()) === partsBefore && lessMark(after) === JSON.stringify(before) && JSON.stringify(after) !== JSON.stringify(before),
+    `applied, the parts standing are as they were, and every thought answers as it did before the file with the one key more: no state, record or other key moved (${applied}; the same less the mark: ${lessMark(after) === JSON.stringify(before)})`);
+  assert(said(O) === "unchallenged/2/first+second" && said(SO) === "superseded/1/gate" && said(N) === "unchallenged/0/" && said(SN) === "unchallenged/0/" && said(BARE) === "unchallenged/0/"
+         && by(O).validity.settled!.parts.every((p) => p.other === N && p.other_is === "newer" && p.group === "done_or_settled" && p.word === "updates" && !p.edited && p.shown_by_in_text)
+         && !JSON.stringify(by(O).validity.settled).includes(undecided),
+    `the mark is the accepted parts standing on the thought, in the order its text says them and not the order they were accepted in, each with the other thought of its pair, beside a state that stands: unchallenged with two, superseded with one; the pending part is in none, and a thought with none says so (${[O, SO, N, SN, BARE].map(said).join(" ")})`);
+
+  // Who reads, on a real Postgres and under both plans: a role that reads everything the read reads but the parts
+  // gets null for the mark and part in unread, its states as the owner's, and is never refused by the table: the
+  // read is behind an IF of its own, so no plan of it is made for such a role. One that reads the parts reads the mark.
+  const NO_PARTS = "ob1_upgrade_164_no_parts", READER = "ob1_upgrade_164_reader";
+  const TABLES = "thoughts, ob1_superseded_by, supersession_proposals, deliverable_events, thought_facets, derivations, thought_chunks, thought_entities, ob1_entity_edges, thought_audit, thought_forgotten";
+  await sql.unsafe(`CREATE ROLE ${NO_PARTS} NOLOGIN; CREATE ROLE ${READER} NOLOGIN; GRANT SELECT ON ${TABLES} TO ${NO_PARTS}; GRANT SELECT ON ${TABLES}, settled_parts TO ${READER}`);
+  const as = async (role: string, plan: string) => {
+    try {
+      return await sql.begin(async (tx: SQL) => {
+        await tx.unsafe(`SET LOCAL ROLE ${role}`);
+        await tx.unsafe(`SET LOCAL plan_cache_mode = ${plan}`);
+        const ts = ((await tx.unsafe(`SELECT thought_validity(ARRAY['${O}', '${SO}', '${BARE}']::uuid[]) AS r`))[0].r as { thoughts: T[] }).thoughts;
+        return ts.map((t) => `${t.validity.state}|${"settled" in t.validity ? (t.validity.settled === null ? "null" : t.validity.settled!.total) : "no key"}|${t.unread.join()}`).join(" ");
+      });
+    } catch (e) { return `${String((e as { errno?: unknown }).errno ?? "?")}: ${(e as Error).message}`; }
+  };
+  const noPartsCustom = await as(NO_PARTS, "force_custom_plan"), noPartsGeneric = await as(NO_PARTS, "force_generic_plan");
+  const readerCustom = await as(READER, "force_custom_plan"), readerGeneric = await as(READER, "force_generic_plan");
+  for (const role of [NO_PARTS, READER]) await sql.unsafe(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+  const UNREAD = "unchallenged|null|part superseded|null|part unchallenged|null|part", READ = "unchallenged|2| superseded|1| unchallenged|0|";
+  assert(noPartsCustom === UNREAD && noPartsGeneric === UNREAD && readerCustom === READ && readerGeneric === READ,
+    `a role that may not read settled_parts gets null for the mark and part in unread, its states as the owner reads them, under a custom plan and a generic one and with no permission error; a role that may reads the mark (${noPartsCustom} ; ${noPartsGeneric} ; ${readerCustom} ; ${readerGeneric})`);
+
+  // Review pass 3, on a real Postgres: the read is behind an IF of its own, held by counting its calls. Since review
+  // pass 2's block answers a refused read, the role's row above passes with the read moved out of the IF. 163's read
+  // is replaced by a copy that counts its calls and answers as the shipped one does: a role that reads the parts
+  // makes one call for three thoughts, and a role that may not makes none.
+  const COUNTED = "ob1_upgrade_164_counted", COUNTED_READS = "ob1_upgrade_164_counted_reads";
+  await sql.unsafe(`CREATE SEQUENCE calls_164; ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_shipped;
+    CREATE FUNCTION settled_parts_on(p_ids uuid[], p_per int DEFAULT 3) RETURNS TABLE (holder_id uuid, id uuid, statement text, shown_by text, word text, word_group text, other_is text, other_id uuid, other_created_at timestamptz, other_trust text, other_head text, judged_at timestamptz, accepted_at timestamptz, holder_edited boolean, shown_by_in_text boolean, place int, total int)
+      LANGUAGE plpgsql STABLE AS $f$ BEGIN PERFORM nextval('calls_164'); RETURN QUERY SELECT * FROM settled_parts_on_shipped(p_ids, p_per); END $f$;
+    CREATE ROLE ${COUNTED} NOLOGIN; CREATE ROLE ${COUNTED_READS} NOLOGIN; GRANT SELECT ON ${TABLES} TO ${COUNTED}; GRANT SELECT ON ${TABLES}, settled_parts TO ${COUNTED_READS};
+    GRANT USAGE ON SEQUENCE calls_164 TO ${COUNTED}, ${COUNTED_READS}`);
+  let countedSaid = "threw";
+  try {
+    const calls = async () => Number((await sql`SELECT (CASE WHEN is_called THEN last_value ELSE 0 END)::text AS n FROM calls_164`)[0].n);
+    const readsSaid = await as(COUNTED_READS, "force_generic_plan"), afterReads = await calls();
+    const noPartsSaid = await as(COUNTED, "force_generic_plan");
+    countedSaid = `${readsSaid} in ${afterReads} call(s); ${noPartsSaid} in ${(await calls()) - afterReads}`;
+  } catch (e) { countedSaid = `threw: ${(e as Error).message.slice(0, 120)}`; } finally {
+    await sql.unsafe(`DROP FUNCTION settled_parts_on(uuid[], int); ALTER FUNCTION settled_parts_on_shipped(uuid[], int) RENAME TO settled_parts_on;
+      DROP OWNED BY ${COUNTED}; DROP ROLE ${COUNTED}; DROP OWNED BY ${COUNTED_READS}; DROP ROLE ${COUNTED_READS}; DROP SEQUENCE calls_164`);
+  }
+  assert(countedSaid === `${READ} in 1 call(s); ${UNREAD} in 0`,
+    `the mark's read is behind an IF of its own, on Postgres: a role that reads the parts makes one call of 163's read for three thoughts, and a role that may not makes none (${countedSaid})`);
+
+  // Review pass 4, on a real Postgres: the states the mark's handler answers, each made as a deployment meets it. No
+  // Postgres-backed suite called the read while 163's read or a helper was away or closed, so both arms of the
+  // handler were held on PGlite alone, which is PostgreSQL 17 and one session. And since PR 3c-1's fourth pass that
+  // read gives up on a lock after 200 ms, which the handler did not name: the whole call would have failed. Each
+  // time the call answers, the mark null with `part` read, and the envelope names the state.
+  type Envelope = { thoughts: T[]; settled_unread?: { state?: string; message?: string } };
+  const envelope = async (run: (q: string) => Promise<unknown>, ids: string[] = [O, SO, BARE]) => {
+    try {
+      const r = ((await run(`SELECT thought_validity(ARRAY[${ids.map((i) => `'${i}'`).join(", ")}]::uuid[]) AS r`)) as { r: Envelope }[])[0].r;
+      const marks = r.thoughts.map((t) => (!t.found ? "no thought" : "settled" in t.validity ? (t.validity.settled === null ? "null" : String(t.validity.settled!.total)) : "no key")).join();
+      return `${marks} [${r.thoughts.map((t) => t.unread.join("+")).join()}] ${r.settled_unread ? `${r.settled_unread.state}: ${r.settled_unread.message}` : "no key"}`;
+    } catch (e) { return `raised ${String((e as { errno?: unknown }).errno ?? "?")}: ${(e as Error).message}`; }
+  };
+  const own = (q: string) => sql.unsafe(q);
+  const readWhole = await envelope(own);
+  await sql`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
+  const readAway = await envelope(own);
+  await sql`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`;
+  await sql`ALTER FUNCTION ob1_part_quote_place(text, text, boolean) RENAME TO ob1_part_quote_place_away`;
+  const helperAway = await envelope(own);
+  await sql`ALTER FUNCTION ob1_part_quote_place_away(text, text, boolean) RENAME TO ob1_part_quote_place`;
+  const CLOSED = "ob1_upgrade_164_closed";
+  await sql.unsafe(`CREATE ROLE ${CLOSED} NOLOGIN; GRANT SELECT ON ${TABLES}, settled_parts TO ${CLOSED}; REVOKE EXECUTE ON FUNCTION settled_parts_on(uuid[], int) FROM PUBLIC`);
+  let readClosed = "threw";
+  try { readClosed = String(await sql.begin(async (tx: SQL) => { await tx.unsafe(`SET LOCAL ROLE ${CLOSED}`); return envelope((q) => tx.unsafe(q)); })); }
+  catch (e) { readClosed = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  finally { await sql.unsafe(`GRANT EXECUTE ON FUNCTION settled_parts_on(uuid[], int) TO PUBLIC; DROP OWNED BY ${CLOSED}; DROP ROLE ${CLOSED}`); }
+  const NOT_RUN = "null,null,null [,,]";
+  assert(readWhole === "2,1,0 [,,] no key" && readAway === `${NOT_RUN} 42883: function settled_parts_on(uuid[], integer) does not exist`
+         && helperAway === `${NOT_RUN} 42883: function ob1_part_quote_place(text, text, boolean) does not exist` && readClosed === `${NOT_RUN} 42501: permission denied for function settled_parts_on`
+         && (await envelope(own)) === readWhole,
+    `on Postgres, where the read of the parts cannot be run, the call answers with the mark null and part read, and the envelope names the state and what Postgres said: the read away, the helper under it away, EXECUTE closed to the role that asks; a mark that is read has no such key, and put back it is read again (${readAway.slice(20, 70)} ; ${helperAway.slice(20, 76)} ; ${readClosed.slice(20, 80)})`);
+  // The lock, which one session cannot make: another session holds ACCESS EXCLUSIVE on a table the call reads.
+  // Review pass 5: the mark's read is made after the loop. Made first, it gave up on the lock after its 200 ms and
+  // the loop then waited for the same lock with no bound, so a call that waited out the whole hold still answered
+  // without its mark (the row watched such a call block and dropped its answer). Three cells:
+  // - the parts' table held, a thought no part's lineage row names: answered within the read's bound, its mark not
+  //   read for a lock, since the mark's read is the call's only read of that table;
+  // - the parts' table held, a thought whose lineage holds a part's row: it waits at the stale parts' arm, as it
+  //   did before the mark, and then answers whole;
+  // - thoughts held, which every call reads first: it waits, and then answers whole.
+  // Each wait is raced, so a call that hangs fails the row and cannot hang the leg; the holder's own wait is capped.
+  // Review pass 6, a fourth cell: the parts' table held, and an id that is no thought. The mark's read was made for
+  // it too, so it waited that read's 200 ms and its envelope named a lock's timeout beside no thought to mark,
+  // where the stale parts' body answered at once. It is asked first and alone, so its time is its own.
+  const NO_THOUGHT = "00000000-0000-4000-8000-000000000163";
+  const underLockOn = async (table: string, quick: string[] | null, waits: string[], none: string[] | null = null) => {
+    const holderPool = new SQL({ url: URL_, max: 1 });
+    const held = await holderPool.reserve();
+    const first = new SQL({ url: URL_, max: 1 }), second = new SQL({ url: URL_, max: 1 }), third = new SQL({ url: URL_, max: 1 });
+    try {
+      await first`SELECT 1`; await second`SELECT 1`; await third`SELECT 1`;
+      await held`BEGIN`;
+      await held`SET LOCAL lock_timeout = '15s'`;
+      await held.unsafe(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+      const tNone = performance.now();
+      const noneSaid = none ? await Promise.race([envelope((q) => third.unsafe(q), none), Bun.sleep(3000).then(() => "still waiting after 3 s")]) : "not asked";
+      const noneMs = Math.round(performance.now() - tNone);
+      const t0 = performance.now();
+      const quickCall = quick ? envelope((q) => first.unsafe(q), quick) : null, waiting = envelope((q) => second.unsafe(q), waits);
+      const quickSaid = quickCall ? await Promise.race([quickCall, Bun.sleep(3000).then(() => "still waiting after 3 s")]) : "not asked";
+      const quickMs = Math.round(performance.now() - t0);
+      const whileHeld = await Promise.race([waiting, Bun.sleep(600).then(() => "waiting")]);
+      await held`ROLLBACK`;
+      const afterHold = await Promise.race([waiting, Bun.sleep(10_000).then(() => "still waiting 10 s after the lock went")]);
+      return { quickSaid, quickMs, whileHeld, afterHold, noneSaid, noneMs };
+    } finally { await held`ROLLBACK`.catch(() => {}); held.release(); await holderPool.close(); await first.close(); await second.close(); await third.close(); }
+  };
+  let onParts = { quickSaid: "the lock was not taken", quickMs: 0, whileHeld: "not asked", afterHold: "not asked", noneSaid: "not asked", noneMs: 0 }, onThoughts = onParts;
+  try { onParts = await underLockOn("settled_parts", [BARE], [O], [NO_THOUGHT]); onThoughts = await underLockOn("thoughts", null, [BARE]); }
+  catch (e) { onParts = { ...onParts, afterHold: `threw: ${(e as Error).message.slice(0, 100)}` }; }
+  assert(onParts.quickSaid === "null [] 55P03: canceling statement due to lock timeout" && onParts.whileHeld === "waiting" && onParts.afterHold === "2 [] no key"
+         && onParts.noneSaid === "no thought [] no key"
+         && onThoughts.whileHeld === "waiting" && onThoughts.afterHold === "0 [] no key" && (await envelope(own)) === readWhole,
+    `on Postgres, with ACCESS EXCLUSIVE held by another session: on the parts' table, the validity call for a thought no part names answers within the read's bound, its mark not read and the envelope saying a lock's timeout, one for a thought with a part's lineage row waits for the lock, as before the mark, and then answers whole, its mark read, and one for an id that is no thought answers while the lock is held with no reason in its envelope, the mark's read not made for it; on thoughts, a call waits and then answers whole; the lock gone, the mark is read (${onParts.quickSaid}, ${onParts.quickMs} ms; ${onParts.whileHeld} then ${onParts.afterHold}; ${onParts.noneSaid}, ${onParts.noneMs} ms; ${onThoughts.whileHeld} then ${onThoughts.afterHold})`);
+
+  // A re-apply is a no-op: the parts and every answer as they were.
+  const again = await apply164();
+  assert(again === "applied" && (await parts()) === partsBefore && JSON.stringify(await read(ALL)) === JSON.stringify(after) && (await marked()),
+    `applied again is a no-op: the parts and every answer as they were (${again})`);
+
+  await sql.close();
+}
+
 console.log("\n[21] test-support's schema reset leaves nothing of Daemonic Brain's in public — every table, function and type a migration creates is on its drop lists (SMD-1749)");
 {
   // The reset drops a hand-kept list, and a name a migration added without a

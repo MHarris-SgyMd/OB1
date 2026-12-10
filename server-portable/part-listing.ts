@@ -15,8 +15,9 @@ export const PART_GROUP_WORDS = { no_longer_holds: "no longer holds", done_or_se
 export type PartGroup = keyof typeof PART_GROUP_WORDS;
 /**
  * A group as one this server knows, by PART_GROUP_WORDS' own keys, else null: a word of a later brain is no group
- * here, and neither is the name of a property every object has. One predicate for the listing, the pages and fetch
- * (PR 3c-2's review pass 2 counted four copies).
+ * here, and neither is the name of a property every object has. The one guard every read of a group makes: the
+ * listing, the pages, fetch and the validity read (PR 3c-2's review pass 2 and PR 3c-3's review pass 1, each of
+ * which found copies: four below this cut, and three with the validity read's).
  */
 export const partGroupOf = (g: unknown): PartGroup | null => (typeof g === "string" && Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 
