@@ -282,25 +282,25 @@ excuse with its reason (SMD-2903).
 **Let a draft pull request's Brain Checks run the suites; run ci-parity to
 reproduce a failure, not before every push (SMD-5058).** A push with no pull
 request runs no CI: `brain-checks.yml` runs on a push to `main`, on a pull
-request and by hand. On a pull request, Brain Checks runs every row of
-ci-parity's that the change can affect, and skips a job only when the change
-cannot affect it (SMD-2435, below). Each job has a runner of its own with no
-other load, and the repo is public, so its minutes cost nothing. A local run
-holds a load average of about 14 on the maintainer's 18 cores, and under that
-load other sessions' timing rows can fail (SMD-4712). So:
+request and by hand. On a pull request, Brain Checks runs each row of
+ci-parity's unless the change cannot affect it (SMD-2435, below). Each job has
+a runner of its own with no other load, and the repo is public, so its minutes
+cost nothing. A local run holds a load average of about 14 on the
+maintainer's 18 cores, and under that load other sessions' timing rows can
+fail (SMD-4712). So:
 
 - **Before a work-in-progress push,** run the suites for the folders the change
   touches, or nothing.
 - **Before asking for review or a merge,** push, open the pull request as a
-  draft, and read Brain Checks for that commit.
+  draft, and read Brain Checks for the commit you pushed.
 - **Run `./db/ci-parity.sh` locally** to reproduce or debug a CI failure,
   where a failing row can be rerun without a CI round trip, or before review
   instead of a draft pull request, when you would rather not open one yet.
 - **Before a local run,** read the load (`uptime`) and look for another
-  session's run (`pgrep -fl ci-parity.sh` prints a run's many processes, so
-  any line at all means one is going), and wait until the load is low and no
-  other run is going. Until SMD-4712's lock lands, nothing else
-  makes two runs wait for each other.
+  session's run with `pgrep -fl ci-parity.sh`: a run shows as many processes,
+  so any line at all means one is going. Wait until the load is low and no
+  other run is going. Until SMD-4712's lock lands, nothing else makes two runs
+  wait for each other.
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
