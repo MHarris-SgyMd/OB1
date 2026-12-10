@@ -413,7 +413,7 @@ S7's listens after the second end were 6.0, 8.1 and 12.2 seconds after it as the
 
 ### A listen refused under a good token
 
-The eighth scene, run on the sixth review. Nothing yet refuses a listed grant's listen, but a caller past its 32 streams is refused today in the shape that refusal is to take: HTTP 200 with a JSON-RPC error. So a script signed in as the same client, with a grant of its own, held the name's places. Session C8, with turns.
+The eighth scene, run on the sixth review. Nothing yet refuses a listed grant's listen (as the scene was run: SMD-4493's PR 4c-1 and PR 4c-2 have built it since), but a caller past its 32 streams is refused today in the shape that refusal is to take: HTTP 200 with a JSON-RPC error. So a script signed in as the same client, with a grant of its own, held the name's places. Session C8, with turns.
 
 | When | By | What |
 | --- | --- | --- |

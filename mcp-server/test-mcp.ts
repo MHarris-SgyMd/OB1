@@ -2634,8 +2634,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       await u2.read(50);
       await unaskedPass.pass.run();
       assert(same(unasked1, { asked: 0, answered: 0, ended: 0 }) && same(unasked2, unasked1) && unaskedPass.asked.length === 0 && linesWhileHeld === 1 && unaskedPass.lines.length === 2 && unaskedStreams.unasked() === 1 && unaskedPass.pass.unansweredS() === 0
-        && /^listen pass: 2 listen streams held for a caller the REST core's whoami gave no digest for .*: not asked of, and kept/.test(unaskedPass.lines[0]) && same(unaskedPass.said[0], { state: "unasked", streams: 2 }) && same(unaskedPass.said[1], { state: "unasked", streams: 1 }) && !(await u2.read(50)).ended,
-        `streams held for a caller no digest was given for: not asked of and kept, said in one line for as long as any is held, and again for one held later (${linesWhileHeld} then ${unaskedPass.lines.length} line(s); ${unaskedPass.lines[0]})`);
+        && /^listen pass: 2 listen streams held for a caller the REST core's whoami gave no digest for .*: the REST core is not asked of them, and none is ended as a revoked caller's or under an operator's order$/.test(unaskedPass.lines[0]) && same(unaskedPass.said[0], { state: "unasked", streams: 2 }) && same(unaskedPass.said[1], { state: "unasked", streams: 1 }) && !(await u2.read(50)).ended,
+        `streams held for a caller no digest was given for: the REST core not asked of them and none ended on its answer, said in one line for as long as any is held, and again for one held later (${linesWhileHeld} then ${unaskedPass.lines.length} line(s); ${unaskedPass.lines[0]})`);
       await u2.close();
       await until(() => unaskedStreams.count === 0);
       // The route itself, asked of no caller: an outage met with a stream held, the stream then gone, is asked after
@@ -2681,7 +2681,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       stubClock += 30_000;
       const secondsInPart = stubbed.pass.unansweredS();
       assert(same(manyPass, { asked: 2, answered: 2, ended: 2 }) && same(manySizes, [256, 44]) && same(longPass, { asked: 3, answered: 1, ended: 1 }) && same(endedByStub.map((c) => c.digest[0]), ["a"]) && stubbed.lines.length === 1
-        && /^listen pass: the REST core did not say whether some callers stand, in 2 of its 3 requests \(503: the agent registry not read\): none of their listen streams is ended as a revoked caller's or under an operator's order meanwhile/.test(stubbed.lines[0])
+        && /^listen pass: the REST core did not say whether some callers stand, in 2 of its 3 requests \(503: the agent registry not read\): none of their listen streams is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every \d+ s$/.test(stubbed.lines[0])
         && longView?.answered === new Date(6_000_000).toISOString() && longView.unanswered_since === new Date(6_000_000).toISOString() && secondsInPart === 30
         && same(stubbed.said[0], { state: "unanswered", cause: "503: the agent registry not read", requests: 3, unanswered: 2 }),
         `300 callers are asked of in two requests, 256 at most in one; three whose names are 400 KiB each in three, under the route's bound on a body; and requests with no answer leave their own callers alone, the other's answer standing, in one line that says how many and the first's cause, keyed /health saying a request was answered then and one has had no answer since then, from which the gauge counts (${JSON.stringify(manyPass)}, ${JSON.stringify(manySizes)}; ${JSON.stringify(longPass)}, ended ${JSON.stringify(endedByStub.map((c) => c.digest[0]))})`);
@@ -4042,7 +4042,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         type Said = { line: string; said: { state: string; [k: string]: unknown } };
         const passSaid: Said[] = [];
         const passOver = (more: { rest?: typeof tokenRest; grantsARequest?: number; grantsRemembered?: number; grants?: typeof asker | null; deadlineMs?: number } = {}) => createListenPass({
-          streams: passStreams, rest: more.rest ?? tokenRest, stopped: () => passStop.drainEnded, warn: (line, said) => void passSaid.push({ line, said }), deadlineMs: more.deadlineMs ?? 300, now: passNow,
+          streams: passStreams, rest: more.rest ?? tokenRest, stopped: () => passStop.drainEnded, warn: (line, said) => void passSaid.push({ line, said }), deadlineMs: more.deadlineMs ?? 2_000, now: passNow,
           ...(more.grants === null ? {} : { grants: more.grants ?? asker }), grantedAt: () => tradedNamed, ...(more.grantsARequest ? { grantsARequest: more.grantsARequest } : {}), ...(more.grantsRemembered ? { grantsRemembered: more.grantsRemembered } : {}),
         });
         const statesSaid = () => passSaid.map((s) => s.said.state);
@@ -4138,7 +4138,8 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         ];
         const unanswered: string[] = [];
         for (const [what, cause, answer] of NO_ANSWERS) {
-          pass = passOver();
+          // The deadline short, for the two that stall: the cause they are held to names it.
+          pass = passOver({ deadlineMs: 300 });
           passSaid.length = 0;
           oddly = answer as (req: Request) => Response | Promise<Response>;
           const askedAt = performance.now();
@@ -4411,7 +4412,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         const bareStreams = createListenStreams(true, 4, 4);
         const bareApp = createMcpApp({ rest: undigested, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: bareStreams, stop: passStop });
         const bareSaid: Said[] = [];
-        const barePass = createListenPass({ streams: bareStreams, rest: undigested, stopped: () => passStop.drainEnded, warn: (line, said) => void bareSaid.push({ line, said }), deadlineMs: 300, now: passNow, grants: asker, grantedAt: () => null });
+        const barePass = createListenPass({ streams: bareStreams, rest: undigested, stopped: () => passStop.drainEnded, warn: (line, said) => void bareSaid.push({ line, said }), deadlineMs: 2_000, now: passNow, grants: asker, grantedAt: () => null });
         const bare1 = await listenUnder(bareApp, { token: g1 }, "listen:bare1");
         await bare1.read(50);
         const bareHeld = [bareStreams.held().length, bareStreams.grants().length];
@@ -4448,7 +4449,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
 
         // A question in three requests: the first has no answer within its own deadline, the second is refused, and the
         // third is asked all the same, within a deadline of its own, and answered.
-        pass = passOver({ grantsARequest: 1 });
+        pass = passOver({ grantsARequest: 1, deadlineMs: 300 });
         passSaid.length = 0;
         const three = [await opening({ token: g1 }, "listen:three1"), await opening({ token: g2 }, "listen:three2"), await opening({ token: g3 }, "listen:three3")];
         for (const g of [G1, G2, G3]) onList.add(g);
@@ -4505,7 +4506,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         const loneLines = passSaid.filter((s) => s.said.state === "ungranted").map((s) => s.line);
         await loneAgain.close();
         await until(() => passStreams.count === 0);
-        assert(passSaid.length === 2 && loneLines.length === 2 && loneLines.every((line) => /^listen pass: 1 listen stream held under a token that names no grant, .*: no grant's end reaches it; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then an operator's order can end one$/.test(line)),
+        assert(passSaid.length === 2 && loneLines.length === 2 && loneLines.every((line) => /^listen pass: 1 listen stream held under a token that names no grant, as an authorization server built before SMD-4493's claim issues \(rebuild `auth`, where it is still such a build\): no grant's end reaches it; each is ended once its token has lapsed, where a token that names a grant has been traded since it was opened, and until then an operator's order can end one$/.test(line)),
           `the line for streams held under a token that names no grant is written once for as long as any is held, of one stream in the singular, and again once such a stream is held anew (${passSaid.length} line(s): ${JSON.stringify(loneLines.map((line) => line.slice(0, 60)))})`);
 
         // The bound on the grants remembered, as it comes: 1,024, the first told forgotten first.
@@ -4621,7 +4622,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
 
         // ── Since the third review: more that no row held (each by a mutant of a reader's that passed). ──
         // A stream whose token named no grant, ended in a pass that asks the authorization server nothing, no stream
-        // naming a grant: the ordinary case after a rebuild. And what holds in the very turn of that end.
+        // naming a grant: the ordinary case after a rebuild. And what holds before its client has read that end.
         pass = passOver();
         passSaid.length = 0;
         routeSaw.length = 0;
@@ -4636,7 +4637,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         await soleKey.close();
         await until(() => passStreams.count === 0);
         assert(same(soleRun, { asked: 1, answered: 1, ended: 1, grants: { asked: 0, answered: 0 } }) && routeSaw.length === 0 && same(soleAtOnce, [1, 0, 0]) && soleEnd.ended && closings(soleEnd.text) === 1 && soleKeyHeld,
-          `a stream whose token named no grant is ended where no stream names a grant and the authorization server is asked nothing; and in the turn of that end its place is back, it is no longer among those held, and a second end ends nothing (${JSON.stringify(soleRun)}; ${routeSaw.length} question(s); ${soleAtOnce})`);
+          `a stream whose token named no grant is ended where no stream names a grant and the authorization server is asked nothing; and before its client has read that end its place is back, it is no longer among those held, and a second end ends nothing (${JSON.stringify(soleRun)}; ${routeSaw.length} question(s); ${soleAtOnce})`);
 
         // A pass that takes time, by the clock: what it keeps, ends and says is counted from where the clock stands as
         // it does so, and not from the pass's start. The second pass's answer takes 40 s, and a token lapses in them.
@@ -4670,6 +4671,65 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         assert(slowFirst.ended === 0 && same(slowSecond, { asked: 1, answered: 1, ended: 2, grants: { asked: 1, answered: 1 } }) && same(slowEnds, ["grant_ended", "ungranted"]) && slowAfterS >= 140 && slowAfterS <= 142
           && slowStillListed && slowForgotten && same(statesSaid(), ["ungranted", "grants_unanswered", "grants_answered"]) && passStreams.count === 0,
           `a pass whose answer takes 40 s by the clock: a token that lapses in them is lapsed for it, a grant it is told of is remembered 660 s from the telling, and the time with no answer is counted to where the clock then stands (${JSON.stringify(slowSecond)}; ${JSON.stringify(slowEnds)}; ${slowAfterS} s; still listed 650 s on ${slowStillListed}, forgotten 670 s on ${slowForgotten})`);
+
+        // ── Since the fourth review: what a line-by-line sweep of the pass still found unheld. ──
+        // A stream held under a grant already known as listed, beside one under a grant not yet asked of: ended at
+        // that pass, the authorization server asked of the other alone.
+        pass = passOver();
+        passSaid.length = 0;
+        const knownFirst = await opening({ token: g2 }, "listen:known-first");
+        onList.add(G2);
+        const knownTold = await pass.run();
+        await knownFirst.read(500);
+        const listedIs = passStreams.listed;
+        passStreams.listed = () => false;
+        const slippedBeside = await opening({ token: g2 }, "listen:slipped-beside");
+        passStreams.listed = listedIs;
+        const besideIt = await opening({ token: g3 }, "listen:beside");
+        routeSaw.length = 0;
+        const besideRun = await pass.run();
+        const besideSaw = routeSaw.map((q) => q.join());
+        const slippedBesideEnd = await slippedBeside.read(500);
+        onList.clear();
+        await besideIt.close();
+        await until(() => passStreams.count === 0);
+        assert(knownTold.ended === 1 && same(besideRun, { asked: 1, answered: 1, ended: 1, grants: { asked: 1, answered: 1 } }) && same(besideSaw, [G3]) && slippedBesideEnd.ended && closings(slippedBesideEnd.text) === 1,
+          `a stream held under a grant already known as listed is ended in a pass that asks of another grant too, the authorization server asked of that other alone (${JSON.stringify(besideRun)}; asked of ${besideSaw.length} question(s))`);
+
+        // A clock set back between the pass that first had no answer and the one that has one: the time said is nought, and never less.
+        const clockBack = await opening({ token: g3 }, "listen:clock-back");
+        pass = passOver();
+        passSaid.length = 0;
+        skew = 200_000;
+        oddly = () => json({ error: "temporarily_unavailable" }, 503);
+        await pass.run();
+        oddly = null;
+        skew = 0;
+        await pass.run();
+        const backSaid = passSaid.filter((s) => s.said.state === "grants_answered").map((s) => [s.said.after_s, s.line]);
+        await clockBack.close();
+        await until(() => passStreams.count === 0);
+        assert(same(backSaid, [[0, "listen pass: the authorization server says again which grants have ended, 0 s after it first did not"]]),
+          `a clock set back 200 s between the pass that first had no answer and the one that has one: the time said since is nought, and never less (${JSON.stringify(backSaid)})`);
+
+        // A grant told a second time, once its first telling has lapsed, is the grant told last: at the bound it is
+        // the one told longest ago that is forgotten, and not it.
+        const [toldA, toldB, toldC] = ["a", "b", "c"].map((name) => grantDigest(`a grant told again, ${name}`));
+        let toldNow: string[] = [];
+        const toldStreams = { ...createListenStreams(true), grants: () => toldNow };
+        const toldPass = createListenPass({ streams: toldStreams, rest: tokenRest, stopped: () => false, warn: () => {}, now: passNow, grantsRemembered: 2,
+          grants: async (digests) => ({ status: 200, body: { grants: digests.map((digest) => ({ digest, listed: true })) } }) });
+        skew = 0;
+        // A at nought; B 300 s on; A again 661 s on, its first telling lapsed and B's not; C a second after.
+        for (const [later, grant] of [[0, toldA], [300_000, toldB], [361_000, toldA], [1_000, toldC]] as const) {
+          skew += later;
+          toldNow = [grant];
+          await toldPass.run();
+        }
+        const toldKnown = [toldA, toldB, toldC].map((grant) => toldStreams.listed(grant));
+        skew = 0;
+        assert(same(toldKnown, [true, false, true]),
+          `where two listed grants are remembered, one told again after its first telling lapsed is the grant told last: a third told then forgets the other, told longest ago, and not it (${toldKnown})`);
       } finally {
         oddly = null;
         routeServer.closeAllConnections();

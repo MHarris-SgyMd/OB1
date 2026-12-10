@@ -87,8 +87,8 @@ export const LISTEN_ORDERS_REMEMBERED = 1024;
 /**
  * How long a grant told as listed is remembered: an access token's lifetime at the authorization server, 600 s
  * (deploy/auth/layout.ts's ACCESS_TTL_S, written out, this server's image holding no deploy/auth), and a minute
- * more, for a token a refresh already under way was issued as the grant ended. Past it no token of the grant is
- * good, and none can open a stream.
+ * more, a margin for the two servers' clocks. A token of the grant is stamped before the grant's end, so 600 s from
+ * the telling none is good, and none can open a stream.
  */
 export const LISTED_GRANT_REMEMBERED_MS = 660_000;
 
@@ -325,9 +325,10 @@ export function createListenPass(deps: {
     // might throw is marked as seen here, so that no rejection goes unhandled, and is thrown below where it is awaited.
     grantsAsked?.catch(() => {});
     // Streams held for callers no digest was given for, by a REST core from before SMD-4493 or one that gave what is
-    // none: they cannot be asked of, and are kept. Said once for as long as any is held.
+    // none: the REST core cannot be asked of them, and none is ended as a revoked caller's or under an order. The
+    // second question is asked of such a stream's grant all the same. Said once for as long as any is held.
     const unasked = streams.unasked();
-    if (unasked > 0 && !unaskedSaid) warn(`listen pass: ${unasked} listen stream${unasked === 1 ? "" : "s"} held for a caller the REST core's whoami gave no digest for (a REST core from before SMD-4493 gives none): not asked of, and kept until the stream's own end`, { state: "unasked", streams: unasked });
+    if (unasked > 0 && !unaskedSaid) warn(`listen pass: ${unasked} listen stream${unasked === 1 ? "" : "s"} held for a caller the REST core's whoami gave no digest for (a REST core from before SMD-4493 gives none): the REST core is not asked of them, and none is ended as a revoked caller's or under an operator's order`, { state: "unasked", streams: unasked });
     unaskedSaid = unasked > 0;
     const callers = streams.held();
     // No caller to ask of. With no outage open nothing is asked. With one open, one pair that names no caller is,
