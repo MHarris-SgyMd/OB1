@@ -65,7 +65,7 @@ export function parseArgs(argv: string[]): Opts {
  * an array printed raw).
  */
 const HEADER = /^\[[^\]\s][^\]]*\](?=\s|$)/;
-/** The suites' tally line ("480 assertions: 480 passed, 0 failed", or a suite with counters of its own's "test-tier-sh: 73 passed, 0 failed"). */
+/** The suites' tally line ("480 assertions: 480 passed, 0 failed", or, from a suite that keeps counters of its own, "test-tier-sh: 73 passed, 0 failed"). */
 const TALLY = /\d+ assertions:|\d+ passed, \d+ failed/;
 
 /**
