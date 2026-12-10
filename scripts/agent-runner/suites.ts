@@ -23,10 +23,10 @@
  * Pure over an injected git and container runner, so it runs on fixtures.
  */
 
-import { existsSync, mkdirSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
-import { PIPE_GRACE_MS, readTail } from "./packages.ts";
+import { PIPE_GRACE_MS, dirProblem, readTail } from "./packages.ts";
 import { maskTokens, oneLine } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
@@ -73,8 +73,10 @@ export const SUITES: Suite[] = [
   { file: "deploy/federated/test-broker.ts", dir: ".", needs: [], expectS: 81 },
 ];
 
-/** The least time a suite is started with: below it, it is said not to have run, not started only to be stopped. */
+/** The most a suite needs left to be started: below its floor, it is said not to have run, not started only to be stopped. */
 export const MIN_SUITE_MS = 20_000;
+/** A suite's floor: three times its measured length and 5 s for podman's start-up, at most MIN_SUITE_MS, so a short one still runs late. */
+export const floorMs = (s: Suite): number => Math.min(MIN_SUITE_MS, s.expectS * 3000 + 5000);
 
 /** A suite's path from the repository's root, as the PR body names it. */
 export const suitePath = (s: Suite): string => (s.dir === "." ? s.file : `${s.dir}/${s.file}`);
@@ -113,7 +115,8 @@ export const SUITE_ONLY = ["--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=177
  * install printed before.
  */
 export function installArgs(name: string, checkout: string, cacheDir: string, dirs: string[], limitS: number): string[] {
-  const script = dirs.map((d) => `{ cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo "${FAILED_IN}${d} (exit $rc)"; exit $rc; }`).join(" && ");
+  // One stream (`exec 2>&1`), so bun's error and the line naming the directory arrive in the order the script wrote them.
+  const script = `exec 2>&1; ${dirs.map((d) => `{ cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}${d} (exit $rc)"; exit $rc; }`).join(" && ")}`;
   return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
 }
 
@@ -169,11 +172,11 @@ const lastPoints = (t: string, n: number): string => {
 
 /**
  * A container's output, plain: terminal escapes and other control characters stripped (one inside a path would hide
- * it from the scrub), carriage returns too, tabs and newlines kept; then the host's paths scrubbed and tokens masked,
- * all before any cut.
+ * it from the scrub), a CRLF's CR too and a lone CR made a line end, tabs and newlines kept; then the host's paths
+ * scrubbed and tokens masked, all before any cut.
  */
 const plainOf = (output: string, scrub: (t: string) => string): string =>
-  maskTokens(scrub(output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]?|\r|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")));
+  maskTokens(scrub(output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]?|\r(?=\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "").replace(/\r/g, "\n")));
 
 /**
  * The last lines of a container's output, plain (plainOf) and capped, for the PR body: a line the cut splits dropped,
@@ -194,16 +197,17 @@ export function lastWords(text: string, max: number): string {
 }
 
 /**
- * Why an install failed, for the PR body: the directory its script said last it failed in (FAILED_IN, read from the
- * whole output), then the end of what it printed.
+ * Why an install failed, for the PR body: the directory its script said it failed in (FAILED_IN, read from the whole
+ * output), or null, and the end of what it printed, the script's own lines taken out wherever they landed.
  */
-export function installFailure(output: string, scrub: (t: string) => string): string {
+export function installFailure(output: string, scrub: (t: string) => string): { dir: string | null; end: string } {
   const plain = plainOf(output, scrub);
   // FAILED_IN holds no character a pattern treats as special.
-  const said = [...plain.matchAll(new RegExp(String.raw`^${FAILED_IN}(\S+) \(exit (\d+)\)$`, "gm"))].at(-1);
-  const before = said === undefined ? plain : plain.slice(0, said.index);
-  const end = lastWords(before.split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n"), 240) || "it printed nothing";
-  return said === undefined ? end : `in ${said[1]}: ${end}`;
+  const marker = new RegExp(String.raw`^${FAILED_IN}(\S+) \(exit (\d+)\)$`, "gm");
+  const said = [...plain.matchAll(marker)].at(-1);
+  const rest = plain.replace(marker, "");
+  const end = lastWords(rest.split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n"), 240) || "it printed nothing";
+  return { dir: said?.[1] ?? null, end };
 }
 
 /**
@@ -258,13 +262,15 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
   const atBase = git(["-C", checkout, "switch", "--quiet", "--detach", base]);
   if (atBase.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at the base ${base}: ${words(atBase.stderr, 160)}` };
   // The runner's list can drift from the base it runs on (its install is pinned, the base is main's head): a directory
-  // the base lacks is not installed, and the suites that need it are said not to have run, the others run.
-  const onBase = (d: string): boolean => existsSync(join(checkout, d, "package.json"));
-  const installs = input.installs.filter(onBase);
+  // the base can't install, as the prepare install judges one (packages.ts dirProblem: a package.json and a bun.lock,
+  // no link, no node_modules of its own), is not installed, and the suites that need it are said not to have run, with
+  // why; the others run.
+  const problems = new Map(input.installs.concat(input.suites.flatMap((s) => s.needs)).map((d) => [d, dirProblem(checkout, d)]));
+  const installs = input.installs.filter((d) => problems.get(d) === null);
   const skipped = new Map<number, string>();
   input.suites.forEach((s, i) => {
-    const missing = s.needs.filter((d) => !onBase(d));
-    if (missing.length > 0) skipped.set(i, `not run: the base has no ${missing.join(", ")} to install`);
+    const why = s.needs.map((d) => problems.get(d)).filter((p): p is string => typeof p === "string");
+    if (why.length > 0) skipped.set(i, `not run: the base can't install what it needs (${why.join("; ")})`);
   });
   if (installs.length > 0) {
     mkdirSync(input.cacheDir, { recursive: true, mode: 0o700 });
@@ -275,7 +281,9 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     let out: ContainerOutcome;
     try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
     const failure = installFailure(out.output, scrub);
-    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}${failure.startsWith("in ") ? " " : ": "}${failure}` };
+    // A timed-out install wrote no line of its own: one that looks like it is the packages' words, not the script's.
+    const where = failure.dir === null || out.timedOut || out.code === null ? ":" : ` in ${failure.dir}:`;
+    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}${where} ${failure.end}` };
   }
   const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${words(sw.stderr, 160)}` };
@@ -294,7 +302,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
       const i = order[next++];
       const suite = input.suites[i];
       const left = deadline - now().getTime();
-      if (left < STOP_MARGIN_MS + MIN_SUITE_MS) { results[i] = { suite: suitePath(suite), ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }; continue; }
+      if (left < STOP_MARGIN_MS + floorMs(suite)) { results[i] = { suite: suitePath(suite), ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }; continue; }
       const limitMs = Math.floor((left - STOP_MARGIN_MS) / 1000) * 1000;
       const started = now().getTime();
       let out: ContainerOutcome;
@@ -318,7 +326,10 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
 /** Where podman is looked for, in order: the installer's, Homebrew's, then /usr/local. */
 export const PODMAN_PATHS = ["/opt/podman/bin/podman", "/opt/homebrew/bin/podman", "/usr/local/bin/podman"] as const;
 /** The first podman binary there is, or null. */
-export const findPodman = (paths: readonly string[] = PODMAN_PATHS): string | null => paths.find((p) => existsSync(p)) ?? null;
+export const findPodman = (paths: readonly string[] = PODMAN_PATHS): string | null =>
+  paths.find((p) => {
+    try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; }
+  }) ?? null;
 
 /** The most of a container's output kept while it runs. */
 const OUTPUT_KEEP = 16_000;
@@ -372,9 +383,16 @@ export function podmanRunner(podman: string, home: string, rmTimeoutMs: number =
 export const RM_TIMEOUT_MS = 30_000;
 
 /** Whether podman answers: its machine up (on macOS) and its engine reachable. The reason it doesn't, or null. */
-export function podmanProblem(podman: string, home: string): string | null {
-  const r = Bun.spawnSync([podman, "info", "--format", "{{.Host.Arch}}"], { env: { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home }, stdout: "pipe", stderr: "pipe", timeout: 30_000, killSignal: "SIGKILL" });
-  return r.exitCode === 0 ? null : `podman doesn't answer (${oneLine(scrubPaths(r.stderr.toString(), [[home, "~"]]), 160) || `exit ${r.exitCode}`}): is its machine up?`;
+export function podmanProblem(podman: string, home: string, timeoutMs = 30_000): string | null {
+  let r: ReturnType<typeof Bun.spawnSync>;
+  try {
+    r = Bun.spawnSync([podman, "info", "--format", "{{.Host.Arch}}"], { env: { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home }, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
+  } catch (e) {
+    return `podman couldn't be run (${oneLine(scrubPaths(String((e as Error)?.message ?? e), [[home, "~"]]), 160)})`;
+  }
+  if (r.exitCode === 0) return null;
+  if (r.exitCode === null) return `podman didn't answer within ${Math.round(timeoutMs / 1000)} s: is its machine up?`;
+  return `podman doesn't answer (${oneLine(scrubPaths(r.stderr?.toString() ?? "", [[home, "~"]]), 160) || `exit ${r.exitCode}`}): is its machine up?`;
 }
 
 /** The probe's script, run in a suite's container: its own server answers on its loopback; the host's listener and the internet don't. */

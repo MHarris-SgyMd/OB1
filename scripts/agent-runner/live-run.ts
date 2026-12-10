@@ -849,6 +849,8 @@ export type Io = {
   stateDir?: string;
   /** The process table step 0 ends a dead run's leftovers through (reconcile.ts REAL_PROCESSES unless the self-check gives its own; cut 3b-3d). */
   processes?: ProcessDeps;
+  /** The plan's word on the container suites (suitesPlanLine, which asks podman, unless the self-check gives its own; SMD-4998). */
+  suitesPlan?: () => string;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -932,6 +934,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if (!took.ok) { io.err(`live-run: ${took.message}`); return took.code; }
   const { built, branch, agentReady, publishLines } = took.taken;
 
+  // The plan's podman question (up to 30 s when its machine hangs) is asked before the bare repository's lock is taken.
+  const suitesLine = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
+
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
   // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
   const lock = lockBareRepo(bareRepo);
@@ -962,7 +967,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
-        `  suites:   ${suitesPlanLine()}`,
+        `  suites:   ${suitesLine}`,
         ...publishLines,
         ...openRunLines(state, io.runnerDir),
         "",

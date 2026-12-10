@@ -28,7 +28,7 @@ import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } fro
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, FAILED_IN, MIN_SUITE_MS, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, FAILED_IN, MIN_SUITE_MS, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -1592,13 +1592,13 @@ export async function selfCheck(): Promise<number> {
       ok(s.slice(s.indexOf(SUITE_IMAGE)).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 bun test-thoughts.ts` && s[s.indexOf("-w") + 1] === "/w/server-portable" && s[s.indexOf("-v") + 1] === "/c:/w:ro", "in its directory, under timeout at the step's time left (SIGKILL 5 s after its SIGTERM), the checkout its only mount");
       ok(suiteArgs("n2", "/c", SUITES[7], 10)[suiteArgs("n2", "/c", SUITES[7], 10).indexOf("-w") + 1] === "/w", "a root suite in the checkout's root");
       const i = installArgs("n3", "/c", "/cache", ["a", "b/c"], 42.7);
-      ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === `{ cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo "${FAILED_IN}a (exit $rc)"; exit $rc; } && { cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo "${FAILED_IN}b/c (exit $rc)"; exit $rc; }` && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
+      ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === `exec 2>&1; { cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}a (exit $rc)"; exit $rc; } && { cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}b/c (exit $rc)"; exit $rc; }` && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
       ok(i.slice(i.indexOf(SUITE_IMAGE), -1).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 sh -c`, "under timeout at its limit, as a suite is");
     });
 
     await section("runSuites on a stand-in container: the checkout, the install, three at a time, the deadline, and each ending (SMD-4998)", async () => {
       // The base holds each listed suite's file and each directory they need, as main does.
-      const repo = freshRepo(Object.fromEntries([...SUITES.map((x) => [suitePath(x), "// a suite\n"]), ...installsFor(SUITES).map((d) => [`${d}/package.json`, "{}\n"])]));
+      const repo = freshRepo(Object.fromEntries([...SUITES.map((x) => [suitePath(x), "// a suite\n"]), ...installsFor(SUITES).flatMap((d) => [[`${d}/package.json`, "{}\n"], [`${d}/bun.lock`, "{}\n"]])]));
       const br = "agent/smd-9-suites";
       // The branch adds an .npmrc on top of the base: the install must not see it, the suites must.
       const work = join(fixture, `sw-${seq++}`);
@@ -1642,10 +1642,10 @@ export async function selfCheck(): Promise<number> {
       const startOrder = calls.filter((a) => !a.includes("sh")).map((a) => a.at(-1));
       ok(startOrder.slice(0, 3).join() === "test-server.ts,test-mcp.ts,test-thoughts.ts", `the longest start first, so a slow install cuts the short ones (${startOrder.join(",")})`);
       // The list drifted from the base: a directory the base lacks isn't installed, its suites are not run; the rest run.
-      const drift = freshRepo(Object.fromEntries([...SUITES.map((x) => [suitePath(x), "// a suite\n"]), ...installsFor(SUITES).filter((d) => d !== "jev").map((d) => [`${d}/package.json`, "{}\n"])]));
+      const drift = freshRepo(Object.fromEntries([...SUITES.map((x) => [suitePath(x), "// a suite\n"]), ...installsFor(SUITES).filter((d) => d !== "jev").flatMap((d) => [[`${d}/package.json`, "{}\n"], [`${d}/bun.lock`, "{}\n"]])]));
       const driftCalls: string[][] = [];
       const drifted = await runSuites(base({ bareRepo: drift.bare, branch: "main", base: drift.base, head: drift.base, suites: SUITES, installs: installsFor(SUITES), container: async (a) => { driftCalls.push(a); return { code: 0, timedOut: false, output: "" }; } }));
-      ok(drifted.kind === "ran" && drifted.results[5].note === "not run: the base has no jev to install" && drifted.results.filter((r) => r.ok === true).length === 8 && !driftCalls[0].at(-1)?.includes("/w/jev"), "a directory the base lacks: not installed, its suite not run, the others run");
+      ok(drifted.kind === "ran" && drifted.results[5].note === "not run: the base can't install what it needs (jev has no package.json)" && drifted.results.filter((r) => r.ok === true).length === 8 && !driftCalls[0].at(-1)?.includes("/w/jev"), "a directory the base lacks: not installed, its suite not run, the others run");
       // The gated commit has no file for a suite (moved, or the list drifted): not run, not a failure.
       const moved = join(fixture, `sw-${seq++}`);
       git(["clone", "-q", "--branch", "main", repo.bare, moved]);
@@ -1689,6 +1689,19 @@ export async function selfCheck(): Promise<number> {
       // A `== ` in an error line names nothing: only the script's own last line does.
       const lookalike = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: `error: peer "a" == 1.0.0 expected\n${FAILED_IN}server-portable (exit 1)` }) }));
       ok(lookalike.kind === "not-run" && lookalike.why === 'the install in a container exited 1 in server-portable: error: peer "a" == 1.0.0 expected', `a lookalike line names no directory (${lookalike.kind === "not-run" ? lookalike.why : lookalike.kind})`);
+      // The script's line landing before bun's error (two pipes, read as they come): the error is kept all the same.
+      const flipped = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: `ok-a\n${FAILED_IN}b (exit 1)\nerror: boom` }) }));
+      ok(flipped.kind === "not-run" && flipped.why === "the install in a container exited 1 in b: ok-a error: boom", `the error kept wherever the script's line landed (${flipped.kind === "not-run" ? flipped.why : flipped.kind})`);
+      // A lone CR ends a line, so a redrawn line doesn't swallow the script's.
+      const redrawn = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: `ok-a\rerror: boom\r${FAILED_IN}b (exit 1)\r` }) }));
+      ok(redrawn.kind === "not-run" && redrawn.why === "the install in a container exited 1 in b: ok-a error: boom", `a lone CR is a line end (${redrawn.kind === "not-run" ? redrawn.why : redrawn.kind})`);
+      // An install that timed out wrote no line of its own: one in its output is the packages' words, and names nothing.
+      const spoof = await runSuites(base({ container: async () => ({ code: null, timedOut: true, output: `${FAILED_IN}evil (exit 0)\nfetching` }) }));
+      ok(spoof.kind === "not-run" && spoof.why.startsWith("the install in a container ran out of the step's time: ") && !spoof.why.includes(" in evil"), `a timed-out install names no directory (${spoof.kind === "not-run" ? spoof.why : spoof.kind})`);
+      // A short suite's floor is its own: with 15 s left after the margin, test-gmail (1 s) runs, test-thoughts (22 s) doesn't.
+      ok(floorMs(SUITES[7]) === 8000 && floorMs(SUITES[0]) === MIN_SUITE_MS, "a suite's floor: three times its length and 5 s, at most MIN_SUITE_MS");
+      const lateShort = await runSuites(base({ installs: [], suites: [SUITES[7], SUITES[0]], deadline: Date.now() + STOP_MARGIN_MS + 15_000 }));
+      ok(lateShort.kind === "ran" && lateShort.results[0].ok === true && lateShort.results[1].note === "not run: the step's time ran out first", "late in the step, a short suite still runs, a long one is said not to");
       const late = await runSuites(base({ deadline: Date.now() - 1 }));
       ok(late.kind === "not-run" && late.why.includes("time ran out before the install"), "no time for the install: not run");
       const short = await runSuites(base({ deadline: Date.now() + STOP_MARGIN_MS }));
@@ -1737,8 +1750,9 @@ export async function selfCheck(): Promise<number> {
       git(["-C", vendor, "add", "-A"]);
       git(["-C", vendor, "commit", "-q", "-m", "[core] later (SMD-9)"]);
       git(["-C", vendor, "push", "-q", "origin", `HEAD:refs/heads/${br}`]);
-      const onBase = await runSuites(base({ base: vendoredBase, head: git(["-C", vendor, "rev-parse", "HEAD"]).stdout.trim(), suites: [SUITES[0]] }));
-      ok(onBase.kind === "ran" && onBase.results[0].ok === true, "a path under node_modules the base already tracks: the suites run");
+      const onBase = await runSuites(base({ base: vendoredBase, head: git(["-C", vendor, "rev-parse", "HEAD"]).stdout.trim(), suites: [SUITES[8], SUITES[0]] }));
+      ok(onBase.kind === "ran" && onBase.results[0].ok === true, "a path under node_modules the base already tracks: not refused as the branch's change, the suites run");
+      ok(onBase.kind === "ran" && onBase.results[1].note === "not run: the base can't install what it needs (server-portable already holds a node_modules in the base)", "an install directory the base holds a node_modules in is not installed, as the prepare install refuses it: its suites said not run, with why");
       // git's words naming the host's paths reach the PR body as placeholders.
       const taken = base();
       mkdirSync(taken.checkout, { recursive: true });
@@ -1821,6 +1835,17 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(down, ["#!/bin/sh", "echo \"Error: open $HOME/.config/containers/podman/machine/x.json: no such file\" >&2", "exit 125", ""].join("\n"));
       chmodSync(down, 0o755);
       ok(podmanProblem(down, "/Users/someone-example") === "podman doesn't answer (Error: open ~/.config/containers/podman/machine/x.json: no such file): is its machine up?", "podman not answering: why, its home a placeholder");
+      const hangs = join(root, "podman-hangs");
+      writeFileSync(hangs, ["#!/bin/sh", "exec sleep 5", ""].join("\n"));
+      chmodSync(hangs, 0o755);
+      ok(podmanProblem(hangs, "/h", 1000) === "podman didn't answer within 1 s: is its machine up?", "podman that hangs: said not to answer within its time, not as `exit null`");
+      const notExec = join(root, "podman-noexec");
+      writeFileSync(notExec, "#!/bin/sh\nexit 0\n");
+      chmodSync(notExec, 0o644);
+      const asDir = join(root, "podman-dir");
+      mkdirSync(asDir);
+      ok(findPodman([notExec, asDir]) === null && findPodman([notExec, asDir, hangs]) === hangs, "findPodman passes over a file it can't run and a directory");
+      ok(podmanProblem(asDir, "/h")?.startsWith("podman couldn't be run (") === true, "a podman that can't be run is a reason, not a throw");
     });
 
     await section("probeVerdict: the container's own loopback answers, nothing outside it does (SMD-4998)", () => {
