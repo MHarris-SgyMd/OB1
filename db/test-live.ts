@@ -6687,7 +6687,7 @@ if (want("10")) {
   // answered and were failed as their own — and a provider crashing on a timer failed whichever suspect it met first.
   // Now the follower retries an outage's suspects one at a time, one worker, and blames one that errs again alone only
   // on a probe made at once: no answer, an outage it was alone at, and at the third its own. A poison thought beside an
-  // innocent one, in both orders: the poison failed at its third outage alone, the innocent extracted. A crash at the
+  // innocent one, the poison first: the poison failed at its third outage alone, the innocent extracted. A crash at the
   // next call after each recovery, whatever is in flight, three times, twice on a suspect alone: nothing failed.
   // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
   await (async () => {
@@ -6745,15 +6745,16 @@ if (want("10")) {
       inFlightMs = 1000;
       crashProbes = 1;
       crashMarker = "crash-poison";
-      for (const poisonFirst of [true, false]) {
+      // The poison first in the pool only: the innocent first failed under no mutant this order passed (SMD-5024).
+      {
         crashedBy.length = 0;
         callOrder.length = 0;
-        const poisonText = `Wren's crash-poison note, ${poisonFirst ? "first" : "second"} in the pool, takes the runner down.`;
+        const poisonText = "Wren's crash-poison note, first in the pool, takes the runner down.";
         // An answer the stub knows ("migrated"), so its extraction writes mentions.
-        const innocentText = `Xavi migrated the grafana board, ${poisonFirst ? "second" : "first"} in the pool.`;
-        const r = await followOver(poisonFirst ? [poisonText, innocentText] : [innocentText, poisonText], 90_000);
-        const [poisonClaim, innocentClaim] = poisonFirst ? r.claims : [r.claims[1], r.claims[0]];
-        const innocentId = poisonFirst ? r.ids[1] : r.ids[0];
+        const innocentText = "Xavi migrated the grafana board, second in the pool.";
+        const r = await followOver([poisonText, innocentText], 90_000);
+        const [poisonClaim, innocentClaim] = r.claims;
+        const innocentId = r.ids[1];
         const alone = aloneCounts(r.lines) === "1,2" ? 2 : -1;
         const isolatedSaid = r.lines.some((l) => /^ {2}retrying the last outage's 2 suspect thought\(s\) one at a time, one worker, before the pass goes back to 2; one that errs again alone is blamed only on a one-token call made at once$/.test(l));
         // The innocent still unretried when the poison is failed — its answered call after the last crash; which suspect
@@ -6768,7 +6769,7 @@ if (want("10")) {
         const attempts = ((await sql`SELECT attempt_count FROM thought_work_claims WHERE thought_id = ANY(${sql.array(r.ids, "TEXT")}::uuid[]) AND work_type = ${KEY}`) as { attempt_count: number }[]).map((a) => a.attempt_count);
         assert(innocentAlone && waitsAfter && attempts.join(",") === "1,1" && poisonClaim?.status === "failed" && /^provider error again with this thought alone in flight at 3 outages, the one-token call after each unanswered, so this thought's: Extraction request to [^ ]+ failed: 500/.test(poisonClaim.last_error ?? "")
             && innocentClaim?.status === "succeeded" && (await extractedNow(innocentId)) && alone === 2 && crashedBy.length === 4 && crashedBy.every((t) => t.includes("crash-poison")) && isolatedSaid && r.code === 0,
-          `two extract workers, a poison thought crashing the provider beside an innocent one, the ${poisonFirst ? "poison" : "innocent"} first in the pool: both suspects, retried one at a time — the poison failed as its own at its third outage alone, the innocent extracted, alone after it when it was retried last (SMD-2641; poison ${poisonClaim?.status}: ${poisonClaim?.last_error?.slice(0, 90)}; innocent ${innocentClaim?.status}; ${alone} alone line(s); ${crashedBy.length} crash(es); isolation said ${isolatedSaid}; innocent retried last ${innocentLast}, alone ${innocentAlone}; waits after the failure ${waitsAfter}; attempts ${attempts.join(",")}; exit ${r.code})`);
+          `two extract workers, a poison thought crashing the provider beside an innocent one, the poison first in the pool: both suspects, retried one at a time — the poison failed as its own at its third outage alone, the innocent extracted, alone after it when it was retried last (SMD-2641; poison ${poisonClaim?.status}: ${poisonClaim?.last_error?.slice(0, 90)}; innocent ${innocentClaim?.status}; ${alone} alone line(s); ${crashedBy.length} crash(es); isolation said ${isolatedSaid}; innocent retried last ${innocentLast}, alone ${innocentAlone}; waits after the failure ${waitsAfter}; attempts ${attempts.join(",")}; exit ${r.code})`);
       }
       crashMarker = null;
       crashedBy.length = 0;
@@ -18691,8 +18692,8 @@ if (want("16")) {
     assert(followCode === 0, `…and the consolidate follower exits 0 when stopped (exit ${followCode}; ${lines.filter((l) => /rejected|refuses/.test(l)).join(" | ").slice(0, 200)})`);
   }
 
-  // SMD-2641: [10]'s twins for consolidate — two workers, a poison pair crashing the judge beside an innocent one, in
-  // both orders: both thoughts suspects, retried one at a time, the poison failed at its third outage alone, the
+  // SMD-2641: [10]'s twins for consolidate — two workers, a poison pair crashing the judge beside an innocent one, the
+  // poison first: both thoughts suspects, retried one at a time, the poison failed at its third outage alone, the
   // innocent judged; a crash at the next call after each recovery, whatever is in flight, three times: nothing failed.
   // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
   await (async () => {
@@ -18735,15 +18736,14 @@ if (want("16")) {
       judgeInFlightMs = 1000;
       judgeCrashProbes = 1;
       judgeCrashMarker = "crash-poison";
-      for (const poisonFirst of [true, false]) {
+      // The poison first in the pool only, as [10]'s (SMD-5024).
+      {
         judgeCrashedBy.length = 0;
         judgeCallOrder.length = 0;
-        // Words of their own each order: the same text again is the same thought, failed or judged already.
-        const order = poisonFirst ? "first" : "second";
-        const poison: [string, string] = [`The paging roster names the crash-free owner, ${order}.`, `The paging roster names the crash-poison owner now, ${order}.`];
-        const innocent: [string, string] = [`The backup roster names the weekly owner, ${order}.`, `The backup roster names the daily owner now, ${order}.`];
-        const r = await followOver(poisonFirst ? [poison, innocent] : [innocent, poison], 90_000);
-        const [poisonClaim, innocentClaim] = poisonFirst ? r.claims : [r.claims[1], r.claims[0]];
+        const poison: [string, string] = ["The paging roster names the crash-free owner, first.", "The paging roster names the crash-poison owner now, first."];
+        const innocent: [string, string] = ["The backup roster names the weekly owner, first.", "The backup roster names the daily owner now, first."];
+        const r = await followOver([poison, innocent], 90_000);
+        const [poisonClaim, innocentClaim] = r.claims;
         const alone = aloneCounts(r.lines) === "1,2" ? 2 : -1;
         const isolatedSaid = r.lines.some((l) => /^ {2}retrying the last outage's 2 suspect thought\(s\) one at a time, one worker, before the pass goes back to 2; one that errs again alone is blamed only on a one-token call made at once$/.test(l));
         // The innocent still unretried when the poison is failed is retried alone after it (review pass 1, as [10]'s).
@@ -18755,7 +18755,7 @@ if (want("16")) {
         const attempts = ((await sql`SELECT attempt_count FROM thought_work_claims WHERE thought_id = ANY(${sql.array(r.ids, "TEXT")}::uuid[]) AND work_type = ${KEY}`) as { attempt_count: number }[]).map((a) => a.attempt_count);
         assert(innocentAlone && waitsAfter && attempts.join(",") === "1,1" && poisonClaim?.status === "failed" && /^provider error again with this thought alone in flight at 3 outages, the one-token call after each unanswered, so this thought's: .*500/.test(poisonClaim.last_error ?? "")
             && innocentClaim?.status === "succeeded" && alone === 2 && judgeCrashedBy.length === 4 && judgeCrashedBy.every((t) => t.includes("crash-poison")) && isolatedSaid && r.code === 0,
-          `two consolidate workers, a poison pair crashing the judge beside an innocent one, the ${poisonFirst ? "poison" : "innocent"} first in the pool: both suspects, retried one at a time — the poison failed as its own at its third outage alone, the innocent judged, alone after it when it was retried last (SMD-2641; poison ${poisonClaim?.status}: ${poisonClaim?.last_error?.slice(0, 90)}; innocent ${innocentClaim?.status}; ${alone} alone line(s); ${judgeCrashedBy.length} crash(es); isolation said ${isolatedSaid}; innocent retried last ${innocentLast}, alone ${innocentAlone}; waits after the failure ${waitsAfter}; attempts ${attempts.join(",")}; exit ${r.code})`);
+          `two consolidate workers, a poison pair crashing the judge beside an innocent one, the poison first in the pool: both suspects, retried one at a time — the poison failed as its own at its third outage alone, the innocent judged, alone after it when it was retried last (SMD-2641; poison ${poisonClaim?.status}: ${poisonClaim?.last_error?.slice(0, 90)}; innocent ${innocentClaim?.status}; ${alone} alone line(s); ${judgeCrashedBy.length} crash(es); isolation said ${isolatedSaid}; innocent retried last ${innocentLast}, alone ${innocentAlone}; waits after the failure ${waitsAfter}; attempts ${attempts.join(",")}; exit ${r.code})`);
       }
       judgeCrashMarker = null;
       judgeCrashedBy.length = 0;
