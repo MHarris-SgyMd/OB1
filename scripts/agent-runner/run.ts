@@ -20,13 +20,14 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import { existsSync, lstatSync, renameSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
-import { installsFor, suitesFor, type Suite, type SuitesOutcome } from "./suites.ts";
+import { installsFor, scrubPaths, suitesFor, type Suite, type SuitesOutcome } from "./suites.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
@@ -176,15 +177,17 @@ export type SuitesRequest = { checkout: string; bareRepo: string; branch: string
  * publish.
  */
 async function containerSuites(dir: string, base: string, head: string, branch: string, input: RunInput, deps: RunDeps): Promise<SuitesOutcome> {
+  // The reason goes into the public PR body: the host's paths in git's words or an error's are placeholders.
+  const scrub = (t: string): string => scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]);
   const diff = deps.git(["-C", input.bareRepo, "diff", "--name-only", "-z", "--no-renames", base, head]);
-  if (diff.code !== 0) return { kind: "not-run", why: `the branch's changed paths couldn't be read (${trunc(diff.stderr)})` };
+  if (diff.code !== 0) return { kind: "not-run", why: `the branch's changed paths couldn't be read (${trunc(scrub(diff.stderr))})` };
   const changed = diff.stdout.split("\0").filter((p) => p !== "");
   const chosen = suitesFor(changed);
   if (chosen.length === 0) return { kind: "none" };
   try {
     return await deps.suites({ checkout: suitesCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: chosen, installs: installsFor(chosen), deadline: deps.now().getTime() + input.limits.suitesMs });
   } catch (e) {
-    return { kind: "not-run", why: `the step failed: ${trunc(String((e as Error)?.message ?? e))}` };
+    return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
   }
 }
 
@@ -686,7 +689,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
 
-  /** Set the terminal state, clean up the clone and review checkout, and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
+  /** Set the terminal state, delete the clone, the review checkout and the suites' checkout (removeWorkTrees: one it can't is left and said in a note), and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
   const finish = (step: Step, outcome: Outcome | null, note: string, gatePassed: boolean): RunResult => {
     const record = updateRecord(dir, (r) => {
       r.step = step;

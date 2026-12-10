@@ -38,13 +38,14 @@ import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } 
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, clonePath, suitesCheckout, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, reviewCheckout, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { bundleFile, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
 import { removeWorkTrees } from "./run.ts";
-
-export { removeWorkTrees };
 import { maskTokens } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql } from "../../db/linear-api.ts";
+
+/** Moved to run.ts, which deletes a run's trees at its end too (SMD-4998); step 0 and its self-check use it from here. */
+export { removeWorkTrees };
 
 /** One process as `ps -axo pid=,ppid=,pgid=,command=` lists it. */
 export type Proc = { pid: number; ppid: number; pgid: number; command: string };
