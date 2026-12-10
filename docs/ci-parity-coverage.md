@@ -14,10 +14,10 @@ It removes no row. The follow-up tickets at the end do that, each with its evide
 
 ## Result
 
-- **Two test-live shards set the run's length, and nothing else does.** The sweep shard took 542 s and the rest shard 540 s (medians of three runs), against runs of 552, 561 and 559 s. Every other lane ended earlier: the database-free lane's two workers about 455 s each, test-schema's two widths 473 s one after the other, the pair lane 321 s (test-upgrade, beside test-preflight's first shard). Time cut from any other lane eases the load the timing rows run under (SMD-4712), but does not end a run sooner.
-- **Two sections are most of those two shards.** In the sweep shard, [38p] (re-embed's suspect isolation and back-off) took 359 s of 554. In the rest shard, [16] (consolidation through the claims) took 249 s of 604.
+- **Two test-live shards set the run's length, and nothing else does.** The sweep shard took 542 s and the rest shard 540 s (medians of three runs), against runs of 552, 561 and 559 s. Every other lane ended earlier: the database-free lane's two workers 444 to 474 s each, test-schema's two widths 473 s one after the other, the pair lane 321 s (test-upgrade, beside test-preflight's first shard). Time cut from any other lane eases the load the timing rows run under (SMD-4712), but does not end a run sooner.
+- **Two sections are most of those two shards.** Timed by section in a run of the two shards side by side, outside ci-parity: in the sweep shard, [38p] (re-embed's suspect isolation and back-off) took 359 s of 554; in the rest shard, [16] (consolidation through the claims) took 249 s of 604.
 - **test-schema holds 102 pins on which migration last defines a function**: 94 `lastDefinerOf(…).startsWith(…)` terms and 8 `.endsWith(…)`, held in 64 `assert` calls, 18 of which hold pins and nothing else. They read the file tree, not the database, so they fail only when a migration redefines a function, and then they fail whatever the new body does. A stand-in migration redefining `update_thought` with 148's own text failed 14 rows. With the literal pins on `update_thought` taken out, each of three broken bodies was still failed by five or six more rows, each reading the installed function from the database (its body's text, or what it does), not the migration files. The pins are SMD-4728's shape at scale: 92 commits between 2026-09-09 and 2026-11-20 edited a line holding a pin with literal arguments.
-- **The outage logic three workers share is held by a two-second unit suite.** Seven mutants of `ProviderOutage` were each failed by `db/test-worker-bootstrap.ts`. No row of test-live's [10], [16] or [38p] failed a mutant the unit suite passed. What those sections can add is each worker's own wiring, which this spike did not mutate.
+- **The outage logic three workers share is held by a unit suite of one to three seconds.** Seven mutants of `ProviderOutage` were each failed by `db/test-worker-bootstrap.ts`. No row of test-live's [10], [16] or [38p] failed a mutant the unit suite passed. What those sections can add is each worker's own wiring, which this spike did not mutate.
 - **Two test-live rows repeat their neighbours.** In [10] (extraction) and [16] (consolidation), the "innocent first" ordering of the poison case failed under no mutant that the "poison first" ordering passed, across seven mutants, one aimed at the path it names. Both are open flake tickets.
 - **One row is skipped everywhere, by design.** test-jev's [9] to [11] need a 606 MB model that neither CI nor ci-parity fetches. Run by hand against the pinned model they pass, with every other row of the suite.
 - **test-mcp's tool-order row has teeth but a hand copy.** It is the only row a reordered `tools/list` fails. Its expected order is a list of 56 names that 17 tickets have edited.
@@ -27,7 +27,7 @@ It removes no row. The follow-up tickets at the end do that, each with its evide
 
 ### Cost per row (step 1)
 
-Three ci-parity runs of main at f36da460, each started when no other ci-parity run was going and the five-minute load was under 8, or after 15 minutes of waiting for that:
+Three ci-parity runs of main at f36da460, each started when no other ci-parity run was going and the five-minute load was under 8, or when the wait for that ran out (15 minutes for runs 2 and 3; run 4's wait was two hours and did not run out):
 
 | Run | Started at load (1, 5, 15 min) | Length | Rows failed |
 |---|---|---|---|
@@ -50,7 +50,7 @@ A run's length is the one its log prints; the load at its start is the wrapper s
 
 Rows were read from each run's own output: each row's lane and its seconds. The per-lane tables are at the end of this page. A row's seconds are its wall time beside every other lane, so they include the load the other lanes make.
 
-Within a lane's row, sections were timed with `scripts/suite-sections.ts`, and the rows of one section by stamping each line of its output: a row's cost is the time since the row before it. Both were measured on a scratch copy of the tree with each test-live shard on a Postgres of its own, two shards at once.
+Within a lane's row, sections were timed with `scripts/suite-sections.ts`, and the rows of one section by stamping each line of its output: a row's cost is the time since the row before it. Both were measured on a scratch copy of the tree, each test-live shard or section on a Postgres of its own: the sections with the sweep and rest shards side by side, the rows with one section run alone.
 
 ### Rows that cannot fail (step 2)
 
@@ -79,7 +79,7 @@ Each finding was then tested with a scratch edit, in a scratch worktree outside 
 
 ### Rows that repeat each other (step 3)
 
-The sample is where the run's length is: [38p] of the sweep shard and [16] of the rest shard, with [10] of the claims shard, the third worker the same code serves. To run one section alone, the scratch tree's `SHARDS` got shards of one section each (`x10`, `x16`, `x38p`). Each mutant was applied to the scratch tree, every target run side by side, each on a Postgres of its own, and the tree restored from copies kept outside it.
+The sample is where the run's length is: [38p] of the sweep shard and [16] of the rest shard, with [10] of the claims shard, the third worker the same code serves. To run one section alone, the scratch tree's `SHARDS` got shards of one section each (`x10`, `x16`, `x38p`). Each mutant was applied to the scratch tree, every target run side by side, each on a Postgres of its own, and the tree restored from copies kept outside it. The kit's `suite-mutant.ts` runs one suite a mutant; a runner of the same shape that runs several at once (`killmap.ts`, kept with the evidence) was used for these, and `suite-mutant.ts` for test-mcp's.
 
 The shared outage logic, `ProviderOutage` in `db/worker-bootstrap.ts`:
 
@@ -93,7 +93,7 @@ The shared outage logic, `ProviderOutage` in `db/worker-bootstrap.ts`:
 | P6 a settled thought stays a suspect | 3 | 2 | 0 | 1 |
 | P7 a suspect blamed alone drops the other suspects | 2 | 1 | 1 | not run |
 
-The numbers are rows failed. The unmutated baseline failed one row once, [16]'s "innocent first" poison case, a known flake (SMD-4496).
+The numbers are rows failed. The unmutated baseline, run once, failed one row: [16]'s "innocent first" poison case, a known flake (SMD-4496).
 
 Which poison-case ordering failed:
 
@@ -140,7 +140,7 @@ Rows failed together here are mostly one scenario's consecutive assertions: the 
 
 The share rows (SMD-4384: the inflow, the share spent, a period ending with work left) were not aimed at by any mutant here; no finding is made about them.
 
-**What step 3 did not reach, in its timebox.** [16]'s wiring of the outage logic in `db/consolidate.ts`, beyond what the shared mutants reach; [38s], the sweep shard's other long section (139 s); the rest of the rest shard; and every lane that does not set the run's length.
+**What step 3 did not reach, in its timebox.** [16]'s wiring of the outage logic in `db/consolidate.ts`, beyond what the shared mutants reach; [38s], the sweep shard's other long section (139 s); the rest of the rest shard; and two of the places the ticket named for its sample, the pair lane (test-upgrade, test-preflight) and the database-free lane's longest rows (test-session-capture, test-broker, run-check's self-check), none of which sets the run's length.
 
 ### Ways ci-parity differs from CI (step 4)
 
@@ -157,13 +157,13 @@ Nothing ci-parity runs is missing from CI. Of what CI runs that ci-parity does n
 | Rows | Lane | Seconds | Evidence | What to do |
 |---|---|---|---|---|
 | test-schema's 102 last-definer pins and 5 `restored` lists | schema | under 1 | the stand-in migration (step 2) | remove the pins, keeping each assertion's other terms: **SMD-5022** |
-| test-live [10]'s and [16]'s "innocent first" poison rows | claims, rest | 10.4 and 10.7 | P1, P4, P6, P7 (step 3) | remove, or rewrite to hold the retry it names: **SMD-5024** |
+| test-live [10]'s and [16]'s "innocent first" poison rows | claims, rest | 10.4 and 10.7 (on Linux, in three CI runs: 10.3, and 10.3 to 11.8) | P1, P4, P6, P7 (step 3) | remove, or rewrite to hold the retry it names: **SMD-5024** |
 | test-mcp's tool-order row | database-free | 0 of its 44 | the sorted `tools/list` mutant | keep: the only row holding the order. Its 56-name list could be derived from the registration order, which would end its edits; not filed, as it removes nothing |
 | test-jev [9] to [11] | database-free | 0 (skipped) | passed by hand against the model | keep: a 606 MB model neither CI nor ci-parity fetches |
 | test-live [38p] | sweep | 359 | S1 to S7 (step 3) | keep: of the two suites run against them, the only one failing six of the seven |
 | test-worker-bootstrap's outage rows | database-free | 1 to 3 | P1 to P7 | keep: they fail every mutant of the shared outage logic, the live rows fewer |
 
-Neither follow-up shortens a run by much. The two shards that set its length lose 10.7 s (rest, by SMD-5024) and nothing (sweep). The sweep shard's length is [38p]'s scenarios, which, of the suites run against them, alone hold the scheduler's limits; the rest shard's is [16]'s, whose consolidation-specific wiring this spike did not mutate. What the run spends beyond those two shards is load on every other lane's timing rows (SMD-4712), and the flakes that load brings: both rows SMD-5024 removes are open flake tickets, and one failed in this spike's own quiet run.
+Neither follow-up shortens a run by much. The two shards that set its length lose 10.7 s (rest, by SMD-5024) and nothing (sweep). The sweep shard's length is [38p]'s scenarios, which, of the suites run against them, alone hold the scheduler's limits; the rest shard's largest part is [16], whose consolidation-specific wiring this spike did not mutate. What the run spends beyond those two shards is load on every other lane's timing rows (SMD-4712), and the flakes that load brings: both rows SMD-5024 removes are open flake tickets, and one failed in this spike's own quiet run.
 
 ## The rows by lane
 
