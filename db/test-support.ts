@@ -639,6 +639,8 @@ const FUNCTIONS = [
   "list_settled_parts(text, int, text, timestamptz, uuid, int)",
   "ob1_quote_place(text, text)",
   "ob1_part_quote_place(text, text, boolean)",
+  // 163 (SMD-4446): the accepted parts that stand on a thought.
+  "settled_parts_on(uuid[], int)",
 ];
 
 /**

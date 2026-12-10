@@ -174,6 +174,12 @@ function lastDefinerOf(fn: string): string {
   if (!f) throw new Error(`no migration defines ${fn}`);
   return f;
 }
+/**
+ * content_fingerprint_of's body as 016 wrote it. 162's listing and 163's read each write its fold out and take
+ * "moved" from the function, so [147] and [148] hold the function to this text and to 016 as its last definer: a
+ * later file that changes what it folds fails both until each read is redefined with it.
+ */
+const FINGERPRINT_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
 /** 016's rule, asked of the database rather than re-derived here; [19] and [24] each declared it. */
 const fpOf = async (content: string) =>
   (await db.query<{ f: string }>(`SELECT content_fingerprint_of($1) AS f`, [content])).rows[0].f;
@@ -22936,11 +22942,12 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     const trg = (await q<{ n: string; f: string }>(`SELECT t.tgname AS n, p.proname AS f FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = 'settled_parts'::regclass AND NOT t.tgisinternal ORDER BY 1`)).map((r) => `${r.n}=${r.f}`).join();
     const kindCheck = (await q<{ n: string; d: string }>(`SELECT conname AS n, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'derivations'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%artifact_kind = ANY%'`));
     const cols = (await q<{ a: string }>(`SELECT attname AS a FROM pg_attribute WHERE attrelid = 'settled_parts'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)).map((r) => r.a).join();
-    // The listing's index is the parts' listing file's, a later one ([147]); this file's two stand beside the key's.
-    assert(named.test(tableComment) && idx.map((i) => i.n).join() === "settled_parts_listing_idx,settled_parts_newer_idx,settled_parts_one_statement,settled_parts_pkey"
+    // The listing's index is the parts' listing file's, a later one ([147]), and the accepted parts' by holder the
+    // read's ([148]); this file's two stand beside the key's.
+    assert(named.test(tableComment) && idx.map((i) => i.n).join() === "settled_parts_accepted_holder_idx,settled_parts_listing_idx,settled_parts_newer_idx,settled_parts_one_statement,settled_parts_pkey"
         && cols === "id,older_id,newer_id,holder,holder_id,statement,shown_by,word,word_group,reason,older_fingerprint,newer_fingerprint,judge_key,judged_at,canonical_agent_id,status,reviewed_at,review_note,reviewed_by,reviewed_by_agent_id,reviewed_by_kind"
         && trg === "settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
-      `the table, commented, its twenty-one columns and no other; its two indexes beside the key's, and the listing's, which a later file adds; three triggers, the reviewer's running 114's function (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
+      `the table, commented, its twenty-one columns and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
     // Each index by what it is, not by its name: the identity unique over the statement's fingerprint, and the newer side.
     assert(/^CREATE UNIQUE INDEX settled_parts_one_statement ON public\.settled_parts USING btree \(older_id, newer_id, holder, content_fingerprint_of\(statement\)\)$/.test(idxOf("settled_parts_one_statement"))
         && /USING btree \(newer_id\)$/.test(idxOf("settled_parts_newer_idx")),
@@ -26679,7 +26686,6 @@ console.log("\n[147] Migration 162: the settled parts' listing — list_settled_
     // the listing is redefined with it: by the function's own source and its last definer, read here (review pass
     // 4: the eight texts alone passed for five of eleven changed folds a reviewer tried, curly quotes and a soft
     // hyphen among them, which none of the eight holds).
-    const FP_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
     const fpSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
     const fpDefiner = lastDefinerOf("content_fingerprint_of");
     const AWKWARD = ["[147] lantern a\u00a0no-break space", "[147] lantern zero\u200bwidth", "[147] lantern narrow\u202fno-break", "[147] lantern composed \u00e9t\u00e9", "[147] lantern decomposed e\u0301te\u0301", "[147] lantern form\ffeed and line\u2028separator", "[147] lantern \u3000ideographic space\u3000", "[147] lantern CAPITALS \t and\n breaks  "];
@@ -26690,8 +26696,8 @@ console.log("\n[147] Migration 162: the settled parts' listing — list_settled_
       const r = byId(await list("pending", 100, JUDGE)).get(pa);
       if (!r || r.older_edited || r.newer_edited) misread.push(JSON.stringify(t));
     }
-    assert(misread.length === 0 && fpSource === FP_RULE && fpDefiner.startsWith("016_"),
-      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from: 016's, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; ${fpDefiner}; ${fpSource === FP_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
+    assert(misread.length === 0 && fpSource === FINGERPRINT_RULE && fpDefiner.startsWith("016_"),
+      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from: 016's, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; ${fpDefiner}; ${fpSource === FINGERPRINT_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
 
     // A re-apply is a no-op: one function of each name, the index as it was, the listing the same.
     const before = JSON.stringify(await list(null, 50, JUDGE));
@@ -26708,6 +26714,528 @@ console.log("\n[147] Migration 162: the settled parts' listing — list_settled_
     const left = (await one<{ c: number }>(`SELECT (SELECT count(*) FROM thoughts WHERE content LIKE '%[147]%')::int + (SELECT count(*) FROM settled_parts WHERE reason LIKE '[147]%')::int AS c`)).c;
     assert(left === 0, `the section leaves no thought and no part of its own behind (${left})`);
     await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[147] op', '[147] late', '[147] renamed', '[147] renamed away')`);
+  }
+}
+
+console.log("\n[148] Migration 163: the settled parts that stand on a thought — settled_parts_on gives, for each thought asked for, its accepted parts whose statement its text still says, read as the part's identity reads a statement; the first few of each in the order the text says them, with how many stand in all; each with its own words and the other thought of the pair; a pending, rejected or stale part on no read, and a statement edited out of its thought on none; through an index on the holder for accepted rows (SMD-4446 PR 3c)");
+{
+  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
+  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
+  const file = files.find((f) => f.endsWith("_parts_on_thoughts.sql")) ?? "no _parts_on_thoughts.sql";  // by name: renumbered when main takes its number
+  const NUM = file.slice(0, 3);
+  const SIG = "settled_parts_on(uuid[], int)";
+  await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+  await restoreShipped("settled_parts_on", "record_settled_part", "review_settled_part", "update_thought");
+  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[148]%'`);
+  await db.exec(`SELECT set_agent_kind('[148] op', 'operator')`);
+
+  try {
+    // The shape, a cell for each thing held, so a failure names its cell. Review pass 4: one assert of some
+    // twenty-four conjuncts stood here, its message naming none, and half of them pinned the source's text for what
+    // the read costs and answers: how often a helper's name stands in it, that position( does not, two MATERIALIZED,
+    // one call written out, the literal 500. A body that answered and cost the same failed them, and a comment
+    // naming a helper would have. Those are out: the cost is held by counting calls, below, and the answers by the
+    // rows. What stays is what no row can see: the catalog's facts, the sentinels, and the two clauses a plan is
+    // read from, which PGlite's planner (it runs with enable_seqscan off) would not show.
+    const meta = await one<{ d: boolean; v: string; cols: string; cfg: string | null }>(`SELECT p.prosecdef AS d, p.provolatile AS v, array_to_string(p.proconfig, ',') AS cfg,
+        array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
+    const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
+    const body = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).s);
+    const COLS = "holder_id,id,statement,shown_by,word,word_group,other_is,other_id,other_created_at,other_trust,other_head,judged_at,accepted_at,holder_edited,shown_by_in_text,place,total";
+    const index = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'settled_parts_accepted_holder_idx'`))?.d ?? "";
+    const cells: [string, boolean][] = [
+      ["one function", (await functionsNamed("settled_parts_on")) === 1],
+      ["this file its last definer", lastDefinerOf("settled_parts_on") === file],
+      ["SECURITY INVOKER", meta.d === false],
+      ["STABLE", meta.v === "s"],
+      [`its ${COLS.split(",").length} columns in order`, meta.cols === COLS],
+      [`its comment naming ${NUM}`, new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(comment) && comment.includes(`(${NUM}, SMD-4446)`)],
+      ["the three sentinels", /ob1:parts-on-a-thought/.test(body) && /ob1:a-holder-is-read-once/.test(body) && /ob1:a-part-shows-while-its-thought-says-it/.test(body)],
+      // Planned once a connection, and 098's bound on a lock's wait (review pass 4), in the order the file sets them.
+      ["its two settings", meta.cfg === "plan_cache_mode=force_generic_plan,lock_timeout=200ms"],
+      ["the index on the holder for accepted rows", /ON (public\.)?settled_parts USING btree \(holder_id\) WHERE \(status = 'accepted'(::text)?\)$/.test(index)],
+      // The read asks the index's own terms: the status and the holder, and nothing that would read the rest of the table.
+      ["the read asking by that index's terms", /WHERE s\.status = 'accepted' AND s\.holder_id = ANY\(p_ids\)/.test(body)],
+      // …and gives its rows in one order: by thought, then where its text says each, then the part's id.
+      ["its rows in one order", /ORDER BY g\.holder_id, g\.place, g\.id;\s*END\s*$/.test(body)],
+    ];
+    const broken = cells.filter(([, held]) => !held).map(([name]) => name);
+    assert(broken.length === 0,
+      `one settled_parts_on: ${cells.map(([name]) => name).join(", ")} (${broken.length ? `NOT SO: ${broken.join("; ")}` : "each holds"}; ${meta.d}/${meta.v}/${meta.cfg}; ${index.slice(-70)})`);
+
+    // Review pass 4. The read looks for a quote through 016's fold written out, and takes "moved" from 016's
+    // function: one rule in two places, as in 162's listing, which [147] holds the same way. Every fold in the body
+    // is by the rule's own pattern, and the function is the one the copies were written from: its source word for
+    // word, and 016 its last definer. A later file that changes what the function folds fails here until this read
+    // is redefined with it (no row of this section or of [20cz] failed for one the fourth code review simulated).
+    const code = stripSqlComments(body);
+    const folds = code.split("regexp_replace(").length - 1, byRule = code.split(", '\\s+', ' ', 'g')").length - 1;
+    const ruleSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
+    const ruleDefiner = lastDefinerOf("content_fingerprint_of");
+    assert(folds === 4 && byRule === folds && ruleSource === FINGERPRINT_RULE && ruleDefiner.startsWith("016_"),
+      `the fold the read writes out is the one content_fingerprint_of says "moved" by: four folds in the body, each by the rule's own pattern, and the function 016's, its source word for word (${folds} folds, ${byRule} by the pattern; ${ruleDefiner}; ${ruleSource === FINGERPRINT_RULE ? "the rule as copied" : ruleSource.slice(0, 120)})`);
+
+    type Row = {
+      holder_id: string; id: string; statement: string; shown_by: string; word: string; word_group: string; other_is: string; other_id: string; other_created_at: Date | string | null;
+      other_trust: string | null; other_head: string; judged_at: Date | string | null; accepted_at: Date | string | null; holder_edited: boolean; shown_by_in_text: boolean; place: number; total: number;
+    };
+    const on = (ids: (string | null)[] | null, per?: number | null) =>
+      per === undefined ? q<Row>(`SELECT * FROM settled_parts_on($1::uuid[])`, [ids]) : q<Row>(`SELECT * FROM settled_parts_on($1::uuid[], $2::int)`, [ids, per]);
+    const JUDGE = "consolidate:stub+writer@p4d6";
+    const RECIPE = JSON.stringify({ deterministic: false, model: "stub-writer" });
+    type T = { id: string };
+    const cap = async (content: string, at: number, event?: Record<string, unknown>) =>
+      (await one<{ r: T }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, [content, JSON.stringify({ metadata: { source: "mcp" }, embedding_model: EMBEDDING_MODEL, ...(event ? { event } : {}) }), unit(at)])).r.id;
+    const edit = async (id: string, content: string) =>
+      (await one<{ r: { ok: boolean } }>(`SELECT update_thought($1::uuid, $2::text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) AS r`, [id, content])).r;
+    type Rec = { action?: string; id?: string };
+    const part = async (o: string, n: string, holder: string, statement: string, shown: string, word: string) => {
+      const r = (await one<{ r: Rec }>(`SELECT record_settled_part($1::uuid, $2::uuid, $3, $4, $5, $6, '[148] a reason', $7, content_fingerprint_of((SELECT content FROM thoughts WHERE id = $1::uuid)), content_fingerprint_of((SELECT content FROM thoughts WHERE id = $2::uuid)), $8::jsonb) AS r`,
+        [o, n, holder, statement, shown, word, JUDGE, RECIPE])).r;
+      if (r.action !== "recorded" || !r.id) throw new Error(`not recorded: ${JSON.stringify(r)}`);
+      return r.id;
+    };
+    const OP = (await one<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = '[148] op'`)).id;
+    const decide = async (id: string, decision: string) => {
+      const r = (await one<{ r: { ok?: boolean; status?: string } }>(`SELECT review_settled_part($1::uuid, $2, '[148] a note', $3::jsonb, true) AS r`, [id, decision, JSON.stringify({ name: "[148] op", agent_id: OP })])).r;
+      await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+      if (r.ok !== true) throw new Error(`not decided: ${JSON.stringify(r)}`);
+    };
+
+    // One pair, the older thought holding four statements and the newer one; the parts recorded out of the order the
+    // older text says them, so the read's order is the text's and not the rows'.
+    const O1 = await cap("[148] The exporter ships on Friday. The count stands at 40. The review is open. The budget is 10k. Once more: The count stands at 40.", 90);
+    const N1 = await cap("[148] the exporter shipped on Thursday; the count is 52 now; the review closed on Monday; the budget went to 12k", 91, { trust: "ingested" });
+    const pCount = await part(O1, N1, "older", "The count stands at 40", "the count is 52 now", "updates");
+    const pShip = await part(O1, N1, "older", "The exporter ships on Friday", "the exporter shipped on Thursday", "implements");
+    const pReview = await part(O1, N1, "older", "The review is open", "the review closed on Monday", "resolves");
+    const pBudget = await part(O1, N1, "older", "The budget is 10k", "the budget went to 12k", "revises");
+    const pNewer = await part(O1, N1, "newer", "the budget went to 12k", "The budget is 10k", "corrects");
+
+    // Before any decision: a pending part is on no read.
+    const none = await on([O1, N1], 50);
+    await decide(pCount, "accept"); await decide(pShip, "accept"); await decide(pNewer, "accept"); await decide(pBudget, "reject");
+    const first = await on([O1, N1], 50);
+    const mine = first.filter((r) => r.holder_id === O1), theirs = first.filter((r) => r.holder_id === N1);
+    const [ship, count] = mine;
+    // Review pass 5: a cell for each thing held, as the shape row above has them since review pass 4. One assert
+    // joined these twenty-seven conditions under a message that named none: a body wrong in any one column failed
+    // it with the passing run's words.
+    const newerPart = theirs[0];
+    const firstCells: [string, boolean][] = [
+      ["none on any read before an accept", none.length === 0],
+      ["two on the older thought and one on the newer", mine.length === 2 && theirs.length === 1],
+      ["a pending and a rejected part on none", !first.some((r) => r.id === pReview || r.id === pBudget)],
+      ["the first part its own words", ship !== undefined && ship.id === pShip && ship.statement === "The exporter ships on Friday" && ship.shown_by === "the exporter shipped on Thursday"],
+      ["its word and its group", ship !== undefined && ship.word === "implements" && ship.word_group === "done_or_settled"],
+      ["the other thought: which of the pair, its id and its trust", ship !== undefined && ship.other_is === "newer" && ship.other_id === N1 && ship.other_trust === "ingested"],
+      ["the other thought's first words", ship !== undefined && ship.other_head === "[148] the exporter shipped on Thursday; the count is 52 now; the review closed on Monday; the budget went to 12k"],
+      ["its three times given", ship !== undefined && ship.other_created_at !== null && ship.judged_at !== null && ship.accepted_at !== null],
+      ["its two flags", ship !== undefined && ship.holder_edited === false && ship.shown_by_in_text === true],
+      ["how many stand on its thought", ship !== undefined && Number(ship.total) === 2],
+      ["a newer holder's part names the older thought, with no trust given", newerPart !== undefined && newerPart.id === pNewer && newerPart.other_is === "older" && newerPart.other_id === O1 && newerPart.other_trust === null],
+      ["…its group and its total", newerPart !== undefined && newerPart.word_group === "no_longer_holds" && Number(newerPart.total) === 1],
+      // Review pass 1: whether a NEWER holder's text has moved is read against the newer fingerprint (no row read it).
+      ["…and its own text is not said edited", newerPart !== undefined && newerPart.holder_edited === false && newerPart.shown_by_in_text === true],
+    ];
+    const firstBroken = firstCells.filter(([, held]) => !held).map(([name]) => name);
+    assert(firstBroken.length === 0,
+      `with none accepted, none on any read; then the accepted parts alone, a pending and a rejected one on none: each with its own words, its word and group, the other thought of the pair (which it is, its trust, its first words), its times, and how many stand on its thought; a newer holder's part names the older as the other, and its own text is not said edited (${firstBroken.length ? `NOT SO: ${firstBroken.join("; ")}` : "each holds"}; ${none.length} → ${mine.length} + ${theirs.length})`);
+
+    // The order is the text's: the exporter (said first) before the count, though the count's row is the older; a
+    // statement the text says twice stands at its first place.
+    assert(count.id === pCount && Number(ship.place) === "[148] ".length + 1 && Number(count.place) === "[148] The exporter ships on Friday. ".length + 1 && Number(ship.place) < Number(count.place),
+      `the parts of one thought come in the order its text says them, not the order they were recorded in, and a statement said twice stands at its first place (${ship.place}, ${count.place})`);
+
+    // A stale part is on no read either: a rebuild's mark says it is to be judged again.
+    await db.query(`UPDATE settled_parts SET status = 'stale' WHERE id = $1::uuid`, [pReview]);
+    const withStale = await on([O1], 50);
+    await db.query(`UPDATE settled_parts SET status = 'pending' WHERE id = $1::uuid`, [pReview]);
+    await decide(pReview, "accept");
+    const three = await on([O1], 50);
+    assert(withStale.length === 2 && three.length === 3 && three.map((r) => r.id).join() === [pShip, pCount, pReview].join() && three.every((r) => Number(r.total) === 3),
+      `a stale part is on no read; accepted, it joins the others in its place in the text, and each row counts the three (${withStale.length} → ${three.map((r) => r.place).join(", ")})`);
+
+    // How many of each thought: three by default and for NULL, as many as asked from one to fifty, one below one; the
+    // total says how many stand whatever is shown.
+    const per = async (n: number | null | undefined) => { const r = await on([O1], n); return `${r.length}/${r[0] ? Number(r[0].total) : 0}`; };
+    const BULK_O = await cap(`[148] bulk: ${Array.from({ length: 52 }, (_, i) => `item ${String(i + 1).padStart(2, "0")} stands;`).join(" ")}`, 92);
+    const BULK_N_TEXT = `[148] bulk, later: every item was closed. ${"z".repeat(520)}`;
+    const BULK_N = await cap(BULK_N_TEXT, 93);
+    await db.query(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+                    SELECT $1::uuid, $2::uuid, 'older', 'item ' || lpad(g::text, 2, '0') || ' stands', 'every item was closed', 'resolves', '[148] bulk', 'fp-o', 'fp-n', $3::text,
+                           timestamptz '2026-10-01 00:00:00+00', 'accepted', timestamptz '2026-10-02 00:00:00+00'
+                      FROM generate_series(1, 52) g`, [BULK_O, BULK_N, JUDGE]);
+    const bulk = await on([BULK_O], 1000), two = await on([O1, BULK_O], 2);
+    assert((await per(undefined)) === "3/3" && (await per(null)) === "3/3" && (await per(2)) === "2/3" && (await per(1)) === "1/3" && (await per(0)) === "1/3" && (await per(-4)) === "1/3"
+        && bulk.length === 50 && Number(bulk[0].total) === 52 && bulk[0].statement === "item 01 stands" && bulk[49].statement === "item 50 stands"
+        && two.filter((r) => r.holder_id === O1).length === 2 && two.filter((r) => r.holder_id === BULK_O).length === 2 && two.filter((r) => r.holder_id === BULK_O).every((r) => Number(r.total) === 52)
+        // Three of a thought that holds fifty-two, by default and for NULL; the other thought's first 500 characters,
+        // the length the reads title a thought from (review pass 1: 200); the row's own two times.
+        && (await on([BULK_O])).length === 3 && (await on([BULK_O], null)).length === 3 && bulk[0].other_head === BULK_N_TEXT.slice(0, 500) && bulk[0].other_head.length === 500
+        && new Date(String(bulk[0].judged_at)).toISOString() === "2026-10-01T00:00:00.000Z" && new Date(String(bulk[0].accepted_at)).toISOString() === "2026-10-02T00:00:00.000Z",
+      `three parts of a thought by default and for NULL, as many as asked from one to fifty and one below one, each thought counted apart; the total says how many stand whatever is shown; the other thought's first 500 characters, and the part's own two times, judged and accepted (${await per(undefined)}, ${await per(2)}, ${await per(0)}; ${bulk.length} of ${bulk[0]?.total})`);
+
+    // What is asked: a thought with none, an id that is no thought, NULL and an empty list give no row; an id asked
+    // twice gives its parts once; a NULL among the ids is passed over.
+    const BARE = await cap("[148] a thought no part names", 94);
+    assert((await on([BARE], 50)).length === 0 && (await on(["00000000-0000-4000-8000-0000000000aa"], 50)).length === 0 && (await on(null, 50)).length === 0 && (await on([], 50)).length === 0
+        && (await on([O1, O1, null, BARE], 50)).length === 3,
+      "a thought with no part, an id that is no thought, NULL and an empty list give no row; an id asked twice gives its parts once, and a NULL among the ids is passed over");
+
+    // The fold: a text edited in capitals and spacing alone still says the statement, as the part's identity reads
+    // it. Its fingerprint has not moved, and the part's place is its place in the folded text. Both places the text
+    // says it are edited, so the statement is found through the fold alone.
+    await edit(O1, "[148] The exporter ships on Friday. THE   COUNT stands at 40. The review is open. The budget is 10k. Once more: the COUNT  stands at 40.");
+    const folded = await on([O1], 50);
+    assert(folded.length === 3 && folded.map((r) => r.id).join() === [pShip, pCount, pReview].join() && folded.every((r) => r.holder_edited === false)
+        && Number(folded[1].place) === "[148] the exporter ships on friday. ".length + 1,
+      `a text edited in capitals and spacing alone still says its statement: the part stands, in its place among the others, and its thought does not read as edited (${folded.map((r) => r.place).join(", ")})`);
+    // Edited elsewhere: the parts stand, and each says its thought has moved since it was judged.
+    await edit(O1, "[148] The exporter ships on Friday. THE   COUNT stands at 40. The review is open. The budget is 10k. A line added later.");
+    const elsewhere = await on([O1], 50);
+    // Edited out: the statement leaves its thought, and the part is on no read. Its row stays, accepted, and the
+    // listing still has it.
+    await edit(O1, "[148] The exporter ships on Friday. The count was taken again. The review is open. The budget is 10k. A line added later.");
+    const out = await on([O1], 50);
+    const kept = await one<{ status: string; listed: number }>(`SELECT s.status, (SELECT count(*)::int FROM list_settled_parts('accepted', 200) l WHERE l.id = s.id AND NOT l.statement_in_text) AS listed FROM settled_parts s WHERE s.id = $1::uuid`, [pCount]);
+    assert(elsewhere.length === 3 && elsewhere.every((r) => r.holder_edited === true)
+        && out.map((r) => r.id).join() === [pShip, pReview].join() && out.every((r) => Number(r.total) === 2 && r.holder_edited === true) && kept.status === "accepted" && kept.listed === 1,
+      `a text edited elsewhere keeps its parts, each saying its thought has moved; a statement edited out of its thought is on no read and is not counted, while its row stays accepted and the listing still has it, its quote said gone (${elsewhere.length} → ${out.length} of ${out[0]?.total})`);
+
+    // Review pass 1: standing is read from the words at each read. A statement that left its thought and is in it
+    // again is shown again, by the judgement made before it left: nothing acted on the accepted part meanwhile. Then
+    // out once more, for the rows below.
+    await edit(O1, "[148] The exporter ships on Friday. A new line. The count stands at 40. The review is open. The budget is 10k. A line added later.");
+    const back = await on([O1], 50);
+    await edit(O1, "[148] The exporter ships on Friday. The count was taken again. The review is open. The budget is 10k. A line added later.");
+    assert(back.map((r) => r.id).join() === [pShip, pCount, pReview].join() && back.every((r) => Number(r.total) === 3 && r.holder_edited === true) && (await on([O1], 50)).length === 2,
+      `a statement that left its thought and is in it again is shown settled again, by the judgement made before it left, its thought said to have moved; out again, it is on no read (${out.length} → ${back.length} → 2)`);
+
+    // The other thought's side. Its words in other capitals and spacing are still its words, as the fold reads
+    // them; edited out, the row says so, and the part still stands on its holder.
+    await edit(N1, "[148] THE EXPORTER   shipped on thursday; the count is 52 now; the review closed on Monday; the budget went to 12k");
+    const shownFolded = (await on([O1], 50))[0], newerFolded = (await on([N1], 50))[0];
+    await edit(N1, "[148] the exporter went out early; the count is 52 now; the review closed on Monday; the budget went to 12k");
+    const shown = await on([O1], 50), newerMoved = (await on([N1], 50))[0];
+    // Review pass 1: N1 holds a part of its own (pNewer). Its text in other capitals and spacing has not moved; with
+    // other words it has, and the part says so, read against the NEWER fingerprint.
+    assert(newerFolded?.id === pNewer && newerFolded.holder_edited === false && newerMoved?.id === pNewer && newerMoved.holder_edited === true && newerMoved.shown_by_in_text === true,
+      `a part the newer thought holds says its thought has moved once that text's words change, and not for capitals and spacing alone (${newerFolded?.holder_edited} → ${newerMoved?.holder_edited})`);
+    assert(shownFolded.id === pShip && shownFolded.shown_by_in_text === true && shown.length === 2 && shown[0].id === pShip && shown[0].shown_by_in_text === false && shown[0].shown_by === "the exporter shipped on Thursday" && shown[1].shown_by_in_text === true
+        && shown[0].other_head.startsWith("[148] the exporter went out early"),
+      `the words that show a part in other capitals and spacing are still in the other thought, as the fold reads them; edited out of it, the part still stands on its holder, with the words as its row keeps them, said to be no longer in that text, and the other thought's first words as they are now (${shown[0].shown_by_in_text}, ${shown[1].shown_by_in_text})`);
+
+    // The other thought deleted takes the part with it (151's cascade): nothing stands on the holder.
+    const before = (await on([BULK_O], 50)).length;
+    await db.query(`SELECT delete_thought($1::uuid)`, [BULK_N]);
+    assert(before === 50 && (await on([BULK_O], 50)).length === 0, `a part goes with either of its thoughts: the other thought deleted, nothing stands on the holder (${before} → 0)`);
+
+    // Nothing here superseded a thought, and the parts are those written less the pair deleted. This is 151's
+    // behaviour, an accept that points at nothing and a cascade, and not the read's (review pass 4: the row said "no
+    // read having moved one", and held nothing of the read). The read cannot write: it is STABLE, which the shape
+    // row holds, and Postgres refuses a write in such a function (run on PostgreSQL 16: 0A000).
+    const marks = await one<{ pointed: number; rows: number }>(`SELECT (SELECT count(*)::int FROM thoughts WHERE content LIKE '[148]%' AND supersedes IS NOT NULL) AS pointed, (SELECT count(*)::int FROM settled_parts WHERE reason LIKE '[148]%') AS rows`);
+    assert(marks.pointed === 0 && marks.rows === 5, `no accept of the section superseded a thought, and the parts' rows are those written less the deleted pair's: five (${marks.pointed}, ${marks.rows})`);
+
+    // Review pass 1: a part stands on its thought while the text says its statement as whole words, the pass's own
+    // rule (162's ob1_quote_place): an edit that leaves the statement inside a longer word or number takes the part
+    // off the read, read exactly or through the fold, where a plain substring kept it. The showing words likewise.
+    const WO = await cap("[148] The tally is 5 today. It is Compatible with PostgreSQL 16. Untested on staging; later tested on staging.", 96);
+    const WN = await cap("[148] the tally rose to 9; the fleet moved to PostgreSQL 17", 97);
+    const pTally = await part(WO, WN, "older", "The tally is 5", "the tally rose to 9", "updates");
+    const pCompat = await part(WO, WN, "older", "Compatible with PostgreSQL 16", "moved to PostgreSQL 17", "updates");
+    const pTested = await part(WO, WN, "older", "tested on staging", "the fleet moved", "resolves");
+    for (const id of [pTally, pCompat, pTested]) await decide(id, "accept");
+    const standW = await on([WO], 10);
+    // "tested on staging" is first said inside "Untested": its place is the later one, as whole words.
+    const testedW = standW.find((r) => r.id === pTested);
+    await edit(WO, "[148] THE tally is 52 today. It is Incompatible with PostgreSQL 16. Untested on staging; later Tested on staging.");
+    await edit(WN, "[148] the tally rose to 90; the fleet moved to PostgreSQL 17");
+    const afterW = await on([WO], 10);
+    const stillW = afterW.find((r) => r.id === pTested);
+    assert(standW.map((r) => r.id).join() === [pTally, pCompat, pTested].join() && standW.every((r) => r.shown_by_in_text && Number(r.total) === 3)
+        && testedW !== undefined && Number(testedW.place) === "[148] The tally is 5 today. It is Compatible with PostgreSQL 16. Untested on staging; later ".length + 1
+        && afterW.length === 1 && stillW !== undefined && Number(stillW.total) === 1 && stillW.holder_edited === true && stillW.shown_by_in_text === true,
+      `a part stands on its thought while the text says its statement as whole words: one first said inside a longer word stands at its later place; edited inside a longer word ("Incompatible") or number ("52") two parts leave the read, exactly and through the fold, and one still said as whole words in other capitals stays (${standW.length} → ${afterW.length}; place ${testedW?.place})`);
+    // The showing words by the same rule, on a part still standing: "the tally rose to 9" is not said by "rose to 90".
+    const pMoved = await part(WO, WN, "older", "Untested on staging", "the tally rose to 90", "updates");
+    await decide(pMoved, "accept");
+    await edit(WN, "[148] the tally rose to 900; the fleet moved to PostgreSQL 17");
+    const shownW = await on([WO], 10);
+    assert(shownW.length === 2 && shownW.find((r) => r.id === pMoved)?.shown_by_in_text === false && shownW.find((r) => r.id === pTested)?.shown_by_in_text === true,
+      `the words that show a part are read as whole words too: showing words an edit ran on into a longer number are no longer in the other text, and others still are (${shownW.map((r) => r.shown_by_in_text).join("/")})`);
+
+    // Review pass 1: every place is on one scale, the folded text's. A part found as written was placed by its offset
+    // in the text and one found through the fold by its offset in the folded text: with thirty spaces before the
+    // first statement and the second edited in capitals alone, the second (folded place 36) came before the first
+    // (47 as written), and a read of one showed the lamp where the text says the gate first.
+    const SO = await cap(`[148] one scale.${" ".repeat(30)}The gate is shut. The lamp is lit.`, 100), SN = await cap("[148] the gate was opened and the lamp put out", 101);
+    const pGate = await part(SO, SN, "older", "The gate is shut", "the gate was opened", "updates"), pLamp = await part(SO, SN, "older", "The lamp is lit", "the lamp put out", "updates");
+    await decide(pGate, "accept"); await decide(pLamp, "accept");
+    await edit(SO, `[148] one scale.${" ".repeat(30)}The gate is shut. the LAMP is lit.`);
+    const scaled = await on([SO], 50), scaledOne = await on([SO], 1);
+    assert(scaled.map((r) => r.id).join() === [pGate, pLamp].join() && scaled.every((r) => r.holder_edited === false && Number(r.total) === 2)
+        && Number(scaled[0].place) === "[148] one scale. ".length + 1 && Number(scaled[1].place) === "[148] one scale. the gate is shut. ".length + 1 && scaledOne.length === 1 && scaledOne[0].id === pGate,
+      `every part of a thought is placed on one scale, the folded text's: a statement found as written after a long run of white space still comes before one an edit of capitals left to the fold, and a read of one shows the text's first (${scaled.map((r) => r.place).join(", ")}; ${scaledOne[0]?.id === pGate})`);
+
+    // ...and in the other thought's text alone: the holder's own text saying the same words does not keep them shown.
+    const HO = await cap("[148] The valve is open. The valve was shut, they said.", 98), HN = await cap("[148] The valve was shut in May", 99);
+    const pValve = await part(HO, HN, "older", "The valve is open", "The valve was shut", "updates");
+    await decide(pValve, "accept");
+    const valveBefore = (await on([HO]))[0]?.shown_by_in_text;
+    await edit(HN, "[148] The valves were shut in May");
+    const valveAfter = (await on([HO]))[0]?.shown_by_in_text;
+    assert(valveBefore === true && valveAfter === false, `the showing words are read in the other thought's text alone: the holder's own text saying them does not keep them shown (${valveBefore} -> ${valveAfter})`);
+
+    // Review pass 2: the other thought's time is the OTHER thought's. Both thoughts of a pair are moved back, by ten
+    // days and by five, so neither time is the holder's, nor when the part was judged or accepted: a read that gave
+    // any of those in this column passed every suite.
+    const TO = await cap("[148] times: the door is open", 102), TN = await cap("[148] times: the door was closed", 103);
+    await db.query(`UPDATE thoughts SET created_at = now() - interval '10 days' WHERE id = $1::uuid`, [TO]);
+    await db.query(`UPDATE thoughts SET created_at = now() - interval '5 days' WHERE id = $1::uuid`, [TN]);
+    const pDoor = await part(TO, TN, "older", "the door is open", "the door was closed", "updates"), pDoorBack = await part(TO, TN, "newer", "the door was closed", "the door is open", "corrects");
+    await decide(pDoor, "accept"); await decide(pDoorBack, "accept");
+    const ms = (v: Date | string | null) => (v === null ? NaN : v instanceof Date ? v.getTime() : new Date(v).getTime());
+    const capturedAt = Object.fromEntries((await q<{ id: string; at: Date | string }>(`SELECT id::text AS id, created_at AS at FROM thoughts WHERE id IN ($1::uuid, $2::uuid)`, [TO, TN])).map((r) => [r.id, ms(r.at)]));
+    const [doorOn] = await on([TO], 5), [doorBackOn] = await on([TN], 5);
+    assert(doorOn?.id === pDoor && doorBackOn?.id === pDoorBack && ms(doorOn.other_created_at) === capturedAt[TN] && ms(doorBackOn.other_created_at) === capturedAt[TO] && capturedAt[TO] < capturedAt[TN]
+        && ms(doorOn.other_created_at) !== ms(doorOn.judged_at) && ms(doorOn.other_created_at) !== ms(doorOn.accepted_at),
+      `the other thought's time is that thought's own capture time, not the holder's and not the part's: the older's part gives the newer's, and the newer's the older's (${new Date(capturedAt[TO]).toISOString()} / ${new Date(capturedAt[TN]).toISOString()})`);
+
+    // Review pass 2. What is looked for is the run the pass stored, and the pass takes a mark at a run's edge in with
+    // it: `_count to 5` from `retry_count to 5`. PR 3a-1's second review pass made 162's helper not ask what stands
+    // beside such an end, so the accepted part shows on its thought, as written and through the fold. Before it no
+    // read found one, though its thought never moved.
+    const MO = await cap("[148] marks: we set retry_count to 5 for the exporter.", 104), MN = await cap("[148] marks: the retry count went to 9", 105);
+    const pMark = await part(MO, MN, "older", "_count to 5", "the retry count went to 9", "updates");
+    await decide(pMark, "accept");
+    const [marked] = await on([MO], 5);
+    await edit(MO, "[148] marks: we set RETRY_COUNT to 5 for the exporter.");
+    const [markedFolded] = await on([MO], 5);
+    assert(marked?.id === pMark && Number(marked.place) === "[148] marks: we set retry".length + 1 && marked.holder_edited === false
+        && markedFolded?.id === pMark && Number(markedFolded.place) === Number(marked.place) && markedFolded.holder_edited === false,
+      `a part whose stored run begins with a mark the pass took in beside a letter shows on its thought, as written and through the fold (${marked?.place}, ${markedFolded?.place})`);
+
+    // Review pass 3. A text the part was judged at is not judged again (162's ob1_part_quote_place; PR 3a-1's third
+    // review found the listing saying "no longer in its text" of texts nobody had edited). The pass records a
+    // statement by its own rule, which is not the database's at every character: a Thai statement that follows a
+    // vowel sign, which this database reads as standing inside a word. Accepted, such a part stands on its unmoved
+    // thought. Then by cases no class decides. A statement and showing words that each stand inside a longer number
+    // in their own unmoved text are on the read. Each text is asked for whole words once it has moved, by its own
+    // flag: an edit of the other thought says its words are gone and leaves the part standing, and an edit of the
+    // holder takes the part off the read. For an older holder and for a newer one, whose two flags are the other way.
+    const VO = await cap("[148] ระบบนี้ดีมากแล้ว ใช้งานได้", 106), VN = await cap("[148] the system was switched off in May", 107);
+    const pThai = await part(VO, VN, "older", "มากแล้ว", "switched off in May", "updates");
+    await decide(pThai, "accept");
+    const [thaiOn] = await on([VO], 5);
+    const helperOnThai = (await one<{ at: number }>(`SELECT ob1_quote_place(lower($1::text), lower($2::text)) AS at`, ["[148] ระบบนี้ดีมากแล้ว ใช้งานได้", "มากแล้ว"])).at;
+    const NO = await cap("[148] seam: the count is 52 in the ledger", 108), NN = await cap("[148] seam: the count rose to 60 by June", 109);
+    const pInside = await part(NO, NN, "older", "the count is 5", "the count rose to 6", "updates");
+    await decide(pInside, "accept");
+    const [insideOn] = await on([NO], 5);
+    await edit(NN, "[148] seam: the count rose to 60 by June (checked)");
+    const [otherMoved] = await on([NO], 5);
+    await edit(NO, "[148] seam: the count is 52 in the ledger (checked)");
+    const holderMoved = await on([NO], 5);
+    const QO = await cap("[148] seam: the tally is 70 in the ledger", 110), QN = await cap("[148] seam: the tally fell to 31 by June", 111);
+    const pInsideN = await part(QO, QN, "newer", "the tally fell to 3", "the tally is 7", "corrects");
+    await decide(pInsideN, "accept");
+    const [newerOn] = await on([QN], 5);
+    await edit(QO, "[148] seam: the tally is 70 in the ledger (checked)");
+    const [newerOtherMoved] = await on([QN], 5);
+    await edit(QN, "[148] seam: the tally fell to 31 by June (checked)");
+    const newerHolderMoved = await on([QN], 5);
+    assert(thaiOn?.id === pThai && thaiOn.holder_edited === false && thaiOn.shown_by_in_text === true && Number(thaiOn.place) === "[148] ระบบนี้ดี".length + 1
+        && insideOn?.id === pInside && insideOn.holder_edited === false && insideOn.shown_by_in_text === true && Number(insideOn.place) === "[148] seam: ".length + 1
+        && otherMoved?.id === pInside && otherMoved.holder_edited === false && otherMoved.shown_by_in_text === false && holderMoved.length === 0
+        && newerOn?.id === pInsideN && newerOn.other_is === "older" && newerOn.holder_edited === false && newerOn.shown_by_in_text === true && Number(newerOn.place) === "[148] seam: ".length + 1
+        && newerOtherMoved?.id === pInsideN && newerOtherMoved.holder_edited === false && newerOtherMoved.shown_by_in_text === false && newerHolderMoved.length === 0,
+      `a text the part was judged at is not judged again: an accepted part whose statement the pass took after a vowel sign stands on its unmoved thought (the helper alone says ${helperOnThai} of it here), and so does one whose statement and showing words each stand inside a longer number; each text is asked for whole words once it has moved, the other thought's saying its words are gone and the holder's taking the part off the read, for an older holder and a newer (${[thaiOn?.place, insideOn?.shown_by_in_text, otherMoved?.shown_by_in_text, holderMoved.length, newerOn?.shown_by_in_text, newerOtherMoved?.shown_by_in_text, newerHolderMoved.length].join(", ")})`);
+
+    // The third code review, on the read's own terms: seven that no row held, each mutant passing the section.
+    // The folds first. Every text above is one line of single spaces. Here a statement and its showing words are
+    // stored over line breaks, and a second pair with white space at either end, on thoughts nobody edited: both
+    // parts stand, at their places in the folded text, their words in the other thought. Then both thoughts are
+    // wrapped again, a tab, line breaks and runs of spaces where single spaces and line breaks stood. 016 reads
+    // neither as moved, and the read is the same. So the holder's fold, the statement's at every run and not the
+    // first alone, the other thought's and the showing words' own each read a tab or a line break as a space, and
+    // white space at either end of a stored run as nothing.
+    const FO_TEXT = "[148] fold: The exporter ships\non Friday\nat noon, they said. The lamp is lit.";
+    const FN_TEXT = "[148] fold: it went out\non Thursday\nat ten; the lamp was put out";
+    const FO = await cap(FO_TEXT, 112), FN = await cap(FN_TEXT, 113);
+    const pFold = await part(FO, FN, "older", "The exporter ships\non Friday\nat noon", "went out\non Thursday\nat ten", "updates");
+    const pTrim = await part(FO, FN, "older", "\n The lamp is lit\t", "\tthe lamp was put out \n", "updates");
+    await decide(pFold, "accept"); await decide(pTrim, "accept");
+    const foldShape = (rows: Row[]) => rows.map((r) => `${r.id === pFold ? "fold" : r.id === pTrim ? "trim" : "another"}@${r.place}:${r.holder_edited}/${r.shown_by_in_text}/${r.total}`).join(" ");
+    const foldA = foldShape(await on([FO], 5));
+    const FO_WRAPPED = "[148] fold: The exporter\tships on\nFriday at\n\n noon, they said. The   lamp\nis lit.";
+    const FN_WRAPPED = "[148] fold: it went out on\nThursday at\tten; the lamp\nwas put   out";
+    await edit(FO, FO_WRAPPED); await edit(FN, FN_WRAPPED);
+    const wrapped = await q<{ id: string; content: string }>(`SELECT id::text AS id, content FROM thoughts WHERE id IN ($1::uuid, $2::uuid)`, [FO, FN]);
+    const foldB = foldShape(await on([FO], 5));
+    const FOLD_HELD = `fold@${"[148] fold: ".length + 1}:false/true/2 trim@${"[148] fold: the exporter ships on friday at noon, they said. ".length + 1}:false/true/2`;
+    // Review pass 7. The head of the stored showing words. FN says the lamp's words after a space, so a fold that
+    // left white space at the head of the stored run still found them there: with rtrim for btrim on the showing
+    // words the four sections that hold the cut passed (the review's mutant), and 151 admits such a run. A second
+    // pair's other thought says the same stored run straight after a bracket, where only a run trimmed at its head
+    // is found.
+    const BO = await cap("[148] fold: the lamp by the door is lit.", 130), BN = await cap("[148] fold: later (the lamp was put out) by hand", 131);
+    const pBracket = await part(BO, BN, "older", "the lamp by the door is lit", "\tthe lamp was put out \n", "updates");
+    await decide(pBracket, "accept");
+    const [bracketed] = await on([BO], 5);
+    assert(foldA === FOLD_HELD && foldB === FOLD_HELD && wrapped.find((t) => t.id === FO)?.content === FO_WRAPPED && wrapped.find((t) => t.id === FN)?.content === FN_WRAPPED
+        && bracketed?.id === pBracket && bracketed.shown_by_in_text === true && bracketed.holder_edited === false && Number(bracketed.total) === 1,
+      `a statement and showing words stored over line breaks, and a pair stored with white space at either end, stand on thoughts nobody edited, and still do once both thoughts are wrapped again with a tab, line breaks and runs of spaces: each fold reads any white space, at every run, and none at a stored run's ends, the head of the showing words among them, which a second other thought says straight after a bracket (${foldA} | ${foldB} | ${bracketed?.shown_by_in_text})`);
+
+    // The cut's tie. Three later thoughts each show one statement settled: three parts at one place, a part being
+    // one pair's judgement. Which of them the first `per` keeps is by the part's id, the order's last key, and not
+    // by the order the rows were written in. Review pass 5: they are written c2, c3, c1, in neither order of their
+    // ids. Written largest id first, the row passed with the id out of the window's order: this engine's plan hands
+    // a holder's parts over in the reverse of the order written, so they reached the window smallest first anyway.
+    // Review pass 7: nor by a key put before the id. The three shared one time of judging and one of accepting, so a
+    // window ordered by place, then when judged, then id passed the four sections that hold the cut (the review's
+    // mutant). Each has times of its own now, the smallest id judged last, and neither time's order, up or down, is
+    // the ids'.
+    const KO = await cap("[148] tie: the door is open, as the plan says", 114);
+    const KN = [await cap("[148] tie: the door was closed on Monday", 115), await cap("[148] tie: the door stayed closed on Tuesday", 116), await cap("[148] tie: the door is closed for good", 117)];
+    const TIE_WRITTEN = ["00000000-0000-4000-8000-0000000142c2", "00000000-0000-4000-8000-0000000142c3", "00000000-0000-4000-8000-0000000142c1"];
+    const TIE = [...TIE_WRITTEN].sort();
+    for (const [i, id] of TIE_WRITTEN.entries()) {
+      await db.query(`INSERT INTO settled_parts (id, older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+                      VALUES ($1::uuid, $2::uuid, $3::uuid, 'older', 'the door is open', 'closed', 'updates', '[148] a tie', 'fp-o', 'fp-n', $4::text, timestamptz '2026-10-01 00:00:00+00' + $5::int * interval '1 hour', 'accepted', timestamptz '2026-10-02 00:00:00+00' + $6::int * interval '1 hour')`, [id, KO, KN[i], JUDGE, i, (i + 2) % 3]);
+    }
+    const tieOne = await on([KO], 1), tieTwo = await on([KO], 2), tieAll = await on([KO], 5);
+    // The ids in the order of each of a part's two times, as the read gives the times back.
+    const tieBy = (at: (r: Row) => Date | string | null) => [...tieAll].sort((a, b) => ms(at(a)) - ms(at(b))).map((r) => r.id);
+    const tieJudged = tieBy((r) => r.judged_at), tieAccepted = tieBy((r) => r.accepted_at);
+    const inIdOrder = (ids: string[]) => ids.join() === TIE.join() || ids.join() === [...TIE].reverse().join();
+    assert(tieOne.length === 1 && tieOne[0].id === TIE[0] && Number(tieOne[0].total) === 3 && tieTwo.map((r) => r.id).join() === [TIE[0], TIE[1]].join()
+        && tieAll.map((r) => r.id).join() === TIE.join() && new Set(tieAll.map((r) => Number(r.place))).size === 1 && TIE_WRITTEN.join() !== TIE.join() && TIE_WRITTEN.join() !== [...TIE].reverse().join()
+        && new Set(tieAll.map((r) => ms(r.judged_at))).size === 3 && new Set(tieAll.map((r) => ms(r.accepted_at))).size === 3 && tieJudged[2] === TIE[0] && !inIdOrder(tieJudged) && !inIdOrder(tieAccepted),
+      `parts at one place are cut by their ids: of three written in neither order of their ids, each judged and accepted at a time of its own, the smallest id judged last and neither time's order the ids', a read of one keeps the smallest and a read of two the two smallest (${tieOne[0]?.id.slice(-2)}; ${tieTwo.map((r) => r.id.slice(-2)).join()}; place ${tieAll[0]?.place}; judged ${tieJudged.map((id) => id.slice(-2)).join()}; accepted ${tieAccepted.map((id) => id.slice(-2)).join()})`);
+
+    // Which words the other thought is asked for: the words that show the part, never the statement. The other
+    // thought here says the holder's statement itself, and once edited no longer says the showing words. And both
+    // texts are read whole: a statement far into its thought stands, and showing words far into the other thought
+    // are found there, past the 500 characters the row carries of it and past the 6,000 the pass reads.
+    const GO = await cap("[148] quote: the gate is shut.", 118), GN = await cap("[148] quote: the gate is shut no longer; it was opened in May", 119);
+    const pQuote = await part(GO, GN, "older", "the gate is shut", "it was opened in May", "updates");
+    await decide(pQuote, "accept");
+    const [quoteHeld] = await on([GO], 5);
+    await edit(GN, "[148] quote: the gate is shut no longer; it stood open by June");
+    const [quoteGone] = await on([GO], 5);
+    const FAR = "word ".repeat(1300);
+    const LO = await cap(`[148] far: ${FAR}the valve is open.`, 120), LN = await cap(`[148] far: ${FAR}the valve was shut in May`, 121);
+    const pFar = await part(LO, LN, "older", "the valve is open", "the valve was shut in May", "updates");
+    await decide(pFar, "accept");
+    const [far] = await on([LO], 5);
+    // Review pass 7. …and the fold's arm reads the other thought whole too. LN says its words as written, so the
+    // first arm finds them and the second never reads that text: with that arm given the text's first 6,000
+    // characters the four sections that hold the cut passed (the review's mutant), and SMD-4643 is to decide a bound
+    // on the text read. A second pair's other thought says the words as far in and, once edited, in other capitals,
+    // which only the fold finds: on a text 016 reads as unmoved (capitals alone), then on one that has moved (words
+    // more), where the arm asks for whole words. Which of the two each read is, the row asks by the read's own test.
+    const UO = await cap("[148] far, folded: the pump is on.", 132), UN = await cap(`[148] far, folded: ${FAR}the pump was switched off in May`, 133);
+    const pFarFold = await part(UO, UN, "older", "the pump is on", "the pump was switched off in May", "updates");
+    await decide(pFarFold, "accept");
+    const farOtherMoved = async () => (await one<{ moved: boolean }>(`SELECT s.newer_fingerprint IS DISTINCT FROM content_fingerprint_of(x.content) AS moved FROM settled_parts s JOIN thoughts x ON x.id = s.newer_id WHERE s.id = $1::uuid`, [pFarFold])).moved;
+    await edit(UN, `[148] far, folded: ${FAR}THE PUMP was switched OFF in May`);
+    const [farFold] = await on([UO], 5), farFoldWas = await farOtherMoved();
+    await edit(UN, `[148] far, folded: ${FAR}THE PUMP was switched OFF in May, as planned`);
+    const [farFoldMoved] = await on([UO], 5), farFoldIs = await farOtherMoved();
+    assert(quoteHeld?.id === pQuote && quoteHeld.shown_by_in_text === true && quoteGone?.id === pQuote && quoteGone.shown_by_in_text === false && quoteGone.holder_edited === false
+        && far?.id === pFar && Number(far.place) === `[148] far: ${FAR}`.length + 1 && far.shown_by_in_text === true && far.other_head.length === 500 && !far.other_head.includes("valve")
+        && farFold?.id === pFarFold && farFold.shown_by_in_text === true && farFoldWas === false && farFoldMoved?.id === pFarFold && farFoldMoved.shown_by_in_text === true && farFoldIs === true
+        && farFoldMoved.holder_edited === false && !farFoldMoved.other_head.includes("PUMP"),
+      `the other thought is asked for the words that show the part, not for the statement: one that says the statement and no longer those words reads as not holding them; and both texts are read whole, a statement ${FAR.length} characters into its thought standing and showing words as far into the other found, as written and, where that thought says them in other capitals, through the fold, on a text that has not moved and on one that has (${quoteHeld?.shown_by_in_text} -> ${quoteGone?.shown_by_in_text}; place ${far?.place}, ${far?.shown_by_in_text}; through the fold ${farFold?.shown_by_in_text}, and moved ${farFoldIs}: ${farFoldMoved?.shown_by_in_text})`);
+
+    // Review pass 5. The first character. No fixture put a statement, or the words that show it, where its thought
+    // begins, so the read's tests of a place (above 0) passed as "above 1" in every section: a thought that
+    // opens with its settled statement would have lost the part. Here the statement opens the older thought and
+    // the showing words the newer; then the newer is set in other capitals and given words more, so its text has
+    // moved, no longer holds the words as written, and the fold's arm finds them at its first character.
+    // Review pass 6: the edit changed capitals alone, which 016's fingerprint folds, so the text had not moved, and no
+    // row in any suite held the fold's arm for a text that has: a body that answered "not shown" for every moved
+    // text passed. (And of the read's three tests of a place this row holds two: the as-written arm's stands at
+    // "above 1", as pass 5's own tag says.)
+    const ZO = await cap("[148] first: the hatch is shut. The rest follows.", 124), ZN = await cap("[148] first: the hatch was opened in May, and stays so", 125);
+    const pZ = await part(ZO, ZN, "older", "[148] first: the hatch is shut", "[148] first: the hatch was opened in May", "updates");
+    await decide(pZ, "accept");
+    const [zWritten] = await on([ZO], 5);
+    await edit(ZN, "[148] FIRST: THE HATCH WAS OPENED IN MAY, and stays so, as of June");
+    const [zFolded] = await on([ZO], 5);
+    assert(zWritten?.id === pZ && Number(zWritten.place) === 1 && zWritten.shown_by_in_text === true && Number(zWritten.total) === 1
+        && zFolded?.id === pZ && Number(zFolded.place) === 1 && zFolded.shown_by_in_text === true && zFolded.holder_edited === false,
+      `a statement that opens its thought stands at place 1, and showing words that open the other thought are found there, as written and, once that thought is edited into other capitals and words more, through the fold (${zWritten?.place}/${zWritten?.shown_by_in_text} -> ${zFolded?.place}/${zFolded?.shown_by_in_text})`);
+    // Review pass 5. An end the helper does not ask beside. The header, the function's comment and two READMEs said
+    // a statement an edit ran on into a letter or digit is on no read, and named no exception: 162's helper asks
+    // nothing beside a statement's own closing parenthesis (nor an opening bracket, nor an emphasis mark), so this
+    // one still stands, its holder said edited; the same edit after a digit takes the part off the read.
+    const EO = await cap("[148] mark: the cost (est.) is high, they said.", 126), EN = await cap("[148] mark: the cost came in under plan", 127);
+    const DO = await cap("[148] digit: the count is 5, they said.", 128), DN = await cap("[148] digit: the count went past fifty", 129);
+    const pE = await part(EO, EN, "older", "the cost (est.)", "the cost came in under plan", "updates");
+    const pD = await part(DO, DN, "older", "the count is 5", "the count went past fifty", "updates");
+    await decide(pE, "accept"); await decide(pD, "accept");
+    const ended = [(await on([EO], 5)).length, (await on([DO], 5)).length];
+    await edit(EO, "[148] mark: the cost (est.)imated is high, they said."); await edit(DO, "[148] digit: the count is 52, they said.");
+    const endRows = await on([EO], 5), digitRows = await on([DO], 5);
+    assert(ended.join() === "1,1" && endRows.length === 1 && endRows[0].id === pE && endRows[0].holder_edited === true && digitRows.length === 0,
+      `a statement an edit ran on into a letter from its own closing parenthesis still stands, its holder said edited, where one run on into a digit after a digit is on no read (${ended.join()} -> ${endRows.length}/${endRows[0]?.holder_edited}, ${digitRows.length})`);
+
+    // The read's cost, held by counting calls, as [147] holds the listing's. (No row's answer shows it: three bodies
+    // that undo review pass 1's cost fixes keep every row, and kept every count of names in the source that the
+    // shape row made until review pass 4 took those out. They read the
+    // other thought before the cut, take the fingerprint once a part, or fold every thought of the brain.) Both
+    // functions are replaced by copies that count their calls and answer as the shipped ones do, declared as those
+    // are. A thought with twelve parts, three asked for: the helper once a part for the places and once a row
+    // returned for the other thought's words, and one fingerprint, the holder's. A thought with none: neither. A
+    // part whose words the other thought no longer says: the helper once more, in the arm that reads the fold, and
+    // one more fingerprint, the other thought's, taken in that arm alone.
+    const CO = await cap(`[148] cost: ${Array.from({ length: 12 }, (_, i) => `entry ${String(i + 1).padStart(2, "0")} holds;`).join(" ")}`, 122);
+    const CN = await cap("[148] cost, later: every entry was closed", 123);
+    await db.query(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+                    SELECT $1::uuid, $2::uuid, 'older', 'entry ' || lpad(g::text, 2, '0') || ' holds', 'every entry was closed', 'resolves', '[148] cost', 'fp-o', 'fp-n', $3::text,
+                           timestamptz '2026-10-01 00:00:00+00', 'accepted', timestamptz '2026-10-02 00:00:00+00'
+                      FROM generate_series(1, 12) g`, [CO, CN, JUDGE]);
+    const counts: string[] = [];
+    await db.exec(`CREATE SEQUENCE calls_148_place; CREATE SEQUENCE calls_148_print;
+      ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_shipped;
+      CREATE FUNCTION ob1_quote_place(p_text text, p_quote text) RETURNS int LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $f$ BEGIN PERFORM nextval('calls_148_place'); RETURN ob1_quote_place_shipped(p_text, p_quote); END $f$;
+      ALTER FUNCTION content_fingerprint_of(text) RENAME TO content_fingerprint_of_shipped;
+      CREATE FUNCTION content_fingerprint_of(p_content text) RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $f$ BEGIN PERFORM nextval('calls_148_print'); RETURN content_fingerprint_of_shipped(p_content); END $f$`);
+    try {
+      const counted = async (ids: string[], per: number) => {
+        await db.exec(`ALTER SEQUENCE calls_148_place RESTART; ALTER SEQUENCE calls_148_print RESTART`);
+        const rows = await on(ids, per);
+        const n = await one<{ place: string; print: string }>(`SELECT (SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM calls_148_place)::text AS place, (SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM calls_148_print)::text AS print`);
+        return `${rows.length} rows, ${n.place} places, ${n.print} fingerprints`;
+      };
+      counts.push(await counted([CO], 3));
+      counts.push(await counted([BARE], 3));
+      counts.push(await counted([GO], 5));
+    } catch (e) { counts.push(`threw: ${(e as Error).message.slice(0, 120)}`); } finally {
+      await db.exec(`DROP FUNCTION ob1_quote_place(text, text); ALTER FUNCTION ob1_quote_place_shipped(text, text) RENAME TO ob1_quote_place;
+        DROP FUNCTION content_fingerprint_of(text); ALTER FUNCTION content_fingerprint_of_shipped(text) RENAME TO content_fingerprint_of;
+        DROP SEQUENCE calls_148_place; DROP SEQUENCE calls_148_print`);
+    }
+    assert(counts.join(" | ") === "3 rows, 15 places, 1 fingerprints | 0 rows, 0 places, 0 fingerprints | 1 rows, 3 places, 2 fingerprints"
+        && (await functionsNamed("ob1_quote_place")) === 1 && (await functionsNamed("content_fingerprint_of")) === 1 && (await on([CO], 3)).length === 3,
+      `the read asks where a quote stands once a part of the thoughts asked for and once a row returned, and takes one fingerprint a holder: twelve parts and three rows, a thought with none, and a part whose words the other thought no longer says, which the fold's arm asks once more with that thought's fingerprint; the shipped functions are back (${counts.join(" | ")})`);
+
+    // A re-apply is a no-op: one function, the index as it was, the read the same.
+    const was = JSON.stringify(await on([O1, N1], 50));
+    const again = await reapply(file.slice(0, 4));
+    assert(again === file && (await functionsNamed("settled_parts_on")) === 1 && JSON.stringify(await on([O1, N1], 50)) === was
+        && (await one<{ c: number }>(`SELECT count(*)::int AS c FROM pg_indexes WHERE tablename = 'settled_parts' AND indexname = 'settled_parts_accepted_holder_idx'`)).c === 1,
+      `a re-apply is a no-op: one function, one index, the read as it was (${again})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+    // The parts go with their thoughts (151's cascade), and their lineage rows with them.
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[148]%'`);
+    await db.exec(`DELETE FROM ob1_agents WHERE label = '[148] op'`);
   }
 }
 

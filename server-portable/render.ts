@@ -2907,6 +2907,18 @@ function claimedWords(claimed: readonly ClaimedOn[] | null | undefined, more = 0
  * caller's). AGENTS.md's "Claim your work" rules, in words a client without it can follow.
  */
 const CLAIMED_KEY = "How to read a `⚠ Claimed` line: a claim whose id is in your worktree's .work-claims/, or that your task names, is yours — renew a lapsed one with the token file's lease and read the renewal's reply, unless a .ended.json or .blocked.json sits beside its token file (a subagent tells its caller instead). Any other live claim holds its work, another session's of your own key included, or this one's if it lost its token: leave that work alone and tell the user its label or claim id. Any other lapsed claim, never released, may be work paused elsewhere unless its PR merged or closed (the branch in its label; with none, ask): ask the user before starting that work. A result without the line says nothing either way: check the brain's list_claims and the ticket's branches and PRs before starting work.";
+/**
+ * fetch's title where the settled parts were not read, and the note beside it (SMD-4446 PR 3c), as the claims' and
+ * the priorities' are said. The note names the two usual lasting causes and where the cause of this read is: the
+ * value carries none, and a lock's timeout or a lost connection gets the same note (review pass 4: it named the two
+ * alone). Usual, since others last as long on a brain past the migration, each a change made by hand: the function
+ * dropped, EXECUTE taken from it or from a helper under it, a helper gone, a function of its name with other
+ * arguments in its place (review pass 7: the note said "the two lasting causes").
+ */
+const SETTLED_UNREAD_TITLE = "[settled parts not read] ";
+const SETTLED_UNREAD_COMPAT = "Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration 163 and a server role without SELECT on settled_parts are the two usual lasting causes).";
+/** Another thought's title marked where it is outside text: a related thought's (SMD-2726) and the thought that shows a settled part alike (review pass 3: one mark, where each had its own). */
+const otherMarked = <O extends { trust: string | null; title?: string }>(o: O): O => (o.trust === "ingested" && o.title !== undefined ? { ...o, title: `[ingested] ${o.title}` } : o);
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */
 const fetchedMarked = (v: FetchedThought): FetchedThought => {
   const ingested = ingestedNotice(v.metadata);
@@ -2915,8 +2927,16 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   const { priority, priorityMore, priorityNotRead, unreviewedUnchecked, ...rest } = v;
   const prio = priorityWords(priority, priorityMore ?? 0, 0, true);
   // SMD-2726: a related thought of outside text has its title marked as this one's is (review pass 1).
-  const relations = Array.isArray(v.relations) ? { relations: v.relations.map((r) => r.other.trust === "ingested" && r.other.title !== undefined ? { ...r, other: { ...r.other, title: `[ingested] ${r.other.title}` } } : r) } : {};
-  return { ...rest, ...relations, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]) } as FetchedThought;
+  const relations = Array.isArray(v.relations) ? { relations: v.relations.map((r) => ({ ...r, other: otherMarked(r.other) })) } : {};
+  // SMD-4446 PR 3c: the accepted parts standing on it, counted before its title, the last of the marks; the thought
+  // that shows each has its title marked where it is outside text, as a related thought's is, and its words, which
+  // are that thought's own characters, carry the notice before them, as an ingested thought's text does here and as
+  // the parts' listing prints them (review pass 1: they came with no word on or before them that said so).
+  const parts = Array.isArray(v.settled) ? v.settled.length + (v.settledMore ?? 0) : 0;
+  // Whether a part's words are outside text is the helper's to say, as for every other notice in this file (review
+  // pass 6: this line compared the trust for itself; the two agree today, and would part if the helper's rule widened).
+  const settled = Array.isArray(v.settled) ? { settled: v.settled.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }) } : {};
+  return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : v.settled === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(v.settled === null ? { settledNote: SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;

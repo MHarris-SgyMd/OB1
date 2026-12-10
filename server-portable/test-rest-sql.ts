@@ -504,6 +504,39 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
         && told.join(", ") === [REFUSED, REFUSED, REFUSED, "answered", REFUSED, REFUSED, REFUSED, "answered"].join(", "),
       `a page of 0, of 201 or of 1.5 rows is the schema's refusal at the parts' listing and at the proposals', through both doors, and one of 200 is answered (${asked.join(", ")}; the tools: ${told.join(", ")})`);
   }
+  // SMD-4446 PR 3c: fetch through both doors on a thought an accepted part stands on. REST's answer is the core's
+  // value: each part with its statement, the words that show it and the thought they are from. The tool's reply is
+  // that value marked, the same whether the tool renders it or this suite renders REST's. The part is this block's
+  // own, on the first two seeded thoughts, and is removed after, so the parts the other rows count are as seeded.
+  {
+    // Review pass 5: the part is recorded and accepted inside the try, and only an answer that says `recorded` is
+    // taken. The store answers `stands`, with that part's id, where a part of the same statement already stands on
+    // the pair: the block would have accepted that part, shown it and deleted it after, with the row printing a pass.
+    let partId: string | null = null;
+    try {
+      const [{ r }] = await sql`SELECT record_settled_part(${ids[0]}::uuid, ${ids[1]}::uuid, 'older', 'first thought', 'second thought', 'updates', 'a part for fetch', 'consolidate:third+writer@p4d6',
+          (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[0]}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[1]}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+      const recorded = r as { action?: string; id?: string };
+      if (recorded.action !== "recorded" || !recorded.id) throw new Error(`the block's own part was not recorded: ${JSON.stringify(recorded)}`);
+      partId = recorded.id;
+      const [{ d }] = await sql`SELECT review_settled_part(${partId}::uuid, 'accept', 'seeded', ${{ name: "rest-reviewer", via: "test" }}::jsonb) AS d`;
+      const fr = await rest("GET", `/v1/thoughts/${ids[0]}`), fm = await mcp("fetch", { id: ids[0] });
+      const out = rendered((v) => say.renderFetch(ok(v as never)), fr.body);
+      const settled = fr.body.settled as { id: string; group: string; word: string; statement: string; shownBy: string; otherIs: string; by: { id: string; title: string; supersededBy: string | null }; acceptedAt: string | null; editedSince: boolean; shownByInText: boolean }[] | undefined;
+      const bare = await rest("GET", `/v1/thoughts/${ids[2]}`);
+      assert((d as { ok?: boolean }).ok === true && fr.status === 200 && settled?.length === 1 && settled[0].id === partId && settled[0].statement === "first thought" && settled[0].shownBy === "second thought"
+          && settled[0].group === "done_or_settled" && settled[0].word === "updates" && settled[0].otherIs === "newer" && settled[0].by.id === ids[1] && settled[0].by.title.endsWith(" - beta: the second thought through REST")
+          && typeof settled[0].acceptedAt === "string" && settled[0].editedSince === false && settled[0].shownByInText === true && !String(fr.body.title).includes("settled")
+          && out.content[0].text === fm.text && same(out.structuredContent, fm.sc) && String((fm.sc as { title?: string } | undefined)?.title).startsWith("[settled in part: 1] ")
+          && bare.status === 200 && !("settled" in bare.body),
+        `fetch on a thought an accepted part stands on: REST's value gives the part whole, its statement, the words that show it and the thought they are from; the tool's reply is that value with its title marked, the same rendered here from REST's answer; a thought with no part carries no such field (${fr.status}; ${JSON.stringify(settled?.[0])?.slice(0, 150)}; ${String((fm.sc as { title?: string } | undefined)?.title).slice(0, 40)})`);
+    } catch (e) {
+      // Review pass 3: a throw here is this row's failure, not the suite's end (the try had a finally and no catch).
+      assert(false, `fetch on a thought an accepted part stands on ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
+    } finally {
+      if (partId !== null) await sql`DELETE FROM settled_parts WHERE id = ${partId}::uuid`;
+    }
+  }
   // A limit is a whole number of thoughts, 1 to 1000: 0, -1, 1.5 and 1001 are the schema's refusal, not an empty page (review pass 1).
   // A `days` past a thousand years is the schema's refusal (review pass 2: a larger one put `since` past timestamptz's
   // range, a 500); below the schema, the store keeps such a cast error from reading as the cursor's (test-store-sql [4b]).
@@ -4141,11 +4174,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     assert(marked.rest.every((r) => days(on(r, STALE)?.unreviewed) === 75 && (on(r, STALE)?.unreviewed as { findingId?: string }).findingId === found.id && days(on(r, MIRROR)?.unreviewed) === "none"
         && days(r?.priority?.find((p) => p.self)?.unreviewed) === 70),
       `every read's REST answer marks the stale ticket stated 75 days ago (the newer statement's, not the 90), with its finding; board-sync's ticket not, a pending disagreement on it no mark; the note's own 70 (${marked.rest.map((r) => `${days(on(r, STALE)?.unreviewed)}/${days(on(r, MIRROR)?.unreviewed)}/${days(r?.priority?.find((p) => p.self)?.unreviewed)}`).join(" ")})`);
-    // SMD-4446 PR 3a-2, review pass 7 (its parity run). The pattern for "board-sync's ticket carries no mark" stops
-    // at its line's end. It ran to the next `;`, which can stand in the next result: search_thoughts' results all tie
-    // under the stub embedding and Postgres gives ties in no order, so whenever the result listed after the note
-    // opened on a label that ends "unreviewed" (this section's own inheritance note does) the row failed, with no
-    // code at fault.
+    // The mirrored ticket's own segment, to its semicolon or its line's end. The pattern ran on past the line (SMD-4446
+    // PR 3c-1, the second merge of main): on the search page it reached the next result's Priority line, and whether
+    // that one says "unreviewed" before a semicolon follows which thought ranks second among the equal matches.
     assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;\\n]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))

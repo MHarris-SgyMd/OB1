@@ -8177,6 +8177,172 @@ console.log("\n[20cy] Migration 162: onto a populated brain at the file before i
   await sql.close();
 }
 
+console.log("\n[20cz] Migration 163: onto a populated brain at the file before it — refused by name without 151's settled_parts, no read and no index made; then applied: the parts standing are kept as they are and the read gives the accepted one that stands on its thought, in its text's order with the other thought of its pair, and not the pending one; the index is there, valid, on the holder for accepted rows; a role that reads the parts and the thoughts reads them, and one without the parts is refused by that table; a re-apply is a no-op (SMD-4446 PR 3c)");
+{
+  const the163 = MIGRATIONS.find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the163.slice(0, 3);
+  // Review pass 3: the refusal names the listing's file too, and that number was text here. Read from the tree, a
+  // renumber that renames the files and misses the migration's message fails the row below.
+  const NEEDS = `migration ${NUM} needs 016, 151 and ${MIGRATIONS.find((f) => /^\d{3}_parts_listing\.sql$/.test(f))!.slice(0, 3)}`;
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the163 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
+  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const KEY = "consolidate:stub+writer@p4d6";
+  const part = async (o: string, n: string, statement: string, shown: string) =>
+    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(o)}, ${await fp(n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  const SIG = "settled_parts_on(uuid[], int)";
+  const made = async () => { const [r] = await sql`SELECT to_regprocedure(${SIG}) IS NOT NULL AS f, to_regclass('settled_parts_accepted_holder_idx') IS NOT NULL AS i`; return `${r.f}/${r.i}`; };
+  const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at, reviewed_at::text AS reviewed_at FROM settled_parts ORDER BY id`);
+  const apply163 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the163 }).then(() => "applied", (e: Error) => e.message);
+
+  // A brain at the file before it: a pair with three parts, two of them accepted and one pending.
+  const O = await thought("upgrade 163: the count stands at 40; the review is open; the rota is Ana's");
+  const N = await thought("upgrade 163: the count is 52 now; the review closed; the rota went to Cy");
+  const second = await part(O, N, "the review is open", "the review closed");
+  const first = await part(O, N, "the count stands at 40", "the count is 52 now");
+  const undecided = await part(O, N, "the rota is Ana's", "the rota went to Cy");
+  await sql`SELECT review_settled_part(${second}::uuid, 'accept')`;
+  await sql`SELECT review_settled_part(${first}::uuid, 'accept')`;
+  const before = await parts();
+
+  // Without 151's settled_parts the file is refused by name: the table, and the seven of its columns the guard
+  // names (half of those the read takes; none can be missing apart from its table on a schema the migrations make,
+  // review pass 1). Nothing is made: no function and no index.
+  await sql`ALTER TABLE settled_parts RENAME TO settled_parts_away`;
+  const without = await apply163();
+  const madeWithout = await made();
+  await sql`ALTER TABLE settled_parts_away RENAME TO settled_parts`;
+  // Without 162's ob1_quote_place, which the read asks where a text says a quote (review pass 1), by that name alone.
+  await sql`ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_away`;
+  const withoutPlace = await apply163();
+  const madeWithoutPlace = await made();
+  await sql`ALTER FUNCTION ob1_quote_place_away(text, text) RENAME TO ob1_quote_place`;
+  // …and without 162's ob1_part_quote_place, which places a part's quote since review pass 3, by that name.
+  await sql`ALTER FUNCTION ob1_part_quote_place(text, text, boolean) RENAME TO ob1_part_quote_place_away`;
+  const withoutPartPlace = await apply163();
+  const madeWithoutPartPlace = await made();
+  await sql`ALTER FUNCTION ob1_part_quote_place_away(text, text, boolean) RENAME TO ob1_part_quote_place`;
+  assert(without === `${NEEDS}; this schema lacks settled_parts, settled_parts.holder, settled_parts.holder_id, settled_parts.word_group, settled_parts.older_fingerprint, settled_parts.newer_fingerprint, settled_parts.judged_at, settled_parts.reviewed_at`
+         && madeWithout === "false/false" && withoutPlace === `${NEEDS}; this schema lacks ob1_quote_place(text, text)` && madeWithoutPlace === "false/false"
+         && withoutPartPlace === `${NEEDS}; this schema lacks ob1_part_quote_place(text, text, boolean)` && madeWithoutPartPlace === "false/false",
+    `without 151's settled_parts the file is refused by name, the table and its seven columns, and without either of 162's two helpers by that one's name; none makes the read or its index (${without}; ${withoutPlace}; ${withoutPartPlace}; ${madeWithout}, ${madeWithoutPlace}, ${madeWithoutPartPlace})`);
+  // Review pass 7. …and without 016's content_fingerprint_of, by which the read says a text has moved, and without
+  // thoughts.metadata, where it reads the other thought's trust: the guard's first name and its last. No leg took
+  // either away, though [7]'s comment cites this section for 016, and a guard that asked for neither passed the four
+  // sections that hold the cut (the review's two mutants). Both are taken at once, so the refusal names the two in
+  // the guard's order.
+  // A rename moves no row, and what the catalog ties to either (an index, a view, a default) follows it by id;
+  // nothing that names one in a body is called meanwhile.
+  await sql`ALTER FUNCTION content_fingerprint_of(text) RENAME TO content_fingerprint_of_away`;
+  await sql`ALTER TABLE thoughts RENAME COLUMN metadata TO metadata_away`;
+  const withoutRule = await apply163();
+  const madeWithoutRule = await made();
+  await sql`ALTER TABLE thoughts RENAME COLUMN metadata_away TO metadata`;
+  await sql`ALTER FUNCTION content_fingerprint_of_away(text) RENAME TO content_fingerprint_of`;
+  assert(withoutRule === `${NEEDS}; this schema lacks content_fingerprint_of(text), thoughts.metadata` && madeWithoutRule === "false/false" && (await parts()) === before,
+    `without 016's content_fingerprint_of and without thoughts.metadata the file is refused naming both, the function first; the read and its index are not made, and the parts are as they were (${withoutRule}; ${madeWithoutRule})`);
+
+  const applied = await apply163();
+  type On = { holder_id: string; id: string; statement: string; other_is: string; other_id: string; other_head: string; holder_edited: boolean; shown_by_in_text: boolean; place: number; total: number };
+  const on = async (ids: string[]) => (await sql`SELECT holder_id::text AS holder_id, id::text AS id, statement, other_is, other_id::text AS other_id, other_head, holder_edited, shown_by_in_text, place, total
+                                                    FROM settled_parts_on(${sql.array(ids, "UUID")}::uuid[], 10)`) as On[];
+  const mine = await on([O, N]);
+  const index = (await sql`SELECT i.indisvalid AS valid, i.indisready AS ready, pg_get_indexdef(i.indexrelid) AS def FROM pg_index i WHERE i.indexrelid = to_regclass('settled_parts_accepted_holder_idx')`)[0] as { valid: boolean; ready: boolean; def: string } | undefined;
+  assert(applied === "applied" && (await made()) === "true/true" && (await parts()) === before
+         && mine.length === 2 && mine[0].id === first && mine[1].id === second && mine.every((r) => r.holder_id === O && r.other_is === "newer" && r.other_id === N && Number(r.total) === 2 && !r.holder_edited && r.shown_by_in_text)
+         && Number(mine[0].place) === "upgrade 163: ".length + 1 && mine[0].other_head === "upgrade 163: the count is 52 now; the review closed; the rota went to Cy" && !mine.some((r) => r.id === undecided),
+    `applied, the parts standing are as they were, and the read gives the two accepted ones on their thought, in the order its text says them and not the order they were accepted in, each with the other thought of its pair; the pending one is on no read (${applied}; ${mine.length} of ${mine[0]?.total}; ${mine.map((r) => r.place).join(", ")})`);
+  assert(index !== undefined && index.valid === true && index.ready === true && /ON public\.settled_parts USING btree \(holder_id\) WHERE \(status = 'accepted'::text\)$/.test(index.def),
+    `the read's index is there, valid and ready, on the holder for accepted rows (${index?.def})`);
+
+  // Who reads: a role holding SELECT on the parts and the thoughts reads them; one without the parts is refused by
+  // that table, and one without the thoughts by that one.
+  const READER = "ob1_upgrade_163_reader", NO_PARTS = "ob1_upgrade_163_no_parts", NO_THOUGHTS = "ob1_upgrade_163_no_thoughts";
+  await sql.unsafe(`CREATE ROLE ${READER} NOLOGIN; CREATE ROLE ${NO_PARTS} NOLOGIN; CREATE ROLE ${NO_THOUGHTS} NOLOGIN;
+                    GRANT SELECT ON settled_parts, thoughts TO ${READER}; GRANT SELECT ON thoughts TO ${NO_PARTS}; GRANT SELECT ON settled_parts TO ${NO_THOUGHTS}`);
+  const as = async (role: string) => {
+    try {
+      return await sql.begin(async (tx: SQL) => { await tx.unsafe(`SET LOCAL ROLE ${role}`); return `read ${((await tx.unsafe(`SELECT id FROM settled_parts_on(ARRAY['${O}']::uuid[])`)) as unknown[]).length}`; });
+    } catch (e) { return `${String((e as { errno?: unknown }).errno ?? "?")}: ${(e as Error).message}`; }
+  };
+  const asReader = await as(READER), asNoParts = await as(NO_PARTS), asNoThoughts = await as(NO_THOUGHTS);
+  for (const role of [READER, NO_PARTS, NO_THOUGHTS]) await sql.unsafe(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+  assert(asReader === "read 2" && asNoParts === "42501: permission denied for table settled_parts" && asNoThoughts === "42501: permission denied for table thoughts",
+    `a role that reads the parts and the thoughts reads the two; one without the parts is refused by that table, and one without the thoughts by that one (${asReader}; ${asNoParts}; ${asNoThoughts})`);
+
+  // A re-apply is a no-op: the parts, the index and the read as they were.
+  const again = await apply163();
+  assert(again === "applied" && (await parts()) === before && (await made()) === "true/true" && JSON.stringify(await on([O, N])) === JSON.stringify(mine),
+    `applied again is a no-op: the parts, the index and the read as they were (${again})`);
+
+  // Review pass 3. A text the part was judged at is not judged again. On this database a vowel sign is a letter,
+  // which it is not to the pass: the helper does not find the run the pass records after one in the text it came
+  // from (what it says is in the message, and no part of the row: the classes are the locale's). Accepted, the
+  // part stands on its unmoved thought all the same, and is asked again, by the helper, once the text is edited.
+  const { evidenceIn, ownWords } = await import("../server-portable/consolidate.ts");
+  const THAI = "upgrade 163: ระบบนี้ดีมากแล้ว ใช้งานได้", TYPED = "มากแล้ว";
+  const run = evidenceIn(TYPED, THAI) ? ownWords(TYPED, THAI) : null;
+  const TO = await thought(THAI), TN = await thought("upgrade 163: the system was switched off in May");
+  const seamPart = await part(TO, TN, run ?? TYPED, "switched off in May");
+  await sql`SELECT review_settled_part(${seamPart}::uuid, 'accept')`;
+  const helper = Number((await sql`SELECT ob1_quote_place(lower(${THAI}::text), lower(${run ?? TYPED}::text)) AS at`)[0].at);
+  const seamOn = (await on([TO])).find((r) => r.id === seamPart);
+  await sql`UPDATE thoughts SET content = content || ' (checked)' WHERE id = ${TO}::uuid`;
+  const seamAfter = (await on([TO])).find((r) => r.id === seamPart);
+  const ctype163 = String((await sql`SELECT datctype FROM pg_database WHERE datname = current_database()`)[0].datctype);
+  assert(run === TYPED && seamOn !== undefined && seamOn.holder_edited === false && Number(seamOn.place) === [...THAI.slice(0, THAI.indexOf(TYPED))].length + 1
+         && (seamAfter !== undefined) === (helper > 0) && (seamAfter === undefined || seamAfter.holder_edited === true),
+    `a text the part was judged at is not judged again on this database (${ctype163}): an accepted part whose statement the pass took after a vowel sign stands on its unmoved thought, where the helper alone says ${helper}; once the text is edited the helper is asked, and the part ${seamAfter === undefined ? "is on no read" : "still stands"} (place ${seamOn?.place})`);
+
+  const partsAfterSeam = await parts();
+  // Review pass 4. A read goes to its holders by their keys, whatever the planner expects of the parts' table.
+  // Asked as IN (SELECT …), the one plan the function keeps was a hash semi-join over every thought of a brain this
+  // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
+  // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
+  // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
+  // and none for a page of ten. Here and not in test-schema: PGlite plans with enable_seqscan off. Rolled back.
+  let planRead = "the seeded transaction did not run";
+  try {
+    await sql.begin(async (tx: SQL) => {
+      await tx.unsafe(`INSERT INTO thoughts (id, content, content_fingerprint)
+        SELECT t.id, t.c, content_fingerprint_of(t.c)
+          FROM (SELECT g, ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid AS id,
+                       rpad('upgrade 163, plan ' || g || ': ' || (SELECT string_agg('claim ' || g || '-' || j || ' stands for now. ', '' ORDER BY j) FROM generate_series(1, 20) j),
+                            1100, 'some filler words stand here and there ') AS c
+                  FROM generate_series(1, 600) g) t
+         ORDER BY md5(t.g::text)`);
+      await tx.unsafe(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at, status, reviewed_at)
+        SELECT o.id, w.id, 'older', 'claim ' || g || '-' || j || ' stands for now', 'claim ' || (g + 1) || '-1 stands for now', 'updates', 'made up for the plan',
+               o.content_fingerprint, w.content_fingerprint, '${KEY}', timestamptz '2026-10-01 00:00:00+00' + make_interval(secs => g * 100 + j), 'accepted', timestamptz '2026-10-02 00:00:00+00'
+          FROM generate_series(1, 599, 2) g
+          JOIN thoughts o ON o.id = ('00000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid
+          JOIN thoughts w ON w.id = ('00000000-0000-4000-8000-' || lpad((g + 1)::text, 12, '0'))::uuid
+         CROSS JOIN generate_series(1, 5) j
+         ORDER BY md5(g::text || ':' || j::text)`);
+      await tx.unsafe(`ANALYZE thoughts`);
+      await tx.unsafe(`ANALYZE settled_parts`);
+      const scansSoFar = async () => Number(((await tx.unsafe(`SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = 'thoughts'`)) as { seq_scan: string | number }[])[0]?.seq_scan ?? -1);
+      const holderOf = (g: number) => `'00000000-0000-4000-8000-${String(g).padStart(12, "0")}'`;
+      const start = await scansSoFar();
+      const one = ((await tx.unsafe(`SELECT id FROM settled_parts_on(ARRAY[${holderOf(3)}]::uuid[], 20)`)) as unknown[]).length;
+      const afterOne = await scansSoFar();
+      const page = ((await tx.unsafe(`SELECT id FROM settled_parts_on(ARRAY[${[1, 3, 5, 7, 9, 11, 13, 15, 17, 19].map(holderOf).join(", ")}]::uuid[], 3)`)) as unknown[]).length;
+      const afterPage = await scansSoFar();
+      const heap = Number(((await tx.unsafe(`SELECT relpages FROM pg_class WHERE relname = 'thoughts'`)) as { relpages: number }[])[0].relpages);
+      planRead = `${one} rows and ${afterOne - start} scans for one holder; ${page} rows and ${afterPage - afterOne} scans for a page of ten; a heap of ${heap} pages`;
+      throw new Error("rolled back on purpose");
+    });
+  } catch (e) {
+    if ((e as Error).message !== "rolled back on purpose") planRead = `it threw: ${(e as Error).message.slice(0, 160)}`;
+  }
+  assert(/^5 rows and 0 scans for one holder; 30 rows and 0 scans for a page of ten; a heap of \d{2,} pages$/.test(planRead) && (await parts()) === partsAfterSeam,
+    `a read goes to its holders by their keys: on a brain of 600 thoughts with five accepted parts on every other one, the read starts no sequential scan of thoughts for one holder or for a page of ten, and the seeding is rolled back (${planRead})`);
+
+  await sql.close();
+}
+
 console.log("\n[21] test-support's schema reset leaves nothing of Daemonic Brain's in public — every table, function and type a migration creates is on its drop lists (SMD-1749)");
 {
   // The reset drops a hand-kept list, and a name a migration added without a

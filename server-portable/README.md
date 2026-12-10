@@ -894,8 +894,8 @@ whole-thought proposal on the same pair is named, one the pass itself settled
 as the pass's, with the settle's note. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
-`status` and `judge_key`, with a cursor of its own. Nothing decides a part
-through a surface yet.
+`status` and `judge_key`, with a cursor of its own. Nothing decides a part through a surface yet.
+An accepted part shows on its thought when it is fetched ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
 where each is shown; `none pending` when there is none, `no table — migration
@@ -1153,6 +1153,69 @@ thread's edges (origin `thread`, 120) are the thread read's and fetch's `threads
 
 The reads need SELECT on `thought_facets` and `derivations`, which the capture group holds. A role without either
 gives `relations: null` on the reads, and faults the `relations` operation, the error naming the table.
+
+## Settled parts on a thought (SMD-4446)
+
+A settled part is a statement in one thought that the other thought of a pair shows no longer holds, or is done
+(migration 151; `list_settled_parts` lists them). Once a reviewer accepts one, **`fetch` shows it on the thought that
+holds the statement** (PR 3c-1), through migration 163's `settled_parts_on` and the one read every surface makes
+(`parts-on.ts`). The accept supersedes and demotes nothing, and nothing ranks by a part. A thought that another
+supersedes whole shows its parts all the same, and `fetch` does not name what supersedes it (SMD-4686).
+
+- **`settled`** rides only where the thought holds one: the first 20 parts in the order its text says them, with
+  `settledMore` for the rest. No tool lists the rest of one thought's parts yet (SMD-4685).
+  - **Each part** carries its id; its `group` (`no_longer_holds` or `done_or_settled`; null for a group this server
+    doesn't know) and the writer's `word`; `statement`, the thought's own words; `shownBy`, the words that show it;
+    and `by`, the thought they are from: its id, title, `trust`, time and `supersededBy`. Over MCP an outside text's
+    title is marked `[ingested]` and its words stand under the ingested notice, as its own text does when it is
+    fetched (review pass 1). REST's answer gives the title and the words as they are, with `by.trust`.
+  - **`otherIs`** says whether that thought is the older or the newer of the pair. **`acceptedAt`** is when a
+    reviewer accepted the part.
+  - **`editedSince`** says the thought's text has moved since the part was judged, with the statement still in it.
+    **`shownByInText`** says whether the other thought still holds the words that show it.
+- **A part stands on its thought** while the text says the statement, both read as the part's identity reads a
+  statement: case and white space folded. A text unmoved since the part was judged is not judged again; one that has
+  moved is asked for whole words, with no letter or digit on either side of the statement. A statement
+  edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
+  continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
+  (SMD-4638); so is one run on from an end of its own that is an emphasis mark, an opening bracket or a closing
+  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"; SMD-4529). A pending,
+  stale or rejected part never is.
+  - **Standing is read from the words at each fetch.** A statement that left the text and is in it again is shown
+    settled again, by the judgement made before it left. Nothing retires an accepted part when its text moves:
+    migration 151's open question, for the surface that decides a part. Nor is a part read against another: one
+    whose showing words a later accept settled in their own thought still shows, every flag clean, a second case
+    of that question.
+  - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
+    letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
+    (PR 3a-1's review pass 2). Two runs the pass can take were found by no read, though their thought never moved
+    (SMD-4623), and a third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged
+    is not judged again now, so each is found there. SMD-4529 replaces the search that stores them.
+  - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
+- **Over MCP the title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A
+  part is one pair's judgement: a statement that several thoughts each show settled counts once for each. The text
+  is the thought's own. REST's title is unmarked: `settled` and `settledMore` say it there.
+- **`settled: null`** says the parts couldn't be read: the log says why, and the fetch goes on. Over MCP the title
+  then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause; REST's answer
+  carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 163's own bound, as 098's):
+  past that it is not read.
+- **The pages carry none yet.** `search_thoughts`, `search_thoughts_keyword` and `list_thoughts` follow (PR 3c-2).
+
+The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
+the first, or a brain before 163, gives `settled: null`. The store asks the catalog for both before it reads, and
+remembers for a minute that it could read: a read the catalog rules out sends no statement to fail (review pass 4).
+It asks for the function by its name, so a brain whose later migration widened the read is still read; a read it
+rules out is the store's answer, not a fault of the store's operation; and it asks the catalog again only where
+a statement's failure may say its answer has changed, a function not there or a privilege refused (review pass 5),
+and once for the same failure: where the catalog still says the read can be made, as with EXECUTE revoked on the
+function or a helper of it gone, that failure does not ask it again within the minute (review pass 6). So a
+statement can still go out to fail, each with an ERROR line in the Postgres log: once where the brain changed
+under a store that remembered it could read; at every fetch while the catalog cannot name the cause, with one
+question a minute; and until the remembered minute ends where the cause changed under the same failure and the
+catalog could name it by now, as when a namesake of other arguments is dropped after the function, or the table's
+grant is taken after EXECUTE (review pass 7: this paragraph said neither state sends a statement to fail at every
+fetch). The fetch carries `settled: null` throughout. The grant it asks after is the table's own `SELECT`; a role
+granted the read's columns alone, by hand, is answered as ungranted.
 
 ## Worker-queue write actions
 
