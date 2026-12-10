@@ -58,8 +58,8 @@ export type ClosedInfo = { status: string | null; statusType: string };
 export type Revived = { lapsedAt: string | null; others: HeldBy[]; unreadable: boolean; more: number };
 
 /**
- * One reply from a claim operation, mapped from the REST core's status and body to the cases CLAUDE.md's "Claim your
- * work" step 4 acts on. The orchestrator (cut 2c-3) turns each into an action; this cut only names them.
+ * One reply from a claim operation, mapped from the REST core's status and body to the cases the claim rule's
+ * reference acts on (docs/work-claims.md, "Reply codes"). The orchestrator (cut 2c-3) turns each into an action; this cut only names them.
  */
 export type ClaimReply =
   /** A new claim: keep the token. `ticketClosed` is set when the ticket was already closed — the brain still minted the token, so the runner keeps it and releases the claim at once (docs step 3). */

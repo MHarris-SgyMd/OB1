@@ -14596,7 +14596,17 @@ const CLAIM_CODE = /"([A-Z][A-Z0-9_]+)"/g;
 function claimCodes(ts: string): string[] {
   const codes = new Set<string>();
   for (const m of ts.matchAll(/^export type \w+Code\s*=\s*([^;]+);/gm)) for (const c of m[1].matchAll(CLAIM_CODE)) codes.add(c[1]);
-  for (const m of ts.matchAll(/Outcome<(?:[^<>,]|<[^<>]*>)+,\s*((?:"[A-Z][A-Z0-9_]+"\s*\|?\s*)+)>/g)) for (const c of m[1].matchAll(CLAIM_CODE)) codes.add(c[1]);
+  // Every code anywhere inside an `Outcome<…>`, its brackets balanced (review pass 3: a pattern for its arguments missed
+  // a code beside a type name, `Outcome<R, ClaimWorkCode | "NEW">`, and a first argument nested two deep).
+  for (const m of ts.matchAll(/\bOutcome</g)) {
+    let depth = 0;
+    let end = m.index + "Outcome".length;
+    for (; end < ts.length; end++) {
+      if (ts[end] === "<") depth++;
+      else if (ts[end] === ">" && ts[end - 1] !== "=" && --depth === 0) break;
+    }
+    for (const c of ts.slice(m.index, end).matchAll(CLAIM_CODE)) codes.add(c[1]);
+  }
   return [...codes].sort();
 }
 /** The codes with no heading of their own in the reference: a heading line holding the code alone, in backticks. */
@@ -14607,9 +14617,10 @@ function claimCodesUncovered(codes: string[], reference: string): string[] {
 function checkClaimRule() {
   // The readers, against probes: were one blind, the tree would pass for clean.
   const ts = 'export type ACode = "X_ONE" | "X_TWO";\nexport type BCode = "X_TWO";\nexport async function f(): Promise<Outcome<R, "X_THREE">> {}\ntype NotACode = "X_FOUR";\n'
-    + 'export type CCode =\n  | "X_FIVE"\n  | "X_6";\nexport async function g(): Promise<Outcome<Page<Row>, "X_SEVEN">> {}\n';
+    + 'export type CCode =\n  | "X_FIVE"\n  | "X_6";\nexport async function g(): Promise<Outcome<Page<Row>, "X_SEVEN">> {}\n'
+    + 'export async function h(): Promise<Outcome<Page<Row<X>>, BCode | "X_EIGHT">> { const k = "X_NINE"; }\n';
   const read = JSON.stringify(claimCodes(ts));
-  if (read !== JSON.stringify(["X_6", "X_FIVE", "X_ONE", "X_SEVEN", "X_THREE", "X_TWO"])) fail(SELF, `check 62 no longer reads a claim tool's codes as written — one line or several, a digit, a generic first argument (read ${read}) (SMD-5061)`);
+  if (read !== JSON.stringify(["X_6", "X_EIGHT", "X_FIVE", "X_ONE", "X_SEVEN", "X_THREE", "X_TWO"])) fail(SELF, `check 62 no longer reads a claim tool's codes as written — one line or several, a digit, a generic first argument at any depth, a code beside a type name, and nothing past the Outcome's close (read ${read}) (SMD-5061)`);
   const ref = "## Reply codes\n### `X_ONE`\ntext naming `X_TWO`\n### `X_THREE` and more\n### `X_6`\n";
   if (JSON.stringify(claimCodesUncovered(["X_ONE", "X_TWO", "X_THREE", "X_6"], ref)) !== JSON.stringify(["X_TWO", "X_THREE"])) fail(SELF, `check 62 no longer finds a code with no heading of its own (SMD-5061)`);
   const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
