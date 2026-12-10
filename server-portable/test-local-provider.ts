@@ -113,7 +113,6 @@ process.env.OB1_METADATA_MODEL = META_MODEL;
 process.env.MCP_ACCESS_KEY = "local-key";
 delete process.env.OPENROUTER_API_KEY;
 delete process.env.OB1_LLM_API_KEY;
-delete process.env.SUPABASE_URL;
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 const worker = await mcpUnderTest();

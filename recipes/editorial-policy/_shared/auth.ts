@@ -84,9 +84,10 @@
  * supabase/functions/, one level under which every function sits, and
  * `_shared/` beside it is the one place a shared module can live — so a
  * byte-for-byte copy of this file sits in every directory that holds a
- * function directory: recipes/editorial-policy/_shared/, integrations/_shared/
- * and integrations/consolidation-workers/_shared/ (extensions/_shared/ went
- * with the extension servers — SMD-2311, SMD-3747 — recipes/_shared/ with
+ * function directory: recipes/editorial-policy/_shared/ and integrations/_shared/
+ * (extensions/_shared/ went with the extension servers — SMD-2311, SMD-3747 —
+ * integrations/consolidation-workers/_shared/ with the consolidation workers —
+ * SMD-3319 — recipes/_shared/ with
  * ob-graph and work-operating-model-activation — SMD-2920 — and the cost
  * recipe's examples/_shared/ with that recipe — SMD-1800).
  * `bun run sync-auth` in integrations/ rewrites them all from this file;

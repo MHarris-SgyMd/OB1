@@ -260,7 +260,8 @@ function loadEnv() {
     if (!env[k]) missing.push(k);
   }
   // Need at least one LLM provider key. Prefer OpenRouter to match the
-  // multi-provider pattern in entity-extraction-worker (and so a single
+  // multi-provider pattern of the vendored entity-extraction worker, retired
+  // with SMD-3319 (and so a single
   // OPENROUTER_API_KEY can serve every recipe in OB1).
   const hasOpenrouter = Boolean(env.OPENROUTER_API_KEY);
   const hasAnthropic = Boolean(env.ANTHROPIC_API_KEY);
@@ -480,7 +481,7 @@ function backoffDelayMs(attempt) {
 
 async function callAnthropicOnce(env, model, system, userMsg, maxTokens) {
   // Provider router. OpenRouter takes priority when both keys are set
-  // (matches entity-extraction-worker preference order). The shared
+  // (the retired entity-extraction worker's preference order). The shared
   // retry policy in callAnthropic treats 429 + 5xx as retryable for
   // both providers, which their public docs confirm.
   if (env.LLM_PROVIDER === "openrouter") {

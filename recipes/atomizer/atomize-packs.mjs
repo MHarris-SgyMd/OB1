@@ -34,7 +34,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { atomizeText } from "./lib/atomize-text.mjs";
+import { atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/entity-resolver.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run

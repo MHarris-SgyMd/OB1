@@ -3,6 +3,13 @@
 # Built from the repo root (compose: orchestration-runner), like the server and
 # the migrator; the root .dockerignore lets in what is copied here.
 FROM oven/bun:1.4.3-alpine
+# Bun with auto-install off, as the server's image has it and for its reason
+# (SMD-4872; check 60): this image has no `bun install`, so Bun would fetch from
+# npm any package a module here came to import. It reaches the runner, the
+# ingester and reembed, which get the runner's environment; an emitter gets
+# one of its own, where runner.ts sets the same (EMITTER_ENV). The build's
+# steps below run under it too.
+ENV BUN_OPTIONS=--no-install
 # su-exec runs each step as its own user. A pipeline's emitter runs as a uid of
 # its own (runner.ts emitterUid, no passwd entry needed), which owns nothing and
 # cannot read the runner's or the ingester's environment (a process's

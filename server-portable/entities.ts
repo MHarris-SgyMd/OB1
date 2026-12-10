@@ -9,7 +9,8 @@
  * measured, and a harness that prompts differently from the worker measures
  * nothing about the worker.
  *
- * The prompt is adapted from integrations/entity-extraction-worker, keeping its
+ * The prompt is adapted from the vendored entity-extraction worker's (retired,
+ * SMD-3319), keeping its
  * two good ideas — the untrusted-content delimiter with escaped close tags, and
  * the injection instruction — and changing what Daemonic Brain's schema needs:
  * an `aliases` field the model may fill (recorded, never used to resolve; see

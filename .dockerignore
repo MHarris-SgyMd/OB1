@@ -116,16 +116,13 @@ db/*.ts
 !recipes/x-twitter-import/import-x-twitter.mjs
 # The authorization server's proof of concept (evals/auth/Dockerfile, SMD-2285)
 # builds from this root too, so its image holds the deploy's modules beside its
-# own (deploy/ is in the context already).
+# own (deploy/ is in the context already): the five its containers run, and
+# not the four that run only on the host, from evals/eval-auth.ts (SMD-4628).
 !evals/auth/better-auth.ts
 !evals/auth/cimd.ts
-!evals/auth/fetch-guard-probes.ts
-!evals/auth/flows.ts
 !evals/auth/policy.ts
 !evals/auth/proxy.ts
 !evals/auth/resources.ts
-!evals/auth/sdk-client.ts
-!evals/auth/stack.ts
 !evals/auth/package.json
 !evals/auth/bun.lock
 db/*.sh
