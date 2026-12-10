@@ -183,7 +183,7 @@ Each runner session, the worker's and the review's, runs inside the five layers 
 * **`guard.ts`:** the `PreToolUse` hook. It denies, or says nothing, and logs each decision.
 * **`session.ts`:** the launcher. It checks the pinned binary's checksum, writes the settings into the run's record and reads them back, and starts the session in a process group of its own. It ends the session when:
   * the init event isn't the session it started;
-  * a tool result answers a call the guard never logged;
+  * a tool result answers a call the guard never logged, unless it was an Edit Claude Code refused before its hooks ran, in one of its refusals of an Edit's input, and the guard would let its file be read (`refusedBeforeHooks`, `guardPasses`: a plain path in the root with no link in it, a Read of which the guard's `decide` passes), at most 8 a session, which the run's record counts instead (SMD-5017). That bounds, and doesn't close, what a worker learns of a file outside by swapping a link between Claude Code's check and the runner's (that it isn't there, that a string isn't in it, how many times it is); SMD-5019 has the guard's own, older race;
   * the time limit runs out.
 * **`probes.ts`:** the probes. **`mock-api.ts`** is their stand-in for the Messages API. **`probes-check.ts`** is the offline self-check.
 * **Helpers the whole runner shares (SMD-4325).** Each has one definition, and the rest of the runner imports it.

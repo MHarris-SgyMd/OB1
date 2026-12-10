@@ -22,7 +22,7 @@
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readdirSync, writeSync } from "node:fs";
-import { TOOLS, appendLog, isObject, shownText, type Role } from "./guard.ts";
+import { REAL_FS, TOOLS, appendLog, decide, isObject, shownText, type Fs, type Role } from "./guard.ts";
 import { guardLog, pathsProblem, sessionArgs, sessionEnv, settingsFile, type SessionLimits, type SessionPaths } from "./profile.ts";
 
 /** The pinned Claude Code: the runner's copy, its recorded checksum, and the version its init event must show. */
@@ -65,6 +65,8 @@ export type SessionOutcome = {
   signal: string | null;
   calls: ToolCall[];
   results: ToolResult[];
+  /** Calls Claude Code refused before its hooks ran, so the guard never logged them and nothing ran (refusedBeforeHooks). */
+  refused: ToolCall[];
   stderr: string;
 };
 
@@ -177,6 +179,92 @@ export function loggedIds(path: string): Set<string> {
   return ids;
 }
 
+/**
+ * Claude Code's refusals of an Edit's input (SMD-5017): the text after REFUSAL_OPENING. Of the calls the probes tried
+ * on the pinned 2.1.329 (2026-12-09), only an Edit's input was checked before the PreToolUse hooks: an Edit whose
+ * old_string isn't in the file, or is in it twice, or whose file isn't there, was refused before the guard was asked.
+ * A Read of a missing file reached the guard, and a Write or an Edit over a file never read went through it. Those
+ * three texts are measured; the other three are from Claude Code 2.1.340's binary, unmeasured on the pin. Listing one
+ * that comes after the hooks costs nothing: that result is logged, so never judged. Nothing runs for a refused call, so
+ * the guard is never asked and never logs it, and its result comes back all the same.
+ */
+export const EDIT_REFUSALS: readonly RegExp[] = [/^String to replace not found in file\./, /^Found \d+ matches of the string to replace, but replace_all is false\./, /^File has not been read yet\./, /^File has been modified since read/, /^File does not exist\./, /^No changes to make: old_string and new_string are exactly the same\./];
+/** How Claude Code opens those refusals; a hook's block reads `PreToolUse:<tool> hook error`. It opens other errors too (a call that ran and threw), hence EDIT_REFUSALS. */
+export const REFUSAL_OPENING = "<tool_use_error>";
+/**
+ * The most refusals a session may have tolerated; the next ends it as an unlogged call. A refusal is asked about after
+ * Claude Code made it (guardPasses), so a worker that changes a link in its root between the two could have one of a
+ * path outside tolerated, and learn from its words that a file there doesn't exist, that a string isn't in it, or how
+ * many times it is: at most this many such answers a session, each a race won, and twice that for a resumed run. A
+ * "yes" (the file exists, the string is there once) already costs the worker nothing: that Edit reaches the guard,
+ * which denies and logs it, and the session goes on (SMD-5019). So this bounds a channel; it closes none. Chosen with
+ * the maintainer, 2026-12-09: the two runs that ended on a refusal had made about 75 calls each, so at that rate a
+ * 200-call session has a ninth about once in 600 (binomial), where it had a fourth about once in 4.
+ */
+export const MAX_REFUSED = 8;
+
+/**
+ * Whether a result the guard never logged is Claude Code's refusal, before its hooks ran, of an Edit of a file the
+ * guard would let the worker read (SMD-5017). All of these hold:
+ *   - the stream showed exactly one call with the result's id, an Edit;
+ *   - the result is an error whose text opens with REFUSAL_OPENING and then one of EDIT_REFUSALS;
+ *   - the call passes (`passes`, guardPasses in a session).
+ * The last is what keeps a refusal harmless. Claude Code's check runs before the guard and the permission rules, on
+ * any path, so it answers for a file outside the session's reach too: tolerated, such a refusal would tell freely
+ * whether the maintainer's files exist. Any other unlogged result ends the session.
+ */
+export function refusedBeforeHooks(call: ToolCall | undefined, result: ToolResult, passes: (call: ToolCall) => boolean): boolean {
+  if (call === undefined || call.name !== "Edit" || !result.isError || !result.text.startsWith(REFUSAL_OPENING)) return false;
+  const said = result.text.slice(REFUSAL_OPENING.length);
+  return EDIT_REFUSALS.some((r) => r.test(said)) && passes(call);
+}
+
+/**
+ * Whether a call Claude Code refused is of a file the session's guard would let the worker read, asked after the
+ * refusal. A refusal's words say only what a Read of the file would show, so a file the guard refuses to have written
+ * (a protected name, `package.json`, `.git/`) but lets be read is no harm: its mistyped Edit goes on as a correct one
+ * would, denied by the guard and logged.
+ *   - its file_path, as written, is absolute, plain (no `.` or `..` part, no doubled `/`) and inside the root, and no
+ *     part of it inside the root is a link now (`lstat`, part by part, to the first that isn't there). A path outside
+ *     the root is refused without touching any file (a path under an automounted directory, `/net`, could block the
+ *     watcher), and any error but "not there" is a refusal;
+ *   - guard.ts `decide`, as the hook asks it of a Read of the same file_path, with the session's role, root and temp
+ *     directory, passes it. It writes no log, and resolves no link: the walk found none, so the path as written is its
+ *     real path. The working directory given is the root; it only gates whether the call is within reach, since these
+ *     tools take absolute paths alone.
+ * Any error is a refusal. The files may have changed since Claude Code's check: a link swapped back in between is
+ * what MAX_REFUSED bounds.
+ */
+export function guardPasses(call: ToolCall, role: Role, paths: Pick<SessionPaths, "root" | "tmp" | "record">, fs: Fs = REAL_FS): boolean {
+  try {
+    const input = isObject(call.input) ? call.input : null;
+    const path = input !== null && typeof input.file_path === "string" ? input.file_path : null;
+    if (path === null || !path.startsWith(`${paths.root}/`)) return false;
+    const parts = path.slice(paths.root.length + 1).split("/");
+    if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
+    // The root itself is the session's clone, a directory and no link (`lstat` reads a link as no directory): were it a
+    // link, every path under it would follow.
+    const rootStat: unknown = fs.lstat(paths.root);
+    if (!isObject(rootStat) || typeof rootStat.isDirectory !== "function" || !rootStat.isDirectory()) return false;
+    let at = paths.root;
+    for (const part of parts) {
+      at = `${at}/${part}`;
+      let st: unknown;
+      try {
+        st = fs.lstat(at);
+      } catch (e) {
+        if ((e as { code?: unknown }).code === "ENOENT") break; // not there: no part below it is either
+        return false;
+      }
+      if (!isObject(st) || typeof st.isSymbolicLink !== "function" || st.isSymbolicLink()) return false;
+    }
+    const asWritten: Fs = { ...fs, realpath: (p) => p };
+    return !decide({ hook_event_name: "PreToolUse", tool_use_id: call.id, tool_name: "Read", tool_input: { file_path: path }, cwd: paths.root }, { role, root: paths.root, tmp: paths.tmp, log: guardLog(paths.record, role) }, asWritten).deny;
+  } catch {
+    return false;
+  }
+}
+
 /** A tool result's content as text, cut at 20,000 characters for the record. */
 export function resultText(content: unknown): string {
   const text = typeof content === "string"
@@ -233,7 +321,7 @@ function startupWhy(ev: Record<string, unknown>): string {
 
 /** Starts the session, watches its stream, and returns how it went. It never throws for the session's sake: a refusal or failure is an outcome. */
 export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEPS): Promise<SessionOutcome> {
-  const outcome: SessionOutcome = { ended: "refused", why: "", init: null, result: null, report: "", exitCode: null, signal: null, calls: [], results: [], stderr: "" };
+  const outcome: SessionOutcome = { ended: "refused", why: "", init: null, result: null, report: "", exitCode: null, signal: null, calls: [], results: [], refused: [], stderr: "" };
   const refuse = (why: string): SessionOutcome => ({ ...outcome, ended: "refused", why });
   const problem = pathsProblem(spec.paths, spec.uid);
   if (problem) return refuse(problem);
@@ -335,8 +423,18 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
     } else if (ev.type === "user") {
       for (const b of blocks) {
         if (b.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
-        outcome.results.push({ id: b.tool_use_id, isError: b.is_error === true, text: resultText(b.content) });
-        if (!loggedIds(log).has(b.tool_use_id)) await end("unlogged-call", `a result came for call ${shownText(b.tool_use_id, 80)}, which the guard never logged`);
+        const result: ToolResult = { id: b.tool_use_id, isError: b.is_error === true, text: resultText(b.content) };
+        outcome.results.push(result);
+        if (loggedIds(log).has(result.id)) continue;
+        // One call with the result's id, or none: an id the stream showed twice names no one tool. A second result for
+        // a call already tolerated is no refusal; nor is one past MAX_REFUSED.
+        const named = outcome.calls.filter((c) => c.id === result.id);
+        // Once the session is ending, nothing more is tolerated or counted.
+        const call = ending === null && named.length === 1 && !outcome.refused.some((c) => c.id === result.id) ? named[0] : undefined;
+        if (refusedBeforeHooks(call, result, (c) => guardPasses(c, spec.role, spec.paths))) {
+          if (outcome.refused.length >= MAX_REFUSED) await end("unlogged-call", `a result came for call ${shownText(b.tool_use_id, 80)}, which the guard never logged: Claude Code refused it before its hooks ran, past the ${MAX_REFUSED} such refusals a session may have`);
+          else outcome.refused.push(call as ToolCall);
+        } else await end("unlogged-call", `a result came for call ${shownText(b.tool_use_id, 80)}, which the guard never logged`);
       }
     } else if (ev.type === "result") {
       outcome.result = { subtype: ev.subtype, isError: ev.is_error, numTurns: ev.num_turns, totalCostUsd: ev.total_cost_usd, permissionDenials: ev.permission_denials, terminalReason: ev.terminal_reason, apiErrorStatus: ev.api_error_status };

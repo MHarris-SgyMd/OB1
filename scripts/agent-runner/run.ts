@@ -401,6 +401,7 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
   const ended = ending.kind === "finished" || ending.kind === "no-result" ? out.ended : ending.kind;
   updateRecord(dir, (r) => {
     const entry: SessionCost = { role, turns, costUsd, ended };
+    if (out.refused.length) entry.refusedEdits = out.refused.length;
     let started = r.sessions.length - 1;
     while (started >= 0 && !(r.sessions[started].role === role && r.sessions[started].ended === SESSION_UNENDED)) started--;
     if (started >= 0) r.sessions[started] = entry;
