@@ -415,7 +415,7 @@ export const SPECS = {
     description:
       "List the brain's logged searches from query_log — the query text, which arm ran it, and its arguments — for replaying what a brain actually searched against another brain. " +
       "A key the operator classified `operator` lists every key's searches; any other key lists only its own. " +
-      "query_log is opt-in (OB1_QUERY_LOG); this is empty when it was never on. Returns a JSON object {searches, truncated, keys}: the most recent searches at or after `since`, up to `limit`; `truncated` is whether more matched; `keys` is `every` or `own`, whose searches the page holds. No thought content.",
+      "query_log is opt-in (OB1_QUERY_LOG); this is empty when it was never on. Returns a JSON object {searches, truncated, keys}: the most recent searches logged after `since`, up to `limit`; `truncated` is whether more matched; `keys` is `every` or `own`, whose searches the page holds. No thought content.",
     annotations: {
       readOnlyHint: true,
     },

@@ -5622,7 +5622,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   carry the kind `said_by` reads (and `SELECT backfill_thought_audit_events()`
   for their audit rows). A name can be classified before its first sign-in.
   A client registered afresh is a new name, unclassified until you classify
-  it.
+  it. Until the GUI's name is classified `operator`, its query-log page lists
+  only the searches made through it (SMD-5056).
 - **Revoking one in the registry bans that client for good.** Its digest
   is fixed, so no new sign-in through that client escapes it: every token
   of it is refused 401 `REVOKED` (`credential: "token"`), and there is no
