@@ -459,6 +459,9 @@ export function fragmentProblems(text: string, name?: string, before: ReadonlyMa
     const prose = fork.replace(/^```[\s\S]*?^```/gm, ""); // a `# 1. install` comment in a fenced snippet is not a heading
     if (/\n#{1,6} \d+\. |# change \d+/i.test("\n" + prose)) problems.push(`the \`## ${rec}\` body carries a numbered heading — the release step assigns the change number and writes the \`# N.\` heading`);
   }
+  // The record's review tables, but those the list names under this fragment's
+  // name (SMD-5025).
+  problems.push(...reviewTableProblems(body, new Set(name === undefined ? [] : before.get(name))));
   // A path to a fragment dies at the cut: the release step numbers every fragment
   // and rewrites no mention of one. Five pending fragments held eight such paths,
   // six to fragments 2.0.0 numbers and two to one 1.9.0 had (SMD-2047). Name the
@@ -467,7 +470,6 @@ export function fragmentProblems(text: string, name?: string, before: ReadonlyMa
   // long near-match costs its length once), and is a path to a fragment when
   // its name is one FRAGMENT takes: a stray's name, quoted, points at no record.
   const paths = [...new Set([...body.matchAll(/([0-9a-f]{7,40}:)?changes\/(smd-\d[a-z0-9-]*\.md)/g)].filter((m) => !m[1] && FRAGMENT.test(m[2])).map((m) => m[0]))];
-  problems.push(...reviewTableProblems(body, new Set(name === undefined ? [] : before.get(name))));
   if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record", or "SMD-NNNN's record of PR 2" for one pull request's) instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
   return problems;
 }
