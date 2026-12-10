@@ -18,6 +18,19 @@
  *   { sub: <the subject token's client> } }` (RFC 8693 §4.1): the MCP service
  *   that carried it, and the connector that signed in, which the REST core
  *   makes a principal of its own (SMD-3064);
+ * - a claim in every access token for an MCP server issued under a grant,
+ *   naming the grant by a digest of its id (layout.ts GRANT_CLAIM, SMD-4493):
+ *   the same in a first token and in each refreshed one. A token for a REST
+ *   core carries none;
+ * - the list of ended grants (store.ts, SMD-4493): a grant the operator
+ *   revokes, that its client signs out of, or that the library ends for a
+ *   refresh token or an authorization code used twice, is put on it as its
+ *   row is deleted, by that digest, and logged. The library's three ends are
+ *   told apart by the request each comes in, read where the library deletes
+ *   the row. A sign-out is listed 600 s on, an access token's lifetime, and
+ *   the others at once. The admin listener's route for the MCP servers
+ *   answers which of some digests are listed (admin.ts); no MCP server asks
+ *   it yet;
  * - `getResourceServerInfo`, which the library says MUST be replaced: a
  *   resource outside the layout, or outside the client's allowance, is
  *   `invalid_target`. A request that names no resource is refused before
@@ -69,7 +82,8 @@
  * - `/healthz`, for compose.
  * And on a port of its own, ADMIN_PORT (3001), which no proxy rule routes to,
  * the admin listener the operator GUI's page of grants reads and revokes
- * through (SMD-3307 PR 3; admin.ts says what it takes and answers).
+ * through (SMD-3307 PR 3), and each tier's MCP server is to ask of ended
+ * grants (SMD-4493; admin.ts says what it takes and answers).
  * Each is matched on the request target's path as the library reads it, never
  * decoded or resolved. A target that is not a path (absolute-form, which only
  * a caller on the mesh can send: the proxy rewrites it), or that holds a
@@ -108,12 +122,12 @@ import { createLocalJWKSet, jwtVerify, type JWK } from "jose";
 import { guardedFetch } from "./fetch-guard.ts";
 import { consentPage, esc, loginPage, PAGE_HEADERS, pageHtml, type Asking } from "./pages.ts";
 import { configFromEnv, type Config } from "./config.ts";
-import { ACCESS_TOKEN_TYPE, chainRotates, clientNameable, GRANT_TTL_S, noKeysScope, OPERATOR, refreshTtl, SCOPES, TOKEN_EXCHANGE } from "./layout.ts";
+import { ACCESS_TOKEN_TYPE, ACCESS_TTL_S, chainRotates, clientNameable, GRANT_TTL_S, noKeysScope, OPERATOR, refreshTtl, SCOPES, TOKEN_EXCHANGE } from "./layout.ts";
 import { Bucket, clientAddress, clientIdOf, clientKey, countsAgainstClient, retryAfter, SIGN_IN_RATE, SignInBackoff, TOKEN_FAILURES, TOKEN_PATH, Tries, TRIES_PER_SIGN_IN, trustedProxy, WindowLimit } from "./limits.ts";
 import { REGISTRATION_PATH, REGISTRATION_TIMEOUT_MS, RegistrationGate } from "./registration.ts";
-import { ADMIN_PORT, adminRoute, basicCredentials, isGuiClient } from "./admin.ts";
-import { CLOCK_TOLERANCE, sqliteAdapter } from "./store.ts";
-import { guard, say, serve, targetOf, whyOf } from "./target.ts";
+import { ADMIN_PORT, adminListener, admitted } from "./admin.ts";
+import { CLOCK_TOLERANCE, libraryEndWay, sqliteAdapter, type EndedGrant, type EndWay } from "./store.ts";
+import { bodyWithin, guard, say, serve, targetOf, whyOf } from "./target.ts";
 
 /**
  * A start that is refused: said, and after 30 s exit 2, which the restart
@@ -138,13 +152,47 @@ try {
   await refuseStart((e as Error).message);
 }
 const L = C.layout;
+
+/**
+ * A client's id as a log line carries it, by what the server checked (review
+ * pass 2 of SMD-3307). A metadata document's id is the client's own URL,
+ * which the library takes with a NEL, a C1 control or a bidirectional one in
+ * it: everything outside printable ASCII is written as an escape (its review
+ * pass 3).
+ */
+const printable = (id: string) => JSON.stringify(id).replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+/** How each way a grant ends is said in the log (store.ts EndWay). */
+const ENDED_BY: Record<EndWay, string> = {
+  operator: "revoked on the operator's page of grants",
+  "sign-out": "ended by its client's sign-out",
+  "refresh-reuse": "ended by the server: a refresh token of it was used twice",
+  "code-reuse": "ended by the server: an authorization code of it was used twice",
+  other: "ended by the server",
+};
+/**
+ * One line for a grant put on the list of ended grants (SMD-4493): its id,
+ * which the page of grants showed, its client, how it ended, and the digest
+ * its tokens name it by, which is what the list holds and all the MCP server
+ * is to know of it. A sign-out's says from when it is listed. Guarded: the
+ * end is committed by the time it is said, the operator's and the library's
+ * alike, and a line that cannot be written fails neither.
+ */
+const sayEnded = guard("logging a grant's end", (grantId: string, clientId: string, ended: EndedGrant) => {
+  const from = ended.listedFrom > ended.endedAt ? ` from ${new Date(ended.listedFrom * 1000).toISOString()}` : "";
+  console.log(`grant ${grantId} of client ${printable(clientId)} ${ENDED_BY[ended.way]}; listed as ended${from} (digest ${ended.digest})`);
+});
+
 let store!: ReturnType<typeof sqliteAdapter>;
 try {
-  store = sqliteAdapter(C.dbPath);
+  // The library's own ends of a grant come through the store's `destroy`, inside the request that ends it
+  // (Provider.ctx): its route and grant type say which end it is.
+  store = sqliteAdapter(C.dbPath, undefined, {
+    way: () => libraryEndWay(Provider.ctx?.oidc?.route, Provider.ctx?.oidc?.params?.grant_type),
+    written: sayEnded,
+  });
 } catch (e) {
   await refuseStart((e as Error).message);
 }
-const ACCESS_TTL = 600;
 /** The public half of the signing keys, to verify a subject token without a network hop. */
 const ownKeys = createLocalJWKSet({ keys: C.jwks.keys.map(({ d, ...pub }) => pub as JWK) });
 
@@ -200,7 +248,7 @@ function detailOf(error: unknown): { error_detail?: string } {
 const exchangedFor = new WeakMap<object, string>();
 
 function resourceInfo(resource: string): ResourceServer {
-  return { scope: SCOPES.join(" "), audience: resource, accessTokenTTL: ACCESS_TTL, accessTokenFormat: "jwt", jwt: { sign: { alg: "ES256" } } };
+  return { scope: SCOPES.join(" "), audience: resource, accessTokenTTL: ACCESS_TTL_S, accessTokenFormat: "jwt", jwt: { sign: { alg: "ES256" } } };
 }
 
 const provider = new Provider(L.issuer, {
@@ -304,8 +352,12 @@ const provider = new Provider(L.issuer, {
   fetch: guardedFetch(),
   // The actor of an exchange is the client that authenticated to make it, and
   // the actor before it the client the subject token was issued to (SMD-3064).
+  // Any other token says what layout.ts grantClaim gives it: one for an MCP
+  // server names its grant by a digest, a first token and a refreshed one
+  // alike (SMD-4493), and one for a REST core, or with no grant, nothing.
   async extraTokenClaims(ctx, token) {
-    if ((token as { gty?: string }).gty !== "token_exchange" || ctx?.oidc.params?.grant_type !== TOKEN_EXCHANGE) return undefined;
+    const t = token as { gty?: string; aud?: unknown; grantId?: unknown };
+    if (t.gty !== "token_exchange" || ctx?.oidc.params?.grant_type !== TOKEN_EXCHANGE) return L.grantClaim(t.aud, t.grantId);
     const connector = exchangedFor.get(ctx);
     if (!connector) throw new Error("an exchanged token was saved with no subject token's client recorded");
     return { act: { sub: ctx.oidc.client!.clientId, act: { sub: connector } } };
@@ -397,7 +449,7 @@ provider.registerGrantType(TOKEN_EXCHANGE, async (ctx: KoaContextWithOIDC) => {
   // library stamps `token.exp || now + expiration`, and a TTL alone lands a
   // second late when the save crosses a second boundary.
   const now = Math.floor(Date.now() / 1000);
-  const exp = Math.min(now + ACCESS_TTL, claims.exp ?? 0);
+  const exp = Math.min(now + ACCESS_TTL_S, claims.exp ?? 0);
   if (exp - now < 1) throw new errors.InvalidGrant("subject_token has expired");
   // No grantId: the token stands on its subject token, not on a grant of its
   // own. The library takes none here; its published types insist on one.
@@ -572,15 +624,8 @@ const TOKEN_BODY_LIMIT = 56 * 1024;
  */
 async function readTokenBody(req: http.IncomingMessage): Promise<string | null | undefined> {
   if (!/^application\/x-www-form-urlencoded\b/i.test(req.headers["content-type"] ?? "")) return undefined;
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const c of req) {
-    size += (c as Buffer).length;
-    if (size > TOKEN_BODY_LIMIT) return null;
-    chunks.push(c as Buffer);
-  }
-  const body = Buffer.concat(chunks).toString();
-  (req as http.IncomingMessage & { body?: string }).body = body;
+  const body = await bodyWithin(req, TOKEN_BODY_LIMIT);
+  if (body !== null) (req as http.IncomingMessage & { body?: string }).body = body;
   return body;
 }
 
@@ -694,45 +739,19 @@ const server = serve((req, res) => {
   purge();
 }));
 
-// The admin listener (admin.ts; SMD-3307 PR 3): the operator GUI's page of
-// grants, on the mesh, routed by no proxy rule. The GUI client's credentials
-// are checked before the path is read. Every failure counts against the
-// socket's address (no proxy stands in front), on the token endpoint's
-// numbers, though that endpoint counts per address and client, and only
-// behind a trusted proxy; an address past them is refused for the rest of the
-// window, the GUI's own included, so a wrong secret ends in 429 there.
+// The admin listener (admin.ts, which has the handler whole: adminListener):
+// the operator GUI's page of grants (SMD-3307 PR 3) and the MCP servers'
+// question of ended grants (SMD-4493), on the mesh, routed by no proxy rule.
+// Every refused credential counts against the socket's address (no proxy
+// stands in front), on the token endpoint's numbers, though that endpoint
+// counts per address and client, and only behind a trusted proxy; an address
+// past them is refused for the rest of the window, its own right credentials
+// included, so a wrong secret ends in 429 there. The GUI and each MCP server
+// dial from an address of their own, so neither's failures turn the other
+// away.
 const adminFailures = new WindowLimit(TOKEN_FAILURES.limit, TOKEN_FAILURES.windowMs);
-const GUI_SECRETS: Record<string, string | undefined> = Object.fromEntries([...GUI_CLIENTS].map((id) => [id, C.secrets[id]]));
-function answer(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
-  res.end(JSON.stringify(body));
-}
-const admin = serve((req, res) => {
-  const target = targetOf(req.url);
-  if (!target) return answer(res, 400, { error: "invalid_request", error_description: "bad request target: send the path alone" });
-  const address = req.socket.remoteAddress ?? "";
-  const wait = adminFailures.wait(address);
-  if (wait) return tooMany(res, wait, "too many failed authentications from this address");
-  if (!isGuiClient(basicCredentials(req.headers.authorization), GUI_SECRETS)) {
-    adminFailures.record(address);
-    return answer(res, 401, { error: "invalid_client", error_description: "the admin listener takes the operator GUI's client credentials, as HTTP Basic" }, { "www-authenticate": 'Basic realm="ob1-auth-admin"' });
-  }
-  const route = adminRoute(req.method ?? "", target.path);
-  if (route.kind === "list") return answer(res, 200, store.grants());
-  if (route.kind === "revoke") {
-    const client = store.dropGrant(route.id);
-    if (client === null) return answer(res, 404, { error: "not_found", error_description: "no live grant has that id" });
-    // The client it was for, by what the AS checked (its id); the GUI's log names the session (review pass 2). A
-    // metadata document's id is the client's own URL, which the library takes with a NEL, a C1 control or a
-    // bidirectional one in it: everything outside printable ASCII is written as an escape (review pass 3).
-    const said = JSON.stringify(client).replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
-    console.log(`grant ${route.id} of client ${said} revoked on the operator's page of grants`);
-    res.writeHead(204, { "cache-control": "no-store" });
-    return res.end();
-  }
-  if (route.kind === "method") return answer(res, 405, { error: "method_not_allowed" }, { allow: route.allow });
-  answer(res, 404, { error: "not_found" });
-}).listen(ADMIN_PORT, "0.0.0.0", guard("the admin listener's start", () => console.log(`admin listener on ${ADMIN_PORT}: the operator GUI's page of grants, on the mesh`)));
+// The client a revoked grant was for (the GUI's log names the session), and its listing as ended (SMD-4493): sayEnded.
+const admin = serve(adminListener({ admitted: admitted(L.clients, C.secrets), failures: adminFailures, store, revoked: sayEnded, log: guard("the admin listener's line in the log", (line: string) => console.error(line)) })).listen(ADMIN_PORT, "0.0.0.0", guard("the admin listener's start", () => console.log(`admin listener on ${ADMIN_PORT}: the operator GUI's page of grants and the MCP servers' question of ended grants, on the mesh`)));
 
 // A stop (compose's SIGTERM) closes the listeners, lets the requests in flight
 // finish for up to 5 s, closes the store and exits; without a handler Bun
@@ -781,8 +800,8 @@ process.on("SIGINT", guard("the stop on SIGINT", () => stop("SIGINT")));
 /** The store's purge (store.ts): once listening, then hourly. It logs only when it removed something, and a failure is logged and retried next hour. */
 function purge() {
   try {
-    const { clients, expired } = store.purge();
-    if (clients || expired) console.log(`purged ${clients} idle registered client(s) and ${expired} row(s) expired over a day ago`);
+    const { clients, expired, ended } = store.purge();
+    if (clients || expired || ended) console.log(`purged ${clients} idle registered client(s), ${expired} row(s) expired over a day ago and ${ended} ended grant(s) listed their 30 days`);
   } catch (e) {
     console.error(`purge failed: ${(e as Error).stack ?? (e as Error).message}`);
   }

@@ -185,7 +185,6 @@ console.log("\n[6] The legacy single key still works, with write scope");
 // store against a stub host for the same reason.
 delete process.env.OB1_STORE;
 process.env.DATABASE_URL = "postgres://ob1:x@127.0.0.1:1/ob1";
-delete process.env.SUPABASE_URL;
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 process.env.OPENROUTER_API_KEY = "stub";
 process.env.MCP_ACCESS_KEYS = KEYS;

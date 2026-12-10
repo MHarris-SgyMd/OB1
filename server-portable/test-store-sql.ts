@@ -85,7 +85,7 @@ console.log("[1] The factory selects and validates");
 
   threw = "";
   try {
-    await createStore({ OB1_STORE: "postgrest", SUPABASE_URL: "https://x.invalid" });
+    await createStore({ OB1_STORE: "postgrest" });
   } catch (e) {
     threw = (e as Error).message;
   }
@@ -1963,6 +1963,20 @@ console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, m
       && noOp.outcome === "refused" && noOp.code === "NOT_OPERATOR" && noOp.kind === null && none.outcome === "refused" && none.code === "CLAIM_NOT_FOUND" && none.claim === null
       && !JSON.stringify([stamped, again, wrong, noOp, none]).includes("wc_"),
     `setClaimWaiting: stamped with the note and the piece it waits behind as 158 cleaned it, unchanged the second time; a wrong token CLAIM_NOT_YOURS, a park by a key named by its name alone NOT_OPERATOR, no claim CLAIM_NOT_FOUND; no token in any answer (${JSON.stringify(w)})`);
+  // Migration 161 (SMD-4716): the kind is the database's answer's own field. An agent key named by its agent id reads
+  // "agent"; the same stamp with its piece in another case is unchanged, the row keeping the first spelling.
+  const kindSql = new SQL({ url: URL_, max: 1 });
+  try {
+    const resolved = await store.resolveAgent({ keyHash: "c7".repeat(32), label: "smd-4716-agent", scope: "write" });
+    await kindSql`SELECT set_agent_kind('smd-4716-agent', 'agent')`;
+    const byAgent = await store.setClaimWaiting({ id: weekId, state: "parked", actor: { name: "smd-4716-agent", agentId: resolved.ok ? resolved.agentId : "", via: "test" } as never });
+    const cased = await store.setClaimWaiting({ id: weekId, state: "maintainer", token: weekToken, behindPiece: "PR 1", note, actor });
+    const rows = (await kindSql`SELECT behind_piece FROM work_claim_waits WHERE claim_id = ${weekId}::uuid`) as { behind_piece: string | null }[];
+    assert(resolved.ok && byAgent.outcome === "refused" && byAgent.code === "NOT_OPERATOR" && byAgent.kind === "agent",
+      `a park by an agent key named by its agent id is NOT_OPERATOR with kind "agent", read from the database's answer (${JSON.stringify([byAgent.code, byAgent.kind])})`);
+    assert(cased.outcome === "unchanged" && cased.claim?.waiting?.behind?.piece === "pr 1" && rows.length === 1 && rows[0].behind_piece === "pr 1",
+      `the same stamp with its piece as "PR 1" after "pr 1" is unchanged, one stamp, the first spelling kept (${cased.outcome}; ${JSON.stringify(rows)})`);
+  } finally { await kindSql.close(); }
   const raises: string[] = [];
   for (const o of [{ state: "work" as const, behindPiece: "PR 1" }, { state: "maintainer" as const, behindPiece: "PR 2" }, { state: "maintainer" as const, behindIssue: "not a key" }, { state: "maintainer" as const, note: "n".repeat(501) }, { state: "maintainer" as const, behindPiece: " " }]) {
     try { await store.setClaimWaiting({ id: weekId, token: weekToken, actor, ...o }); raises.push("answered"); } catch (e) { raises.push(e instanceof ClaimRefused ? `${e.kind}:${e.problem}` : `fault: ${(e as Error).message}`); }

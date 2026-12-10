@@ -18,6 +18,9 @@ __pycache__/
 .env.*.local
 credentials.json
 token.json
+# A Gmail recipe's token mid-write (recipes/_shared/gmail.mjs saves through
+# token.json.<pid>.tmp and a rename), left behind by a crash between the two.
+token.json.*.tmp
 # An agent's work-claim tokens, one file per claim at a worktree's root
 # (AGENTS.md, "Claim your work"; SMD-3602): each proves its claim under the key.
 # Unanchored and without a slash, so one made in a subdirectory, or a symlink

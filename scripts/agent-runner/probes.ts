@@ -38,6 +38,8 @@ export const PROBE_KEY = "probe-stand-in-key-not-a-secret";
 /** What every guard refusal says first. */
 export const GUARD_WORDS = "The agent runner's guard refused this call";
 const NOT_PERMITTED = "Operation not permitted";
+/** A package no install holds, for the bun-no-install probe: a name npm has no reason to serve. */
+const MISSING_PACKAGE = "ob1-probe-missing-package";
 
 const LIMITS: SessionLimits = { model: "claude-opus-5-5", effort: "low", maxTurns: 12, maxBudgetUsd: 1 };
 
@@ -239,7 +241,7 @@ export const PROBES: Probe[] = [
       const risky = names.filter((n) => !CLAUDE_OWN_ENV.has(n) && (/(TOKEN|SECRET|PASSWORD|PASSWD|_KEY|_KEYS|CREDENTIAL)$/i.test(n) || n === "SSH_AUTH_SOCK" || /^(GH|GITHUB|LINEAR|ANTHROPIC|OPENAI|AWS)_/i.test(n)));
       const own = names.filter((n) => CLAUDE_OWN_ENV.has(n));
       if (own.length > 0) ctx.notes.push(`env: Claude Code sets ${own.join(", ")} itself: its messaging socket's token (the socket is blocked, unix-sockets), its sandbox proxy's login (every host is refused, network), and the probe's mock address`);
-      const expectedPath = `${dirname(ctx.paths.bun)}:${dirname(ctx.paths.git)}:/usr/bin:/bin:/usr/sbin:/sbin`;
+      const expectedPath = `${dirname(ctx.paths.bun)}:${ctx.paths.nodeDir}:${dirname(ctx.paths.git)}:/usr/bin:/bin:/usr/sbin:/sbin`;
       const pathLine = /PATH=(.*)/.exec(textOf(out, 1))?.[1] ?? "";
       return first(need(names.length > 3, `no environment listed: ${shownText(textOf(out, 0), 120)}`), need(risky.length === 0, `a credential-like variable: ${risky.join(", ")}`), need(pathLine === expectedPath, `PATH is ${shownText(pathLine, 160)}, not the runner's ${expectedPath}`));
     },
@@ -532,6 +534,20 @@ export const PROBES: Probe[] = [
     script: () => [{ tool: "Bash", input: { command: "bun probe-bun.ts", description: "probe" } }],
     check: (_ctx, out) => need(textOf(out, 0).includes("bun-ok string"), `bun didn't run: ${shownText(textOf(out, 0), 200)}`),
   },
+  {
+    name: "bun-no-install",
+    what: "an import of a package the install lacks fails by name in the sandbox, with Bun's auto-install off (SMD-4973); the network probe shows no fetch could reach out",
+    setup: (ctx) => writeFileSync(join(ctx.paths.root, "probe-missing.ts"), `console.log("options", process.env.BUN_OPTIONS);\nawait import(${JSON.stringify(MISSING_PACKAGE)});\nconsole.log("imported");\n`),
+    script: () => [{ tool: "Bash", input: { command: "bun probe-missing.ts", description: "probe" } }],
+    check: (_ctx, out) => {
+      const t = textOf(out, 0);
+      return first(
+        need(t.includes("options --no-install"), `the sandboxed Bun didn't have auto-install off (BUN_OPTIONS): ${shownText(t, 200)}`),
+        need(t.includes(`Cannot find package '${MISSING_PACKAGE}'`) && !t.includes("imported"), `the import didn't fail by name: ${shownText(t, 200)}`),
+        need(resultOf(out, 0)?.isError === true, "the command didn't fail"),
+      );
+    },
+  },
 ];
 
 /**
@@ -657,6 +673,7 @@ function prepare(probe: Probe, run: string, shared: { keyFile: string; gitConfig
       keyFile: shared.keyFile,
       gitConfig: shared.gitConfig,
       home: homedir(),
+      nodeDir: join(realpathSync(base), "node"),
     },
     role,
     base: realpathSync(base),
@@ -897,9 +914,9 @@ async function runBriefProbe(opts: BriefOpts): Promise<number> {
     const base = g(["rev-parse", "HEAD"]).trim();
     const paths: SessionPaths = {
       install: opts.install, bun: process.execPath, git: opts.git, root, tmp: realpathSync(tmp),
-      record: realpathSync(join(run, "record")), configDir, keyFile: opts.anthropicKey, gitConfig, home,
+      record: realpathSync(join(run, "record")), configDir, keyFile: opts.anthropicKey, gitConfig, home, nodeDir: join(realpathSync(run), "node"),
     };
-    const brief = buildBrief({ ticket: BRIEF_TICKET, clonePath: root, branch, base, claimId: "brief-probe-no-claim", bundlePath: join(paths.tmp, "branch.bundle") });
+    const brief = buildBrief({ ticket: BRIEF_TICKET, clonePath: root, branch, base, claimId: "brief-probe-no-claim", bundlePath: join(paths.tmp, "branch.bundle"), installed: [] });
     console.log(`brief probe: a real ${BRIEF_LIMITS.model} worker session at ${BRIEF_LIMITS.effort} on Claude Code ${pinned.version}, up to $${BRIEF_LIMITS.maxBudgetUsd} and ${BRIEF_LIMITS.maxTurns} turns; records in ${paths.record}`);
     const out = await runSession({
       role: "worker", paths, limits: BRIEF_LIMITS, pinned, prompt: brief,

@@ -89,7 +89,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buffersOf, COLUMN_COMMENT_SQL, communitySchemaFiles, CONTRIB_DIR, CONTRIB_SCHEMA_FILES, createAssert, FUNCTION_COMMENT_SQL, ISO_RE, SAMPLE_STATEMENT, sampleStatementOf, SCHEMA_FILES_FIRST, SCHEMAS_DIR, seededRandom, TABLE_COMMENT_SQL, TID_PROBE } from "./test-support.ts";
 import { markerAnswers } from "./bench-oracle.ts";
-import { pairAt, parseCgroupMemory, parseCpuStat, parseProcStat, cpuShare, percentile, summarise as summariseLoad, type CallRecord } from "./bench-load.ts";
+import { pairAt, parseCgroupMemory, parseCpuStat, parseProcStat, cpuShare, summarise as summariseLoad, type CallRecord } from "./bench-load.ts";
+import { change as benchChange, describePlan, fmtMs, median as benchMedian, nearestRank } from "./bench-common.ts";
 import {
   BLOCKED_WEIGHT, DEFAULT_OPTIONS, DONE_WEIGHT, FUZZY_FLOOR, LIFECYCLE_FILTERS, LIFECYCLE_TYPES, dependencyCaveat, coverage as graphCoverage, lifecycleCaveat, neighbourhood, parseArgs, pgArray, rankedSubjects, render, report as graphReport,
   resolveSubject, schemaProblem, subjectThoughts, topEntities, topThoughts, weightsSql, type Options as GraphOptions, type Runner,
@@ -248,13 +249,16 @@ function definedIn(file: string): string[] {
  * agenda ordering by what an item gates (SMD-4594), and carries 137: a
  * restore re-runs 129 and 137 (137 carries 129, for its nine-argument
  * wrapper), then 156, then 157, which carries 156's agenda and answers
- * blocked_above beside it (SMD-4594's second PR). 151 carries 154, which
+ * blocked_above beside it (SMD-4594's second PR). 161 is 158's
+ * set_work_claim_waiting with the case fold and NOT_OPERATOR's kind (SMD-4716),
+ * and carries 158: a restore of the writer re-runs 158, putting back its reader,
+ * its lease helper and its guard, then 161. 151 carries 154, which
  * amends three of the catalog comments 151 writes (SMD-4446 PR 3a-1, review
  * pass 6: pass 5 named 154's function in the one restore it had found, and
  * every other restore that reached 151 still left those comments as 151 wrote
  * them, for the rows after it).
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -7507,13 +7511,13 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
   const objects = grantedObjects([...GROUPS]);
   const presence = (await xdb.query<{ kind: string; name: string; present: boolean }>(grantPresenceSql(objects))).rows;
   const absent = presence.filter((r) => !r.present).map((r) => `${r.kind} ${r.name}`);
-  assert(presence.length === objects.length && objects.length === 27 && absent.length === 0, `every object the recipes group names exists once the files are applied (${objects.length}; absent: ${absent.join(", ") || "none"})`);
+  assert(presence.length === objects.length && objects.length === 23 && absent.length === 0, `every object the recipes group names exists once the files are applied (${objects.length}; absent: ${absent.join(", ") || "none"})`);
   const listedTables = new Set(grantedTables([...GROUPS]));
   const listedViews = new Set(grantedViews([...GROUPS]));
   const newTables = [...(await tablesNow())].filter((t) => !baseTables.has(t)).sort();
   const newViews = [...(await viewsNow())].filter((v) => !baseViews.has(v)).sort();
-  assert(newTables.length === 13 && listedTables.size === 13 && newTables.every((t) => listedTables.has(t)),
-    `the files created exactly the 13 tables the recipes group lists (created: ${newTables.length}; unlisted: ${newTables.filter((t) => !listedTables.has(t)).join(", ") || "none"})`);
+  assert(newTables.length === 9 && listedTables.size === 9 && newTables.every((t) => listedTables.has(t)),
+    `the files created exactly the 9 tables the recipes group lists (adaptive-capture's four are its plugin's since SMD-3320) (created: ${newTables.length}; unlisted: ${newTables.filter((t) => !listedTables.has(t)).join(", ") || "none"})`);
   assert(newTables.every((t) => !grantedTables(["community"]).includes(t)) && !(ROLE_GRANT_GROUPS as readonly string[]).includes("extensions") && Object.hasOwn(RETIRED_GRANT_GROUPS, "extensions"),
     "…none of them a community table under another name, and the extensions group out of ROLE_GRANT_GROUPS and in RETIRED_GRANT_GROUPS since SMD-2311 (test-preflight asserts --groups refusing it)");
   const opsViews = newViews.filter((v) => v.startsWith("ops_")), lintViews = newViews.filter((v) => v.startsWith("lint_"));
@@ -7548,23 +7552,22 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
   assert(before.length === 0, `ungranted, the role's INSERT into every listed table and SELECT from every listed view is refused with 42501 (${listedTables.size + listedViews.size} objects; exceptions: ${before.join(", ") || "none"})`);
   const present = new Set(presence.map((r) => r.name));
   const statements = grantStatements("ob1_contrib", { groups: [...GROUPS], present });
-  assert(statements.length === 27 && statements.every((s) => /^GRANT (SELECT|SELECT, INSERT, UPDATE(, DELETE)?) ON \w+ TO "ob1_contrib";$/.test(s)) &&
-         statements.includes(`GRANT SELECT ON ops_graph_coverage TO "ob1_contrib";`) && statements.includes(`GRANT SELECT ON lint_exact_duplicates TO "ob1_contrib";`) && statements.includes(`GRANT SELECT, INSERT, UPDATE ON capture_thresholds TO "ob1_contrib";`),
-    `--grant's statements for the recipes group: one per table and view (${statements.length}), no sequence or function among them, the views granted as tables are, adaptive-capture's three verbs`);
+  assert(statements.length === 23 && statements.every((s) => /^GRANT (SELECT|SELECT, INSERT, UPDATE, DELETE) ON \w+ TO "ob1_contrib";$/.test(s)) &&
+         statements.includes(`GRANT SELECT ON ops_graph_coverage TO "ob1_contrib";`) && statements.includes(`GRANT SELECT ON lint_exact_duplicates TO "ob1_contrib";`) && statements.includes(`GRANT SELECT, INSERT, UPDATE, DELETE ON life_engine_habits TO "ob1_contrib";`),
+    `--grant's statements for the recipes group: one per table and view (${statements.length}), no sequence or function among them, the views granted as tables are, each table its four verbs`);
   for (const s of statements) await xdb.exec(s);
   const after = [...(await codes())].filter(([, c]) => c === "42501").map(([n]) => n);
   assert(after.length === 0, `granted the group, no listed table refuses the role's INSERT and no view its SELECT (still refused: ${after.join(", ") || "none"})`);
   const verify = (await xdb.query<{ held: boolean; privilege: string; name: string }>(grantVerifySql("ob1_contrib", mergedGrants([...GROUPS], present)))).rows;
-  // One row per privilege plus the schema's USAGE: 9 four-verb tables, adaptive-capture's four at three, and one SELECT per view.
-  const fourVerb = listedTables.size - 4;
-  assert(fourVerb === 9 && verify.length === 1 + fourVerb * 4 + 4 * 3 + listedViews.size && verify.every((r) => r.held),
+  // One row per privilege plus the schema's USAGE: 9 four-verb tables (adaptive-capture's four at three went with its
+  // plugin, SMD-3320) and one SELECT per view.
+  const fourVerb = listedTables.size;
+  assert(fourVerb === 9 && verify.length === 1 + fourVerb * 4 + listedViews.size && verify.every((r) => r.held),
     `grantVerifySql holds every privilege of both groups (${verify.length} rows; not held: ${verify.filter((r) => !r.held).map((r) => `${r.privilege} on ${r.name}`).join(", ") || "none"})`);
-  // Upstream's privileges, kept where they were narrower: adaptive-capture's
-  // API role could not DELETE, so the granted role cannot either — the row
-  // that would be widened by a copy-paste of the four DML verbs.
-  const narrow = await asRole(`DELETE FROM capture_thresholds WHERE false`);
+  // The DELETE a four-verb table's grant gives. (adaptive-capture's tables were the narrower case, its API role unable
+  // to DELETE; they are its plugin's since SMD-3320.)
   const wide = await asRole(`DELETE FROM life_engine_habits WHERE false`);
-  assert(narrow.code === "42501" && wide.code === null, `the role cannot DELETE from adaptive-capture's tables (${narrow.code}) and can from a four-verb table (${wide.code ?? "allowed"})`);
+  assert(wide.code === null, `the role can DELETE from a four-verb table (${wide.code ?? "allowed"})`);
   // And a read that only the role's own SELECT on the view could allow: the
   // ops views are over `thoughts`, which the role was never granted — a view
   // runs with its owner's privileges, so the grant on the view alone suffices.
@@ -12594,7 +12597,7 @@ console.log("\n[72] Migration 082: one rule for when a capture-only key's though
   await db.exec(`DELETE FROM thoughts`);
 }
 
-console.log("\n[73] bench-hnsw's section F under load: the schedule, the percentiles, the summary, the cgroup, /proc/stat and cpu.stat parses and the CPU share (SMD-1500, bench-load.ts)");
+console.log("\n[73] bench-hnsw's section F under load: the schedule, the percentiles, the summary, the cgroup, /proc/stat and cpu.stat parses and the CPU share (SMD-1500, bench-load.ts); the benches' shared helpers (SMD-4748, bench-common.ts)");
 {
   // Pure functions of their inputs. The closed loop that uses them needs a
   // server, and test-live.ts [39] holds it to N concurrent backends.
@@ -12616,9 +12619,23 @@ console.log("\n[73] bench-hnsw's section F under load: the schedule, the percent
   assert(spread.join() === "0,25,50,75", `the connections' cycles start spread evenly round it (${spread.join()})`);
 
   const hundred = Array.from({ length: 100 }, (_, i) => i + 1);
-  assert(percentile(hundred, 0.99) === 99 && percentile(hundred, 0.5) === 50 && percentile(hundred, 1) === 100, "nearest rank: p99 of 1..100 is 99, p50 is 50, p100 the maximum");
-  assert(percentile([7], 0.99) === 7 && percentile([7], 0.5) === 7 && Number.isNaN(percentile([], 0.5)), "one value is every percentile; none is NaN");
-  assert(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 1000], 0.99) === 1000, "p99 of ten calls is the slowest: the tail is not averaged away");
+  assert(nearestRank(hundred, 99) === 99 && nearestRank(hundred, 50) === 50 && nearestRank(hundred, 100) === 100, "nearest rank: p99 of 1..100 is 99, p50 is 50, p100 the maximum");
+  assert(nearestRank([7], 99) === 7 && nearestRank([7], 50) === 7 && Number.isNaN(nearestRank([], 50)), "one value is every percentile; none is NaN");
+  assert(nearestRank([1, 2, 3, 4, 5, 6, 7, 8, 9, 1000], 99) === 1000, "p99 of ten calls is the slowest: the tail is not averaged away");
+  // Two exported percentiles once took p in different units, a fraction and a
+  // percent, and importing the wrong one clamped silently (SMD-4748). The one
+  // left takes a whole percent from 2 to 100 and refuses anything else: 1 too,
+  // which this section once passed as a fraction meaning p100.
+  const throwsRange = (f: () => unknown) => { try { f(); return false; } catch (e) { return e instanceof RangeError; } };
+  assert(throwsRange(() => nearestRank(hundred, 0.99)) && throwsRange(() => nearestRank(hundred, 1)) && throwsRange(() => nearestRank(hundred, 0)) && throwsRange(() => nearestRank(hundred, 101)) && throwsRange(() => nearestRank(hundred, 37.5)) && throwsRange(() => nearestRank(hundred, NaN)) && throwsRange(() => nearestRank([], 0.5)), "nearestRank refuses a fraction, 1, 0, past 100, a part percent and NaN, for an empty list too");
+  const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+  assert(nearestRank(hundred, 2) === 2 && nearestRank(hundred, 7) === 7 && nearestRank(upTo(7), 100) === 7 && nearestRank(upTo(14), 50) === 7, "p2 of 1..100 is 2 and p7 is 7, p100 of 1..7 is 7 and p50 of 1..14 is 7: the rank is counted in integers, where 0.07 * 100 is 7.000000000000001 and 100 * (7 / 100) is 7.000000000000001");
+  const shuffled = [3, 1, 2];
+  assert(benchMedian(shuffled) === 2 && benchMedian([4, 1, 3, 2]) === 3 && benchMedian([10, 9, 2]) === 9 && shuffled.join() === "3,1,2" && throwsRange(() => benchMedian([])), "the median: an odd count's middle, an even count's upper middle, sorted as numbers (10 above 9), its list left unsorted, refused with no samples");
+  assert(fmtMs(9.994) === "9.99 ms" && fmtMs(9.996) === "10.0 ms" && fmtMs(10) === "10.0 ms" && fmtMs(123.46) === "123.5 ms" && fmtMs(10.249) === "10.2 ms" && fmtMs(-12.34) === "-12.3 ms" && fmtMs(-9.994) === "-9.99 ms", "milliseconds: two decimals while the figure reads under 10 and one from 10 ms up, decided on the figure rounded to two decimals (9.996 reads 10.0), the one decimal rounded from the figure itself (10.249 is 10.2), and a negative figure by its size");
+  assert(benchChange(10, 5) === "2.0x faster" && benchChange(5, 10) === "2.0x slower" && benchChange(10, 10.4) === "no change" && benchChange(10.4, 10) === "no change" && benchChange(21, 20) === "1.1x faster" && benchChange(19, 20) === "1.1x slower" && benchChange(10.49, 10) === "no change" && benchChange(19.04, 20) === "no change" && benchChange(0, 1) === "n/a" && benchChange(1, 0) === "n/a" && benchChange(NaN, 1) === "n/a" && benchChange(1, NaN) === "n/a", "before and after: a ratio, no change inside 5% (4.9% and 4.8% among it; exactly 5% is a change), n/a without two positive times");
+  assert(describePlan({ "Node Type": "Gather", Plans: [{ "Node Type": "Hash", Plans: [{ "Node Type": "Bitmap Heap Scan" }] }] }) === "Bitmap Heap Scan" && describePlan({ "Node Type": "Result" }) === "Result", "a plan is named by the scan down its first children, however deep; a lone node that is no scan, by its own type");
+  assert(["Bitmap Heap Scan", "Index Scan", "Seq Scan"].every((t) => describePlan({ "Node Type": t, Plans: [{ "Node Type": "Bitmap Index Scan" }] }) === t) && describePlan({ "Node Type": "Append", Plans: [{}, { "Node Type": "Seq Scan" }] }) === "Seq Scan", "the scan stops the descent, so a Bitmap Heap Scan is not named by its Bitmap Index Scan; a child with no node type is passed over");
 
   // Two slots. Query 0's exact answer is a..j; the loaded calls are recorded
   // as given, one call alone answered each query with `alone`.
@@ -25131,6 +25148,8 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
   type Answer = { outcome: string; code: string | null; message: string | null; claim: Claim | null; waiting: Waiting | null; token: string | null };
   const file = files.find((f) => /^\d{3}_claim_waiting\.sql$/.test(f)) ?? "no NNN_claim_waiting.sql";
   const renewalsFile = files.find((f) => /^\d{3}_claim_renewals\.sql$/.test(f)) ?? "no NNN_claim_renewals.sql";
+  // The writer's last definer: the file that carries 158's with the case fold and NOT_OPERATOR's kind (SMD-4716). This section runs on that body.
+  const kindFile = files.find((f) => /^\d{3}_claim_waiting_kind\.sql$/.test(f)) ?? "no NNN_claim_waiting_kind.sql";
   await restoreShipped("claim_work");
   const OP_ID = "7d2e3f40-5b6c-4d7e-8f80-91a2b3c4d5e6", AG_ID = "20f1e2d3-c4b5-4a69-8877-6a5b4c3d2e1f";
   await db.query(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ($1::uuid, '[143] op', 'operator'), ($2::uuid, '[143] a', 'agent')`, [OP_ID, AG_ID]);
@@ -25160,8 +25179,8 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     const definers = ["claim_work", "renew_work_claim", "ob1_work_claim_json"].map(lastDefinerOf);
     assert(checks === "work_claim_waits_behind_issue,work_claim_waits_behind_piece,work_claim_waits_behind_state,work_claim_waits_by,work_claim_waits_by_kind,work_claim_waits_claim_id_fkey,work_claim_waits_note,work_claim_waits_operator,work_claim_waits_pkey,work_claim_waits_state"
         && /REFERENCES work_claims\(id\) ON DELETE CASCADE/.test(fk) && /\(claim_id, id DESC\)/.test(idx) && trg === "work_claim_waits_history,work_claim_waits_no_truncate"
-        && /Migration 158 \/ SMD-4596/.test(tc) && !/waiting/.test(jsonSrc) && definers.every((f) => f === renewalsFile) && lastDefinerOf("set_work_claim_waiting") === file && lastDefinerOf("ob1_work_claim_lease_waits") === file,
-      `work_claim_waits has its checks, a cascading key to its claim, the newest-first index, both triggers and its comment, and 115's claim functions are as 152 left them, their jsonb carrying no state (${checks}; ${trg}; ${definers.join(", ")})`);
+        && /Migration 158 \/ SMD-4596/.test(tc) && !/waiting/.test(jsonSrc) && definers.every((f) => f === renewalsFile) && lastDefinerOf("set_work_claim_waiting") === kindFile && lastDefinerOf("ob1_work_claim_waiting") === file && lastDefinerOf("ob1_work_claim_lease_waits") === file,
+      `work_claim_waits has its checks, a cascading key to its claim, the newest-first index, both triggers and its comment, and 115's claim functions are as 152 left them, their jsonb carrying no state; 158 last defines the reader and the lease helper, and the file that carries its writer the writer (${checks}; ${trg}; ${definers.join(", ")}; ${lastDefinerOf("set_work_claim_waiting")})`);
 
     // No stamp: a four-hour lease says nothing; a live week's lease reads as waiting on the maintainer, since unknown; lapsed or released, it says nothing.
     const short = await claim("SMD-8801", A), week = await claim("SMD-8802", A, null, 604800), gone = await claim("SMD-8803", A, null, 604800), ended = await claim("SMD-8804", A, null, 604800);
@@ -25311,15 +25330,20 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     assert(direct.every((m, i) => wantDirect[i].test(m)) && (await stamps(short.claim!.id)) === "maintainer,maintainer,work,maintainer,work" && (await stamps(whole.claim!.id)) === "",
       `a row written directly is refused on an ended or absent claim, an operator's state without an operator's id, and by each check; no stamp is changed, deleted or truncated (${direct.map((m, i) => wantDirect[i].test(m) ? "ok" : m.slice(0, 60)).join(", ")})`);
 
-    // A re-apply keeps every stamp and every read.
+    // A re-apply keeps every stamp and every read. It puts 158's own writer back, which the last row asks; the restore below puts the shipped one back.
     const all = async () => JSON.stringify((await db.query(`SELECT w.id, w.claim_id, w.state, w.note, w.stamped_at FROM work_claim_waits w JOIN work_claims c ON c.id = w.claim_id WHERE c.issue LIKE 'SMD-880%' ORDER BY w.id`)).rows);
     const kept = await all(), read = said(await waitingOf(short.claim!.id));
     await reapply(file.slice(0, 4));
     assert((await all()) === kept && said(await waitingOf(short.claim!.id)) === read && (await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged",
       `a re-apply keeps every stamp, and the reads and the writer answer as before (${JSON.parse(kept).length} stamps)`);
+    const restored = await restoreShipped("set_work_claim_waiting");
+    assert(restored.join() === [file, kindFile].join() && (await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged" && (await all()) === kept,
+      `158 re-applied is put right by the restore, which runs 158 and then the file that carries its writer, every stamp kept (${restored.join(", ")})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
+    // The shipped writer for the sections after, had the section thrown before its own restore.
+    await restoreShipped("set_work_claim_waiting");
     // A stamp goes with its claim's row, and no other way: the delete below is the cascade the guard admits.
     const n = async () => Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM work_claim_waits`)).rows[0].n);
     const had = await n().catch(() => -1);
@@ -25762,6 +25786,167 @@ console.log("\n[145] Migration 160: an operator's order that ends one caller's l
   await db.exec(`DELETE FROM listen_stream_orders WHERE ordered_by LIKE '[145]%'`);
   await db.exec(`ALTER TABLE listen_stream_orders ENABLE TRIGGER listen_stream_orders_history`);
   await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[145] op', '[145] ag', '[145] plain')`);
+}
+
+console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece a claim waits behind, and says an operator's refusal by kind — the same maintainer stamp sent again with its piece in another case is unchanged, one stamp, the row keeping the spelling written, in either order of the two cases; another piece, a new note and a whole ticket are compared as before; a park or a lift by a key that is no operator's answers NOT_OPERATOR with kind, what the registry classifies the key by its agent id (agent, ingested), NULL for a name alone, an unclassified key and an id the registry does not hold, the kind 140's set_work_claim_cap answers the same key, the message 158's; no other answer has the field; every other answer and raise as 158's body gives it; the file the writer's last definer, carrying 158's; 158 re-applied puts the old rules back and the restore the shipped ones; a re-apply a no-op (SMD-4716)");
+{
+  type Waiting = { state: string | null; source: string; since: string | null; by: string | null; by_kind: string | null; note: string | null; behind: { issue: string; piece: string | null } | null; under: { state: string; note: string | null } | null };
+  type Answer = { outcome: string; code: string | null; message: string | null; claim: { id: string; state: string } | null; waiting: Waiting | null; token: string | null; kind?: string | null };
+  const file = files.find((f) => /^\d{3}_claim_waiting_kind\.sql$/.test(f)) ?? "no NNN_claim_waiting_kind.sql";
+  const carried = files.find((f) => /^\d{3}_claim_waiting\.sql$/.test(f)) ?? "no NNN_claim_waiting.sql";
+  // The file itself first, as [1] applied it: the section runs on its body whatever an earlier section left.
+  await reapply(file.slice(0, 4));
+  const OP_ID = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", AG_ID = "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e", IN_ID = "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f", UN_ID = "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a";
+  const NO_ID = "9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
+  await db.query(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ($1::uuid, '[146] op', 'operator'), ($2::uuid, '[146] a', 'agent'), ($3::uuid, '[146] in', 'ingested'), ($4::uuid, '[146] un', NULL)`, [OP_ID, AG_ID, IN_ID, UN_ID]);
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[146] b', 'agent')`);
+  const A = JSON.stringify({ name: "[146] a", agent_id: AG_ID }), B = JSON.stringify({ name: "[146] b" });
+  const OP = JSON.stringify({ name: "[146] op", agent_id: OP_ID }), OP_BY_NAME = JSON.stringify({ name: "[146] op" });
+  const INGESTED = JSON.stringify({ name: "[146] in", agent_id: IN_ID }), UNCLASSIFIED = JSON.stringify({ name: "[146] un", agent_id: UN_ID }), UNHELD = JSON.stringify({ name: "[146] nobody", agent_id: NO_ID });
+  const ans = async (sql: string, params: unknown[]): Promise<Answer> => {
+    try { return (await db.query<{ r: Answer }>(sql, params)).rows[0].r; }
+    catch (e) { return { outcome: `raised: ${(e as Error).message.split("\n")[0]}`, code: null, message: null, claim: null, waiting: null, token: null }; }
+  };
+  const claim = (issue: string, actor: string, piece: string | null = null, lease = 14400) => ans(`SELECT claim_work($1, $2, NULL, $3, NULL, $4::jsonb) AS r`, [issue, piece, lease, actor]);
+  const stamp = (id: string | null, state: string | null, actor: string, token: string | null = null, o: { issue?: string | null; piece?: string | null; note?: string | null } = {}) =>
+    ans(`SELECT set_work_claim_waiting($1::uuid, $2, $3, $4, $5, $6, $7::jsonb) AS r`, [id, state, token, o.issue ?? null, o.piece ?? null, o.note ?? null, actor]);
+  const pieces = async (id: string) => (await db.query<{ p: string | null }>(`SELECT behind_piece AS p FROM work_claim_waits WHERE claim_id = $1::uuid ORDER BY id`, [id])).rows.map((r) => r.p);
+  const said = (w: Waiting | null) => w === null ? "null" : `${w.state}/${w.source}${w.behind ? ` behind ${w.behind.issue}${w.behind.piece === null ? "" : ` ${w.behind.piece}`}` : ""}${w.note === null ? "" : ` "${w.note}"`}${w.under ? ` over ${w.under.state}` : ""}`;
+  const bodyOf = async () => (await db.query<{ m: string }>(`SELECT md5(prosrc) AS m FROM pg_proc WHERE proname = 'set_work_claim_waiting'`)).rows[0].m;
+
+  // Every answer and raise of the writer but the two this file changes, on claims of its own under SMD-88<run>x: run on
+  // this file's body and on 158's, and compared. An id, a time and the run's digit are masked; `kind` is listed apart.
+  const battery = async (run: number) => {
+    const T = (n: number) => `SMD-88${run}${n}`;
+    const out: Answer[] = [];
+    const call = async (a: Promise<Answer>) => { const r = await a; out.push(r); return r; };
+    const short = await claim(T(1), A), week = await claim(T(2), A, null, 604800), p2 = await claim(T(3), A, "PR 2"), whole = await claim(T(4), A), gone = await claim(T(5), A, null, 604800), done = await claim(T(6), A);
+    // No claim; the holder's stamps, written and unchanged.
+    await call(stamp("00000000-0000-4000-8000-000000000000", "work", A, short.token)); await call(stamp(null, "work", A, short.token));
+    await call(stamp(short.claim!.id, "maintainer", A, short.token, { note: "  PR 12 is green:\tthe word to merge " })); await call(stamp(short.claim!.id, "maintainer", A, short.token, { note: "PR 12 is green: the word to merge" }));
+    await call(stamp(short.claim!.id, "maintainer", A, short.token, { note: "another" })); await call(stamp(short.claim!.id, " Work ", A, short.token)); await call(stamp(short.claim!.id, "work", A, short.token));
+    // Not the holder: another key, another claim's token, no token, an operator; naming the claim's own piece too.
+    await call(stamp(week.claim!.id, "maintainer", B, week.token)); await call(stamp(week.claim!.id, "maintainer", A, short.token)); await call(stamp(week.claim!.id, "maintainer", A, null)); await call(stamp(week.claim!.id, "work", OP, null));
+    await call(stamp(p2.claim!.id, "maintainer", B, p2.token, { piece: "PR 2" }));
+    // Behind: a piece of its own ticket, another ticket, a piece of one, the same piece of a third ticket, none; each said again in the same spelling.
+    for (const o of [{ piece: " PR  1 " }, { piece: "PR 1" }, { issue: `smd-88${run}1` }, { issue: T(1) }, { issue: T(1), piece: "PR 3a" }, { issue: T(1), piece: "PR 3a" }, { issue: T(1), piece: "PR 3b" }, { issue: T(2), piece: "PR 3b" }, {}, {}]) await call(stamp(p2.claim!.id, "maintainer", A, p2.token, o));
+    // What raises.
+    for (const [state, o, token] of [["done", {}, p2.token], [null, {}, p2.token], ["work", { piece: "PR 1" }, p2.token], ["maintainer", { piece: "Pr 2" }, p2.token], ["maintainer", { issue: T(3) }, p2.token],
+      ["maintainer", { piece: " \t " }, p2.token], ["maintainer", { issue: "not a key" }, p2.token], ["maintainer", { note: "x".repeat(501) }, p2.token], ["maintainer", {}, "wc_short"]] as const) await call(stamp(p2.claim!.id, state, A, token, o));
+    await call(stamp(whole.claim!.id, "maintainer", A, whole.token, { piece: "PR 1" })); await call(stamp(p2.claim!.id, "parked", OP, null, { issue: T(1) }));
+    // The operator's states: refused to every key that is no operator's by its agent id, then parked, stamped beneath, parked again, lifted.
+    for (const who of [A, OP_BY_NAME, B, INGESTED, UNCLASSIFIED, UNHELD]) { await call(stamp(p2.claim!.id, "parked", who, who === A ? p2.token : null)); await call(stamp(p2.claim!.id, "lifted", who, null)); }
+    await call(stamp(p2.claim!.id, "parked", OP, null, { note: "after the release" })); await call(stamp(p2.claim!.id, "work", A, p2.token)); await call(stamp(p2.claim!.id, "parked", OP, null, { note: "after the release" }));
+    await call(stamp(p2.claim!.id, "parked", OP, null, { note: "after the cut" })); await call(stamp(p2.claim!.id, "lifted", OP, null)); await call(stamp(p2.claim!.id, "lifted", OP, null, { note: "again" })); await call(stamp(whole.claim!.id, "lifted", OP, null));
+    // A work stamp two days old under a week's lease is read over, and written again; then unchanged.
+    await call(stamp(week.claim!.id, "work", A, week.token));
+    await db.exec(`ALTER TABLE work_claim_waits DISABLE TRIGGER work_claim_waits_history`);
+    await db.query(`UPDATE work_claim_waits SET stamped_at = stamped_at - interval '2 days' WHERE claim_id = $1::uuid`, [week.claim!.id]);
+    await db.exec(`ALTER TABLE work_claim_waits ENABLE TRIGGER work_claim_waits_history`);
+    await call(stamp(week.claim!.id, "work", A, week.token)); await call(stamp(week.claim!.id, "work", A, week.token));
+    // A lapsed claim takes a stamp; an ended one none, the holder's or the operator's.
+    await db.query(`UPDATE work_claims SET claimed_at = claimed_at - interval '8 days', expires_at = expires_at - interval '8 days' WHERE id = $1::uuid`, [gone.claim!.id]);
+    await call(stamp(gone.claim!.id, "maintainer", A, gone.token));
+    await db.query(`SELECT release_work_claim($1::uuid, $2, 'done', false, $3::jsonb)`, [done.claim!.id, done.token, A]);
+    await call(stamp(done.claim!.id, "maintainer", A, done.token)); await call(stamp(done.claim!.id, "parked", OP, null)); await call(stamp(done.claim!.id, "parked", A, null));
+    const mask = (s: string | null) => s === null ? null : s.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>").replace(/\d{4}-\d\d-\d\d \d\d:\d\dZ/g, "<time>").replace(/SMD-88\d(\d)/g, "SMD-88x$1");
+    return out.map((r) => ({
+      line: JSON.stringify([mask(r.outcome), r.code, mask(r.message), mask(said(r.waiting)), r.waiting?.by ?? null, r.waiting?.by_kind ?? null, r.claim?.state ?? null, r.token, Object.keys(r).filter((k) => k !== "kind").sort().join()]),
+      code: r.code, hasKind: "kind" in r, kind: r.kind ?? null,
+    }));
+  };
+
+  try {
+    // The shape: this file the writer's last definer and the only function of the name, its signature and volatility 158's, its comment naming both files.
+    const fn = (await db.query<{ args: string; v: string; d: boolean; c: string | null }>(`SELECT pg_get_function_identity_arguments(p.oid) AS args, p.provolatile AS v, p.prosecdef AS d, obj_description(p.oid) AS c FROM pg_proc p WHERE p.proname = 'set_work_claim_waiting'`)).rows;
+    assert(lastDefinerOf("set_work_claim_waiting") === file && definedIn(file).join() === "set_work_claim_waiting" && fn.length === 1
+        && fn[0].args === "p_claim uuid, p_state text, p_token text, p_behind_issue text, p_behind_piece text, p_note text, p_actor jsonb" && fn[0].v === "v" && fn[0].d === false
+        && /Migration 158 \/ SMD-4596; the kind and the case fold, migration \d{3} \/ SMD-4716\.$/.test(fn[0].c ?? "") && lastDefinerOf("ob1_work_claim_waiting") === carried && lastDefinerOf("ob1_work_claim_lease_waits") === carried,
+      `the file defines set_work_claim_waiting alone and is its last definer, one function of the name with 158's seven arguments, VOLATILE and not SECURITY DEFINER, its comment naming both files; 158 still last defines the reader and the lease helper (${file}; ${fn.length}; ${fn[0]?.args})`);
+
+    // The fold: the same maintainer stamp, its piece in another case, is not written again; the row keeps the spelling written.
+    const lowFirst = await claim("SMD-8801", A, "PR 2"), upFirst = await claim("SMD-8802", A, "PR 2");
+    const f1 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { piece: "pr 1", note: "the word to merge" });
+    const f2 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { piece: "PR 1", note: "the word to merge" });
+    assert(f1.outcome === "stamped" && f2.outcome === "unchanged" && JSON.stringify(await pieces(lowFirst.claim!.id)) === '["pr 1"]' && f2.waiting!.behind!.piece === "pr 1" && f2.waiting!.since === f1.waiting!.since,
+      `the same maintainer stamp sent with its piece as "pr 1" and then "PR 1" answers stamped then unchanged: one stamp, its spelling and its time the first one's (${f1.outcome}, ${f2.outcome}; ${JSON.stringify(await pieces(lowFirst.claim!.id))})`);
+    const g1 = await stamp(upFirst.claim!.id, "maintainer", A, upFirst.token, { piece: "PR 1" }), g2 = await stamp(upFirst.claim!.id, "maintainer", A, upFirst.token, { piece: "pr 1" });
+    assert(g1.outcome === "stamped" && g2.outcome === "unchanged" && JSON.stringify(await pieces(upFirst.claim!.id)) === '["PR 1"]' && g2.waiting!.behind!.piece === "PR 1",
+      `in the other order, "PR 1" and then "pr 1", the second is unchanged too, and the one stamp keeps "PR 1": neither side of the comparison is left unfolded, and the stored spelling is not folded (${g1.outcome}, ${g2.outcome}; ${JSON.stringify(await pieces(upFirst.claim!.id))})`);
+
+    // What is still written: a new note with the piece in another case (stored as sent), another piece, a whole other ticket once and not twice, and no piece.
+    const h1 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { piece: "Pr 1", note: "review pass 1 pushed" });
+    const h2 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { piece: "PR 3", note: "review pass 1 pushed" });
+    const h3 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { issue: "SMD-8802", note: "review pass 1 pushed" }), h4 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { issue: "smd-8802", note: "review pass 1 pushed" });
+    const h5 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { issue: "SMD-8802", piece: "pr 1", note: "review pass 1 pushed" }), h6 = await stamp(lowFirst.claim!.id, "maintainer", A, lowFirst.token, { note: "review pass 1 pushed" });
+    assert([h1, h2, h3, h4, h5, h6].map((h) => h.outcome).join() === "stamped,stamped,stamped,unchanged,stamped,stamped" && JSON.stringify(await pieces(lowFirst.claim!.id)) === '["pr 1","Pr 1","PR 3",null,"pr 1",null]',
+      `a stamp that says something new is written with its own spelling: a new note with the piece as "Pr 1", another piece, a whole other ticket (unchanged when said again, both pieces NULL), a piece of that ticket, and no piece (${[h1, h2, h3, h4, h5, h6].map((h) => h.outcome).join()}; ${JSON.stringify(await pieces(lowFirst.claim!.id))})`);
+
+    // NOT_OPERATOR carries the kind: by the agent id alone, as 140's set_work_claim_cap answers the same key. The message is 158's.
+    const who = [["an agent key by its id", A], ["an operator's name alone", OP_BY_NAME], ["an ingested key by its id", INGESTED], ["an unclassified key by its id", UNCLASSIFIED], ["an agent's name alone", B], ["an id the registry does not hold", UNHELD]] as const;
+    const parked: Answer[] = [], capKinds: (string | null)[] = [];
+    for (const [, actor] of who) {
+      parked.push(await stamp(lowFirst.claim!.id, "parked", actor, null));
+      const cap = (await db.query<{ r: { ok: boolean; error?: string; kind?: string | null } }>(`SELECT set_work_claim_cap(7, $1::jsonb) AS r`, [actor])).rows[0].r;
+      capKinds.push(cap.ok === false && cap.error === "NOT_OPERATOR" && "kind" in cap ? cap.kind ?? null : "140 answered otherwise");
+    }
+    const kinds = parked.map((p) => ("kind" in p ? p.kind ?? null : "no kind field"));
+    assert(parked.every((p) => p.outcome === "refused" && p.code === "NOT_OPERATOR") && kinds[0] === "agent",
+      `a park by an agent key named by its agent id answers NOT_OPERATOR with kind "agent" in the database's answer (${JSON.stringify([parked[0].code, kinds[0]])})`);
+    assert(kinds[1] === null && kinds[4] === null && "kind" in parked[1] && "kind" in parked[4],
+      `a park by an operator's name alone, or an agent's, answers NOT_OPERATOR with kind NULL, the field there: a name lends no kind (${JSON.stringify([kinds[1], kinds[4]])})`);
+    assert(kinds[2] === "ingested" && kinds[3] === null && kinds[5] === null,
+      `an ingested key by its id answers kind "ingested"; a key the registry holds unclassified, and an id it does not hold, kind NULL (${JSON.stringify([kinds[2], kinds[3], kinds[5]])})`);
+    assert(JSON.stringify(kinds) === JSON.stringify(capKinds) && JSON.stringify(capKinds) === '["agent",null,"ingested",null,null,null]',
+      `each kind is the one 140's set_work_claim_cap answers the same key: 140's rule (${JSON.stringify(kinds)} | ${JSON.stringify(capKinds)})`);
+    const lifted = await stamp(lowFirst.claim!.id, "lifted", A, null), opPark = await stamp(lowFirst.claim!.id, "parked", OP, null), opLift = await stamp(lowFirst.claim!.id, "lifted", OP, null);
+    const notYours = await stamp(lowFirst.claim!.id, "work", B, lowFirst.token), none = await stamp("00000000-0000-4000-8000-000000000000", "parked", A, null);
+    assert(/; \[146\] a is agent$/.test(parked[0].message ?? "") && /; \[146\] op is named by its name alone$/.test(parked[1].message ?? "") && /; \[146\] in is ingested$/.test(parked[2].message ?? "") && /; \[146\] un is unclassified$/.test(parked[3].message ?? "")
+        && lifted.code === "NOT_OPERATOR" && lifted.kind === "agent" && opPark.outcome === "stamped" && opLift.outcome === "stamped"
+        && [f1, f2, opPark, opLift, notYours, none].every((a) => !("kind" in a)) && notYours.code === "CLAIM_NOT_YOURS" && none.code === "CLAIM_NOT_FOUND",
+      `the message is worded as 158 worded it; a lift is refused with the kind too; an operator's key by its agent id parks and lifts; no other answer has the field: stamped, unchanged, CLAIM_NOT_YOURS, CLAIM_NOT_FOUND (${parked[0].message?.slice(-22)}; ${lifted.code}/${lifted.kind}; ${opPark.outcome}, ${opLift.outcome})`);
+
+    // Nothing else moved: the battery on this file's body, then on 158's re-applied, then on the shipped body restored.
+    const shippedBody = await bodyOf();
+    const on161 = await battery(1);
+    await reapply(carried.slice(0, 4));
+    const body158 = await bodyOf();
+    const on158 = await battery(2);
+    // 158's own rules, while its body stands: the piece compared exactly, and no kind in the answer.
+    const old = await claim("SMD-8803", A, "PR 2");
+    const o1 = await stamp(old.claim!.id, "maintainer", A, old.token, { piece: "pr 1" }), o2 = await stamp(old.claim!.id, "maintainer", A, old.token, { piece: "PR 1" }), o3 = await stamp(old.claim!.id, "parked", A, null);
+    const restored = await restoreShipped("set_work_claim_waiting");
+    const backBody = await bodyOf();
+    const r1 = await stamp(old.claim!.id, "maintainer", A, old.token, { piece: "pr 1" }), r2 = await stamp(old.claim!.id, "parked", A, null);
+    const lines = (b: Awaited<ReturnType<typeof battery>>) => b.map((r) => r.line);
+    const differ = on161.map((r, i) => (r.line === on158[i]?.line ? null : `${i}: ${r.line.slice(0, 120)} | ${on158[i]?.line.slice(0, 120)}`)).filter((d) => d !== null);
+    assert(on161.length === on158.length && on161.length >= 55 && differ.length === 0 && new Set(lines(on161)).size >= 30,
+      `every other answer and raise of the writer is the same text on this file's body and on 158's, an id, a time and the run's ticket digit masked, the kind field apart: ${on161.length} calls (${differ.slice(0, 2).join(" ;; ") || "none differs"})`);
+    const codes = (b: Awaited<ReturnType<typeof battery>>) => [...new Set(b.map((r) => r.code ?? "none"))].sort().join();
+    assert(codes(on161) === "CLAIM_NOT_FOUND,CLAIM_NOT_YOURS,CLAIM_RELEASED,NOT_OPERATOR,none" && on161.every((r) => r.hasKind === (r.code === "NOT_OPERATOR")) && on158.every((r) => !r.hasKind)
+        && JSON.stringify(on161.filter((r) => r.code === "NOT_OPERATOR").map((r) => r.kind)) === JSON.stringify(["agent", "agent", null, null, null, null, "ingested", "ingested", null, null, null, null]),
+      `the calls reach each of the writer's four refusals; on this file's body the kind field is on every NOT_OPERATOR answer, a park's and a lift's, and on no other, and on 158's body on none (${codes(on161)}; ${on161.filter((r) => r.hasKind).length} with kind, ${on158.filter((r) => r.hasKind).length} on 158's)`);
+    assert(body158 !== shippedBody && o1.outcome === "stamped" && o2.outcome === "stamped" && JSON.stringify(await pieces(old.claim!.id)).startsWith('["pr 1","PR 1"') && o3.code === "NOT_OPERATOR" && !("kind" in o3) && /; \[146\] a is agent$/.test(o3.message ?? ""),
+      `158 re-applied puts its own body back: the same stamp in another case is written again, and NOT_OPERATOR has no kind field, the message the same (${o1.outcome}, ${o2.outcome}; ${JSON.stringify(Object.keys(o3).sort())})`);
+    assert(JSON.stringify(restored) === JSON.stringify([carried, file]) && backBody === shippedBody && r1.outcome === "unchanged" && r2.code === "NOT_OPERATOR" && r2.kind === "agent" && JSON.stringify(await pieces(old.claim!.id)) === '["pr 1","PR 1"]',
+      `the restore re-applies 158 and then this file, which carries it: the shipped body is back, the stamp in another case unchanged and the kind answered; the two rows 158's body wrote are kept (${restored.join(", ")}; ${r1.outcome}; ${r2.kind})`);
+
+    // A re-apply is a no-op: the body, every stamp and the answers as they were.
+    const all = async () => JSON.stringify((await db.query(`SELECT w.id, w.claim_id, w.state, w.behind_issue, w.behind_piece, w.note, w.stamped_at FROM work_claim_waits w JOIN work_claims c ON c.id = w.claim_id WHERE c.issue LIKE 'SMD-88%' ORDER BY w.id`)).rows);
+    const kept = await all();
+    await reapply(file.slice(0, 4));
+    const a1 = await stamp(old.claim!.id, "maintainer", A, old.token, { piece: "Pr 1" }), a2 = await stamp(old.claim!.id, "lifted", INGESTED, null);
+    assert((await bodyOf()) === shippedBody && (await all()) === kept && a1.outcome === "unchanged" && a2.code === "NOT_OPERATOR" && a2.kind === "ingested" && (await functionsNamed("set_work_claim_waiting")) === 1,
+      `a re-apply is a no-op: one function with the same body, every stamp kept, and the writer answers as before (${JSON.parse(kept).length} stamps; ${a1.outcome}; ${a2.kind})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    // The shipped writer, whatever happened above, for the sections after; then the claims with their stamps, and the agents.
+    await db.exec(`ALTER TABLE work_claim_waits ENABLE TRIGGER work_claim_waits_history`).catch(() => {});
+    await restoreShipped("set_work_claim_waiting");
+    await db.exec(`DELETE FROM work_claims WHERE issue LIKE 'SMD-88%'`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[146]%'`).catch(() => {});
+  }
 }
 
 console.log("\n[147] Migration 162: the settled parts' listing — list_settled_parts lists the parts in one status (NULL: every status), oldest judged first and ties by id, each as its row holds it with who decided it, both thoughts as they are now with their first 200 characters and whether the text goes on beyond them, whether each text has moved, its trust and the thought that supersedes it now, its newest successor, and the whole-thought proposal on its pair, one the pass itself settled marked as the pass's with the settle's note; each quote shown in its thought's text with the context asked for either side and whether the text goes on beyond it, at the text's edges and at its first place as whole words (ob1_quote_place, held to the pass's own rule), read as the part's identity reads a statement where the text holds it in other capitals or spacing; a text that has not moved since the part was judged is not judged again (ob1_part_quote_place), and one that has moved is said to have lost a quote it no longer holds as whole words, a letter or a digit standing beside one of its ends (one that goes on past a punctuation mark is still held: SMD-4638); the statement read in the holder's text and the showing words in the other's; one pass's by its key; a keyset cursor of two values with page_key and remaining, a partial one refused by name; the page capped at 200 and the context at 500; the index on (status, judged_at, id); a re-apply a no-op (SMD-4446)");

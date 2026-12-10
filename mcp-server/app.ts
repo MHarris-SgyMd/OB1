@@ -117,7 +117,10 @@ const digestOf = (body: { digest?: unknown }): { digest?: string } => (typeof bo
 export type Standing =
   // `digest` is what the REST core's agent registry knows the caller by (its whoami gives it since SMD-4493; an older
   // core gives none): no credential, kept with a listen stream to ask whether its caller still stands.
-  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string>; digest?: string }
+  // `grant` is the grant a token caller's token names, by a digest (exchange.ts's grantOf; SMD-4493, decision 5): no
+  // credential either, kept with a listen stream so that the grant's end ends the stream. A key caller has none, and
+  // neither has a token that names none.
+  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string>; digest?: string; grant?: string }
   | { kind: "none" } // no key, or none the core knows
   | { kind: "revoked"; name?: string }
   | { kind: "busy"; name?: string }
@@ -231,7 +234,7 @@ export async function standingOf(rest: RestClient, req: Request, signal?: AbortS
     const named = typeof body.name === "string" ? { name: body.name } : {};
     if (body.credential === "forwarder" && a.status === 503) return { kind: "busy", ...named };
     if (body.credential === "forwarder") throw new ForwarderRefused(a.status, body.code);
-    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body) };
+    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body), ...(traded.grant !== undefined ? { grant: traded.grant } : {}) };
     // A subject the registry revoked: refused as a revoked key is, a JSON-RPC refusal, not a 401 that would send the client to a sign-in no token escapes.
     if (a.status === 401 && body.code === "REVOKED") return { kind: "revoked", ...named };
     // A token the authorization server minted for this REST core a moment ago (or kept, until 5 s before it lapses),
@@ -414,24 +417,38 @@ function listenLimitResponse(id: RefusalTarget["id"], full: "server" | "caller")
   return Response.json({ jsonrpc: "2.0", id: id ?? null, error: { code: -32603, message } }, { status: 200, headers: corsHeaders });
 }
 
+/** What a listen under a grant that has ended is told (SMD-4493, decision 5): nothing of the caller's, and what mends it. */
+export const LISTEN_GRANT_ENDED_MESSAGE = "Unauthorized: the sign-in this token was issued under has ended, so no listen stream is opened for it. Sign in again.";
+
+/**
+ * A listen refused because the grant its token names is listed as ended (SMD-4493, decision 5): a 200 carrying a
+ * JSON-RPC error, as a listen at a bound is refused and as a revoked caller is, the shape decision 3's gate
+ * measured a client against. Its code is the one this server refuses a credential with. It is a listen's answer
+ * alone: the same token's calls are served until it lapses.
+ */
+function listenGrantEndedResponse(id: RefusalTarget["id"]): Response {
+  return Response.json({ jsonrpc: "2.0", id: id ?? null, error: { code: JSON_RPC_UNAUTHORIZED_CODE, message: LISTEN_GRANT_ENDED_MESSAGE } }, { status: 200, headers: corsHeaders });
+}
+
 /** Who this server says it is: to the SDK, which puts it in each stream's closing frame, and in the frame this server writes by hand. */
 const SERVER_INFO = { name: SERVER_NAME, version: BRAIN_VERSION };
 
 /**
  * A listen stream's closing frame, as the SDK's listen router writes its own, written by hand (SMD-4493) for a
  * stream this server ends alone: why the SDK writes none then is said at `heldStreams`, in createMcpApp. `id` is the
- * listen request's own, as the SDK reads it (listenIdOf). A row of the suite holds the frame to the SDK's, byte for
+ * listen request's own, as the SDK reads it (listenTargetOf). A row of the suite holds the frame to the SDK's, byte for
  * byte, its closing blank line with it: a client reads no event without that line.
  */
 const closingFrame = (id: string | number | null): Uint8Array =>
   new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: SERVER_INFO } } })}\n\n`);
 
 /**
- * A listen request's id as the SDK's handler reads it: leading byte-order marks dropped first, as argumentsById
- * drops them. Read plainly, a body under two marks, which the handler reads and holds a stream for, would give its
- * closing frame no id (SMD-4493).
+ * What a listen request is owed, as the SDK's handler reads its body: leading byte-order marks dropped first, as
+ * argumentsById drops them. Read plainly, a body under two marks, which the handler reads and holds a stream for,
+ * would give its closing frame no id (SMD-4493); and its refusal no id either, or a body where it was a
+ * notification and owed none.
  */
-const listenIdOf = (body: string | null): string | number | null => refusalTarget(body ? body.replace(/^\uFEFF+/, "") : body).id;
+const listenTargetOf = (body: string | null): RefusalTarget => refusalTarget(body ? body.replace(/^\uFEFF+/, "") : body);
 
 /**
  * The MCP server for one request: the tools the caller's operations name,
@@ -638,7 +655,12 @@ export function createMcpApp(deps: McpDeps): Hono {
   // body is read through a stream this server can write a frame to and end (`tapped`); ending that one cancels the
   // SDK's, as a client's leaving does (a row counts the SDK's side). The digest is whoami's for the caller: past the
   // request, whose Standing has it, it is kept here alone, and it is said in no line, no span and no answer.
-  type HeldStream = { name: string; digest: string | undefined; revoke: () => void };
+  // A stream's opening is kept by the clock that tells the time of day (SMD-4493, decision 4): an order's age is
+  // counted on the database's such clock, and the pass sets the two beside each other.
+  // The grant is the one a token caller's token named as the stream was opened (decision 5), kept as the digest is
+  // and said as little: a stream belongs to that grant for its whole life, whatever token its client holds later.
+  // `ungranted` marks a token caller's stream whose token named none, which no grant's end can reach.
+  type HeldStream = { name: string; digest: string | undefined; grant: string | undefined; ungranted: boolean; opened: number; end: (kind: "revoked" | "ordered" | "grant_ended") => void };
   const heldStreams = new Set<HeldStream>();
   /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason. */
   const tapped = (response: Response): { response: Response; out: TransformStreamDefaultController<Uint8Array> } => {
@@ -655,7 +677,9 @@ export function createMcpApp(deps: McpDeps): Hono {
    * really closed, since the stop counts the streams by their places; that close then records nothing.
    * `alone` is what a stream is ended alone by (SMD-4493): its caller's digest, which with the name says whose it
    * is; its listen request's id, for the closing frame; and the controller that writes that frame and ends the
-   * stream. A stream so ended is recorded `revoked`, and what follows of its end records nothing either.
+   * stream. A stream so ended is recorded `revoked`, `ordered` where an operator's order ended it, or `grant_ended`
+   * where its grant's end did (`alone.grant`, the grant its caller's token named; `alone.byToken`, whether its caller
+   * came by a token at all), and what follows of its end records nothing either.
    * A stream is in `unsaid` until its end is said, and an end is said only by taking it out: one thing says each end
    * once and keeps the set to the streams still open (review pass 1: a flag said it once and a line of its own
    * took the stream out of the set, which no row held; without that line an entry kept eight objects for every
@@ -663,9 +687,10 @@ export function createMcpApp(deps: McpDeps): Hono {
    * the flag put back beside the set passed every row, the set never emptied).
    * Made here and handed plain values and the stream's own controller: a function made in the route would keep that
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
-   * bodies kept 90 MiB). Of the request it keeps the listen's id alone, a second copy beside the SDK's (SMD-4493).
+   * bodies kept 90 MiB). Of the request it keeps the listen's id, a second copy beside the SDK's, and the grant its
+   * caller's token named (SMD-4493).
    */
-  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
+  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; grant: string | undefined; byToken: boolean; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();
     const say = (end: ListenEnd) => {
       if (unsaid.delete(say)) endListenStream({ agent, end, heldMs: performance.now() - from, trace });
@@ -679,10 +704,13 @@ export function createMcpApp(deps: McpDeps): Hono {
     const mine: HeldStream = {
       name: agent,
       digest: alone.digest,
+      grant: alone.grant,
+      ungranted: alone.byToken && alone.grant === undefined,
+      opened: Date.now(),
       // The place given back and the end said first, as the stop says its own before it closes a stream; then the
       // frame and the stream's end, which cancels the SDK's side of it: that side writes no frame of its own.
-      revoke: () => {
-        ended("revoked");
+      end: (kind) => {
+        ended(kind);
         try {
           alone.out.enqueue(closingFrame(alone.id));
           alone.out.terminate();
@@ -714,10 +742,42 @@ export function createMcpApp(deps: McpDeps): Hono {
       let ended = 0;
       for (const s of [...heldStreams]) {
         if (s.digest === undefined || !callers.some((c) => c.name === s.name && c.digest === s.digest)) continue;
-        s.revoke();
+        s.end("revoked");
         ended++;
       }
       return ended;
+    };
+    listen.endOrdered = (orders) => {
+      // The stop's gate, as `end` has it.
+      if (drainEndedNow()) return 0;
+      let ended = 0;
+      for (const s of [...heldStreams]) {
+        if (!orders.some((o) => o.name === s.name && s.opened < o.before)) continue;
+        s.end("ordered");
+        ended++;
+      }
+      return ended;
+    };
+    listen.grants = () => {
+      const grants = new Set<string>();
+      for (const s of heldStreams) if (s.grant !== undefined) grants.add(s.grant);
+      return [...grants];
+    };
+    listen.endGrants = (grants) => {
+      // The stop's gate, as `end` has it.
+      if (drainEndedNow()) return 0;
+      let ended = 0;
+      for (const s of [...heldStreams]) {
+        if (s.grant === undefined || !grants.includes(s.grant)) continue;
+        s.end("grant_ended");
+        ended++;
+      }
+      return ended;
+    };
+    listen.ungranted = () => {
+      let ungranted = 0;
+      for (const s of heldStreams) if (s.ungranted) ungranted++;
+      return ungranted;
     };
   }
   /** What the handler is given for one request: no token and no identity of the SDK's, only the function that builds the caller's server. */
@@ -1179,6 +1239,19 @@ export function createMcpApp(deps: McpDeps): Hono {
         abandoned();
         return new Promise<Response>(() => {});
       }
+      let response: Response | undefined;
+      let place: { release: () => void } | null = null;
+      /** A listen refused in this route's own words, its line `refused` with the code that says why. */
+      const refuseListen = (answer: (id: RefusalTarget["id"]) => Response, code: string): Response => {
+        const target = listenTargetOf(rawBody);
+        settled = true;
+        trace.rpc ??= "subscriptions/listen";
+        // A notification by that name opens no stream and is owed no answer: refused bare, as this route's other refusals are.
+        const refusal = target.expectsReply ? answer(target.id) : notificationRefusedResponse();
+        trace.status = refusal.status;
+        finish("refused", code);
+        return refusal;
+      };
       // Which revision family the request speaks, by the SDK's own rule (SMD-4345). A well-formed 2025-era
       // request (no envelope, no 2026-07-28 header) stays on the 2025-era transport, as every request did. One
       // carrying the 2026-07-28 envelope goes to the SDK's handler. So does whatever the rule cannot place: a
@@ -1187,8 +1260,6 @@ export function createMcpApp(deps: McpDeps): Hono {
       // words, where the transport's differed or it served the request; the SDK asks that its rule's `false` go
       // to the handler and never to a 2025-era one. Each path reads the body itself, so the bound is one: handing
       // either the body already parsed would lift it for one revision and not the other.
-      let response: Response | undefined;
-      let place: { release: () => void } | null = null;
       if (await isLegacyRequest(request)) {
         const transport = new WebStandardStreamableHTTPServerTransport();
         await build("legacy").connect(transport);
@@ -1205,18 +1276,14 @@ export function createMcpApp(deps: McpDeps): Hono {
         // such a listen would be held with no place, under neither bound, and would hold the stop to its bound
         // (found in review). A place taken for a request the handler then refuses is given straight back.
         if (listen && request.headers.get("mcp-method") === "subscriptions/listen") {
+          // A token whose grant this server knows as listed, ended at the authorization server (SMD-4493, decision
+          // 5): refused before a place is taken, so that a refused client's further asks hold none of its
+          // name's places. What knows a grant as listed is the pass's (`listen.listed`); until one says so, none is.
+          // It is asked once more where the stream would be held (below): the handler's answer is awaited between the two.
+          if (standing.grant !== undefined && listen.listed(standing.grant)) return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
           const asked = placeFor(listen, standing.name);
-          if ("full" in asked) {
-            const target = refusalTarget(rawBody);
-            settled = true;
-            trace.rpc ??= "subscriptions/listen";
-            // A notification by that name opens no stream and is owed no answer: refused bare, as this route's other refusals are.
-            const refusal = target.expectsReply ? listenLimitResponse(target.id, asked.full) : notificationRefusedResponse();
-            trace.status = refusal.status;
-            // Which bound, on the line: one caller's sessions, or the whole server full, are mended differently.
-            finish("refused", asked.full === "server" ? "LISTEN_SERVER_FULL" : "LISTEN_CALLER_FULL");
-            return refusal;
-          }
+          // Which bound, on the line: one caller's sessions, or the whole server full, are mended differently.
+          if ("full" in asked) return refuseListen((id) => listenLimitResponse(id, asked.full), asked.full === "server" ? "LISTEN_SERVER_FULL" : "LISTEN_CALLER_FULL");
           place = asked;
         }
         const said: { err?: Error } = {};
@@ -1249,21 +1316,36 @@ export function createMcpApp(deps: McpDeps): Hono {
         // What the handler answered in one piece is no stream to hold: it refused the listen in its own words.
         if (!/^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "")) release();
         else {
-          // A listen stream, held open from here. Its request is answered once the stream is: the line is written
-          // now, `ok`, its `ms` the time to open it, so the log shows the stream as it opens and the request's
-          // duration is a request's. Its end is no request's end: a client that closes it has not abandoned a call,
-          // and one open after ten minutes has not stalled. It writes a record of its own (holdStream; SMD-4459).
-          // The SDK keeps the stream alive, a comment every 15 s.
+          // A listen stream, held open from here, unless its grant is by now known as listed (the first lines below).
+          // Its request is answered once the stream is: the line is written now, `ok`, its `ms` the time to open it,
+          // so the log shows the stream as it opens and the request's duration is a request's. Its end is no
+          // request's end: a client that closes it has not abandoned a call, and one open after ten minutes has not
+          // stalled. It writes a record of its own (holdStream; SMD-4459). The SDK keeps the stream alive, a comment
+          // every 15 s.
           let ends: ReturnType<typeof holdStream> | undefined;
           let tap: ReturnType<typeof tapped> | undefined;
           try {
+            // Its grant learned as listed while the handler was answering, after the first asking: what ended
+            // that grant's streams found none of this one. Asked again here, in the turn the stream would be held,
+            // nothing awaited between this and the holding, and refused as the first asking refuses: the place given
+            // back, the handler's stream cancelled, which tears down its side as a client's leaving does, and no
+            // stream held. So no stream is held under a grant this server knows as listed (SMD-4493, review
+            // passes 1 and 2: the first held the stream and ended it at once, which sent its client a closing frame
+            // with no acknowledgement before it). It is asked of a stream alone: what the handler answered in one
+            // piece is the handler's own refusal, and stands. And it refuses once the stop's drain has ended too,
+            // where `endGrants` ends nothing: a refusal ends no stream, and such a listen is not left to the stop.
+            if (standing.grant !== undefined && listen?.listed(standing.grant)) {
+              release();
+              void response.body?.cancel().catch(() => {});
+              return refuseListen(listenGrantEndedResponse, "LISTEN_GRANT_ENDED");
+            }
             trace.rpc ??= "subscriptions/listen";
             finish("ok");
             // The request's own listener is taken off: left on, it kept this request alive, its body with it, for
             // as long as the stream was held (measured: 30 streams opened with 3 MiB bodies, 90 MiB kept).
             signal.removeEventListener("abort", abandoned);
             tap = tapped(response);
-            ends = holdStream(release, standing.name, trace.traceId, { digest: standing.digest, id: listenIdOf(rawBody), out: tap.out });
+            ends = holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, byToken: standing.via === "token", id: listenTargetOf(rawBody).id, out: tap.out });
             signal.addEventListener("abort", ends.client, { once: true });
             // Its client gone while it was being opened: the listener above will never fire.
             if (signal.aborted) ends.client();

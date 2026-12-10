@@ -1,6 +1,6 @@
 # Atomizer
 
-> **In Daemonic Brain (SMD-2126).** `audit-gmail-pipeline.mjs`, `re-atomize-gmail-thought.mjs` and `lib/entity-resolver.mjs` (`backfill-gmail-correspondents.mjs` through it) reach the brain as PostgREST clients — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port onto `compat/supabase-sql` under `bun` (`SUPABASE_URL` a `postgres://` string; the `node` commands below become `bun`) — its thought writes through `upsert_thought` and `delete_thought` — is SMD-2140; the decision for the class is in `docs/vendored-disposition.md`. On a migrated brain `thought_entities` is migration 016's table (a uuid `entity_id` to `ob1_entities`, no `mention_role`), not the schema's, so the port reads 016's shape and writes mentions through the brain's `record_thought_entities`; the decision says how.
+> **In Daemonic Brain (SMD-2126).** `audit-gmail-pipeline.mjs`, `re-atomize-gmail-thought.mjs` and `lib/entity-resolver.mjs` (`backfill-gmail-correspondents.mjs` through it) reach the brain as PostgREST clients — `${SUPABASE_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port to a REST-core client through `rest-client/` — its thought writes through `capture_thought` and `delete_thought` — is SMD-2140 (decided 2026-10-26; it was to go onto the SQL shim, retired with SMD-3216); the decision for the class is in `docs/vendored-disposition.md`. On a migrated brain `thought_entities` is migration 016's table (a uuid `entity_id` to `ob1_entities`, no `mention_role`), not the schema's, so the port reads 016's shape and writes mentions through the brain's `record_thought_entities`; the decision says how.
 
 > Split compound multi-topic thoughts into atomic single-topic thoughts, plus Gmail-specific repair tooling for email ingestion pipelines.
 
@@ -12,6 +12,8 @@ This recipe ships two workflows:
 
 1. **Generic pack atomizer (`atomize-packs.mjs`)** — walks local JSON "pack" files of memories from any capture source (Instagram, ChatGPT, X/Twitter, journals, etc.), detects compound memories using lightweight heuristics (sentence count, enumeration, semicolon clauses, conjunction density), and splits each compound into atomic children. Supports three LLM providers: OpenRouter (default), Anthropic API, and Claude CLI.
 2. **Gmail re-atomization + audit (`re-atomize-gmail-thought.mjs`, `audit-gmail-pipeline.mjs`, `backfill-gmail-correspondents.mjs`)** — heals an existing Gmail import where long messages were stored whole-body instead of atomized. Splits the body, inserts atoms via `upsert_thought`, redirects `replies_to` edges, re-links correspondents, and deletes the original row. Comes with an audit script that reports scale, metadata completeness, entity-graph integrity, and retrieval probes.
+
+The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs), with its Claude CLI spawn in [`claude-cli.mjs`](../_shared/claude-cli.mjs) and the From/To/Cc parsing in [`email-address.mjs`](../_shared/email-address.mjs) beside it. [`recipes/gmail-smart-pull`](../gmail-smart-pull/) uses the same three, so run both recipes from a checkout of this repository (SMD-4723, SMD-1317). The shared module's defaults are this recipe's: `openrouter`, with `claude-sonnet-4-5` (Anthropic) or `anthropic/claude-sonnet-4.5` (OpenRouter).
 
 ## Prerequisites
 
@@ -276,7 +278,7 @@ The re-atomization script requires a `public.upsert_thought(p_content text, p_pa
 
 Error-path logging now redacts sensitive payloads by default:
 
-- `atomize-text.mjs` truncates raw model output in thrown errors to a length + provider string (raw text available via `ATOMIZE_DEBUG=1`).
+- `atomize-text.mjs` gives raw model output and a provider's error body in thrown errors only as a length (its first 120 characters via `ATOMIZE_DEBUG=1`; a Claude CLI exit then shows up to 500 characters of stderr and 200 of stdout). That includes a reply that looks like an array but does not parse, and a provider's success reply that is not JSON: the parser's own message quotes the text, so it is left out.
 - `atomization-errors.json` persists only a 60-char preview + fingerprint per failure (full memory text via `ATOMIZE_DEBUG_ERRORS=1`).
 - `entity-resolver.mjs` logs email domain only by default, strips query-string filter values from PostgREST error messages (full output via `ENTITY_RESOLVER_DEBUG=1`).
 

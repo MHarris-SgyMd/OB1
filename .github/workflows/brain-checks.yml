@@ -202,6 +202,23 @@ jobs:
       - name: Session capture hook
         run: bun recipes/session-capture-hook/test-session-capture.mjs
 
+      # The recipes' shared atomizer (SMD-4723, SMD-1317): gmail-smart-pull's
+      # call and the shared defaults against a stubbed fetch — the email fenced
+      # in <INPUT>, errors with no email text — and the Claude CLI spawn against
+      # a fake CLI. Bun only, no network, no database.
+      - name: The recipes' shared atomizer
+        run: bun recipes/_shared/test-atomize-text.mjs
+
+      # The recipes' shared Gmail reader (SMD-4730, SMD-3406): both Gmail
+      # recipes held to what their own copies made of a fixture of messages,
+      # the token refresh and code exchange against a stubbed fetch (a 502
+      # gives its status, not a JSON error), the API retry, and the consent
+      # callback: on the loopback addresses alone, ended only by the request
+      # carrying its state. Bun only, no network beyond this machine, no
+      # database.
+      - name: The recipes' shared Gmail reader
+        run: bun recipes/_shared/test-gmail.mjs
+
       # The forwarder's self-check (SMD-2583): which lookup answers it dials —
       # an address on front alone, never its own, the gateway, a network or
       # broadcast address or a link-local one, and none when no default route
@@ -348,6 +365,31 @@ jobs:
       # with a stubbed fetch, Linear client and process table. No key, no network.
       - name: The agent runner's reconcile
         run: bun scripts/agent-runner/reconcile-check.ts --self-check
+      # SMD-4087 cut 3c-1: the schedule's gates and its tick lock (gates.ts) —
+      # one tick at a time by a kernel lock dropped however its holder ends,
+      # caffeinate held, the kill switch, the hours (weekdays, 09:00 to 16:00
+      # Central), the day's runs and spend from the run records, and three
+      # outages in a row turning the kill switch on — over a temp state
+      # directory, caffeinate stood in for. No key, no network, no signal.
+      - name: The agent runner's gates
+        run: bun scripts/agent-runner/gates-check.ts --self-check
+      # SMD-4087 cut 3c-2b: the schedule's tick (tick.ts) end to end over
+      # stubs — the tick lock, caffeinate and the bare repository's lock
+      # held and let go, step 0 once, the gates refusing quietly, GitHub or
+      # Linear not answering with the gates open counted as outages (three in
+      # a row turning the kill switch on), and one run a tick, another key's
+      # claim sending it to the next candidate. runTaken is stood in for: no
+      # session, no claim, no key, no network, no signal.
+      - name: The agent runner's tick
+        run: bun scripts/agent-runner/tick-check.ts --self-check
+      # SMD-4087 cut 3c-3: the schedule's launchd job (schedule.ts) — the
+      # plist (Bun with no env file or bunfig, the install's tick, the probe
+      # stamp's Claude Code, a tick every 15 minutes), written and loaded,
+      # replaced, refused before anything is written, unloaded, and read back
+      # by setup.ts verify — on a temp home, launchctl stood in for. No key,
+      # no network, no signal, and no job loaded.
+      - name: The agent runner's launchd job
+        run: bun scripts/agent-runner/schedule-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -374,13 +416,15 @@ jobs:
       # SMD-2929: deploy/forwarding.sh, which a launcher sources to run
       # scripts/podman-forwarding.ts around its `up`, against a stub docker,
       # a stub podman and a stub script: the script is run where the engine
-      # is podman's and not where it is another's, and each function's
-      # return for each of the script's statuses. Two rows run the real
-      # script against a podman with no machine. The rest are of canary.sh:
-      # where its `up` makes the two calls, read as whole lines; the block
-      # after the second, run with stubs for what it calls; and canary.sh
-      # itself, run without forwarding.sh beside it and beside one that
-      # does not parse.
+      # is podman's and not where it is another's, what it is handed for
+      # its probe, and each function's return for each of the script's
+      # statuses. Two rows run the real script against a podman with no
+      # machine. The rest are of canary.sh: where its `up` makes the two
+      # calls, read as whole lines; the block after the second, run with
+      # stubs for what it calls; its lines that say what to probe, run on
+      # configurations of the suite's making; and canary.sh itself, run
+      # without forwarding.sh beside it and beside one that does not parse,
+      # and so for lib.sh (SMD-4335).
       - name: forwarding.sh against stub runtimes and a stub script
         run: bun deploy/test-forwarding-sh.ts
       # SMD-2435: the changes job's classifier on its own cases — docs alone
@@ -587,10 +631,16 @@ jobs:
       # H2O's adapter (SMD-3326): serve.handle, the whole of its POST /decide —
       # one read at a time, SMD-2082's bounded queue, the 422 for a context it
       # would read in part — with a fake reader and the standard library alone,
-      # so no model, no web framework and no install. ci-parity.sh runs bun
-      # scripts only (check 35), so a local run is `python3 jev/h2o/test_serve.py`.
-      - name: H2O adapter — one read at a time, the bounded queue, the 422
-        run: python3 jev/h2o/test_serve.py
+      # so no model, no web framework and no install. Then jev/contract.py, the
+      # request rule both Python tiers load, held word for word to
+      # jevRequestProblem: to its answers in jev/contract-cases.json, and to
+      # its answers, run in Bun, to drawn and built bodies (SMD-4746).
+      # ci-parity.sh runs bun scripts only (check 35), so a local run is
+      # `python3 jev/h2o/test_serve.py && python3 jev/test_contract.py`.
+      - name: H2O adapter — one read at a time, the bounded queue, the 422; the Python tiers' request rule
+        run: |
+          python3 jev/h2o/test_serve.py
+          python3 jev/test_contract.py
 
       # The thought-kind labels (SMD-1951): the fixture's shape rules, probed
       # with mutants, and the committed fixture held to them. Ids and closed
@@ -868,8 +918,10 @@ jobs:
       # `bun <file>` serves (SMD-1799) — their packages from this install: a
       # wrong or revoked key is refused, a read-scoped key is told so by a route
       # that writes and may only dry-run a worker, every copy is byte for
-      # byte auth.ts. Then every server on the SQL shim is started under `bun`
-      # for real and answered over its port (change 74). No database.
+      # byte auth.ts. Then every server that authenticates through
+      # _shared/auth.ts (the shim's, until SMD-3320 took the last off it) is
+      # started under `bun` for real and answered over its port (change 74).
+      # No database.
       - name: Scoped access keys reach every vendored server
         working-directory: integrations
         run: bun test-auth.ts
@@ -1797,15 +1849,15 @@ jobs:
 
       # Every vendored writer of a thought's content or vector goes through
       # update_thought or the 3-argument upsert_thought (change 69, SMD-1228):
-      # each is driven as deployed against this database — Daemonic Brain's schema
-      # plus the three sidecars and the log table the writers assume, dropped again at the end —
-      # and the row it leaves is compared with the row update_thought leaves
-      # for the same edit. Late in the job because it applies those sidecars.
+      # the files that cannot run say what those rules assume, and this suite
+      # reads them. The last writer it drove against this database, the
+      # editorial-policy auditor, is a client of the REST core since SMD-3320
+      # PR 3 (test-rest-sql [34] drives it); the suite needs no database now.
       - name: Install the vendored servers' pinned test dependencies
         working-directory: integrations
         run: bun install --frozen-lockfile
 
-      - name: Vendored writers leave what update_thought leaves
+      - name: Vendored writers' files say what the write path assumes
         working-directory: integrations
         run: bun test-writes.ts
         env:
@@ -3602,6 +3654,10 @@ jobs:
       #   file naming stable's port, and --port naming stable's;
       # - an empty --port, and a --stable-project no compose project could
       #   be named (a blank one would match every project's containers);
+      # - a stable env file compose cannot read, and a canary one at `down`
+      #   (broken, or holding a value compose.yaml cannot use), each refused
+      #   naming the command that shows compose's reason, never with
+      #   compose's words (SMD-3033);
       # - a port a container holds and one a host process listens on;
       # - a stable stamped or marked as a copy;
       # - a provider only stable's network has;
@@ -3668,6 +3724,27 @@ jobs:
           [ "$(names --env-file /tmp/ob1x.env --stable-project ob1y)" = "stable ob1y|canary ob1y-canary|connector ob1y-canary|env file /tmp/.env.ob1y-canary.local|" ] || { echo "--stable-project does not name the canary" >&2; exit 1; }
           [ "$(names)" = "stable open-brain|canary open-brain-canary|connector open-brain-canary|env file $PWD/.env.canary.local|" ] || { names >&2; echo "the default stable's canary is not open-brain-canary on .env.canary.local" >&2; exit 1; }
           rm -f /tmp/ob1x.env
+          # SMD-3033: an env file compose cannot read (an unterminated quote
+          # around a throwaway value on its POSTGRES_PASSWORD line) is refused
+          # naming the command that shows compose's reason, and none of
+          # compose's words, which quote the value, reach the output. So is a
+          # `down` whose canary env file compose cannot read, before any
+          # compose call that would show them.
+          BROKEN_VALUE="ci-smd3033-throwaway-$(openssl rand -hex 8)"
+          (umask 077 && printf 'POSTGRES_PASSWORD="%s\n' "$BROKEN_VALUE" > /tmp/ob1-broken.env)
+          refused "could not read stable's project from /tmp/ob1-broken.env through compose; name it with --stable-project, or run" --env-file /tmp/ob1-broken.env names
+          grep -F 'compose --env-file /tmp/ob1-broken.env -f ' /tmp/canary-refused.out | grep -F 'config --quiet` to see compose' || { cat /tmp/canary-refused.out >&2; echo "the refusal does not name the config --quiet command" >&2; exit 1; }
+          if grep -qF "$BROKEN_VALUE" /tmp/canary-refused.out; then echo "canary.sh printed a value of the env file compose could not read" >&2; exit 1; fi
+          refused "could not read /tmp/ob1-broken.env through compose, so down cannot run: run" --canary-env-file /tmp/ob1-broken.env down
+          grep -F 'compose -p open-brain-canary --env-file /tmp/ob1-broken.env -f ' /tmp/canary-refused.out || { cat /tmp/canary-refused.out >&2; echo "down's refusal does not name the canary's config --quiet command" >&2; exit 1; }
+          if grep -qF "$BROKEN_VALUE" /tmp/canary-refused.out; then echo "canary.sh down printed a value of the canary env file compose could not read" >&2; exit 1; fi
+          # …and one that parses but that compose.yaml's rendering quotes: a
+          # shm_size compose cannot read, in a file that sets the required
+          # settings, so that compose gets as far as the shm_size.
+          (umask 077 && printf 'POSTGRES_PASSWORD=ci-throwaway-pw\nMCP_ACCESS_KEYS=ci:write:%s\nPOSTGRES_SHM_SIZE=%s\n' "$(openssl rand -hex 32)" "$BROKEN_VALUE" > /tmp/ob1-broken.env)
+          refused "could not read /tmp/ob1-broken.env through compose, so down cannot run: run" --canary-env-file /tmp/ob1-broken.env down
+          if grep -qF "$BROKEN_VALUE" /tmp/canary-refused.out; then echo "canary.sh down printed a value of the canary env file that compose.yaml's rendering quotes" >&2; exit 1; fi
+          rm -f /tmp/ob1-broken.env
           refused "is a canary's" up --stable-project open-brain-canary
           # The image the stack already pulled holds the port as well as any.
           docker run -d --name ob1-port-squat -p 127.0.0.1:8011:5432 -e POSTGRES_PASSWORD=squat pgvector/pgvector:0.8.6-pg16
@@ -3741,8 +3818,8 @@ jobs:
       #     connector is left alone;
       #   - a volume by the canary's name that compose did not make, holding a
       #     table, is refused with nothing left running;
-      #   - a connector at /canary/mcp on stable's origin is stable's, and
-      #     left alone;
+      #   - a connector on stable's port, at /mcp or /canary/mcp, is stable's,
+      #     and left alone;
       #   - a last `down` removes its own connector, read from the env file's
       #     port.
       # The stack is the one it was: the same Postgres container, its thoughts,
@@ -3786,12 +3863,10 @@ jobs:
           BEFORE="$(docker compose -f compose.yaml ps -q postgres)"
           LITERAL_ID="$(seed 'canary literal probe SMD-4242 in deploy/probe_file.ts: the wombat register of burrows')"
           q "ALTER DATABASE openbrain SET ob1.refresh_target = 'stable'"
-          # A canary from before SMD-2583: its Postgres made on stable's env
-          # file, so on stable's password, and no env file of its own.
+          # A canary's Postgres made on stable's env file, so on stable's
+          # password, and no env file of its own: the first up gives it the
+          # password of the file it makes.
           docker compose -p open-brain-canary -f compose.yaml up -d --wait postgres
-          # …and the default network compose made it then, empty, which the
-          # first `down` below removes.
-          docker network create --label com.docker.compose.project=open-brain-canary --label com.docker.compose.network=default open-brain-canary_default > /dev/null
           [ ! -e .env.canary.local ] || { echo ".env.canary.local exists before the canary's first up" >&2; exit 1; }
           # SMD-2882: both of board-sync's Linear keys in stable's file, as
           # dummies, so the check below has a Linear secret to catch: an exact
@@ -3986,6 +4061,18 @@ jobs:
           derived() { OB1_SECRET="$1" OB1_CONFIG="$GITHUB_WORKSPACE/db/config.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_CONFIG); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
           cq "CREATE ROLE ob1_plugins_example LOGIN PASSWORD '$(derived ci-dummy-plugin-password-0123456789)'" > /dev/null
           touch /tmp/provider-stub-wrong
+          # SMD-4738: a `compose run` of the coordinator writes as the
+          # service's own does, so the refresh stops it too. Here the one-off
+          # alone runs (a sleep, which writes nothing), the service's own
+          # stopped first: the refresh says it stopped the coordinator only if
+          # it found the one-off. lib.sh's lookup of a service's own container
+          # leaves the one-off out, and finds it when asked for one-offs.
+          docker compose -p open-brain-canary --env-file .env.canary.local -f compose.yaml stop coordinator
+          docker compose -p open-brain-canary --env-file .env.canary.local -f compose.yaml run -d --no-deps --name ci-coordinator-oneoff --entrypoint sleep coordinator 3600 > /dev/null
+          [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "com.docker.compose.oneoff"}}' ci-coordinator-oneoff)" = "true True" ] || { echo "the coordinator's one-off did not start as a running one-off" >&2; exit 1; }
+          lookup() { bash -c 'set -euo pipefail; RUNTIME=docker; HERE=.; . ./lib.sh; containers_of "$@"' lookup "$@"; }
+          if ! { own_ids="$(lookup open-brain-canary coordinator)" && with_oneoffs="$(lookup open-brain-canary coordinator --oneoffs)" && oneoff_id="$(docker ps -q --filter name=^ci-coordinator-oneoff$)"; }; then echo "a lookup of the canary's coordinators failed" >&2; exit 1; fi
+          { [ -z "$own_ids" ] && [ -n "$oneoff_id" ] && [ "$with_oneoffs" = "$oneoff_id" ]; } || { echo "lib.sh's containers_of did not leave the coordinator's one-off out, and find it when asked for one-offs" >&2; exit 1; }
           # SMD-3155: --refresh, since a plain up now keeps the canary's database
           # and this one is to bring stable's new thought.
           rc=0; SERVER_BIND=0.0.0.0 ./canary.sh up --refresh > /tmp/canary-wrong.out 2>&1 || rc=$?
@@ -3999,6 +4086,8 @@ jobs:
           grep -F "differs from stable's on OB1_QUERY_LOG_RETENTION_DAYS" /tmp/canary-wrong.out
           grep -F 'returned none of' /tmp/canary-wrong.out
           grep -F 'canary REST core stopped for the refresh' /tmp/canary-wrong.out
+          grep -F 'canary coordinator stopped for the refresh' /tmp/canary-wrong.out
+          [ "$(docker inspect -f '{{.State.Running}}' ci-coordinator-oneoff)" = false ] || { echo "the refresh left the coordinator's one-off running" >&2; exit 1; }
           grep -F 'canary at http://127.0.0.1:8011/mcp' /tmp/canary-wrong.out
           [ "$(docker compose -p open-brain-canary -f compose.yaml port forwarder 8000)" = 127.0.0.1:8011 ] || { echo "the canary's own forwarder is not on loopback only" >&2; exit 1; }
           if grep -F "to the canary's env file" /tmp/canary-wrong.out; then echo "an up with no --port wrote to the canary's env file" >&2; exit 1; fi
@@ -4026,6 +4115,10 @@ jobs:
           if grep -qE '^(LINEAR_COMMENT_API_KEY|linear_other_key)=.' .env.canary.local || grep -qF ci-pasted- .env.canary.local; then echo "the canary's env file still holds a pasted Linear key" >&2; exit 1; fi
           grep -qxF 'LINEAR_API_KEY=ci-canary-own-linear-key' .env.canary.local || { echo "the canary's env file lost its own read key" >&2; exit 1; }
           grep -F 'canary board-sync, on the new build' /tmp/canary-root.out
+          # SMD-4738: the up that passes removes every coordinator container
+          # before it recreates the service's, the one-off the refresh stopped
+          # among them.
+          if docker inspect ci-coordinator-oneoff > /dev/null 2>&1; then echo "the up left the coordinator's stopped one-off" >&2; exit 1; fi
           board_env | grep -x 'OB1_PASSES=board-sync' > /dev/null || { echo "the canary's coordinator does not run its file's passes alone (the shell's beat the file's?): $(board_env | grep '^OB1_PASSES=')" >&2; exit 1; }
           board_env | grep -x 'LINEAR_API_KEY=ci-canary-own-linear-key' > /dev/null || { echo "the canary's board-sync does not run on the canary's own read key (the shell's beat the file's?)" >&2; exit 1; }
           board_env | grep -x 'LINEAR_COMMENT_API_KEY=' > /dev/null || { echo "the canary's board-sync holds a comment key (the shell's?)" >&2; exit 1; }
@@ -4138,47 +4231,28 @@ jobs:
           # SMD-3154: up --no-refresh brings the canary level in place. A row
           # only the canary holds (a key in its ob1_config, which a refresh's
           # restore replaces) survives it, no tier half runs, and its ledger is
-          # current. SMD-3476: a canary from before the coordinator runs the
-          # retired sleep and board-sync services (stand-ins carrying compose's
-          # labels for them; --init, so a stop does not wait out a grace):
-          # each is stopped before the canary's Postgres is touched and
-          # removed, said, and where the canary's env file names no
-          # OB1_PASSES, the passes they ran are written there, so the
-          # coordinator runs them on — sleep held by it while the file holds
-          # no OB1_WORKER_KEY, as this canary's does not: then up exits 1, said.
+          # current. The canary's env file is given OB1_PASSES=sleep,board-sync
+          # below: sleep is held by the coordinator while the file holds no
+          # OB1_WORKER_KEY, as this canary's does not: then up exits 1, said.
           cq "INSERT INTO ob1_config (key, value) VALUES ('ci_canary_only', 'kept') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
-          standin() { docker rm -f "open-brain-canary-$1-1" > /dev/null 2>&1 || true
-            docker run -d --init --name "open-brain-canary-$1-1" --label com.docker.compose.project=open-brain-canary --label "com.docker.compose.service=$1" \
-              --label com.docker.compose.oneoff=False --label com.docker.compose.container-number=1 --entrypoint sleep docker.io/oven/bun:1.4.3-alpine 600; }
-          standin sleep > /dev/null
-          standin board-sync > /dev/null
           # SMD-3312 review pass 2: LINEAR_API_KEY on two lines (compose reads
-          # the last) is refused before anything changes, the coordinator and
-          # the stand-ins still running after it.
+          # the last) is refused before anything changes, the coordinator
+          # still running after it.
           printf 'LINEAR_API_KEY=ci-dummy-linear-key\n' >> .env.canary.local
           refused 'LINEAR_API_KEY is set on more than one line' up --no-refresh --no-smoke
           [ -n "$(docker ps -q --filter label=com.docker.compose.project=open-brain-canary --filter label=com.docker.compose.service=coordinator)" ] || { echo "the refused up stopped the coordinator" >&2; exit 1; }
-          for retired in sleep board-sync; do
-            [ -n "$(docker ps -q --filter label=com.docker.compose.project=open-brain-canary --filter "label=com.docker.compose.service=$retired")" ] || { echo "the refused up stopped the retired $retired stand-in" >&2; exit 1; }
-          done
           # SMD-3312: the canary's coordinator, recreated by the edited up, is
           # stopped for the migration too; with stable's read key in the
           # canary's file in place of its own, padded with spaces (compared as
           # compose reads it, spaces aside), the up clears it, said, and leaves
-          # board-sync out of the coordinator's passes, said. SMD-3476: with
-          # no OB1_PASSES line, the file is given the stand-ins' passes.
+          # board-sync out of the coordinator's passes, said.
           sed -i '/^LINEAR_API_KEY=/d; /^OB1_PASSES=/d' .env.canary.local
+          printf 'OB1_PASSES=sleep,board-sync\n' >> .env.canary.local
           printf 'LINEAR_API_KEY=" %s "\n' "$(sed -n 's/^LINEAR_API_KEY=//p' .env | tr -d "\"'")" >> .env.canary.local
           rc=0; FAKE_URL='http://127.0.0.1:8013/mcp?key=x' ./canary.sh up --no-refresh --no-smoke > /tmp/canary-nokey.out 2>&1 || rc=$?
           { grep -qF "cleared LINEAR_API_KEY (stable's LINEAR_API_KEY)" /tmp/canary-nokey.out && grep -qF 'canary coordinator stopped for the migration' /tmp/canary-nokey.out \
             && grep -qF 'canary board-sync off, left out of the coordinator' /tmp/canary-nokey.out; } || { cat /tmp/canary-nokey.out >&2; echo "up --no-refresh with stable's LINEAR_API_KEY did not clear it, stop the coordinator and leave board-sync out, said" >&2; exit 1; }
           if grep -qF ci-dummy-linear-key .env.canary.local; then echo "the canary's env file still holds stable's read key" >&2; exit 1; fi
-          for retired in sleep board-sync; do
-            grep -qF "the canary's $retired container, retired in SMD-3476 (the coordinator runs its pass), removed" /tmp/canary-nokey.out || { cat /tmp/canary-nokey.out >&2; echo "up --no-refresh did not say it removed the retired $retired container" >&2; exit 1; }
-            if [ -n "$(docker ps -aq --filter label=com.docker.compose.project=open-brain-canary --filter "label=com.docker.compose.service=$retired")" ]; then echo "up --no-refresh left the retired $retired container" >&2; exit 1; fi
-          done
-          grep -qF "wrote to the canary's env file, $PWD/.env.canary.local: OB1_PASSES=\"sleep,board-sync\"" /tmp/canary-nokey.out || { cat /tmp/canary-nokey.out >&2; echo "up --no-refresh did not carry the retired containers' passes to OB1_PASSES" >&2; exit 1; }
-          [ "$(grep -c '^OB1_PASSES=' .env.canary.local)" = 1 ] || { echo "the canary's env file holds other than one OB1_PASSES line" >&2; exit 1; }
           board_env | grep -x 'OB1_PASSES=sleep' > /dev/null || { echo "the canary's coordinator runs other than sleep with no key of its own for board-sync: $(board_env | grep '^OB1_PASSES=')" >&2; exit 1; }
           { [ "$rc" = 1 ] && grep -qF 'canary sleep held by the coordinator, running nothing' /tmp/canary-nokey.out && grep -qF 'migrated in place (its own rows kept)' /tmp/canary-nokey.out; } || { cat /tmp/canary-nokey.out >&2; echo "up --no-refresh with sleep named and no OB1_WORKER_KEY exited $rc, not 1 with sleep held" >&2; exit 1; }
           printf 'OB1_WORKER_KEY=ci-canary-worker-key-not-stables\n' >> .env.canary.local
@@ -4195,16 +4269,7 @@ jobs:
           # that wrote the raw key without its entry passed every up above).
           sed -i '/^OB1_FORWARDER_KEY=/d; /^MCP_ACCESS_KEYS=/d' .env.canary.local
           printf 'MCP_ACCESS_KEYS=open-brain-canary:write:%s\n' "$(printf '%s' "$CANARY_KEY" | shasum -a 256 | cut -d' ' -f1)" >> .env.canary.local
-          # A retired sleep container again: removed, and nothing written, the file naming its passes now.
-          standin sleep > /dev/null
-          # The canary's `server`, retired in SMD-2287 PR 6b: a stand-in under
-          # its labels, as a canary stood up before then keeps the container,
-          # which compose.yaml no longer names. The up removes it, said.
-          docker run -d --init --name open-brain-canary-server-1 --label com.docker.compose.project=open-brain-canary --label com.docker.compose.service=server \
-            --label com.docker.compose.oneoff=False --label com.docker.compose.container-number=1 --entrypoint sleep docker.io/oven/bun:1.4.3-alpine 600 > /dev/null
           FAKE_URL='http://127.0.0.1:8013/mcp?key=x' ./canary.sh up --no-refresh --no-smoke | tee /tmp/canary-norefresh.out
-          grep -F "the canary's server container, retired in SMD-2287 PR 6b, removed" /tmp/canary-norefresh.out
-          if [ -n "$(docker ps -aq --filter label=com.docker.compose.project=open-brain-canary --filter label=com.docker.compose.service=server)" ]; then echo "up --no-refresh left the canary's retired server container" >&2; exit 1; fi
           grep -F "minted the canary's own forward key, open-brain-canary-mcp-forwarder (its hash in MCP_ACCESS_KEYS, the raw key in OB1_FORWARDER_KEY)" /tmp/canary-norefresh.out
           if grep -F "minted the canary's own write key" /tmp/canary-norefresh.out; then echo "up --no-refresh minted a write key where the canary had its own" >&2; exit 1; fi
           FORWARD_3="$(canary_forward)"
@@ -4213,8 +4278,6 @@ jobs:
           if grep -qFf <(printf '%s\n' "$FORWARD_2" "$FORWARD_3" "$CANARY_KEY" "$CANARY_FORWARD" "$OB1_SMOKE_FORWARD_KEY" "$STABLE_FWD" "$PG_CANARY" "$canary_plugin") /tmp/canary-edited.out /tmp/canary-nokey.out /tmp/canary-norefresh.out; then echo "canary.sh printed a raw key, the canary's or stable's forward key" >&2; exit 1; fi
           grep -F 'migrate open-brain-canary-postgres-1 in place' /tmp/canary-norefresh.out
           grep -F 'canary coordinator stopped for the migration' /tmp/canary-norefresh.out
-          grep -F "the canary's sleep container, retired in SMD-3476 (the coordinator runs its pass), removed" /tmp/canary-norefresh.out
-          if grep -F 'OB1_PASSES=' /tmp/canary-norefresh.out | grep -F 'wrote to'; then echo "up --no-refresh rewrote OB1_PASSES the file already names" >&2; exit 1; fi
           grep -F 'canary coordinator, on the new build (OB1_PASSES: sleep,board-sync;' /tmp/canary-norefresh.out
           grep -F 'canary board-sync, on the new build' /tmp/canary-norefresh.out
           [ -n "$(docker ps -q --filter label=com.docker.compose.project=open-brain-canary --filter label=com.docker.compose.service=coordinator)" ] || { echo "up --no-refresh did not bring the coordinator back running" >&2; exit 1; }
@@ -4227,7 +4290,6 @@ jobs:
           if grep -F 'refresh open-brain-postgres-1' /tmp/canary-norefresh.out; then echo "up --no-refresh ran the refresh" >&2; exit 1; fi
           [ "$(cq "SELECT value FROM ob1_config WHERE key = 'ci_canary_only'")" = kept ] || { echo "up --no-refresh lost the canary's own row" >&2; exit 1; }
           [ "$(curl -s --max-time 5 http://127.0.0.1:8013/mcp/health)" = ok ] || { echo "the canary does not answer at 8013 after up --no-refresh" >&2; exit 1; }
-          if [ -n "$(docker ps -aq --filter label=com.docker.compose.project=open-brain-canary --filter label=com.docker.compose.service=sleep)" ]; then echo "up --no-refresh left the retired sleep stand-in" >&2; exit 1; fi
           migs=(../db/migrations/*.sql)
           [ "$(cq "SELECT max(name) FROM schema_migrations")" = "${migs[-1]##*/}" ] || { echo "the canary's ledger is not at the highest migration (${migs[-1]##*/}) after up --no-refresh" >&2; exit 1; }
           sed -i '/^OB1_WORKER_KEY=ci-canary-worker-key-not-stables$/d; /^OB1_PASSES=/d' .env.canary.local
@@ -4239,8 +4301,6 @@ jobs:
           cq "UPDATE ob1_config SET value = 'canary' WHERE key = 'tier'"
           FAKE_URL=http://127.0.0.1:9999/ ./canary.sh down --volumes | tee /tmp/canary-down.out
           grep -F 'left as it is' /tmp/canary-down.out
-          grep -F 'removed open-brain-canary_default' /tmp/canary-down.out
-          if docker network inspect open-brain-canary_default > /dev/null 2>&1; then echo "down left the canary's network from before SMD-2583" >&2; exit 1; fi
           ! grep -F 'mcp remove' /tmp/fake-claude.log || { echo "down removed another connector" >&2; exit 1; }
           docker compose -p open-brain-canary -f compose.yaml up -d --wait postgres
           # SMD-3154: a canary volume whose database holds nothing is no canary
@@ -4259,10 +4319,10 @@ jobs:
           grep -F 'is in local scope, not user — left as it is' /tmp/canary-down2.out
           ! grep -F 'mcp remove' /tmp/fake-claude.log || { echo "down removed a local-scope connector" >&2; exit 1; }
           FAKE_URL='http://127.0.0.1:8010/mcp?key=x' ./canary.sh down | tee /tmp/canary-down3.out
-          grep -F "not this canary's" /tmp/canary-down3.out
+          grep -F "points at http://127.0.0.1:8010/mcp?…, on open-brain's port: open-brain's, not this canary's — left as it is" /tmp/canary-down3.out
           ! grep -F 'mcp remove' /tmp/fake-claude.log || { echo "down removed a connector at stable's own /mcp" >&2; exit 1; }
           FAKE_URL='http://127.0.0.1:8010/canary/mcp?key=x' ./canary.sh down | tee /tmp/canary-down4.out
-          grep -F "on open-brain's origin, where the canary answered before SMD-2874 — stable's URL now, left as it is: claude mcp remove --scope user open-brain-canary removes it" /tmp/canary-down4.out
+          grep -F "points at http://127.0.0.1:8010/canary/mcp?…, on open-brain's port: open-brain's, not this canary's — left as it is" /tmp/canary-down4.out
           ! grep -F 'mcp remove' /tmp/fake-claude.log || { echo "down removed a connector at /canary/mcp on stable's origin" >&2; exit 1; }
           docker volume create open-brain-canary_pgdata
           docker run -d --name ob1-volume-squat -e POSTGRES_PASSWORD=squat -e POSTGRES_DB=openbrain -v open-brain-canary_pgdata:/var/lib/postgresql/data pgvector/pgvector:0.8.6-pg16
@@ -4314,7 +4374,7 @@ jobs:
           retention-days: 14
 
   deploy-stack-auth:
-    name: "Full stack: a second brain, the edge proxy, the import runner and the authorization server"
+    name: "Full stack: a second brain, the edge proxy, the import runner, the typed-decision tier's image and the authorization server"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The stack as shipped: compose hands it the background slots' defaults (SMD-3379 PR 2b-2b).
@@ -4610,6 +4670,42 @@ jobs:
           grep -q '"door":"mcp".*"rpc":"initialize".*"code":"UNAUTHORIZED"' <<< "$log" || { echo "the keyless initialize was not refused on the MCP server's own request line" >&2; exit 1; }
           if [ "$code" != 0 ] || ! grep -q '^SIGTERM: stopped in ' <<< "$log"; then echo "expected the server's own stop line and exit 0; exit $code" >&2; exit 1; fi
 
+      # SMD-4872: every image built on Bun sets BUN_OPTIONS=--no-install, and
+      # check 60 holds the line. That Bun reads the variable so is held here,
+      # on the server image, with no network. One Bun program stands up a
+      # registry of its own on 127.0.0.1 that records what it is asked, and
+      # twice runs a child Bun on a module in /tmp (no node_modules directory
+      # above it) that imports a package the image does not hold, pointed at
+      # that registry. First the control, with the variable emptied: the
+      # registry must be asked for /left-pad, or this step could not see a
+      # fetch (a proxy variable, a bunfig.toml in the working directory and a
+      # node_modules above /tmp each kept the request from it; review pass
+      # 2). Then with the image's environment: the child must fail naming the
+      # package and the registry must be asked nothing. Not by the child's
+      # exit and words alone: those are the same with the setting and without
+      # it wherever the registry does not serve the package (review pass 1).
+      - name: The server image's Bun fetches no package at run time
+        working-directory: deploy
+        run: |
+          IMG="$(docker compose -f compose.yaml config --format json | jq -r .services.api.image)"
+          docker run --rm --network none --entrypoint bun "$IMG" -e '
+            const asked = [];
+            const registry = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) { asked.push(new URL(r.url).pathname); return new Response("{}", { status: 404 }); } });
+            await Bun.write("/tmp/probe.ts", "import \"left-pad\";\n");
+            const run = async (over) => {
+              asked.length = 0;
+              const child = Bun.spawn([process.execPath, "/tmp/probe.ts"], { env: { ...process.env, BUN_CONFIG_REGISTRY: "http://127.0.0.1:" + registry.port + "/", ...over }, stdout: "ignore", stderr: "pipe" });
+              const said = (await new Response(child.stderr).text()).trim();
+              return { code: await child.exited, asked: [...asked], said };
+            };
+            const control = await run({ BUN_OPTIONS: "" });
+            const held = await run({});
+            console.log(JSON.stringify({ control, held }));
+            if (!control.asked.includes("/left-pad")) { console.error("the control asked the registry nothing: with BUN_OPTIONS emptied the child must ask it for /left-pad, or this step cannot see a fetch"); process.exit(1); }
+            if (held.code !== 1 || held.asked.length || !held.said.includes("Cannot find package") || !held.said.includes("left-pad")) { console.error("expected the child, with the environment of the image, to fail naming left-pad, exit 1, and the registry to be asked nothing"); process.exit(1); }
+            process.exit(0);
+          '
+
       # SMD-2212: the import runner's image copies the ingestion pipeline's
       # import graph file by file, and its build resolves every import. So a
       # module the pipeline gains that the Dockerfile does not copy fails
@@ -4650,6 +4746,45 @@ jobs:
             fi
           done
           docker rm -f ob1-runner-egress
+
+      # SMD-4886: the typed-decision tier's image, which no job built. A
+      # jev/Dockerfile that no longer builds fails here, and so does a module
+      # serve.ts imports, itself or through another, that the image lacks,
+      # or a package its lockfile does not install: the build's resolve step
+      # names either. Not when an operator brings the jev profile up.
+      # Then the image is run as far as it goes with no network and no model
+      # (606 MB, fetched on a first start):
+      # - its entry point, told to fetch nothing, runs to its look for the
+      #   model's files and refuses, exit 1, naming a file it lacks. So
+      #   every module it imports at its start loads in the image, as the
+      #   image's user. The refusal's words are jev/fetch-model.ts's, and no
+      #   suite reads them for a file that is missing: this step does;
+      # - the two packages the engine imports once the model is there load,
+      #   and onnxruntime-node's native binding with them, the CPU provider
+      #   among its backends. The resolve step cannot see the binding, which
+      #   is required by a computed path and has no musl build: only a load
+      #   shows that it is there and fits the image.
+      # Not run: the fetch, the model's load, a decision and the healthcheck.
+      # The image's name is compose's own for a service that names none.
+      - name: The typed-decision tier's image builds, and runs as far as its model
+        working-directory: deploy
+        run: |
+          jev() { docker compose -f compose.yaml --profile jev "$@"; }
+          jev build jev
+          jev config --images > /tmp/jev-images.out
+          IMG="$(grep -E -- '-jev$' /tmp/jev-images.out || true)"
+          if [ -z "$IMG" ] || [ "$(printf '%s\n' "$IMG" | wc -l)" -ne 1 ]; then cat /tmp/jev-images.out >&2; echo "compose names no one image for the jev service: \"$IMG\"" >&2; exit 1; fi
+          rc=0; docker run --rm --network none "$IMG" --fetch-only --no-fetch > /tmp/jev-start.out 2>&1 || rc=$?
+          cat /tmp/jev-start.out
+          if [ "$rc" != 1 ] || ! grep -E '^jev: /models/[^ ]+ is missing, and fetching is off$' /tmp/jev-start.out > /dev/null; then
+            echo "expected serve.ts --fetch-only --no-fetch to reach its look for the model and refuse, exit 1, naming a file missing from /models (exit $rc)" >&2; exit 1
+          fi
+          docker run --rm --network none --entrypoint bun "$IMG" -e '
+            const [{ Tokenizer }, ort] = await Promise.all([import("@huggingface/tokenizers"), import("onnxruntime-node")]);
+            const backends = ort.listSupportedBackends().map((b) => b.name);
+            console.log(JSON.stringify({ tokenizer: typeof Tokenizer, session: typeof ort.InferenceSession.create, backends, platform: process.platform, arch: process.arch }));
+            if (typeof Tokenizer !== "function" || typeof ort.InferenceSession.create !== "function" || !backends.includes("cpu")) { console.error("expected the tokenizer, onnxruntime-node and its CPU provider to load in the image"); process.exit(1); }
+          '
 
       # SMD-2285: the authorization server as compose runs it. Its secrets are
       # --init's, into this job's deploy/.env. With one setting blanked, the
@@ -4871,7 +5006,8 @@ jobs:
       # origin's Host, where the MCP server built on the REST core trades each
       # /mcp token at the hop (SMD-2286 PR 2, live since SMD-2287 PR 5b): a
       # write token lists the write tools, a read token the read ones alone,
-      # and a read token's tool call answers.
+      # and a read token's tool call answers. --tokens hands its two tokens
+      # over only once the exchanged one carries no ob1_grant (SMD-4493).
       - name: The REST core accepts the authorization server's tokens, and only its own
         working-directory: deploy
         run: |
@@ -4957,16 +5093,38 @@ jobs:
       # without the GUI's credentials, the forwarder, off the mesh, reaches
       # nothing, and the proxy routes nothing to it. A third-party client is
       # signed in with a refresh token, refreshed once so it is one the server
-      # took (--hold-grant); the smoke revokes its grant on the page, and its
+      # took (--hold-grant, which also holds its first and its refreshed
+      # access token to naming the grant by the digest of the id the admin
+      # listener lists, SMD-4493, as --gui-refresh holds the GUI's own tokens
+      # to naming none); the smoke revokes its grant on the page, and its
       # refresh token is refused at once (--refused; its access token lapses
       # within 600 s, the maintainer's choice). Last, the listener's failure
-      # limit: 20 wrong secrets from the container's own address (one no
-      # other call uses), each 401, then the address turned away, the GUI's
+      # limit: 20 refused credentials from the container's own address (one
+      # no other call uses), each 401, then the address turned away, the GUI's
       # own credentials from it too (--admin-lockout, which leaves that
       # address locked out for the window; nothing else dials it). Every sign-in the step makes ends revoked, so the AS's store
       # holds no refresh token of the `gui` client after it: sign-out revoked
       # the GUI's. The password goes by name, never on a command line, and the
       # held refresh token sits in a file of the runner's own, removed after.
+      # Before the lockout, the list of ended grants (SMD-4493 PR 4b-2;
+      # deploy/auth/store.ts): four more sign-ins, each on a grant of its own,
+      # ended the four ways, and the store's list held to an entry for each
+      # (restart-check.ts --end-grants, whose header says what it holds; it
+      # prints the entries and no token). The server's log has a line for
+      # each, naming its client and the grant's id. Then the server is
+      # restarted, and each entry is as it was, the sign-out's still not
+      # listed (--ended). The listener's route for the MCP servers (SMD-4493
+      # PR 4b-3; `POST /ended-grants`, admin.ts): --admin holds who is
+      # admitted there and what a question may be, the MCP server's own
+      # container is answered at it on the mesh with its own secret, the REST
+      # core with none is not, and the proxy routes nothing to it; and
+      # --end-grants and --ended ask it of the four grants, before their
+      # ends, after them and after the restart, and hold its answers to the
+      # list's; and nine of --admin-lockout's 20 refused credentials are the
+      # `mcp` client's wrong secrets at the route, where the address turned
+      # away is turned away too, and two are each route by another method
+      # with no credential, 401 and not 405. After it the MCP server's
+      # container, whose address is its own, is answered at the route still.
       - name: The operator GUI signs in through the authorization server
         working-directory: deploy
         run: |
@@ -4981,12 +5139,30 @@ jobs:
           [ "$(auth exec -T api bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/grants"); console.log(r.status)')" = 401 ] || { echo "the admin listener did not answer the REST core on the mesh with 401 without the GUI's credentials" >&2; exit 1; }
           [ "$(auth exec -T forwarder bun -e 'fetch("http://auth.ob1.internal.:3001/grants", { signal: AbortSignal.timeout(3000) }).then((r) => console.log(r.status), () => console.log("unreachable"))')" = unreachable ] || { echo "the forwarder, off the mesh, reached the admin listener" >&2; exit 1; }
           [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8010/grants)" = 404 ] || { echo "the proxy routes /grants somewhere" >&2; exit 1; }
+          # The MCP server's own container asks the route on the mesh, with its own client's secret.
+          asks_as_mcp() { auth exec -T mcp bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/ended-grants", { method: "POST", headers: { authorization: "Basic " + btoa("mcp:" + encodeURIComponent(process.env.OB1_AUTH_SECRET_MCP ?? "")) }, body: JSON.stringify({ digests: [] }) }); console.log(r.status, await r.text())'; }
+          [ "$(asks_as_mcp)" = '200 {"grants":[]}' ] || { echo "the admin listener did not answer the MCP server, on the mesh with its own client's secret, at its route of ended grants" >&2; exit 1; }
+          [ "$(auth exec -T api bun -e 'const r = await fetch("http://auth.ob1.internal.:3001/ended-grants", { method: "POST", body: JSON.stringify({ digests: [] }) }); console.log(r.status)')" = 401 ] || { echo "the admin listener answered the REST core at the route of ended grants with no credentials" >&2; exit 1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST http://127.0.0.1:8010/ended-grants)" = 404 ] || { echo "the proxy routes /ended-grants somewhere" >&2; exit 1; }
           held=$(mktemp)
           ( umask 077; auth exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > "$held" )
           (cd ../dashboard && bun smoke-oauth.ts --url http://127.0.0.1:8010/dashboard --origin https://brain.example.test --revoke-client "$(jq -r .client_id "$held")")
           auth exec -T auth bun restart-check.ts --refused < "$held"
           rm -f "$held"
+          ended=$(mktemp)
+          auth exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --end-grants > "$ended"
+          log=$(auth logs --no-color auth)
+          while IFS= read -r line; do
+            grep -qF -- "$line" <<<"$log" || { echo "the authorization server's log has not this line for an ended grant: $line" >&2; exit 1; }
+          done < <(jq -r '.ended[].logged' "$ended")
+          # A restart, not a recreation: the same cap as this step's start, so compose changes nothing and waits.
+          auth restart auth
+          OB1_AUTH_MAX_CLIENTS=10 auth up -d --wait --wait-timeout 60 --no-deps auth
+          auth exec -T auth bun restart-check.ts --ended < "$ended"
+          rm -f "$ended"
           auth exec -T auth bun restart-check.ts --admin-lockout
+          # That address is turned away now; the MCP server's is another, and is answered still.
+          [ "$(asks_as_mcp)" = '200 {"grants":[]}' ] || { echo "the admin listener turned the MCP server away after another address's failures: its count is not by the socket's address" >&2; exit 1; }
           left=$(auth exec -T auth bun -e 'import { Database } from "bun:sqlite"; const db = new Database("/data/auth.sqlite", { readonly: true }); console.log(db.query("SELECT count(*) AS n FROM oidc WHERE model = ? AND json_extract(payload, ?) = ?").get("RefreshToken", "$.clientId", "gui").n)')
           [ "$left" = 0 ] || { echo "the authorization server still holds $left refresh token(s) of the gui client after every sign-in signed out: sign-out did not revoke" >&2; exit 1; }
           # The step below removes the authorization server, after its break-glass check with it up.
@@ -5660,148 +5836,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  compat-shim:
-    name: supabase-js compatibility shim
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code != 'false' && !contains(format(' {0} ', needs.changes.outputs.skip), ' compat-shim '))) }}
-    # Where report() appends each suite run's counts (db/test-support.ts's
-    # recordCount): publish-test-counts has why (SMD-3614).
-    env:
-      OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
-
-    steps:
-      # db-live's "Start Postgres in the background" has why (SMD-3474).
-      - name: Start Postgres in the background
-        run: |
-          pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
-          (set +e
-           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
-           rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
-        env:
-          IMAGE: pgvector/pgvector:0.8.6-pg16
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # portable-server's step after its checkout has why (SMD-2435).
-      - name: Mark the checkout, for the job's reads
-        id: reads-mark
-        run: bash .github/ci/reads.sh mark
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.3"
-
-      - name: Install
-        working-directory: compat/supabase-sql
-        run: bun install --frozen-lockfile
-
-      - name: Typecheck
-        working-directory: compat/supabase-sql
-        run: bunx tsc --noEmit
-
-      # db-live's "Wait for Postgres" has why (SMD-3196, SMD-3474).
-      - name: Wait for Postgres
-        run: |
-          started() {
-            local deadline=$((SECONDS + 180))
-            until [ -s "$RUNNER_TEMP/postgres-start.rc" ]; do
-              [ "$SECONDS" -lt "$deadline" ] || { echo "Postgres's pull and start did not end within 180 s:" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
-              sleep 0.2
-            done
-            [ "$(cat "$RUNNER_TEMP/postgres-start.rc")" = 0 ] || { echo "Postgres's pull or start failed (exit $(cat "$RUNNER_TEMP/postgres-start.rc")):" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
-            failed=$(grep -c '^pull try [0-9] failed' "$RUNNER_TEMP/postgres-start.log" || true)
-            if [ "$failed" -gt 0 ]; then echo "::warning::pgvector's pull took $((failed + 1)) tries"; cat "$RUNNER_TEMP/postgres-start.log"; fi
-          }
-          ready() {
-            local deadline=$((SECONDS + 60)) why
-            until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do
-              if [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ]; then why="exited"
-              elif [ "$SECONDS" -ge "$deadline" ]; then why="did not accept a TCP connection within 60 s"
-              else sleep 0.2; continue; fi
-              echo "Postgres in container $1 $why" >&2; docker logs "$1" 2>&1 | tail -20 >&2; exit 1
-            done
-          }
-          started
-          ready postgres
-
-      # Every file the codemod lists depends on this behaving exactly like supabase-js. A shim that is
-      # merely close is worse than none — they would inherit the differences with
-      # no failing test to find them.
-      - name: Conformance against real Postgres
-        working-directory: compat/supabase-sql
-        run: bun test-compat.ts
-        env:
-          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
-
-      # Every migrated file must still parse, and the codemod must round-trip
-      # byte-for-byte so a migration is always reversible.
-      - name: Migrated files parse
-        run: |
-          # Read filenames a line at a time, not word-split from $(…) (SC2013),
-          # and keep the loop in this shell (not a pipe subshell) so `fail`
-          # survives it — process substitution feeds the while (SMD-1808).
-          fail=0
-          while IFS= read -r f; do
-            bun build "$f" --target=bun --external '*' --outfile /dev/null >/dev/null 2>&1 \
-              || { echo "does not parse: $f"; fail=1; }
-          done < <(grep -rl 'MIGRATED OFF SUPABASE' --include='*.ts' --include='*.mjs' --include='*.js' \
-                     --exclude-dir=node_modules --exclude-dir=.git . | grep -v scripts/)
-          exit $fail
-
-      - name: Codemod round-trips losslessly
-        run: |
-          bun scripts/migrate-to-sql-shim.ts --revert >/dev/null
-          bun scripts/migrate-to-sql-shim.ts --apply --all >/dev/null
-          if ! git diff --quiet; then
-            echo "apply→revert→apply is not idempotent:" >&2
-            git diff --stat >&2
-            exit 1
-          fi
-          echo "round-trip clean"
-
-      # This job's suite counts, for publish-test-counts (SMD-3614): on a push
-      # to main alone, the one run that publishes them, and after a failed
-      # step too, so the page shows what ran.
-      - name: Keep the suites' counts
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-counts-compat-shim
-          path: /tmp/ob1-test-counts/
-          if-no-files-found: warn
-          retention-days: 7
-
-      # db-live's "Postgres's log, and its removal" has why (SMD-3474).
-      - name: Postgres's log, and its removal
-        if: always()
-        run: |
-          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
-          for c in postgres; do
-            echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
-            docker rm -f "$c" > /dev/null 2>&1 || true
-          done
-
-      # portable-server's "The job's reads" has why (SMD-2435).
-      - name: The job's reads
-        if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' }}
-        run: bash .github/ci/reads.sh list compat-shim
-        env:
-          JOB_STATUS: ${{ job.status }}
-
-      - name: Keep the job's reads
-        if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reads-compat-shim
-          path: ${{ runner.temp }}/reads/
-          if-no-files-found: warn
-          retention-days: 14
-
   # ── The suites' counts, published (SMD-3614) ────────────────────────────────
   # A suite's assertion total is a fact about a commit's run, so it is written
   # where the run is: the wiki's Test-counts page, not a doc that every PR
@@ -5826,7 +5860,7 @@ jobs:
     name: Publish the suites' counts to the wiki
     runs-on: ubuntu-24.04
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest, compat-shim]
+    needs: [portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
     permissions:
       contents: write
     timeout-minutes: 5
@@ -5961,7 +5995,6 @@ jobs:
       - deploy-stack-auth
       - deploy-stack-observability
       - auth-poc
-      - compat-shim
       - commit-lint
       - workflow-lint
       - publish-test-counts
@@ -5969,7 +6002,7 @@ jobs:
       - name: Every job succeeded, or was skipped where MAY_SKIP allows it
         env:
           NEEDS: ${{ toJSON(needs) }}
-          MAY_SKIP: ${{ format('commit-lint publish-test-counts {0}', needs.changes.result == 'success' && (needs.changes.outputs.code == 'false' && 'portable-server db-schema replay-gate db-live data-layer preflight-rest deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability auth-poc compat-shim' || needs.changes.outputs.skip) || '') }}
+          MAY_SKIP: ${{ format('commit-lint publish-test-counts {0}', needs.changes.result == 'success' && (needs.changes.outputs.code == 'false' && 'portable-server db-schema replay-gate db-live data-layer preflight-rest deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability auth-poc' || needs.changes.outputs.skip) || '') }}
         run: |
           # shellcheck disable=SC2016 # jq's variables, not the shell's
           not_passed=$(jq -r --arg may_skip "$MAY_SKIP" '

@@ -30,8 +30,9 @@ import { visibleToolNames } from "../server-portable/tools.ts";
 import { REVOKED_MESSAGE, BUSY_MESSAGE, MIRROR_WORDS, revisionOf, parsedBody } from "../server-portable/mcp-edge.ts";
 import type { AgentOutcome } from "../server-portable/agents.ts";
 import { createRestClient } from "../rest-client/index.ts";
-import { argumentsById, createMcpApp } from "./app.ts";
-import { createExchanger, exchangeSettings, MAX_ENTRIES } from "./exchange.ts";
+import { argumentsById, createMcpApp, LISTEN_GRANT_ENDED_MESSAGE } from "./app.ts";
+import { traceOf } from "../server-portable/telemetry.ts";
+import { createExchanger, exchangeSettings, GRANT_CLAIM, GRANT_DIGEST, grantOf, MAX_ENTRIES } from "./exchange.ts";
 import { checkerOver, subjectHash, tokenSettings } from "../server-portable/oauth-token.ts";
 import { AuthReachability, useAuthReachability } from "../server-portable/oauth-edge.ts";
 import { loadPlugins, runOperation } from "../server-portable/core/plugins.ts";
@@ -63,17 +64,37 @@ let keyLines = [...KEY_LINES];
 const revokedNow = new Set<string>();
 /** The registry not read by that route while a row says so: its 503. */
 let registryAway = false;
+/** The orders an operator has made, by the name each is on, as a row of the pass sets them (SMD-4493 PR 3b): what that route reads of them, each with when it was made by this machine's clock, from which its age is counted as the real read counts it by the database's. */
+const ordersNow = new Map<string, { id: string; madeAt: number }>();
+/** The orders not read by that route while a row says so: its `ordersRead: false`, the standings answered all the same. */
+let ordersAway = false;
+/** How often that route's read of the orders has been asked for: once a request of a pass, so a row can make an order just after one. */
+let ordersAsked = 0;
+/** The route's read of the orders, as api.ts wires the store's: the latest on each name asked of, with its age, never under nought. */
+const ordersOfNow = async (names: readonly string[]) => {
+  ordersAsked++;
+  if (ordersAway) throw new Error("the orders are away, as a row of the pass has it");
+  return names.flatMap((name) => {
+    const order = ordersNow.get(name);
+    return order ? [{ name, id: order.id, orderedAt: new Date(order.madeAt).toISOString(), ageSeconds: Math.max(0, (Date.now() - order.madeAt) / 1000) }] : [];
+  });
+};
 /** That route left unanswered while a row says so: a request the asker must give up on. */
 let registryHangs = false;
+/** How often that route has read the registry, answered or not: once a request of a pass, so a row can count the passes made (SMD-4715). */
+let registryAsked = 0;
 const restApp = createRestApp({
   core,
   init: () => {},
   keys: () => ({ MCP_ACCESS_KEYS: keyLines.join(",") }),
   revoked: async (digests) => {
+    registryAsked++;
     while (registryHangs) await Bun.sleep(20);
     if (registryAway) throw new Error("the registry is away, as a row of the pass has it");
     return digests.filter((digest) => revokedNow.has(digest));
   },
+  orders: ordersOfNow,
+  faultLog: () => {},
   resolve: async (p) => {
     if (p.scope === "forward") return { status: "ok", agentId: "agent-f" };
     if (resolveGate) await resolveGate;
@@ -129,6 +150,39 @@ function requestFor(method: string, params: unknown, key?: string, opts: RpcOpts
 const firstMessage = (text: string): Record<string, unknown> | null => {
   const line = text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
   return line ? JSON.parse(line) : null;
+};
+/** What a listen asks for in the rows: the one thing this server could send. */
+const listenParams = { notifications: { toolsListChanged: true } };
+/** An event stream's messages, one for each `data:` line. */
+const framesOf = (text: string) => text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)) as { method?: string; params?: { notifications?: unknown }; result?: { resultType?: unknown } });
+/** Waits, two seconds at most, for what a row is about to read, and says whether it came. */
+const until = async (ok: () => boolean) => { for (let waited = 0; !ok() && waited < 2_000; waited += 10) await Bun.sleep(10); return ok(); };
+/** A stream's last event with the blank line that ends it, or nothing where its text ends in none: a client reads no event without that line (review pass 1). */
+const lastFrame = (text: string) => (text.endsWith("\n\n") ? text.slice(text.lastIndexOf("event: message")) : "");
+/** The closing frames among a text's whole events, each ended by its blank line. */
+const closings = (text: string) => text.split("\n\n").slice(0, -1).filter((event) => framesOf(event).some((f) => f.result?.resultType === "complete")).length;
+/** An answer's stream, read a while at a time and never past its deadline, so a stream that stays open is said to. */
+const reading = (r: Response) => {
+  const reader = r.body!.getReader();
+  const decoder = new TextDecoder();
+  let pending: ReturnType<typeof reader.read> | null = null;
+  return {
+    status: r.status,
+    type: r.headers.get("content-type") ?? "",
+    async read(ms: number): Promise<{ text: string; ended: boolean }> {
+      let text = "";
+      const deadline = Bun.sleep(ms).then(() => null);
+      for (;;) {
+        pending ??= reader.read();
+        const next = await Promise.race([pending, deadline]);
+        if (next === null) return { text, ended: false };
+        pending = null;
+        if (next.done) return { text, ended: true };
+        text += decoder.decode(next.value);
+      }
+    },
+    close: () => reader.cancel().catch(() => {}),
+  };
 };
 async function rpc(method: string, params: unknown, key?: string, opts: RpcOpts & { app?: { fetch(req: Request): Response | Promise<Response> } } = {}): Promise<Rpc> {
   const r = await (opts.app ?? app).fetch(requestFor(method, params, key, opts));
@@ -928,7 +982,19 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     .flatMap((r) => r.scopeMetrics).flatMap((x) => x.metrics).filter((m) => m.name === name).flatMap((m) => m.gauge?.dataPoints ?? m.sum?.dataPoints ?? []).map((pt) => Number(pt.asDouble ?? pt.asInt));
   /** The spans the collector has been sent for listen requests, by count. */
   const listenSpans = () => exported.flatMap((t) => (JSON.parse(t) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }).resourceSpans).flatMap((r) => r.scopeSpans).flatMap((x) => x.spans).filter((x) => /subscriptions\/listen/.test(x.name)).length;
-  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_"))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
+  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_METRIC_FLOOR_MS")), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
+  /**
+   * A holding entry's metrics every 250 ms, under the floor the preload lowers for the suite where a second is the
+   * server's shortest (SMD-4715): a row that waits on an export waits a quarter of a second.
+   */
+  const EXPORT_MS = 250;
+  const exportsOften = { OB1_TEST_METRIC_FLOOR_MS: String(EXPORT_MS), OTEL_METRIC_EXPORT_INTERVAL: String(EXPORT_MS) };
+  /**
+   * A grace of 2 s, for a row whose stop runs its bounds out (SMD-4715). Its drain is then half a second, the
+   * shortest (MIN_DRAIN_MS), where the suite's grace of 3 gives a second. A silent collector's flush is 0.8 s after a
+   * finished drain with a stream held (1.8 s at 3), a second with none (2 s), and half a second after a cut (1 s).
+   */
+  const shortGrace = { OB1_STOP_GRACE: "2" };
   /** The entry in a process of its own: as it is, or as it will be once it holds listen streams (test-listen-on.ts). */
   const start = async (holding: boolean, collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
     const entry = Bun.spawn(holding ? ["bun", "--preload", "./test-listen-on.ts", "index.ts"] : ["bun", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
@@ -964,17 +1030,17 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     };
     return { up, send, stop, url, port };
   };
-  /** A stream read to its end, with when it ended; "(still open)" if it had not by the deadline. */
-  const toEnd = (r: Response) => {
+  /** A stream read to its end, with when it ended; "(still open)" if it had not by the deadline, eight seconds unless the row holds it longer. */
+  const toEnd = (r: Response, deadlineMs = 8_000) => {
     let endedAt = 0;
-    const text = Promise.race([r.text().then((t) => { endedAt = performance.now(); return t; }, (e: Error) => { endedAt = performance.now(); return `(dropped: ${e.message})`; }), Bun.sleep(8_000).then(() => "(still open)")]);
+    const text = Promise.race([r.text().then((t) => { endedAt = performance.now(); return t; }, (e: Error) => { endedAt = performance.now(); return `(dropped: ${e.message})`; }), Bun.sleep(deadlineMs).then(() => "(still open)")]);
     return { text, endedAt: () => endedAt };
   };
-  const listenParams = { notifications: { toolsListChanged: true } };
   const capabilityOf = async (e: Awaited<ReturnType<typeof start>>) =>
     ((firstMessage(await (await e.send("server/discover", {}, "read-raw")).text())?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
 
-  // A collector that never answers: a stop's flush then holds the process for its whole bound: 1.8 s of a grace of 3 after a finished drain, a second after a cut.
+  // A collector that never answers: a stop's flush then holds the process for its whole bound (shortGrace's note says
+  // how long).
   const silent = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
   try {
     // The entry as it is: it says it holds no stream, and its stop says nothing of one.
@@ -994,18 +1060,30 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     assert(plainListened.includes('"resultType":"complete"') && plainStopped.lines.filter((l) => l.rpc === "subscriptions/listen" && l.outcome === "ok").length === 1 && plainListenSpans === 1
       && !plainStopped.lines.some((l) => "event" in l) && recordsOf(0).length >= 1 && recordsOf(0).every((r) => r.name === "ob1.request") && histogramOf("ob1.mcp.listen_stream.duration", 0).length === 0 && histogramOf("http.server.request.duration", 0).length >= 1,
       `…and of a listen it answers and ends at once it says no end: one request's line, no \`listen_end\` line, its log records all requests', and no histogram of time held beside the requests' own (${plainStopped.lines.filter((l) => l.rpc === "subscriptions/listen").length} listen line(s), ${plainStopped.lines.filter((l) => "event" in l).length} end line(s); ${JSON.stringify([...new Set(recordsOf(0).map((r) => r.name))])}; ${histogramOf("ob1.mcp.listen_stream.duration", 0).length} point(s) of time held, ${histogramOf("http.server.request.duration", 0).length} of requests; ${plainListenSpans} listen span(s))`);
-    // …and its cut is the one it had: the connections go at the bound. A call of each revision whose work ends 300 ms
-    // after it is not answered then, though a silent collector holds the process a second longer.
-    answer = (n) => (n === "thoughtStats" ? Bun.sleep(1_500).then(() => ok(counted)) : ok({}));
-    const plainCutting = await start(false, silent.port!);
+    // …and its cut is the one it had: the connections go at the bound. A call of each revision whose work comes back
+    // after it is not answered then, though a silent collector holds the process half a second longer, at the short
+    // grace. As in the silent cut below, the work comes back once the suite has seen both connections dropped, which
+    // must be at least 150 ms before the exit: kept open to the exit, they would drop only then (review pass 2: a work
+    // timed to end 300 ms past the drain left an answer 200 ms to show before the exit, where main's left 700). And the
+    // drop must come within 1.5 s of the signal, the drain's half second and a second more: the timed work, ending
+    // past the bound, held the cut to it, and the gate does not (review pass 3: a drain of the whole grace, 2 s, passed
+    // the row with the gate alone; a quarter of a CPU with two busy loops saw the drop at 905 ms).
+    let plainWorked = 0;
+    const plainGate = Promise.withResolvers<void>();
+    answer = (n) => (n === "thoughtStats" ? plainGate.promise.then(() => { plainWorked++; return ok(counted); }) : ok({}));
+    const plainCutting = await start(false, silent.port!, true, shortGrace);
     const plainAnswers = [true, false].map((modern) => fetch(plainCutting.url, { method: "POST", headers: requestFor("tools/call", { name: "thought_stats", arguments: {} }, "write-raw", { modern }).headers, body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "thought_stats", arguments: {}, ...(modern ? { _meta: ENVELOPE } : {}) } }) })
       .then((r) => r.text().then((t) => (/Total thoughts/.test(t) ? "answered in full" : `ended with ${t.length} bytes`), () => "dropped"), () => "dropped"));
     await Bun.sleep(200);
-    const plainCut = await plainCutting.stop();
+    const plainAt = performance.now();
+    const plainStopping = plainCutting.stop();
     const plainGot = await Promise.all(plainAnswers);
+    const plainDroppedMs = Math.round(performance.now() - plainAt);
+    plainGate.resolve();
+    const plainCut = await plainStopping;
     answer = () => ok({});
-    assert(plainCutting.up && plainCut.code === 1 && plainGot.every((x) => x === "dropped") && plainCut.lines.filter((l) => l.outcome === "cut").length === 2 && /2 requests still in flight.*closed unfinished/.test(plainCut.out) && !/held open/.test(plainCut.out),
-      `…and it cuts as before: two calls whose work ends after the bound are dropped at it, not answered in the second its flush then takes (${plainGot.join(", ")}; exit ${plainCut.code} in ${Math.round(plainCut.ms)} ms; ${plainCut.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
+    assert(plainCutting.up && plainCut.code === 1 && plainGot.every((x) => x === "dropped") && plainDroppedMs < 1_500 && plainDroppedMs < plainCut.ms - 150 && plainWorked === 2 && plainCut.lines.filter((l) => l.outcome === "cut").length === 2 && /2 requests still in flight.*closed unfinished/.test(plainCut.out) && !/held open/.test(plainCut.out),
+      `…and it cuts as before: two calls whose work comes back after the bound are dropped at it, within 1.5 s of the signal and at least 150 ms before the exit, not answered in the half second its flush then takes (${plainGot.join(", ")} at ${plainDroppedMs} ms, ${plainWorked} work(s) come back; exit ${plainCut.code} in ${Math.round(plainCut.ms)} ms; ${plainCut.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
 
     // The entry holding streams, with one open and nothing else in flight: no wait, the stream's closing frame, exit 0. No collector here; the next two stops have one.
     const alone = await start(true, null);
@@ -1034,8 +1112,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // A stream open and a call that ends inside the bound: the call is waited on and answered in full, and the stream closed after it.
     answer = (n) => (n === "thoughtStats" ? Bun.sleep(600).then(() => ok(counted)) : ok({}));
     const meteredBefore = metered.length;
-    // Its metrics every second, the shortest the server allows, so that one export reads the stream while it is open.
-    const both = await start(true, collector.port!, true, { OTEL_METRIC_EXPORT_INTERVAL: "1000" });
+    // Its metrics every 250 ms, so that one export reads the stream while it is open.
+    const both = await start(true, collector.port!, true, exportsOften);
     const heldStream = toEnd(await both.send("subscriptions/listen", listenParams));
     for (let waited = 0; !pointsOf("ob1.mcp.listen_streams", meteredBefore).includes(1) && waited < 5_000; waited += 50) await Bun.sleep(50);
     let callEndedAt = 0;
@@ -1065,8 +1143,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // Twenty-four of them, under the one name's bound of 32: the frames of many must all have left before the connections are cut.
     answer = (n) => (n === "thoughtStats" ? new Promise(() => {}) : ok({}));
     const meteredAtCut = metered.length;
-    // Its metrics every second, and a grace of 4 s, so a drain of 2: at least one export is read during the drain.
-    const cutting = await start(true, collector.port!, true, { OTEL_METRIC_EXPORT_INTERVAL: "1000", OB1_STOP_GRACE: "4" });
+    // Its metrics every 250 ms, and the suite's grace of 3 s, so a drain of a second: some exports are read during it.
+    const cutting = await start(true, collector.port!, true, exportsOften);
     const cutStreams = await Promise.all(Array.from({ length: 24 }, async () => toEnd(await cutting.send("subscriptions/listen", listenParams))));
     for (let waited = 0; !pointsOf("ob1.mcp.listen_streams", meteredAtCut).includes(24) && waited < 5_000; waited += 50) await Bun.sleep(50);
     const hungCall = cutting.send("tools/call", { name: "thought_stats", arguments: {} }).then(async (r) => (r.status === 599 ? "no answer: dropped" : `${r.status} ` + (await r.text().then((t) => `ended whole (${t.length} bytes)`, () => "dropped"))));
@@ -1095,9 +1173,10 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // The count of open streams was 24 while they were open, the entry's own count and not a 1 for any; at this stop's flush it is 0 too.
     const openSeenAtCut = pointsOf("ob1.mcp.listen_streams", meteredAtCut);
     assert(openSeenAtCut.includes(24) && openSeenAtCut.at(-1) === 0, `…and the count of open streams its metrics hold: 24 while they were open, and 0 at this stop's flush (${JSON.stringify(openSeenAtCut)})`);
-    // During the drain it is still the count: the stop serves its streams until the drain ends, 2 s on here, and only then does the count read 0.
-    const openSeenInDrain = pointsOf("ob1.mcp.listen_streams", meteredAtCut, cutAt, cutAt + 1_800);
-    assert(openSeenInDrain.length >= 1 && openSeenInDrain.every((n) => n === 24), `…and through the drain the count is the streams still open, 24 in each export the collector had between the signal and 1.8 s on, not the 0 the drain's end brings (${JSON.stringify(openSeenInDrain)})`);
+    // During the drain it is still the count: the stop serves its streams until the drain ends, 1 s on here, and only
+    // then does the count read 0.
+    const openSeenInDrain = pointsOf("ob1.mcp.listen_streams", meteredAtCut, cutAt, cutAt + 900);
+    assert(openSeenInDrain.length >= 1 && openSeenInDrain.every((n) => n === 24), `…and through the drain the count is the streams still open, 24 in each export the collector had between the signal and 0.9 s on, not the 0 the drain's end brings (${JSON.stringify(openSeenInDrain)})`);
     assert(hung.every((x) => x.endsWith("dropped")) && cutStopped.err.split("\n").filter((l) => /cut off by the server's stop/.test(l)).length === 2,
       `…and each cut call's own answer is dropped with its connection, not ended as a whole answer of nothing; one warning for each (${hung.join(", ")}; ${cutStopped.err.split("\n").filter((l) => /cut off/.test(l)).length} warning(s))`);
 
@@ -1157,11 +1236,29 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // the other caller's is kept to the stop, and nothing the entry says has either caller's digest.
     const meteredAtPass = metered.length;
     const loggedAtPass = logged.length;
-    const passing = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150", OB1_TEST_LISTEN_PASS_DEADLINE_MS: "300", OTEL_METRIC_EXPORT_INTERVAL: "1000" });
+    const passing = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150", OB1_TEST_LISTEN_PASS_DEADLINE_MS: "300", ...exportsOften });
+    /**
+     * Waits, to a bound of 5 s, for an export the collector had after `after` to read the pass unanswered (`more`:
+     * above 0) or answered (0), and for the registry to have been asked `asks` times since the call: an outage some
+     * passes long, or the first reading after it ends (SMD-4715: each phase was a fixed sleep of a few exports at a
+     * second each). Each pass asks once here, and a pass is made only once the one before it has ended, so three asks
+     * are two passes failed and a third made, whatever the entry's timers. An outage is waited out past its first
+     * failed pass, so a pass that said every failure, not the first alone, writes more lines than the row allows
+     * (review passes 1 and 2). True once both are seen, false at the bound.
+     */
+    const passReads = async (more: boolean, after: number, asks = 0) => {
+      const askedFrom = registryAsked;
+      for (let waited = 0; waited < 5_000; waited += 25) {
+        if (registryAsked - askedFrom >= asks && pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtPass, after).some((seconds) => (seconds > 0) === more)) return true;
+        await Bun.sleep(25);
+      }
+      return false;
+    };
     const revokedStream = toEnd(await passing.send("subscriptions/listen", listenParams));
-    const standingStream = toEnd(await passing.send("subscriptions/listen", listenParams, "read-raw"));
+    // Held to the stop, some four seconds on.
+    const standingStream = toEnd(await passing.send("subscriptions/listen", listenParams, "read-raw"), 15_000);
     await Bun.sleep(400);
-    // The first export of its metrics, a second in: the pass's reading at rest.
+    // The first export of its metrics: the pass's reading at rest.
     for (let waited = 0; pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtPass).length === 0 && waited < 5_000; waited += 50) await Bun.sleep(50);
     const bothOpen = revokedStream.endedAt() === 0 && standingStream.endedAt() === 0;
     const passHealth = await fetch(`http://127.0.0.1:${passing.port}/mcp/health`, { headers: { "x-brain-key": "read-raw" }, signal: AbortSignal.timeout(5_000) })
@@ -1174,19 +1271,48 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     revokedNow.clear();
     await Bun.sleep(350);
     const standingKept = standingStream.endedAt() === 0;
-    // The registry away for two exports of the entry's metrics, then back: the entry's own two lines, and its reading.
+    // An operator's order, in the entry (SMD-4493 PR 3b): the caller whose key stands again holds a stream, and an
+    // order on its name, made once that stream has been held a while, ends it with its frame; the other caller's
+    // is kept.
+    const orderedStream = toEnd(await passing.send("subscriptions/listen", listenParams));
+    await Bun.sleep(700);
+    const orderedHeld = orderedStream.endedAt() === 0;
+    // The order is made just after a pass of the entry's has asked, the next then some 140 ms off: the stream
+    // opened after the order is held before the order ends the other, and the row holds that it was. (Made at a
+    // fixed time after the stream's opening, the order fell on a pass in half the runs, which ended the stream
+    // before the other was held, and the row then showed nothing of it: review passes 2 and 3.)
+    const askedSoFar = ordersAsked;
+    for (let waited = 0; ordersAsked === askedSoFar && waited < 2_000; waited += 2) await Bun.sleep(2);
+    await Bun.sleep(10);
+    ordersNow.set("laptop", { id: "0d0e0f00-0000-4000-8000-0000000000e1", madeAt: Date.now() });
+    const orderedAt = performance.now();
+    // …and a stream that caller opens once the order is made is kept by it, to the stop.
+    await Bun.sleep(5);
+    const afterTheOrder = toEnd(await passing.send("subscriptions/listen", listenParams), 15_000);
+    const afterTheOrderHeldAt = performance.now();
+    const orderedText = await orderedStream.text;
+    const heldBeforeTheEnd = afterTheOrderHeldAt < orderedStream.endedAt();
+    const orderedAfterMs = orderedStream.endedAt() - orderedAt;
+    await Bun.sleep(350);
+    const keptThroughTheOrder = standingStream.endedAt() === 0;
+    const keptAfterTheOrder = afterTheOrder.endedAt() === 0;
+    ordersNow.clear();
+    // The registry away until it has been asked three times, two passes failed, and an export of the entry's metrics
+    // reads the outage; then back: the entry's own two lines, and its reading.
     registryAway = true;
-    await Bun.sleep(2_300);
+    const awaySeen = await passReads(true, performance.now(), 3);
     registryAway = false;
     // Answered again, and a reading of 0 sent. Then the route left unanswered past the pass's deadline, 300 ms here
-    // where it is ten seconds, and the entry stopped while it is (review pass 2: an entry that passed its request on
+    // where it is ten seconds, until it has been asked three times, two passes run out their deadline, and an export
+    // reads that outage. Then the entry is stopped while it is (review pass 2: an entry that passed its request on
     // without the deadline's signal, and a gauge that kept its last reading through the stop, passed every row).
-    await Bun.sleep(1_300);
+    const backSeen = await passReads(false, performance.now());
     registryHangs = true;
-    await Bun.sleep(1_900);
+    const hangSeen = await passReads(true, performance.now(), 3);
     const passingStopped = await passing.stop();
     registryHangs = false;
     const standingText = await standingStream.text;
+    const afterTheOrderText = await afterTheOrder.text;
     const passingEnds = passingStopped.lines.filter((l) => l.event === "listen_end");
     const passingSaid = [...exported, ...logged, ...metered, passingStopped.out, passingStopped.err, JSON.stringify(passingStopped.lines)].join("\n");
     const passLinesOf = passingStopped.err.split("\n").filter((line) => line.startsWith("listen pass:"));
@@ -1195,36 +1321,69 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const passRecords = recordsOf(loggedAtPass).filter((record) => record.name === "ob1.listen_pass");
     /** The readings as runs of nought and of more: at rest, in the first outage, answered again, in the second, and at the stop. */
     const unansweredShape = unansweredRead.map((seconds) => (seconds > 0 ? "+" : "0")).join("").replace(/(.)\1+/g, "$1");
-    assert(passing.up && bothOpen && passHealth.listen?.open === 2 && typeof passHealth.listen?.pass?.answered === "string" && passHealth.listen.pass.unanswered_since === null
+    assert(passing.up && bothOpen && awaySeen && backSeen && hangSeen && passHealth.listen?.open === 2 && typeof passHealth.listen?.pass?.answered === "string" && passHealth.listen.pass.unanswered_since === null
       && revokedText.includes('"resultType":"complete"') && revokedText.endsWith("\n\n") && endedAfterMs > 0 && endedAfterMs < 2_000 && standingKept && standingText.includes('"resultType":"complete"')
-      && passingEnds.length === 2 && passingEnds.some((l) => l.end === "revoked" && l.agent === "laptop") && passingEnds.some((l) => l.end === "stop" && l.agent === "chatgpt")
-      && passingStopped.code === 0 && /; 1 held stream closed; exit 0/.test(passingStopped.out) && passLinesOf.length === 3 && /^listen pass: the REST core did not say which callers stand \(503: the agent registry not read\)/.test(passLinesOf[0]) && /^listen pass: answered again, \d+ s after it first had no answer$/.test(passLinesOf[1])
+      && passingEnds.length === 4 && passingEnds.some((l) => l.end === "revoked" && l.agent === "laptop") && passingEnds.some((l) => l.end === "stop" && l.agent === "chatgpt")
+      && heldBeforeTheEnd && keptAfterTheOrder && afterTheOrderText.includes('"resultType":"complete"') && passingEnds.some((l) => l.end === "stop" && l.agent === "laptop")
+      && orderedHeld && orderedText.includes('"resultType":"complete"') && orderedText.endsWith("\n\n") && orderedAfterMs > 0 && orderedAfterMs < 2_000 && keptThroughTheOrder && passingEnds.filter((l) => l.end === "ordered" && l.agent === "laptop" && (l.held_ms as number) >= 600).length === 1
+      && passingStopped.code === 0 && /; 2 held streams closed; exit 0/.test(passingStopped.out) && passLinesOf.length === 3 && /^listen pass: the REST core did not say which callers stand \(503: the agent registry not read\)/.test(passLinesOf[0]) && /^listen pass: answered again, \d+ s after it first had no answer$/.test(passLinesOf[1])
       && /^listen pass: the REST core did not say which callers stand \(no answer within 0\.3 s\)/.test(passLinesOf[2])
       && unansweredShape === "0+0+0" && unansweredRead.every((seconds) => seconds >= 0 && seconds < 10)
       && JSON.stringify(passRecords.map((record) => [record.severity, record.body.state, record.under, record.body.door, record.body.event])) === JSON.stringify([["WARN", "unanswered", "", "mcp", "listen_pass"], ["INFO", "answered", "", "mcp", "listen_pass"], ["WARN", "unanswered", "", "mcp", "listen_pass"]])
       && same(passRecords.map((record) => record.body.message), passLinesOf) && passRecords[0]?.body.cause === "503: the agent registry not read" && passRecords[0].body.requests === 1 && passRecords[0].body.unanswered === 1
       && typeof passRecords[1]?.body.after_s === "number" && passRecords[2]?.body.cause === "no answer within 0.3 s"
       && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => runsOfDigest(digest).some((run) => passingSaid.includes(run))),
-      `the pass in the entry, at a suite's interval: both callers' streams are kept while both stand, keyed /health saying when a pass was answered; the caller the registry revokes has its stream ended with its frame within two seconds, recorded \`revoked\`; the other's is kept to the stop, which is clean; the registry away for a while is two lines on the entry's stderr, one as it begins and one as it ends; the route then left unanswered is a third, at the pass's own deadline; each line is at the collector as a log record too, ob1.listen_pass, at WARN and the one that says a pass was answered again at INFO, its body the line and what it says, under no span; ob1.mcp.listen_pass.unanswered at the collector reads 0, more in the first outage, 0 once answered, more in the second, and 0 from the stop made during it; and no run of sixteen digits of either digest in anything the entry says or sends (ended ${Math.round(endedAfterMs)} ms after the revocation; ${JSON.stringify(passHealth.listen)}; ${JSON.stringify(passingEnds.map((l) => [l.agent, l.end]))}; exit ${passingStopped.code}; ${JSON.stringify(passLinesOf.map((line) => line.slice(0, 70)))}; unanswered, as read: ${JSON.stringify(unansweredRead)})`);
+      `the pass in the entry, at a suite's interval: both callers' streams are kept while both stand, keyed /health saying when a pass was answered; the caller the registry revokes has its stream ended with its frame within two seconds, recorded \`revoked\`; that caller, standing again, has the stream it then holds ended by an operator's order on its name, with its frame within two seconds, recorded \`ordered\`, and the stream it opens once the order is made, held before the order has ended the other, is kept by it; that one and the other caller's are kept to the stop, which is clean; the registry away for a while is two lines on the entry's stderr, one as it begins and one as it ends; the route then left unanswered is a third, at the pass's own deadline; each line is at the collector as a log record too, ob1.listen_pass, at WARN and the one that says a pass was answered again at INFO, its body the line and what it says, under no span; ob1.mcp.listen_pass.unanswered at the collector reads 0, more in the first outage, 0 once answered, more in the second, and 0 from the stop made during it; and no run of sixteen digits of either digest in anything the entry says or sends (ended ${Math.round(endedAfterMs)} ms after the revocation, and ${Math.round(orderedAfterMs)} ms after the order, held ${passingEnds.find((l) => l.end === "ordered")?.held_ms} ms, ${orderedHeld ? "held until it" : "NOT held until it"}, the other ${keptThroughTheOrder ? "kept" : "NOT kept"}, the one opened after it ${heldBeforeTheEnd ? "held before that end" : "NOT held before that end"} and ${keptAfterTheOrder ? "kept" : "NOT kept"}; ${JSON.stringify(passHealth.listen)}; ${JSON.stringify(passingEnds.map((l) => [l.agent, l.end]))}; exit ${passingStopped.code}; ${JSON.stringify(passLinesOf.map((line) => line.slice(0, 70)))}; unanswered, as read: ${JSON.stringify(unansweredRead)}; the outage, the answer and the hang each read in an export: ${JSON.stringify([awaySeen, backSeen, hangSeen])})`);
+
+    // …and the entry exports at the interval it is given, 250 ms: the median gap between its exports' arrivals, the
+    // flush's left out, is over half an interval and under 1.8 intervals. The rows above wait for an export, each to a
+    // bound of seconds, so a reader that made its exports at twice the interval or more passed them all, where main's
+    // fixed sleeps failed it (review pass 3). The reader skips a tick while an export runs, so a slow machine's lag
+    // adds to every gap: 1.5 intervals, tried first, left a starved run's median of 294 ms only 81 ms of room
+    // (review pass 4).
+    const passArrivals = meteredAt.slice(meteredAtPass, -1);
+    const passGaps = passArrivals.slice(1).map((at, i) => at - passArrivals[i]).sort((a, b) => a - b);
+    const passMedianGap = passGaps.length === 0 ? 0 : passGaps[Math.floor(passGaps.length / 2)];
+    assert(passGaps.length >= 6 && passMedianGap > EXPORT_MS / 2 && passMedianGap < EXPORT_MS * 1.8,
+      `…and the entry exports at the interval it is given, ${EXPORT_MS} ms: the median gap between its exports over half an interval and under 1.8 (${Math.round(passMedianGap)} ms, of ${passGaps.length} gap(s))`);
 
     // The holding entry cut with a collector that never answers. Its streams are closed at the bound, each with its
     // frame, and its connections after them, as a server that holds none closes its own: a call's work and a job
-    // poll's that come back 300 ms later are answered to no one. The flush then runs out its bound, a second.
-    let windowEnded = 0;
-    answer = (n) => (n === "thoughtStats" || n === "jobStatus" ? Bun.sleep(1_500).then(() => { windowEnded++; return ok(n === "jobStatus" ? { jobId: "job-7", kind: "scan", status: "succeeded" } : counted); }) : ok({}));
-    const windowed = await start(true, silent.port!);
+    // poll's that come back then are answered to no one. The flush then runs out its bound, half a second at the
+    // short grace, and the work must be seen to end inside it, before the exit: ended after it, the answer would be
+    // dropped by the exit alone, and the row would show nothing of the connections' close. So the work comes back
+    // once the suite has seen both connections dropped, at the cut, and not at a time of its own: at the short grace
+    // the cut and the exit are half a second apart, and a timed work missed one side or the other on a starved
+    // machine (review pass 1: a quarter of a CPU and two busy loops, twice in two runs; main's had a second). Were
+    // the connections kept open past the cut, they would drop only at the exit: so the drop must come at least
+    // 150 ms before it, of the half second the flush takes after the cut, which leaves the suite 350 ms to see it
+    // (review pass 2: at 250, the suite's own lag had half the room).
+    let windowWorked = 0;
+    const windowGate = Promise.withResolvers<void>();
+    answer = (n) => (n === "thoughtStats" || n === "jobStatus" ? windowGate.promise.then(() => { windowWorked++; return ok(n === "jobStatus" ? { jobId: "job-7", kind: "scan", status: "succeeded" } : counted); }) : ok({}));
+    const windowed = await start(true, silent.port!, true, shortGrace);
     const windowStreams = await Promise.all([1, 2, 3].map(async () => toEnd(await windowed.send("subscriptions/listen", listenParams))));
     const dropped = (asking: Promise<Response>) => asking.then((r) => (r.status === 599 ? "dropped" : r.text().then((t) => `${r.status} answered with ${t.length} bytes`, () => "dropped")), () => "dropped");
     const windowCall = dropped(windowed.send("tools/call", { name: "thought_stats", arguments: {} }));
     const windowPoll = dropped(fetch(`http://127.0.0.1:${windowed.port}/mcp/jobs/job-7`, { headers: { "x-brain-key": "read-raw" } }));
     await Bun.sleep(200);
     const windowAt = performance.now();
-    const windowStopped = await windowed.stop();
-    const windowGot = [await windowCall, await windowPoll];
-    const windowFramed = (await Promise.all(windowStreams.map((x) => x.text))).filter((t) => t.includes('"resultType":"complete"')).length;
-    assert(windowed.up && windowStopped.code === 1 && windowStopped.ms > 1_500 && windowGot.every((x) => x === "dropped") && windowEnded === 2 && windowFramed === 3 && windowStreams.every((x) => x.endedAt() - windowAt < 1_400) && windowStopped.lines.filter((l) => l.outcome === "cut").length === 2
+    const windowStopping = windowed.stop();
+    const windowGot = await Promise.all([windowCall, windowPoll]);
+    const windowDroppedMs = Math.round(performance.now() - windowAt);
+    windowGate.resolve();
+    const windowStopped = await windowStopping;
+    const windowTexts = await Promise.all(windowStreams.map((x) => x.text));
+    const windowFramed = windowTexts.filter((t) => t.includes('"resultType":"complete"')).length;
+    const windowClosedMs = Math.round(Math.max(...windowStreams.map((x) => x.endedAt())) - windowAt);
+    // The flush's bound after the cut, as the stop says it: the grace less its margin, a second, less the stop's own
+    // time since its signal, the half-second drain among it; about 500 ms, and never more on a slow machine. Read
+    // nowhere before, a flush given the close's whole second after a cut, or one not less the stop's own time,
+    // passed every row here and on main (review pass 3).
+    const windowFlushMs = Number(/telemetry not all sent within (\d+) ms/.exec(windowStopped.out)?.[1]);
+    assert(windowed.up && windowStopped.code === 1 && windowStopped.ms > 980 && windowGot.every((x) => x === "dropped") && windowDroppedMs < windowStopped.ms - 150 && windowWorked === 2 && windowFlushMs > 0 && windowFlushMs <= 550 && windowFramed === 3 && windowStreams.every((x) => x.endedAt() - windowAt < 900) && windowStopped.lines.filter((l) => l.outcome === "cut").length === 2
       && /2 requests still in flight.*closed unfinished/.test(windowStopped.out) && /3 held streams closed; exit 1/.test(windowStopped.out),
-      `a holding entry cut, its collector silent: the three streams are closed at the bound, their frames read before the flush runs out its bound (${Math.round(Math.max(...windowStreams.map((x) => x.endedAt())) - windowAt)} ms), and the connections after them, so a call and a job poll whose work ends 300 ms on (both seen to end) are not answered, each line \`cut\`; exit 1 (${windowGot.join(", ")}; ${windowFramed} of 3 frames; exit ${windowStopped.code} in ${Math.round(windowStopped.ms)} ms; ${windowStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
+      `a holding entry cut, its collector silent: the three streams are closed at the bound, their frames read before the flush runs out its bound (${windowClosedMs} ms), and the connections after them, so a call and a job poll whose work comes back once their connections are seen dropped, at least 150 ms before the exit, are not answered, each line \`cut\`; exit 1 (${windowGot.join(", ")}; dropped at ${windowDroppedMs} ms, ${windowWorked} work(s) come back; the flush's bound ${windowFlushMs} ms, at most 550; ${windowFramed} of 3 frames; exit ${windowStopped.code} in ${Math.round(windowStopped.ms)} ms; ${windowStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
 
     // A signal before the entry's first request. It has no server to stop accepting, so its listener stays open, as
     // it always has; what is sent it then, through the flush a silent collector holds, is not served: no stream is
@@ -1232,7 +1391,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // 200 and empty, and a client asking again 500: found in review.)
     let coldAsked = 0;
     answer = (n) => { if (n === "thoughtStats") coldAsked++; return ok(counted); };
-    const cold = await start(true, silent.port!, false);
+    // At the short grace, the flush holds it a second: the requests are sent 300 ms in.
+    const cold = await start(true, silent.port!, false, shortGrace);
     const coldStopping = cold.stop();
     await Bun.sleep(300);
     const coldGot = await Promise.all([cold.send("subscriptions/listen", listenParams), cold.send("tools/call", { name: "thought_stats", arguments: {} }), cold.send("tools/list", {})].map((asking) => asking.then((r) => (r.status === 599 ? "dropped" : `answered ${r.status}`))));
@@ -1245,13 +1405,17 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // A request whose headers are half sent at the signal, the rest of it sent after the drain has ended. Bun keeps
     // such a connection through its stop and serves the request once it is whole, without counting it meanwhile
     // (measured on macOS and on Linux; a connection opened and never used it keeps on macOS alone). The
-    // collector here never answers, so the flush holds the process for more than a second: time for the rest to arrive.
+    // collector here never answers, so the flush holds the process for its bound, 0.8 s at the short grace: time for
+    // the rest to arrive, 250 ms in. The bound is said as more than 650 ms and at most 800, the 150 ms below it room
+    // for the stop's own time before the flush (review pass 2: 54 ms of it in a starved run, where 100 were allowed).
+    // At this grace the close's bound, 750 ms, falls inside that too, where at 3 it was a second against 1.8 s, so a
+    // flush held to the close's bound is the silent cut's to fail.
     // It is not served, by the transport of either revision: no answer, the core not asked, a line `cut`, nothing
     // from a handler already closed; and the stream beside it still gets its closing frame, the exit still 0.
     const net = await import("node:net");
     let lateAsked = 0;
     answer = (n) => { if (n === "thoughtStats") lateAsked++; return ok(counted); };
-    const lateEntry = await start(true, silent.port!);
+    const lateEntry = await start(true, silent.port!, true, shortGrace);
     const lateStream = toEnd(await lateEntry.send("subscriptions/listen", listenParams));
     /** A bare connection, opened now, its request line and first header written; the rest written when told, and what came back by its close. */
     const early = (port: number, modern: boolean, method = "tools/call", params: unknown = { name: "thought_stats", arguments: {} }) => new Promise<{ send: () => void; got: Promise<string> }>((opened) => {
@@ -1285,8 +1449,9 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const lateGot = [await earlyModern.got, await earlyLegacy.got];
     const lateText = await lateStream.text;
     const lateCut = lateStopped.lines.filter((l) => l.outcome === "cut");
-    assert(lateEntry.up && lateStopped.code === 0 && lateStopped.ms > 1_500 && lateStream.endedAt() - lateAt > 1_500 && Number(/telemetry not all sent within (\d+) ms/.exec(lateStopped.out)?.[1]) > 1_700 && Number(/telemetry not all sent within (\d+) ms/.exec(lateStopped.out)?.[1]) <= 1_800 && /telemetry not all sent within \d+ ms; 1 held stream closed; exit 0/.test(lateStopped.out) && lateText.includes('"resultType":"complete"'),
-      `a stop whose flush a silent collector holds for its whole bound of 1.8 s: the stream is closed after the flush has run it out, not before, its frame read, exit 0 (exit ${lateStopped.code} in ${Math.round(lateStopped.ms)} ms, the stream ended at ${Math.round(lateStream.endedAt() - lateAt)} ms; ${lateStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM: stopped")).join(" | ")})`);
+    const lateFlushMs = Number(/telemetry not all sent within (\d+) ms/.exec(lateStopped.out)?.[1]);
+    assert(lateEntry.up && lateStopped.code === 0 && lateStopped.ms > 700 && lateStream.endedAt() - lateAt > 700 && lateFlushMs > 650 && lateFlushMs <= 800 && /telemetry not all sent within \d+ ms; 1 held stream closed; exit 0/.test(lateStopped.out) && lateText.includes('"resultType":"complete"'),
+      `a stop whose flush a silent collector holds for its whole bound of 0.8 s at the short grace (said within its last 150 ms, which the close's 750 ms falls in too): the stream is closed after the flush has run it out, not before, its frame read, exit 0 (exit ${lateStopped.code} in ${Math.round(lateStopped.ms)} ms, the stream ended at ${Math.round(lateStream.endedAt() - lateAt)} ms; ${lateStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM: stopped")).join(" | ")})`);
     assert(lateGot.every((x) => x === "") && lateAsked === 0 && lateCut.length === 2 && lateCut.every((l) => l.status === 0) && !lateStopped.lines.some((l) => l.status === 500 || l.outcome === "error" || l.outcome === "unrun") && !/has been closed|route failed/.test(lateStopped.err),
       `…and a request that is whole only then, its headers half sent at the signal, in either revision: not served and not answered, the core not asked, its line \`cut\`, and no 500 from a handler already closed (${JSON.stringify(lateGot.map((x) => x.slice(0, 40)))}; asked ${lateAsked}; ${JSON.stringify(lateStopped.lines.filter((l) => l.rpc !== "subscriptions/listen").map((l) => [l.outcome, l.status]))}; ${lateStopped.err.split("\n").filter((l) => /closed|failed/.test(l)).join(" | ").slice(0, 200)})`);
     // A listen made whole during the drain, on an entry that held no stream at its signal: its headers half sent
@@ -1673,34 +1838,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
   // An app that holds listen streams: three at most, two under one name, and a stall bound of 200 ms, so a row can outlast it.
   const streams = createListenStreams(true, 3, 2);
   const holding = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: (l) => said.push(l), listen: streams, keepalive: { intervalMs: 20, maxMs: 200 } });
-  const listenParams = { notifications: { toolsListChanged: true } };
   const ask = (key: string, params: unknown = listenParams, opts: RpcOpts = {}) =>
     Promise.race([Promise.resolve(holding.fetch(requestFor("subscriptions/listen", params, key, { modern: true, ...opts }))), Bun.sleep(5_000).then(() => new Response("(never answered)", { status: 599 }))]);
-  /** An answer's stream, read a while at a time and never past its deadline, so a stream that stays open is said to. */
-  const reading = (r: Response) => {
-    const reader = r.body!.getReader();
-    const decoder = new TextDecoder();
-    let pending: ReturnType<typeof reader.read> | null = null;
-    return {
-      status: r.status,
-      type: r.headers.get("content-type") ?? "",
-      async read(ms: number): Promise<{ text: string; ended: boolean }> {
-        let text = "";
-        const deadline = Bun.sleep(ms).then(() => null);
-        for (;;) {
-          pending ??= reader.read();
-          const next = await Promise.race([pending, deadline]);
-          if (next === null) return { text, ended: false };
-          pending = null;
-          if (next.done) return { text, ended: true };
-          text += decoder.decode(next.value);
-        }
-      },
-      close: () => reader.cancel().catch(() => {}),
-    };
-  };
-  const framesOf = (text: string) => text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)) as { method?: string; params?: { notifications?: unknown }; result?: { resultType?: unknown } });
-  const until = async (ok: () => boolean) => { for (let waited = 0; !ok() && waited < 2_000; waited += 10) await Bun.sleep(10); return ok(); };
   /** An answer's text, read under a deadline: a stream held open where an answer in one piece was due is said, and holds the suite up no longer. */
   const textUnder = (r: Response): Promise<string> => Promise.race([r.text().catch((e: Error) => `(unread: ${e.message})`), Bun.sleep(500).then(() => "(still open)")]);
   /** A refusal's body, read under a deadline: a stream held open where a refusal was due is said, and holds the suite up no longer. */
@@ -1939,9 +2078,9 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
     await until(() => streams.count === 0);
   }
 
-  // A held stream keeps nothing of its request but, since SMD-4493, the listen's own id: a body of two megabytes is
-  // let go once the stream is open. Over a
-  // real connection, each client a bare socket, so nothing on this side keeps the body either.
+  // A held stream keeps nothing of its request but, since SMD-4493, the listen's own id and the grant its caller's
+  // token named: a body of two megabytes is let go once the stream is open. Over a real connection, each client a
+  // bare socket, so nothing on this side keeps the body either.
   {
     const { heapStats } = await import("bun:jsc");
     const net = await import("node:net");
@@ -2107,10 +2246,6 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         const answered = await app.fetch(new Request(made.url, { method: "POST", headers: made.headers, body: JSON.stringify(body) }));
         return Object.assign(reading(answered), { headers: JSON.stringify([...answered.headers]) });
       };
-      /** A stream's last event with the blank line that ends it, or nothing where its text ends in none: a client reads no event without that line (review pass 1). */
-      const lastFrame = (text: string) => (text.endsWith("\n\n") ? text.slice(text.lastIndexOf("event: message")) : "");
-      /** The closing frames among a text's whole events, each ended by its blank line. */
-      const closings = (text: string) => text.split("\n\n").slice(0, -1).filter((event) => framesOf(event).some((f) => f.result?.resultType === "complete")).length;
       const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : 1);
       const LAPTOP = { name: "laptop", digest: hashKey("write-raw") }, CHATGPT = { name: "chatgpt", digest: hashKey("read-raw") };
       // The SDK's own side of each stream made from here, counted: its listen router's teardown closes the stream's
@@ -2532,13 +2667,13 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       let stubClock = 5_000_000;
       const stubStreams = { ...createListenStreams(true), held: () => listed, end: (callers: readonly { name: string; digest: string }[]) => { endedByStub.push(...callers); return callers.length; }, unasked: () => 0 };
       const stubbed = passOver(stubStreams, () => false, { now: () => stubClock });
-      stubbed.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: c.name === "caller-299" || c.name === "caller-0" ? "unknown" : "stands" })) } });
+      stubbed.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: c.name === "caller-299" || c.name === "caller-0" ? "unknown" : "stands" })), ordersRead: true } });
       const manyPass = await stubbed.pass.run();
       const manySizes = stubbed.asked.map((a) => a.callers.length);
       listed = ["a", "b", "c"].map((letter) => ({ name: letter.repeat(400 * 1024), digest: letter.repeat(64) }));
       stubbed.asked.length = 0;
       endedByStub.length = 0;
-      stubbed.the.answer = async (input) => (input.callers[0].name.startsWith("b") ? { status: 503, body: null } : input.callers[0].name.startsWith("c") ? { status: 404, body: null } : { status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "revoked" })) } });
+      stubbed.the.answer = async (input) => (input.callers[0].name.startsWith("b") ? { status: 503, body: null } : input.callers[0].name.startsWith("c") ? { status: 404, body: null } : { status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "revoked" })), ordersRead: true } });
       stubClock = 6_000_000;
       const longPass = await stubbed.pass.run();
       const longView = stubStreams.passed();
@@ -2554,7 +2689,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       // itself: one that runs to it takes nothing of the next one's.
       const wideStreams = { ...createListenStreams(true), held: () => ["é", "ü", "ñ"].map((letter, i) => ({ name: letter.repeat(200 * 1024), digest: String(i).repeat(64) })), end: () => 0, unasked: () => 0 };
       const wide = passOver(wideStreams);
-      wide.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })) } });
+      wide.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })), ordersRead: true } });
       const widePass = await wide.pass.run();
       const each = passOver(wideStreams, () => false, { deadlineMs: 400 });
       each.the.answer = (input, signal) => new Promise((resolve, reject) => {
@@ -2562,7 +2697,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
         // The first is answered of itself after a second and a half, so that a pass with no deadline fails this row and does not hang the suite.
         if (input.callers[0].name.startsWith("é")) setTimeout(() => resolve({ status: 503, body: null }), 1_500).unref();
-        else setTimeout(() => resolve({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })) } }), 30).unref();
+        else setTimeout(() => resolve({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })), ordersRead: true } }), 30).unref();
       });
       const eachPass = await each.pass.run();
       // One pair past the bound is a request of its own, which the route refuses: said by its 413.
@@ -2585,7 +2720,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       const gapStreams = { ...createListenStreams(true), held: () => listed, end: (callers: readonly unknown[]) => { gapEnded.push(...callers); return callers.length; }, unasked: () => 0 };
       const gap = passOver(gapStreams, () => false, { now: () => clock });
       const down = async (): Promise<Answered> => ({ status: 503, body: null });
-      const up = async (input: Asked): Promise<Answered> => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })) } });
+      const up = async (input: Asked): Promise<Answered> => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })), ordersRead: true } });
       listed = many.slice(0, 1);
       gap.the.answer = up;
       await gap.pass.run();
@@ -2626,7 +2761,7 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       // No stream held, and the REST core answers again, saying `revoked` of the pair that names no caller: the
       // outage ends there, nothing is ended for that pair, and the stream that comes next reads 0.
       listed = [];
-      gap.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "revoked" })) } });
+      gap.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "revoked" })), ordersRead: true } });
       const answeredInTheGap = await gap.pass.run();
       const afterTheGap = gapStreams.passed();
       const linesAtTheEnd = gap.lines.length;
@@ -2723,6 +2858,516 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       await Bun.sleep(100);
       assert(beforeStart === 0 && whileStarted >= 4 && whileStarted <= 11 && ticking.asked.length === atStop,
         `the timer: no pass before it is started, one at each interval after, by one timer however often it is started, and none once it is stopped (${beforeStart} before, ${whileStarted} in 210 ms at 20 ms, ${ticking.asked.length - atStop} after its stop)`);
+      // ── An operator's order (SMD-4493 PR 3b): the pass ends the streams held under a name that were opened before its latest order, once for each order's id ──
+      const { LISTEN_ORDERS_REMEMBERED } = await import("./listen-pass.ts");
+      const ORDER = (n: number) => `0d0e0f00-0000-4000-8000-${String(n).padStart(12, "0")}`;
+      /** An hour ahead of this machine's clock: an order so dated is read with an age of nought, as one is where the database's clock was set back, and so as made in the moment the pass asked. */
+      const aheadOfNow = () => Date.now() + 3_600_000;
+      const orderStreams = createListenStreams(true, 12, 6);
+      const orderStop = { cut: false, drainEnded: false };
+      const orderApp = createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: orderStreams, stop: orderStop });
+      const ordering = passOver(orderStreams, () => orderStop.drainEnded);
+      const endsFrom = (from: number) => endsSaid().slice(from).map((l) => `${l.agent} ${l.end}`);
+      const [o1, o2, o3] = [await listenAs(orderApp, "listen:0", "write-raw"), await listenAs(orderApp, 7, "write-raw"), await listenAs(orderApp, "listen:0", "read-raw")];
+      for (const s of [o1, o2, o3]) await s.read(50);
+      // Half a second from the streams' opening to the order: an order is placed by its age counted back from when
+      // the pass's request was sent, a moment before it was made, and a stream opened in that moment is not ended.
+      await Bun.sleep(500);
+      ordersNow.set("laptop", { id: ORDER(1), madeAt: Date.now() });
+      await Bun.sleep(20);
+      const o4 = await listenAs(orderApp, "listen:1", "write-raw");
+      await o4.read(50);
+      const endsAtOrder = endsSaid().length;
+      const orderedPass = await ordering.pass.run();
+      const placesAtTheOrder = [orderStreams.count, orderStreams.unsaid()];
+      const [o1End, o2End, o3Still, o4Still] = [await o1.read(500), await o2.read(500), await o3.read(50), await o4.read(50)];
+      const orderedEnds = endsFrom(endsAtOrder);
+      const orderedAgain = await ordering.pass.run();
+      assert(same(orderedPass, { asked: 1, answered: 1, ended: 2 }) && o1End.ended && o2End.ended && closings(o1End.text) === 1 && closings(o2End.text) === 1 && lastFrame(o1End.text).includes('"id":"listen:0"') && lastFrame(o2End.text).includes('"id":7,')
+        && o1End.text === w1End.text && o2End.text === w2End.text && o1End.text === r1End.text && o2End.text === w3End.text && same(placesAtTheOrder, [2, 2])
+        && !o3Still.ended && !o4Still.ended && orderStreams.count === 2 && orderStreams.unsaid() === 2 && same(orderedEnds, ["laptop ordered", "laptop ordered"]) && same(orderedAgain, { asked: 1, answered: 1, ended: 0 }) && endsSaid().length === endsAtOrder + 2 && ordering.lines.length === 0,
+        `an operator's order on a name: the two streams held under it that were opened before the order are each sent their closing frame, which is all each is sent from then and is the SDK's own byte for byte, for a string's id and a number's, and ended, their places given back at once, before either client has read its end, and their ends recorded \`ordered\`; the stream that name opened after the order is kept, and so is another caller's; the next pass, given the same order, ends nothing; and nothing is said (${JSON.stringify(orderedPass)}, ${JSON.stringify(orderedEnds)}, ${orderStreams.count} open; then ${JSON.stringify(orderedAgain)})`);
+      // Once for each order's id, however the clocks read. The order applied, read again as made this moment: it
+      // ends nothing. An order older than the stream ends nothing either, and is spent by that: read again as made
+      // this moment, it still ends nothing. A new order read so ends the stream.
+      ordersNow.set("laptop", { id: ORDER(1), madeAt: aheadOfNow() });
+      const sameIdPass = await ordering.pass.run();
+      ordersNow.set("laptop", { id: ORDER(2), madeAt: Date.now() - 3_600_000 });
+      const olderPass = await ordering.pass.run();
+      ordersNow.set("laptop", { id: ORDER(2), madeAt: aheadOfNow() });
+      const spentPass = await ordering.pass.run();
+      const o4Kept = !(await o4.read(50)).ended;
+      ordersNow.set("laptop", { id: ORDER(3), madeAt: aheadOfNow() });
+      const endsAtThird = endsSaid().length;
+      const thirdPass = await ordering.pass.run();
+      const heldAtOnce = [orderStreams.count, orderStreams.held()];
+      const o4End = await o4.read(500);
+      assert(same([sameIdPass, olderPass, spentPass], Array(3).fill({ asked: 1, answered: 1, ended: 0 })) && o4Kept && same(thirdPass, { asked: 1, answered: 1, ended: 1 }) && o4End.ended && closings(o4End.text) === 1 && lastFrame(o4End.text).includes('"id":"listen:1"')
+        && same(endsFrom(endsAtThird), ["laptop ordered"]) && same(heldAtOnce, [1, [CHATGPT]]) && !(await o3.read(50)).ended && orderStreams.count === 1,
+        `once for each order's id: the order applied, read again with an age of nought, ends nothing; an order made before the stream was opened ends nothing, and read again with an age of nought still ends nothing, being spent; a new order read so ends the stream held as the pass asked, its caller listed no longer at once, and no other caller's (${JSON.stringify([sameIdPass, olderPass, spentPass, thirdPass])}, ${JSON.stringify(endsFrom(endsAtThird))})`);
+      // By the whole name, whatever the digest; and a caller that no longer stands, ordered as well: a rotated
+      // key's old stream is ended as `revoked`, first, and the stream under the new digest by the order.
+      const o5 = await listenAs(orderApp, "listen:0", "write-raw");
+      keyLines = KEY_LINES.map((line) => (line.startsWith("laptop:") ? `laptop:write:${hashKey("write-new")}` : line));
+      const o6 = await listenAs(orderApp, "listen:2", "write-new");
+      for (const s of [o5, o6]) await s.read(50);
+      ordersNow.set("laptop", { id: ORDER(4), madeAt: aheadOfNow() });
+      const endsAtBoth = endsSaid().length;
+      const bothPass = await ordering.pass.run();
+      const [o5End, o6End] = [await o5.read(500), await o6.read(500)];
+      const bothEnds = endsFrom(endsAtBoth);
+      keyLines = [...KEY_LINES];
+      // The order's id is kept though the revoked were ended first: the stream the name opens next is kept, the same
+      // order read as made this moment.
+      const o6b = await listenAs(orderApp, "listen:3", "write-raw");
+      await o6b.read(50);
+      ordersNow.set("laptop", { id: ORDER(4), madeAt: aheadOfNow() });
+      const bothAgain = await ordering.pass.run();
+      const o6bKept = !(await o6b.read(50)).ended;
+      await o6b.close();
+      await until(() => orderStreams.count === 1);
+      assert(same(bothPass, { asked: 1, answered: 1, ended: 2 }) && o5End.ended && o6End.ended && closings(o5End.text) === 1 && closings(o6End.text) === 1 && lastFrame(o6End.text).includes('"id":"listen:2"') && same(bothEnds, ["laptop revoked", "laptop ordered"])
+        && same(bothAgain, { asked: 1, answered: 1, ended: 0 }) && o6bKept && orderStreams.count === 1 && !(await o3.read(50)).ended,
+        `a name under two digests, the key rotated, and ordered too: the stream under the digest that has gone is ended as \`revoked\`, first, and the one under the new digest by the order, as \`ordered\`, each with one frame; the pass counts both, and the order's id is kept: a stream the name opens next is kept, that order read as made this moment (${JSON.stringify(bothPass)}, ${JSON.stringify(bothEnds)}; then ${JSON.stringify(bothAgain)})`);
+      // The orders not read: the standings are answered all the same, so a revoked caller's stream is ended on that
+      // pass; the order waits, said in one line for as long as it lasts, and is applied by the first pass that reads it.
+      const o7 = await listenAs(orderApp, "listen:0", "write-raw");
+      await o7.read(50);
+      ordersNow.set("laptop", { id: ORDER(5), madeAt: aheadOfNow() });
+      ordersAway = true;
+      revokedNow.add(CHATGPT.digest);
+      const endsAtUnread = endsSaid().length;
+      const [unreadPass, unreadAgain] = [await ordering.pass.run(), await ordering.pass.run()];
+      revokedNow.clear();
+      const o3End = await o3.read(500);
+      const o7Kept = !(await o7.read(50)).ended;
+      const [endsWhileUnread, linesWhileUnread] = [endsFrom(endsAtUnread), [...ordering.lines]];
+      ordersAway = false;
+      const readPass = await ordering.pass.run();
+      const o7End = await o7.read(500);
+      const readAgainSaid = ordering.said[1];
+      assert(same(unreadPass, { asked: 1, answered: 1, ended: 1 }) && same(unreadAgain, { asked: 1, answered: 1, ended: 0 }) && o3End.ended && o7Kept && same(endsWhileUnread, ["chatgpt revoked"]) && linesWhileUnread.length === 1
+        && linesWhileUnread[0] === "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 1 request (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it"
+        && same(ordering.said[0], { state: "orders_unread", cause: "the REST core could not read them", requests: 1, unread: 1 })
+        && same(readPass, { asked: 1, answered: 1, ended: 1 }) && o7End.ended && closings(o7End.text) === 1 && same(endsFrom(endsAtUnread), ["chatgpt revoked", "laptop ordered"]) && ordering.lines.length === 2
+        && /^listen pass: an operator's orders are read again, \d+ s after an answer first gave none$/.test(ordering.lines[1]) && readAgainSaid.state === "orders_read" && readAgainSaid.after_s >= 0 && Object.keys(readAgainSaid).join() === "state,after_s" && orderStreams.count === 0
+        && same(await passOf(orderApp), { answered: (await passOf(orderApp))?.answered, unanswered_since: null }),
+        `the orders not read, the standings answered: a revoked caller's stream is ended on that pass all the same, and the order ends nothing meanwhile, said in one line however many passes meet it, with its cause and counts as fields; the first pass that reads the orders applies the one that waited, and says they are read again; none of it is an outage on keyed /health (${JSON.stringify([unreadPass, unreadAgain, readPass])}, ${JSON.stringify(endsFrom(endsAtUnread))}; ${JSON.stringify(ordering.lines.map((l) => l.slice(13, 90)))})`);
+      // The orders unread and no stream held: nothing is asked, since a pass asks only while a stream is held, but
+      // through an outage. That time of orders unread is over with the last stream, unsaid; with a stream held
+      // again and the orders unread still, it is said again, as begun then. The pair that names no caller is not
+      // asked of for the orders' sake; a caller that has its name is ordered like any.
+      ordersAway = true;
+      const o8 = await listenAs(orderApp, "listen:0", "write-raw");
+      await o8.read(50);
+      const awayWithAStream = await ordering.pass.run();
+      await o8.close();
+      await until(() => orderStreams.count === 0);
+      const askedWithAStream = ordering.asked.length;
+      const awayWithNone = await ordering.pass.run();
+      ordersAway = false;
+      const readWithNone = await ordering.pass.run();
+      const [linesWithNone, askedWithNone, healthWithNone] = [ordering.lines.length, ordering.asked.length - askedWithAStream, await passOf(orderApp)];
+      keyLines = [...KEY_LINES, `listen-pass:read:${hashKey("pass-raw")}`];
+      const o9 = await listenAs(orderApp, "listen:0", "pass-raw");
+      await o9.read(50);
+      ordersAway = true;
+      const awayAgain = await ordering.pass.run();
+      const linesAwayAgain = ordering.lines.length;
+      ordersAway = false;
+      ordersNow.set("listen-pass", { id: ORDER(7), madeAt: aheadOfNow() });
+      const endsAtNamesake = endsSaid().length;
+      const namesakePass = await ordering.pass.run();
+      const o9End = await o9.read(500);
+      keyLines = [...KEY_LINES];
+      ordersNow.clear();
+      assert(same(awayWithAStream, { asked: 1, answered: 1, ended: 0 }) && same(awayWithNone, { asked: 0, answered: 0, ended: 0 }) && same(readWithNone, { asked: 0, answered: 0, ended: 0 }) && askedWithNone === 0
+        && linesWithNone === 3 && /could not read them/.test(ordering.lines[2]) && healthWithNone?.unanswered_since === null
+        && same(awayAgain, { asked: 1, answered: 1, ended: 0 }) && linesAwayAgain === 4 && ordering.lines[3] === ordering.lines[2] && same(ordering.said[3], ordering.said[2])
+        && same(namesakePass, { asked: 1, answered: 1, ended: 1 }) && o9End.ended && closings(o9End.text) === 1 && same(endsFrom(endsAtNamesake), ["listen-pass ordered"]) && ordering.lines.length === 5 && /^listen pass: an operator's orders are read again, /.test(ordering.lines[4]),
+        `the orders unread with no stream held: nothing is asked, of the pair that names no caller neither, while they are unread or once they could be read, and no outage is begun; that time of orders unread is over with the last stream, unsaid, and with a stream held again and the orders unread still it is said again; the pass then given them says they are read again; and that stream's caller, whose name is the very one of the pair that names none, is ended by an order on it like any (${JSON.stringify([awayWithAStream, awayWithNone, readWithNone, awayAgain, namesakePass])}; ${askedWithNone} request(s) with none held; ${JSON.stringify(endsFrom(endsAtNamesake))}; ${JSON.stringify(ordering.lines.slice(2).map((l) => l.slice(13, 70)))})`);
+      // One name held under a digest and under none: the pass asks of the one, and an order on the name ends both.
+      let digestGiven = true;
+      const siblingStreams = createListenStreams(true, 6, 4);
+      const siblingApp = createMcpApp({ rest: restGiving(() => (digestGiven ? LAPTOP.digest : undefined)), edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: siblingStreams, stop: { cut: false, drainEnded: false } });
+      const sibling = passOver(siblingStreams);
+      const sd1 = await listenAs(siblingApp, "listen:0", "write-raw");
+      digestGiven = false;
+      const sd2 = await listenAs(siblingApp, "listen:1", "write-raw");
+      for (const s of [sd1, sd2]) await s.read(50);
+      const siblingHeld = [siblingStreams.held(), siblingStreams.unasked(), siblingStreams.count];
+      ordersNow.set("laptop", { id: ORDER(50), madeAt: aheadOfNow() });
+      const endsAtSibling = endsSaid().length;
+      const siblingPass = await sibling.pass.run();
+      const [sd1End, sd2End] = [await sd1.read(500), await sd2.read(500)];
+      ordersNow.clear();
+      assert(same(siblingHeld, [[LAPTOP], 1, 2]) && same(sibling.asked[0]?.callers, [LAPTOP]) && same(siblingPass, { asked: 1, answered: 1, ended: 2 }) && sd1End.ended && sd2End.ended && closings(sd1End.text) === 1 && closings(sd2End.text) === 1
+        && lastFrame(sd2End.text).includes('"id":"listen:1"') && same(endsFrom(endsAtSibling), ["laptop ordered", "laptop ordered"]) && siblingStreams.count === 0 && siblingStreams.unasked() === 0,
+        `one name held under a digest and under none: the pass asks of the one pair, and an order on the name ends both streams, the one held with no digest too, each with its frame and recorded \`ordered\` (${JSON.stringify(siblingHeld.slice(1))} held with none and in all; ${JSON.stringify(siblingPass)}; ${JSON.stringify(endsFrom(endsAtSibling))})`);
+      // An order that comes only beside a pair that no longer stands: the name held under a digest the registry has
+      // revoked, and under none. The streams under the digest are ended as `revoked`; the order, which rode on that
+      // pair alone, ends what is left under the name.
+      digestGiven = true;
+      const sd3 = await listenAs(siblingApp, "listen:2", "write-raw");
+      digestGiven = false;
+      const sd4 = await listenAs(siblingApp, "listen:3", "write-raw");
+      for (const s of [sd3, sd4]) await s.read(50);
+      revokedNow.add(LAPTOP.digest);
+      ordersNow.set("laptop", { id: ORDER(51), madeAt: aheadOfNow() });
+      const endsAtLonePair = endsSaid().length;
+      const lonePairPass = await sibling.pass.run();
+      revokedNow.clear();
+      ordersNow.clear();
+      const [sd3End, sd4End] = [await sd3.read(500), await sd4.read(500)];
+      assert(same(lonePairPass, { asked: 1, answered: 1, ended: 2 }) && sd3End.ended && sd4End.ended && closings(sd3End.text) === 1 && closings(sd4End.text) === 1 && same(endsFrom(endsAtLonePair), ["laptop revoked", "laptop ordered"]) && siblingStreams.count === 0,
+        `an order that comes only beside a pair that no longer stands: the stream under the revoked digest is ended as \`revoked\`, and the order on that one pair ends what is left under the name, a stream held under no digest, as \`ordered\` (${JSON.stringify(lonePairPass)}; ${JSON.stringify(endsFrom(endsAtLonePair))})`);
+      // The app's own ending under an order: by the whole name and no other, a stream held with no digest among
+      // them; only those opened before the time given; and nothing once the stop's drain has ended.
+      const plainStreams = createListenStreams(true, 6, 4);
+      const plainStop = { cut: false, drainEnded: false };
+      const plainApp = createMcpApp({ rest: restGiving(() => undefined), edge: () => ({ configured: false, origin: null }), warn: () => {}, listen: plainStreams, stop: plainStop });
+      const beforeAny = Date.now();
+      const [plain1, plain2] = [await listenAs(plainApp, "listen:0", "write-raw"), await listenAs(plainApp, 9, "read-raw")];
+      for (const s of [plain1, plain2]) await s.read(50);
+      await Bun.sleep(5);
+      const endsAtPlain = endsSaid().length;
+      const endedByOthers = [plainStreams.endOrdered([]), plainStreams.endOrdered([{ name: "lapto", before: Infinity }, { name: "laptop ", before: Infinity }, { name: "Laptop", before: Infinity }, { name: "", before: Infinity }]), plainStreams.endOrdered([{ name: "laptop", before: beforeAny }, { name: "laptop", before: 0 }, { name: "laptop", before: Number.NaN }])];
+      const heldAsUnasked = plainStreams.unasked();
+      const endedByName = plainStreams.endOrdered([{ name: "nobody", before: Infinity }, { name: "laptop", before: Date.now() }]);
+      const [plain1End, plain2Still] = [await plain1.read(500), await plain2.read(50)];
+      const endedTwice = plainStreams.endOrdered([{ name: "laptop", before: Infinity }]);
+      plainStop.drainEnded = true;
+      const endedAtStop = plainStreams.endOrdered([{ name: "chatgpt", before: Infinity }]);
+      const plain2AtStop = await plain2.read(50);
+      plainStreams.stopped();
+      await plainStreams.close();
+      await plain2.read(500);
+      await until(() => plainStreams.count === 0);
+      assert(same(endedByOthers, [0, 0, 0]) && heldAsUnasked === 2 && same(plainStreams.held(), []) && endedByName === 1 && plain1End.ended && closings(plain1End.text) === 1 && lastFrame(plain1End.text).includes('"id":"listen:0"') && !plain2Still.ended && endedTwice === 0
+        && endedAtStop === 0 && !plain2AtStop.ended && same(endsFrom(endsAtPlain), ["laptop ordered", "chatgpt stop"]) && plainStreams.count === 0 && plainStreams.unsaid() === 0,
+        `the app's ending under an order: no order ends nothing; a name that is not the whole name, cut short, with a space more, in another case or empty, ends nothing; a time before the stream's opening, nought, or no time at all ends nothing; the name with a time after it ends its stream, one held with no digest, with its frame, its place given back and its end \`ordered\`, and no other name's; a second time it ends nothing; and once the stop's drain has ended nothing is ended, the stream left the stop's (${JSON.stringify(endedByOthers)}, ${endedByName}, ${endedTwice}, ${endedAtStop}; ${JSON.stringify(endsFrom(endsAtPlain))})`);
+      // How the pass places an order, and what it takes for one, over streams that say what they were asked to end.
+      type Ordered = { name: string; before: number };
+      const orderedByStub: Ordered[][] = [];
+      const revokedByStub: string[] = [];
+      let orderClock = 9_000_000;
+      let orderListed = many.slice(0, 2);
+      const orderStub = { ...createListenStreams(true), held: () => orderListed, end: (callers: readonly { name: string }[]) => { revokedByStub.push(...callers.map((c) => c.name)); return callers.length; }, endOrdered: (orders: readonly Ordered[]) => { orderedByStub.push(orders.map((o) => ({ ...o }))); return orders.length * 2; }, unasked: () => 0 };
+      /** A 200 that gives each pair asked back as standing, `caller-1` as revoked, with what `more` gives for a pair beside it and `whole` beside them all; the clock is moved on by `takesMs` before it answers. */
+      const giving = (more: (c: { name: string; digest: string }, request: number) => Record<string, unknown>, whole: Record<string, unknown> | ((request: number) => Record<string, unknown>) = { ordersRead: true }, takesMs = 0) => {
+        let request = 0;
+        return async (input: Asked): Promise<Answered> => {
+          const n = request++;
+          orderClock += takesMs;
+          return { status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: c.name === "caller-1" ? "revoked" : "stands", ...more(c, n) })), ...(typeof whole === "function" ? whole(n) : whole) } };
+        };
+      };
+      const AT = "2026-12-01T00:00:00.000Z";
+      const byStub = passOver(orderStub, () => false, { now: () => orderClock });
+      // An order 90.5 s old as its row was read, in an answer that took 7 s: placed 90.5 s before the request was sent.
+      byStub.the.answer = giving((c) => (c.name === "caller-0" ? { order: { id: ORDER(10), at: AT, ageSeconds: 90.5 } } : {}), { ordersRead: true }, 7_000);
+      const placedPass = await byStub.pass.run();
+      const placedAt = orderedByStub.map((orders) => [...orders]);
+      const placedAgain = await byStub.pass.run();
+      const callsAfterAgain = orderedByStub.length;
+      // A new order with an age of nought and no `at`, its id 64 characters: placed at the request's sending.
+      orderClock = 9_100_000;
+      byStub.the.answer = giving((c) => (c.name === "caller-0" ? { order: { id: "f".repeat(64), ageSeconds: 0 } } : {}));
+      await byStub.pass.run();
+      assert(same(placedPass, { asked: 1, answered: 1, ended: 3 }) && same(placedAt, [[{ name: "caller-0", before: 8_909_500 }]]) && same(placedAgain, { asked: 1, answered: 1, ended: 1 }) && callsAfterAgain === 1 && same(revokedByStub, ["caller-1", "caller-1", "caller-1"])
+        && orderedByStub.length === 2 && same(orderedByStub[1], [{ name: "caller-0", before: 9_100_000 }]) && byStub.lines.length === 0,
+        `an order is placed by its age, counted back from when the pass's request was sent and not from its answer, 7 s after: one 90.5 s old is 90.5 s before the request; the pass's count is the revoked and the ordered together; the order is given to the app once, the next pass ending only the revoked; and a new order whose age is nought, with no \`at\` and an id of 64 characters, is placed at the request's sending (${JSON.stringify(placedPass)}, ${JSON.stringify(orderedByStub)})`);
+      // An answer that does not give the orders: nothing is ended under one, its standings stand, and it is said by
+      // its cause. `ordersRead` false; absent, or anything but true; and an order that is not of the route's shape.
+      const A_GOOD_ORDER = { id: ORDER(11), at: AT, ageSeconds: 1 };
+      const notGiven: [string, Record<string, unknown>, unknown, string][] = [
+        ["`ordersRead` false, an order beside it", { ordersRead: false }, A_GOOD_ORDER, "the REST core could not read them"],
+        ["`ordersRead` absent", {}, A_GOOD_ORDER, "its answer says nothing of them, as a REST core from before SMD-4493's orders says nothing"],
+        ["`ordersRead` a word", { ordersRead: "true" }, A_GOOD_ORDER, "its answer says nothing of them, as a REST core from before SMD-4493's orders says nothing"],
+        ["`ordersRead` null", { ordersRead: null }, A_GOOD_ORDER, "its answer says nothing of them, as a REST core from before SMD-4493's orders says nothing"],
+        ["`ordersRead` 1", { ordersRead: 1 }, A_GOOD_ORDER, "its answer says nothing of them, as a REST core from before SMD-4493's orders says nothing"],
+        ...([["null", null], ["a word", "an order"], ["a list", [A_GOOD_ORDER]], ["empty", {}], ["an id that is a number", { id: 7, ageSeconds: 1 }], ["an empty id", { id: "", ageSeconds: 1 }], ["an id of 65 characters", { id: "f".repeat(65), ageSeconds: 1 }], ["no id", { ageSeconds: 1 }],
+          ["no age", { id: ORDER(11) }], ["an age that is a word", { id: ORDER(11), ageSeconds: "1" }], ["an age under nought", { id: ORDER(11), ageSeconds: -0.001 }], ["an age without end", { id: ORDER(11), ageSeconds: Infinity }], ["an age that is no number", { id: ORDER(11), ageSeconds: Number.NaN }], ["an age that is null", { id: ORDER(11), ageSeconds: null }],
+        ] as [string, unknown][]).map(([what, order]): [string, Record<string, unknown>, unknown, string] => [`an order that is ${what}`, { ordersRead: true }, order, "an order that is not of the route's shape"]),
+      ];
+      const notGivenWrong: string[] = [];
+      for (const [what, whole, order, cause] of notGiven) {
+        const [callsBefore, revokedBefore] = [orderedByStub.length, revokedByStub.length];
+        const one = passOver(orderStub, () => false, { now: () => orderClock });
+        one.the.answer = giving((c) => (c.name === "caller-0" ? { order } : {}), whole);
+        const [first, second] = [await one.pass.run(), await one.pass.run()];
+        orderClock += 60_000;
+        const gaugeAMinuteOn = one.pass.unansweredS();
+        orderClock -= 60_000;
+        const ok = same(first, { asked: 1, answered: 1, ended: 1 }) && same(second, first) && orderedByStub.length === callsBefore && same(revokedByStub.slice(revokedBefore), ["caller-1", "caller-1"]) && one.lines.length === 1
+          && one.lines[0] === `listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 1 request (${cause}): an order ends no listen stream meanwhile, and is applied by the first pass that reads it`
+          && same(one.said[0], { state: "orders_unread", cause, requests: 1, unread: 1 }) && one.pass.unansweredS() === 0 && gaugeAMinuteOn === 0 && orderStub.passed()?.unanswered_since === null && orderStub.passed()?.answered === new Date(orderClock).toISOString();
+        if (!ok) notGivenWrong.push(`${what}: ${JSON.stringify([first, second, orderedByStub.slice(callsBefore), one.lines])}`);
+      }
+      assert(notGivenWrong.length === 0,
+        `an answer that gives the standings and not the orders: \`ordersRead\` false, absent or anything but true, an order beside it or not, and an order that is not of the route's shape, by its id, its age or what it is; nothing is ended under an order, the revoked caller in the same answer is ended all the same, and one line says it with its cause, a second pass saying nothing more; it is no outage: the gauge 0, a minute on too, and keyed /health's pass answered then (${notGivenWrong.join(" | ") || `each of ${notGiven.length}`})`);
+      // A question of names that all hold a NUL is answered `ordersRead: true` with nothing read: it says nothing
+      // either way, so it neither ends a time of orders unread nor takes an order. With one name that holds none, it does.
+      const NUL = String.fromCharCode(0);
+      const nulNames = [{ name: `a${NUL}b`, digest: "1".repeat(64) }, { name: NUL, digest: "2".repeat(64) }];
+      const nul = passOver(orderStub, () => false, { now: () => orderClock });
+      orderListed = [...nulNames, many[5]];
+      nul.the.answer = giving(() => ({}), { ordersRead: false }, 9_000);
+      await nul.pass.run();
+      orderListed = nulNames;
+      const callsAtNul = orderedByStub.length;
+      nul.the.answer = async (input) => ({ status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: c.digest[0] === "1" ? "revoked" : "stands", order: A_GOOD_ORDER })), ordersRead: true } });
+      await nul.pass.run();
+      const [linesOfNulAlone, callsOfNulAlone, revokedOfNulAlone] = [nul.lines.length, orderedByStub.length - callsAtNul, revokedByStub.at(-1)];
+      orderListed = [...nulNames, many[5]];
+      orderClock += 240_000;
+      nul.the.answer = giving(() => ({}), { ordersRead: true }, 4_000);
+      await nul.pass.run();
+      const quiet = passOver(orderStub, () => false, { now: () => orderClock });
+      orderListed = nulNames;
+      quiet.the.answer = giving(() => ({}));
+      await quiet.pass.run();
+      const quietWhenRead = quiet.lines.length;
+      quiet.the.answer = giving(() => ({}), {});
+      await quiet.pass.run();
+      assert(linesOfNulAlone === 1 && callsOfNulAlone === 0 && revokedOfNulAlone === nulNames[0].name && nul.lines.length === 2 && nul.lines[1] === "listen pass: an operator's orders are read again, 253 s after an answer first gave none" && same(nul.said[1], { state: "orders_read", after_s: 253 })
+        && quietWhenRead === 0 && quiet.lines.length === 1 && /\(its answer says nothing of them, /.test(quiet.lines[0]),
+        `a question of names that all hold a NUL, answered \`ordersRead: true\`: it does not end a time of orders unread and takes no order, one in its answer among them; a caller of such a name that is revoked in it is ended all the same; an answer for a name that holds none does end it, counted from when the pass that first had none was made, 9 s before its answer, to when this one came, 4 s after its asking; with nothing unread it says nothing; and an answer for such names that does not say the orders were read is orders unread like any (${linesOfNulAlone} line(s), ${callsOfNulAlone} call(s); ${JSON.stringify(nul.lines.map((l) => l.slice(13, 80)))})`);
+      // A pass of two requests, one name in both under two digests. Each reads the orders anew: where they give the
+      // name two orders, the one made later is applied, once for the name. Where one reads them and the other does
+      // not, the order read is applied all the same, and the line says how many did not. Where one has no answer,
+      // the other's order is applied, and that is the outage's to say.
+      const twice = [{ name: "twice", digest: "a".repeat(64) }, ...many.slice(2, 257), { name: "twice", digest: "b".repeat(64) }];
+      orderListed = twice;
+      orderClock = 10_000_000;
+      const split = passOver(orderStub, () => false, { now: () => orderClock });
+      const callsAtSplit = orderedByStub.length;
+      split.the.answer = giving((c, request) => (c.name === "twice" ? { order: request === 0 ? { id: ORDER(20), at: AT, ageSeconds: 100 } : { id: ORDER(21), at: AT, ageSeconds: 10 } } : {}), { ordersRead: true }, 3_000);
+      const twoOrders = await split.pass.run();
+      split.the.answer = giving((c) => (c.name === "twice" ? { order: { id: ORDER(21), at: AT, ageSeconds: 70 } } : {}));
+      const sameLater = await split.pass.run();
+      const callsAfterSame = orderedByStub.length - callsAtSplit;
+      orderClock = 11_000_000;
+      split.the.answer = giving((c) => (c.name === "twice" ? { order: { id: ORDER(22), at: AT, ageSeconds: 5 } } : {}), (request) => ({ ordersRead: request % 2 === 0 }));
+      const oneUnread = await split.pass.run();
+      orderClock = 12_000_000;
+      let splitRequest = 0;
+      const lastOrder = giving((c) => (c.name === "twice" ? { order: { id: ORDER(23), at: AT, ageSeconds: 2 } } : {}));
+      split.the.answer = async (input) => (splitRequest++ % 2 === 0 ? { status: 503, body: null } : lastOrder(input));
+      const oneUnanswered = await split.pass.run();
+      orderClock = 13_000_000;
+      let laterRequest = 0;
+      const anOrderFirst = giving((c) => (c.name === "twice" ? { order: { id: ORDER(24), at: AT, ageSeconds: 1 } } : {}));
+      split.the.answer = async (input) => (laterRequest++ % 2 === 1 ? { status: 503, body: null } : anOrderFirst(input));
+      const laterUnanswered = await split.pass.run();
+      const splitCalls = orderedByStub.slice(callsAtSplit);
+      assert(same(split.asked.slice(0, 2).map((a) => a.callers.length), [256, 1]) && same(twoOrders, { asked: 2, answered: 2, ended: 2 }) && same(sameLater, { asked: 2, answered: 2, ended: 0 }) && callsAfterSame === 1
+        && same(splitCalls, [[{ name: "twice", before: 10_003_000 - 10_000 }], [{ name: "twice", before: 11_000_000 - 5_000 }], [{ name: "twice", before: 12_000_000 - 2_000 }], [{ name: "twice", before: 13_000_000 - 1_000 }]]) && same(oneUnread, { asked: 2, answered: 2, ended: 2 }) && same(oneUnanswered, { asked: 2, answered: 1, ended: 2 }) && same(laterUnanswered, oneUnanswered)
+        && split.lines.length === 3 && /^listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests \(the REST core could not read them\)/.test(split.lines[0]) && same(split.said[0], { state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1 })
+        && /^listen pass: the REST core did not say whether some callers stand, in 1 of its 2 requests/.test(split.lines[1]) && split.lines[2] === "listen pass: an operator's orders are read again, 1000 s after an answer first gave none",
+        `a pass of two requests with one name in both: given two orders, the name is ended once, under the one made later, placed from its own request's sending; the next pass, given that order by both, ends nothing; given an order by a request that read the orders while the other did not, it is applied, and one line says that one of two gave none; and with one request unanswered the other's order is applied, whether the unanswered one comes before it or after, the outage's line saying the rest, the orders read again by the answer that came (${JSON.stringify([twoOrders, sameLater, oneUnread, oneUnanswered])}; ${JSON.stringify(splitCalls)}; ${JSON.stringify(split.lines.map((l) => l.slice(13, 70)))})`);
+      // An outage met while the orders are unread has its own line. And an answer that comes once the stop's drain
+      // has ended applies no order.
+      orderListed = many.slice(0, 1);
+      const silent = passOver(orderStub, () => false, { now: () => orderClock });
+      silent.the.answer = giving(() => ({}), { ordersRead: false });
+      await silent.pass.run();
+      silent.the.answer = async () => ({ status: 503, body: null });
+      await silent.pass.run();
+      const linesInSilence = silent.lines.map((l) => l.slice(13, 39));
+      // No stream held, both still open: the pair that names no caller is asked of, for the outage. Its answer ends
+      // the outage and is not read for the orders: an order on its name is not given to the app. The time
+      // of orders unread is over with the last stream, unsaid: a pass that then asks of a caller and is given the
+      // orders has nothing to say.
+      orderListed = [];
+      const callsInSilence = orderedByStub.length;
+      silent.the.answer = giving(() => ({ order: { id: ORDER(31), at: AT, ageSeconds: 0 } }));
+      const ofNoCaller = await silent.pass.run();
+      const askedInSilence = silent.asked.at(-1)?.callers.map((c) => c.name);
+      const callsForNoCaller = orderedByStub.length - callsInSilence;
+      orderListed = many.slice(0, 1);
+      let orderStopped = false;
+      const callsAtStop = orderedByStub.length;
+      const stopping = passOver(orderStub, () => orderStopped, { now: () => orderClock });
+      const anOrderForAll = giving(() => ({ order: { id: ORDER(30), at: AT, ageSeconds: 0 } }));
+      stopping.the.answer = async (input) => {
+        orderStopped = true;
+        return anOrderForAll(input);
+      };
+      const atTheStop = await stopping.pass.run();
+      const linesOnceAnswered = silent.lines.length;
+      silent.the.answer = giving(() => ({}));
+      await silent.pass.run();
+      assert(same(linesInSilence, ["the REST core said which c", "the REST core did not say "]) && same(ofNoCaller, { asked: 1, answered: 1, ended: 0 }) && same(askedInSilence, ["listen-pass"]) && callsForNoCaller === 0 && linesOnceAnswered === 3
+        && /^listen pass: answered again, /.test(silent.lines[2]) && silent.lines.length === 3 && same(atTheStop, { asked: 1, answered: 1, ended: 0 }) && orderedByStub.length === callsAtStop && stopping.lines.length === 0,
+        `an outage met while the orders are unread has its own line, and the orders' is not said again; with no stream held then, the pair that names no caller is asked of for the outage, which its answer ends; that answer gives the orders and an order on the pair's name, and neither is taken: nothing is given to the app; the time of orders unread was over with the last stream, and the next pass that asks of a caller and is given the orders says nothing of it; and an order in an answer that comes once the stop's drain has ended is not applied (${callsForNoCaller} call(s); ${JSON.stringify(askedInSilence)}; ${JSON.stringify(linesInSilence)}; ${JSON.stringify(atTheStop)})`);
+      // A time of orders unread is of the streams held. With none held nothing is asked and it is over, unsaid; nine
+      // days on, a stream held and the orders unread for another cause, it is said again with that cause, and
+      // "read again" counts from then (left standing through the gap, the second failure wrote no line, and "read
+      // again" counted the nine days).
+      orderListed = many.slice(0, 1);
+      orderClock = 30_000_000;
+      const gapped = passOver(orderStub, () => false, { now: () => orderClock });
+      gapped.the.answer = giving(() => ({}), { ordersRead: false });
+      await gapped.pass.run();
+      orderListed = [];
+      const askedBeforeTheGap = gapped.asked.length;
+      for (let passes = 0; passes < 3; passes++) {
+        orderClock += 60_000;
+        await gapped.pass.run();
+      }
+      const askedInTheGap = gapped.asked.length - askedBeforeTheGap;
+      orderListed = many.slice(0, 1);
+      orderClock += 9 * 86_400_000;
+      gapped.the.answer = giving(() => ({}), {});
+      await gapped.pass.run();
+      await gapped.pass.run();
+      orderClock += 120_000;
+      gapped.the.answer = giving(() => ({}));
+      await gapped.pass.run();
+      assert(askedInTheGap === 0 && gapped.lines.length === 3 && /\(the REST core could not read them\)/.test(gapped.lines[0]) && /\(its answer says nothing of them, /.test(gapped.lines[1])
+        && gapped.lines[2] === "listen pass: an operator's orders are read again, 120 s after an answer first gave none" && same(gapped.said[2], { state: "orders_read", after_s: 120 }),
+        `a time of orders unread is of the streams held: with none held nothing is asked and it is over, unsaid; nine days on, with a stream held and the orders unread for another cause, it is said again, with that cause, once; and "read again" counts from that beginning (${askedInTheGap} request(s) in the gap; ${JSON.stringify(gapped.lines.map((l) => l.slice(13, 60)))}; ${gapped.lines[2]})`);
+      // With a caller asked of throughout: a pass with no answer neither ends a time of orders unread nor says it
+      // again, and a cause that changes is not said. Unread; no answer; unread for another cause; read.
+      orderListed = many.slice(0, 1);
+      orderClock = 40_000_000;
+      const blip = passOver(orderStub, () => false, { now: () => orderClock });
+      blip.the.answer = giving(() => ({}), { ordersRead: false });
+      await blip.pass.run();
+      orderClock += 60_000;
+      blip.the.answer = async () => ({ status: 503, body: null });
+      await blip.pass.run();
+      orderClock += 60_000;
+      blip.the.answer = giving(() => ({}), {});
+      await blip.pass.run();
+      orderClock += 60_000;
+      blip.the.answer = giving(() => ({}));
+      await blip.pass.run();
+      assert(blip.lines.length === 4 && /\(the REST core could not read them\)/.test(blip.lines[0]) && /did not say which callers stand/.test(blip.lines[1]) && blip.lines[2] === "listen pass: answered again, 60 s after it first had no answer"
+        && blip.lines[3] === "listen pass: an operator's orders are read again, 180 s after an answer first gave none",
+        `with a caller asked of throughout, the orders unread, then no answer, then unread for another cause, then read: one line for the orders as that begins, none at the pass with no answer but the outage's own, none as the cause changes, and "read again" counted from the first, through the pass with no answer (${JSON.stringify(blip.lines.map((l) => l.slice(13, 75)))})`);
+      // An order's id is kept through a pass that finds no stream held and through one with no answer: read again
+      // after either, as made that moment, it is not given to the app.
+      const sameOrder = giving((c) => (c.name === "caller-0" ? { order: { id: ORDER(60), at: AT, ageSeconds: 0 } } : {}));
+      const keptThrough = passOver(orderStub, () => false, { now: () => orderClock });
+      const callsAtKept = orderedByStub.length;
+      keptThrough.the.answer = sameOrder;
+      await keptThrough.pass.run();
+      orderListed = [];
+      await keptThrough.pass.run();
+      orderListed = many.slice(0, 1);
+      keptThrough.the.answer = async () => ({ status: 503, body: null });
+      await keptThrough.pass.run();
+      keptThrough.the.answer = sameOrder;
+      await keptThrough.pass.run();
+      await keptThrough.pass.run();
+      const callsWhileKept = orderedByStub.length - callsAtKept;
+      // Two names ordered, one in each of a pass's two requests: both are given to the app, at once.
+      orderListed = many.slice(0, 300);
+      const twoNames = passOver(orderStub, () => false, { now: () => orderClock });
+      twoNames.the.answer = giving((c) => (c.name === "caller-0" || c.name === "caller-299" ? { order: { id: `order-of-${c.name}`, at: AT, ageSeconds: 0 } } : {}));
+      const twoNamesPass = await twoNames.pass.run();
+      const givenForTwoNames = orderedByStub.at(-1)?.map((o) => o.name);
+      assert(callsWhileKept === 1 && same(twoNames.asked.map((a) => a.callers.length), [256, 44]) && same(givenForTwoNames, ["caller-0", "caller-299"]) && same(twoNamesPass, { asked: 2, answered: 2, ended: 5 }),
+        `an order's id is kept through a pass that finds no stream held and one with no answer: read again after them with an age of nought, it is given to the app no second time; and two names ordered, one in each of a pass's two requests, are both given to the app, in one call (${callsWhileKept} call(s); ${JSON.stringify(givenForTwoNames)}; ${JSON.stringify(twoNamesPass)})`);
+      // A stream held under no digest beside a caller asked of does not end a time of orders unread, or have it said
+      // at every pass; held alone, with no caller to ask of, it does end it, unsaid, as no stream held does.
+      orderListed = many.slice(0, 1);
+      const besideNone = passOver({ ...orderStub, unasked: () => 1 }, () => false, { now: () => orderClock });
+      besideNone.the.answer = giving(() => ({}), { ordersRead: false });
+      await besideNone.pass.run();
+      await besideNone.pass.run();
+      const saidBeside = besideNone.said.map((said) => said.state);
+      orderListed = [];
+      const askedBesideNone = besideNone.asked.length;
+      await besideNone.pass.run();
+      const askedOfNoneAlone = besideNone.asked.length - askedBesideNone;
+      orderListed = many.slice(0, 1);
+      await besideNone.pass.run();
+      assert(same(saidBeside, ["unasked", "orders_unread"]) && askedOfNoneAlone === 0 && same(besideNone.said.map((said) => said.state), ["unasked", "orders_unread", "orders_unread"]),
+        `a stream held under no digest beside a caller asked of leaves a time of orders unread as it is, said once; held alone, with no caller to ask of, nothing is asked and that time is over, unsaid, and it is said again when a caller is asked of again (${JSON.stringify(besideNone.said.map((said) => said.state))}; ${askedOfNoneAlone} request(s) with that stream alone)`);
+      // A pass of three requests, one that could not read the orders, one with no answer and one that says nothing of
+      // them: one line, with how many of the pass's requests gave none and the first's cause. While one request
+      // still gives none, the time of orders unread neither ends nor is said again; it ends when every answer gives them.
+      const lettered = (of: (letter: string) => Answered | Record<string, unknown>) => async (input: Asked): Promise<Answered> => {
+        const given = of(input.callers[0].name[0]);
+        return typeof given.status === "number" ? (given as Answered) : { status: 200, body: { callers: input.callers.map((c) => ({ ...c, standing: "stands" })), ...given } };
+      };
+      orderListed = ["a", "b", "c"].map((letter) => ({ name: letter.repeat(400 * 1024), digest: letter.repeat(64) }));
+      orderClock = 20_000_000;
+      const mixed = passOver(orderStub, () => false, { now: () => orderClock });
+      mixed.the.answer = lettered((letter) => (letter === "a" ? { ordersRead: false } : letter === "b" ? { status: 503, body: null } : {}));
+      const mixedFirst = await mixed.pass.run();
+      orderClock += 60_000;
+      mixed.the.answer = lettered((letter) => ({ ordersRead: letter !== "b" }));
+      const mixedSecond = await mixed.pass.run();
+      const linesWhileMixed = [...mixed.lines];
+      orderClock += 60_000;
+      mixed.the.answer = lettered(() => ({ ordersRead: true }));
+      await mixed.pass.run();
+      // A clock set back while the orders are unread gives 0 s, as an outage's line has it.
+      orderListed = many.slice(0, 1);
+      const setBack = passOver(orderStub, () => false, { now: () => orderClock });
+      setBack.the.answer = giving(() => ({}), { ordersRead: false });
+      await setBack.pass.run();
+      orderClock -= 300_000;
+      setBack.the.answer = giving(() => ({}));
+      await setBack.pass.run();
+      assert(same(mixedFirst, { asked: 3, answered: 2, ended: 0 }) && same(mixedSecond, { asked: 3, answered: 3, ended: 0 }) && linesWhileMixed.length === 3
+        && /^listen pass: the REST core did not say whether some callers stand, in 1 of its 3 requests/.test(linesWhileMixed[0])
+        && linesWhileMixed[1] === "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 2 of the pass's 3 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it"
+        && same(mixed.said[1], { state: "orders_unread", cause: "the REST core could not read them", requests: 3, unread: 2 }) && linesWhileMixed[2] === "listen pass: answered again, 60 s after it first had no answer"
+        && mixed.lines.length === 4 && mixed.lines[3] === "listen pass: an operator's orders are read again, 120 s after an answer first gave none"
+        && setBack.lines[1] === "listen pass: an operator's orders are read again, 0 s after an answer first gave none" && same(setBack.said[1], { state: "orders_read", after_s: 0 }),
+        `a pass of three requests, one that could not read the orders, one unanswered and one that says nothing of them: one line for the orders, saying two of the pass's three and the first's cause; a pass in which one request of three still gives none neither ends that time nor says it again; one in which every answer gives them ends it, counted from the first; and a clock set back meanwhile gives 0 s (${JSON.stringify(mixed.lines.map((l) => l.slice(13, 100)))}; ${setBack.lines[1]})`);
+      // The app throwing as it ends streams under an order: the pass throws, the order's id is not kept, and the
+      // next pass gives the order to the app again.
+      let throwsLeft = 1;
+      const givenToThrowing: Ordered[][] = [];
+      const throwingStub = { ...orderStub, endOrdered: (orders: readonly Ordered[]) => { givenToThrowing.push(orders.map((o) => ({ ...o }))); if (throwsLeft-- > 0) throw new Error("a fault of the app's own"); return 1; } };
+      const faulted = passOver(throwingStub, () => false, { now: () => orderClock });
+      faulted.the.answer = giving((c) => (c.name === "caller-0" ? { order: { id: ORDER(40), at: AT, ageSeconds: 0 } } : {}));
+      const whatWasThrown = await faulted.pass.run().then(() => "nothing thrown", (e: Error) => e.message);
+      const afterTheThrow = await faulted.pass.run();
+      const andAfter = await faulted.pass.run();
+      assert(whatWasThrown === "a fault of the app's own" && same(afterTheThrow, { asked: 1, answered: 1, ended: 1 }) && same(andAfter, { asked: 1, answered: 1, ended: 0 }) && givenToThrowing.length === 2 && same(givenToThrowing[0].map((o) => o.name), ["caller-0"]) && same(givenToThrowing[1].map((o) => o.name), ["caller-0"]),
+        `the app throwing as it ends streams under an order: the pass throws with it, the order's id is not kept, the next pass gives the order to the app again, and the one after does not (${whatWasThrown}; ${JSON.stringify([afterTheThrow, andAfter])}; ${givenToThrowing.length} time(s) given)`);
+      // The order last applied is remembered for 1,024 names, the name ordered longest ago forgotten first: a name
+      // forgotten is given to the app again, which ends under it only what was opened before the order.
+      const names = Array.from({ length: LISTEN_ORDERS_REMEMBERED + 1 }, (_, i) => ({ name: `n-${i}`, digest: String(i % 10).repeat(64) }));
+      const remembering = passOver(orderStub, () => false, { now: () => orderClock });
+      remembering.the.answer = giving((c) => ({ order: { id: `order-of-${c.name}`, at: AT, ageSeconds: 0 } }));
+      const callsAtMany = orderedByStub.length;
+      for (let from = 0; from < names.length; from += 205) {
+        orderListed = names.slice(from, from + 205);
+        await remembering.pass.run();
+      }
+      const givenWhileFilling = orderedByStub.slice(callsAtMany).map((orders) => orders.length);
+      orderListed = [names[0], names[1], names[LISTEN_ORDERS_REMEMBERED]];
+      await remembering.pass.run();
+      const givenForTheFirst = orderedByStub.at(-1)?.map((o) => o.name);
+      orderListed = [names[0], names[1], names[2]];
+      await remembering.pass.run();
+      const givenForTheSecond = orderedByStub.at(-1)?.map((o) => o.name);
+      // A name ordered again, under a new id, is the one ordered last: the next forgotten is the oldest of the others.
+      // Remembered now, oldest first: n-3 to n-1024, n-0, n-1.
+      remembering.the.answer = giving((c) => ({ order: { id: c.name === "n-3" ? "a-second-order-of-n-3" : `order-of-${c.name}`, at: AT, ageSeconds: 0 } }));
+      orderListed = [names[3]];
+      await remembering.pass.run();
+      const givenForANewId = orderedByStub.at(-1)?.map((o) => o.name);
+      const callsBeforeNone = orderedByStub.length;
+      orderListed = [names[3], names[5]];
+      await remembering.pass.run();
+      const callsForNone = orderedByStub.length - callsBeforeNone;
+      const another = { name: "one-more", digest: "7".repeat(64) };
+      orderListed = [another];
+      await remembering.pass.run();
+      orderListed = [names[3], names[4], names[5]];
+      await remembering.pass.run();
+      const givenOnceOneMore = orderedByStub.at(-1)?.map((o) => o.name);
+      assert(LISTEN_ORDERS_REMEMBERED === 1024 && same(givenWhileFilling, [205, 205, 205, 205, 205]) && same(givenForTheFirst, ["n-0"]) && same(givenForTheSecond, ["n-1"]) && same(givenForANewId, ["n-3"]) && callsForNone === 0 && same(givenOnceOneMore, ["n-4"]) && orderedByStub.length === callsAtMany + 10,
+        `the order last applied is remembered for 1,024 names: of 1,025 ordered in turn, the first is forgotten and given to the app again, the second and the last are not; and the second, then the oldest, is forgotten in its turn; a name ordered again under a new id is given again and is then the one ordered last, so that with one name more it is the oldest of the others that is forgotten (${JSON.stringify(givenWhileFilling)}; ${JSON.stringify([givenForTheFirst, givenForTheSecond, givenForANewId, givenOnceOneMore])}; ${callsForNone} call(s) for names remembered)`);
     }
     // A close after the drain's end that the app was not told of, as the twenty-four streams' stop further above was told, is the stop's all the same, said at the close.
     const flaggedStop = { cut: false, drainEnded: false };
@@ -2807,6 +3452,8 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     core, init: () => {}, track: (run) => run(), log: () => {},
     keys: () => ({ MCP_ACCESS_KEYS: [`laptop:write:${hashKey("write-raw")}`, `mcp:forward:${hashKey("fwd-raw")}`, `legacy:read:${hashKey("team.alice.k2026")}`].join(",") }),
     revoked: async (digests) => digests.filter((digest) => revokedNow.has(digest)),
+    orders: ordersOfNow,
+    faultLog: () => {},
     tokens: () => checkerOver(tokenSettings({ COMPOSE_PROFILES: "auth", OB1_PUBLIC_ORIGIN: ORIGIN })!, async () => {
       if (keysDown) throw new TypeError("fetch failed: the key set could not be read");
       return pair.publicKey;
@@ -2907,6 +3554,379 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     const underPassText = await Promise.race([underPass.text(), Bun.sleep(1_000).then(() => "(still open)")]);
     assert(same(tokenStands, { asked: 1, answered: 1, ended: 0 }) && openWhileStanding === 1 && same(tokenRevoked, { asked: 1, answered: 1, ended: 1 }) && /"resultType":"complete".*\n\n$/.test(underPassText) && tokenStreams.count === 0,
       `a token caller under the pass: in no key list, it stands and its stream is kept; revoked in the registry, its stream is ended with its frame (${JSON.stringify(tokenStands)}, ${JSON.stringify(tokenRevoked)}, ${tokenStreams.count} open)`);
+  }
+  // A token caller's listen stream keeps the grant its token names, and that grant's end ends it (SMD-4493 PR 4c-1,
+  // decision 5). Nothing asks which grants have ended yet: the rows end them and say which are listed, as the pass will.
+  {
+    const { createListenStreams } = await import("./listen-streams.ts");
+    const { useRequestLog } = await import("../server-portable/telemetry.ts");
+    // The authorization server's own shape, claim and digest, which this server's image does not hold.
+    const { GRANT_DIGEST: AS_GRANT_DIGEST, GRANT_CLAIM: AS_GRANT_CLAIM, grantDigest } = await import("../deploy/auth/layout.ts");
+    const [G1, G2, G3] = [grantDigest("grant-one"), grantDigest("grant-two"), grantDigest("grant-three")];
+    assert(GRANT_DIGEST.source === AS_GRANT_DIGEST.source && GRANT_DIGEST.flags === AS_GRANT_DIGEST.flags && GRANT_CLAIM === AS_GRANT_CLAIM && [G1, G2, G3].every((g) => GRANT_DIGEST.test(g)) && new Set([G1, G2, G3]).size === 3,
+      `the claim's name and a digest's shape are the authorization server's own, written out here (${GRANT_CLAIM}, /${GRANT_DIGEST.source}/${GRANT_DIGEST.flags})`);
+    // What names no grant: a claim of another shape, in each place a shape can fail, and of another type.
+    const NOT_GRANTS: unknown[] = [G1.slice(1), `${G1}A`, `${G1.slice(0, 42)}B`, `${G1.slice(0, 42)}=`, `+${G1.slice(1)}`, `/${G1.slice(1)}`, `${G1.slice(0, 20)} ${G1.slice(21)}`, `${G1}\n`, ` ${G1}`, "", 7, null, true, [G1], { digest: G1 }];
+    const named = NOT_GRANTS.map((claim) => grantOf({ [GRANT_CLAIM]: claim }));
+    assert(grantOf({ [GRANT_CLAIM]: G1 }) === G1 && grantOf({ [GRANT_CLAIM]: G2, other: G1 }) === G2 && named.every((g) => g === undefined) && grantOf({}) === undefined && grantOf({ grant: G1, ob1_Grant: G1 }) === undefined && grantOf(null) === undefined && grantOf(Object.create({ [GRANT_CLAIM]: G1 }) as Record<string, unknown>) === undefined,
+      `a token names its grant by a claim of a digest's shape and by nothing else: one a character short or long, ending in a character no digest ends in, padded, holding a +, a /, a space or a line's end, empty, of another type, under another name, or inherited and not the payload's own, names none (${JSON.stringify(named.map((g) => g === undefined))})`);
+
+    // The trade gives the grant with a token it traded, and with no other answer.
+    const tokenOf = (claims: Record<string, unknown>) => mint({ sub: "operator", scope: "brain:write", aud: `${ORIGIN}/mcp`, client_id: "connector-w", ...claims });
+    const [g1, g1Again, g2, ungrantedToken, misshapen] = [await tokenOf({ [GRANT_CLAIM]: G1 }), await tokenOf({ [GRANT_CLAIM]: G1, jti: "refreshed" }), await tokenOf({ [GRANT_CLAIM]: G2 }), await tokenOf({ jti: "no claim" }), await tokenOf({ [GRANT_CLAIM]: G1.slice(1) })];
+    trades = 0;
+    const first = await exchanger.exchange(g1);
+    const [kept, both] = [await exchanger.exchange(g1), await Promise.all([exchanger.exchange(g2), exchanger.exchange(g2)])];
+    const [noClaim, badClaim] = [await exchanger.exchange(ungrantedToken), await exchanger.exchange(misshapen)];
+    // Three trades at once, of two grants and of none: each asker is given its own token's (review pass 2: the two
+    // askers above are of one token, and one grant kept for every asker passed).
+    const atOnceTokens = [await tokenOf({ [GRANT_CLAIM]: G1, jti: "at once, one" }), await tokenOf({ [GRANT_CLAIM]: G2, jti: "at once, two" }), await tokenOf({ jti: "at once, none" })];
+    const crossed = (await Promise.all(atOnceTokens.map((token) => exchanger.exchange(token)))).map((x) => (x as { grant?: string }).grant ?? null);
+    assert(first.status === "ok" && first.grant === G1 && same(kept, first) && trades === 7 && both.every((x) => x.status === "ok" && x.grant === G2) && same(both[0], both[1])
+      && noClaim.status === "ok" && !("grant" in noClaim) && badClaim.status === "ok" && !("grant" in badClaim) && same(crossed, [G1, G2, null]),
+      `a trade that succeeds gives the grant its token names: the same from the trade kept, and to two askers of one trade; a token that names none, or what is no digest, is traded as ever and gives none; and of three trades at once, of two grants and of none, each asker is given its own (${trades} trades; ${JSON.stringify([first, kept, ...both, noClaim, badClaim].map((x) => (x as { grant?: string }).grant?.slice(0, 6) ?? null))}; ${JSON.stringify(crossed.map((g) => g?.slice(0, 6) ?? null))})`);
+    const refusals: unknown[] = [];
+    for (const mode of ["invalid_grant", "invalid_scope", "down", "busy", "limited", "truncated"] as const) {
+      asMode = mode;
+      refusals.push(await exchanger.exchange(await tokenOf({ [GRANT_CLAIM]: G3, jti: mode })));
+    }
+    asMode = "ok";
+    const lapsedToken = await exchanger.exchange(await tokenOf({ [GRANT_CLAIM]: G3, exp: Math.floor(clock / 1000) - 1 }));
+    assert(refusals.every((x) => !("grant" in (x as object)) && (x as { status: string }).status !== "ok") && same(lapsedToken, { status: "invalid" }) && !JSON.stringify(refusals).includes(G3.slice(0, 16)),
+      `a token that is not traded gives no grant, whatever it names: refused by the authorization server, that server away, busy, limiting or answering short, or lapsed before the trade (${JSON.stringify(refusals.map((x) => (x as { status: string }).status))})`);
+    // A kept trade's claims under another signature are another token: traded anew, and given no grant where that
+    // trade is refused (review pass 1: a trade kept by the token's first two parts failed older rows only where two
+    // tokens of one payload were minted in one second).
+    const forged = `${g1.split(".").slice(0, 2).join(".")}.${g2.split(".")[2]}`;
+    const tradesBeforeForged = trades;
+    asMode = "invalid_grant";
+    const forgedAnswer = await exchanger.exchange(forged);
+    asMode = "ok";
+    const keptAfterForged = await exchanger.exchange(g1);
+    assert(forged !== g1 && forged.split(".")[1] === g1.split(".")[1] && same(forgedAnswer, { status: "invalid" }) && trades === tradesBeforeForged + 1 && same(keptAfterForged, first),
+      `a token with a kept trade's claims and another signature is traded anew, and refused there gives no grant; the kept trade still answers for its own token (${JSON.stringify(forgedAnswer)}; ${trades - tradesBeforeForged} trade)`);
+
+    // Streams under two tokens of one grant, one of another grant of the same client, two that name none, and a key's.
+    const lines: Record<string, unknown>[] = [];
+    const logBefore = useRequestLog((l) => lines.push(JSON.parse(l) as Record<string, unknown>));
+    const endsSaid = () => lines.filter((l) => l.event === "listen_end");
+    const grantWarned: string[] = [];
+    const grantStop = { cut: false, drainEnded: false };
+    const grantStreams = createListenStreams(true, 8, 6);
+    const grantApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: (line) => grantWarned.push(line), listen: grantStreams, stop: grantStop });
+    type Fetching = { fetch: (r: Request) => Response | Promise<Response> };
+    /** The request `askUnder` made last: its record says whether it was refused at its key. */
+    let lastAsked: Request | undefined;
+    /** A request at the public resource as a 2026-07-28 client sends it, under a token as a bearer or a key in its header. */
+    const askUnder = async (app: Fetching, method: string, params: unknown, cred: { token: string } | { key: string }, change: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m, opts: RpcOpts & { marked?: boolean } = {}) => {
+      const made = requestFor(method, params, "token" in cred ? cred.token : cred.key, { modern: true, via: "token" in cred ? "bearer" : "header", ...opts });
+      const message = JSON.stringify(change(await made.json() as Record<string, unknown>));
+      // `marked`: under two byte-order marks, as bytes, which is what a client's body is. The runtime's reading of a
+      // body drops one mark of bytes and none of a string's, so this route reads such a body under one; the SDK's
+      // handler reads past that one, and a plain parse does not (review pass 2: sent as a string under one mark, the
+      // row stood for a body no client sends, and the pages said one mark).
+      const body = opts.marked ? new TextEncoder().encode(`${String.fromCharCode(0xfeff).repeat(2)}${message}`) : message;
+      lastAsked = new Request(`${ORIGIN}/mcp`, { method: "POST", headers: made.headers, body, signal: opts.signal });
+      return app.fetch(lastAsked);
+    };
+    /** A listen so sent, by an id of the row's choosing, its answer read a while at a time. */
+    const listenUnder = async (app: Fetching, cred: { token: string } | { key: string }, id: unknown = "listen:0", opts: { marked?: boolean } = {}) => {
+      const answered = await askUnder(app, "subscriptions/listen", listenParams, cred, (message) => ({ ...message, id }), opts);
+      return Object.assign(reading(answered), { headers: answered.headers, said: JSON.stringify([...answered.headers]) });
+    };
+    /** An answer's headers but its length, in order of name: what a refusal's shape is beside its status and body. */
+    const headersOf = (answered: { headers: Headers }) => [...answered.headers].filter(([name]) => name !== "content-length").sort(([a], [b]) => (a < b ? -1 : 1));
+    /** Every run of sixteen characters of a grant's digest: what a row looks for in what the server says. */
+    const runsOf = (grant: string) => Array.from({ length: grant.length - 15 }, (_, i) => grant.slice(i, i + 16));
+    const NAME = "oauth:operator+connector-w";
+    type Refused = { jsonrpc?: unknown; id?: unknown; error?: { code?: number; message?: string } };
+    /** A refusal's body, or nothing of one where the text is no JSON: a stream held where a refusal was due fails its row, and the suite goes on. */
+    const refusedIn = (text: string): Refused => { try { return JSON.parse(text) as Refused; } catch { return {}; } };
+    // What is printed while the streams are opened, ended and refused is kept, to be read below for what it may not
+    // say (review pass 1: kept around the ends alone, a grant printed at a refusal passed).
+    const printed: string[] = [];
+    const quietly = async <T>(run: () => T | Promise<T>): Promise<T> => {
+      const was = [console.log, console.error, console.warn, console.info, console.debug];
+      const [outWas, errWas] = [process.stdout.write, process.stderr.write];
+      console.log = console.error = console.warn = console.info = console.debug = (...a: unknown[]) => void printed.push(a.join(" "));
+      // …and what is written to the process's own two streams, past the console (review pass 3).
+      const kept = ((chunk: unknown) => { printed.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk as Uint8Array)); return true; }) as typeof process.stdout.write;
+      process.stdout.write = process.stderr.write = kept;
+      try {
+        return await run();
+      } finally {
+        [console.log, console.error, console.warn, console.info, console.debug] = was;
+        [process.stdout.write, process.stderr.write] = [outWas, errWas];
+      }
+    };
+    const [s1, s1Again, s2, sNone, sBad, sKey] = await quietly(async () => [await listenUnder(grantApp, { token: g1 }), await listenUnder(grantApp, { token: g1Again }, 7), await listenUnder(grantApp, { token: g2 }), await listenUnder(grantApp, { token: ungrantedToken }), await listenUnder(grantApp, { token: misshapen }), await listenUnder(grantApp, { key: "write-raw" })]);
+    const opened = [s1, s1Again, s2, sNone, sBad, sKey];
+    for (const s of opened) await s.read(50);
+    // The callers to ask the REST core of, whole: each a name and a digest, and nothing of a grant (review pass 1).
+    const heldSaid = JSON.stringify(grantStreams.held());
+    assert(grantStreams.count === 6 && same(grantStreams.grants().sort(), [G1, G2].sort()) && grantStreams.ungranted() === 2 && grantStreams.held().every((c) => same(Object.keys(c), ["name", "digest"]))
+      && same(grantStreams.held().map((c) => c.name).sort(), ["laptop", NAME]) && grantStreams.held().find((c) => c.name === NAME)?.digest === subjectHash(ISSUER, "operator", "connector-w"),
+      `the grants held streams name, once each: two tokens of one grant name it once, and another grant of the same client, under the same name and digest, is another; the two streams whose tokens named none are counted, a key's is neither; and the callers the REST core is asked of are each a name and a registry digest, with nothing of a grant (${grantStreams.count} open, ${grantStreams.grants().length} grant(s), ${grantStreams.ungranted()} with none; ${JSON.stringify(grantStreams.held().map((c) => c.name))})`);
+    const endsBefore = endsSaid().length;
+    const none = [grantStreams.endGrants([]), grantStreams.endGrants([G3]), grantStreams.endGrants([G1.slice(1), `${G1} `, G1.toLowerCase(), NAME, subjectHash(ISSUER, "operator", "connector-w"), "undefined", ""])];
+    assert(same(none, [0, 0, 0]) && grantStreams.count === 6 && endsSaid().length === endsBefore && !(await s1.read(50)).ended && !(await sNone.read(50)).ended,
+      `no grant, a grant no stream names, and what is no held grant (a digest cut short, padded or in lower case, the caller's name, its registry digest, the word undefined, nothing) end nothing (${none}; ${grantStreams.count} open)`);
+    // What holds in the turn the streams are ended, before anything of their own ends is read (review pass 1: read
+    // after a wait, a stream ended for its grant and still kept by the server passed).
+    const atOnce = await quietly(() => {
+      const ended = grantStreams.endGrants([G3, G1]);
+      return { ended, places: grantStreams.count, grants: grantStreams.grants(), unsaid: grantStreams.unsaid(), again: grantStreams.endGrants([G1]) };
+    });
+    const [e1, e1Again] = [await s1.read(500), await s1Again.read(500)];
+    const others = [await s2.read(60), await sNone.read(20), await sBad.read(20), await sKey.read(20)];
+    const saidOf = endsSaid().slice(endsBefore);
+    assert(atOnce.ended === 2 && atOnce.places === 4 && e1.ended && e1Again.ended && closings(e1.text) === 1 && closings(e1Again.text) === 1 && lastFrame(e1.text).includes('"id":"listen:0"') && lastFrame(e1Again.text).includes('"id":7')
+      && e1.text === lastFrame(e1.text) && e1Again.text === lastFrame(e1Again.text) && same(atOnce.grants, [G2]) && atOnce.unsaid === 4 && atOnce.again === 0,
+      `a grant named second of two has its streams ended, the two tokens' both: each is sent one closing frame, with its own request's id, and nothing else, and ended, its place given back as it is ended; in that same turn the grant is named no longer, its ends are said, and ending it again ends nothing (${atOnce.ended} ended, ${atOnce.places} open at once, ${closings(e1.text)} and ${closings(e1Again.text)} closing frame(s); ${JSON.stringify([atOnce.grants.length, atOnce.unsaid, atOnce.again])})`);
+    assert(saidOf.length === 2 && saidOf.every((l) => l.end === "grant_ended" && l.agent === NAME && typeof l.held_ms === "number" && Object.keys(l).every((k) => ["ts", "door", "event", "agent", "end", "held_ms", "trace"].includes(k))),
+      `…each end recorded \`grant_ended\`, under the caller's name, with a time held and nothing more (${JSON.stringify(saidOf.map((l) => [l.end, l.agent]))})`);
+    assert(others.every((o) => !o.ended && o.text === "") && same(grantStreams.grants(), [G2]) && grantStreams.ungranted() === 2 && grantStreams.unsaid() === 4,
+      `…and the other grant's stream, under the same name and the same registry digest, stays open with nothing sent on it, as the streams that name no grant do and the key's does (${JSON.stringify(others.map((o) => o.ended))}; ${grantStreams.grants().length} grant(s) still named)`);
+    await s1.close();
+    await s1Again.close();
+    await Bun.sleep(40);
+    assert(endsSaid().length === endsBefore + 2 && grantStreams.count === 4 && grantStreams.endGrants([G1]) === 0,
+      `…once: what follows of each stream's end records nothing more and gives no place back twice, and the grant ended again ends nothing (${endsSaid().length - endsBefore} end(s), ${grantStreams.count} open)`);
+    // A stream belongs to the grant it was opened under: what its caller's name holds next is another stream's.
+    const s1New = await listenUnder(grantApp, { token: g1 });
+    await s1New.read(50);
+    const afterwards = [grantStreams.count, grantStreams.endGrants([G2]), grantStreams.count];
+    const [e2, s1NewStill] = [await s2.read(500), await s1New.read(50)];
+    assert(same(afterwards, [5, 1, 4]) && e2.ended && closings(e2.text) === 1 && !s1NewStill.ended && same(grantStreams.grants(), [G1]),
+      `a listen under the ended grant is held like any while nothing says the grant is listed, and the other grant's end ends that grant's stream alone (${afterwards}; ${JSON.stringify(grantStreams.grants().map((g) => g === G1))})`);
+    // All this app said, read for the two grants: its lines, keyed /health, its warnings, what was printed, its
+    // answers' headers and bodies, a call's too.
+    const answerWas = answer;
+    answer = () => ({ version: "1.0.0" });
+    const healthSaid = await (await grantApp.fetch(new Request("http://mcp/mcp/health", { headers: { "x-brain-key": "write-raw" } }))).text();
+    answer = answerWas;
+    const called = await askUnder(grantApp, "tools/list", {}, { token: g1 });
+    const calledSaid = `${JSON.stringify([...called.headers])}\n${await called.text()}`;
+    const everySaid = [JSON.stringify(lines), healthSaid, grantWarned.join("\n"), printed.join("\n"), calledSaid, ...opened.map((s) => s.said), s1New.said, e1.text, e1Again.text, e2.text, heldSaid, JSON.stringify(grantStreams.held())].join("\n");
+    assert(![G1, G2].some((g) => runsOf(g).some((run) => everySaid.includes(run))) && healthSaid.includes('"callers"') && healthSaid.includes(NAME) && calledSaid.includes('"tools"') && lines.some((l) => l.rpc === "subscriptions/listen" && l.agent === NAME) && heldSaid.includes(NAME),
+      "no run of sixteen characters of either grant is in a line, on keyed /health, in a warning, in what is printed as a stream is opened or ended, among the callers the REST core is asked of, or in an answer's headers or body, a call's too");
+    // Once the stop's drain has ended, the streams are the stop's: no grant's end ends one alone. They are still
+    // held, and their grants still named, until the stop closes them.
+    grantStop.drainEnded = true;
+    const atStop = [grantStreams.endGrants([G1]), grantStreams.count, grantStreams.grants().length, grantStreams.ungranted()];
+    grantStop.drainEnded = false;
+    assert(same(atStop, [0, 4, 1, 2]) && !(await s1New.read(30)).ended, `once the stop's drain has ended a grant's end ends nothing: the streams are the stop's, still held, their grant still named and the two with none still counted (${atStop})`);
+    for (const s of [s1New, sNone, sBad, sKey]) await s.close();
+    await until(() => grantStreams.count === 0);
+    assert(grantStreams.count === 0 && same(grantStreams.grants(), []) && grantStreams.ungranted() === 0 && grantStreams.unsaid() === 0, `with every stream closed no grant is named and none is counted as naming none (${grantStreams.count} open, ${grantStreams.grants().length} grant(s), ${grantStreams.ungranted()} with none)`);
+    // By the grant alone (review pass 1: every stream above is one name's, with a registry digest, and an end by one
+    // name alone, or one that passed over a caller with no digest, passed). Two names under one grant, a third stream
+    // under another, on a REST core whose whoami gives no digest, so that none of them is a caller to ask of.
+    const undigested = { ...tokenRest, call: async (...args: Parameters<typeof tokenRest.call>) => {
+      const answered = await tokenRest.call(...args);
+      if ((args[0] as string) !== "whoami" || !answered.body || typeof answered.body !== "object") return answered;
+      const { digest: _digest, ...body } = answered.body as Record<string, unknown>;
+      return { ...answered, body };
+    } } as typeof tokenRest;
+    const aloneStreams = createListenStreams(true, 4, 4);
+    const aloneApp = createMcpApp({ rest: undigested, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: aloneStreams, stop: { cut: false, drainEnded: false } });
+    const [x1, x2] = [await mint({ sub: "operator", scope: "brain:write", aud: `${ORIGIN}/mcp`, client_id: "connector-x", [GRANT_CLAIM]: G1 }), await mint({ sub: "operator", scope: "brain:write", aud: `${ORIGIN}/mcp`, client_id: "connector-x", [GRANT_CLAIM]: G2 })];
+    const [a1, aX1, aX2] = [await listenUnder(aloneApp, { token: g1 }), await listenUnder(aloneApp, { token: x1 }), await listenUnder(aloneApp, { token: x2 })];
+    for (const a of [a1, aX1, aX2]) await a.read(50);
+    const aloneAt = [aloneStreams.count, aloneStreams.held().length, aloneStreams.unasked(), aloneStreams.grants().length];
+    const aloneEndsBefore = endsSaid().length;
+    const aloneEnded = aloneStreams.endGrants([G1]);
+    const [a1End, aX1End, aX2Still] = [await a1.read(500), await aX1.read(500), await aX2.read(50)];
+    const aloneAgents = endsSaid().slice(aloneEndsBefore).map((l) => `${l.end} ${l.agent}`).sort();
+    assert(same(aloneAt, [3, 0, 3, 2]) && aloneEnded === 2 && a1End.ended && aX1End.ended && closings(a1End.text) === 1 && closings(aX1End.text) === 1 && !aX2Still.ended && same(aloneAgents, [`grant_ended ${NAME}`, "grant_ended oauth:operator+connector-x"]) && same(aloneStreams.grants(), [G2]),
+      `a grant's end is by the grant alone: its streams under two names are both ended, on a REST core that gave no digest for either, and the other grant's stream under one of those names is kept (${aloneAt}; ${aloneEnded} ended; ${JSON.stringify(aloneAgents)})`);
+    await aX2.close();
+    await until(() => aloneStreams.count === 0);
+
+    // A listen under a token whose grant this server knows as listed is refused, before a place is taken.
+    const asked: unknown[] = [];
+    const refusingStreams = createListenStreams(true, 4, 2);
+    refusingStreams.listed = (grant) => { asked.push(grant); return grant === G1; };
+    const refusing = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: (line) => grantWarned.push(line), listen: refusingStreams, stop: { cut: false, drainEnded: false } });
+    const linesBefore = lines.length;
+    const printedBefore = printed.length;
+    const refusedListen = await quietly(() => listenUnder(refusing, { token: g1 }, "listen:9"));
+    // The refusal's record: an accepted caller's request, refused, and not one refused at its key, which would put
+    // it under the budget of callers no key names (review passes 1 and 3: a mutant that marked it so passed twice).
+    const refusedAtKey = lastAsked ? traceOf(lastAsked)?.refusedAtKey : undefined;
+    const refusedText = (await refusedListen.read(500)).text;
+    const refusedBody = refusedIn(refusedText);
+    const refusedLine = lines.slice(linesBefore).find((l) => l.rpc === "subscriptions/listen") ?? {};
+    assert(refusedListen.status === 200 && /^application\/json\b/.test(refusedListen.type) && same(refusedBody, { jsonrpc: "2.0", id: "listen:9", error: { code: -32001, message: LISTEN_GRANT_ENDED_MESSAGE } })
+      && refusedLine.outcome === "refused" && refusedLine.code === "LISTEN_GRANT_ENDED" && refusedLine.status === 200 && refusedLine.agent === NAME && refusedListen.headers.get("access-control-allow-origin") !== null
+      && /the sign-in this token was issued under has ended/.test(LISTEN_GRANT_ENDED_MESSAGE) && /Sign in again\.$/.test(LISTEN_GRANT_ENDED_MESSAGE) && refusedAtKey === false
+      && refusingStreams.count === 0 && same(refusingStreams.grants(), []) && !runsOf(G1).some((run) => `${refusedText}${refusedListen.said}${JSON.stringify(refusedLine)}`.includes(run)),
+      `a listen under a token whose grant is listed: refused, a 200 carrying -32001, the request's id and words that say to sign in again, its line \`refused\` LISTEN_GRANT_ENDED under the caller's name; no stream is held, and nothing of it names the grant (${refusedListen.status} ${refusedText.slice(0, 160)}; ${JSON.stringify([refusedLine.outcome, refusedLine.code, refusedLine.status])}; open ${refusingStreams.count})`);
+    // …before a place: refused asks hold none of the name's two, and at the name's bound the grant is still what refuses it.
+    const heldOther = await listenUnder(refusing, { token: g2 });
+    await heldOther.read(50);
+    const refusedMore: unknown[] = [];
+    for (let n = 0; n < 3; n++) refusedMore.push(refusedIn((await (await quietly(() => listenUnder(refusing, { token: g1Again }))).read(500)).text).error?.code);
+    const heldSecond = await listenUnder(refusing, { token: g2 }, "listen:1");
+    await heldSecond.read(50);
+    const atBound = refusingStreams.count;
+    const pastBoundListen = await listenUnder(refusing, { token: g2 }, "listen:2");
+    const pastBound = refusedIn((await pastBoundListen.read(500)).text);
+    const listedAtBound = refusedIn((await (await quietly(() => listenUnder(refusing, { token: g1 }, "listen:3"))).read(500)).text);
+    const codesSaid = lines.slice(linesBefore).filter((l) => l.outcome === "refused").map((l) => l.code);
+    assert(same(refusedMore, [-32001, -32001, -32001]) && atBound === 2 && pastBound.error?.code === -32603 && listedAtBound.error?.code === -32001
+      && same(codesSaid, ["LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_GRANT_ENDED", "LISTEN_CALLER_FULL", "LISTEN_GRANT_ENDED"])
+      && same(headersOf(refusedListen), headersOf(pastBoundListen)) && headersOf(refusedListen).length > 0,
+      `…before a place is taken: three more refused asks, under another token of the grant, leave the name both its places for a grant that is not listed; at the name's bound that grant is refused for the bound, and the listed one still for its grant, under the headers the bound's refusal has and no other (${refusedMore}; ${atBound} open; ${JSON.stringify(codesSaid)}; ${JSON.stringify(headersOf(refusedListen).map(([name]) => name))})`);
+    // A body under two byte-order marks, which the SDK's handler reads: its refusal carries its id, for its grant and
+    // at each bound alike, and a notification so sent is still owed no answer (review pass 1: read plainly, the id was
+    // null and the notification answered with a body, at a bound too, as before this piece; pass 2: a notification at
+    // a bound, and the server's bound, were held by no row).
+    /** A marked listen's refusal and a marked notification's answer, under one credential: `[id, code, the notification's status, its body]`. */
+    const markedUnder = async (cred: { token: string } | { key: string }, id: string) => {
+      const refusedSo = refusedIn((await (await quietly(() => listenUnder(refusing, cred, id, { marked: true }))).read(500)).text);
+      const notedSo = await quietly(() => askUnder(refusing, "subscriptions/listen", listenParams, cred, undefined, { notification: true, marked: true }));
+      return [refusedSo.id, refusedSo.error?.code, notedSo.status, await notedSo.text()];
+    };
+    const markedLinesFrom = lines.length;
+    const markedListed = await markedUnder({ token: g1 }, "listen:marked");
+    const markedAtBound = await markedUnder({ token: g2 }, "listen:marked-too");
+    // …and at the server's bound, the key's two streams filling it.
+    const fillers = [await listenUnder(refusing, { key: "write-raw" }), await listenUnder(refusing, { key: "write-raw" }, "listen:1")];
+    for (const f of fillers) await f.read(50);
+    const markedAtServerBound = await markedUnder({ token: g2 }, "listen:marked-full");
+    const markedCodes = lines.slice(markedLinesFrom).filter((l) => l.outcome === "refused").map((l) => `${l.code} ${l.status}`);
+    const fullAt = refusingStreams.count;
+    for (const f of fillers) await f.close();
+    await until(() => refusingStreams.count === 2);
+    assert(same(markedListed, ["listen:marked", -32001, 202, ""]) && same(markedAtBound, ["listen:marked-too", -32603, 202, ""]) && same(markedAtServerBound, ["listen:marked-full", -32603, 202, ""]) && fullAt === 4 && refusingStreams.count === 2
+      && same(markedCodes, ["LISTEN_GRANT_ENDED 200", "LISTEN_GRANT_ENDED 202", "LISTEN_CALLER_FULL 200", "LISTEN_CALLER_FULL 202", "LISTEN_SERVER_FULL 200", "LISTEN_SERVER_FULL 202"]),
+      `a listen whose body begins with two byte-order marks, as a client sends them, is refused under its own id, for its grant, at its name's bound and at the server's, and a notification so sent is answered 202 with no body at each (${JSON.stringify([markedListed, markedAtBound, markedAtServerBound])}; ${JSON.stringify(markedCodes)})`);
+    // A notification by that name is owed no answer; the token's calls are served; and what names no listed grant is admitted.
+    const noted = await quietly(() => askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { notification: true }));
+    const notedText = await noted.text();
+    const notedLine = lines.at(-1) ?? {};
+    const servedCall = await askUnder(refusing, "tools/list", {}, { token: g1 });
+    const servedTools = ((firstMessage(await servedCall.text())?.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
+    // A request whose header names the listen and whose body another method: under a listed grant it is refused for
+    // its grant, as the bounds refuse such a request, where the handler would refuse it 400 (told to the maintainer;
+    // review pass 3: held by no row).
+    const disagreeing = await quietly(() => askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, (message) => ({ ...message, method: "tools/list", id: "listen:disagreeing" })));
+    const disagreeingBody = refusedIn(await disagreeing.text());
+    const disagreeingLine = lines.at(-1) ?? {};
+    // The token's call as a 2025-era client sends it, with no envelope, is served too (review pass 1: every call above
+    // is 2026-07-28's).
+    const olderMade = requestFor("tools/list", {}, g1, { via: "bearer" });
+    const olderCall = await refusing.fetch(new Request(`${ORIGIN}/mcp`, { method: "POST", headers: olderMade.headers, body: await olderMade.text() }));
+    const olderTools = ((firstMessage(await olderCall.text())?.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
+    const printedAtRefusals = printed.slice(printedBefore).join("\n");
+    // A refusal is the end of its request: its client going afterwards writes nothing more.
+    const gone = new AbortController();
+    await (await askUnder(refusing, "subscriptions/listen", listenParams, { token: g1 }, undefined, { signal: gone.signal })).text();
+    const [linesAtGone, warnedAtGone, printedAtGone] = [lines.length, grantWarned.length, printed.length];
+    await quietly(async () => {
+      gone.abort();
+      await Bun.sleep(30);
+    });
+    assert(lines.length === linesAtGone && grantWarned.length === warnedAtGone && printed.length === printedAtGone,
+      `a client that goes after its listen was refused for its grant has abandoned nothing: no line, no warning (${lines.length - linesAtGone} line(s); ${JSON.stringify([...grantWarned.slice(warnedAtGone), ...printed.slice(printedAtGone)])})`);
+    await heldOther.close();
+    await heldSecond.close();
+    await until(() => refusingStreams.count === 0);
+    const admitted = [await listenUnder(refusing, { token: ungrantedToken }), await listenUnder(refusing, { key: "write-raw" })];
+    for (const s of admitted) await s.read(50);
+    const admittedOpen = refusingStreams.count;
+    assert(noted.status === 202 && notedText === "" && notedLine.outcome === "refused" && notedLine.code === "LISTEN_GRANT_ENDED" && notedLine.status === 202 && servedCall.status === 200 && servedTools > 0 && olderCall.status === 200 && olderTools === servedTools
+      && admittedOpen === 2 && asked.length > 0 && asked.every((g) => g === G1 || g === G2) && ![G1, G2].some((g) => runsOf(g).some((run) => printedAtRefusals.includes(run)))
+      && disagreeing.status === 200 && same([disagreeingBody.id, disagreeingBody.error?.code], ["listen:disagreeing", -32001]) && disagreeingLine.outcome === "refused" && disagreeingLine.code === "LISTEN_GRANT_ENDED",
+      `a notification by that name under the listed grant is refused bare, a 202; the same token's call is served, as a 2025-era client sends it too; a token that names no grant and a key are admitted, nothing asking whether a grant they do not name is listed; nothing printed at a refusal, by the console or to the process's streams, names a grant; and a request whose header names the listen and whose body another method is refused for its grant (${disagreeing.status} ${disagreeingBody.error?.code} ${disagreeingLine.code}; ${noted.status}; ${servedCall.status}, ${servedTools} tools, ${olderCall.status}, ${olderTools}; ${admittedOpen} open; asked of ${new Set(asked).size} grant(s))`);
+    for (const s of admitted) await s.close();
+    await until(() => refusingStreams.count === 0);
+    // A grant learned as listed while the handler was answering a listen under it, after the first asking and before
+    // the stream is held: the listen is refused there, as the first asking refuses (review pass 1: both readers held a
+    // stream under a listed grant that way; pass 2: ended as it was held, the stream sent its client a closing frame
+    // with no acknowledgement, and its row read after a wait). Here the first asking of the grant is answered no and
+    // every later one yes. The SDK's own side of the stream it had made is counted, as the rows of an ended stream
+    // count theirs: left open, it would keep a place of the handler's own bound.
+    let askedOfG1 = 0;
+    const racingStreams = createListenStreams(true, 4, 2);
+    racingStreams.listed = (grant) => grant === G1 && ++askedOfG1 > 1;
+    const racingWarned: string[] = [];
+    const racing = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: (line) => racingWarned.push(line), listen: racingStreams, stop: { cut: false, drainEnded: false } });
+    const sdkSides: { cancelled: boolean }[] = [];
+    const PlainStream = globalThis.ReadableStream;
+    globalThis.ReadableStream = new Proxy(PlainStream, {
+      construct(target, args) {
+        const source = args[0] as { start?: unknown; cancel?: (reason?: unknown) => unknown } | undefined;
+        if (source?.start && source.cancel && (new Error().stack ?? "").includes("@modelcontextprotocol/server")) {
+          const side = { cancelled: false };
+          sdkSides.push(side);
+          const cancel = source.cancel;
+          args[0] = { ...source, cancel(reason?: unknown) { side.cancelled = true; return cancel.call(source, reason); } };
+        }
+        return Reflect.construct(target, args, target);
+      },
+    }) as typeof ReadableStream;
+    const [racedLinesFrom, racedPrintedFrom, racedEndsFrom] = [lines.length, printed.length, endsSaid().length];
+    let racedAt: number[] = [];
+    const raced = await quietly(async () => {
+      const answered = await listenUnder(racing, { token: g1 }, "listen:raced");
+      // As the answer is had, before anything of it is read and with no wait of this row's own.
+      racedAt = [racingStreams.count, racingStreams.grants().length, racingStreams.unsaid(), askedOfG1, endsSaid().length - racedEndsFrom];
+      return answered;
+    }).finally(() => { globalThis.ReadableStream = PlainStream; });
+    const racedRead = await raced.read(500);
+    const racedBody = refusedIn(racedRead.text);
+    const racedLines = lines.slice(racedLinesFrom).filter((l) => l.rpc === "subscriptions/listen" || l.event === "listen_end");
+    const racedLine = racedLines[0] ?? {};
+    await until(() => sdkSides.some((side) => side.cancelled));
+    const racedSaid = [racedRead.text, raced.said, JSON.stringify(racedLines), racingWarned.join("\n"), printed.slice(racedPrintedFrom).join("\n")].join("\n");
+    const racedNext = refusedIn((await (await listenUnder(racing, { token: g1 }, "listen:raced-next")).read(500)).text);
+    const racedOther = await listenUnder(racing, { token: g2 });
+    await racedOther.read(50);
+    assert(raced.status === 200 && /^application\/json\b/.test(raced.type) && racedRead.ended && same(racedBody, { jsonrpc: "2.0", id: "listen:raced", error: { code: -32001, message: LISTEN_GRANT_ENDED_MESSAGE } }) && same(headersOf(raced), headersOf(refusedListen))
+      && same(racedAt, [0, 0, 0, 2, 0]) && racedLine.outcome === "refused" && racedLine.code === "LISTEN_GRANT_ENDED" && racedLine.status === 200 && racedLine.agent === NAME && racedLines.length === 1
+      && same(sdkSides, [{ cancelled: true }]) && ![G1, G2].some((g) => runsOf(g).some((run) => racedSaid.includes(run)))
+      && racedNext.error?.code === -32001 && racingStreams.count === 1 && same(racingStreams.grants(), [G2]),
+      `a grant learned as listed while the handler was answering a listen under it: the listen is refused as any under a listed grant is, in the same words and under the same headers, its line \`refused\` LISTEN_GRANT_ENDED and its only line; as its answer is had no stream is held, no place is kept and no end is said, and the handler's own side of the stream it had made is cancelled; nothing of it names the grant; the next ask is refused, and another grant's listen is held (${raced.status} ${raced.type}: ${racedRead.text.slice(0, 80)}; ${racedAt}; ${JSON.stringify([racedLine.outcome, racedLine.code, racedLine.status])}; ${JSON.stringify(sdkSides)}; ${racedNext.error?.code}; ${racingStreams.count} open)`);
+    await racedOther.close();
+    await until(() => racingStreams.count === 0);
+    // The second asking is of a stream alone, and is made after the stop's drain has ended too (review pass 3: asked
+    // of an answer that is no stream, or gated by the stop, each passed). On an app where a grant is listed from its
+    // second asking on: a request the handler refuses in its own words, its header naming the listen and its body
+    // another method, is asked of once, and answered as the handler answers it; and a listen whose first asking
+    // ends the stop's drain is refused at its second all the same, where endGrants would end nothing.
+    const onceStop = { cut: false, drainEnded: false };
+    let [askedOnce, drainAtFirst] = [0, false];
+    const onceStreams = createListenStreams(true, 4, 2);
+    onceStreams.listed = (grant) => {
+      if (drainAtFirst && askedOnce === 0) onceStop.drainEnded = true;
+      return grant === G1 && ++askedOnce > 1;
+    };
+    const onceApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: onceStreams, stop: onceStop });
+    const handlers = await askUnder(onceApp, "subscriptions/listen", listenParams, { token: g1 }, (message) => ({ ...message, method: "tools/list" }));
+    const handlersBody = refusedIn(await handlers.text());
+    const handlersAt = [handlers.status, askedOnce, onceStreams.count];
+    [askedOnce, drainAtFirst] = [0, true];
+    const atDrain = await listenUnder(onceApp, { token: g1 }, "listen:at-the-drain");
+    const atDrainBody = refusedIn((await atDrain.read(500)).text);
+    const atDrainAt = [onceStop.drainEnded, askedOnce, onceStreams.count, onceStreams.endGrants([G1])];
+    onceStop.drainEnded = false;
+    await atDrain.close();
+    await until(() => onceStreams.count === 0);
+    assert(same(handlersAt, [400, 1, 0]) && handlersBody.error?.code !== -32001 && typeof handlersBody.error?.code === "number"
+      && same([atDrainBody.id, atDrainBody.error?.code], ["listen:at-the-drain", -32001]) && same(atDrainAt, [true, 2, 0, 0]),
+      `the second asking is of a stream alone: a request the handler refuses in its own words is asked of once and answered as the handler answers it, its place given back; and a listen is refused at its second asking after the stop's drain has ended too (${handlersAt}, ${handlersBody.error?.code}; ${JSON.stringify([atDrainBody.id, atDrainBody.error?.code])}, ${atDrainAt})`);
+    // As it comes no grant is listed; and a server that holds no stream refuses none for its grant.
+    const plain = createListenStreams(true, 2, 2);
+    const unheld = createListenStreams(false);
+    unheld.listed = () => true;
+    const unheldApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: unheld });
+    const unheldListen = await listenUnder(unheldApp, { token: g1 });
+    const unheldRead = await unheldListen.read(500);
+    assert(!plain.listed(G1) && same([plain.grants(), plain.endGrants([G1]), plain.ungranted()], [[], 0, 0]) && unheldListen.status === 200 && /^text\/event-stream\b/.test(unheldListen.type) && unheldRead.ended && !unheldRead.text.includes("-32001") && unheld.count === 0,
+      `as it comes no grant is listed, none is named and none is ended; and a server that holds no stream answers a listen as it always has, whatever is listed (${unheldListen.status} ${unheldListen.type}: ${unheldRead.text.slice(0, 120).replace(/\n/g, " ")})`);
+    useRequestLog(logBefore);
   }
   calls.length = 0;
   answer = () => ok({ id: "t1", reader: false, tags: {}, chunks: 0, contextFailures: 0, headWindow: null, recapture: null, embeddings: { allowed: true, reason: "allowed" }, chat: { allowed: true, reason: "allowed", base: "http://x/v1" } });

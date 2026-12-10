@@ -15,7 +15,11 @@
  *   - the bare repository: a config key past the allowlist, in any scope git reads, refused before a token is minted;
  *     replace refs and grafts off (gitEnv); no hook of the repository's run at the runner's fetch (LOCAL_GIT);
  *   - installationRepos, read with a metadata token for the whole installation, and checkGithubApp end to end on a
- *     stand-in GitHub and a fake gh.
+ *     stand-in GitHub and a fake gh;
+ *   - the branch's deletion once its PR closed (cut 3b-3b): a real delete from the local remote, only while the branch
+ *     is at the commit the PR closed on (git's lease), a branch someone pushed to since left, one already gone said so;
+ *   - the reads of a published run (cut 3b-3b, `prReads`): the PR, who asks for changes, the App's PRs from a branch,
+ *     and CI's runs on a commit, made with the read token or none, never the App's.
  *
  *   bun scripts/agent-runner/github-check.ts --self-check
  */
@@ -29,7 +33,7 @@ import { fixtureGit } from "./fixture-git.ts";
 import { branchFor } from "./record.ts";
 import { gitRunner, LOCAL_GIT } from "./live-run.ts";
 import { checkGithubApp } from "./setup.ts";
-import { INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, installationRepos, installationToken, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
+import { BAD_CONFIG, INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
 
 const NOW = Date.parse("2026-11-24T12:00:00Z");
 /** A token in GitHub's stateless form (`ghs_<app id>_<JWT>`, about 520 characters, with `_`, `.` and `-`), which GitHub has minted since 2026. */
@@ -419,7 +423,9 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("pushBranch: a bare repository whose config could redirect the token is refused before a token is minted", async () => {
-      for (const [key, value] of [["http.proxy", "http://127.0.0.1:9"], ["http.https://github.com/.sslVerify", "false"], ["url.https://evil.example/.insteadOf", "https://github.com/"], ["include.path", "/tmp/x"], ["core.sshCommand", "touch /tmp/pwn"], [`remote.${target}.url`, "https://evil.example/x.git"], ["extensions.worktreeConfig", "true"]] as const) {
+      // Every path a value names is inside the scratch root, where no file stands: a file at a fixed path of the machine's
+      // (/tmp/x) was read by git as an included config, and failed the include.path row (SMD-4750).
+      for (const [key, value] of [["http.proxy", "http://127.0.0.1:9"], ["http.https://github.com/.sslVerify", "false"], ["url.https://evil.example/.insteadOf", "https://github.com/"], ["include.path", join(root, "no-such-include")], ["core.sshCommand", `touch ${join(root, "ssh-command-ran")}`], [`remote.${target}.url`, "https://evil.example/x.git"], ["extensions.worktreeConfig", "true"]] as const) {
         const tampered = join(root, `tampered-${key.replace(/[^a-z]/gi, "")}.git`);
         sh(["clone", "-q", "--bare", source, tampered]);
         sh(["-C", tampered, "config", key, value]);
@@ -428,6 +434,33 @@ export async function selfCheck(): Promise<number> {
         const r = await c.pushBranch({ branch: BRANCH, commit: tip });
         ok(!r.ok && r.final === true && r.detail.toLowerCase().includes(key.toLowerCase().split(".")[0]) && mints(mintRoute.sent) === before, `${key}: refused as final, no token minted`);
       }
+    });
+
+    await section("pushBranch: a config that includes a real file is refused before a token is minted — a file setting a proxy by the key it sets, a file git cannot parse as final too (SMD-4750)", async () => {
+      ok(!existsSync(join(root, "no-such-include")) && !existsSync(join(root, "ssh-command-ran")), "the section before left nothing at the paths its values name: no sshCommand ran");
+      const push = async (name: string, included: string, after?: (file: string, repo: string) => void) => {
+        const tampered = join(root, `tampered-${name}.git`);
+        const file = join(root, `${name}.inc`);
+        sh(["clone", "-q", "--bare", source, tampered]);
+        writeFileSync(file, included);
+        sh(["-C", tampered, "config", "include.path", file]);
+        after?.(file, tampered);
+        const before = mints(mintRoute.sent), pushes = seen.filter((x) => x.argv.includes("push")).length;
+        const r = await appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: localGit, bareRepo: tampered, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+        return { r, quiet: mints(mintRoute.sent) === before && seen.filter((x) => x.argv.includes("push")).length === pushes, file };
+      };
+      const proxy = await push("include-proxy", "[http]\n\tproxy = http://127.0.0.1:9\n");
+      ok(!proxy.r.ok && proxy.r.final === true && proxy.r.detail.includes("include.path (local)") && proxy.r.detail.includes("http.proxy (local)") && proxy.quiet, "an included file that sets a proxy: refused as final, the include and the key it sets both named, no token minted, no push run");
+      const bad = await push("include-unparseable", "these are section timings, not git config\n");
+      ok(!bad.r.ok && bad.r.final === true && bad.r.detail.includes("git cannot read") && bad.r.detail.includes("bad config") && bad.r.detail.includes("tampered") && bad.quiet, "an included file git cannot parse: refused as final, in git's words, no token minted, no push run");
+      // What git says of these two is not "bad config": the repository's own file, its includes not followed, names the key (review pass 1).
+      const closed = await push("include-unopenable", "[gc]\n\\tauto = 0\n", (file) => chmodSync(file, 0o000));
+      chmodSync(closed.file, 0o600);
+      // Root opens a file of mode 000: the listing passes there, and the refusal is the allowlist's own, without git's words (review pass 2).
+      const opens = process.getuid?.() === 0;
+      ok(!closed.r.ok && closed.r.final === true && closed.r.detail.includes("include.path (local)") && (opens || closed.r.detail.includes("unable to access")) && closed.quiet, "an included file git cannot open: refused as final, the include named, no token minted, no push run");
+      const circular = await push("include-circular", "", (_file, repo) => sh(["-C", repo, "config", "include.path", "config"]));
+      ok(!circular.r.ok && circular.r.final === true && circular.r.detail.includes("include.path (local)") && circular.r.detail.includes("include depth") && circular.quiet, "a config that includes itself: refused as final, the include named, no token minted, no push run");
     });
 
     await section("pushBranch: a proxy in config.worktree, which --local alone doesn't list, is refused", async () => {
@@ -445,12 +478,35 @@ export async function selfCheck(): Promise<number> {
       ok(!r.ok && r.final === true && r.detail.includes("http.proxy (worktree)") && r.detail.includes("extensions.worktreeconfig (local)") && mints(mintRoute.sent) === before + 1, "with the extension on, the worktree file's proxy is named by its scope, and the push refused unminted");
     });
 
-    await section("pushBranch: a config that can't be read is a retry, with no token minted and no push", async () => {
+    await section("pushBranch: a config git cannot parse is refused as final, any other failure of the listing is a retry — neither mints a token or pushes", async () => {
       const before = mints(mintRoute.sent);
-      const c = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => (argv.includes("config") ? { code: 1, stdout: "", stderr: "fatal: bad config line 3" } : { code: 0, stdout: "", stderr: "" }), bareRepo: source, home, remote: target, now: () => NOW });
-      const r = await c.pushBranch({ branch: BRANCH, commit: tip });
-      ok(!r.ok && !r.final && r.detail.includes("bad config line 3") && mints(mintRoute.sent) === before, "not pushed, not final, no token");
-    });
+      const listing = (stderr: string, code = 128) => appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => (argv.includes("config") ? { code, stdout: "", stderr } : { code: 0, stdout: "", stderr: "" }), bareRepo: source, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+      const parse = await listing("fatal: bad config line 3 in file /x/config");
+      ok(!parse.ok && parse.final === true && parse.detail.includes("bad config line 3 in file") && parse.detail.includes("tampered"), "fatal: bad config line 3 in file: final, in git's words");
+      for (const words of ["fatal: not a git repository: '/x'", "fatal: unable to read config file '/x/config': Input/output error", "error: could not lock config file", ""]) {
+        const r = await listing(words);
+        ok(!r.ok && !r.final && r.detail.includes("config exited 128"), `${words.slice(0, 34) || "no words"}…: a retry, not final`);
+      }
+      // A failure in other words: the repository's own listing, its includes not followed, decides. It is asked once, with --no-includes.
+      const asked: string[][] = [];
+      const second = (own: { code: number; stdout: string } | "throws") => appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => {
+        if (!argv.includes("config")) return { code: 0, stdout: "", stderr: "" };
+        asked.push(argv);
+        if (!argv.includes("--no-includes")) return { code: 128, stdout: "", stderr: "fatal: exceeded maximum include depth (10)" };
+        if (own === "throws") throw new Error("spawn EAGAIN");
+        return { ...own, stderr: "" };
+      }, bareRepo: source, home, remote: target, now: () => NOW }).pushBranch({ branch: BRANCH, commit: tip });
+      const names = await second({ code: 0, stdout: "core.bare\ninclude.path\nhttp.proxy\n" });
+      ok(!names.ok && names.final === true && names.detail.includes("include.path (local), http.proxy (local)") && !names.detail.includes("core.bare") && names.detail.includes("include depth"), "the own listing names keys outside the allowlist: final, those keys and git's first words");
+      ok(asked.length === 2 && !asked[1].includes("-C") && asked[1].join(" ").includes(`--file ${source}/config`) && asked[1].includes("--no-includes") && asked[1].includes("--name-only"), "it is asked once, of the repository's own file by its path and from no repository, with includes off");
+      for (const [what, own] of [["only allowed keys", { code: 0, stdout: "core.bare\ngc.auto\n" }], ["nothing", { code: 0, stdout: "" }], ["a failure of its own", { code: 128, stdout: "include.path\n" }], ["a throw", "throws"]] as const) {
+        const r = await second(own);
+        ok(!r.ok && !r.final && r.detail.includes("config exited 128") && r.detail.includes("include depth"), `the own listing answers ${what}: a retry, in the first failure's words`);
+      }
+      ok(mints(mintRoute.sent) === before, "no token minted by any of them");
+      const r0 = await listing("warning: bad config line 3 was skipped", 0);
+      ok((r0.ok || !r0.final) && mints(mintRoute.sent) === before + 1, "the same words on a listing that exited 0 refuse nothing: the push goes on to its token");
+      ok(BAD_CONFIG.test("fatal: bad config line 1 in file /tmp/x") && !BAD_CONFIG.test("a bad configuration") && !BAD_CONFIG.test("bad config") && !BAD_CONFIG.test("bad config line in file"), "BAD_CONFIG is git's phrase with its line number, not the two words alone");    });
 
     await section("pushBranch: a config listing whose git throws is a result, never a throw", async () => {
       const c = appClient({ app: APP, pem: PEM, fetch: mintRoute.fetch, git: async (argv) => { if (argv.includes("config")) throw new Error(`spawn EAGAIN ${TOKEN}`); return { code: 0, stdout: "", stderr: "" }; }, bareRepo: source, home, remote: target, now: () => NOW });
@@ -501,9 +557,194 @@ export async function selfCheck(): Promise<number> {
       const r = await c.pushBranch({ branch: BRANCH, commit: tip });
       ok(!r.ok && !r.final && r.detail.includes("git push threw") && !r.detail.includes(TOKEN.slice(4, 24)), "a result, not thrown, no piece of the token left");
     });
+
+    // The branch's deletion (cut 3b-3b): the stand-in API answers where the branch is from the local remote itself.
+    const REF = `https://api.github.com/repos/MHarris-SgyMd/OB1/git/ref/heads/${BRANCH}`;
+    const at = (repo: string): string | null => {
+      try {
+        return sh(["rev-parse", "--verify", "--quiet", `refs/heads/${BRANCH}`], repo);
+      } catch {
+        return null;
+      }
+    };
+    const refRoute = (repo: string, over?: (m: string, u: string) => Response | null) =>
+      stubFetch((m, u) => tokenRoute(m, u) ?? over?.(m, u) ?? (m === "GET" && u === REF ? (at(repo) === null ? json({ message: "Not Found" }, 404) : json({ ref: `refs/heads/${BRANCH}`, object: { sha: at(repo), type: "commit" } })) : json({ message: "unrouted" }, 404)));
+    const deleter = (repo: string, f: ReturnType<typeof stubFetch>, g: GitSpawn = localGit) => appClient({ app: APP, pem: PEM, fetch: f.fetch, git: g, bareRepo: source, home, remote: repo, now: () => NOW });
+
+    await section("deleteCommand: the lease is the delete's condition, the token in git's environment, no plain force", () => {
+      const sha = "a".repeat(40);
+      const c = deleteCommand({ bareRepo: "/b", remote: "https://github.com/o/r.git", branch: BRANCH, expect: sha, token: TOKEN, home: "/h" });
+      ok(c.argv.includes(`--force-with-lease=refs/heads/${BRANCH}:${sha}`) && c.argv.at(-1) === `:refs/heads/${BRANCH}` && c.argv.at(-2) === "https://github.com/o/r.git", "one deleting refspec, leased on the commit its PR closed at");
+      ok(!c.argv.some((a) => a === "--force" || a === "-f" || a.startsWith("+")) && c.argv.includes("--no-verify") && c.argv.includes("core.hooksPath=/dev/null"), "no plain force, and no hooks");
+      ok(!c.argv.join(" ").includes(TOKEN) && c.env.GIT_CONFIG_VALUE_0.includes(Buffer.from(`x-access-token:${TOKEN}`).toString("base64")), "the token in git's environment alone");
+    });
+
+    await section("deleteOutcome: deleted, refused (read where it is), or failed (retry)", () => {
+      const ref = `refs/heads/${BRANCH}`;
+      ok(deleteOutcome({ code: 0, stdout: `To x\n-\t:${ref}\t[deleted]\nDone\n`, stderr: "" }, BRANCH).deleted && deleteOutcome({ code: 0, stdout: `-\t:${ref}\t[deleted]\n`, stderr: "" }, BRANCH).deleted, "a `-` line is deleted");
+      const stale = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[rejected] (stale info)\n`, stderr: "" }, BRANCH);
+      ok(!stale.deleted && stale.refused && stale.passing && stale.detail.includes("stale info"), "a `!` line is refused, with git's words; git's own lease check may be mended by a retry");
+      const ruled = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[remote rejected] (protected branch hook declined)\n`, stderr: "" }, BRANCH);
+      ok(!ruled.deleted && ruled.refused && !ruled.passing, "GitHub's own refusal isn't passing");
+      const busy = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[remote rejected] (Internal Server Error)\n`, stderr: "" }, BRANCH);
+      ok(!busy.deleted && busy.passing, "GitHub's passing error is");
+      const locked = deleteOutcome({ code: 1, stdout: `!\t:${ref}\t[remote rejected] (cannot lock ref 'refs/heads/x': is at abc but expected def)\n`, stderr: "" }, BRANCH);
+      ok(!locked.deleted && locked.passing, "a ref-lock race on GitHub's side is passing too");
+      const other = deleteOutcome({ code: 1, stdout: `-\t:refs/heads/other\t[deleted]\n`, stderr: "" }, BRANCH);
+      ok(!other.deleted && !other.refused, "another ref's line isn't this branch's");
+      const broke = deleteOutcome({ code: 128, stdout: "", stderr: "fatal: unable to access" }, BRANCH);
+      ok(!broke.deleted && !broke.refused && broke.detail.includes("exited 128"), "git failing before any ref is retried");
+    });
+
+    await section("deleteBranch: a real delete, only while the branch is where its PR closed", async () => {
+      const remote = join(root, "delete-target.git");
+      sh(["init", "-q", "--bare", remote]);
+      const f = refRoute(remote);
+      const c = deleter(remote, f);
+      ok((await c.pushBranch({ branch: BRANCH, commit: tip })).ok && at(remote) === tip, "the branch is on the remote at the run's commit");
+      seen.length = 0;
+      const r = await c.deleteBranch(BRANCH, tip);
+      ok(r.ok && r.was === "deleted" && at(remote) === null, "deleted while it is at the commit its PR closed on");
+      const pushes = seen.filter((x) => x.argv.includes("push"));
+      ok(pushes.length === 1 && pushes[0].argv.includes(`--force-with-lease=refs/heads/${BRANCH}:${tip}`) && seen.every((x) => !x.argv.join(" ").includes(TOKEN)), "one leased push deleted it, the token in no argument");
+      ok(revoked(f.sent).length === mints(f.sent) && mints(f.sent) === 2, "each step's token was revoked once it was done");
+      const gone = await c.deleteBranch(BRANCH, tip);
+      ok(gone.ok && gone.was === "gone", "a branch already gone (GitHub deleted it at the merge) is said so, not an error");
+      // Someone pushes to the branch after the PR closed: the lease refuses, and the branch is left.
+      ok((await c.pushBranch({ branch: BRANCH, commit: tip })).ok, "pushed again");
+      const later = join(root, "later");
+      sh(["clone", "-q", "--branch", BRANCH, remote, later]);
+      writeFileSync(join(later, "c.txt"), "c\n");
+      sh(["add", "c.txt"], later);
+      sh(["commit", "-q", "-m", "a person's commit"], later);
+      sh(["push", "-q", "origin", BRANCH], later);
+      const theirs = at(remote);
+      const moved = await c.deleteBranch(BRANCH, tip);
+      ok(!moved.ok && moved.left === true && moved.detail.includes("someone pushed to it") && at(remote) === theirs, "a branch someone pushed to since is left, for good, their commit with it");
+      const stillThere = await deleter(remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ ref: `refs/heads/${BRANCH}`, object: { sha: tip } }) : null))).deleteBranch(BRANCH, tip);
+      ok(!stillThere.ok && !stillThere.left, "refused though GitHub says it is still where it was: retried, not left");
+      const refusing = (words: string): GitSpawn => async (argv) => (argv.includes("push") ? { code: 1, stdout: `!\t:refs/heads/${BRANCH}\t${words}\n`, stderr: "" } : { code: 0, stdout: "local\tcore.bare\n", stderr: "" });
+      const atTip = refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ ref: `refs/heads/${BRANCH}`, object: { sha: tip } }) : null));
+      const ruled = await deleter(remote, atTip, refusing("[remote rejected] (protected branch hook declined)")).deleteBranch(BRANCH, tip);
+      ok(!ruled.ok && ruled.left === true && ruled.detail.includes("GitHub refused to delete"), "GitHub refusing the delete, the branch still where its PR left it: left for good, not retried every tick");
+      const busy = await deleter(remote, atTip, refusing("[remote rejected] (Internal Server Error)")).deleteBranch(BRANCH, tip);
+      ok(!busy.ok && !busy.left, "GitHub's passing error: retried");
+      const unread = await deleter(remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ message: `boom ${TOKEN}` }, 500) : null))).deleteBranch(BRANCH, tip);
+      ok(!unread.ok && !unread.left && unread.detail.includes("500") && !unread.detail.includes(TOKEN.slice(4, 30)), "where it is can't be read: retried, GitHub's words scrubbed of the token");
+    });
+
+    await section("deleteBranch: refused, or failing, before anything is pushed — another prefix, no full commit, a tampered config, no token, a throwing git", async () => {
+      const f = refRoute(target);
+      const c = deleter(target, f);
+      const other = await c.deleteBranch("main", tip);
+      ok(!other.ok && other.left === true && other.detail.includes("only its own"), "a branch outside agent/smd-<n>-<slug> is never deleted");
+      const short = await c.deleteBranch(BRANCH, tip.slice(0, 12));
+      ok(!short.ok && !short.left, "a commit that isn't a full id is refused");
+      const tampered = await deleter(target, f, async (argv) => (argv.includes("config") ? { code: 0, stdout: "local\thttp.proxy\n", stderr: "" } : { code: 0, stdout: "", stderr: "" })).deleteBranch(BRANCH, tip);
+      ok(!tampered.ok && tampered.detail.includes("http.proxy"), "a config that could redirect the token is refused");
+      ok(mints(f.sent) === 0, "no token was minted for any of them");
+      const noToken = await deleter(target, stubFetch(() => json({ message: "This installation has been suspended" }, 403)), async (argv) => (argv.includes("push") ? (() => { throw new Error("git ran"); })() : { code: 0, stdout: "local\tcore.bare\n", stderr: "" })).deleteBranch(BRANCH, tip);
+      ok(!noToken.ok && !noToken.left && noToken.detail.includes("403"), "a token that can't be minted is a retry, and git doesn't push");
+      const thrown = await deleter(target, refRoute(target), async (argv) => { if (argv.includes("push")) throw new Error(`spawn failed near ${TOKEN}`); return { code: 0, stdout: "local\tcore.bare\n", stderr: "" }; }).deleteBranch(BRANCH, tip);
+      ok(!thrown.ok && !thrown.left && !thrown.detail.includes(TOKEN.slice(4, 24)), "a throwing git is a result, the token scrubbed");
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+
+  await section("prReads: the run's PR — open, merged or closed — only the App's from the run's branch", async () => {
+    const PR = "https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/901";
+    const head = "c".repeat(40);
+    const answer = (over: Record<string, unknown>) => stubFetch((m, u) => (m === "GET" && u === PR ? json({ ...prRow({ head: { ref: BRANCH, sha: head, repo: { full_name: "MHarris-SgyMd/OB1" } } }), ...over }) : json({ message: "unrouted" }, 404)));
+    const read = (f: ReturnType<typeof stubFetch>, token: string | null = null) => prReads({ fetch: f.fetch, app: { repo: APP.repo, botLogin: APP.botLogin }, token }).pr(901, BRANCH);
+    const open = answer({ state: "open", merged: false });
+    const o = await read(open, "ghp_readTokenForRateLimitsOnly000000000000");
+    ok(o.ok && o.state === "open" && o.head === head, "open, with its head commit");
+    const auth = (open.sent[0].init.headers as Record<string, string>).Authorization;
+    ok(auth === "Bearer ghp_readTokenForRateLimitsOnly000000000000" && open.sent[0].init.redirect === "manual" && (open.sent[0].init.method ?? "GET") === "GET", "read with the runner's read token, following no redirect");
+    const anon = answer({ state: "open", merged: false });
+    await read(anon);
+    ok(!("Authorization" in (anon.sent[0].init.headers as Record<string, string>)), "with no read token, unauthenticated: never the App's token");
+    const m = await read(answer({ state: "closed", merged: true }));
+    ok(m.ok && m.state === "merged", "closed and merged: merged");
+    const c = await read(answer({ state: "closed", merged: false }));
+    ok(c.ok && c.state === "closed", "closed, not merged: closed");
+    const odd = await read(answer({ state: "closed" }));
+    ok(!odd.ok, "closed with no word on whether it merged isn't guessed");
+    const theirs = await read(answer({ state: "open", user: { login: "someone" } }));
+    ok(!theirs.ok && theirs.detail.includes("isn't the App's"), "a PR someone else opened isn't the run's");
+    const elsewhere = await read(answer({ state: "open", head: { ref: "agent/smd-1-other", sha: head, repo: { full_name: "MHarris-SgyMd/OB1" } } }));
+    ok(!elsewhere.ok, "a PR from another branch isn't the run's");
+    const noHead = await read(answer({ state: "open", head: { ref: BRANCH, sha: "nope", repo: { full_name: "MHarris-SgyMd/OB1" } } }));
+    ok(!noHead.ok && noHead.detail.includes("head commit"), "no head commit: not read");
+    const renumbered = await read(answer({ state: "open", number: 902, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/902" }));
+    ok(!renumbered.ok, "an answer for another PR's number isn't the run's");
+    const missing = await read(stubFetch(() => json({ message: "Not Found" }, 404)));
+    ok(!missing.ok && missing.detail.includes("404"), "GitHub's refusal is said with its status");
+    const broke = await read(stubFetch(() => { throw new Error("ECONNRESET ghp_readTokenForRateLimitsOnly000000000000"); }), "ghp_readTokenForRateLimitsOnly000000000000");
+    ok(!broke.ok && broke.detail.includes("ECONNRESET") && !broke.detail.includes("readToken"), "a broken transport is a result, the read token scrubbed");
+  });
+
+  await section("prReads: the App's PRs from a branch, newest first; who asks for changes, by each reviewer's latest verdict", async () => {
+    const r = prReads({ fetch: stubFetch((m, u) => (u.includes("/pulls?state=all") ? json([prRow({ number: 7, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/7", created_at: "2026-11-01T00:00:00Z" }), prRow({ number: 9, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/9", created_at: "not a time" }), prRow({ number: 11, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/11", user: { login: "someone" } })]) : u === `https://api.github.com/repos/MHarris-SgyMd/OB1/pulls?state=open&per_page=10&base=${encodeURIComponent(BRANCH)}` ? json([{ number: 31 }, { number: "x" }]) : json({ message: "unrouted" }, 404))).fetch, app: APP, token: null });
+    const from = await r.prsFrom(BRANCH);
+    ok(from.ok && from.prs.map((p) => `${p.number}@${p.createdAt}`).join() === "9@null,7@2026-11-01T00:00:00Z", "the App's own, newest first, each with when it was opened (null when GitHub's time can't be read); another's isn't the run's");
+    const based = await r.basedOn(BRANCH);
+    ok(based.ok && based.prs.join() === "31", "the open PRs based on the branch, by number");
+    const reviews = (pages: unknown[][]) => {
+      const f = stubFetch((m, u) => {
+        const page = Number(/[?&]page=(\d+)/.exec(u)?.[1] ?? 0);
+        return u.startsWith("https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/901/reviews?per_page=100&page=") ? json(pages[page - 1] ?? []) : json({ message: "unrouted" }, 404);
+      });
+      return { r: prReads({ fetch: f.fetch, app: APP, token: null }), f };
+    };
+    const rv = (login: string, state: string) => ({ user: { login }, state });
+    const one = reviews([[rv("alice", "CHANGES_REQUESTED"), rv("alice", "APPROVED"), rv("bob", "APPROVED"), rv("bob", "CHANGES_REQUESTED"), rv("carol", "COMMENTED"), rv("dave", "CHANGES_REQUESTED"), rv("dave", "COMMENTED"), rv("erin", "CHANGES_REQUESTED"), rv("erin", "DISMISSED"), rv("ob1-agent-runner[bot]", "CHANGES_REQUESTED"), rv("bad name`)", "CHANGES_REQUESTED")]]);
+    const got = await one.r.changesRequested(901);
+    ok(got.ok && got.by.join() === "bob,dave,someone", "a later approval or dismissal undoes a request, a comment doesn't; the App's own never counts; a login not shaped like one is `someone`");
+    const many = reviews([Array.from({ length: 100 }, () => rv("x", "APPROVED")), [rv("y", "CHANGES_REQUESTED")]]);
+    const paged = await many.r.changesRequested(901);
+    ok(paged.ok && paged.by.join() === "y" && many.f.sent.length === 2, "a full page reads the next");
+    const endless = reviews(Array.from({ length: 7 }, () => Array.from({ length: 100 }, () => rv("x", "APPROVED"))));
+    const capped = await endless.r.changesRequested(901);
+    ok(!capped.ok && capped.detail.includes("more reviews") && endless.f.sent.length === 6, "past five full pages it says there are more than it reads, rather than guess");
+    const five = reviews([...Array.from({ length: 4 }, () => Array.from({ length: 100 }, () => rv("x", "APPROVED"))), [...Array.from({ length: 99 }, () => rv("x", "APPROVED")), rv("z", "CHANGES_REQUESTED")]]);
+    const exact = await five.r.changesRequested(901);
+    ok(exact.ok && exact.by.join() === "z", "exactly five hundred: the sixth read finds nothing more, and the request on the fifth page counts");
+  });
+
+  await section("prReads: CI on a commit — finished only when every run on it has, and which didn't pass", async () => {
+    const sha = "d".repeat(40);
+    const runsOf = (rows: unknown[], total?: number) => prReads({ fetch: stubFetch((m, u) => (u === `https://api.github.com/repos/MHarris-SgyMd/OB1/actions/runs?head_sha=${sha}&per_page=100&page=1` ? json({ total_count: total ?? rows.length, workflow_runs: rows }) : json({ message: "unrouted" }, 404))).fetch, app: APP, token: null }).ci(sha);
+    const run = (name: string, status: string, conclusion: string | null, head = sha) => ({ name, status, conclusion, head_sha: head });
+    const none = await runsOf([]);
+    ok(none.ok && !none.finished && none.runs === 0, "no run yet: not finished");
+    const going = await runsOf([run("Brain Checks", "in_progress", null)]);
+    ok(going.ok && !going.finished && going.runs === 1, "a run still going: not finished");
+    const green = await runsOf([run("Brain Checks", "completed", "success"), run("Other", "completed", "skipped"), run("x", "completed", "success", "e".repeat(40))]);
+    ok(green.ok && green.finished && green.failed.length === 0 && green.runs === 2, "every run on the commit finished and passed (another commit's run not counted)");
+    const red = await runsOf([run("Brain Checks", "completed", "failure"), run("Lint", "completed", "cancelled"), run("Docs", "completed", "neutral")]);
+    ok(red.ok && red.finished && red.failed.join() === "Brain Checks,Lint", "the runs that didn't pass, by name (cancelled among them)");
+    const wf = (name: string, conclusion: string | null, workflow_id: number, run_number: number, status = "completed") => ({ name, status, conclusion, head_sha: sha, workflow_id, run_number });
+    const superseded = await runsOf([wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "success", 7, 42)]);
+    ok(superseded.ok && superseded.finished && superseded.failed.length === 0 && superseded.runs === 1, "a run cancelled when a newer one started on the same commit was superseded: each workflow's newest run alone is judged");
+    const rerunning = await runsOf([wf("Brain Checks", "success", 7, 41), wf("Brain Checks", null, 7, 42, "in_progress")]);
+    ok(rerunning.ok && !rerunning.finished, "the newest still running: not finished");
+    const oldRerun = await runsOf([{ ...wf("Brain Checks", null, 7, 41, "in_progress"), run_attempt: 2 }, wf("Brain Checks", "success", 7, 42)]);
+    ok(oldRerun.ok && !oldRerun.finished, "an older run re-run, its attempt still going: CI is still running on the commit");
+    const oldWaiting = await runsOf([wf("Brain Checks", null, 7, 41, "waiting"), wf("Brain Checks", "success", 7, 42)]);
+    ok(oldWaiting.ok && oldWaiting.finished && oldWaiting.failed.length === 0, "an older run left waiting on its first attempt (superseded, an approval never given) doesn't hold CI open");
+    const oldGoing = await runsOf([wf("Brain Checks", null, 7, 41, "in_progress"), wf("Brain Checks", "success", 7, 42)]);
+    ok(oldGoing.ok && !oldGoing.finished, "an older run still in progress on its first attempt: CI is still running on the commit");
+    for (const [what, conclusion] of [["awaiting approval", "action_required"], ["stale", "stale"], ["with no conclusion", null]] as const) {
+      const r2 = await runsOf([wf("Brain Checks", conclusion, 7, 41)]);
+      ok(r2.ok && !r2.finished && r2.failed.length === 0, `a completed run ${what}: not finished, not failed`);
+    }
+    const shape = await prReads({ fetch: stubFetch(() => json({ runs: [] })).fetch, app: APP, token: null }).ci(sha);
+    ok(!shape.ok, "an answer that isn't a list of runs isn't read as none");
+    const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ci("main");
+    ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
+  });
 
   /** A PR client over a routed stand-in, minting from the token route. */
   const prClient = (route: (m: string, u: string, b: unknown) => Response | null) => {
