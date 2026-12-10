@@ -38,6 +38,7 @@ import type { Briefed, LeftIn, OwnWork, PrecheckAnswer } from "./precheck.ts";
 import { buildPrBody, prTitle, publish, unreviewedLine, type GitHubClient, type PublishDeps, type PublishInput, type PublishResult } from "./publish.ts";
 import { bundleFile, diffFile, listRuns, prBodyFile, readRecord, runDir, updateRecord, writeNoFollow, type OwedStep, type Outcome, type RunRecord } from "./record.ts";
 import { BOUND_WORDS } from "./size.ts";
+import { shownText } from "./guard.ts";
 import type { RunInput, RunResult } from "./run.ts";
 import { maskTokens } from "./text.ts";
 
@@ -123,7 +124,21 @@ export type LiveResult = {
    * or a WORK_CLAIMED naming no holder it can read. Unset at every other stage.
    */
   claimBlock?: "other-key" | "own-key" | "none";
+  /**
+   * Set when the run ended because the install of the base's packages failed (SMD-4973), in the runner's words: the
+   * tick counts it as an outage, so a failure that recurs at every run (a lockfile out of step on `main`, a workflow form
+   * the runner refuses), which keeps the ticket's label, turns the kill switch on at its third tick in a row rather than
+   * taking the ticket again at every tick. Unset otherwise.
+   */
+  installFailed?: string;
 };
+
+/** The runner's words for a run that ended because the install of the base's packages failed (record.ts `packages`), or undefined. */
+export function installFailedOf(result: Pick<RunResult, "outcome" | "record">): string | undefined {
+  const pk = result.record.packages;
+  if (result.outcome !== "env-failure" || pk === undefined || pk.ok) return undefined;
+  return pk.failed !== null ? `the install of the base's packages stopped at ${pk.failed}` : "the base's packages couldn't be installed (the runner couldn't tell which directories to install, or refused one)";
+}
 
 /**
  * Whose claim was in the way, from the reply to a claim the live run couldn't make: the runner's own key's (any entry
@@ -173,6 +188,12 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   const head = result.outcome === null ? (unpublished !== null ? "passed the gate, not published" : "passed the gate") : result.outcome === "env-failure" ? "an environment failure" : "a work failure";
   // A run asked to publish ends at the publish, though the record read here is the one run() returned at the gate.
   const lines = [`**Agent runner — ${head}.**`, "", `Run \`${r.run}\`, ended at step \`${unpublished !== null ? "publish" : r.step}\`.`];
+  // The base's packages (SMD-4973), in the runner's words: the directories, as the base's workflow names them, never
+  // Bun's own output, which the record's note keeps.
+  const pk = r.packages;
+  const dirs = (ds: string[]) => ds.map((d) => `\`${shownText(d, 80)}\``).join(", ");
+  if (pk?.ok) lines.push(`Packages: installed in ${dirs(pk.installed)}, from the base's lockfiles.`);
+  else if (pk) lines.push(`Packages: ${pk.failed !== null ? `the install stopped at \`${shownText(pk.failed, 80)}\` (it failed, or the prepare phase's time ran out)` : "the runner couldn't tell which directories to install, or refused one"}${pk.installed.length > 0 ? `, after ${dirs(pk.installed)}` : ""}; the run's record says why.`);
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
   // A run ended over a bound before its review: the bound in the runner's own words, never the note's file names
   // (SMD-4635).
@@ -205,7 +226,9 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
       : result.outcome === null
       ? "The run passed the gate — handed over for you to publish from the bundle (this run was not asked to publish)."
       : result.outcome === "env-failure"
-        ? "An environment step did not answer before the work started; the label is kept so a later run can take it."
+        ? pk !== undefined && !pk.ok
+          ? "The base's packages couldn't be installed before the work started; the label is kept so a later run can take it."
+          : "An environment step did not answer before the work started; the label is kept so a later run can take it."
         : `The work could not be completed. ${labelSentence(relabelled)}`,
   );
   return maskTokens(lines.join("\n"));
@@ -443,14 +466,20 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   const wrote = unpublished !== null || result.outcome === null ? settleEnd(result.dir, outcome, ahead, stoppedRes, unpublished !== null) : settle(result.dir, (r) => { r.owed.push(...ahead); });
   if (!wrote) {
     owed.push(`the run's record couldn't be written, so nothing was handed back now: its claim is left held for step 0`);
-    return { stage: "ran", claimId, outcome, ran: true, handedBack: false, commented: false, released: "owed", owed, notes, prUrl: null, detail: "the run's record couldn't be written" };
+    return { stage: "ran", claimId, outcome, ran: true, handedBack: false, commented: false, released: "owed", owed, notes, prUrl: null, detail: "the run's record couldn't be written", ...installField(result) };
   }
   const done = await doHandBack(d, ready.base, input.cfg, result.dir, claimId, token, ident, kind, ahead, (relabelled, released) => {
     if (unpublished !== null) unpublished.released = released;
     return handbackComment(result, unpublished, relabelled);
   }, owed);
-  return { stage: "ran", claimId, outcome, ran: true, handedBack: done.handedBack, commented: done.commented, released: done.released, owed, notes, prUrl: null, detail: unpublished !== null ? `not published: ${unpublished.words}` : `ran: ${result.outcome ?? "gate passed"}` };
+  return { stage: "ran", claimId, outcome, ran: true, handedBack: done.handedBack, commented: done.commented, released: done.released, owed, notes, prUrl: null, detail: unpublished !== null ? `not published: ${unpublished.words}` : `ran: ${result.outcome ?? "gate passed"}`, ...installField(result) };
 }
+
+/** `installFailed` for a LiveResult, when the run's install failed. */
+const installField = (result: Pick<RunResult, "outcome" | "record">): { installFailed?: string } => {
+  const why = installFailedOf(result);
+  return why === undefined ? {} : { installFailed: why };
+};
 
 /** The directory of the run record that names `claimId`, or null when none can be read. */
 function recordOfClaim(state: string, claimId: string): string | null {
@@ -629,6 +658,7 @@ function preparePublish(pub: LivePublish, input: LiveInput, result: RunResult, m
       ticket: t.identifier, branch: r.branch, base: r.base, diffStat: p.diffStat,
       gate: r.gate ?? { pass: true, failed: [], ciCheckFiles: [] }, sessions: r.sessions,
       workerReport: p.workerReport, resume: p.resume, resumeReport: p.resumeReport, addressed: p.addressed, openFindings: p.openFindings,
+      installed: p.installed, checks: p.checks, checksOmitted: p.checksOmitted,
     }, pub.scanSecrets);
     const leftIn: LeftIn = movedToProgress ? IN_PROGRESS.name : "unknown";
     return { ok: true, body, input: { title: t.title, description: t.description, leftIn, piece: input.piece ?? null, leaseSeconds: input.leaseSeconds } };

@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { handbackComment, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
+import { handbackComment, installFailedOf, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
 import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
 import type { RunInput, RunResult } from "./run.ts";
@@ -139,7 +139,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [] } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0 } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -870,6 +870,16 @@ export async function selfCheck(): Promise<number> {
       await liveRun(e.input);
       const re = readRecord(er.dir);
       ok(re.owed.some((o) => o.kind === "move" && o.to === "Backlog") && !re.owed.some((o) => o.kind === "label"), "an env hand-back owes its move to Backlog alone, its label kept");
+      // A run ended by its install carries it on the live result, for the tick's count (SMD-4973); another env failure doesn't.
+      const ie = makeInput(join(root, "env-install"), { brain: "stable", claim: "claimed", release: "released" }, {}, "env-failure", { claimId: undefined });
+      const ir = runOf("env-install-run", "env-failure");
+      ir.record.packages = { ok: false, installed: ["scripts"], failed: "db" };
+      ie.input.deps.run = async () => ir;
+      const il = await liveRun(ie.input);
+      const oe = makeInput(join(root, "env-other"), { brain: "stable", claim: "claimed", release: "released" }, {}, "env-failure", { claimId: undefined });
+      oe.input.deps.run = async () => runOf("env-other-run", "env-failure");
+      const ol = await liveRun(oe.input);
+      ok(il.stage === "ran" && il.installFailed === "the install of the base's packages stopped at db" && ol.stage === "ran" && ol.installFailed === undefined, "the live result names a failed install, and only that");
       const h = publishing("over-write-owed", { handToPerson: true, acted: true, step: "precheck", reason: "pre-publish check failed" }, { updateFail: "all" });
       await liveRun(h.input);
       const ch = commentBody(h.gqlCalls);
@@ -925,6 +935,27 @@ export async function selfCheck(): Promise<number> {
       const odd = fakeResult("work-failure", kept);
       (odd.record as { bound?: unknown }).bound = "toString";
       ok(handbackComment(odd).includes("over the runner's bounds — see the record"), "a bound the runner doesn't know (a record edited by hand) reads as see the record");
+      // The base's packages (SMD-4973): the directories, in the runner's words, and never Bun's output from the note.
+      const installedRun = fakeResult(null, kept);
+      installedRun.record.packages = { ok: true, installed: ["scripts", "deploy/auth"], failed: null };
+      ok(handbackComment(installedRun).includes("Packages: installed in `scripts`, `deploy/auth`, from the base's lockfiles."), "a run says which directories it installed");
+      const failedInstall = fakeResult("env-failure");
+      failedInstall.record.step = "prepare";
+      failedInstall.record.gate = null;
+      failedInstall.record.sessions = [];
+      failedInstall.record.packages = { ok: false, installed: ["scripts"], failed: "db" };
+      failedInstall.record.notes = ["prepare failed: the install in db exited 1: error: lockfile had changes, but lockfile is frozen"];
+      const failedBody = handbackComment(failedInstall);
+      ok(failedBody.includes("Packages: the install stopped at `db` (it failed, or the prepare phase's time ran out), after `scripts`; the run's record says why.") && !failedBody.includes("lockfile had changes"), "a failed install names where it stopped and what came before, and not Bun's words");
+      ok(failedBody.includes("The base's packages couldn't be installed before the work started; the label is kept") && !failedBody.includes("did not answer"), "the closing sentence says the install failed, not that a step didn't answer");
+      const unread = fakeResult("env-failure");
+      unread.record.packages = { ok: false, installed: [], failed: null };
+      ok(handbackComment(unread).includes("Packages: the runner couldn't tell which directories to install, or refused one; the run's record says why."), "a failure before any install says so");
+      const before = fakeResult("env-failure");
+      ok(!handbackComment(before).includes("Packages:") && handbackComment(before).includes("An environment step did not answer"), "a run that never reached the install says nothing of packages");
+      // What the tick counts toward the kill switch (SMD-4973): a run ended by its install alone.
+      ok(installFailedOf(failedInstall) === "the install of the base's packages stopped at db" && installFailedOf(unread)?.startsWith("the base's packages couldn't be installed") === true, "a run ended by its install says where it stopped, or that it couldn't start, for the tick to count");
+      ok(installFailedOf(before) === undefined && installFailedOf(installedRun) === undefined && installFailedOf(fakeResult("work-failure")) === undefined, "a run that never reached the install, one whose install finished, and a work failure are not counted");
       return Promise.resolve();
     });
 
