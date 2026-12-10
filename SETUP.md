@@ -449,7 +449,7 @@ yours:
 
 ```bash
 cd server-portable
-bun keygen.ts --name household --scope read   # reads everything, changes nothing
+bun keygen.ts --name household --scope read   # reads, changes nothing
 ```
 
 Its line joins the others in `MCP_ACCESS_KEYS` in `deploy/.env` ("Configure"
