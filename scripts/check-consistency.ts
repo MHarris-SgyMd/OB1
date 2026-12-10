@@ -14405,15 +14405,11 @@ checkSetChanges();
 // applied without running one; the migrator refuses it by name. Most
 // migrations open with a guard that refuses where the ledger records a file
 // whose objects the schema lacks, naming what the file needs, and
-// test-upgrade holds that refusal for each guarded one from 110 on. Its
-// hint, pasted from file to file, kept asking "adopted with --baseline?"
-// through 161. db/README.md said, from 112 on, that a new migration does not
-// paste the guard; nothing held that, and 46 of the 49 migrations after 112
-// pasted it anyway (121, 146 and 147 need nothing earlier). The guard
-// stays (the maintainer's word, 2026-12-09); its hint names --reapply
-// alone. So a migration numbered after 161 names the flag nowhere, a comment
-// included: no new file has a reason to. The files through 161 are hashed
-// and stay as they are.
+// test-upgrade holds that refusal for each guarded one from 110 on, so the
+// guard stays. Its hint, pasted from file to file, asked "adopted with
+// --baseline?" through 161; a new one names --reapply alone. So a migration
+// numbered after 161 names the flag nowhere, a comment included: no new file
+// has a reason to. The files through 161 are hashed and stay as they are.
 const BASELINE_LAST = 161;
 const RETIRED_BASELINE = "--baseline";
 /** Each migration numbered after `after` (BASELINE_LAST unless a self-check asks) that names the retired flag, with the first line that does. */
@@ -14429,8 +14425,8 @@ function retiredBaselineProblems(files: { name: string; text: string }[], after 
 }
 function checkRetiredBaseline() {
   const OLD_HINT = "HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',\n";
-  const NEW_HINT = "HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',\n";
-  // [why, name, text, the lines reported]
+  const NEW_HINT = OLD_HINT.replace(" (adopted with --baseline?)", "");
+  // [why, name, text, the line reported, or none]
   const probes: [string, string, string, number[]][] = [
     ["the old hint, after the last file that may carry it", "162_x.sql", `-- x\n${OLD_HINT}`, [2]],
     ["the old hint deep in the file, as a guard's sits", "162_x.sql", `${"SELECT 1;\n".repeat(200)}${OLD_HINT}`, [201]],
@@ -14443,11 +14439,10 @@ function checkRetiredBaseline() {
   ];
   const wrong = probes.filter(([, name, text, lines]) => JSON.stringify(retiredBaselineProblems([{ name, text }]).map(([, l]) => l)) !== JSON.stringify(lines)).map(([why]) => why);
   if (wrong.length) fail(SELF, `check 61 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4737)`);
-  // Every file is read, not the first that names the flag alone.
+  // Every file is read, not just the first that names the flag.
   const both = retiredBaselineProblems([{ name: "162_a.sql", text: OLD_HINT }, { name: "163_b.sql", text: OLD_HINT }]).map(([name]) => name);
   if (JSON.stringify(both) !== JSON.stringify(["162_a.sql", "163_b.sql"])) fail(SELF, `check 61 no longer reports each of two files that name the flag (reported ${JSON.stringify(both)}) (SMD-4737)`);
-  const dir = join(ROOT, "db/migrations");
-  const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f) => ({ name: f, text: readFileSync(join(dir, f), "utf8") }));
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
   // The last file that may carry the hint does, read through the check's own reader one number lower: were it not found, the reading is broken, not the tree clean.
   if (!retiredBaselineProblems(files, BASELINE_LAST - 1).some(([name]) => name.startsWith(`${BASELINE_LAST}_`))) fail(SELF, `check 61 does not find ${RETIRED_BASELINE} in migration ${BASELINE_LAST}, the last file whose guard's hint names it — the reading is broken, not the tree clean (SMD-4737)`);
   for (const [name, line] of retiredBaselineProblems(files)) {
