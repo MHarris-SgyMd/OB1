@@ -7,7 +7,7 @@ CLAUDE.md and AGENTS.md carry the short core of the claim rule, under "Claim you
 - **A renewal that says the claim had lapsed** has "A lapse and its revival".
 - **Splitting a ticket, subagents, the agent runner and keys** each have a section of their own.
 
-A session's claim tools are `claim_work`, `renew_claim`, `release_claim`, `list_claims` and `set_claim_waiting`, on a connector named `open-brain`; the operator's are `set_work_claim_cap` and `release_holder_claims`. A refusal's code is the `code` field of its reply's structured content, and its text says the case in words.
+A session's claim tools are `claim_work`, `renew_claim`, `release_claim`, `list_claims` and `set_claim_waiting`, on a connector named `open-brain`; the operator's are `set_work_claim_cap` and `release_holder_claims`. A refusal's code is the `code` field of its reply's structured content. Its text says the case in words, then names its section here, as `(claim rules: docs/work-claims.md, "WORK_CLAIMED")`. A renewal that revived a lapsed claim, a reply on a closed ticket, and `already_released` name theirs the same way.
 
 ## Which brain to claim on
 

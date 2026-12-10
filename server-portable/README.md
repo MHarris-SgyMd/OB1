@@ -1493,6 +1493,15 @@ calls does.
 | `REFUSED_SUBJECT_REPO_INPUT` | 400 | `set_subject_repo`: `problem` `remap_needs_repo`, a remap with no repository to move the keys to. |
 | `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, or `set_claim_waiting`'s `parked` or `lifted`, each of which needs the id to classify an operator. A `parked` or `lifted` from a key the registry does not classify operator is `REFUSED_NOT_OPERATOR` (403), as the operator-only tools below answer it. On `set_claim_waiting`'s `work` or `maintainer`, `forced: false` as on a renewal: the token is the claim's, so keep it. |
 
+**Each case points at its handling** (SMD-5061). The claim rule's reference,
+`docs/work-claims.md`, has a section for each claim tool's code (check 62 fails
+one without). Over MCP, a claim tool's refusal ends by naming it, `(claim rules:
+docs/work-claims.md, "CLAIM_UNATTRIBUTED")`. A renewal that revived a lapsed
+claim, a claim or renewal on a closed ticket, and `already_released` name their
+sections the same way. The pointer comes last, after the reply's own words, so
+a reader of the reply's start reads it as before. Over REST the code is the key,
+since the sections are named by it.
+
 A whole ticket and any of its pieces are the same work; two different pieces are not.
 Each call is one statement, so its own READ COMMITTED transaction holding one ticket's
 lock (115's rule). A role without the `claims` grant group has the claim calls fail,
