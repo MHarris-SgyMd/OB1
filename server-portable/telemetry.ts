@@ -1044,10 +1044,11 @@ export type ListenPassSaid =
 
 /**
  * A line of the pass as a log record, where log records are sent (SMD-4493; the maintainer's word of 2026-11-29
- * for the four kinds of line there were then, and the author's for the two of orders unread and the three of the
- * second question): named `ob1.listen_pass`, at WARN, or at INFO for the lines that say a pass was answered again,
- * that the orders are read again, that the authorization server answers again and that a grant is listed; its body the line itself as
- * `message` and what it says as fields; under no span. The line goes to the
+ * for the four kinds of line there were then; the author's for the two of orders unread and for three of the
+ * second question's four; and the maintainer's answer of 2026-12-10 for its fourth, the line for a grant told as
+ * listed): named `ob1.listen_pass`, at WARN, or at INFO for the lines that say a pass was answered again, that the
+ * orders are read again, that the authorization server answers again and that a grant is listed; its body the line
+ * itself as `message` and what it says as fields; under no span. The line goes to the
  * server's stderr all the same, which the entry writes: this adds the record and nothing else, and throws nothing.
  * A line carries no caller's name and no caller's digest, and neither does a record. One carries a grant's digest:
  * the line for a grant told as listed, which is there to be joined to the authorization server's line by it.

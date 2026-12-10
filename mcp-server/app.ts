@@ -659,8 +659,9 @@ export function createMcpApp(deps: McpDeps): Hono {
   // request, whose Standing has it, it is kept here alone, and it is said in no line, no span and no answer.
   // A stream's opening is kept by the clock that tells the time of day (SMD-4493, decision 4): an order's age is
   // counted on the database's such clock, and the pass sets the two beside each other.
-  // The grant is the one a token caller's token named as the stream was opened (decision 5), kept as the digest is
-  // and said as little: a stream belongs to that grant for its whole life, whatever token its client holds later.
+  // The grant is the one a token caller's token named as the stream was opened (decision 5), kept as the digest is:
+  // a stream belongs to that grant for its whole life, whatever token its client holds later. Nothing here says
+  // it, in a line, a span or an answer; the pass alone names a grant, in its line for one told as listed.
   // `ungranted` marks a token caller's stream whose token named none, which no grant's end can reach: `lapses` is
   // when that token lapses, by the token's own word, and the pass ends such a stream once it has (`endUngranted`).
   type HeldStream = { name: string; digest: string | undefined; grant: string | undefined; ungranted: boolean; lapses: number | undefined; opened: number; end: (kind: "revoked" | "ordered" | "grant_ended" | "ungranted") => void };

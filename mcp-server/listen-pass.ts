@@ -396,7 +396,8 @@ export function createListenPass(deps: {
     let ended = toEnd.length > 0 ? streams.end(toEnd) : 0;
     // The grants told as listed: each remembered first, so that the app refuses a listen under it from this turn,
     // one that is being opened as this runs among them; then their streams ended, after the revoked, whose streams
-    // are theirs.
+    // are theirs. What was ended for each grant told at this pass is kept for its line, below.
+    const listedEnded: [grant: string, endedFor: number][] = [];
     if (grants !== null) {
       for (const grant of grants.listed) {
         listedUntil.delete(grant);
@@ -407,13 +408,10 @@ export function createListenPass(deps: {
         listedUntil.delete(grant);
       }
       for (const grant of grants.known) ended += streams.endGrants([grant]);
-      // Each grant told as listed at this pass is said in a line of its own, with how many streams were ended for it
-      // (the maintainer's answer of 2026-12-10): by the digest the authorization server's own line for the grant's
-      // end gives, so that an operator joins the two. It is the one place this server names a grant.
       for (const grant of grants.listed) {
         const endedFor = streams.endGrants([grant]);
         ended += endedFor;
-        warn(`listen pass: the authorization server lists grant ${grant} as ended: ${endedFor} listen stream${endedFor === 1 ? "" : "s"} ended for it`, { state: "grant_listed", grant, streams: endedFor });
+        listedEnded.push([grant, endedFor]);
       }
     }
     // An operator's orders, each applied once: across the whole pass, since one name can be in two requests, and
@@ -433,6 +431,13 @@ export function createListenPass(deps: {
     // Only where this server has the second question, as their line is: the two come and go together.
     const traded = askGrants ? (deps.grantedAt?.() ?? null) : null;
     if (traded !== null) ended += streams.endUngranted(traded, now());
+    // Each grant told as listed at this pass is said in a line of its own, with how many streams were ended for it
+    // (the maintainer's answer of 2026-12-10): by the digest the authorization server's own line for the grant's
+    // end gives, so that an operator joins the two. It is the one place this server names a grant. The lines are
+    // written once every end of the pass is made: a line that cannot be written leaves no stream held for it.
+    for (const [grant, endedFor] of listedEnded) {
+      warn(`listen pass: the authorization server lists grant ${grant} as ended: ${endedFor} listen stream${endedFor === 1 ? "" : "s"} ended for it`, { state: "grant_listed", grant, streams: endedFor });
+    }
     // The second question's time with no answer: one line as it begins, with the first cause, and one as it ends.
     if (grants !== null && grants.requests > 0) {
       if (grants.answered === grants.requests) {

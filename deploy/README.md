@@ -2493,8 +2493,8 @@ pass: each is sent a closing frame, its place comes back, and its end is
 | The authorization server ended it, for a refresh token or an authorization code used twice | The same |
 | Its client signed out of it | At the first pass 600 s or more after the sign-out, when the grant is listed and its last token has lapsed |
 
-At the pass that is told a grant is listed, the MCP server writes one line for
-that grant:
+At each pass that is told a grant is listed, the MCP server writes one line
+for that grant (`1 listen stream` where N is 1):
 
 ```
 listen pass: the authorization server lists grant <digest> as ended: N listen streams ended for it
@@ -2502,11 +2502,30 @@ listen pass: the authorization server lists grant <digest> as ended: N listen st
 
 The digest is the one in the authorization server's own line for the grant's
 end ("Authorization server", below: `(digest <digest>)`), and it is what joins
-the two logs. From a `grant_ended` end, its time leads to this line; from this
-line, the digest leads to the grant's id, its client and how it ended. N is
-how many streams were ended for that grant at that pass: 0 where they were
-ended there for another reason, as a revoked caller's. No other line of the
-MCP server's names a grant.
+the two logs: from this line, the digest leads to the grant's id, its client
+and how it ended. N is how many streams were ended for that grant at that
+pass. It is 0 where none was left to end for it: ended at that pass for
+another reason first, as a revoked caller's, or closed by its client while
+the pass waited for its answers. No other line of the MCP server's names a
+grant. This one puts a grant's digest in the MCP server's log, and in the log
+records sent to the collector, for whoever reads either.
+
+The line joins a grant to a count, and not each end to its grant. It names no
+caller and no stream, and a `grant_ended` end's line names no grant:
+
+- **One grant listed at a pass:** the `grant_ended` ends of that pass are its
+  streams.
+- **Two grants of one client listed at the same pass:** the lines say how
+  many streams each grant lost, and not which stream was whose. The ends name
+  the one caller for both.
+- **A `grant_ended` end with no such line at its pass:** a stream found under
+  a grant the server was told of at an earlier pass and still remembers
+  (below). The line is at that earlier pass. The server refuses a listen
+  under a remembered grant, so no such stream should come to be held.
+
+The server is told of a grant again, and writes the line again, where a
+stream names the grant after a restart of `mcp` or once the grant is
+forgotten (below).
 
 The two questions are sent side by side, and the pass ends streams once both
 have their answers or their ten seconds. Neither depends on the other's
