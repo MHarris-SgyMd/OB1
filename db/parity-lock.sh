@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # parity-lock.sh — the host-wide lock db/ci-parity.sh's runs take, so two
 # sessions' runs on one machine go one after the other (SMD-4712). Sourced by
 # ci-parity.sh, and by db/test-parity-lock.ts, which drives it; bash 3.2.

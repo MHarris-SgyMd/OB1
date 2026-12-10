@@ -50,6 +50,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT="$PWD"
 # The host-wide lock: parity_locked, parity_lock_held (SMD-4712).
+# shellcheck source-path=SCRIPTDIR source=parity-lock.sh
 . "$ROOT/db/parity-lock.sh" || exit 1
 # A run is every shard of each suite, so a shard named in the caller's shell
 # applies to none of its rows. Left set, it would drop that shard from a row's
