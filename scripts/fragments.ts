@@ -113,12 +113,14 @@ export const REVIEW_TABLE_HEADER = ["Pass", "Finding", "Caught", "Fix"];
  * comes back after a release (smd-2435.md was numbered at 2.0.0 and merged
  * anew a fortnight later), and a later pull request may add a table to a
  * merged fragment: neither is the table named here, and each is read.
+ *
  * Named: the 79 review tables that differed in 69 fragments on main at
  * 5f993955, three of them begun after SMD-4874 merged (in smd-4087-cut-3c-2b,
  * smd-4715-pr-5 and smd-4867), those of the seven pull requests of SMD-4446's
- * third piece, one each, begun before it and open as this is written, and
+ * third piece, one each, begun before SMD-4874 and open as this is written, and
  * smd-5032's, begun after it and merged at d706297a while this was in review,
  * with a word of its own in one Caught cell.
+ *
  * A name whose file is not in changes/ is passed over: not merged yet, or
  * numbered by a release, after which the entry exempts nothing and stays
  * until it is taken out. Check 16 refuses an entry whose file is there
@@ -224,14 +226,21 @@ function rowCells(line: string): string[] {
   return cells.map((c) => c.trim());
 }
 
-/** A table's mark in REVIEW_TABLES_BEFORE: eight hex digits of its header line and its first row (FNV-1a), which a row added under them leaves as it was. */
+/**
+ * A table's mark in REVIEW_TABLES_BEFORE: eight hex digits of its header line
+ * and its first row (FNV-1a), which a row added under them leaves as it was.
+ */
 export function tablePrint(header: string, firstRow: string): string {
   let h = 0x811c9dc5;
   for (const ch of `${header}\n${firstRow}`) { h ^= ch.codePointAt(0)!; h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
-/** A review table of a record: its header line and its rows as written (trimmed), its mark, whether the lead alone made it one, and what is wrong with it. */
+/**
+ * A review table of a record: its header line and its rows as written
+ * (trimmed, the header without the list markers it opens with), its mark,
+ * whether the lead alone made it one, and what is wrong with it.
+ */
 export type ReviewTable = { header: string; rows: string[]; print: string; byLead: boolean; problems: string[] };
 
 /**
@@ -262,7 +271,7 @@ export type ReviewTable = { header: string; rows: string[]; print: string; byLea
  *
  * Which table is a review table is taken from the records themselves, the 131
  * fragments and 530 numbered files on main at 5f993955: a table whose header
- * has a Pass cell and a Finding cell, in any case and with its emphasis marks
+ * has a Pass cell and a Finding cell, in any case and with its emphasis
  * off (117 tables in the fragments, 326 in the numbered files), or the first
  * table under a `**Review passes` lead, in a list item or not, before the next
  * line that begins with bold or is a heading (two more in the fragments, 16
@@ -272,6 +281,7 @@ export type ReviewTable = { header: string; rows: string[]; print: string; byLea
  * passes found something has a table at all; a review table under another
  * header and no such lead, or under a lead worded otherwise (`**Review.**`,
  * `**Review pass 1.**`, a heading); a table in a quotation (`> | …`).
+ *
  * Read otherwise than GitHub shows it. For want of the indent: a table set in
  * four spaces under no list is read; a line set four spaces further in than
  * the table right above it is taken for a row; a fence that its list item
@@ -295,8 +305,9 @@ export function reviewTables(body: string): ReviewTable[] {
   const raw = body.split("\n").map((l) => l.trim());
   // Each line without the list markers it opens with.
   const lines: (string | null)[] = raw.map((l) => { let t = l; while (ITEM.test(t)) t = t.replace(ITEM, ""); return t; });
-  // Fenced blocks out: null is a line of one, its opener and closer too. An opener may stand on a list item's own
-  // line; a closer is a line of the fence's characters alone, as written: with a marker before them it is the
+  // Fenced blocks out: null is a line of one, its opener and closer too. An
+  // opener may stand on a list item's own line; a closer is a line of the
+  // fence's characters alone, as written: with a marker before them it is the
   // block's text (`- ` and three backticks in a fence close none).
   for (let i = 0, open: string | null = null; i < lines.length; i++) {
     if (open === null) {
@@ -356,7 +367,11 @@ export function reviewTables(body: string): ReviewTable[] {
   return tables;
 }
 
-/** What is wrong with a record's review tables, in words — nothing when each is as changes/README.md gives it (reviewTables), but for the tables whose marks `before` holds, which are not read. */
+/**
+ * What is wrong with a record's review tables, in words — nothing when each
+ * is as changes/README.md gives it (reviewTables), but for the tables whose
+ * marks `before` holds, which are not read.
+ */
 export function reviewTableProblems(body: string, before: ReadonlySet<string> = new Set()): string[] {
   return reviewTables(body).filter((t) => !before.has(t.print)).flatMap((t) => t.problems);
 }
