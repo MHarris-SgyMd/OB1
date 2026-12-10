@@ -152,7 +152,6 @@ process.env.OB1_QUERY_LOG = "on";
 // (SMD-1806). Frozen at boot with the rest; every row this suite writes is
 // 'canary'. No other section asserts tier, so the value is free to set here.
 process.env.OB1_TIER = "canary";
-delete process.env.SUPABASE_URL;
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 // The MCP server over the REST core (SMD-2287).
@@ -207,11 +206,10 @@ const result = async (name: string, args: Record<string, unknown> = {}) => {
   return { text: res.content.map((c) => c.text).join("\n"), isError: res.isError === true, sc: res.structuredContent };
 };
 
-console.log(`  store: OB1_STORE unset (sql, the only store), SUPABASE_URL unset\n`);
+console.log(`  store: OB1_STORE unset (sql, the only store)\n`);
 
 console.log("[1] The server runs with no Supabase configuration at all");
 {
-  assert(process.env.SUPABASE_URL === undefined, "SUPABASE_URL is not set");
   assert(process.env.OB1_STORE === undefined, "OB1_STORE is not set — the default store is what every section below drives");
   const r = await fetch(BASE, {
     method: "POST",

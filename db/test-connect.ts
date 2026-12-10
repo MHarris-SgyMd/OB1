@@ -25,12 +25,10 @@ import {
   connectedResetRefusal, databaseOf, databaseUrl, databaseUrlProblem, errorReason, hostOf, identityRefusal, mayReset, notThrowaway, openSql,
   reachedDatabaseRefusal, remoteDbAllowed, resetRefusal, socketRefusal, TOOL_PG_KEEP, conninfoValue, toolTarget,
 } from "./connect.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const HERE = import.meta.dir;
 const MARK = "SECRET-2302";
@@ -752,5 +750,4 @@ function callText(text: string, from: number): string {
   ok(errorReason({ code: "EEXIST", message: "file exists" }) === "file exists" && errorReason({ code: "ERR_lower", message: "x" }) === "x" && errorReason({ code: "ERR_", message: "bare" }) === "bare" && errorReason({ code: "XERR_Y", message: "before" }) === "before" && errorReason({ code: "ERR_X y", message: "after" }) === "after" && errorReason({ code: ["ERR_X"], message: "an array" }) === "an array" && errorReason({ code: "ERR_X.Y", message: "a dot" }) === "a dot" && errorReason({ code: "ERR_X-Y", message: "a dash" }) === "a dash", "a code that is not a string of ERR_ and capitals, digits and underscores alone names nothing");
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

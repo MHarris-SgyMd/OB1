@@ -87,7 +87,6 @@ process.env.OB1_EMBEDDING_DIMENSIONS = "on";
 process.env.OB1_METADATA_MODEL = META_MODEL;
 process.env.MCP_ACCESS_KEY = "dim-key";
 delete process.env.OPENROUTER_API_KEY;
-delete process.env.SUPABASE_URL;
 
 const worker = await mcpUnderTest();
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");

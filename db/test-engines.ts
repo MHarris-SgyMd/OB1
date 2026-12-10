@@ -30,12 +30,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Writer } from "./cli.ts";
 import { NO_DATABASE_URL, UNPARSEABLE_DATABASE_URL, openSql } from "./connect.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const HERE = import.meta.dir;
 const MARK = "SECRET-2304";
@@ -1531,5 +1529,4 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
 }
 
 listener.stop(true);
-console.log(`\n${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

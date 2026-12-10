@@ -727,6 +727,13 @@
  *      line naming oven/bun, and a `run` of the stock image from a script
  *      or a workflow; its comment lists what else it leaves, each item
  *      weighed (SMD-4887)
+ *  61. a migration numbered after 161 names `--baseline` nowhere, a comment
+ *      included (SMD-4737): the migrator has refused the flag since SMD-3325,
+ *      yet the hint of the prerequisite guard, pasted from file to file,
+ *      asked "adopted with --baseline?" through 161. The guard stays; its
+ *      hint names --reapply alone. The files through 161 are hashed and stay
+ *      as written. Not held: a plugin's migrations, numbered from 001 again
+ *      and carrying no guard, and the flag written in parts
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -14690,6 +14697,58 @@ function checkSetChanges() {
   for (const [, name, detail] of setChangeProblems(files)) fail(`db/migrations/${name}`, `${detail} (check 39, SMD-3160)`);
 }
 checkSetChanges();
+
+// ── 61: a migration after 161 names no retired --baseline (SMD-4737) ──
+//
+// SMD-3325 retired `migrate.ts --baseline`, which recorded every migration as
+// applied without running one; the migrator refuses it by name. Most
+// migrations open with a guard that refuses where the ledger records a file
+// whose objects the schema lacks, naming what the file needs, and
+// test-upgrade holds that refusal for each guarded one from 110 on, so the
+// guard stays. Its hint, pasted from file to file, asked "adopted with
+// --baseline?" through 161; a new one names --reapply alone. So a migration
+// numbered after 161 names the flag nowhere, a comment included: no new file
+// has a reason to. The files through 161 are hashed and stay as they are.
+const BASELINE_LAST = 161;
+const RETIRED_BASELINE = "--baseline";
+/** Each migration numbered after `after` (BASELINE_LAST unless a self-check asks) that names the retired flag, with the first line that does. */
+function retiredBaselineProblems(files: { name: string; text: string }[], after = BASELINE_LAST): [string, number][] {
+  const out: [string, number][] = [];
+  for (const { name, text } of files) {
+    const num = /^(\d+)_/.exec(name);
+    if (!num || Number(num[1]) <= after) continue;
+    const at = text.split("\n").findIndex((l) => l.includes(RETIRED_BASELINE));
+    if (at >= 0) out.push([name, at + 1]);
+  }
+  return out;
+}
+function checkRetiredBaseline() {
+  const OLD_HINT = "HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',\n";
+  const NEW_HINT = OLD_HINT.replace(" (adopted with --baseline?)", "");
+  // [why, name, text, the line reported, or none]
+  const probes: [string, string, string, number[]][] = [
+    ["the old hint, after the last file that may carry it", "162_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the old hint deep in the file, as a guard's sits", "162_x.sql", `${"SELECT 1;\n".repeat(200)}${OLD_HINT}`, [201]],
+    ["the hint naming --reapply alone", "162_x.sql", `-- x\n${NEW_HINT}`, []],
+    ["the word baseline in its plain sense", "162_x.sql", "-- against the baseline count\nSELECT 1;\n", []],
+    ["the flag in a comment only", "162_x.sql", "-- unlike `migrate.ts --baseline`, this\nSELECT 1;\n", [1]],
+    ["the old hint well after the last file that may carry it", "200_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the flag on two lines, the first reported", "162_x.sql", `-- --baseline, once\n${OLD_HINT}`, [1]],
+    ["the old hint in the last file that may carry it", "161_x.sql", OLD_HINT, []],
+  ];
+  const wrong = probes.filter(([, name, text, lines]) => JSON.stringify(retiredBaselineProblems([{ name, text }]).map(([, l]) => l)) !== JSON.stringify(lines)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 61 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4737)`);
+  // Every file is read, not just the first that names the flag.
+  const both = retiredBaselineProblems([{ name: "162_a.sql", text: OLD_HINT }, { name: "163_b.sql", text: OLD_HINT }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["162_a.sql", "163_b.sql"])) fail(SELF, `check 61 no longer reports each of two files that name the flag (reported ${JSON.stringify(both)}) (SMD-4737)`);
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
+  // The last file that may carry the hint does, read through the check's own reader one number lower: were it not found, the reading is broken, not the tree clean.
+  if (!retiredBaselineProblems(files, BASELINE_LAST - 1).some(([name]) => name.startsWith(`${BASELINE_LAST}_`))) fail(SELF, `check 61 does not find ${RETIRED_BASELINE} in migration ${BASELINE_LAST}, the last file whose guard's hint names it — the reading is broken, not the tree clean (SMD-4737)`);
+  for (const [name, line] of retiredBaselineProblems(files)) {
+    fail(`db/migrations/${name}:${line}`, `names ${RETIRED_BASELINE}, which migrate.ts refuses since SMD-3325; a migration after ${BASELINE_LAST} names it nowhere — a guard's hint names --reapply alone (db/README.md §4; check 61, SMD-4737)`);
+  }
+}
+checkRetiredBaseline();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

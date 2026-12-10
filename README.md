@@ -72,7 +72,6 @@ Some concepts show up in multiple extensions. Learn them once, apply them everyw
 | [Remote MCP Connection](primitives/remote-mcp/) | Connecting the brain's own connector to Claude Desktop, ChatGPT, Claude Code, Codex, Cursor, and other clients | All six extensions, each a plugin on that connector |
 | [Common Troubleshooting](primitives/troubleshooting/) | Solutions for connection, deployment, and database issues | All extensions |
 | [Row Level Security](primitives/rls/) | PostgreSQL policies for multi-user data isolation — background; no schema here ships them (SMD-1810) | Background; no extension since SMD-2311 |
-| [Shared MCP Server](primitives/shared-mcp/) | Giving others scoped access to parts of your brain | Extension 4, until SMD-2311 |
 
 ## Community Contributions
 
