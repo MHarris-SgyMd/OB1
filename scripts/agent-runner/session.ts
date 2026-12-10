@@ -13,6 +13,8 @@
  *     that ended with its result (SMD-4489);
  *   - each tool result must answer a call the guard logged, else the session is ended: the backstop for a call the
  *     guard never saw;
+ *   - the one exception is an Edit Claude Code refused before its hooks ran, of a file the guard would let the
+ *     worker read: up to MAX_REFUSED a session are tolerated, and the next ends it (refusedBeforeHooks; SMD-5017);
  *   - at its time limit the session is ended: its process group and every process it started, the sandboxed ones
  *     included.
  *
@@ -65,7 +67,10 @@ export type SessionOutcome = {
   signal: string | null;
   calls: ToolCall[];
   results: ToolResult[];
-  /** Calls Claude Code refused before its hooks ran, so the guard never logged them and nothing ran (refusedBeforeHooks). */
+  /**
+   * The Edits Claude Code refused before its hooks ran that the session tolerated, at most MAX_REFUSED
+   * (refusedBeforeHooks): the guard never logged them, and nothing ran.
+   */
   refused: ToolCall[];
   stderr: string;
 };
@@ -189,7 +194,10 @@ export function loggedIds(path: string): Set<string> {
  * the guard is never asked and never logs it, and its result comes back all the same.
  */
 export const EDIT_REFUSALS: readonly RegExp[] = [/^String to replace not found in file\./, /^Found \d+ matches of the string to replace, but replace_all is false\./, /^File has not been read yet\./, /^File has been modified since read/, /^File does not exist\./, /^No changes to make: old_string and new_string are exactly the same\./];
-/** How Claude Code opens those refusals; a hook's block reads `PreToolUse:<tool> hook error`. It opens other errors too (a call that ran and threw), hence EDIT_REFUSALS. */
+/**
+ * How Claude Code opens those refusals; a hook's block reads `PreToolUse:<tool> hook error`. It opens other errors
+ * too (a call that ran and threw), hence EDIT_REFUSALS.
+ */
 export const REFUSAL_OPENING = "<tool_use_error>";
 /**
  * The most refusals a session may have tolerated; the next ends it as an unlogged call. A refusal is asked about after
@@ -199,14 +207,15 @@ export const REFUSAL_OPENING = "<tool_use_error>";
  * "yes" (the file exists, the string is there once) already costs the worker nothing: that Edit reaches the guard,
  * which denies and logs it, and the session goes on (SMD-5019). So this bounds a channel; it closes none. Chosen with
  * the maintainer, 2026-12-09: the two runs that ended on a refusal had made about 75 calls each, so at that rate a
- * 200-call session has a ninth about once in 600 (binomial), where it had a fourth about once in 4.
+ * 200-call session has a ninth about once in 600 (binomial), where a cap of 3 ended one at a fourth about once in 4.
  */
 export const MAX_REFUSED = 8;
 
 /**
  * Whether a result the guard never logged is Claude Code's refusal, before its hooks ran, of an Edit of a file the
  * guard would let the worker read (SMD-5017). All of these hold:
- *   - the stream showed exactly one call with the result's id, an Edit;
+ *   - the stream showed exactly one call with the result's id, not yet tolerated, and it is an Edit (the watcher
+ *     gives `call` only then, and none once the session is ending);
  *   - the result is an error whose text opens with REFUSAL_OPENING and then one of EDIT_REFUSALS;
  *   - the call passes (`passes`, guardPasses in a session).
  * The last is what keeps a refusal harmless. Claude Code's check runs before the guard and the permission rules, on
@@ -223,16 +232,16 @@ export function refusedBeforeHooks(call: ToolCall | undefined, result: ToolResul
  * Whether a call Claude Code refused is of a file the session's guard would let the worker read, asked after the
  * refusal. A refusal's words say only what a Read of the file would show, so a file the guard refuses to have written
  * (a protected name, `package.json`, `.git/`) but lets be read is no harm: its mistyped Edit goes on as a correct one
- * would, denied by the guard and logged.
+ * would, denied by the guard and logged. It passes when both hold:
  *   - its file_path, as written, is absolute, plain (no `.` or `..` part, no doubled `/`) and inside the root, and no
  *     part of it inside the root is a link now (`lstat`, part by part, to the first that isn't there). A path outside
- *     the root is refused without touching any file (a path under an automounted directory, `/net`, could block the
- *     watcher), and any error but "not there" is a refusal;
+ *     the root fails without touching any file (a path under an automounted directory, `/net`, could block the
+ *     watcher), and any error but "not there" fails it;
  *   - guard.ts `decide`, as the hook asks it of a Read of the same file_path, with the session's role, root and temp
  *     directory, passes it. It writes no log, and resolves no link: the walk found none, so the path as written is its
  *     real path. The working directory given is the root; it only gates whether the call is within reach, since these
  *     tools take absolute paths alone.
- * Any error is a refusal. The files may have changed since Claude Code's check: a link swapped back in between is
+ * Any error fails the call. The files may have changed since Claude Code's check: a link swapped back in between is
  * what MAX_REFUSED bounds.
  */
 export function guardPasses(call: ToolCall, role: Role, paths: Pick<SessionPaths, "root" | "tmp" | "record">, fs: Fs = REAL_FS): boolean {
@@ -426,11 +435,12 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
         const result: ToolResult = { id: b.tool_use_id, isError: b.is_error === true, text: resultText(b.content) };
         outcome.results.push(result);
         if (loggedIds(log).has(result.id)) continue;
-        // One call with the result's id, or none: an id the stream showed twice names no one tool. A second result for
-        // a call already tolerated is no refusal; nor is one past MAX_REFUSED.
+        // One call with the result's id, or none: an id the stream showed twice names no one tool.
         const named = outcome.calls.filter((c) => c.id === result.id);
-        // Once the session is ending, nothing more is tolerated or counted.
+        // Once the session is ending, nothing more is tolerated or counted; a second result for a call already
+        // tolerated is no refusal.
         const call = ending === null && named.length === 1 && !outcome.refused.some((c) => c.id === result.id) ? named[0] : undefined;
+        // A refusal past MAX_REFUSED ends the session, as any other unlogged result does.
         if (refusedBeforeHooks(call, result, (c) => guardPasses(c, spec.role, spec.paths))) {
           if (outcome.refused.length >= MAX_REFUSED) await end("unlogged-call", `a result came for call ${shownText(b.tool_use_id, 80)}, which the guard never logged: Claude Code refused it before its hooks ran, past the ${MAX_REFUSED} such refusals a session may have`);
           else outcome.refused.push(call as ToolCall);

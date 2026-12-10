@@ -64,7 +64,11 @@ export type SessionCost = {
   turns: number | null;
   costUsd: number | null;
   ended: string;
-  /** Edits Claude Code refused before its hooks ran that the session tolerated (session.ts refusedBeforeHooks, at most MAX_REFUSED), for a reader of the record (SMD-5017). An entry with none, or written before, has no count. */
+  /**
+   * Edits Claude Code refused before its hooks ran that the session tolerated (session.ts refusedBeforeHooks, at most
+   * MAX_REFUSED), for a reader of the record (SMD-5017). An entry with none, or written before this field, has no
+   * count.
+   */
   refusedEdits?: number;
 };
 

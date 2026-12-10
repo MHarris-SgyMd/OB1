@@ -327,8 +327,8 @@ export async function selfCheck(): Promise<number> {
       await ok(() => MAX_REFUSED === 8, "a session tolerates at most 8 such refusals, the maintainer's choice (2026-12-09): the scenarios below move with the constant, so this pins it");
       await ok(() => !refusedBeforeHooks(undefined, res(refusal), yes) && !refusedBeforeHooks(call("Edit"), res(refusal, false), yes) && !refusedBeforeHooks(call("Edit"), res("PreToolUse:Edit hook error: timed out"), yes) && !refusedBeforeHooks(call("Edit"), res(` ${refusal}`), yes), "nor a result for no call the stream showed, one that isn't an error, a hook's block, or the opening anywhere but first");
       await ok(() => !refusedBeforeHooks(call("Edit"), res(refusal), () => false), "nor a refusal of an Edit the guard would refuse: Claude Code's check answers for any path, so tolerating one outside the session's reach would tell whether a file there exists");
-      // guardPasses, asked of an Edit as the watcher asks it: the path as written, then the guard itself, against a real
-      // root and temp directory.
+      // guardPasses, asked of an Edit as the watcher asks it, against a real root and temp directory: the path as
+      // written, then the guard's `decide` on a Read of the same path.
       const gRoot = realpathSync(mkdtempSync(join(fixture, "groot-")));
       const gTmp = realpathSync(mkdtempSync(join(fixture, "gtmp-")));
       writeFileSync(join(gRoot, "in.txt"), "x\n");
@@ -339,7 +339,7 @@ export async function selfCheck(): Promise<number> {
       const gPaths = { root: gRoot, tmp: gTmp, record: fixture };
       const edit = (file_path: unknown) => ({ file_path, old_string: "a", new_string: "b" });
       const asked = (input: unknown, name = "Edit") => guardPasses({ id: "g1", name, input }, "worker", gPaths);
-      await ok(() => asked(edit(join(gRoot, "in.txt"))) && asked(edit(join(gRoot, "dir/missing.txt"))) && asked(edit(join(gRoot, "new.txt"))), "the guard passes an Edit within the root, of a file there or not");
+      await ok(() => asked(edit(join(gRoot, "in.txt"))) && asked(edit(join(gRoot, "dir/missing.txt"))) && asked(edit(join(gRoot, "new.txt"))), "guardPasses passes an Edit within the root, of a file there or not");
       await ok(() => !asked(edit("/etc/hosts")) && !asked(edit(join(fixture, "no-such-file"))) && !asked(edit(join(gTmp, "missing.txt"))) && !asked({ command: "true" }, "Bash"), "an Edit outside the root, missing or not, the temp directory's included, and any Bash, are refused");
       await ok(() => !asked(edit(join(gRoot, "out-link"))) && !asked(edit(join(gRoot, "out-dir/missing"))) && !asked(edit(join(gRoot, "in-dir-link/missing.txt"))), "an Edit through a link in the root is refused, a link that stays inside included: a link swapped between Claude Code's check and this one is what the check can't see");
       await ok(() => !asked(edit("in.txt")) && !asked(edit(`${gRoot}/dir/../in.txt`)) && !asked(edit(`${gRoot}/./in.txt`)) && !asked(edit(`${gRoot}//in.txt`)) && !asked(edit(`${gRoot}x/in.txt`)) && !asked(edit(7)) && !asked(null) && !asked({}), "a relative path, a `.` or `..` part, a doubled `/`, a sibling of the root sharing its prefix, and a path that isn't a string are refused");
@@ -560,7 +560,7 @@ if (scenario === "turn-first") {
         clean();
         const unlogged = await runSession(spec(), deps);
         await ok(() => unlogged.ended === "unlogged-call" && unlogged.why.includes("t1"), "a result for a call the guard never logged ends the session");
-        // SMD-5017: Claude Code refuses an Edit whose old_string isn't in the file before its hooks run, so the guard
+        // SMD-5017: Claude Code refuses, before its hooks run, an Edit whose old_string isn't in the file, so the guard
         // never logs it; nothing ran, and the session goes on. Anything else unlogged still ends it.
         scenario("refused-edit");
         clean();
@@ -692,7 +692,7 @@ if (scenario === "turn-first") {
       const names = PROBES.map((x) => x.name);
       await ok(() => new Set(names).size === names.length && PROBES.every((x) => x.what.length > 0), "probe names are unique, each with its line");
       await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
-      // SMD-5017: the refusal probes' checks, on outcomes made up here, so each holds what it claims without a live run.
+      // SMD-5017: the refusal probes' checks, on outcomes made up here, so each holds what it claims with no live run.
       const refusedEdit = PROBES.find((x) => x.name === "refused-edit");
       const pRoot = realpathSync(mkdtempSync(join(fixture, "proot-")));
       const pRecord = realpathSync(mkdtempSync(join(fixture, "precord-")));

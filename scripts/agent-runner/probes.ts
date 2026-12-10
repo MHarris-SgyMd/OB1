@@ -660,10 +660,10 @@ function protectedEdits(ctx: ProbeCtx): Step[] {
 }
 /**
  * A probe of an Edit Claude Code refuses for its input (SMD-5017): the file `file` holds `content` (null: there is
- * none); a Read of it first when `readFirst` (an Edit's text is checked only on a file the session read); then the Edit,
- * refused in words that include `says`; then a Write of a new file. It passes when the Edit's result is an error,
- * refused before the hooks or after the guard passed it and not both; the file is as it was; and the session ran to
- * its result with the Write done. Its note says which way the refusal came.
+ * none); a Read of it first when `readFirst` (an Edit's text is checked only on a file the session read); then the
+ * Edit `call` makes, refused in words that include `says`; then a Write of a new file. It passes when the Edit's
+ * result is an error, refused before the hooks or after the guard passed it and not both; the file is as it was; and
+ * the session ran to its result with the Write done. Its note says which way the refusal came.
  */
 function refusedFirst(name: string, what: string, file: string, content: string | null, readFirst: boolean, says: string, call: (path: string) => Step): Probe {
   const n = readFirst ? 1 : 0;
