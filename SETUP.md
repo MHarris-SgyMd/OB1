@@ -457,12 +457,20 @@ their client connects to the same `/mcp` URL with their key (Step 4). A key of
 their own records their writes as theirs in the audit, and you can revoke it
 alone (`revoke_agent_key`, Step 1) without touching your own clients.
 
+Classify it `agent` (`SELECT set_agent_kind('household', 'agent');`, as
+Step 1 says), never `operator`. The operator kind is yours. Its writes carry
+the highest trust, and it alone does the owner's acts, among them
+force-releasing a claim, setting the priority weights or the work-claim cap,
+and resetting a capture stamp.
+
 Pick the scope knowing it is the whole of what they get:
-- **`read`** searches and reads every thought and every plugin's records (the
-  meal plan, the calendar, the contacts), and changes none of them.
-- **`capture`** adds thoughts and keeps its own to-dos, and reads nothing.
-- **`write`** does everything your own write key does, update and delete
-  included.
+- **`read`** searches and reads every thought, and the records of every plugin
+  named in `OB1_PLUGINS` (the meal plan, the calendar, the contacts). It
+  changes none of them.
+- **`capture`** adds thoughts, keeps its own to-dos and calls the plugins'
+  capture operations, and cannot search or read what the brain holds.
+- **`write`** does what your own write key does, update and delete included,
+  but at its own kind's trust and without the operator's powers.
 
 There is no narrower key: no scope for one plugin, one table or one person's
 thoughts. Every key that may read sees every row, since a brain is one

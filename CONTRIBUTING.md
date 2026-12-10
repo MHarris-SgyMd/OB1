@@ -232,7 +232,7 @@ Example for an extension:
   },
   "requires_primitives": ["rls", "remote-mcp"],
   "learning_order": 4,
-  "tags": ["meal-planning", "recipes", "shopping", "sharing", "rls"],
+  "tags": ["meal-planning", "recipes", "shopping", "rls"],
   "difficulty": "intermediate",
   "estimated_time": "1 hour",
   "created": "2026-03-12",
