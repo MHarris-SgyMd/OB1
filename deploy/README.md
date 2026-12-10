@@ -5331,7 +5331,9 @@ recipe, its conversion ships the pieces (SMD-2147–2150, SMD-2021):
 Then rebuild the runner (`compose up -d --build orchestration-runner`),
 classify the runner if it is not yet (above), provision, and put the
 export in `imports/<pipeline>/`. A line whose emitter the
-image lacks fails that build, naming the two files. An image started with
+image lacks fails that build, naming the two files. So does a `COPY` of a
+file `.dockerignore` keeps out (step 2 without step 3), which
+`scripts/check-consistency.ts` check 63 reports in a checkout. An image started with
 such a line refuses to start, which stops every pipeline, not just that
 one: every door answers 502 until it is fixed.
 

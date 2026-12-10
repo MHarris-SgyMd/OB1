@@ -22,7 +22,10 @@
 # copies each excepted file by its name, so its build fails for one this file
 # keeps out. scripts/check-consistency.ts check 57 refuses a pattern character
 # in an exception, an exception for anything but one tracked file, and one
-# that no Dockerfile names.
+# that no Dockerfile names. Check 63 reads the rules here, to hold the import
+# runner's COPY lines to what its build resolves: it takes a `*` within a name
+# and a `**/` at a rule's start, and refuses a rule in any other pattern
+# (SMD-5062).
 
 # Never ship dependency trees — the image installs its own from bun.lock.
 **/node_modules
