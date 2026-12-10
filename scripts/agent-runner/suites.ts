@@ -47,11 +47,12 @@ export const STOP_MARGIN_MS = 8000;
 export const LINUX_CACHE_DIR = "bun-cache-linux";
 
 /**
- * A suite the runner runs: its file and working directory (as CI runs it), the directories it needs installed, and the
+ * A suite the runner runs: its file and working directory (as CI runs it), the directories it needs installed, the
  * entry files it starts at run time by a working directory and a name, which no scan of its text finds (run-check.ts
- * follows their imports as its own).
+ * follows their imports as its own), and about how long it takes, in seconds (measured in a container), so the longest
+ * start first and a slow install cuts the short ones, not the long.
  */
-export type Suite = { file: string; dir: string; needs: string[]; starts?: string[] };
+export type Suite = { file: string; dir: string; needs: string[]; starts?: string[]; expectS: number };
 
 /**
  * The suites: each CI runs (brain-checks.yml, `bun <file>` in `dir`), each starts a stub server of its own on
@@ -61,16 +62,19 @@ export type Suite = { file: string; dir: string; needs: string[]; starts?: strin
  * names): test-server starts the MCP server, which imports the REST client; test-auth's auditor server imports it too.
  */
 export const SUITES: Suite[] = [
-  { file: "test-thoughts.ts", dir: "server-portable", needs: ["server-portable"] },
-  { file: "test-rest.ts", dir: "server-portable", needs: ["server-portable"] },
-  { file: "test-server.ts", dir: "server-portable", needs: ["server-portable", "mcp-server", "rest-client"], starts: ["server-portable/api.ts", "mcp-server/index.ts"] },
-  { file: "test-client.ts", dir: "rest-client", needs: ["rest-client", "server-portable"] },
-  { file: "test-mcp.ts", dir: "mcp-server", needs: ["mcp-server", "rest-client", "server-portable"] },
-  { file: "test-jev.ts", dir: "jev", needs: ["jev"] },
-  { file: "test-auth.ts", dir: "integrations", needs: ["integrations", "rest-client", "server-portable"] },
-  { file: "recipes/_shared/test-gmail.mjs", dir: ".", needs: [] },
-  { file: "deploy/federated/test-broker.ts", dir: ".", needs: [] },
+  { file: "test-thoughts.ts", dir: "server-portable", needs: ["server-portable"], expectS: 22 },
+  { file: "test-rest.ts", dir: "server-portable", needs: ["server-portable"], expectS: 21 },
+  { file: "test-server.ts", dir: "server-portable", needs: ["server-portable", "mcp-server", "rest-client"], starts: ["server-portable/api.ts", "mcp-server/index.ts"], expectS: 70 },
+  { file: "test-client.ts", dir: "rest-client", needs: ["rest-client", "server-portable"], expectS: 3 },
+  { file: "test-mcp.ts", dir: "mcp-server", needs: ["mcp-server", "rest-client", "server-portable"], expectS: 63 },
+  { file: "test-jev.ts", dir: "jev", needs: ["jev"], expectS: 2 },
+  { file: "test-auth.ts", dir: "integrations", needs: ["integrations", "rest-client", "server-portable"], expectS: 2 },
+  { file: "recipes/_shared/test-gmail.mjs", dir: ".", needs: [], expectS: 1 },
+  { file: "deploy/federated/test-broker.ts", dir: ".", needs: [], expectS: 81 },
 ];
+
+/** The least time a suite is started with: below it, it is said not to have run, not started only to be stopped. */
+export const MIN_SUITE_MS = 20_000;
 
 /** A suite's path from the repository's root, as the PR body names it. */
 export const suitePath = (s: Suite): string => (s.dir === "." ? s.file : `${s.dir}/${s.file}`);
@@ -105,13 +109,16 @@ export const SUITE_ONLY = ["--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=177
 /**
  * The install's container: the checkout and the Linux cache mounted, the network on (podman's default), and in each
  * directory `bun install --frozen-lockfile --ignore-scripts`, so it only writes files, under `timeout` as a suite is.
- * Stops at the first failure.
+ * Stops at the first failure, saying last which directory failed (FAILED_IN), so the reason names it however much the
+ * install printed before.
  */
 export function installArgs(name: string, checkout: string, cacheDir: string, dirs: string[], limitS: number): string[] {
-  // Each directory named first, so a failure's words say which one failed.
-  const script = dirs.map((d) => `echo "== ${d}" && cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress`).join(" && ");
+  const script = dirs.map((d) => `{ cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo "${FAILED_IN}${d} (exit $rc)"; exit $rc; }`).join(" && ");
   return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
 }
+
+/** The line an install's script prints last when a directory's install fails: this, the directory, its exit. */
+export const FAILED_IN = "== the install failed in ";
 
 /**
  * A suite's container: no network at all (`--network none`, loopback its own), SUITE_ONLY, the checkout mounted
@@ -129,8 +136,8 @@ export function suiteArgs(name: string, checkout: string, suite: Suite, limitS: 
  * as the container (or podman) printed it.
  */
 export type SuiteResult = { suite: string; ok: boolean | null; ms: number; note: string | null; tail: string };
-/** The step's outcome: the suites it ran; or none selected; or why it didn't run. */
-export type SuitesOutcome = { kind: "ran"; results: SuiteResult[] } | { kind: "none" } | { kind: "not-run"; why: string };
+/** The step's outcome: the suites it ran (each said not to have run where it couldn't); or why the step didn't run. */
+export type SuitesOutcome = { kind: "ran"; results: SuiteResult[] } | { kind: "not-run"; why: string };
 
 /** What runSuites takes: the checkout to make and the commit and branch to make it from, the suites, the directories to install, the cache, the deadline, and the seams. */
 export type SuitesInput = {
@@ -154,28 +161,49 @@ export type SuitesInput = {
   home?: string;
 };
 
+/** Text cut to its last `n` code points (never half of a surrogate pair). */
+const lastPoints = (t: string, n: number): string => {
+  const points = Array.from(t);
+  return points.length <= n ? t : points.slice(-n).join("");
+};
+
 /**
- * The last lines of a container's output, plain and capped, for the PR body: terminal escapes stripped first (one
- * inside a path would hide it from the scrub), then the host's paths scrubbed and tokens masked, both before the cut,
- * and a line the cut splits dropped (the publish masks and scans again).
+ * A container's output, plain: terminal escapes and other control characters stripped (one inside a path would hide
+ * it from the scrub), carriage returns too, tabs and newlines kept; then the host's paths scrubbed and tokens masked,
+ * all before any cut.
+ */
+const plainOf = (output: string, scrub: (t: string) => string): string =>
+  maskTokens(scrub(output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]?|\r|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")));
+
+/**
+ * The last lines of a container's output, plain (plainOf) and capped, for the PR body: a line the cut splits dropped,
+ * the cut by code points (the publish masks and scans again).
  */
 const tailOf = (output: string, scrub: (t: string) => string): string => {
-  const plain = output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
-  const lines = maskTokens(scrub(plain)).split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n");
-  if (lines.length <= TAIL_CHARS) return lines;
-  const cut = lines.slice(-TAIL_CHARS);
+  const lines = plainOf(output, scrub).split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n");
+  if (Array.from(lines).length <= TAIL_CHARS) return lines;
+  const cut = lastPoints(lines, TAIL_CHARS);
   const whole = cut.indexOf("\n");
   return whole === -1 ? cut : cut.slice(whole + 1);
 };
 
-/**
- * The end of a container's output on one line, at most `max` characters: an install's error comes last, after the
- * directory it failed in (`== dir`) and the packages before it, so the end is kept, from the last directory named on.
- */
+/** The end of a text on one line, at most `max` code points, cut from its start. */
 export function lastWords(text: string, max: number): string {
-  const from = text.lastIndexOf("== ");
-  const one = (from === -1 ? text : text.slice(from)).replace(/\s+/g, " ").trim();
-  return one.length > max ? `…${one.slice(-(max - 1))}` : one;
+  const one = text.replace(/\s+/g, " ").trim();
+  return Array.from(one).length > max ? `…${lastPoints(one, max - 1)}` : one;
+}
+
+/**
+ * Why an install failed, for the PR body: the directory its script said last it failed in (FAILED_IN, read from the
+ * whole output), then the end of what it printed.
+ */
+export function installFailure(output: string, scrub: (t: string) => string): string {
+  const plain = plainOf(output, scrub);
+  // FAILED_IN holds no character a pattern treats as special.
+  const said = [...plain.matchAll(new RegExp(String.raw`^${FAILED_IN}(\S+) \(exit (\d+)\)$`, "gm"))].at(-1);
+  const before = said === undefined ? plain : plain.slice(0, said.index);
+  const end = lastWords(before.split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n"), 240) || "it printed nothing";
+  return said === undefined ? end : `in ${said[1]}: ${end}`;
 }
 
 /**
@@ -199,10 +227,11 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
 
 /**
  * Checks the branch out (alone, from the bare repository) at the base; refuses a branch that changes a path under
- * node_modules; installs `installs` there in a container; then switches the checkout to `head`, its untracked
- * `node_modules` kept, and runs each suite in a container with no network, CONCURRENCY at a time, while the deadline
- * allows: a suite whose turn comes after it is said not to have run. A checkout, install or switch that fails is
- * `not-run`, with why. The host's paths in git's or podman's words are placeholders, put in before any cut.
+ * node_modules; installs those of `installs` the base has there in a container; then switches the checkout to `head`,
+ * its untracked `node_modules` kept, and runs each suite in a container with no network, CONCURRENCY at a time, the
+ * longest first, while the deadline leaves one MIN_SUITE_MS: a suite whose turn comes after, whose needs the base lacks,
+ * or whose file the gated commit lacks is said not to have run. A checkout, install or switch that fails is `not-run`,
+ * with why. The host's paths in git's or podman's words are placeholders, put in before any cut.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
   const scrub = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.home ?? "", "~"]]);
@@ -215,40 +244,57 @@ export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
 
 async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): Promise<SuitesOutcome> {
   const { checkout, bareRepo, branch, base, head, git, container, now, deadline } = input;
-  if (input.suites.length === 0) return { kind: "none" };
   const words = (t: string, n: number): string => oneLine(scrub(t), n);
   const clone = git(["clone", "--no-local", "--single-branch", "--branch", branch, "--no-tags", "--quiet", bareRepo, checkout]);
   if (clone.code !== 0) return { kind: "not-run", why: `the checkout failed: ${words(clone.stderr, 160)}` };
   // git counts ignored files as disposable: a branch that adds or changes a path under node_modules would replace what
   // the install put there, unseen. The gate doesn't refuse such a path, so the step does, before the install, in any
-  // case or compatibility form (the checkout's file system may fold it: APFS folds `Node_Modules`, and `ſ` to `s`). One the base tracks, as main's recipes/node_modules link, is the
-  // install's own view.
+  // case or compatibility form (the checkout's file system may fold it: APFS folds `Node_Modules`, and `ſ` to `s`).
+  // One the base tracks, as main's recipes/node_modules link, is the install's own view.
   const changed = git(["-C", checkout, "diff", "--name-only", "-z", "--no-renames", base, head]);
   if (changed.code !== 0) return { kind: "not-run", why: `the gated commit's changes couldn't be listed: ${words(changed.stderr, 160)}` };
   const vendored = changed.stdout.split("\0").find((p) => p.normalize("NFKC").toLowerCase().split("/").includes("node_modules"));
   if (vendored !== undefined) return { kind: "not-run", why: "the branch changes a path under node_modules, which would replace what the install put there" };
   const atBase = git(["-C", checkout, "switch", "--quiet", "--detach", base]);
   if (atBase.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at the base ${base}: ${words(atBase.stderr, 160)}` };
-  if (input.installs.length > 0) {
+  // The runner's list can drift from the base it runs on (its install is pinned, the base is main's head): a directory
+  // the base lacks is not installed, and the suites that need it are said not to have run, the others run.
+  const onBase = (d: string): boolean => existsSync(join(checkout, d, "package.json"));
+  const installs = input.installs.filter(onBase);
+  const skipped = new Map<number, string>();
+  input.suites.forEach((s, i) => {
+    const missing = s.needs.filter((d) => !onBase(d));
+    if (missing.length > 0) skipped.set(i, `not run: the base has no ${missing.join(", ")} to install`);
+  });
+  if (installs.length > 0) {
     mkdirSync(input.cacheDir, { recursive: true, mode: 0o700 });
     const left = deadline - now().getTime();
     if (left <= STOP_MARGIN_MS + 1000) return { kind: "not-run", why: "the step's time ran out before the install" };
     const limitMs = Math.floor((left - STOP_MARGIN_MS) / 1000) * 1000;
     const started = now().getTime();
     let out: ContainerOutcome;
-    try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, input.installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
-    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${lastWords(tailOf(out.output, scrub), 240) || "it printed nothing"}` };
+    try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
+    const failure = installFailure(out.output, scrub);
+    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}${failure.startsWith("in ") ? " " : ": "}${failure}` };
   }
   const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${words(sw.stderr, 160)}` };
+  // A suite whose file the gated commit doesn't have (the branch moved it, or the list drifted from main) is said not to
+  // have run, not to have failed.
+  input.suites.forEach((s, i) => {
+    if (!skipped.has(i) && !existsSync(join(checkout, suitePath(s)))) skipped.set(i, "not run: the gated commit has no such file");
+  });
   const results: SuiteResult[] = new Array(input.suites.length);
+  for (const [i, note] of skipped) results[i] = { suite: suitePath(input.suites[i]), ok: null, ms: 0, note, tail: "" };
+  // The longest first (expectS), so a slow install cuts the short ones; the results keep SUITES' order.
+  const order = input.suites.map((_, i) => i).filter((i) => !skipped.has(i)).sort((a, b) => input.suites[b].expectS - input.suites[a].expectS);
   let next = 0;
   const lane = async (): Promise<void> => {
-    while (next < input.suites.length) {
-      const i = next++;
+    while (next < order.length) {
+      const i = order[next++];
       const suite = input.suites[i];
       const left = deadline - now().getTime();
-      if (left <= STOP_MARGIN_MS + 1000) { results[i] = { suite: suitePath(suite), ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }; continue; }
+      if (left < STOP_MARGIN_MS + MIN_SUITE_MS) { results[i] = { suite: suitePath(suite), ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }; continue; }
       const limitMs = Math.floor((left - STOP_MARGIN_MS) / 1000) * 1000;
       const started = now().getTime();
       let out: ContainerOutcome;
@@ -265,7 +311,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
       results[i] = { suite: suitePath(suite), ok: note !== null ? null : out.code === 0, ms, note, tail: tailOf(out.output, scrub) };
     }
   };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, input.suites.length) }, lane));
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, order.length) }, lane));
   return { kind: "ran", results };
 }
 
@@ -360,7 +406,7 @@ async function probe(): Promise<number> {
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     await Bun.write(join(dir, "probe.ts"), PROBE_SCRIPT(host.port ?? 0));
-    const out = await podmanRunner(podman, home)(suiteArgs(`obr-suites-probe-${process.pid}`, dir, { file: "probe.ts", dir: ".", needs: [] }, 60), 90_000);
+    const out = await podmanRunner(podman, home)(suiteArgs(`obr-suites-probe-${process.pid}`, dir, { file: "probe.ts", dir: ".", needs: [], expectS: 1 }, 60), 90_000);
     const why = probeVerdict(out.output);
     console.log(out.output.trim());
     console.log(why === null ? "✓ the container's own loopback answers; the host's 127.0.0.1 and the internet don't" : `✗ ${why}`);

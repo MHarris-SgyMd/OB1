@@ -2,17 +2,18 @@
  * run.ts — the run orchestrator (SMD-4087 cut 2b-2b-2; docs/agent-runner.md, "A run, step by step" steps 4-7 and 10).
  * It ties the pieces the earlier cuts built into one local run on the record: the per-run clone (clone.ts), the worker's
  * brief (brief.ts), the worker session, the bundle's verify and import (bundle.ts), the diff, the review session, the
- * one resume and the review's second read of it (SMD-4573), and the gate (gate.ts) — recording each step as it goes
- * (record.ts).
+ * one resume and the review's second read of it (SMD-4573), the gate (gate.ts), and after it the container suites
+ * (suites.ts, SMD-4998) — recording each step as it goes (record.ts).
  *
  * It drives the sessions through a narrow seam (`runWorker`/`runReview`): the caller turns each SessionRequest into a
  * SessionSpec (paths, settings, the pinned binary, the stand-in Messages API) and calls cut 2a's `runSession`, and the
  * self-check stubs the pair. So run.ts holds the orchestration — the order, the bundle gate, the resume decision, the
  * recording, the failure paths and the cleanup — and nothing of the profile's layout, which cut 2a already proves.
  *
- * The run stops at the gate: the claim, the Linear moves and the hand-back are live.ts's (cut 2c), the push and the
- * PR publish.ts's (cut 3). A run that passes the gate leaves its branch in the runner's bare repository and its record
- * at step "gate" with the verdict and no outcome — publishing is what's left. A run that fails records "work-failure"
+ * The run stops after the gate and its container suites: the claim, the Linear moves and the hand-back are live.ts's
+ * (cut 2c), the push and the PR publish.ts's (cut 3). A run that passes the gate leaves its branch in the runner's bare
+ * repository and its record at step "gate" with the verdict, the suites' endings and no outcome — publishing is what's
+ * left. A run that fails records "work-failure"
  * or "env-failure" as the design's hand-back says, and only records it.
  *
  * A session finished only if its result is a plain success (`sessionEnding`, SMD-4490): Claude Code ends a session it

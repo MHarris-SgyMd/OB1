@@ -203,11 +203,10 @@ export const SUITE_TAILS_CAP = 6_000;
  * The suites the runner ran itself, for the PR body (SMD-4998): each one's ending and time, in the runner's words, then
  * the tail of each that didn't pass. A tail is the output of the branch's own code, so it is fenced, each line shown
  * with hidden code points named, masked of tokens, the whole cut at SUITE_TAILS_CAP and withheld if the scanner flags
- * it. With none listed, or the step not run, the runner says so.
+ * it. With the step not run, the runner says why.
  */
 function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string {
   const heading = "### Suites the runner ran in a container";
-  if (outcome.kind === "none") return `${heading}\n\nNone: the runner lists no container suite.`;
   if (outcome.kind === "not-run") {
     // The reason can carry an install's or podman's own words (a URL among them): fenced and scanned, not prose.
     const why = cap(maskTokens(shownText(outcome.why, 600)), 600);

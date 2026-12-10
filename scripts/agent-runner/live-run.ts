@@ -59,7 +59,7 @@ import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
-import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
+import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -804,6 +804,14 @@ function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
   };
 }
 
+/** The plan's word on the container suites (SMD-4998): podman there and answering, or what isn't. */
+function suitesPlanLine(): string {
+  const podman = findPodman();
+  if (podman === null) return `NO — no podman at ${PODMAN_PATHS.join(", ")}: every PR body would say the container suites didn't run`;
+  const problem = podmanProblem(podman, homedir());
+  return problem === null ? `podman at ${podman}, answering: all ${SUITES.length} container suites run after the gate` : `NO — ${problem}`;
+}
+
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
 const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
 export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
@@ -953,6 +961,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         `  stable:   ${cfg.restUrl}`,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+        // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
+        `  suites:   ${suitesPlanLine()}`,
         ...publishLines,
         ...openRunLines(state, io.runnerDir),
         "",
