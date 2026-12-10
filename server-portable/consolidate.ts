@@ -33,6 +33,7 @@ import { isRecord } from "./is-record.ts";
 import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
+import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN } from "./one-line.ts";
 import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/config.mjs";
 
 /**
@@ -310,65 +311,10 @@ export function buildJudgeMessages(older: PairSide, newer: PairSide): { role: "s
 }
 
 
-/**
- * Untrusted text about to be rendered — a thought's content, an entity's name,
- * the judge's reason — with ASCII control characters and ESC removed (tab,
- * newline and return kept), so a thought cannot move the cursor or rewrite the
- * `ID:` line a reviewer is about to paste (review pass 3). The CLI and the MCP
- * tool both render through this.
- */
-export function cleanForDisplay(v: unknown): string {
-  // eslint-disable-next-line no-control-regex
-  return typeof v === "string" ? v.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "") : "";
-}
-
-/**
- * Every break a reader may take as a new line: CRLF, CR, LF, VT, FF, the three
- * information separators Python's splitlines() breaks on (FS, GS, RS), NEL,
- * and Unicode's line and paragraph separators (SMD-2483, review pass 1).
- * render.ts fences a text's lines on it, and oneLine makes each a space. It
- * lives here, beside cleanForDisplay, so parseJudgement can use it without
- * importing render.ts, which imports this file (SMD-2536).
- */
-export const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
-/**
- * What a line of fenced text may not keep: the C0 and C1 controls but the tab
- * (an ESC sequence or a backspace moves a terminal's cursor back over the
- * fence), DEL, and the bidirectional controls, which lay a line out
- * right-to-left with its fence at the far end (SMD-2483, review pass 1).
- * Global, for `.replace`: a `.test` or `.exec` on it would carry `lastIndex`
- * from one call to the next.
- */
-// eslint-disable-next-line no-control-regex
-export const UNSHOWN = /[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/**
- * Untrusted text on one line: every LINE_BREAK a space, cleanForDisplay's
- * controls and UNSHOWN's dropped, whitespace collapsed (SMD-2510's rule; `\s`
- * matches none of NEL, FS, GS and RS). snipText, below, cuts it for a
- * reply, and parseJudgement for the row it stores (SMD-2536).
- */
-export function oneLine(text: string): string {
-  return cleanForDisplay(text.split(LINE_BREAK).join(" ")).replace(UNSHOWN, "").replace(/\s+/g, " ").trim();
-}
-
-/**
- * The first `max` code points of `t`, so an emoji or other astral character
- * at the bound is kept or dropped whole, never left as half a surrogate pair.
- * No more UTF-16 units than the bound is no more code points; past it, the
- * walk stops at the bound, not at the end of a whole thought's text.
- */
-export function cutByCodePoint(t: string, max: number): string {
-  if (t.length <= max) return t;
-  let cut = "";
-  let n = 0;
-  for (const c of t) {
-    if (n === max) return cut;
-    cut += c;
-    n++;
-  }
-  return t;
-}
+// The display cleaner lives in one-line.ts, which imports nothing, so the operator GUI's build takes it alone
+// (SMD-4446 PR 3d-1, review pass 2: the GUI's settled parts page kept a hand copy of it). Exported from here as
+// before, for every reader that takes it from this module.
+export { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN };
 
 /**
  * Untrusted text — a thought's, a citation's, a judge's reason — on one line

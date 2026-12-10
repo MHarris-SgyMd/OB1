@@ -5945,7 +5945,8 @@ validity read, preflight's census and the two `--status` lines.
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
-  `server-portable/README.md`). The decision follows (PR 3b).
+  `server-portable/README.md`), which the GUI's Settled parts page reads
+  (PR 3d-1; `dashboard/README.md`). The decision follows (PR 3b).
   - **A quote is printed whole.** The row's run holds the markup and the
     link targets inside it, up to the store's 2,000 characters.
   - **`WAITS` and `--status`.** The listing tells a moved text by hashing

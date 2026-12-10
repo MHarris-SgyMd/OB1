@@ -17,9 +17,22 @@
 }
 
 /* A focused link scrolls clear of the sticky header, which wraps to two or
-   three lines on a phone (review pass 6: links hid behind it). */
+   three lines on a phone (review pass 6: links hid behind it). 12rem since
+   the settled parts' entry (SMD-4446 PR 3d-1, review pass 4), over the 8rem
+   (128px) this was: that page's link to a proposal's row is the GUI's first
+   to a row inside a page. The figures, and whose each is. The fourth code
+   review measured a build of the GUI in headless Chromium: with the entry
+   the header ended at 173px at 375px, for a read key and for a write key
+   (149px without the entry), and at 149px at 768px for a write key (125px
+   without it). The seventh laid a hand copy of this header out under the
+   build's stylesheet, in three engines alike, with stand-ins of its own for
+   the key's name and the views: 173px at 375px (149px without the entry),
+   and at 768px 125px for a read key's and a write key's views, 149px only
+   with Grants and a plugin's page beside them (review pass 7: this gave
+   "149 to 173px at 375 and 768px", and not which session each figure is
+   of). The offset does not follow the header's height (SMD-4786). */
 html {
-	scroll-padding-top: 8rem;
+	scroll-padding-top: 12rem;
 	/* Native controls drawn dark: a <select>'s menu was light grey with near-white text in WebKit (review pass 1). */
 	color-scheme: dark;
 }
@@ -46,5 +59,15 @@ h1, h2, h3 {
 	}
 	.button {
 		@apply px-3 py-2 rounded-lg bg-primary-strong hover:bg-primary text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-light;
+	}
+	/* A line of the settled parts page that prints a text another wrote: a thought's words, a judge's word, reason
+	   and key, a reviewer's name and note, the pass's note. A hanging indent: its lines after the first stand a step
+	   in from the page's own lines. Such a text can put words on a line of their own, by blank glyphs the cleaner
+	   keeps (U+3164, U+2800) or by its direction, and that line would start where a page line starts, in a page
+	   line's size and colour. One owner (SMD-4446 PR 3d-1, review pass 6): the two utilities were typed on the
+	   quote's element alone, and a thought's first words, a judge's reason and a reviewer's note started their later
+	   lines flush. test-parts-page.ts holds the rule and every line that carries it. */
+	.others-text {
+		@apply pl-4 -indent-4;
 	}
 }
