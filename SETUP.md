@@ -452,17 +452,18 @@ cd server-portable
 bun keygen.ts --name household --scope read   # reads everything, changes nothing
 ```
 
-Its line joins the others in `MCP_ACCESS_KEYS` in `deploy/.env` (Step 1),
-and Step 2's `up` runs again so the servers read it: a `restart` keeps the
-environment they started with. Their client connects to `/mcp` with their key. Unless they use this machine,
-that is through a TLS proxy or tunnel, as Step 4 says, since by default
-nothing outside your machine can reach the stack. A key of their own records
-their writes as theirs in the audit, and you can revoke it alone
-(`revoke_agent_key`, Step 1) without touching your own clients.
+Its line joins the others in `MCP_ACCESS_KEYS` in `deploy/.env` ("Configure"
+below), and the `up` of "Bring it up" runs again so the servers read it: a
+`restart` keeps the environment they started with. Their client connects to
+`/mcp` with their key. Unless they use this machine, that is through a TLS
+proxy or tunnel, as "Connect a client" says, since by default nothing outside
+your machine can reach the stack. A key of their own records their writes as
+theirs in the audit, and you can revoke it alone (`revoke_agent_key`, as
+"Configure" says) without touching your own clients.
 
 Classify it `agent` (`SELECT set_agent_kind('household', 'agent');`, as
-Step 1 says), never `operator`. The operator kind is yours. Its writes carry
-the highest trust, and it alone does the owner's acts, among them
+"Configure" says), never `operator`. The operator kind is yours. Its writes
+carry the highest trust, and it alone does the owner's acts, among them
 force-releasing a claim, setting the priority weights or the work-claim cap,
 and resetting a capture stamp.
 
