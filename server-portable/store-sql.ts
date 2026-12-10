@@ -1895,18 +1895,18 @@ export class SqlStore implements ThoughtStore {
    * Null when migration 163's read of a thought's parts can be made, else why not (parts-on.ts's partsUnreadNow).
    * Remembered as waitingUnreadNow remembers: nothing more while "readable" is remembered; where the catalog rules
    * the read out, one small catalog read at each label and no statement sent to fail, with its ERROR line in the
-   * Postgres log (review pass 4: fetch sent one at every call, on a brain before 163 and for a role without the
-   * table).
+   * Postgres log (PR 3c-1's review pass 4: fetch sent one at every call, on a brain before 163 and for a role
+   * without the table; with this cut every page read would have).
    *
-   * Review pass 7: this read "where the read cannot be made … never a statement sent to fail", which is wider than
-   * the memory. While "readable" is remembered the catalog is not asked and the statement goes out, and it can fail
-   * as a function not there or a privilege refused: once for a failure new to the store, which then asks again, and
-   * at each read until the remembered minute ends for the failure it last asked about (settledPartsAmong; review
-   * pass 6). Where the catalog cannot name the cause, that is every read while the state lasts, with one question a
-   * minute. Where it could name the cause by now, it is the rest of that minute: the cause changed under the same
-   * failure (a namesake of other arguments dropped after the function, the table's grant taken after EXECUTE), or an
-   * answer of "readable" reached the store after another read's refusal. The reader gets `settled: null` either
-   * way. test-store-sql [10c] holds the minute.
+   * PR 3c-1's review pass 7: this read "where the read cannot be made … never a statement sent to fail", which is
+   * wider than the memory. While "readable" is remembered the catalog is not asked and the statement goes out, and
+   * it can fail as a function not there or a privilege refused: once for a failure new to the store, which then
+   * asks again, and at each read until the remembered minute ends for the failure it last asked about
+   * (settledPartsAmong; PR 3c-1's review pass 6). Where the catalog cannot name the cause, that is every read while
+   * the state lasts, with one question a minute. Where it could name the cause by now, it is the rest of that
+   * minute: the cause changed under the same failure (a namesake of other arguments dropped after the function, the
+   * table's grant taken after EXECUTE), or an answer of "readable" reached the store after another read's refusal.
+   * The reader gets `settled: null` either way. test-store-sql [10c] holds the minute.
    */
   private async settledUnreadNow(): Promise<PartsUnread | null> {
     if (Date.now() - this.settledReadableAt < WAITING_READABLE_MS) return null;
@@ -1917,23 +1917,23 @@ export class SqlStore implements ThoughtStore {
     return unread;
   }
 
-  async settledPartsAmong(ids: string[], per: number): Promise<PartsRead> {
+  async settledPartsAmong(ids: string[], per: number, words: boolean): Promise<PartsRead> {
     // Migration 163, through the one read of a thought's standing parts (parts-on.ts). Not best-effort here, as
     // supersededAmong is: the label's reader (core/settled.ts) says a failed read as not read, and logs why.
     // The catalog is asked first (settledUnreadNow), and a read it rules out is answered `unread`, with no statement
-    // sent (review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
+    // sent (PR 3c-1's review pass 5: a value; it was an error thrown through the traced store). A statement that fails all the
     // same is thrown. Where its failure may say the catalog's answer has changed, "readable" remembered from before a
     // migration was undone or a grant revoked, the memory is dropped and the next read asks again; any other fault,
-    // a lock's 55P03 among them, leaves it (review pass 5: every failure dropped it). And the same failure drops it
+    // a lock's 55P03 among them, leaves it (PR 3c-1's review pass 5: every failure dropped it). And the same failure drops it
     // once: where the catalog, asked again, still answers "readable", it does not name that failure, and asking at
-    // every read bought the question and the failing statement each time (review pass 6: EXECUTE revoked on the
+    // every read bought the question and the failing statement each time (PR 3c-1's review pass 6: EXECUTE revoked on the
     // function or a helper, a helper gone, a namesake of other arguments).
     const asked = idList(ids);
     if (asked.length === 0) return { unread: null, parts: {} };
     const unread = await this.settledUnreadNow();
     if (unread !== null) return { unread, parts: null };
     try {
-      const parts = await partsOn(this.sql, asked, per);
+      const parts = await partsOn(this.sql, asked, per, words);
       this.settledFailedAs = null;
       return { unread: null, parts };
     } catch (e) {

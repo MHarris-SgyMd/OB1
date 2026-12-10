@@ -1295,7 +1295,7 @@ try {
     const [{ r }] = await sql`SELECT review_settled_part(${id}::uuid, ${decision}, 'made up', ${{ name: "e2e-reviewer", via: "e2e" }}::jsonb) AS r`;
     if ((r as { ok?: boolean }).ok !== true) throw new Error(`not decided: ${JSON.stringify(r)}`);
   };
-  type By = { id: string; title: string; trust: string | null; created_at: string | null; supersededBy: string | null };
+  type By = { id: string; title?: string; trust: string | null; created_at: string | null; supersededBy: string | null };
   type Shown = { id: string; group: string | null; word: string; statement: string; shownBy: string; otherIs: string; by: By; acceptedAt: string | null; editedSince: boolean; shownByInText: boolean };
   type Fetched = { id: string; title: string; text: string; settled?: Shown[] | null; settledMore?: number; settledNote?: string };
   const fetched = async (id: string) => { const r = await result("fetch", { id }); return { raw: r.text, v: JSON.parse(r.text) as Fetched, sc: r.sc as Fetched | undefined }; };
@@ -1318,14 +1318,14 @@ try {
   assert(!("settled" in before.v) && !before.v.title.includes("settled") && mine.v.settled?.length === 2 && !("settledMore" in mine.v) && !("settledNote" in mine.v)
       // Review pass 1: the newer thought is outside text, so its words come under the ingested notice, as its own text does.
       && ship.id === pShip && ship.statement === "we ship the exporter by Friday" && ship.shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday` && ship.word === "implements" && ship.group === "done_or_settled"
-      && ship.otherIs === "newer" && ship.by.id === newer && ship.by.trust === "ingested" && /^\[ingested\] .* - on-thought newer: the exporter shipped on Thursday/.test(ship.by.title) && ship.by.supersededBy === null
+      && ship.otherIs === "newer" && ship.by.id === newer && ship.by.trust === "ingested" && /^\[ingested\] .* - on-thought newer: the exporter shipped on Thursday/.test(ship.by.title ?? "") && ship.by.supersededBy === null
       && typeof ship.acceptedAt === "string" && ship.editedSince === false && ship.shownByInText === true
       && count.id === pCount && count.group === "done_or_settled" && !mine.v.settled.some((p) => p.id === pReview || p.id === pRota),
     `with nothing accepted, fetch carries no part; then the accepted parts of its thought, in the order the text says them and not the order they were recorded in, each with its statement, the words that show it under the ingested notice, its word and group, and the thought they are from, marked as outside text; a pending and a rejected part on no read (${mine.v.settled?.length}: ${ship?.id === pShip}/${count?.id === pCount})`);
   assert(mine.v.title.startsWith("[settled in part: 2] ") && /on-thought older/.test(mine.v.title) && mine.v.text.startsWith("on-thought older: we ship the exporter by Friday")
       && JSON.stringify(mine.sc) === JSON.stringify(mine.v) && mine.raw.split(INGESTED_NOTICE).length === 3
       && theirs.v.settled?.length === 1 && theirs.v.settled[0].id === pBack && theirs.v.settled[0].otherIs === "older" && theirs.v.settled[0].by.id === older && theirs.v.settled[0].by.trust !== "ingested"
-      && !theirs.v.settled[0].by.title.startsWith("[ingested]") && theirs.v.settled[0].group === "no_longer_holds" && /\[settled in part: 1\] /.test(theirs.v.title)
+      && theirs.v.settled[0].by.title?.startsWith("[ingested]") === false && theirs.v.settled[0].group === "no_longer_holds" && /\[settled in part: 1\] /.test(theirs.v.title)
       // The newer thought's own part is shown by the operator's thought: those words come as they are. The notice stands
       // in its reply once, before its own text.
       && theirs.v.settled[0].shownBy === "the rota is Ana's" && theirs.raw.split(INGESTED_NOTICE).length === 2 && theirs.v.text.startsWith(INGESTED_NOTICE),
@@ -1346,7 +1346,7 @@ try {
       // text, so the part's words, its old characters, come unmarked. The mark follows the thought's trust as it is
       // now (SMD-4618 asks whether it should follow the trust the quote was read under).
       && unshown.v.settled?.length === 1 && unshown.v.settled[0].shownByInText === false && unshown.v.settled[0].shownBy === "the exporter shipped on Thursday" && unshown.v.settled[0].by.trust !== "ingested"
-      && !unshown.v.settled[0].by.title.startsWith("[ingested]") && out.v.settled?.[0]?.shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday` && /on-thought newer: the exporter went out early/.test(unshown.v.settled[0].by.title),
+      && unshown.v.settled[0].by.title?.startsWith("[ingested]") !== true && out.v.settled?.[0]?.shownBy === `${INGESTED_NOTICE}\n\nthe exporter shipped on Thursday` && /on-thought newer: the exporter went out early/.test(unshown.v.settled[0].by.title ?? ""),
     `a text edited elsewhere keeps its parts, each saying it has moved since; a statement edited out of its thought is on no read, and the title counts what is left; the words that show a part edited out of the other thought are still given, and said to be no longer in it (${elsewhere.v.settled?.length} → ${out.v.settled?.length}; ${unshown.v.settled?.[0]?.shownByInText})`);
 
   // A brain without the read: fetch goes on, and says the parts were not read. A fetch that faults here is the row's
@@ -1357,7 +1357,7 @@ try {
   try { pre163 = await fetched(older); } catch (e) { pre163Threw = (e as Error).message; }
   finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
   const back = await fetched(older);
-  assert(pre163 !== null && pre163.v.settled === null && pre163.v.title.startsWith("[settled parts not read] ") && (pre163.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and`)
+  assert(pre163 !== null && pre163.v.settled === null && pre163.v.title.startsWith("[settled parts not read] ") && (pre163.v.settledNote ?? "").startsWith(`Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and`)
       && pre163.v.text.startsWith("on-thought older:") && back.v.settled?.length === 1 && !("settledNote" in back.v),
     `on a brain without the read, fetch still answers the thought, its parts null, its title and a note saying they were not read; the file applied, they are read again (${pre163 ? pre163.v.title.slice(0, 40) : `the fetch faulted: ${pre163Threw.slice(0, 120)}`})`);
 
@@ -1383,6 +1383,181 @@ try {
   await sql.close();
 } catch (e) {
   assert(false, `[9c] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
+}
+
+console.log("\n[9d] the search and list pages mark a result that holds an accepted settled part (SMD-4446 PR 3c-2): one line a result, each statement with what settled it and the thought that shows it by its place on the page or its id; the rank, order and scores, the same with the part as without; no word of the other thought on a page, a filtered one included; the ChatGPT-shape search carries none; a brain without the read says the parts were not read, and each page goes on");
+// Review pass 3: the section is a try, as [9c] is, so a reply that does not parse or a row that reads past what a
+// value holds is a failed row here and not the suite's end with no tally. Its body is the block it was.
+try {
+  const sql = new SQL({ url: URL_, max: 1 });
+  const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 7 ? 1 : 0)).join(",")}]`;
+  const seed = async (content: string, daysAgo: number, event?: Record<string, unknown>) => {
+    const id = ((await sql`SELECT upsert_thought(${content}, ${{ metadata: {}, ...(event ? { event } : {}) }}::jsonb, ${vec}::vector) AS r`)[0].r as { id: string }).id;
+    await sql`UPDATE thoughts SET created_at = now() - make_interval(days => ${daysAgo}) WHERE id = ${id}::uuid`;
+    return id;
+  };
+  const KEY = "consolidate:stub+writer@p4d6";
+  const part = async (o: string, n: string, holder: string, statement: string, shown: string, word: string) =>
+    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, ${holder}, ${statement}, ${shown}, ${word}, 'a made-up reason', ${KEY},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${o}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${n}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  const decide = async (id: string, decision: string) => {
+    const [{ r }] = await sql`SELECT review_settled_part(${id}::uuid, ${decision}, 'made up', ${{ name: "e2e-reviewer", via: "e2e" }}::jsonb) AS r`;
+    if ((r as { ok?: boolean }).ok !== true) throw new Error(`not decided: ${JSON.stringify(r)}`);
+  };
+  type Mark = { id: string; group: string | null; word: string | null; otherIs: string; by: { id: string; trust: string | null; supersededBy: string | null }; editedSince: boolean; shownByInText: boolean };
+  type Hit = { id: string; similarity?: number | null; score?: number | null; fused?: number | null; settled?: Mark[] | null; settledMore?: number };
+  const lineOf = (text: string) => text.split("\n").filter((l) => l.includes("⚠ Settled in part:"));
+  // A reply's rows, or none: an error reply has no value, and its row then fails where an unguarded read threw out of
+  // the section with no tally (review pass 1).
+  const rowsOf = (r: { sc?: unknown }, key: "hits" | "thoughts" = "hits"): Hit[] => ((r.sc as Record<string, unknown> | undefined)?.[key] as Hit[] | undefined) ?? [];
+  const TAIL = "— fetch this thought for the words that show each (its first 20 parts)";
+
+  // A pair whose texts share a phrase no other thought holds, so one keyword page and one search hold both. The newer
+  // is outside text. The older says three things; two are settled, recorded out of the order its text says them.
+  const older = await seed("pagemark older zq7: we bill monthly; the cap is 40 seats; the pilot is open", 9);
+  const newer = await seed("pagemark newer zq7: we bill annually now; the cap is 60 seats; the pilot closed", 0, { trust: "ingested" });
+  const pCap = await part(older, newer, "older", "the cap is 40 seats", "the cap is 60 seats", "updates");
+  const pBill = await part(older, newer, "older", "we bill monthly", "we bill annually now", "revises");
+  const pPilot = await part(older, newer, "older", "the pilot is open", "the pilot closed", "resolves");
+
+  // The rank before any part is accepted: the order and each result's scores.
+  const ASK = { query: "\"pagemark\" zq7 billing and seats", limit: 10 };
+  // Review pass 1: under prefer_current too, the path plan_context always takes, and in plan_context's own order;
+  // the default search alone was compared.
+  const ranked = async (extra: Record<string, unknown> = {}) => rowsOf(await result("search_thoughts", { ...ASK, ...extra })).map((h) => ({ id: h.id, similarity: h.similarity, score: h.score, fused: h.fused }));
+  const planned = async () => (((await result("plan_context", { request: "\"pagemark\" zq7 billing and seats", limit: 10 })).sc?.knowledge as { hits?: { id: string }[] } | undefined)?.hits ?? []).map((h) => h.id);
+  const before = await ranked(), beforeCurrent = await ranked({ prefer_current: true }), beforePlan = await planned();
+  const plainSearch = await result("search_thoughts", ASK);
+  // Review pass 2: "no page" is the three pages. The list page lists other sections' thoughts too, so its lines are
+  // read for this pair's statements.
+  const ofPair = (text: string) => lineOf(text).filter((l) => l.includes("we bill monthly") || l.includes("the cap is 40 seats"));
+  const plainKeyword = await result("search_thoughts_keyword", { query: "zq7" }), plainList = await result("list_thoughts", { limit: 50 });
+  await decide(pCap, "accept"); await decide(pBill, "accept"); await decide(pPilot, "reject");
+  const after = await ranked(), afterCurrent = await ranked({ prefer_current: true }), afterPlan = await planned();
+  assert(before.length >= 2 && before.some((h) => h.id === older) && before.some((h) => h.id === newer) && JSON.stringify(after) === JSON.stringify(before) && lineOf(plainSearch.text).length === 0 && lineOf(plainKeyword.text).length === 0 && ofPair(plainList.text).length === 0
+      && beforeCurrent.some((h) => h.id === older) && JSON.stringify(afterCurrent) === JSON.stringify(beforeCurrent) && beforePlan.includes(older) && afterPlan.join() === beforePlan.join(),
+    `a search ranks as it did once a result holds accepted parts: the same results in the same order with the same scores, by default, under prefer_current and in plan_context's order; and with none accepted no page prints a line (${before.length} results; ${JSON.stringify(after) === JSON.stringify(before)}/${JSON.stringify(afterCurrent) === JSON.stringify(beforeCurrent)}/${afterPlan.join() === beforePlan.join()})`);
+
+  // search_thoughts: one line on the result that holds the parts, in its text's order, the thought that shows them
+  // named by its place on the page; the value carries the parts' ids and flags and no statement.
+  const st = await result("search_thoughts", ASK);
+  const stHits = rowsOf(st);
+  const place = (hits: Hit[], id: string) => hits.findIndex((h) => h.id === id) + 1;
+  const mine = stHits.find((h) => h.id === older);
+  assert(lineOf(st.text).length === 1 && lineOf(st.text)[0] === `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result ${place(stHits, newer)}; «the cap is 40 seats» is done or settled, shown by Result ${place(stHits, newer)} ${TAIL}`
+      && mine?.settled?.length === 2 && mine.settled[0].id === pBill && mine.settled[0].group === "no_longer_holds" && mine.settled[0].word === "revises" && mine.settled[0].otherIs === "newer" && mine.settled[0].by.id === newer
+      && mine.settled[0].by.trust === "ingested" && mine.settled[1].id === pCap && mine.settledMore === 0 && stHits.find((h) => h.id === newer)?.settled?.length === 0
+      && !/we bill monthly|cap is 40/.test(JSON.stringify(stHits)) && !st.text.includes("could not be read"),
+    `search_thoughts prints one line on the result that holds the accepted parts, in the order its text says them, the thought that shows them named by its place on the page; a rejected part is on no line; the value carries each part's id, group, word and the other thought's id and trust, and no statement (${lineOf(st.text)[0]?.slice(0, 80)})`);
+
+  // plan_context's knowledge hits are search_thoughts' hits, read and printed by the same code: they carry the mark.
+  const plan = await result("plan_context", { request: "\"pagemark\" zq7 billing and seats", limit: 10 });
+  // Its value is lean (SMD-4191): per hit, how many of each label it holds.
+  const planHits = (plan.sc?.knowledge as { hits?: { id: string; settled?: number | null; relations?: number | null }[] } | undefined)?.hits ?? [];
+  // Held to the reply's budget (review pass 1): the first part in its text's order on the line, the other counted.
+  assert(!plan.isError && lineOf(plan.text).length === 1 && /«we bill monthly» no longer holds, shown by Result \d+; and 1 more — fetch this thought for the words that show each/.test(lineOf(plan.text)[0]) && !lineOf(plan.text)[0].includes("the cap is 40 seats")
+      && planHits.find((h) => h.id === older)?.settled === 2 && planHits.find((h) => h.id === newer)?.settled === 0,
+    `plan_context's knowledge section prints the line on the result that holds the parts, held to its budget: the first part and how many more; and its value counts them, two on that result and none on the other (${lineOf(plan.text)[0]?.slice(0, 70)}; ${planHits.length} hits)`);
+
+  // The keyword page and the list page print the same line, each naming the other result as that page does.
+  const kw = await result("search_thoughts_keyword", { query: "zq7" });
+  const kwHits = rowsOf(kw);
+  const ls = await result("list_thoughts", { limit: 50 });
+  const lsHits = rowsOf(ls, "thoughts");
+  const lsLine = lineOf(ls.text).find((l) => l.includes("we bill monthly")) ?? "";
+  // Review pass 2: each line whole. A place matched by its first digits passed item 10 to 19 for item 1.
+  assert(lineOf(kw.text).length === 1 && lineOf(kw.text)[0] === `⚠ Settled in part: «we bill monthly» no longer holds, shown by Result ${place(kwHits, newer)}; «the cap is 40 seats» is done or settled, shown by Result ${place(kwHits, newer)} ${TAIL}`
+      && kwHits.find((h) => h.id === older)?.settled?.length === 2
+      && lsLine === `   ⚠ Settled in part: «we bill monthly» no longer holds, shown by item ${place(lsHits, newer)}; «the cap is 40 seats» is done or settled, shown by item ${place(lsHits, newer)} ${TAIL}` && lsHits.find((h) => h.id === older)?.settled?.[0]?.id === pBill,
+    `the keyword page and the list page print the line too, each naming the other result as that page names one, and their values carry the parts (${lineOf(kw.text)[0]?.slice(0, 60)} | ${lsLine.trim().slice(0, 60)})`);
+
+  // A page whose trust floor leaves out the thought that shows a part: the line names that thought by its id, and
+  // no word of it is in the reply. A pair of its own: the holder is outside text, which a floor of `ingested`
+  // keeps, and the thought that shows its part carries no trust, which that floor leaves out. The ChatGPT-shape
+  // search carries no part.
+  const kept = await seed("filtermark older zq8: the rota is with Ana", 5, { trust: "ingested" });
+  const left = await seed("filtermark newer zq8: the rota went to Cy on Monday", 0);
+  await decide(await part(kept, left, "older", "the rota is with Ana", "the rota went to Cy on Monday", "revises"), "accept");
+  const filtered = await result("search_thoughts_keyword", { query: "zq8", min_trust: "ingested" });
+  const compat = await result("search", { query: "pagemark zq7" });
+  // A reply that is no JSON, or carries no results, fails the row below and not the suite (review pass 2).
+  const compatResults = ((): Record<string, unknown>[] => { try { const v = JSON.parse(compat.text) as { results?: unknown }; return Array.isArray(v.results) ? v.results as Record<string, unknown>[] : []; } catch { return []; } })();
+  const fHits = rowsOf(filtered);
+  assert(fHits.length === 1 && fHits[0].id === kept && lineOf(filtered.text).length === 1
+      && lineOf(filtered.text)[0] === `⚠ Settled in part: «the rota is with Ana» no longer holds, shown by ID ${left} ${TAIL}`
+      && !/went to Cy|on Monday|filtermark newer/.test(filtered.text) && fHits[0].settled?.[0]?.by.id === left && fHits[0].settled?.[0]?.by.trust === null
+      // The ChatGPT-shape search returns the thought that holds the parts, and carries none (review pass 1: the check
+      // passed if that search did not return it).
+      // …in no form: no field, no line, and no title mark as fetch's (review pass 2: a `[settled in part: 2]` title passed).
+      && compatResults.some((r) => r.id === older) && compatResults.every((r) => !("settled" in r) && !("settledMore" in r)) && !/settled in part|\[settled/i.test(compat.text),
+    `on a page whose trust floor leaves out the thought that shows a part, the line names that thought by ID and its id and the reply carries no word of it; the ChatGPT-shape search returns the thought that holds parts and carries none (${lineOf(filtered.text)[0]?.slice(0, 70)})`);
+
+  // A thought four accepted parts stand on (review pass 1: no row held that a fetch asks for more than a page). A
+  // page shows three in its text's order and counts one more; a fetch shows the four, each with the other thought's
+  // words and its title, and counts none.
+  const many = await seed("manymark older zq9: alpha is red; beta is blue; gamma is green; delta is grey", 7);
+  const manyBy = await seed("manymark newer zq9: alpha went white; beta went black; gamma went gold; delta went pink", 0);
+  for (const [was, now] of [["delta is grey", "delta went pink"], ["beta is blue", "beta went black"], ["alpha is red", "alpha went white"], ["gamma is green", "gamma went gold"]])
+    await decide(await part(many, manyBy, "older", was, now, "updates"), "accept");
+  const manyPage = await result("search_thoughts_keyword", { query: "zq9" });
+  const manyRow = rowsOf(manyPage).find((h) => h.id === many);
+  const manyFetch = await result("fetch", { id: many });
+  const manyValue = (manyFetch.isError ? {} : JSON.parse(manyFetch.text)) as { settled?: { statement: string; shownBy?: string; by: { title?: string } }[] | null; settledMore?: number; title?: string };
+  assert(lineOf(manyPage.text).length === 1 && lineOf(manyPage.text)[0].includes(`«alpha is red» is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; «beta is blue» is done or settled`) && lineOf(manyPage.text)[0].includes(`«gamma is green» is done or settled, shown by Result ${place(rowsOf(manyPage), manyBy)}; and 1 more ${TAIL}`)
+      && !lineOf(manyPage.text)[0].includes("delta") && manyRow?.settled?.length === 3 && manyRow.settledMore === 1
+      && manyValue.settled?.length === 4 && !("settledMore" in manyValue) && manyValue.settled.map((p) => p.statement).join("; ") === "alpha is red; beta is blue; gamma is green; delta is grey"
+      && manyValue.settled.every((p) => typeof p.shownBy === "string" && p.shownBy.includes(" went ") && /manymark newer zq9/.test(p.by.title ?? "")) && String(manyValue.title).startsWith("[settled in part: 4] "),
+    `a thought four parts stand on: a page shows the first three in its text's order and counts one more, with none of the other thought's words; a fetch shows the four, each with the words that show it and that thought's title, and counts none left (${manyRow?.settled?.length} + ${manyRow?.settledMore}; ${manyValue.settled?.length})`);
+
+  // A statement edited out of its thought leaves the line; the one still said stays.
+  await sql`SELECT update_thought(${older}::uuid, ${"pagemark older zq7: we bill by the quarter; the cap is 40 seats; the pilot is open"}, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, NULL::jsonb, NULL::text)`;
+  const edited = await result("search_thoughts_keyword", { query: "zq7" });
+  // Review pass 2: "no page's line" is the three pages.
+  const editedSearch = await result("search_thoughts", ASK), editedList = await result("list_thoughts", { limit: 50 });
+  const EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
+  // Review pass 1: the line itself says the thought has moved, and the reply keys the mark once (the value alone said it).
+  assert(lineOf(edited.text).length === 1 && !lineOf(edited.text)[0].includes("we bill monthly") && ![editedSearch, editedList].some((r) => lineOf(r.text).some((l) => l.includes("we bill monthly")))
+      && [editedSearch, editedList].every((r) => lineOf(r.text).some((l) => l.includes("«the cap is 40 seats» is done or settled")))
+      // (Review pass 7: with its statement, before the thought that shows the part: the mark is of this result's text.)
+      && lineOf(edited.text)[0].includes(`«the cap is 40 seats» is done or settled (edited since judged), shown by Result ${place(rowsOf(edited), newer)} ${TAIL}`)
+      && edited.text.split(EDITED_KEY).length === 2 && !kw.text.includes(EDITED_KEY)
+      && rowsOf(edited).find((h) => h.id === older)?.settled?.length === 1 && rowsOf(edited).find((h) => h.id === older)?.settled?.[0]?.editedSince === true,
+    "a statement edited out of its thought is on no page's line; the part still said stays, and its line says its thought was edited since it was judged, the reply keying that mark once");
+
+  // A brain without the read: each page goes on, and says once that the parts were not read. A page or a fetch that
+  // faults here is the row's failure, not the suite's end, and the file is applied again whatever happened (review
+  // pass 1: a faulted reply threw out of the row, with no tally and the read left dropped, as [9c]'s did).
+  await sql`DROP FUNCTION settled_parts_on(uuid[], int)`;
+  const NOTE = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration ${readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f))?.slice(0, 3)} and a server role without SELECT on settled_parts are the two usual lasting causes).`;
+  let unreadSays = false, unreadFault = "", unreadNot: string[] = [];
+  try {
+    const unread = [await result("search_thoughts", ASK), await result("search_thoughts_keyword", { query: "zq7" }), await result("list_thoughts", { limit: 50 }),
+      await result("plan_context", { request: "\"pagemark\" zq7 billing and seats", limit: 10 })];
+    const fetchedStill = JSON.parse((await result("fetch", { id: older })).text) as { settled?: unknown; title: string };
+    // Each page's value, the keyword page's among them (review pass 1: it was not read), and rows to read it of.
+    // Each condition by name, so a failure says which (review pass 2: one boolean stood for all of them).
+    const checks: [string, boolean][] = [
+      ["a page faulted", unread.every((r) => !r.isError)],
+      ["a page did not say once that the parts were not read", unread.every((r) => r.text.split(NOTE).length === 2)],
+      ["a page printed a line", unread.every((r) => lineOf(r.text).length === 0)],
+      ["search_thoughts' value is not null", rowsOf(unread[0]).length > 0 && rowsOf(unread[0]).every((h) => h.settled === null)],
+      ["the keyword page's value is not null", rowsOf(unread[1]).length > 0 && rowsOf(unread[1]).every((h) => h.settled === null)],
+      ["the list page's value is not null", rowsOf(unread[2], "thoughts").length > 0 && rowsOf(unread[2], "thoughts").every((h) => h.settled === null)],
+      ["plan_context's value is not null", (((unread[3].sc?.knowledge as { hits?: { settled: unknown }[] } | undefined)?.hits) ?? [{ settled: "no hits" }]).every((h) => h.settled === null)],
+      ["fetch's value is not null", fetchedStill.settled === null],
+    ];
+    unreadNot = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    unreadSays = unreadNot.length === 0;
+  } catch (e) { unreadFault = (e as Error).message.slice(0, 120); }
+  finally { await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_on_thoughts\.sql$/.test(f) }); }
+  const readAgain = await result("search_thoughts_keyword", { query: "zq7" });
+  assert(unreadSays && lineOf(readAgain.text).length === 1,
+    `on a brain without the read each page still answers, plan_context's knowledge among them, says once that the parts were not read and prints no line, its value carrying null; the file applied, the line is back${unreadFault ? ` (a read faulted: ${unreadFault})` : ""}${unreadNot.length ? ` (${unreadNot.join("; ")})` : ""}`);
+
+  await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid, ${kept}::uuid, ${left}::uuid, ${many}::uuid, ${manyBy}::uuid)`;
+  await sql.close();
+} catch (e) {
+  assert(false, `[9d] ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
 }
 
 // ── The opt-in query log (034, SMD-1295), through the real handlers ──────────

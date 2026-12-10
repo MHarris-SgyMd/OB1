@@ -19,7 +19,7 @@
 
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
-import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, UNSHOWN } from "./consolidate.ts";
+import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, snipText, UNSHOWN } from "./consolidate.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
 import { visibleIn } from "./one-line.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
@@ -51,12 +51,14 @@ import type { SubjectRepoSet, SubjectRepoSetCode, ThreadResult, ThreadShown } fr
 import { subjectKeyValid } from "./subject.ts";
 import { subjectRepoValid } from "./subject-repo.ts";
 import type { RelationShown, RelationsResult } from "./core/relations.ts";
+import type { SettledMark } from "./core/settled.ts";
+import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
-import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, sideQuote, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
+import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
 import { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } from "./store.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
@@ -82,6 +84,8 @@ function render<T extends object>(o: Outcome<T>, value: (v: T) => string, refusa
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** An id as a core writes one, Postgres's text of a uuid: lower case alone. A reader that looks an id up as written asks this. */
+const UUID_AS_SENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** store.ts's isoTimestamp forms: toISOString (an extended year included) and Postgres's infinities. */
 const TIME = /^(?:[+-]?\d{4,6}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?|-?infinity)$/;
 /** An enum word or code: one token, no space, no punctuation a sentence needs. */
@@ -285,6 +289,92 @@ const relationsField = (relations: readonly RelationShown[] | null | undefined) 
   Array.isArray(relations) ? relations.map((r) => ({ id: r.id, relation: r.relation, otherIs: r.otherIs, other: { id: r.other.id, trust: r.other.trust, created_at: r.other.created_at, supersededBy: r.other.supersededBy }, confidence: r.confidence, judgedAt: r.judgedAt, stale: r.stale })) : null;
 const relationsFields = (h: { relations?: readonly RelationShown[] | null; relationsMore?: number }) =>
   ({ relations: relationsField(h.relations), relationsMore: h.relationsMore ?? 0 });
+/**
+ * A part as a page reads one off the wire: everything its line, its marks and the notes read of it. Its statement a
+ * text, its two flags booleans, and the thought that shows it an object with an id for its id and, for the thought
+ * superseding it, an id or none. Review pass 4: a part was taken on its statement and its `by` alone. The line read
+ * the flags by truth and printed the ids as they came, so a part of another core's shape printed a mark it does not
+ * have ("its text no longer holds the words", for a part with no such flag), "shown by ID undefined" with no note,
+ * or threw for the whole page; the note and the value read the same flags by `=== true` and disagreed with the line.
+ */
+const isSettledMark = (p: unknown): p is SettledMark => {
+  const m = p as { id?: unknown; statement?: unknown; otherIs?: unknown; acceptedAt?: unknown; editedSince?: unknown; shownByInText?: unknown; by?: unknown } | null;
+  if (typeof m !== "object" || m === null || typeof m.statement !== "string" || typeof m.editedSince !== "boolean" || typeof m.shownByInText !== "boolean") return false;
+  const by = m.by as { id?: unknown; supersededBy?: unknown; trust?: unknown; created_at?: unknown } | null | undefined;
+  // Review pass 5: each id is asked to be an id. A text was enough, and the line prints both as they come: an id
+  // of another core's shape that held a line break began lines of its own in the reply, and an empty one printed
+  // "shown by ID " with no note, while the value's guard gave null for the same field.
+  // Review pass 6: an id as the core writes one, in lower case. The pattern took capitals, and the line looks an id
+  // up as written, so a showing thought that is Result 2 was named by its id, and one this very result supersedes
+  // read as superseded by an id.
+  const id = (v: unknown): v is string => typeof v === "string" && UUID_AS_SENT.test(v);
+  if (typeof by !== "object" || by === null || !id(by.id) || !(by.supersededBy == null || id(by.supersededBy))) return false;
+  // …and the half the value gives without the line reading it: the part's own id, which of the pair the showing
+  // thought is, and the two times and the trust as texts or none. They rode into the value as sent, where the reply's
+  // guard holds a text by its key's name and lets a number or an object through (a part's `id: 5`; `otherIs` of a
+  // third word).
+  const textOrNone = (v: unknown) => v == null || typeof v === "string";
+  return id(m.id) && (m.otherIs === "older" || m.otherIs === "newer") && textOrNone(m.acceptedAt) && textOrNone(by.created_at) && textOrNone(by.trust);
+};
+/**
+ * How many more parts stand than a result shows, as the reply reads it: a whole number from none up, and none where
+ * the core sent no count. Anything else is null, and the result's parts are then not read (review pass 4: the count
+ * was printed as it came, and one that was no number threw or joined itself to the line as text).
+ */
+const settledMoreRead = (more: unknown): number | null => (more === undefined ? 0 : typeof more === "number" && Number.isSafeInteger(more) && more >= 0 ? more : null);
+/** What settledRead gives where a result's parts are read: the parts, and the count of the rest. */
+type SettledReading = { parts: readonly SettledMark[]; more: number };
+/**
+ * A result's `settled` as the reply reads it, for its line, its notes and its value alike: the parts, where every one
+ * is a part (isSettledMark) and the count of the rest is a count; undefined where the core sent no field, an older
+ * one; else null, not read. Review pass 2 took "an array or nothing", which an array holding anything else passed:
+ * `[null]`, a part with no `by` or a statement that is no text threw in the line, in its marks and in the value, and
+ * the whole page failed for every result on it. And a value that was neither array nor null printed no note while
+ * the value said null (review pass 3; a core of this version sends none of these).
+ *
+ * Review pass 5: one reading, which each reader makes from the result by this function. The line, the notes and the
+ * value were each given the two fields apart, and the line was given the count with a null already made 0: for a
+ * count of null one reply printed the line, said the parts could not be read, and gave null in its value.
+ * plan_context's value counted the field as it came and read neither: 1 of a list holding a null, 3.5 of a count
+ * of 2.5, beside a text that said not read. The count of the rest rides the reading, so no reader takes it twice.
+ *
+ * Review pass 6: a count beside no part is not read. `settled: []` with `settledMore: 2` was read as no part and two
+ * more: the line printed nothing and no note was said, while the value and plan_context's count said two. A core of
+ * this build sends a count of the rest only beside the parts it shows. The rule binds plan_context's budget too,
+ * which keeps one part a hit (core/plan.ts's HIT_LABELS.settled, which test-server [37] pins). A budget that kept
+ * none would send `settled: []` beside the count of what it left out, from a core of this very build, and this rule
+ * would answer it with the note for a core of another build: a change of that budget changes this rule with it.
+ */
+const settledRead = (h: { settled?: unknown; settledMore?: unknown }): SettledReading | null | undefined => {
+  if (h.settled === undefined) return undefined;
+  const more = settledMoreRead(h.settledMore);
+  return Array.isArray(h.settled) && h.settled.every(isSettledMark) && more !== null && !(h.settled.length === 0 && more > 0) ? { parts: h.settled, more } : null;
+};
+/**
+ * A result's settled parts as a typed field (SMD-4446 PR 3c-2): each part's id, group and word, which of its pair the
+ * thought that shows it is, that thought's id, trust, time and superseding thought, when the part was accepted and
+ * its two flags. No statement and no word of either thought: the statement rides the reply's text. A group or a
+ * word this server does not know is not given. Null when the parts were not read, and from a REST core older than
+ * this MCP server.
+ */
+const settledFields = (h: { settled?: unknown; settledMore?: unknown }) => {
+  const read = settledRead(h);
+  // The count of the rest is the reading's: none beside parts that were not read (review pass 5: it was read apart,
+  // so a result whose parts were refused still carried the count the core sent).
+  return {
+    settled: read ? read.parts.map((p) => ({ id: p.id, group: partGroupOf(p.group), word: oneOf(PART_WORDS, p.word), otherIs: p.otherIs,
+      by: { id: p.by.id, trust: oneOf(TRUST, p.by.trust), created_at: p.by.created_at, supersededBy: p.by.supersededBy }, acceptedAt: p.acceptedAt, editedSince: p.editedSince, shownByInText: p.shownByInText })) : null,
+    settledMore: read ? read.more : 0,
+  };
+};
+/**
+ * How many accepted parts stand on a result, the ones shown and the rest, by the same reading: null where they were
+ * not read, and from a core that sends none. plan_context's lean value says this (review pass 5).
+ */
+const settledCount = (h: { settled?: unknown; settledMore?: unknown }): number | null => {
+  const read = settledRead(h);
+  return read ? read.parts.length + read.more : null;
+};
 
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets and its claims; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
@@ -308,18 +398,18 @@ function safeHit(h: SearchHit) {
     // null when the hit's tickets were not checked — and from a REST core older than this MCP server.
     trust: trustOf(h.metadata), moved: Array.isArray(h.moved) ? movedField(h.moved) : null, movedNotRead: h.movedNotRead ?? 0,
     ...claimedFields(h), ...relationsFields(h),
-    ...priorityFields(h),
+    ...priorityFields(h), ...settledFields(h),
   };
 }
 /** search_thoughts_keyword: the page's place in the whole match set, and per hit its id, date, occurrence count, trust and claims. */
 const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
   offset: v.offset, total: v.total,
-  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h) })),
+  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
   ...unreviewedReadField(f),
 });
 /** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust and its claims; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
@@ -365,21 +455,12 @@ const safeChanges: Safe<ChangesResult> = (v) => ({
 });
 
 /**
- * Untrusted text — a thought's, a citation's, a judge's reason — on one line
- * of a reply: the same cleaner the CLI renders through
- * (server-portable/consolidate.ts), whitespace collapsed, cut with an ellipsis
- * past `max` characters. One spelling for every place a reply quotes a thought.
- * Every break fenceText splits on is a space here, NEL and FS/GS/RS among them
- * (`\s` matches none of the four), and what fenceText drops from a line is
- * dropped (SMD-2510).
+ * snipText, a reply's one-line cut of untrusted text, lives beside oneLine and cutByCodePoint in consolidate.ts
+ * since SMD-4446 PR 3c-2's review pass 5, so the core cuts a statement by it without importing this file:
+ * core/plan.ts kept a copy of its three steps, which review passes 2, 3 and 4 each mended to match. Exported from
+ * here as before, for the readers that take it from this file.
  */
-export function snipText(text: string, max: number): string {
-  // oneLine and cutByCodePoint live beside cleanForDisplay, where
-  // parseJudgement cleans the reason it stores by the same rule (SMD-2536).
-  const t = oneLine(text);
-  const cut = cutByCodePoint(t, max);
-  return cut === t ? t : cut + "…";
-}
+export { snipText };
 
 /** Where a metadata value is cut (SMD-2510): a type is a word, a topic or a person a name, an action item a sentence. */
 const TYPE_MAX = 40;
@@ -576,6 +657,12 @@ export function stoodSide(p: { status: string; supersedingId: string | null; old
  */
 const ownMarks = (s: string): string => s.replace(/«/g, "‹").replace(/»/g, "›");
 /**
+ * A thought's words as a quote on a line: read as one line and cut to `max` (snipText), their own guillemets shown
+ * as single ones, then set between « and ». One owner for the three steps, for the listing's block and a page's
+ * settled line (PR 3c-2's review pass 2: the line retyped the block's expression, once before it had the swap).
+ */
+const inGuillemets = (text: string, max: number): string => `«${ownMarks(snipText(text, max))}»`;
+/**
  * How much of a part's quote a block prints: all of it. The store keeps a statement, and the words that show it, to
  * 2,000 characters each (migration 151), and the run the pass records holds the markup and the link targets inside
  * it, so it can be several times the quote a model typed (review pass 2: the block cut a quote at the 400 code points
@@ -600,7 +687,7 @@ const PART_QUOTE_MAX = 2000;
  * thought's own text, and one that read "no longer in its text: " printed the very line a gone quote prints.
  */
 export function partQuoteText(q: PartQuote): string {
-  const words = `«${ownMarks(snipText(q.text, PART_QUOTE_MAX))}»`;
+  const words = inGuillemets(q.text, PART_QUOTE_MAX);
   if (q.before === null || q.after === null) return q.inText ? `in other capitals or spacing than the part recorded: ${words}` : `no longer in its text: ${words}`;
   const before = ownMarks(oneLine(`${q.before}x`).slice(0, -1)), after = ownMarks(oneLine(`x${q.after}`).slice(1));
   return `in its text: ${q.moreBefore ? "…" : ""}${before}${words}${after}${q.moreAfter ? "…" : ""}`;
@@ -735,7 +822,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     // The status on one line and cut, and the group's words by the words' own keys (review pass 2 of PR 3a-2, which
     // hands this block a value off the wire: a status holding a line break started a line of its own, and a group
     // named as a property every object has printed that property).
-    `${indent}${n}. [${snipText(String(p.status), 20)}${decided && p.reviewedAt ? ` ${day(p.reviewedAt)}` : ""}] ${Object.hasOwn(PART_GROUP_WORDS, p.group) ? PART_GROUP_WORDS[p.group] : snipText(String(p.group), 40)} (the writer's word: ${snipText(p.word, 40)})`,
+    `${indent}${n}. [${snipText(String(p.status), 20)}${decided && p.reviewedAt ? ` ${day(p.reviewedAt)}` : ""}] ${partGroupOf(p.group) ? PART_GROUP_WORDS[p.group] : snipText(String(p.group), 40)} (the writer's word: ${snipText(p.word, 40)})`,
     ...(reason ? [`${indent}   ${reasonLabel(p)}: ${reason}`] : []),
     ...side("older"),
     ...side("newer"),
@@ -1031,6 +1118,12 @@ function hitBlocks(data: readonly SearchHit[], literal: string | null): string[]
       // SMD-1724: outside text says so, in the block, before the text.
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
+      // SMD-4446 PR 3c-2: the accepted parts that stand on it, each named with the thought that shows
+      // it by its place on the page or its id: a label, so the rank above is unchanged. After who wrote the text and
+      // the notice, where the keyword and list pages print it: the line quotes the result's own text (review pass 1:
+      // it stood above both, so an outside text's words came before the notice that they are outside text).
+      const settled = settledWords(t, onPage);
+      if (settled) parts.push(`⚠ Settled in part: ${settled}`);
       if (t.matchedNeedles.length) parts.push(`Contains: ${t.matchedNeedles.join(", ")}`);
       // SMD-2510: each metadata value on its one line, as the text is fenced.
       const topics = metaList(m.topics, TAG_MAX), people = metaList(m.people, TAG_MAX), actions = metaList(m.action_items, ACTION_MAX);
@@ -1109,6 +1202,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     notes.push(...unreviewedNotes(marks));
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
+    notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
     // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
@@ -1168,6 +1262,9 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       if (by) parts.push(by);
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
+      // SMD-4446 PR 3c-2: the accepted parts that stand on it, the line search_thoughts prints.
+      const settled = settledWords(t, onPage);
+      if (settled) parts.push(`⚠ Settled in part: ${settled}`);
       // SMD-3599: who holds a ticket it names, the line search_thoughts prints.
       const held = claimedWords(t.claimed, t.claimedMore ?? 0, t.claimedNotRead ?? 0);
       if (held) parts.push(`⚠ Claimed: ${held}`);
@@ -1191,7 +1288,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
         ? ` Call again with offset=${offset + data.length} for the next page.`
         : "";
 
-    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
+    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
   }, (r) => searchRefusal(r), safeKeyword(marks));
 }
 
@@ -1214,7 +1311,9 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         const prio = priorityWords(t.priority, t.priorityMore ?? 0, t.priorityNotRead ?? 0, false, t.unreviewedUnchecked?.length ?? 0);
         // SMD-2726: its judged relations, after the claims.
         const related = relationsWords(t.relations, t.relationsMore ?? 0, t.id, onPage);
-        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
+        // SMD-4446 PR 3c-2: the accepted parts that stand on it, after the superseded mark.
+        const settled = settledWords(t, onPage);
+        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
         // is — the content-then-ID adjacency stays, which this repo's own
         // e2e suite ([8]) matched on and a client may too.
@@ -1237,7 +1336,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
@@ -1280,6 +1379,82 @@ function relationsWords(relations: readonly RelationShown[] | null | undefined, 
 }
 /** Relations not read are said, not left to read as none (as the claims are). */
 const RELATIONS_UNREAD = "Judged relations could not be read: a result without a `↔ Relations` line may still have some.";
+/**
+ * Where the cause of a failed read of the parts is, for a page's note and fetch's alike (review pass 4: the page's
+ * named no cause, where fetch's does and the claims' and the priorities' page notes do). The value carries none, and
+ * the log says a reason once until a read succeeds, so the line may be an earlier read's.
+ */
+const SETTLED_UNREAD_WHY = "The server's log says why, in a line it writes once for each reason until a read succeeds, twenty reasons at most, so the line may be from an earlier read (a brain before migration 163 and a server role without SELECT on settled_parts are the two usual lasting causes).";
+/**
+ * The page's note where the settled parts were not read (SMD-4446 PR 3c-2). "A settled statement", and not one "a
+ * later record settled": a part can stand on the newer thought of a pair, shown by the older (review pass 4).
+ */
+const SETTLED_UNREAD = `Settled parts could not be read: a result without a \`⚠ Settled in part\` line may still hold a settled statement. ${SETTLED_UNREAD_WHY}`;
+/**
+ * The page's note where the core sent a result's parts and this server could not read them: a part or a count of a
+ * form it does not know, which is a REST core of another build. Review pass 5: such a value got the note above, which
+ * sends the reader to the server's log and names two causes in the database. Neither is the cause, and no log has a
+ * line: the core read the parts, and this server writes nothing when it refuses a value.
+ */
+const SETTLED_UNFIT = "Settled parts were sent in a form this server does not read: a result without a `⚠ Settled in part` line may still hold a settled statement. That is a REST core and an MCP server of different builds; no log has a line for it.";
+/** How many characters of a statement a page's settled line quotes; fetch gives it whole. */
+const SETTLED_QUOTE = 160;
+/** What settled a statement, by its group, as a page's line says it; a group this server does not know is said settled. */
+const SETTLED_SAID: Record<PartGroup, string> = { no_longer_holds: PART_GROUP_WORDS.no_longer_holds, done_or_settled: `is ${PART_GROUP_WORDS.done_or_settled}` };
+/** What a part marked edited since judged means, once a reply that shows one, as the relations' key is said. */
+const SETTLED_EDITED_KEY = "A settled part marked edited since judged stands on a text that has changed since the part was judged: the statement is still in it — read the thought before relying on the mark.";
+/**
+ * A page's notes about settled parts, in the order every page says them: that the core did not read some, that this
+ * server could not read what the core sent (review pass 5), and what a part marked edited since judged means, each
+ * once a reply. One definition for the four pages (review pass 2: each typed both conditions, and plan_context's
+ * copy of the second was held by no row).
+ */
+const settledNotes = (data: readonly { settled?: unknown; settledMore?: unknown }[]): string[] => {
+  const reads = data.map((t) => ({ sent: t.settled, read: settledRead(t) }));
+  return [reads.some((r) => r.read === null && r.sent === null) ? SETTLED_UNREAD : "",
+    reads.some((r) => r.read === null && r.sent !== null) ? SETTLED_UNFIT : "",
+    reads.some((r) => r.read?.parts.some((p) => p.editedSince)) ? SETTLED_EDITED_KEY : ""].filter(Boolean);
+};
+/**
+ * A part's marks on a page's line, as a relation's are said (review pass 1: the line said neither of the first two,
+ * which the core reads), each beside the thought it is of. Review pass 7: the three stood in one bracket after the
+ * thought that shows the part, where the first, which is of the result's own text, read as that thought's edit: in
+ * the listing's blocks the same words mark the thought just named.
+ *
+ * The result's own mark, which stands with its statement: its text edited since the part was judged.
+ */
+const settledOwnMark = (p: { editedSince: boolean }): string => (p.editedSince ? "edited since judged" : "");
+/**
+ * The marks of the thought that shows a part, which stand after that thought: it is superseded, by this result or by
+ * another named by its place on the page, else its id; and its text no longer holds the words that showed the part.
+ */
+const settledByMarks = (p: SettledMark, self: string, onPage: ReadonlyMap<string, string>): string =>
+  [p.by.supersededBy == null ? "" : p.by.supersededBy === self ? "that thought superseded by this one" : `that thought superseded by ${onPage.get(p.by.supersededBy) ?? `ID ${p.by.supersededBy}`}`,
+    p.shownByInText ? "" : "its text no longer holds the words that showed it"].filter(Boolean).join("; ");
+/**
+ * A result's settled parts in words (SMD-4446 PR 3c-2): each part's statement, which is the result's own text,
+ * between « and » on the line (snipText reads it as one line and cuts it, and the text's own guillemets are shown as
+ * single ones, as the listing shows them: review pass 1, a statement's own mark closed the quote and forged a second
+ * part); what settled it by its group, with the result's own mark; the thought that shows it, named by its place on
+ * the page, else `ID` and its id, as the relations line names one, with that thought's marks. Never that thought's
+ * words or title: a label must not carry outside text into a read filtered to keep it out (SMD-2726, review pass 1).
+ * A slot a part, not a statement: a statement several thoughts each show settled is quoted once for each (SMD-4619).
+ * Then how many more stand, and where the words that show each are read: a fetch of this thought, to fetch's first
+ * PARTS_ON_FETCH. Empty with none, or when they were not read (the page's note says that).
+ */
+function settledWords(h: { id: string; settled?: unknown; settledMore?: unknown }, onPage: ReadonlyMap<string, string>): string {
+  // The parts as the value's half reads them, or nothing (settledRead; review pass 2: any value that was no array
+  // threw here, and the whole reply became the tool's fault; review pass 3: so did an array of anything but parts;
+  // review pass 4: so could a count that is none, read here as the value reads it; review pass 5: the result is
+  // handed over, where its count came with a null already read as none).
+  const read = settledRead(h);
+  if (!read?.parts.length) return "";
+  const said = read.parts.map((p) => {
+    const group = partGroupOf(p.group), own = settledOwnMark(p), by = settledByMarks(p, h.id, onPage);
+    return `${inGuillemets(p.statement, SETTLED_QUOTE)} ${group ? SETTLED_SAID[group] : "is settled"}${own ? ` (${own})` : ""}, shown by ${onPage.get(p.by.id) ?? `ID ${p.by.id}`}${by ? ` (${by})` : ""}`;
+  });
+  return `${said.join("; ")}${read.more > 0 ? `; and ${read.more} more` : ""} — fetch this thought for the words that show each (its first ${PARTS_ON_FETCH} parts)`;
+}
 /** What a stale mark means, once per reply that shows one (review pass 1: the page's lines said it with no key). */
 const STALE_KEY = "A relation marked edited since judged was judged on a text that has changed since: its word may no longer hold — read both thoughts before relying on it.";
 /** Whether a page shows a stale relation, which its reply keys once. */
@@ -1503,8 +1678,6 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
 /** What every listing of settled parts says first of what a part is, the CLI's --parts and the tool's reply alike. */
 export const PARTS_ARE = "Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought";
 
-/** The groups' own words, for the value's picker (review pass 5: the group alone was tested as a key of an object). */
-const PART_GROUPS = Object.keys(PART_GROUP_WORDS) as (keyof typeof PART_GROUP_WORDS)[];
 /**
  * list_settled_parts: per part its ids, status, holder, word and group, dates and the pass that judged it, whether
  * each thought's text has moved and still holds its quote, each side's trust and the thought that supersedes it, the
@@ -1516,8 +1689,9 @@ const PART_GROUPS = Object.keys(PART_GROUP_WORDS) as (keyof typeof PART_GROUP_WO
  * lists and not from a copy (review pass 1: a ninth word added there would have printed in the text and come out
  * null in the value). A whole-thought proposal's statuses and verdicts are its own, read from the store's lists
  * (PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS: review pass 3, which found them typed again here. Review pass 4:
- * this stood as a comment above two constants that pass removed, attached to nothing. Review pass 6: and pass 5 put
- * a constant of its own between this and the value, which is above this block now).
+ * this stood as a comment above two constants that pass removed, attached to nothing. Review pass 6 of PR 3a-2:
+ * and pass 5 put a constant of its own between this and the value. PR 3c-2 reads a group through partGroupOf and
+ * has no such constant; its one-line block had stayed here, on the value, until this cut's own sixth review).
  */
 const safeParts: Safe<PartsResult> = (v) => ({
   status: v.status, ...(v.judgeKey === undefined ? {} : { judgeKey: v.judgeKey }),
@@ -1530,7 +1704,7 @@ const safeParts: Safe<PartsResult> = (v) => ({
     // side's quote, so both sides took the showing words'.
     const holder = holderOf(p);
     return {
-      id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: oneOf(PART_GROUPS, p.group),
+      id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: partGroupOf(p.group),
       judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, sideQuote(p, "older").inText), newer: side(p.newer, sideQuote(p, "newer").inText),
@@ -2916,7 +3090,7 @@ const CLAIMED_KEY = "How to read a `⚠ Claimed` line: a claim whose id is in yo
  * arguments in its place (review pass 7: the note said "the two lasting causes").
  */
 const SETTLED_UNREAD_TITLE = "[settled parts not read] ";
-const SETTLED_UNREAD_COMPAT = "Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration 163 and a server role without SELECT on settled_parts are the two usual lasting causes).";
+const SETTLED_UNREAD_COMPAT = `Whether a statement of this thought is settled could not be read: it may hold one. ${SETTLED_UNREAD_WHY}`;
 /** Another thought's title marked where it is outside text: a related thought's (SMD-2726) and the thought that shows a settled part alike (review pass 3: one mark, where each had its own). */
 const otherMarked = <O extends { trust: string | null; title?: string }>(o: O): O => (o.trust === "ingested" && o.title !== undefined ? { ...o, title: `[ingested] ${o.title}` } : o);
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */
@@ -3687,6 +3861,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     if (k.hits.some((t) => t.claimed === null)) notes.push(CLAIMS_UNREAD);
     if (k.hits.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     if (k.hits.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
+    notes.push(...settledNotes(k.hits));
     if (anyStale(k.hits)) notes.push(STALE_KEY);
     notes.push(...knowledgeMarkNotes);
     // A hit cut to its head says so under its text, and how to read the whole (SMD-4191).
@@ -3747,6 +3922,8 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
                  id: h.id, created_at: h.created_at, similarity: h.similarity, supersededBy: h.supersededBy, trust: trustOf(h.metadata), contentChars: h.contentChars,
                  moved: Array.isArray(h.moved) ? h.moved.length : null, claimed: h.claimed === null ? null : h.claimed.length + (h.claimedMore ?? 0),
                  relations: h.relations === null ? null : h.relations.length + (h.relationsMore ?? 0), priority: h.priority === null ? null : h.priority.length + (h.priorityMore ?? 0),
+                 // SMD-4446 PR 3c-2: how many accepted settled parts stand on it; null when not read, and from a REST core older than this server.
+                 settled: settledCount(h),
                })) },
   board: v.board.available
     ? { available: true, claimsRead: v.board.claimsRead, claimsLive: v.board.claimsLive, boardSyncAt: v.board.boardSync?.at ?? null,

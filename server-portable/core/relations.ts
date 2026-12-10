@@ -42,6 +42,7 @@ const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string
  * review pass 3: the settled label kept its own copy of the type and of this).
  */
 export function otherThought(o: { id: string; created_at: string | null; trust: string | null }, supersededBy: string | undefined, words: string): RelatedThought & { title: string };
+export function otherThought(o: { id: string; created_at: string | null; trust: string | null }, supersededBy: string | undefined): Omit<RelatedThought, "title">;
 export function otherThought(o: { id: string; created_at: string | null; trust: string | null }, supersededBy: string | undefined, words?: string): RelatedThought;
 export function otherThought(o: { id: string; created_at: string | null; trust: string | null }, supersededBy: string | undefined, words?: string): RelatedThought {
   return { id: o.id, ...(words === undefined ? {} : { title: thoughtTitle(words, o.created_at) }), trust: trustWord(o.trust), created_at: o.created_at, supersededBy: supersededBy ?? null };

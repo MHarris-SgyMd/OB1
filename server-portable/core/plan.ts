@@ -23,6 +23,7 @@ import { TOOLS, unlocks, visibleToolNames, type ToolScope } from "../tools.ts";
 import type { Ctx } from "./context.ts";
 import { loadPlugins } from "./plugins.ts";
 import { knownMarks, labelHitsRead, markItems, runSearch, sqlState, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
+import { snipText } from "../consolidate.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
 import type { Unreviewed } from "../store.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
@@ -42,19 +43,38 @@ export const BOARD_KEYS = 500;
 export const BOARD_LIMIT = 100;
 
 /**
- * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,500 characters for that
- * answer's shape at the default 8 hits, 17,200 with claims and every hit's topics; every list capped by count and every
- * item by length, so a reply is bounded — the largest shape tested, 20 hits and every list full of items at their
- * longest, comes to about 55,500. Every cap here is applied in
- * the core, so REST and MCP still give one record, and each cut is counted in the `trimmed` gap.
+ * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,600 characters for that
+ * answer's shape at the default 8 hits, 17,300 with claims and every hit's topics; every list capped by count and every
+ * item by length, so a reply is bounded — 20 hits and every list full of items at their longest come to about
+ * 55,700, and the largest shape tested, that one with three long settled parts on every hit, to about 63,900
+ * (HIT_STATEMENT, below, has both measures; review pass 7: this named the first as the largest tested). SMD-4446 PR
+ * 3c-2's review pass 3 measured the figures without parts again: they were from before each hit's lean value
+ * carried its count of settled parts, twelve characters a hit (`,"settled":0`). Every cap here is applied in
+ * the core, so REST and MCP still give one record. What is left out is counted in the `trimmed` gap, and so is a
+ * text or a title cut short; a metadata item or a settled statement cut short ends in an ellipsis and is counted
+ * nowhere (SMD-4446 PR 3c-2's review pass 2: this said each cut is counted). A hit's `moved`, `demoted` and
+ * `matchedNeedles` are not among the lists capped, so "every list" above is every list named below: SMD-4647.
  * - HIT_TEXT_BUDGET: the knowledge's text, shared across the hits, each at least HIT_TEXT_MIN, cut to its head;
- * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own;
+ * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own,
+ *   its settled parts among them, each statement to HIT_STATEMENT;
  * - BOARD_SHOWN: the open tickets listed, the rest counted; BOARD_TITLE: a title's characters;
  * - OTHERS_TITLED: the settled and unknown-type tickets listed with their titles, the rest by key and status.
  */
 export const HIT_TEXT_BUDGET = 1_200;
 export const HIT_TEXT_MIN = 100;
-export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3 } as const;
+export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3, settled: 1 } as const;
+/**
+ * A settled part's statement on a knowledge hit, in characters (SMD-4446 PR 3c-2, review pass 1). A hit's parts rode
+ * the budget uncut and uncounted: three a hit, each statement up to 2,000 characters in REST's value and 160 on the
+ * text's line. One part a hit now, the rest counted in `settledMore` and in the `trimmed` gap's labels, its
+ * statement to this many characters. Measured on the shapes test-server holds, each part with every mark a part
+ * prints (review pass 2: the first figures were of parts that print none): three long parts on each of the default
+ * 8 hits add about 3,400 characters to the reply (18,990 against 15,630), and on each of 20, in the largest shape
+ * tested, about 8,100 (63,860 against 55,720). (Review pass 3: measured again with the statement cut as its line
+ * reads it, which keeps this many characters before the ellipsis where it kept one fewer. Review pass 7: and with
+ * each mark beside its own thought, one character a line more.)
+ */
+export const HIT_STATEMENT = 80;
 /**
  * The lists a thought's metadata and a board line carry (review pass 2: an importer's 30 topics on every hit made a
  * reply of 220,703 characters, and 12 blockers on every open ticket 59,058): a hit's topics, people and action items,
@@ -89,6 +109,19 @@ export function headOf(s: string, n: number): string {
 
 const shortTitle = (t: string): { title: string; cut: boolean } =>
   t.length <= BOARD_TITLE ? { title: t, cut: false } : { title: `${headOf(t, BOARD_TITLE - 1)}…`, cut: true };
+/**
+ * A kept part with its statement as its line reads it, held to HIT_STATEMENT characters: the line's own function
+ * (consolidate.ts's snipText: one line, then a cut by code point), the cut shown by the ellipsis after HIT_STATEMENT
+ * characters. Review pass 2 folded before it cut, where the cut was of the raw characters and a statement wrapped
+ * over indented lines lost words its line had room for. Review pass 3: that fold was `\s+` and the cut in UTF-16
+ * units, so it held for spaces alone. A statement wrapped by a next-line mark or a control, which a line reads as a
+ * space, was still cut where the line shows it whole, and one of 45 emoji, under the bound in characters, was cut
+ * to 39. Review pass 4: one of HIT_STATEMENT characters or fewer was given as stored, line breaks and all, so REST's
+ * value had three forms and said which of none. Every kept statement is one line now, cut or whole.
+ * Review pass 5: it is the line's function that cuts it (snipText, in consolidate.ts since that pass). The three
+ * steps were written out here, a copy that passes 2, 3 and 4 each brought back to the line's.
+ */
+const shortStatement = <P extends { statement: string }>(part: P): P => ({ ...part, statement: snipText(part.statement, HIT_STATEMENT) });
 
 /** A list cut to its first `n`, the rest added to its count of more. */
 function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | null; more: number; cut: number } {
@@ -99,7 +132,9 @@ function capped<T>(list: T[] | null, more: number, n: number): { list: T[] | nul
 /**
  * The reply held to its budget (SMD-4191): each hit's text cut to its share of HIT_TEXT_BUDGET, each hit's labels to
  * HIT_LABELS, the board's open tickets to BOARD_SHOWN and every title to BOARD_TITLE, the settled ones past
- * OTHERS_TITLED by key and status alone; what was cut said in one `trimmed` gap. Nothing else changes.
+ * OTHERS_TITLED by key and status alone; what was left out said in one `trimmed` gap. A metadata item or a settled
+ * statement cut short ends in an ellipsis and is counted in no gap, and a kept statement is read as one line (the
+ * header above; review pass 4: this still said every cut is in the gap and nothing else changes). Nothing else changes.
  */
 export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge: Omit<PlanContextResult["knowledge"], "hits"> & { hits: SearchHit[] } }): PlanContextResult {
   const trimmed: PlanTrimmed = { gap: "trimmed", hitText: 0, labels: 0, boardLabels: 0, tickets: 0, titles: 0, unlisted: 0 };
@@ -110,7 +145,8 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     const claimed = capped(h.claimed, h.claimedMore ?? 0, HIT_LABELS.claimed);
     const relations = capped(h.relations, h.relationsMore ?? 0, HIT_LABELS.relations);
     const priority = capped(h.priority, h.priorityMore ?? 0, HIT_LABELS.priority);
-    trimmed.labels += claimed.cut + relations.cut + priority.cut;
+    const settled = capped(h.settled, h.settledMore ?? 0, HIT_LABELS.settled);
+    trimmed.labels += claimed.cut + relations.cut + priority.cut + settled.cut;
     // The metadata lists the block prints, each to its first few (a copy: the thought's own metadata is untouched).
     const metadata: Record<string, unknown> = { ...(h.metadata ?? {}) };
     for (const [k, n] of Object.entries(HIT_META)) {
@@ -129,6 +165,7 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     return {
       ...rest, metadata, content: headOf(h.content, share), contentChars,
       claimed: claimed.list, claimedMore: claimed.more, relations: relations.list, relationsMore: relations.more, priority: priority.list, priorityMore: priority.more,
+      settled: settled.list === null ? null : settled.list.map(shortStatement), settledMore: settled.more,
       ...(unchecked.length ? { unreviewedUnchecked: unchecked } : {}),
     };
   });
