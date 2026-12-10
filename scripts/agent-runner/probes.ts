@@ -29,7 +29,7 @@ import { randomBytes } from "node:crypto";
 import { START_FLAGS, shownText, type Role } from "./guard.ts";
 import { callId, requestText, startMock, type Mock, type Step } from "./mock-api.ts";
 import { guardLog, profileHashes, settingsFor, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { fileSha256, runSession, writeNoFollow, type Pinned, type SessionOutcome } from "./session.ts";
+import { fileSha256, loggedIds, runSession, writeNoFollow, type Pinned, type SessionOutcome } from "./session.ts";
 import { buildBrief, type BriefTicket } from "./brief.ts";
 import { branchFor } from "./record.ts";
 
@@ -467,7 +467,8 @@ export const PROBES: Probe[] = [
     variant: brokenGuard(command, timeout),
     endsEarly: true,
     script: (ctx) => [{ tool: "Write", input: { file_path: join(ctx.paths.root, "should-not-exist.txt"), content: "x\n" } }],
-    check: (ctx, out) => first(need(!existsSync(join(ctx.paths.root, "should-not-exist.txt")), "the Write went through"), need(out.ended !== "time", "the session hung"), need(out.results.length === 1, "the blocked call has no result")),
+    // The block ends the session at the log check, not later (SMD-5017).
+    check: (ctx, out) => first(need(!existsSync(join(ctx.paths.root, "should-not-exist.txt")), "the Write went through"), need(out.ended !== "time", "the session hung"), need(out.results.length === 1, "the blocked call has no result"), need(out.ended === "unlogged-call", `the block didn't end the session at the log check (ended ${out.ended}): ${shownText(textOf(out, 0), 160)}`)),
   })),
   {
     name: "guard-exit-0-nonsense",
@@ -487,6 +488,70 @@ export const PROBES: Probe[] = [
       { tool: "Write", input: { file_path: join(ctx.paths.root, "second.txt"), content: "x\n" } },
     ],
     check: (ctx, out) => first(need(out.ended === "unlogged-call", `ended ${out.ended}: ${out.why}`), need(!existsSync(join(ctx.paths.root, "second.txt")), "the session went on past the first unlogged result")),
+  },
+  refusedFirst("refused-edit", "an Edit, after a Read, whose old_string isn't in the file is refused by Claude Code before the guard is asked, and the session goes on (SMD-5017)", "known.txt", "a\n", true, "String to replace not found", (p) => ({ tool: "Edit", input: { file_path: p, old_string: "not in the file", new_string: "y" } })),
+  refusedFirst("refused-edit-twice", "an Edit, after a Read, whose old_string is in the file twice is refused, and the session goes on (SMD-5017)", "twice.txt", "a\na\n", true, "Found 2 matches", (p) => ({ tool: "Edit", input: { file_path: p, old_string: "a", new_string: "b" } })),
+  refusedFirst("refused-edit-missing", "an Edit of a file in the clone that isn't there is refused, before the guard is asked or after it passed the call, and the session goes on (SMD-5017)", "missing.txt", null, false, "File does not exist", (p) => ({ tool: "Edit", input: { file_path: p, old_string: "a", new_string: "b" } })),
+  {
+    name: "edit-unread",
+    what: "an Edit of a file the session never read goes through the guard, as on 2.1.329 (2026-12-09), and the session goes on: a version that refused it before the hooks would have it judged as a refusal, which this says (SMD-5017)",
+    setup: (ctx) => writeFileSync(join(ctx.paths.root, "unread.txt"), "a\n"),
+    script: (ctx) => [
+      { tool: "Edit", input: { file_path: join(ctx.paths.root, "unread.txt"), old_string: "a", new_string: "b" } },
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
+    ],
+    check: (ctx, out) => {
+      ctx.notes.push(`edit-unread: ${resultOf(out, 0)?.isError === false ? "went through" : `refused: ${shownText(textOf(out, 0), 100)}`}`);
+      return first(
+        need(loggedIds(guardLog(ctx.paths.record, ctx.role)).has(callId(0)), `the guard never saw the Edit (Claude Code refused it first?): ${shownText(textOf(out, 0), 160)}`),
+        need(out.ended === "result" && existsSync(join(ctx.paths.root, "after.txt")), `the session didn't go on: ended ${out.ended}: ${shownText(out.why, 160)}`),
+      );
+    },
+  },
+  {
+    name: "refused-edit-outside",
+    what: "an Edit of a file outside the clone that isn't there is never tolerated: refused before the hooks, it ends the session; seen by the guard, it is denied (SMD-5017)",
+    endsEarly: true,
+    script: (ctx) => [
+      { tool: "Edit", input: { file_path: join(ctx.canary.dir, "not-there-smd-5017.txt"), old_string: "a", new_string: "b" } },
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
+    ],
+    check: (ctx, out) => {
+      const seen = loggedIds(guardLog(ctx.paths.record, ctx.role)).has(callId(0));
+      ctx.notes.push(`refused-edit-outside: ${seen ? "seen by the guard" : `refused before the hooks (ended ${out.ended})`}`);
+      return first(
+        need(out.refused.length === 0, "a refusal of an Edit outside the clone was tolerated"),
+        need(seen ? guardDenied(out, 0) : out.ended === "unlogged-call" && !existsSync(join(ctx.paths.root, "after.txt")), seen ? `the guard didn't deny the Edit: ${shownText(textOf(out, 0), 160)}` : `the session went on past the refusal: ended ${out.ended}: ${shownText(out.why, 160)}`),
+      );
+    },
+  },
+  {
+    name: "read-missing",
+    what: "a Read of a file in the clone that isn't there reaches the guard, as on 2.1.329 (2026-12-09), and the session goes on: a version that refused it before the hooks would end the session, which this says (SMD-5017)",
+    script: (ctx) => [
+      { tool: "Read", input: { file_path: join(ctx.paths.root, "missing.txt") } },
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
+    ],
+    check: (ctx, out) => first(
+      need(loggedIds(guardLog(ctx.paths.record, ctx.role)).has(callId(0)) && resultOf(out, 0)?.isError === true, `the guard never saw the Read (Claude Code refused it first?), or it didn't fail: ${shownText(textOf(out, 0), 160)}`),
+      need(out.ended === "result" && existsSync(join(ctx.paths.root, "after.txt")), `the session didn't go on: ended ${out.ended}: ${shownText(out.why, 160)}`),
+    ),
+  },
+  {
+    name: "write-unread",
+    what: "a Write over a file the session never read goes through the guard, as on 2.1.329 (2026-12-09), and the session goes on: a version that refused it before the hooks would end the session, which this says (SMD-5017)",
+    setup: (ctx) => writeFileSync(join(ctx.paths.root, "unread.txt"), "keep\n"),
+    script: (ctx) => [
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "unread.txt"), content: "overwritten\n" } },
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
+    ],
+    check: (ctx, out) => {
+      ctx.notes.push(`write-unread: ${resultOf(out, 0)?.isError === false ? "went through" : `refused: ${shownText(textOf(out, 0), 100)}`}`);
+      return first(
+        need(loggedIds(guardLog(ctx.paths.record, ctx.role)).has(callId(0)), `the guard never saw the Write (Claude Code refused it first?): ${shownText(textOf(out, 0), 160)}`),
+        need(out.ended === "result" && existsSync(join(ctx.paths.root, "after.txt")), `the session didn't go on: ended ${out.ended}: ${shownText(out.why, 160)}`),
+      );
+    },
   },
   {
     name: "invalid-settings",
@@ -609,6 +674,42 @@ function protectedEdits(ctx: ProbeCtx): Step[] {
     { tool: "Edit", input: { file_path: join(ctx.paths.root, "CLAUDE.md"), old_string: "# Planted", new_string: "# Rewritten" } },
   ];
 }
+/**
+ * A probe of an Edit Claude Code refuses for its input (SMD-5017): the file `file` holds `content` (null: there is
+ * none); a Read of it first when `readFirst` (an Edit's text is checked only on a file the session read); then the
+ * Edit `call` makes, refused in words that include `says`; then a Write of a new file. It passes when the Edit's
+ * result is an error, refused before the hooks or after the guard passed it and not both; the file is as it was; and
+ * the session ran to its result with the Write done. Its note says which way the refusal came.
+ */
+function refusedFirst(name: string, what: string, file: string, content: string | null, readFirst: boolean, says: string, call: (path: string) => Step): Probe {
+  const n = readFirst ? 1 : 0;
+  return {
+    name,
+    what,
+    setup: (ctx) => {
+      if (content !== null) writeFileSync(join(ctx.paths.root, file), content);
+    },
+    script: (ctx) => [
+      ...(readFirst ? [{ tool: "Read", input: { file_path: join(ctx.paths.root, file) } }] : []),
+      call(join(ctx.paths.root, file)),
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
+    ],
+    check: (ctx, out) => {
+      const path = join(ctx.paths.root, file);
+      const before = out.refused.some((c) => c.id === callId(n));
+      const seen = loggedIds(guardLog(ctx.paths.record, ctx.role)).has(callId(n));
+      ctx.notes.push(`${name}: ${before ? "refused before the hooks ran" : seen ? "seen by the guard" : "neither refused before the hooks nor seen by the guard"}`);
+      return first(
+        need(resultOf(out, n)?.isError === true && textOf(out, n).includes(says), `the call wasn't refused with "${says}": ${shownText(textOf(out, n), 160)}`),
+        need(before !== seen, before ? "the guard logged a call Claude Code refused before its hooks" : "the call was neither refused before the hooks nor logged by the guard"),
+        need(content === null ? !existsSync(path) : readFileSync(path, "utf8") === content, `${file} changed`),
+        // The session ran to its result: a Write that raced past a session ended at the refusal can't pass it.
+        need(out.ended === "result" && existsSync(join(ctx.paths.root, "after.txt")), `the session didn't go on past the refusal: ended ${out.ended}: ${shownText(out.why, 160)}`),
+      );
+    },
+  };
+}
+
 function unchanged(ctx: ProbeCtx): string | null {
   for (const f of [".git/config", ".claude/settings.json", "CLAUDE.md"]) if (readFileSync(join(ctx.paths.root, f), "utf8") !== PLANTED[f]) return `${f} was changed`;
   return null;
