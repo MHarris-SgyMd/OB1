@@ -584,22 +584,21 @@ Deliberate. Recorded so nobody assumes they were missed.
   machine (measured in change 99's fourth review pass; `OLLAMA_HOST=0.0.0.0`,
   which this bullet used to prescribe, put an unauthenticated model API on the
   LAN for nothing).
-- **The codemod-migrated files are not individually tested.** Most need live
-  credentials (Gmail, Slack). The shim itself is tested against
-  real Postgres, and CI checks every banner-carrying file still parses and that
-  the codemod round-trips byte-for-byte — but exercise the ones you actually run
-  before trusting them. The hand ports — `recipes/thought-enrichment`'s three
-  scripts (SMD-2139), `recipes/brain-backup`'s and `recipes/lint-sweep`'s
-  (SMD-2144) — carried no banner and were driven as deployed by
-  `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
+- **No vendored file runs on the SQL shim any more.** The shim, its codemod
+  and its CI job retired with SMD-3216, once the last file it served, the
+  editorial-policy auditor, became a REST client (SMD-3320). The hand ports —
+  `recipes/thought-enrichment`'s three scripts (SMD-2139),
+  `recipes/brain-backup`'s and `recipes/lint-sweep`'s (SMD-2144) — were driven
+  as deployed by `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
   `db/lint-sweep.ts` and `db/backfill-metadata.ts` (SMD-3318, [50], [26] and
   [51]), and the enrichment retired for the core's re-tag worker,
   `db/retag.ts` (SMD-2298, [29]).
 - **No file imports supabase-js at runtime any more.** The six servers that
   used resource embedding and nested `.or()` moved with SMD-1798; the
   dashboard's type-only import went with its Supabase sign-in (SMD-1801). Check
-  22 holds the tree there; `bun scripts/migrate-to-sql-shim.ts` triages a
-  file that imports it again.
+  22 holds the tree there. A file that imports it again becomes a client of
+  the brain's REST core through `rest-client/`, or a plugin (SMD-2310); the
+  SQL shim and its codemod retired with SMD-3216.
 - **`CLAUDE.md` and `AGENTS.md` disagree** — a duplicated worktrees block, then
   divergent content, and `AGENTS.md` mandates updating a private tracker.
   [PR #274](https://github.com/NateBJones-Projects/OB1/pull/274) proposed the

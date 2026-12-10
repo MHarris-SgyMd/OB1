@@ -377,13 +377,12 @@ a generic plan is SMD-1464's to settle, so it recommends nothing.
 ## Choosing a data layer
 
 One store: `store-sql.ts`, Postgres directly through `Bun.sql`. It needs
-`DATABASE_URL` (or `SUPABASE_URL` holding a `postgres://` URL), and `OB1_STORE`
-stays unset (or `sql`). It became the default in FORK.md change 97 (SMD-1797)
-and the only store in SMD-3152, which retired the PostgREST store beside it and
-the Cloudflare Workers target that store was kept for: no brain ran either, and
-stable and canary run the compose stack. An `OB1_STORE` of `postgrest` is
-refused at start and by preflight's `store selection` row, naming the fix (unset
-it, set `DATABASE_URL`).
+`DATABASE_URL`, and `OB1_STORE` stays unset (or `sql`). It became the default in
+FORK.md change 97 (SMD-1797) and the only store in SMD-3152, which retired the
+PostgREST store beside it and the Cloudflare Workers target that store was kept
+for: no brain ran either, and stable and canary run the compose stack. An
+`OB1_STORE` of `postgrest` is refused at start and by preflight's
+`store selection` row, naming the fix (unset it, set `DATABASE_URL`).
 
 ### Two behaviours the SQL port had to preserve exactly
 
@@ -755,12 +754,10 @@ DATABASE_URL                 the brain's postgres:// connection string — the S
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
 
-A box that also runs a vendored server migrated onto `compat/supabase-sql` —
-which reads a `postgres://` URL from `SUPABASE_URL` — may set that one name for
-both: this server reads a `postgres://` `SUPABASE_URL` as `DATABASE_URL` when
-the latter is unset (`store.ts:databaseUrl`), and preflight says which variable
-supplied the string. An `https://` `SUPABASE_URL` is not a connection string,
-and preflight and the store's first use say so.
+`DATABASE_URL` alone is the connection string. A `postgres://` `SUPABASE_URL`
+was read in its place while it was unset, so a box that also ran a vendored
+server on the SQL shim could set one name for both; the alias went with the
+shim (SMD-3216, SMD-4739 part 2).
 
 Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
 
@@ -2286,9 +2283,9 @@ Daemonic Brain's first answer over there was a drift guard that grepped
 there is nothing to diverge from, so the guards are unnecessary and absent.
 
 `test-e2e-sql.ts` goes further: it boots the real server with `OB1_STORE` unset —
-the default store is what it drives — and `SUPABASE_URL` deleted from the
-environment, and drives the tools over real JSON-RPC against real Postgres. Only the model provider is stubbed, so the suite
-stays hermetic and free.
+the default store is what it drives — and drives the tools over real JSON-RPC
+against real Postgres. Only the model provider is stubbed, so the suite stays
+hermetic and free.
 
 `test-egress.ts` holds the egress gate (SMD-1903): the policy's parsing, "local"
 as a declaration, every term unit, a second opinion that can only refuse, the

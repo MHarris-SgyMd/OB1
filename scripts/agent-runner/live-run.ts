@@ -58,6 +58,7 @@ import { profileHashes, settingsText, type SessionLimits, type SessionPaths } fr
 import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
+import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -667,9 +668,9 @@ export function installDir(): string {
 
 // ── The execute layer: the real RunDeps/LiveDeps and the run ──────────────────────────────────────────────
 
-/** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3 over both its reads, the $1 the resume and the review's second read each need, and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). */
+/** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3 over both its reads, the $1 the resume and the review's second read each need, the prepare phase's 5 minutes (the clone and the installs), and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). */
 export const RUN_LIMITS: RunLimits = {
-  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1,
+  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 5 * 60_000,
   workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
 };
 /** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
@@ -715,6 +716,9 @@ export type ExecCtx = {
   install: string; bun: string; devGit: string; runnerGit: GitRun; pinned: Pinned;
   gitConfig: string; keyFile: string; home: string; user: string; uid: number;
   bareRepo: string; base: string; workerTmp: string; reviewTmp: string;
+  /** The package cache the clone's installs share (packages.ts CACHE_DIR), and the empty home they run with (HOME_DIR), under the state directory. */
+  installCache: string;
+  installHome: string;
 };
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
@@ -749,7 +753,7 @@ export function sessionPaths(ctx: ExecCtx, root: string, role: "worker" | "revie
     install: ctx.install, bun: ctx.bun, git: ctx.devGit, root,
     tmp: role === "worker" ? ctx.workerTmp : ctx.reviewTmp,
     record: join(dir, "record"), configDir: join(dir, "config"),
-    keyFile: ctx.keyFile, gitConfig: ctx.gitConfig, home: ctx.home,
+    keyFile: ctx.keyFile, gitConfig: ctx.gitConfig, home: ctx.home, nodeDir: join(dir, "node"),
   };
 }
 
@@ -772,6 +776,7 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
 function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
+    install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
     runWorker: makeRunSession(ctx, "worker"),
     runReview: makeRunSession(ctx, "review"),
     workerTmp: ctx.workerTmp,
@@ -1199,7 +1204,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     install, bun: process.execPath, devGit, runnerGit: io.git,
     pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
     user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(),
+    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR),
   };
   const deps = runDepsFor(ctx, scanSecrets);
   const runInput: Omit<RunInput, "claimId"> = { state, ticket: built, base, bareRepo, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };

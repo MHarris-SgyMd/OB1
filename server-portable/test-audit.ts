@@ -74,7 +74,6 @@ process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
 process.env.OB1_EMBEDDING_DIM = String(DIM);
 process.env.OB1_METADATA_MODEL = "stub-meta";
 delete process.env.OPENROUTER_API_KEY;
-delete process.env.SUPABASE_URL;
 
 const worker = await mcpUnderTest();
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");

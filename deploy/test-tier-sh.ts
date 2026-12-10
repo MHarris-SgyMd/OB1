@@ -8,7 +8,9 @@
  * STUB_EXIT_<cid> says. So what tier.sh hands each half is read without a
  * runtime: one network and one side's password each, the target's settings by
  * name, the arguments to both halves, the source container removed before the
- * target starts, and each refusal it tries before anything is made.
+ * target starts, and each refusal it tries before anything is made. lib.sh's
+ * project read and runtime pick are read through tier.sh; its container lookup
+ * (SMD-4738), which tier.sh does not call, through a stub of its own.
  *
  *   bun deploy/test-tier-sh.ts
  */
@@ -303,6 +305,78 @@ refused("…and from the shell's COMPOSE_PROJECT_NAME", ["--env-file", envB, "--
     // …and --help answers without it: the test comes once the arguments are read.
     const h = Bun.spawnSync(["bash", join(d, "deploy/tier.sh"), "--help"], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root }, stdout: "pipe", stderr: "pipe" });
     ok(h.exitCode === 2 && h.stderr.toString().includes("Run db/tier.ts's --refresh and --promote") && !h.stderr.toString().includes("lib.sh"), `…and with ${what}, --help answers as it does with it (exit ${h.exitCode})`);
+  }
+}
+// lib.sh's container lookup (SMD-4738), which canary.sh and canary-upgrade.sh call: lib.sh sourced under
+// `set -euo pipefail`, as they source it, with a runtime stub of its own that logs each call and answers ps and
+// inspect as its environment says.
+{
+  const LOOKUP_STUB = `#!/bin/bash
+line="ARGV"; for a in "$@"; do line="$line $a"; done
+printf '%s\\n' "$line" >> "$STUB_LOG"
+[ -z "\${STUB_FAILS:-}" ] || { echo "Cannot connect to the container runtime" >&2; exit 125; }
+case "$1" in
+  ps) printf '%s' "\${STUB_PS:-}" ;;
+  inspect) [ -n "\${STUB_STATE:-}" ] || { echo "Error: no such container $4" >&2; exit 125; }; echo "$STUB_STATE" ;;
+esac
+`;
+  const dir = join(root, "lookup");
+  Bun.spawnSync(["mkdir", "-p", join(dir, "bin")]);
+  writeFileSync(join(dir, "bin/docker"), LOOKUP_STUB);
+  chmodSync(join(dir, "bin/docker"), 0o755);
+  const lib = join(HERE, "lib.sh");
+  const call = (statement: string, env: Record<string, string> = {}) => {
+    const logFile = join(dir, `log${++runN}`);
+    writeFileSync(logFile, "");
+    const p = Bun.spawnSync(["bash", "-c", `set -euo pipefail; RUNTIME=docker; HERE=${JSON.stringify(dir)}; . ${JSON.stringify(lib)}; ${statement}`], { env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, STUB_LOG: logFile, ...env }, stdout: "pipe", stderr: "pipe" });
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString(), log: readFileSync(logFile, "utf8") };
+  };
+  const P = "label=com.docker.compose.project=pb --filter label=com.docker.compose.service=coordinator";
+  // Each choice, as the runtime is asked it: running or every container, one-offs left out unless asked for.
+  for (const [choice, argv] of [
+    ["", `ps -q --filter ${P} --filter label=com.docker.compose.oneoff=False`],
+    [" --all", `ps -aq --filter ${P} --filter label=com.docker.compose.oneoff=False`],
+    [" --oneoffs", `ps -q --filter ${P}`],
+    [" --all --oneoffs", `ps -aq --filter ${P}`],
+    [" --oneoffs --all", `ps -aq --filter ${P}`],
+  ] as const) {
+    const r = call(`containers_of pb coordinator${choice}`, { STUB_PS: "cid-a\ncid-b\n" });
+    ok(r.code === 0 && r.log === `ARGV ${argv}\n` && r.out === "cid-a\ncid-b\n" && r.err === "", `containers_of pb coordinator${choice}: asks \`${argv}\` and prints every id (${JSON.stringify(r)})`);
+  }
+  let r = call("containers_of pb coordinator --stopped");
+  ok(r.code === 2 && r.err === "containers_of: no such choice: --stopped\n" && r.log === "", `containers_of with a choice it has not: exit 2, saying so, no runtime called (${JSON.stringify(r)})`);
+  // A runtime that fails fails the lookup, so a caller can tell it from no container.
+  for (const choice of ["", " --oneoffs"]) {
+    r = call(`ids="$(containers_of pb coordinator${choice})" || echo "failed $?"`, { STUB_FAILS: "1" });
+    ok(r.out === "failed 125\n", `containers_of pb coordinator${choice} where the runtime fails: fails with its status (${JSON.stringify(r)})`);
+  }
+  r = call("services_of pb", { STUB_PS: "api\ncoordinator\n" });
+  ok(r.code === 0 && r.log === `ARGV ps --filter label=com.docker.compose.project=pb --format {{.Label "com.docker.compose.service"}}\n` && r.out === "api\ncoordinator\n", `services_of pb: every running container's service, one-offs not left out (${JSON.stringify(r)})`);
+  r = call(`s="$(services_of pb)" || echo "failed $?"`, { STUB_FAILS: "1" });
+  ok(r.out === "failed 125\n", `services_of where the runtime fails: fails with its status (${JSON.stringify(r)})`);
+  // status_of: nothing for no id, with no call; the runtime's word; nothing where inspect fails. running: 0 on running alone.
+  r = call(`echo "[$(status_of "")]"`, { STUB_STATE: "running" });
+  ok(r.out === "[]\n" && r.log === "", `status_of with no id: nothing, and no runtime call (${JSON.stringify(r)})`);
+  r = call(`echo "[$(status_of cid-a)]"`, { STUB_STATE: "restarting" });
+  ok(r.out === "[restarting]\n" && r.log === "ARGV inspect --format {{.State.Status}} cid-a\n", `status_of: the runtime's word for the state (${JSON.stringify(r)})`);
+  // Read into a variable, as the callers read it, so a failure would end the shell under set -e.
+  r = call(`s="$(status_of cid-gone)"; echo "[$s]"`);
+  ok(r.code === 0 && r.out === "[]\n" && r.err === "", `status_of a container that is gone: nothing, and no failure (${JSON.stringify(r)})`);
+  r = call("if running cid-a; then echo yes; else echo no; fi", { STUB_STATE: "running" });
+  const restarting = call("if running cid-a; then echo yes; else echo no; fi", { STUB_STATE: "restarting" });
+  ok(r.out === "yes\n" && restarting.out === "no\n", `running: 0 on running, 1 on restarting, which docker calls Running too (${r.out.trim()}, ${restarting.out.trim()})`);
+  // canary.sh's own container_of, its lines taken from the file whole: the service's running container, a `compose
+  // run` one-off left out (the ticket's fix), and its name as the runtime gives it.
+  const canarySh = readFileSync(join(HERE, "canary.sh"), "utf8");
+  const containerOf = canarySh.match(/^container_of\(\) \{\n[\s\S]*?^\}\n/m)?.[0];
+  ok(containerOf !== undefined, "canary.sh defines container_of() at a line's start, closed by a `}` of its own");
+  if (containerOf) {
+    // Two services, each answered with two ids: the lookup is the service asked for, and the name is the first id's.
+    for (const service of ["api", "postgres"]) {
+      r = call(`${containerOf}\ncontainer_of pb ${service}`, { STUB_PS: `cid-${service}-first\ncid-${service}-second\n`, STUB_STATE: `/pb-${service}-1` });
+      ok(r.code === 0 && r.out === `pb-${service}-1\n` && r.log === `ARGV ps -q --filter label=com.docker.compose.project=pb --filter label=com.docker.compose.service=${service} --filter label=com.docker.compose.oneoff=False\nARGV inspect -f {{.Name}} cid-${service}-first\n`,
+        `canary.sh's container_of pb ${service} asks for the service's running container, one-offs left out, and names the first it is given (${JSON.stringify(r)})`);
+    }
   }
 }
 {

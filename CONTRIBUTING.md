@@ -125,7 +125,7 @@ psql "$DATABASE_URL" -f recipes/my-recipe/schema.sql
 
 **2. Run the server:**
 \```bash
-PORT=8787 SUPABASE_URL='postgres://…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
+PORT=8787 BRAIN_URL='https://<brain-host>/api' BRAIN_KEY='…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
 \```
 ```
 
@@ -417,6 +417,6 @@ Every PR is checked against these rules. All must pass before human review.
 11. **LLM clarity review** — *(Planned for v2)* Automated check that instructions are clear and complete
 12. **Scope check** — All changes are within the contribution folder(s)
 13. **Internal links** — All relative links in READMEs resolve to existing files
-14. **Plugins and the vendored-server pattern** — New operations are a plugin (`plugins/<name>/`): its SQL runs as roles that hold nothing on the core, and check 31 guards its code (no core table or other schema in its SQL, no role or transaction change, no import past the SDK and its own files). Every vendored recipe and integration server still to port is one HTTP process that runs under `bun <file>` and is reached by URL; its tests import it (an entry in `integrations/test-auth.ts`'s `SERVERS` list — the suite refuses a shim-importing server it does not start). No `claude_desktop_config.json`, no stdio servers, no `Deno` (check 11). See [plugins/README.md](plugins/README.md) and [Run a Vendored Server](primitives/deploy-remote-mcp/)
+14. **Plugins and the vendored-server pattern** — New operations are a plugin (`plugins/<name>/`): its SQL runs as roles that hold nothing on the core, and check 31 guards its code (no core table or other schema in its SQL, no role or transaction change, no import past the SDK and its own files). Every vendored recipe and integration server still to port is one HTTP process that runs under `bun <file>` and is reached by URL; its tests import it (an entry in `integrations/test-auth.ts`'s `SERVERS` list — the suite refuses a server that authenticates through `_shared/auth.ts` and that it does not start). No `claude_desktop_config.json`, no stdio servers, no `Deno` (check 11). See [plugins/README.md](plugins/README.md) and [Run a Vendored Server](primitives/deploy-remote-mcp/)
 15. **Tool audit link** — Extensions and integrations must link to the [MCP Tool Audit & Optimization Guide](docs/05-tool-audit.md) in their README. This ensures users are aware of tool surface area management as they add capabilities
 16. **MCP tool annotations** — Read-only tools include `readOnlyHint: true`; write tools include `readOnlyHint: false`, `openWorldHint`, and `destructiveHint`

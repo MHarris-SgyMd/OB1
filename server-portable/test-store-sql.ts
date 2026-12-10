@@ -85,7 +85,7 @@ console.log("[1] The factory selects and validates");
 
   threw = "";
   try {
-    await createStore({ OB1_STORE: "postgrest", SUPABASE_URL: "https://x.invalid" });
+    await createStore({ OB1_STORE: "postgrest" });
   } catch (e) {
     threw = (e as Error).message;
   }

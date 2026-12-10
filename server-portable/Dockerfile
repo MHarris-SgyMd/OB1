@@ -136,8 +136,7 @@ ENV OB1_GIT_SHA=$OB1_GIT_SHA
 #   MCP_ACCESS_KEYS (or the legacy MCP_ACCESS_KEY), OPENROUTER_API_KEY or
 #                  OB1_LLM_API_KEY (and OB1_CHAT_API_KEY when OB1_CHAT_BASE_URL
 #                  names a hosted chat endpoint of its own)
-#   DATABASE_URL — the SQL store, the only one (SUPABASE_URL holding a
-#                  postgres:// URL is read as the same thing)
+#   DATABASE_URL — the SQL store, the only one
 # Optional: OPEN_BRAIN_CITATION_BASE_URL, PORT (default 8000), OB1_PG_POOL,
 # OB1_STOP_GRACE (the platform's grace period for a stop, whole seconds 1–3600;
 # default 10)
