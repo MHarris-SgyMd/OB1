@@ -473,7 +473,7 @@ export function cleanup(dir: string): void {
  * Delete a run's clone, review checkout and suites' checkout (cleanup): at a run's end, and for a dead run in step 0's
  * reconcile. The agent, or a suite in its container, may have set a user flag (`uchg`, `uappnd`) on a file there, or
  * left a directory it can't be written in, which `rm` can't pass: then the flags are cleared
- * (macOS's `chflags -R`) and write access given back (`chmod -R u+w`), neither following a link, and the delete tried
+ * (macOS's `chflags -R`) and access given back (`chmod -R u+rwX`: read, write, and a directory's search), neither following a link, and the delete tried
  * once more. A problem, not a throw, if it still can't: the run is settled all the same, its clone left and said so.
  */
 export function removeWorkTrees(dir: string): string | null {
@@ -483,7 +483,7 @@ export function removeWorkTrees(dir: string): string | null {
   } catch (first) {
     for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir)]) {
       if (!existsSync(p)) continue;
-      for (const cmd of [["/usr/bin/chflags", "-R", "nouchg,nouappnd", p], ["/bin/chmod", "-R", "u+w", p]]) {
+      for (const cmd of [["/usr/bin/chflags", "-R", "nouchg,nouappnd", p], ["/bin/chmod", "-R", "u+rwX", p]]) {
         try {
           Bun.spawnSync(cmd, { stdout: "ignore", stderr: "ignore" });
         } catch {

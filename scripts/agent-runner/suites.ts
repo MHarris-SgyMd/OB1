@@ -10,7 +10,7 @@
  *     directories it needs installed. run-check.ts holds the list to the workflow (each one a step CI runs, in that
  *     directory), to the file (it starts a server) and to its imports (each directory they need installed). Every one
  *     runs on every branch that passes the gate: what a suite reads or starts at run time can't be read from its text
- *     reliably (review passes 2 to 5), and all nine take 157 to 192 seconds with a warm install (measured).
+ *     reliably (review passes 2 to 5), and all nine take 131 to 192 seconds with a warm install (measured).
  *   - runSuites checks the branch out at the base, installs every directory a listed suite needs there in a container
  *     (the network on, lifecycle scripts off: Linux's own packages, since the host's are macOS's), so the install reads no
  *     file of the branch's (a `.npmrc` or `.env` of its own would set the registry), then switches the checkout to the
@@ -293,7 +293,14 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     const where = failure.dir === null || stopped || out.code === null ? ":" : ` in ${failure.dir}:`;
     if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${stopped ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}${where} ${failure.end}` };
   }
-  // The install had the checkout's .git in reach with the network on: no hook or fsmonitor of the checkout's config runs here.
+  // The install wrote into the checkout with the network on: it may only have added ignored files (node_modules). A
+  // tracked file it changed, or an untracked one (a .gitattributes would govern how the switch writes the branch's
+  // files), would change what the suites run: not run, so the PR body's results can't be the install's.
+  const status = git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", checkout, "status", "--porcelain", "-z", "--untracked-files=all"]);
+  if (status.code !== 0) return { kind: "not-run", why: `the checkout's state after the install couldn't be read: ${words(status.stderr, 160)}` };
+  const touched = status.stdout.split("\0").filter((l) => l !== "");
+  if (touched.length > 0) return { kind: "not-run", why: `the install changed the checkout's own files (${touched.length}, ${words(touched[0].slice(3), 80)} first), not only what it installs` };
+  // The install had the checkout's .git hidden; no hook or fsmonitor of the checkout's config runs here either.
   const sw = git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${words(sw.stderr, 160)}` };
   // A suite whose file the gated commit doesn't have (the branch moved it, or the list drifted from main) is said not to

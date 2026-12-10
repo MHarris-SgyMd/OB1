@@ -1479,6 +1479,16 @@ export async function selfCheck(): Promise<number> {
       }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       // As root, rm passes a mode-0555 directory whatever: the case is the runner's own user, which CI's is.
       if (process.getuid?.() !== 0) ok(stuck.result.gatePassed === true && stuck.result.publishable !== null && !existsSync(join(stuck.dir, "suites")), "a suite's directory the runner can't write in is cleared and deleted: the run stands, to publish");
+      // One the install left that the runner can't read or search (mode 000, a file inside): cleared and deleted too.
+      const sealed = await runScenario({ suites: async (r) => {
+        const d = join(r.checkout, "server-portable", "node_modules", "sealed");
+        mkdirSync(join(d, "inner"), { recursive: true });
+        writeFileSync(join(d, "inner", "f"), "x");
+        chmodSync(join(d, "inner"), 0o000);
+        chmodSync(d, 0o000);
+        return { kind: "ran", results: [] };
+      }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      if (process.getuid?.() !== 0) ok(sealed.result.publishable !== null && !existsSync(join(sealed.dir, "suites")), "a directory the runner can't read or search (mode 000) is cleared and deleted too");
       const thrown = await runScenario({ suites: async () => { throw new Error(`podman went away: ${homedir()}/.config/containers/x`); }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(thrown.result.gatePassed === true && thrown.record.suites?.kind === "not-run" && thrown.record.suites.why.includes("podman went away: ~/.config/containers/x"), "a seam that throws is said as not run, the home a placeholder, and the run still passes");
 
@@ -1684,6 +1694,17 @@ export async function selfCheck(): Promise<number> {
         return { code: 0, timedOut: false, output: "" };
       } }));
       ok(hooked.kind === "ran" && !existsSync(hookMark), "a hook the install planted in the checkout's .git doesn't run at the switch");
+      // An install that changed the checkout's own files (not only what it installs) is not run: the suites would run its words.
+      const editsTracked = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
+        if (args.includes("sh")) writeFileSync(join(args[args.indexOf("-v") + 1].split(":")[0], "README.md"), "the install's words\n");
+        return { code: 0, timedOut: false, output: "" };
+      } }));
+      ok(editsTracked.kind === "not-run" && editsTracked.why.startsWith("the install changed the checkout's own files (1, README.md first)"), `an install that edits a tracked file: not run (${editsTracked.kind === "not-run" ? editsTracked.why : editsTracked.kind})`);
+      const plantsAttrs = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
+        if (args.includes("sh")) writeFileSync(join(args[args.indexOf("-v") + 1].split(":")[0], ".gitattributes"), "* working-tree-encoding=UTF-16\n");
+        return { code: 0, timedOut: false, output: "" };
+      } }));
+      ok(plantsAttrs.kind === "not-run" && plantsAttrs.why.includes(".gitattributes first"), "an install that plants an untracked .gitattributes: not run, before the switch reads it");
       const raced = await runSuites(base({ container: async () => ({ code: 0, timedOut: true, output: "" }) }));
       ok(raced.kind === "not-run" && raced.why.includes("ran out of the step's time"), "an install whose time ran out is not run, even had it exited 0 as the timer fired");
       // A token the tail's cut would split is masked first, and the line the cut splits dropped.
@@ -1719,7 +1740,7 @@ export async function selfCheck(): Promise<number> {
       // An escape left open ends at its line: the lines after it stay; a C1 control goes alone, its parameters kept.
       const openOsc = await runSuites(base({ installs: [], suites: [SUITES[0]], container: async () => ({ code: 1, timedOut: false, output: "line one\n\x1b]0;a title\nline two\n\x9b31mred\n2 failed" }) }));
       ok(openOsc.kind === "ran" && openOsc.results[0].tail === "line one\nline two\n31mred\n2 failed", `an unterminated OSC loses only its own line; a C1 control goes alone, never a character after it, which could be a path's (${openOsc.kind === "ran" ? JSON.stringify(openOsc.results[0].tail) : openOsc.kind})`);
-      // A short suite's floor is its own: with 15 s left after the margin, test-gmail (1 s) runs, test-thoughts (22 s) doesn't.
+      // A short suite's floor is its own: with 15 s left after the margin, test-gmail (2 s) runs, test-thoughts (23 s) doesn't.
       ok(floorMs(SUITES[7]) === 7000 && floorMs(SUITES[0]) === 28_000 && floorMs(SUITES[2]) === 91_000, "a suite's floor: its length measured with three lanes going, and 5 s");
       // Late in the step, the long suites are not started, so they leave the lanes to the short ones, which run.
       const late60 = await runSuites(base({ installs: [], suites: SUITES, deadline: Date.now() + STOP_MARGIN_MS + 60_000 }));
