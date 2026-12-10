@@ -71,7 +71,8 @@ resolves.
 `CONTRIBUTING.md` says when a fragment is required. `check-consistency`
 validates every fragment (the six types, a bump the migrations allow, both bodies
 present and in that order, the changelog line and the title naming the tickets,
-no numbered heading in the record, no path to a fragment, the line cap below)
+no numbered heading in the record, no path to a fragment, its review table's
+header and Caught cells, the line cap below)
 — the same function the release step runs before it writes. The record's
 heading is `## Record`; a fragment written before SMD-3765 carries it as
 `## FORK`, which is read the same way, and one carrying both is refused.
@@ -130,20 +131,22 @@ Bold-led paragraphs, in this order, each only if it applies:
   headed `| Pass | Finding | Caught | Fix |`. Not a paragraph per pass: the
   prose is in the pass's commit body, where `(caught: …)` tags live and
   `scripts/mechanism-yield.ts` reads them. A finding worth more than a row is
-  worth a follow-up ticket. Check 16 holds a fragment's header and its Caught
-  cells (SMD-5025); what a Fix cell says, and which findings get a row, are
-  held by review. A table begun before SMD-4874, of December 2026, may say
-  `cold read` or `CI`, as this page did until then, or head its columns
-  otherwise: it keeps its own words, in a row added later too, and
-  `scripts/fragments.ts` names the fragments that have one
-  (`REVIEW_TABLES_BEFORE`), which check 16 does not read. In a table begun
-  since, the last two columns:
+  worth a follow-up ticket. Check 16 holds a fragment's table: its header,
+  four cells to a row, and the Caught cells (SMD-5025). What a Fix cell says,
+  and which findings get a row, are held by review. A table begun before
+  SMD-4874, of December 2026, may say `cold read` or `CI`, as this page did
+  until then, or head its columns otherwise: it keeps its own words, in a row
+  added later too. Check 16 does not read the tables that said otherwise than
+  this page when it began to read, three of them begun since SMD-4874:
+  `scripts/fragments.ts` names each (`REVIEW_TABLES_BEFORE`). Every other
+  table in a fragment is read, a new one in an older fragment too. In a table
+  begun since, the last two columns:
   - **Caught** is what caught the finding, in the word a commit's
     `(caught: …)` tag takes for it: `cold-read`, `run-it`, `mutant`,
     `walkthrough` or `automated`. MAINTAINING.md's "Review passes: what caught
     a finding is written at the catch" says what each is; CI is `automated`.
-    A finding that two of them caught names both, with a comma between; a
-    commit's tag takes one.
+    A finding that two of them caught names both, each once, with a comma
+    and a space between; a commit's tag takes one.
   - **Fix** is what changed, in a few words, or the fix's commit, or both.
 - **Not taken.** What was argued and declined, and why.
 - **Follow-ups.** The tickets filed.

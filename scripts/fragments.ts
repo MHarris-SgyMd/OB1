@@ -103,94 +103,233 @@ export const BUMPS = new Set(["major", "minor", "patch"]);
 export const REVIEW_TABLE_HEADER = ["Pass", "Finding", "Caught", "Fix"];
 
 /**
- * The fragments whose review tables are not read (SMD-5025): each was written
- * before the rule below was held, and its table says otherwise than the page
- * does (`cold read`, `Caught by`, a header in lower case). changes/README.md
- * lets a table begun before SMD-4874 keep its own words, and a merged record
- * is history. They are named, where a date would need git's history: the 69
- * fragments on main at 5f993955 whose tables differ, three of them begun
- * after SMD-4874 merged (smd-4087-cut-3c-2b, smd-4715-pr-5, smd-4867), and the
- * seven of SMD-4446's third pull request, begun before it and open as this is
- * written. A fragment not named here is read. A name whose file is not in
- * changes/ is passed over: a fragment not merged yet, or one a release has
- * numbered, which is what every name here becomes at the next cut; the list
- * can be emptied then. Check 16 refuses a name whose file is there and whose
- * tables are in the page's words, so the list holds no fragment it need not.
+ * The review tables that are not read (SMD-5025): each was written before the
+ * rule below was held, and says otherwise than the page does (`cold read`,
+ * `Caught by`, a header in lower case). changes/README.md lets a table begun
+ * before SMD-4874 keep its own words, and a merged record is history. When a
+ * table was begun is in git's history alone, so the tables are named: by their
+ * fragment's file and by a mark of the table itself (tablePrint: its header
+ * line and its first row), since a file's name is not the table's. A name
+ * comes back after a release (smd-2435.md was numbered at 2.0.0 and merged
+ * anew a fortnight later), and a later pull request may add a table to a
+ * merged fragment: neither is the table named here, and each is read.
+ * Named: the 79 review tables that differed in 69 fragments on main at
+ * 5f993955, three of them begun after SMD-4874 merged (in smd-4087-cut-3c-2b,
+ * smd-4715-pr-5 and smd-4867), and those of the seven pull requests of
+ * SMD-4446's third piece, one each, begun before it and open as this is
+ * written.
+ * A name whose file is not in changes/ is passed over: not merged yet, or
+ * numbered by a release. Check 16 refuses an entry whose file is there
+ * without the table, or with the table as the page gives it, so no entry
+ * outlives its table; and the list may be emptied at any time that leaves
+ * the checker passing.
  */
-export const REVIEW_TABLES_BEFORE: ReadonlySet<string> = new Set([
-  "smd-2298.md", "smd-2435-pr-3c-2.md", "smd-2435-pr-3c-3.md", "smd-2929-pr-2b.md",
-  "smd-2929.md", "smd-3318.md", "smd-3319-pr-2.md", "smd-3319-pr-3.md",
-  "smd-3319.md", "smd-3320-pr-2.md", "smd-3320.md", "smd-3379.md",
-  "smd-3656.md", "smd-3887.md", "smd-4087-cut-3b-3c.md", "smd-4087-cut-3b-3d.md",
-  "smd-4087-cut-3c-1.md", "smd-4087-cut-3c-2a.md", "smd-4087-cut-3c-2b.md", "smd-4087.md",
-  "smd-4338.md", "smd-4378.md", "smd-4382.md", "smd-4384.md",
-  "smd-4440.md", "smd-4446-pr-3a-1.md", "smd-4446-pr-3a-2.md", "smd-4446-pr-3a-3.md",
-  "smd-4446-pr-3c-1.md", "smd-4446-pr-3c-2.md", "smd-4446-pr-3c-3.md", "smd-4446-pr-3d-1.md",
-  "smd-4446.md", "smd-4458.md", "smd-4459.md", "smd-4468.md",
-  "smd-4493-pr-3b.md", "smd-4493-pr-4a.md", "smd-4493-pr-4b-1.md", "smd-4493-pr-4b-2.md",
-  "smd-4493.md", "smd-4495.md", "smd-4513.md", "smd-4540.md",
-  "smd-4574.md", "smd-4589.md", "smd-4594.md", "smd-4596.md",
-  "smd-4599.md", "smd-4605.md", "smd-4607.md", "smd-4627.md",
-  "smd-4635.md", "smd-4715-pr-1.md", "smd-4715-pr-2.md", "smd-4715-pr-3.md",
-  "smd-4715-pr-4.md", "smd-4715-pr-5.md", "smd-4716.md", "smd-4717.md",
-  "smd-4718.md", "smd-4721.md", "smd-4723.md", "smd-4730.md",
-  "smd-4739-part-1.md", "smd-4743.md", "smd-4748.md", "smd-4749.md",
-  "smd-4750.md", "smd-4768.md", "smd-4769.md", "smd-4773.md",
-  "smd-4781.md", "smd-4812.md", "smd-4838.md", "smd-4867.md",
+export const REVIEW_TABLES_BEFORE: ReadonlyMap<string, readonly string[]> = new Map([
+  ["smd-2298.md", ["32ef545c"]],
+  ["smd-2435-pr-3c-2.md", ["f8d419aa"]],
+  ["smd-2435-pr-3c-3.md", ["b834a8a0"]],
+  ["smd-2929-pr-2b.md", ["a76873f9"]],
+  ["smd-2929.md", ["c22ae859"]],
+  ["smd-3318.md", ["d34e320f"]],
+  ["smd-3319-pr-2.md", ["3e5c8764"]],
+  ["smd-3319-pr-3.md", ["ed6f2e17"]],
+  ["smd-3319.md", ["40715da7"]],
+  ["smd-3320-pr-2.md", ["69ba3a85"]],
+  ["smd-3320.md", ["0373ae19"]],
+  ["smd-3379.md", ["b3929f69", "19826ab3", "9cf262c5"]],
+  ["smd-3656.md", ["d2f515a9"]],
+  ["smd-3887.md", ["58b65eab"]],
+  ["smd-4087-cut-3b-3c.md", ["1f0c9ef9"]],
+  ["smd-4087-cut-3b-3d.md", ["a72add5a"]],
+  ["smd-4087-cut-3c-1.md", ["22b4b32f"]],
+  ["smd-4087-cut-3c-2a.md", ["53ab30e9"]],
+  ["smd-4087-cut-3c-2b.md", ["a6e629c8"]],
+  ["smd-4087.md", ["d19ca93c"]],
+  ["smd-4338.md", ["ec32241f", "b14a04aa", "3192f64e"]],
+  ["smd-4378.md", ["58c97286"]],
+  ["smd-4382.md", ["8d7dfab2"]],
+  ["smd-4384.md", ["3935a728"]],
+  ["smd-4440.md", ["bf6b3f9b"]],
+  ["smd-4446-pr-3a-1.md", ["8eafda19"]],
+  ["smd-4446-pr-3a-2.md", ["291ba4fe"]],
+  ["smd-4446-pr-3a-3.md", ["f15c2316"]],
+  ["smd-4446-pr-3c-1.md", ["001f1b45"]],
+  ["smd-4446-pr-3c-2.md", ["fdacbd9b"]],
+  ["smd-4446-pr-3c-3.md", ["dc4ce3bf"]],
+  ["smd-4446-pr-3d-1.md", ["d4aa0cda"]],
+  ["smd-4446.md", ["b1a67456"]],
+  ["smd-4458.md", ["21f98610"]],
+  ["smd-4459.md", ["94b38dd5"]],
+  ["smd-4468.md", ["cd201f35"]],
+  ["smd-4493-pr-3b.md", ["774e1323"]],
+  ["smd-4493-pr-4a.md", ["da8389de"]],
+  ["smd-4493-pr-4b-1.md", ["8b628e69"]],
+  ["smd-4493-pr-4b-2.md", ["e3b8a6e8"]],
+  ["smd-4493.md", ["baee529f"]],
+  ["smd-4495.md", ["9923087b"]],
+  ["smd-4513.md", ["2bbabd7c"]],
+  ["smd-4540.md", ["03e2a434", "71328229"]],
+  ["smd-4574.md", ["d1be063a"]],
+  ["smd-4589.md", ["a9b7e2c0"]],
+  ["smd-4594.md", ["a33b48ec", "bffc62ef"]],
+  ["smd-4596.md", ["5f153b01", "576bc825", "88465883"]],
+  ["smd-4599.md", ["b64c85b3"]],
+  ["smd-4605.md", ["269bd69b"]],
+  ["smd-4607.md", ["0cd1c576"]],
+  ["smd-4627.md", ["e39057d7"]],
+  ["smd-4635.md", ["1b94aee1"]],
+  ["smd-4715-pr-1.md", ["48551c19"]],
+  ["smd-4715-pr-2.md", ["0cf52251"]],
+  ["smd-4715-pr-3.md", ["4b4d6661"]],
+  ["smd-4715-pr-4.md", ["69ecf0d0"]],
+  ["smd-4715-pr-5.md", ["cf4d5c12"]],
+  ["smd-4716.md", ["3718405d"]],
+  ["smd-4717.md", ["a5a3faa3"]],
+  ["smd-4718.md", ["ab1ead0d"]],
+  ["smd-4721.md", ["5aa13297", "94f17444", "cc5ad301"]],
+  ["smd-4723.md", ["0421015c"]],
+  ["smd-4730.md", ["72542120"]],
+  ["smd-4739-part-1.md", ["c51cd824"]],
+  ["smd-4743.md", ["278afea0"]],
+  ["smd-4748.md", ["c0c31949"]],
+  ["smd-4749.md", ["06035d42"]],
+  ["smd-4750.md", ["ecc7b2b2"]],
+  ["smd-4768.md", ["7b2f08e2"]],
+  ["smd-4769.md", ["af7763ba"]],
+  ["smd-4773.md", ["afc50a17"]],
+  ["smd-4781.md", ["e355c1df"]],
+  ["smd-4812.md", ["4f2e1069"]],
+  ["smd-4838.md", ["b2c9377b"]],
+  ["smd-4867.md", ["41b35a60"]],
 ]);
 
-/** A table row's cells: split at each `|` no backslash escapes, as GitHub's tables split a row (one in a code span splits it too), the outer pipes and each cell's spaces taken off. */
-const rowCells = (line: string): string[] => line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim());
+/**
+ * A table row's cells, as GitHub's tables split a row (GFM, "Tables"): at each
+ * `|` that no backslash escapes, a backslash escaping whatever follows it, so
+ * `\|` is a pipe in a cell and `\\|` a backslash and then a split; one in a
+ * code span splits the row too. A pipe that opens or closes the row is no
+ * cell's, and each cell's spaces are taken off.
+ */
+function rowCells(line: string): string[] {
+  const t = line.trim(), cells: string[] = [];
+  let cell = "";
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === "\\" && i + 1 < t.length) cell += t[i] + t[++i];
+    else if (t[i] === "|") { cells.push(cell); cell = ""; }
+    else cell += t[i];
+  }
+  cells.push(cell);
+  if (cells.length > 1 && cells[0].trim() === "") cells.shift();
+  if (cells.length > 1 && cells[cells.length - 1].trim() === "") cells.pop();
+  return cells.map((c) => c.trim());
+}
+
+/** A table's mark in REVIEW_TABLES_BEFORE: eight hex digits of its header line and its first row (FNV-1a), which a row added under them leaves as it was. */
+export function tablePrint(header: string, firstRow: string): string {
+  let h = 0x811c9dc5;
+  for (const ch of `${header}\n${firstRow}`) { h ^= ch.codePointAt(0)!; h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/** A review table of a record: its header line and its rows as written (trimmed), its mark, whether the lead alone made it one, and what is wrong with it. */
+export type ReviewTable = { header: string; rows: string[]; print: string; byLead: boolean; problems: string[] };
 
 /**
- * What is wrong with a record's review tables, in words — nothing when each is
- * as changes/README.md's "Review passes" gives it (SMD-4874; held since
- * SMD-5025): headed `| Pass | Finding | Caught | Fix |`, every row of four
- * cells, and each Caught cell one or more of the words a commit's
- * `(caught: …)` tag takes (commit-grammar.ts's MECHANISMS), with a comma and a
- * space between. The reading is taken from the 131 fragments main held at
- * 5f993955: a review table is a table whose header has a Pass cell and a
- * Finding cell, in any case (117 tables there), or the first table under a
- * `**Review passes.**` lead, before the next bold lead or heading (two more,
- * headed `| Pass | Found | Caught by | Fixed |`). A table is a line that
- * begins `|` with a delimiter row under it; one in a ``` fence is a quotation
- * and is not read. Not read: what a Pass, a Finding or a Fix cell says; whether
- * a record whose passes found something has a table at all (one fragment
- * there has the lead and prose under it); and a review table under another
- * header and no such lead.
+ * A record's review tables, each with what is wrong with it against
+ * changes/README.md's "Review passes" (SMD-4874; held since SMD-5025): the
+ * header is `| Pass | Finding | Caught | Fix |` by its cells, every row has
+ * four cells, and each Caught cell is one or more of the words a commit's
+ * `(caught: …)` tag takes (commit-grammar.ts's MECHANISMS), each once, with a
+ * comma and a space between. A table headed otherwise is told so and its rows
+ * are not read.
+ *
+ * What a table is follows GitHub's rules (GFM, "Tables"), since that is where a
+ * record is read: a line with a pipe and, under it, a delimiter row of as many
+ * cells, each of hyphens with a colon at either end or none; its rows are the
+ * lines under that, to the first blank line, heading, quotation or fence. The
+ * pipes that open and close a line may be left out. A fenced block is not read
+ * (CommonMark, "Fenced code blocks"): from a line that begins with three or
+ * more backticks or tildes, set in or not, to a line of as many or more of the
+ * same and nothing else, or to the end; a line of backticks with a backtick
+ * after them opens none, being a code span.
+ *
+ * Which table is a review table is taken from the records themselves, the 131
+ * fragments and 530 numbered files on main at 5f993955: a table whose header
+ * has a Pass cell and a Finding cell, in any case and with its emphasis marks
+ * off (117 tables in the fragments, 326 in the numbered files), or the first
+ * table under a `**Review passes` lead, in a bullet or not, before the next
+ * line that begins with bold or is a heading (two more in the fragments, 16
+ * in the numbered files, each a review table under other headers).
+ *
+ * Not read: what a Pass, a Finding or a Fix cell says; whether a record whose
+ * passes found something has a table at all; a review table under another
+ * header and no such lead, or under a lead worded otherwise (`**Review.**`,
+ * `**Review pass 1.**`, a heading); a table in a quotation (`> | …`), in an
+ * HTML comment or in a block set in four spaces under no list.
  */
-export function reviewTableProblems(body: string): string[] {
-  const lines = body.replace(/^```[\s\S]*?^```/gm, (m) => m.replace(/[^\n]/g, " ")).split("\n").map((l) => l.trim());
-  const problems: string[] = [];
-  const given = `\`| ${REVIEW_TABLE_HEADER.join(" | ")} |\``;
-  let lead = false; // under a `**Review passes.**` lead, no table and no other lead or heading since
+export function reviewTables(body: string): ReviewTable[] {
+  const lines: (string | null)[] = body.split("\n").map((l) => l.trim());
+  // Fenced blocks out: null is a line of one, its opener and closer too.
+  for (let i = 0, open: string | null = null; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (open === null) {
+      const m = /^(`{3,}|~{3,})(.*)$/.exec(l);
+      if (m && !(m[1][0] === "`" && m[2].includes("`"))) { open = m[1]; lines[i] = null; }
+    } else {
+      if (l.length >= open.length && l === open[0].repeat(l.length)) open = null;
+      lines[i] = null;
+    }
+  }
+  const isDelimiter = (l: string, n: number): boolean => { const cells = rowCells(l); return cells.length === n && cells.every((c) => /^:?-+:?$/.test(c)); };
+  const given = `\`| ${REVIEW_TABLE_HEADER.join(" | ")} |\``, shown = (l: string) => (l.length > 120 ? `${l.slice(0, 120)}…` : l);
+  const tables: ReviewTable[] = [];
+  let lead = false; // under a `**Review passes` lead, no table and no other lead or heading since
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
-    if (/^\*\*review pass/i.test(l)) lead = true;
-    else if (/^(?:\*\*[^*]+\*\*|#{1,6} )/.test(l)) lead = false;
-    if (!l.startsWith("|") || !/^\|[\s:|-]+\|$/.test(lines[i + 1] ?? "")) continue;
-    const header = rowCells(l), low = header.map((c) => c.toLowerCase());
+    if (l === null) continue;
+    if (/^(?:[-*+] +)?\*\*review passes\b/i.test(l)) lead = true;
+    else if (/^(?:[-*+] +)?\*\*|^#{1,6}(?: |$)/.test(l)) lead = false;
+    const next = lines[i + 1];
+    if (!l.includes("|") || next == null || !isDelimiter(next, rowCells(l).length)) continue;
+    const header = rowCells(l), plain = header.map((c) => c.replace(/[*_`]/g, "").trim().toLowerCase());
     const rows: string[] = [];
     let j = i + 2;
-    for (; j < lines.length && lines[j].startsWith("|"); j++) rows.push(lines[j]);
-    const isReview = lead || (low.includes("pass") && low.includes("finding"));
+    for (; j < lines.length; j++) {
+      const r = lines[j];
+      if (r === null || r === "" || /^#{1,6}(?: |$)|^>/.test(r)) break;
+      rows.push(r);
+    }
+    const named = plain.includes("pass") && plain.includes("finding"), isReview = lead || named;
+    const byLead = lead && !named;
     lead = false;
     i = j - 1;
     if (!isReview) continue;
+    const problems: string[] = [];
     if (header.length !== REVIEW_TABLE_HEADER.length || header.some((c, k) => c !== REVIEW_TABLE_HEADER[k])) {
-      problems.push(`its review table is headed \`${l}\`, where changes/README.md ("The shape of the record") gives ${given} — head it so; its rows are not read until it is`);
-      continue;
+      problems.push(`its review table${byLead ? ", the first table under its `**Review passes` lead," : ""} is headed \`${shown(l)}\`, where changes/README.md ("The shape of the record") gives ${given} — head it so${byLead ? ", or put the review table first under that lead" : ""}; its rows are not read until it is`);
+    } else {
+      const few: number[] = [], many: number[] = [], said = new Map<string, number[]>();
+      rows.forEach((r, k) => {
+        const cells = rowCells(r);
+        if (cells.length < REVIEW_TABLE_HEADER.length) few.push(k + 1);
+        else if (cells.length > REVIEW_TABLE_HEADER.length) many.push(k + 1);
+        else {
+          const words = cells[2].split(", ");
+          if (words.some((w) => !MECHANISMS.includes(w)) || new Set(words).size !== words.length) (said.get(cells[2]) ?? said.set(cells[2], []).get(cells[2])!).push(k + 1);
+        }
+      });
+      if (few.length) problems.push(`row ${few.join(", ")} of its review table has fewer cells than the header's four`);
+      if (many.length) problems.push(`row ${many.join(", ")} of its review table has more cells than the header's four: a \`|\` inside a cell splits it, in a code span too — write it \`\\|\``);
+      if (said.size) problems.push(`its review table says ${[...said].map(([w, at]) => `\`${shown(w)}\` (row ${at.join(", ")})`).join(", ")} under Caught, where changes/README.md gives the words a commit's \`(caught: …)\` tag takes — ${MECHANISMS.join(", ")} — one or more of them, each once, with a comma and a space between; CI is \`automated\``);
     }
-    const split: number[] = [], said = new Map<string, number[]>();
-    rows.forEach((r, k) => {
-      const cells = rowCells(r);
-      if (cells.length !== REVIEW_TABLE_HEADER.length) split.push(k + 1);
-      else if (cells[2].split(", ").some((w) => !MECHANISMS.includes(w))) said.set(cells[2], [...(said.get(cells[2]) ?? []), k + 1]);
-    });
-    if (split.length) problems.push(`row ${split.join(", ")} of its review table has not the header's four cells: a \`|\` inside a cell splits it, in a code span too — write it \`\\|\``);
-    if (said.size) problems.push(`its review table says ${[...said].map(([w, at]) => `\`${w}\` (row ${at.join(", ")})`).join(", ")} under Caught, where changes/README.md gives the words a commit's \`(caught: …)\` tag takes — ${MECHANISMS.join(", ")} — one or more of them, with a comma and a space between; CI is \`automated\``);
+    tables.push({ header: l, rows, print: tablePrint(l, rows[0] ?? ""), byLead, problems });
   }
-  return problems;
+  return tables;
+}
+
+/** What is wrong with a record's review tables, in words — nothing when each is as changes/README.md gives it (reviewTables), but for the tables whose marks `before` holds, which are not read. */
+export function reviewTableProblems(body: string, before: ReadonlySet<string> = new Set()): string[] {
+  return reviewTables(body).filter((t) => !before.has(t.print)).flatMap((t) => t.problems);
 }
 
 /**
@@ -207,10 +346,10 @@ export function reviewTableProblems(body: string): string[] {
  * second line, `## ` sub-headings of its own kept, and no numbered heading; and
  * no path to a fragment, since the cut numbers every one and rewrites no mention
  * (a path pinned to a commit, `<sha>:changes/smd-N.md`, still resolves; SMD-2047).
- * Its review tables are as reviewTableProblems reads them, unless `name` is one
- * REVIEW_TABLES_BEFORE names (SMD-5025).
+ * Its review tables are as reviewTables reads them, but for the ones `before`
+ * names under the fragment's `name` (REVIEW_TABLES_BEFORE; SMD-5025).
  */
-export function fragmentProblems(text: string, name?: string): string[] {
+export function fragmentProblems(text: string, name?: string, before: ReadonlyMap<string, readonly string[]> = REVIEW_TABLES_BEFORE): string[] {
   const problems: string[] = [];
   const parsed = parseFragment(text);
   if (!parsed) { problems.push("no `---` front matter"); return problems; }
@@ -284,7 +423,7 @@ export function fragmentProblems(text: string, name?: string): string[] {
   // long near-match costs its length once), and is a path to a fragment when
   // its name is one FRAGMENT takes: a stray's name, quoted, points at no record.
   const paths = [...new Set([...body.matchAll(/([0-9a-f]{7,40}:)?changes\/(smd-\d[a-z0-9-]*\.md)/g)].filter((m) => !m[1] && FRAGMENT.test(m[2])).map((m) => m[0]))];
-  if (!(name && REVIEW_TABLES_BEFORE.has(name))) problems.push(...reviewTableProblems(body));
+  problems.push(...reviewTableProblems(body, new Set(name === undefined ? [] : before.get(name))));
   if (paths.length) problems.push(`names a fragment by its path (${paths.join(", ")}) — the cut numbers every fragment and rewrites no mention, so the path points at nothing after it; name the ticket ("SMD-NNNN's record", or "SMD-NNNN's record of PR 2" for one pull request's) instead, or pin the path to a commit (\`<sha>:changes/smd-NNNN.md\`)`);
   return problems;
 }
