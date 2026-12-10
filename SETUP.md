@@ -442,6 +442,35 @@ custom connectors are URL-only, so Daemonic Brain keeps that form — but query
 strings reach access logs, browser history and shell history. A read-only key limits what
 a leak is worth. See [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).
 
+#### Giving someone else access
+
+Someone you share the brain with gets a key of their own, never a copy of
+yours:
+
+```bash
+cd server-portable
+bun keygen.ts --name household --scope read   # reads everything, changes nothing
+```
+
+Its line joins `MCP_ACCESS_KEYS` and the stack restarts, as Step 1 says, and
+their client connects to the same `/mcp` URL with their key (Step 4). A key of
+their own records their writes as theirs in the audit, and you can revoke it
+alone (`revoke_agent_key`, Step 1) without touching your own clients.
+
+Pick the scope knowing it is the whole of what they get:
+- **`read`** searches and reads every thought and every plugin's records (the
+  meal plan, the calendar, the contacts), and changes none of them.
+- **`capture`** adds thoughts and keeps its own to-dos, and reads nothing.
+- **`write`** does everything your own write key does, update and delete
+  included.
+
+There is no narrower key: no scope for one plugin, one table or one person's
+thoughts. Every key that may read sees every row, since a brain is one
+operator's (SMD-1716), and a plugin's operations take these same scopes. That
+is why meal-planning's household server, whose key could read the list and
+tick items off and do nothing else, was not ported (SMD-2920). Someone who
+should see only part of what you keep needs a brain of their own.
+
 ## Prerequisites
 
 - podman or docker, with compose

@@ -25,7 +25,7 @@ This is a first-class path, not a workaround. Some of the best contributions com
 | Category | What belongs here | Examples | Open or Curated? |
 | -------- | ----------------- | -------- | ---------------- |
 | `extensions/` | Progressive builds that replace SaaS tools with agent-powered infrastructure | Household Knowledge Base, Meal Planning, Professional CRM | **Curated** — discuss with maintainers first |
-| `primitives/` | Reusable concept guides referenced by multiple extensions | Row Level Security, Shared MCP Server | **Curated** — must be used by 2+ extensions |
+| `primitives/` | Reusable concept guides referenced by multiple extensions | Row Level Security, Remote MCP Connection | **Curated** — must be used by 2+ extensions |
 | `recipes/` | Step-by-step builds that add a new capability | Email import, ChatGPT import, daily digest, new capture workflows | Open |
 | `schemas/` | Database table extensions and metadata schemas | CRM contacts table, taste tracker, reading list schema | Open |
 | `integrations/` | Webhooks, capture sources and clients of the brain (a new surface on the brain is a plugin) | Discord bot, email handler, browser extension, calendar sync | Open |
@@ -207,7 +207,7 @@ Every contribution needs a `metadata.json` file. Here's the template:
 
 **Additional structured dependency fields:**
 - `requires_skills` — array of skill slugs this contribution depends on (e.g., `["auto-capture"]`). Use this when the reusable behavior lives in `skills/<slug>/`
-- `requires_primitives` — array of primitive slugs this contribution depends on (e.g., `["rls", "shared-mcp"]`)
+- `requires_primitives` — array of primitive slugs this contribution depends on (e.g., `["rls", "remote-mcp"]`)
 - `connectors` — array of the external systems this contribution reads from or delivers to, as the vendor keys of [`docs/connector-registry.json`](docs/connector-registry.json) (e.g., `["gmail"]`, `["telegram", "google-calendar"]`). Leave it empty (as the templates ship it) or omit it for a contribution that touches no external system; a non-empty list means the contribution is classified in the registry (see "Connectors" below)
 
 **Extension-specific fields:**
@@ -218,7 +218,7 @@ Example for an extension:
 ```json
 {
   "name": "Meal Planning",
-  "description": "Recipes, weekly meal plans, and shared shopping lists with a dedicated shared MCP server.",
+  "description": "Recipes, weekly meal plans, and the shopping lists made from them.",
   "category": "extensions",
   "author": {
     "name": "Nate B. Jones",
@@ -230,7 +230,7 @@ Example for an extension:
     "services": [],
     "tools": ["Node.js 18+"]
   },
-  "requires_primitives": ["rls", "shared-mcp"],
+  "requires_primitives": ["rls", "remote-mcp"],
   "learning_order": 4,
   "tags": ["meal-planning", "recipes", "shopping", "sharing", "rls"],
   "difficulty": "intermediate",
