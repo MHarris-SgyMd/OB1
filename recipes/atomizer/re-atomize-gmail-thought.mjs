@@ -47,7 +47,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { atomizeText } from "./lib/atomize-text.mjs";
+import { atomizeText } from "../_shared/atomize-text.mjs";
 import {
   loadEnv,
   makeSbClient,
@@ -144,7 +144,7 @@ function buildAtomizeOpts() {
   // 'openrouter' when the caller doesn't set provider, so we need to load
   // OPENROUTER_API_KEY for both --provider=openrouter AND the default path
   // (otherwise `node re-atomize-gmail-thought.mjs --id=123` with no provider
-  // flag fails inside atomize-text.mjs with "requires opts.openrouterApiKey").
+  // flag fails inside atomize-text.mjs with "requires OPENROUTER_API_KEY").
   const effective = args.provider || "openrouter";
   if (effective === "anthropic") {
     opts.anthropicApiKey = env.ANTHROPIC_API_KEY;

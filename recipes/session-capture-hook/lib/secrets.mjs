@@ -85,7 +85,21 @@ export const SECRET_PATTERNS = [
   // own marker — not a value: the marker must not be a hit on the second scan.
   // SMD-4663: the rule starts at the `://` and reads the scheme back from there, so a long run of words joined by `.`,
   // `-` or `+` is read once. Tried at each word, it read to the run's end each time, and 400 KB took seconds.
-  ["url with a password", /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:(?<v>(?!\[)[^\s/]{4,})@/di],
+  // SMD-4718: the user may be empty. `redis://:<password>@cache:6379/0` is Redis's own form; read with a user of one
+  // character or more, it was no URL, and its password was sent. A scheme may follow `_` (`ab_postgres://`), as a
+  // credential's name may, but not a letter or a digit: `1https://` is still none.
+  // SMD-4864: a password may hold a `/`, as `openssl rand -base64` makes one (`redis://u:ab+c/d9Qz==@cache`). Read to
+  // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before. One with a `/` is read
+  // as base64 is written: letters, digits, `+`, `=`, `_` and `-` in up to nine parts, a digit, `+` or `=` among them,
+  // and ends at its `@`, which a host must follow: no white space but `\r`, `\n` or a byte-order mark (which the
+  // brain strips; review pass 4), no closing `)`, `]`, `}`, `>`, `,` or `;`, and no second `@`, nor their fullwidth
+  // forms, which the brain folds to these (review pass 3). So a host's port and path are not taken for a user's
+  // password when the port is a placeholder (`localhost:${PORT}/@vite/client`), `PORT` in any case, digits before a
+  // `?`, `#` or `;` (`localhost:3000#/profile/@alice`), or up to five digits before a `/` (`host:8080/a1@b`), nor a
+  // drive's path (`file://C:/proj2/icon@3x.png`), nor an IPv6 host's, whose parts hold a `:` (review
+  // passes 1 and 2). Another word as the port, before a path with a digit and an `@`, is still read. No part holds a
+  // `:`, so a start never reads on into the next URL.
+  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d{1,5}\/|port\/|(?<=file:\/\/[a-z]:)\/)(?=[^\s@]{4})(?=[A-Za-z/_-]*[\d+=])[\w+=-]*(?:\/[\w+=-]*){1,8}(?=@(?![^\S\r\n\ufeff]|[)\]}>,;@\uff09\uff3d\uff5d\uff1e\uff0c\uff1b\uff20]))))@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
@@ -142,7 +156,16 @@ export const SECRET_PATTERNS = [
   // - Review pass 6: the default is a quoted literal closed by its own quote's partner, then `,` or `)`. A bare name
   //   (`getenv("X", DEFAULT_PW).encode()`) let the value run past the call's `)`, and a mismatched quote past the
   //   default's end, each into a line the second scan refused; both are read as before, the call blanked.
-  ["password assignment", /\b(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\b["']?\s*[:=]\s*(?:(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*(?=(?:"[^"'`‘’“”«»\n]*"|'[^"'`‘’“”«»\n]*'|`[^"'`‘’“”«»\n]*`|‘[^"'`‘’“”«»\n]*’|“[^"'`‘’“”«»\n]*”|«[^"'`‘’“”«»\n]*»)\s*[,)]))?(?<q>["'`‘“«])?(?<v>(?!\[|(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\b["']?\s*[:=]|(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*["'`‘“«]\[redacted:[^\]\n]*\]["'`’”»]\s*[,)])(?:(?<=["'`‘“«])(?=[^"'`‘’“”«»\n]*\d)(?![^"'`‘’“”«»\n]*\b[a-z]{3,}\b)[^\s"'`‘’“”«»{<$][^"'`‘’“”«»\n]{5,}(?=["'`’”»])|[^\s"'`‘’“”«»]{6,}))/di],
+  // SMD-4768: a password's name is any word that ends in `password`, digits and all (`OB1_DB_PASSWORD`, `PG2_PASSWORD`),
+  // or ends in it and a number (`PASSWORD2`, `REDIS_PASSWORD_2`). Read as `\b[A-Z_]*PASSWORD\b`, a name with a digit in
+  // it was no name, and its value was sent. A word after it (`PASSWORD_FILE`, `PASSWORD_HASH`) names something else, and
+  // so does a word of digits and `password`, which no variable is (`1Password: <word>` is a product's name). The name is
+  // found where `password` stands, and only digits are read back from there, so a run of `_` and digits is read once.
+  // - Review pass 1: the value's guard reads a name as main did. Read with digits, it took a weak password for a name
+  //   (`password=Password123: x`) and a quoted value from its name on (`'PASSWORD2=<a b c>'`), and sent each, where main
+  //   blanked them. A name with a digit given as another's value is blanked as that value, and its own value after it
+  //   (SMD-4713).
+  ["password assignment", /(?:\bpasswd|password(?<!(?<!\w)\d+password)(?:_?\d+)?)\b["']?\s*[:=]\s*(?:(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*(?=(?:"[^"'`‘’“”«»\n]*"|'[^"'`‘’“”«»\n]*'|`[^"'`‘’“”«»\n]*`|‘[^"'`‘’“”«»\n]*’|“[^"'`‘’“”«»\n]*”|«[^"'`‘’“”«»\n]*»)\s*[,)]))?(?<q>["'`‘“«])?(?<v>(?!\[|(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\b["']?\s*[:=]|(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*["'`‘“«]\[redacted:[^\]\n]*\]["'`’”»]\s*[,)])(?:(?<=["'`‘“«])(?=[^"'`‘’“”«»\n]*\d)(?![^"'`‘’“”«»\n]*\b[a-z]{3,}\b)[^\s"'`‘’“”«»{<$][^"'`‘’“”«»\n]{5,}(?=["'`’”»])|[^\s"'`‘’“”«»]{6,}))/di],
   // Daemonic Brain's own access keys are 64 hex characters (keygen.ts), as are
   // their digests — told apart only by where they sit: a digest follows
   // `name:scope:` in MCP_ACCESS_KEYS or `sha256:`; a bare 64-hex run is a key
@@ -154,6 +177,11 @@ export const SECRET_PATTERNS = [
   // hex later on that line, a key included). The gap is whitespace on its line, never a line break (SMD-4546:
   // `\s{2}` read a blank line as the gap, and a bare key on its own line before one went out); a non-breaking or
   // other Unicode space is a gap still, as db/sensitivity.ts reads it after its fold (review pass 3).
+  // SMD-4767: the rule looks for a hex digit where it stands before it reads back. Bun's JIT skips to the next place a
+  // match can start, but not when the rule's first text of a width (one-byte or two-byte) holds hex in certain shapes
+  // (a run of 16 hex digits, a short git sha): then, in text of that width, each place in a run of white space
+  // ran the lookbehinds, each reading back over the run, and 400 KB took over 90 s. The lookahead keeps every match:
+  // each starts with a hex digit (`0x` with its `0`). The 96- or 128-hex rule reads so too.
   // A work claim's token (migration 115, SMD-3598): `wc_` and 64 lowercase hex digits, which proves a claim to any
   // agent under the key that holds it. The 64-hex rule never sees it — its lookbehind refuses a run after `_` — and
   // the entropy rule skips hex (SMD-3615). Read on the raw text, a URL's included. An underscore beside it does not
@@ -163,7 +191,7 @@ export const SECRET_PATTERNS = [
   // hex as no token): the run of 64 or more is the token, blanked whole. A name ending in `wc` right before `_` and a
   // digest is unlikely, and a shorter run is still no token.
   ["work-claim token", /wc\\?_[0-9a-f]{64,}/i], // `wc\_` as markdown escapes it (SMD-3602)
-  ["64-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["64-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   // SMD-4592. A hex key of 96 or 128 digits (a 64-byte secret, an expanded ed25519 key) is found as the 64-hex rule
   // finds its own, by a rule of its own so that rule's name and marker stay. A SHA-384 or SHA-512 digest is no key in
   // these spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6
@@ -171,10 +199,11 @@ export const SECRET_PATTERNS = [
   // is exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
   // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
   // italics, and `key_<hex>` were missed); only a hex digit at either end does, so a longer run is never cut into one.
+  // It looks for a hex digit before it reads back, as the 64-hex rule does (SMD-4767, above).
   // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
   // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
   // missed), nor a letter glued after it (review pass 3: a plural, `nsec1…s are secret`, was missed too).
-  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 
@@ -196,10 +225,12 @@ const SEPARATOR = /["']?\s*[:=]|\s/y;
  * its match does, so the search always moves on; the check that it does keeps a rule added otherwise from looping.
  */
 function* matchesOf(input, re) {
-  // A copy with the `g` flag for each scan: the table's own objects stay stateless for exec.
-  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
-  for (let m; (m = g.exec(input));) {
+  // Copies with the `g` and `y` flags for each scan: the table's own objects stay stateless for exec.
+  const flags = re.flags.replace(/[gy]/g, "");
+  const g = new RegExp(re.source, `${flags}g`), y = new RegExp(re.source, `${flags}y`);
+  for (let from = 0, m; (m = searchFrom(input, g, y, from));) {
     yield m;
+    from = m.index + m[0].length;
     const v = m.indices?.groups?.v;
     if (!v) continue;
     let name = -1;
@@ -207,8 +238,53 @@ function* matchesOf(input, re) {
     else { SEPARATOR.lastIndex = v[1]; if (SEPARATOR.test(input)) name = v[1]; }
     let start = name;
     while (start > v[0] && /[A-Za-z0-9_-]/.test(input[start - 1])) start--;
-    if (start < name && start > m.index) g.lastIndex = start;
+    if (start < name && start > m.index) from = start;
   }
+}
+
+/**
+ * How much text one search reads, when a search of the whole text finds nothing (SMD-4714). Bun's regex engine (JSC)
+ * gives up on a search after a budget of backtracking steps and reports no match, with no error, and one search spends
+ * that budget over every place it tries. The `credential assignment` rule's guard spends it on a value of dotted words,
+ * which it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one
+ * long dotted value, was missed and sent, and after 376 KiB of such `OB1_API_KEY=` lines, a name the rule reads from
+ * two starts (review passes 2 and 3). One other rule spends it only on a shape made to (`password assignment`, a getter
+ * whose default is the hook's own marker, from 515 KB); no other missed a key after 4 MB of any of 690 near-misses. The
+ * budget counts steps, but differs by platform: Linux's is about a tenth smaller than macOS's. A window is SEARCH_WINDOW
+ * characters where a match may start, read with SEARCH_LEAD characters before it for the rules' lookbehinds and
+ * SEARCH_TAIL after it for their lookaheads: 84 KiB, which goes four times or more into the shortest text that spent the
+ * budget, on macOS and on Linux.
+ */
+export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
+
+/**
+ * The first match of `g` at or after `from`, within JSC's budget (SMD-4714). `g` and `y` are one rule with the `g` and
+ * the `y` flag. The text is searched whole first, as before: a spent budget only hides a match, never makes or moves
+ * one, so a match found so is the one `g.exec` always found. When none is found and the rest of the text is longer than
+ * SEARCH_WINDOW + SEARCH_TAIL, it may have been hidden, and the rest is searched a window at a time. A start a window
+ * finds is matched again by `y` on the whole text, at that place alone, and kept only if it matches there, so the match
+ * is the whole text's and runs on past the window; a start only the window's edges made (a lookbehind that read less
+ * than the text holds) is passed over, and the window searched on from the next place. A start past the window is left
+ * to the next window, which reads it with its own lead and tail. What a window cannot find is a start the rule decides
+ * only by reading before the window's lead or past its tail (review pass 1): a value with no white space whose first
+ * digit, or the end of its dotted words, lies past the tail, 16 KiB or more from its start. Such a key after a run that
+ * spent the budget is missed, as on main, whose search found nothing either.
+ */
+export function searchFrom(input, g, y, from) {
+  g.lastIndex = from;
+  const m = g.exec(input);
+  if (m || input.length - from <= SEARCH_WINDOW + SEARCH_TAIL) return m;
+  for (let at = from; at < input.length; at += SEARCH_WINDOW) {
+    const lead = Math.max(0, at - SEARCH_LEAD), piece = input.slice(lead, at + SEARCH_WINDOW + SEARCH_TAIL), stop = at + SEARCH_WINDOW - lead;
+    g.lastIndex = at - lead;
+    for (let w; (w = g.exec(piece)) && w.index < stop;) {
+      y.lastIndex = lead + w.index;
+      const whole = y.exec(input);
+      if (whole) return whole;
+      g.lastIndex = w.index + 1;
+    }
+  }
+  return null;
 }
 
 /**
@@ -261,11 +337,13 @@ export function scanForSecrets(text, { every = false, skip = [], softWrap = fals
         // `I`). A view's finding that fails is dropped; the text's own reading of that value stands.
         if (view && !(closes && ownClose(text, at, close))) continue;
         if (closes) end = close;
-      } else if (m.indices?.groups?.v) {
+      } else if (m.indices?.groups?.v && end === m.index + m[0].length) {
         // A value class of `[^\s"']` runs to the next space: a closing bracket,
         // backtick or full stop after the value is the sentence's, not the
         // secret's, and stays in the text — two characters at most, `x).`; a
         // longer run is the value's own (first and second review passes).
+        // SMD-4864: only a value that ends its match ran to a space. One the match goes past ends where the rule says,
+        // as a URL's password ends at its `@`, so its ending is its own: `redis://u:zq8pw;:@cache` sent the `;:`.
         for (let n = 0; n < 2 && end > at + 1 && /[.,;:)\]}`>]/.test(m.input[end - 1]); n++) end--;
       }
       // A hit wholly inside a span another scan judged is that scan's (SMD-4502): passed over, so the rule's next
@@ -357,6 +435,26 @@ const capitalisedWord = (run) => /^[A-Z][a-z]+$/.test(run);
 /** Whether the next run on, beyond a capitalised word in the direction of growth, is key-shaped — a capitalised word too: then the growth before SMD-4588 went on past the word, and the word is taken (SMD-4588 review pass 3). */
 const keyAfter = (n) => !!n && contiguousKey(n.run);
 /**
+ * What one redaction knows of its text, read once (SMD-4781): where the line breaks are, a line's reading as a block
+ * line, and where each growth from a given place ends (`growBlock`). `lineBreakAtOrBefore(i)` is the last `\n` at or
+ * before `i`, or -1; `lineBreakAtOrAfter(i)` is the first at or after `i`, or the text's length. It holds its `text`,
+ * which `growBlock` reads from it, so an index is never read against another text (the soft-wrapped view has the same
+ * offsets and other line breaks).
+ */
+const textIndex = (text) => {
+  const breaks = [];
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) breaks.push(i);
+  // The first break at or after `i`, as an index into `breaks`.
+  const firstFrom = (i) => { let lo = 0, hi = breaks.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid] < i) lo = mid + 1; else hi = mid; } return lo; };
+  return {
+    text,
+    lineBreakAtOrBefore: (i) => { const k = firstFrom(i + 1) - 1; return k < 0 ? -1 : breaks[k]; },
+    lineBreakAtOrAfter: (i) => { const k = firstFrom(i); return k < breaks.length ? breaks[k] : text.length; },
+    lines: new Map(),
+    growths: new Map(),
+  };
+};
+/**
  * A key-material span grown over the block it sits in. The hit's own
  * whitespace-run is re-taken when it reads as a block line — the `/tail`
  * `tokenSpan` left out of a bare token to spare a path — then the runs on
@@ -373,8 +471,15 @@ const keyAfter = (n) => !!n && contiguousKey(n.run);
  * material the growth cannot reach; a span that ends up crossing a newline is
  * a multi-line blob the caller REFUSES (SMD-2127 scope call), so the block need
  * not be blanked precisely — only detected.
+ *
+ * `index` is the text's `textIndex`, the text read from it, shared by every finding of one redaction, so the work stays
+ * linear in the text and its findings (SMD-4781): a line's reading is made once, and so is each step of a growth. Where a growth stands — the
+ * place, the direction, whether a block line has been met, whether the hit's line is hex — decides where it ends, so
+ * a growth that reaches a place another has stood at ends where that one did. Before, each finding read its whole line
+ * and grew over the whole block, and each step read the text back to its start.
  */
-function growBlock(text, at, end) {
+function growBlock(index, at, end) {
+  const { text } = index;
   const runStart = (i) => { let j = i; while (j > 0 && !/\s/.test(text[j - 1])) j--; return j; };
   const runEnd = (i) => { let j = i; while (j < text.length && !/\s/.test(text[j])) j++; return j; };
   let anchored = false, hex = false;
@@ -383,10 +488,18 @@ function growBlock(text, at, end) {
     // — a wrapped blob's line, its `/tail` included — never a path or a
     // sentence, which carry spaces or short word segments (fourth review pass:
     // a run-boundary snap swallowed `/Users/.../` and a trailing `/HEAD`).
-    const ls = text.lastIndexOf("\n", at - 1) + 1;
-    let le = text.indexOf("\n", end); if (le === -1) le = text.length;
-    const line = text.slice(ls, le), trimmed = line.trim();
-    if (trimmed && !/\s/.test(trimmed) && blockLine(trimmed)) { at = ls + (line.length - line.trimStart().length); end = at + trimmed.length; anchored = true; hex = hexLine(trimmed); }
+    const ls = index.lineBreakAtOrBefore(Math.max(at - 1, 0)) + 1;
+    const le = index.lineBreakAtOrAfter(end);
+    // The key is everything the reading below reads: the line alone. A reading that came to depend on the finding (its
+    // reason, its span) would have to join the key, or each later finding on the line takes the first one's reading.
+    const key = `${ls},${le}`;
+    let snap = index.lines.get(key);
+    if (snap === undefined) {
+      const line = text.slice(ls, le), trimmed = line.trim(), from = ls + (line.length - line.trimStart().length);
+      snap = trimmed && !/\s/.test(trimmed) && blockLine(trimmed) ? { at: from, end: from + trimmed.length, hex: hexLine(trimmed) } : null;
+      index.lines.set(key, snap);
+    }
+    if (snap) { ({ at, end } = snap); anchored = true; hex = snap.hex; }
   }
   const grow = (up) => {
     // A line of hex alone never grows over a capitalised word with no key-shaped run beyond it: a hex key wrapped over lines
@@ -398,19 +511,33 @@ function growBlock(text, at, end) {
     // label sent the value the span had blanked). So the span is the one before SMD-4588 less at most that one word at
     // each end: every run that growth took is key-shaped, so it took such a word and stopped there.
     let full = anchored;
+    // The next run on, past the white space at `from` (up) or `to` (down); null when no white space is there. The white
+    // space is read from the place outward, never the text from its start (SMD-4781).
     const next = (from, to) => {
-      const ws = up ? /\s+$/.exec(text.slice(0, from)) : /^\s+/.exec(text.slice(to));
-      if (!ws) return null;
-      const s = up ? runStart(from - ws[0].length) : to + ws[0].length;
-      const e = up ? from - ws[0].length : runEnd(to + ws[0].length);
+      let j = up ? from : to;
+      if (up) while (j > 0 && /\s/.test(text[j - 1])) j--;
+      else while (j < text.length && /\s/.test(text[j])) j++;
+      if (j === (up ? from : to)) return null;
+      const s = up ? runStart(j) : j;
+      const e = up ? j : runEnd(j);
       return { s, e, run: text.slice(s, e) };
     };
-    for (let n = next(at, end); n; n = next(at, end)) {
+    const stood = [];
+    for (;;) {
+      // The key is everything the steps below read. Anything else a step comes to read (a cap on the growth, the other
+      // end, the finding's reason) must join it, or a growth takes another's end and is wrong with no error.
+      const key = `${up ? "u" : "d"}${hex ? 1 : 0}${full ? 1 : 0}${up ? at : end}`;
+      const ends = index.growths.get(key);
+      if (ends !== undefined) { if (up) at = ends; else end = ends; break; }
+      stood.push(key);
+      const n = next(at, end);
+      if (!n) break;
       const { s, e, run } = n;
       if (blockLine(run)) { if (up) at = s; else end = e; full = true; continue; }
       if (full && contiguousKey(run) && !(hex && capitalisedWord(run) && !keyAfter(next(s, e)))) { if (up) at = s; else end = e; continue; }
       break;
     }
+    for (const key of stood) index.growths.set(key, up ? at : end);
   };
   grow(true); grow(false);
   return [at, end];
@@ -422,8 +549,9 @@ export const redactionMarker = (reasons) => `[redacted:${reasons.join(", ")}]`;
 /**
  * Every span the scan finds, blanked in place. Overlapping and adjacent spans
  * are ONE — the live case was a credential assignment, a linear key and a
- * high-entropy token at one site — sorted by start and replaced RIGHT TO LEFT,
- * so an earlier offset stays true after a later span has changed the length.
+ * high-entropy token at one site — sorted by start, and the text is built once,
+ * left to right, each span read at the input's own offsets (SMD-4781; it was
+ * replaced right to left in copies of the whole text).
  * Returns { text, spans, blocks }: `spans` are the single-line redactions taken,
  * each its reasons and its offset in the text returned (where its marker sits);
  * `blocks` are the spans that cross a newline — a multi-line key blob the caller
@@ -441,11 +569,14 @@ export function redactSecrets(text, { skip = [], softWrap = false } = {}) {
   // can break it, since past a block line a span grows left over key-shaped
   // runs, a `name=value` run of base64 characters among them, and a merged span
   // then keeps the earlier finding's start (SMD-4590).
-  const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(text, f.at, f.end); return { ...f, at, end }; });
+  const index = textIndex(text);
+  const found = scanForSecrets(text, { every: true, skip, softWrap }).map((f) => { if (!KEY_MATERIAL.has(f.reason)) return f; const [at, end] = growBlock(index, f.at, f.end); return { ...f, at, end }; });
   for (const f of found) {
     const last = spans[spans.length - 1];
-    // Whether this finding is key material grown over lines, judged on its own span (SMD-4543 review pass 1).
-    const kmLines = KEY_MATERIAL.has(f.reason) && text.slice(f.at, f.end).includes("\n");
+    // Whether this finding is key material grown over lines, judged on its own span (SMD-4543 review pass 1): whether
+    // the first line break at or after its start comes before its end. Looked up, not read from the span, since every
+    // finding grown over one block spans the whole block (SMD-4781).
+    const kmLines = KEY_MATERIAL.has(f.reason) && index.lineBreakAtOrAfter(f.at) < f.end;
     if (last && f.at <= last.end) { last.end = Math.max(last.end, f.end); if (!last.reasons.includes(f.reason)) last.reasons.push(f.reason); last.kmLines ||= kmLines; continue; }
     spans.push({ reasons: [f.reason], at: f.at, end: f.end, kmLines });
   }
@@ -462,8 +593,18 @@ export function redactSecrets(text, { skip = [], softWrap = false } = {}) {
   const view = softWrap ? softWrapped(text) : text;
   for (const span of spans) span.multiline = text.slice(span.at, span.end).includes("\n") && (view.slice(span.at, span.end).includes("\n") || span.kmLines);
   for (const span of spans) delete span.kmLines;
-  let out = text;
-  for (let i = spans.length - 1; i >= 0; i--) out = out.slice(0, spans[i].at) + redactionMarker(spans[i].reasons) + out.slice(spans[i].end);
+  // The spans are in order and apart (each starts past the last one's end, or the two were merged), so the text is
+  // built once, left to right: replacing each span in a copy of the whole text was quadratic in their number (SMD-4781).
+  const parts = [];
+  let from = 0;
+  for (const span of spans) {
+    // A merge that let a span start inside the last one would leave text out and move every later offset, with no error.
+    if (span.at < from) throw new Error("redactSecrets: a span starts inside the one before it");
+    parts.push(text.slice(from, span.at), redactionMarker(span.reasons));
+    from = span.end;
+  }
+  parts.push(text.slice(from));
+  const out = parts.join("");
   // The spans as they sit in the text RETURNED — each marker's place, where a
   // reader of the blanked text looks — an earlier marker having moved every
   // later one (second review pass: the offsets were the input's).

@@ -81,7 +81,7 @@ scripts/check-consistency.ts	data-layer
 .github/ci/auth-settings.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/held-cases.sh	deploy-stack
 .github/ci/changes.sh
-.github/ci/test-counts-page.ts	compat-shim
+.github/ci/test-counts-page.ts
 .github/workflows/release.yml
 .github/workflows/release-steps.yml
 .github/workflows/ci-shift.yml
@@ -98,7 +98,7 @@ db/ci-parity.sh	"
 # watch, so their lists lack whatever a container reads through a mount
 # (deploy-stack's lacks two files today; watching, each would skip almost no
 # pull request: one reads half the tree, and the other has git read all of it
-# back), and compat-shim, which greps the whole tree. Check 56 holds each name
+# back). Check 56 holds each name
 # to a gated job and its cells, and each gated job to this list or to its
 # reason.
 MAP_LISTS="portable-server db-schema replay-gate data-layer preflight-rest db-live.rest db-live.sleep db-live.long db-live.extract db-live.sweep db-live.claims deploy-stack-auth deploy-stack-observability auth-poc"
@@ -154,7 +154,7 @@ not_code() {
     # the full-stack job's release rehearsal reads changes/ whole, and db-schema
     # runs ingest-records.ts, which can.
     docs/subject-anchored-claims.md | integrations/telegram-capture/README.md | integrations/slack-capture/README.md | \
-      recipes/vercel-neon-telegram/README.md | recipes/schema-aware-routing/README.md | changes/*) return 1 ;;
+      recipes/vercel-neon-telegram/README.md | changes/*) return 1 ;;
     # Copied into an image, mounted into the stack, or CI's own: whatever the file.
     dashboard/* | plugins/* | server-portable/* | deploy/* | db/migrations/* | .github/*) return 1 ;;
     *.md) return 0 ;;
@@ -619,7 +619,7 @@ self_check() {
   CHARGED='db-schema:list deploy-stack' check partial pull_request changes/smd-1.md
   check true pull_request docs/a.md docs/subject-anchored-claims.md
   check true pull_request integrations/telegram-capture/README.md
-  check true pull_request recipes/schema-aware-routing/README.md
+  check true pull_request recipes/vercel-neon-telegram/README.md
   check true pull_request plugins/example/README.md
   check true pull_request server-portable/core/notes.md
   check true pull_request deploy/imports/README.md

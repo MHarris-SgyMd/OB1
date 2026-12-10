@@ -37,7 +37,6 @@ const { assert, report } = createAssert();
 // imported ([7]). No store: nothing below reaches one through it.
 delete process.env.OB1_STORE;
 delete process.env.DATABASE_URL;
-delete process.env.SUPABASE_URL;
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 delete process.env.MCP_ACCESS_KEY;
 process.env.OPENROUTER_API_KEY = "stub-openrouter";

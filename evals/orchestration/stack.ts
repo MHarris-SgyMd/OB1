@@ -194,16 +194,22 @@ export function compose(tool: string, args: string[], env: Record<string, string
 export function forwardingCommand(verb: "before-up" | "after-up", projectName: string, listsMachines: boolean, serverComponents: string): string[] | null {
   const podman = listsMachines ? ["--podman", "docker"] : serverComponents.includes("Podman Engine") ? [] : null;
   if (!podman) return null;
-  return [process.execPath, "--no-env-file", join(REPO, "scripts", "podman-forwarding.ts"), verb, ...(verb === "after-up" ? ["--project", projectName] : []), ...podman];
+  // after-up's probe, made once its check has passed: a container from the candidate's server image on each
+  // outward network of the project, and the brain's published port asked for a byte.
+  const after = ["--project", projectName, "--image", `${projectName}-server`, "--reach", PROBE_REACH, "--port", BRAIN_PORT];
+  return [process.execPath, "--no-env-file", join(REPO, "scripts", "podman-forwarding.ts"), verb, ...(verb === "after-up" ? after : []), ...podman];
 }
+/** The host as the kit's brain dials it, and the port the brain is published on: as `ensureEnv` first writes them, and the port as the kit's own health check has it. */
+const PROBE_REACH = "host.docker.internal:11434", BRAIN_PORT = "8012";
 
 /**
  * What a status of `after-up` says to a launcher. 3 is the script's own for
  * a network of the stack that forwarded nothing at its check, with no check
- * after the clean passing; anything else that is not 0 is a first check that
- * was not made, bun's own exit 1 for a script it could not run among them.
+ * after the clean passing, and for one that passed its check and failed its
+ * probe; anything else that is not 0 is a first check that was not made,
+ * bun's own exit 1 for a script it could not run among them.
  */
-export const afterUpSays = (code: number): "forwards" | "forwards nothing" | "not made" => (code === 0 ? "forwards" : code === 3 ? "forwards nothing" : "not made");
+export const afterUpSays = (code: number): "passed" | "failed" | "not made" => (code === 0 ? "passed" : code === 3 ? "failed" : "not made");
 
 /**
  * scripts/podman-forwarding.ts around this candidate's `up` (SMD-2929,

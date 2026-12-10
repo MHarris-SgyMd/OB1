@@ -130,10 +130,11 @@ export type ThoughtHybridMatch = {
  * form the store's types promise. They disagree: Bun.sql (the SQL store)
  * returns a Date, or the number ±Infinity for an infinite timestamp; JSON
  * carries a string in Postgres's own spelling —
- * `2026-09-14T16:27:09.123456+00:00`, or `infinity`; and `compat/supabase-sql`,
- * which hands back a finite Date as its `toISOString` string since FORK.md
- * change 73 (SMD-1544), gives the string form in JS's spelling. (PostgREST, the
- * JSON source this was first written for, left with its store in SMD-3152.)
+ * `2026-09-14T16:27:09.123456+00:00`, or `infinity`; and the SQL shim, which
+ * handed back a finite Date as its `toISOString` string from FORK.md change 73
+ * (SMD-1544) until it retired with SMD-3216, gave the string form in JS's
+ * spelling. (PostgREST, the JSON source this was first written for, left with
+ * its store in SMD-3152.)
  * Nothing else may format a timestamp: a `String()` on the Date
  * gave a locale string once, and a bare cast gave each caller its client's
  * shape (SMD-1040; FORK.md §52 has the history).
@@ -1557,8 +1558,10 @@ export function normaliseClaimWaiting(r: unknown): ClaimWaiting | null {
 export type WaitingRefusalCode = "CLAIM_NOT_FOUND" | "CLAIM_RELEASED" | "CLAIM_NOT_YOURS" | "NOT_OPERATOR";
 /**
  * set_work_claim_waiting's jsonb answer, read (158, SMD-4596): `stamped`, `unchanged` (nothing written), or `refused`
- * with its code. The claim carries its `waiting`. `kind` on NOT_OPERATOR: what the registry classifies the key
- * (null: unclassified, or named by its name alone). Never a token: the function answers none.
+ * with its code. The claim carries its `waiting`. `kind` on NOT_OPERATOR: what the registry classifies the key by its
+ * agent id, the answer's field since migration 161 (SMD-4716; null: unclassified, or named by its name alone). From a
+ * brain whose writer is still 158's, which answers no field, it is read off the end of 158's message. Never a token:
+ * the function answers none.
  */
 export type WaitingAnswer = { outcome: "stamped" | "unchanged" | "refused"; code: WaitingRefusalCode | null; claim: WorkClaim | null; kind?: string | null };
 const WAITING_OUTCOMES = new Set(["stamped", "unchanged", "refused"]);
@@ -1571,8 +1574,13 @@ export function normaliseWaitingAnswer(r: unknown, what: string): WaitingAnswer 
     throw new Error(`${what} answered no envelope this server reads`);
   }
   const claim = o.claim === null || o.claim === undefined ? null : normaliseWorkClaim({ ...(o.claim as object), waiting: o.waiting ?? null }, what);
-  // 158 words NOT_OPERATOR `…; <name> is <kind>`: the kind is its last word, read off 158's own closed list.
-  const kind = o.code === "NOT_OPERATOR" ? (/ is (agent|ingested)$/.exec(String(o.message ?? ""))?.[1] ?? null) : undefined;
+  // NOT_OPERATOR's `kind` is the answer's own field (migration 161, SMD-4716): where the field is there, the message is
+  // never read. An answer with no such field is 158's writer under a server newer than its brain (mid-upgrade): there
+  // alone the kind is the last word of 158's message, off its closed list. Read as null, an agent key would be told it
+  // is unclassified and handed the line that classifies it operator (review pass 1).
+  const kind = o.code !== "NOT_OPERATOR" ? undefined
+    : "kind" in o ? (typeof o.kind === "string" ? o.kind : null)
+    : (/ is (agent|ingested)$/.exec(String(o.message ?? ""))?.[1] ?? null);
   return { outcome: o.outcome as WaitingAnswer["outcome"], code: (o.code ?? null) as WaitingRefusalCode | null, claim, ...(kind !== undefined ? { kind } : {}) };
 }
 
@@ -1825,7 +1833,7 @@ export type ListenOrder = { id: string; name: string; reason: string; orderedBy:
 
 /**
  * A name's latest order, as the store reads it for `POST /v1/callers/standing`, which gives it to the MCP server as a
- * pair's `order`: its id, which the server is to apply once (SMD-4493's next change); when it was made; and how long
+ * pair's `order`: its id, which that server applies once (mcp-server/listen-pass.ts); when it was made; and how long
  * ago that was as its row was read, by the database's clock alone, so the asker need compare no clock of its own with
  * the database's.
  */
@@ -3778,14 +3786,7 @@ export interface ThoughtStore {
 export type PluginSql = <R = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<R[]>;
 
 export type StoreEnv = {
-  /**
-   * Holding a postgres:// URL, the SQL store's connection string (see
-   * databaseUrl): compat/supabase-sql reads a Postgres URL from this name for
-   * every vendored server migrated onto it, so a box running one of those
-   * beside this server sets one variable, not two.
-   */
-  SUPABASE_URL?: string;
-  /** The SQL store's connection string. Read before SUPABASE_URL. */
+  /** The SQL store's connection string. */
   DATABASE_URL?: string;
   /** "sql", the only store, or unset. `postgrest` is refused by name (SMD-3152). */
   OB1_STORE?: string;
@@ -3801,37 +3802,24 @@ export function storeKind(env: StoreEnv): string {
   return (env.OB1_STORE ?? DEFAULT_STORE).toLowerCase();
 }
 
-/** A libpq-style connection string — what the SQL store dials. */
-export function isPostgresUrl(value: string | undefined): boolean {
-  return typeof value === "string" && /^postgres(ql)?:\/\//i.test(value.trim());
-}
-
 /**
- * The SQL store's connection string and which variable supplied it:
- * DATABASE_URL first; else SUPABASE_URL when it holds a postgres:// URL — the
- * spelling compat/supabase-sql takes, so a deployment of a shim-migrated
- * vendored server beside this one sets that name once and both read it. An
- * https:// SUPABASE_URL is never dialled as Postgres (missingDatabaseUrl says
- * so).
+ * The SQL store's connection string, DATABASE_URL; null when it is unset. A
+ * postgres:// SUPABASE_URL was read after it, the SQL shim's spelling, until
+ * the alias went with the shim (SMD-4739 part 2).
  */
-export function databaseUrl(env: StoreEnv): { url: string; from: "DATABASE_URL" | "SUPABASE_URL" } | null {
-  if (env.DATABASE_URL) return { url: env.DATABASE_URL, from: "DATABASE_URL" };
-  if (isPostgresUrl(env.SUPABASE_URL)) return { url: env.SUPABASE_URL!.trim(), from: "SUPABASE_URL" };
-  return null;
+export function databaseUrl(env: StoreEnv): string | null {
+  return env.DATABASE_URL || null;
 }
 
 /**
  * Why the SQL store with no connection string is refused — one message for
  * createStore's throw and preflight's DATABASE_URL check, so the two cannot
- * disagree about what to set. Says so when SUPABASE_URL holds a URL that is
- * not a connection string (an https:// one, the retired PostgREST store's
- * base URL), so the alias is not taken for set.
+ * disagree about what to set.
  */
 export function missingDatabaseUrl(env: StoreEnv): { problem: string; fix: string } {
   const selected = env.OB1_STORE === undefined ? "OB1_STORE is unset, which selects the SQL store" : `OB1_STORE=${env.OB1_STORE} selects the SQL store`;
-  const otherUrl = Boolean(env.SUPABASE_URL) && !isPostgresUrl(env.SUPABASE_URL);
   return {
-    problem: `${selected}, and DATABASE_URL is not set${otherUrl ? " — SUPABASE_URL holds a non-postgres:// URL, not a connection string" : ""}`,
+    problem: `${selected}, and DATABASE_URL is not set`,
     fix: "Set DATABASE_URL to the brain's postgres:// connection string.",
   };
 }
@@ -3917,7 +3905,7 @@ export async function createStore(env: StoreEnv): Promise<ThoughtStore> {
     }
     const { SqlStore } = await import("./store-sql.ts");
     // Plugins' SQL logs in as the plugin login role (SMD-2310), never as this connection's role.
-    return tracedStore(new SqlStore(conn.url, { pluginPassword: env.OB1_PLUGIN_DB_PASSWORD }));
+    return tracedStore(new SqlStore(conn, { pluginPassword: env.OB1_PLUGIN_DB_PASSWORD }));
   }
 
   if (kind === "postgrest") throw new Error(POSTGREST_RETIRED);

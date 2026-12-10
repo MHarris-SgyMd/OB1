@@ -1,8 +1,8 @@
 # Entity Wiki Pages
 
-> **In Daemonic Brain (SMD-2126).** `generate-wiki.mjs` reaches the brain as a PostgREST client — `${OPEN_BRAIN_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port onto `compat/supabase-sql` under `bun` (`OPEN_BRAIN_URL` a `postgres://` string; the `node` commands below become `bun`) is SMD-2143; the decision for the class is in `docs/vendored-disposition.md`. On a migrated brain `thought_entities` is migration 016's table (a uuid `entity_id` to `ob1_entities`, no `mention_role`), not the schema's, so the port reads 016's shape and writes mentions through the brain's `record_thought_entities`; the decision says how.
+> **In Daemonic Brain (SMD-2126).** `generate-wiki.mjs` reaches the brain as a PostgREST client — `${OPEN_BRAIN_URL}/rest/v1/…` with a service-role key — and Daemonic Brain's stack runs no PostgREST (SETUP.md), so it fails at its first request, `--dry-run` included (it reads the brain first). The port to a REST-core client through `rest-client/` is SMD-2143 (decided 2026-10-26; it was to go onto the SQL shim, retired with SMD-3216); the decision for the class is in `docs/vendored-disposition.md`. On a migrated brain `thought_entities` is migration 016's table (a uuid `entity_id` to `ob1_entities`, no `mention_role`), not the schema's, so the port reads 016's shape and writes mentions through the brain's `record_thought_entities`; the decision says how.
 
-> ⚠️ **Requires the entity-extraction companion PRs — not yet merged into OB1 `main`.** This recipe reads `public.entities`, `public.thought_entities`, and `public.edges`. Those tables are introduced by the in-flight entity-extraction schema + worker PRs (tracking: [#197](https://github.com/NateBJones-Projects/OB1/pull/197) schema, [#199](https://github.com/NateBJones-Projects/OB1/pull/199) worker). On the current `main` branch those tables do not exist and every query in `generate-wiki.mjs` will fail with `relation "public.entities" does not exist`. Do not try to install this recipe until both companion PRs are merged. See [Prerequisites](#prerequisites) for details.
+> ⚠️ **Its tables are not filled here.** This recipe reads `public.entities`, `public.thought_entities`, and `public.edges`. On a stack brain migration 016 already made `thought_entities` (keyed to the core's `ob1_entities`, which the brain's own extract pass, `db/extract-entities.ts`, fills), so this schema's is skipped; its `entities` and `edges` stay empty, since nothing that runs on a stack brain fills them now that the vendored worker retired (SMD-3319). So on a stack brain `generate-wiki.mjs` cannot run until its move to the REST core (SMD-2143) — it reaches the brain over PostgREST, which the stack does not run — and its `entities` and `edges` would be empty if it did. See [Prerequisites](#prerequisites).
 > Auto-generate per-entity markdown wiki pages by aggregating every thought linked to a person, project, topic, organization, tool, or place — then synthesizing a structured narrative with an LLM.
 
 ## What It Does
@@ -47,10 +47,10 @@ The script groups typed edges by relation, truncates thought content to 300 char
 ## Prerequisites
 
 > [!WARNING]
-> **Schema prereq not yet in OB1 `main`.** The `schemas/entity-extraction/` schema and the `integrations/entity-extraction-worker/` edge function referenced below are in-flight PRs, not merged code. Paths like `../../schemas/entity-extraction/` will 404 on GitHub today. This recipe will not run until both companion PRs land. Track: schema PR [#197](https://github.com/NateBJones-Projects/OB1/pull/197), worker PR [#199](https://github.com/NateBJones-Projects/OB1/pull/199).
+> **Nothing fills its `entities` and `edges` here.** The `schemas/entity-extraction/` schema is in this repository, but the vendored worker that processed its queue retired (SMD-3319), so those stay empty unless you fill them yourself. Upstream's: schema PR [#197](https://github.com/NateBJones-Projects/OB1/pull/197), worker PR [#199](https://github.com/NateBJones-Projects/OB1/pull/199).
 
 - A working Daemonic Brain setup ([guide](../../docs/01-getting-started.md)).
-- The `schemas/entity-extraction/` schema deployed, and the companion `integrations/entity-extraction-worker/` edge function processing the queue. This recipe reads `public.entities`, `public.edges`, and `public.thought_entities` — if those tables are empty, there is nothing to synthesize. Let the worker ingest your thoughts for at least one run before you try this.
+- The `schemas/entity-extraction/` schema deployed, and its tables populated. This recipe reads `public.entities`, `public.edges`, and `public.thought_entities` — if those are empty, there is nothing to synthesize. The brain's own extract pass writes `ob1_entities` and 016's `thought_entities` keyed to them, which this recipe's joins to `entities` cannot use (its move to the REST core is SMD-2143).
 - An API key for any OpenAI-compatible Chat Completions provider (OpenRouter, OpenAI, Groq, Together, Anthropic via OpenRouter, a local Ollama/LM Studio server — anything that accepts `POST /chat/completions`).
 - Node.js 18+ (uses built-in `fetch`).
 
@@ -132,7 +132,7 @@ SELECT
 
 </details>
 
-If `entities` or `thought_links` is 0, wait for the entity-extraction worker to process your queue before running the recipe. See the pending `schemas/entity-extraction/` PR for worker setup (not yet on `main` — see warning at the top of this README).
+If `entities` or `thought_links` is 0, there is nothing to synthesize: nothing in this repository processes the extraction queue since its vendored worker retired (SMD-3319) — see the warning at the top of this README.
 
 Done when: all three counts are non-zero and at least one entity has 3+ linked thoughts.
 
@@ -250,7 +250,7 @@ LIMIT 10;
 Then rerun with `--id <N>` against the exact id.
 
 **Issue: Wiki only has a Summary — Timeline and Relationships are empty**
-The entity has few linked thoughts or all its edges are `co_occurs_with` (which this recipe filters out as noise). Give the entity-extraction worker more content to process, or lower the `--max-linked` cap to force the model to use what little it has.
+The entity has few linked thoughts or all its edges are `co_occurs_with` (which this recipe filters out as noise). Give the entities more linked thoughts, or lower the `--max-linked` cap to force the model to use what little it has.
 
 **Issue: Batch mode is slow on a large brain**
 

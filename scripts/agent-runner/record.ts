@@ -30,20 +30,44 @@ export type Outcome = (typeof OUTCOMES)[number];
 
 /** A step a run couldn't finish now (a release while stable is down, a `CLAIM_UNATTRIBUTED`, a retryable renew before publishing): step 0 retries it each tick (cut 3). */
 export type OwedStep = {
-  kind: "release" | "comment" | "label" | "move" | "capture" | "publish";
+  kind: "release" | "comment" | "label" | "move" | "capture" | "publish" | "branch";
   why: string;
   at: string;
   /** For a `move`: the state it goes to (cut 3b-2b). */
   to?: "In Progress" | "Backlog";
   /** For a `release`: the reason to release with, whole (cut 3b-2b). */
   reason?: string;
+  /**
+   * For a `release`: the rest of the hand-back stands even if the brain had already ended the claim (cut 3b-3b). Set
+   * when the hand-back was decided from what ended it (a merged PR's, or a claim taken while its PR was open), so
+   * board-sync's or another holder's end of the claim is no reason to leave the ticket alone.
+   */
+  stands?: true;
+  /** For a `branch`: the run's branch on GitHub is deleted only while it is still at this commit, the PR's head when it closed (cut 3b-3b). */
+  sha?: string;
+  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or, on a record from before cut 3b-3b, a published run's PR link. */
+  about?: CommentAbout;
 };
+
+/**
+ * The comments a published run owes (cut 3b-3b): its PR's link, its PR merged, closed without merging, the claim taken
+ * while its PR was open, and CI's result on the head the runner pushed.
+ */
+export type CommentAbout = "pr-link" | "merged" | "closed" | "taken" | "ci";
 
 /** The gate's verdict, as the record keeps it: whether it passed and which checks failed (gate.ts computes it). */
 export type GateSummary = { pass: boolean; failed: string[]; ciCheckFiles: string[] };
 
 /** A session's reported cost and turns, by role, as the run counts them (docs, "Limits"). */
 export type SessionCost = { role: "worker" | "review"; turns: number | null; costUsd: number | null; ended: string };
+
+/**
+ * The `ended` of a session the run started but whose end it never recorded: run.ts writes the session so, with no cost
+ * or turns, before it starts, and puts the session's own entry in its place once it ends. A record that still holds
+ * one is of a run that stopped during that session, whose spend the record can't vouch for (gates.ts `runSpend`,
+ * SMD-4087 cut 3c-1 review pass 3).
+ */
+export const SESSION_UNENDED = "unknown";
 
 /**
  * A run's facts, the whole of `record.json`. The runner writes it; the agent can't. Every field a later cut needs is
@@ -81,9 +105,10 @@ export type RunRecord = {
    * Where a publish that didn't open its PR stopped (cut 3b-2b, publish.ts `PublishResult`): its step, whether no retry
    * mends it (`final`), whether someone acted (`acted`), whether its push landed, and whether it stopped before the push
    * ran (`unsent`, so nothing reached GitHub; absent in a record from before it was kept). An owed comment is rebuilt
-   * from it in the runner's own words (live.ts `stopWords`). A record without the field never stopped a publish.
+   * from it in the runner's own words (live.ts `stopWords`); `lost` when the runner's token for its claim was gone, so
+   * it couldn't renew or release it (cut 3b-3c review pass 2). A record without the field never stopped a publish.
    */
-  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean };
+  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean; lost?: true };
   /** The worker session's process group, for the signal handling and reconcile (step 0). Nothing writes it yet: step 0's reconcile finds a dead run's processes by its run directory instead (reconcile.ts `strayProcesses`). */
   pgid: number | null;
   /**
@@ -99,6 +124,65 @@ export type RunRecord = {
    * hand-back land whole, or still owes it.
    */
   handed?: "moved" | "labelled" | "left";
+  /**
+   * How a published run's PR ended for the runner, as step 0's reconcile read it (cut 3b-3b): merged, closed without
+   * merging, handed to a person (`to`: who asked for changes, or whom the ticket was assigned or delegated to), or its
+   * claim taken while the PR was open; `why`, in the runner's words, for a hand-over and a take-over. Its comment is said from it. A record without
+   * the field had no PR, or its PR is still open.
+   */
+  prEnd?: { state: "merged" | "closed" | "handed" | "taken"; at: string; to?: string; why?: string };
+  /** What became of a published run's branch on GitHub once its PR closed (cut 3b-3b): deleted (or already gone), or left because it had moved since. A record without the field hasn't settled it. */
+  branchEnd?: "deleted" | "left";
+  /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head. */
+  ci?: { head: string; failed: string[] };
+  /**
+   * When a published run's claim's lease ends, as the brain last said at a renewal step 0's reconcile read (cut 3b-3b
+   * review pass 1). Past it, the claim may have lapsed, and a renewal that doesn't say it revived the claim (its reply
+   * lost) has the ticket's claims listed for one made or renewed meanwhile (CLAUDE.md step 4). A record without the
+   * field reads its run's start plus a day (step 8's lease), a bound the real end is never before.
+   */
+  leaseEnd?: string;
+  /** How a settled run's claim came to end (cut 3b-3b review pass 1): the runner released it, the brain had already ended it (board-sync, an operator, a take-over), the brain had no such claim (review pass 2), or its token was gone so it couldn't be released (`lost`, review pass 3). A published run's comment says which. On any record it also means no claim is held: a token left beside it is deleted, and classify never reads it as held (review pass 4). */
+  claimEnd?: "released" | "ended" | "gone" | "lost";
+  /**
+   * A renewal of a run that stopped during its publish said its claim is no longer the runner's (taken over, revived
+   * with another claim made meanwhile, its ticket closed), in the runner's words (cut 3b-3b review pass 3): said once,
+   * so kept here; the claim is renewed no more. `closed` when it was lost to the ticket's closing, so an owed publish's
+   * retry leaves the ticket as the person left it (cut 3b-3c review pass 1). A record without the field never had one
+   * say so.
+   */
+  claimLost?: { at: string; why: string; closed?: true };
+  /**
+   * What a publish needs that the run had only in memory (cut 3b-3c), written with its step `publish`, before the first
+   * try: the brief's title and description (the ticket's own text, which the check before a publish holds the ticket to),
+   * where the move to In Progress left the ticket, the claim's piece and its day's lease. The PR body, built from the
+   * worker's report, the review's findings, the resume and the diff's stat, is kept beside the record whole
+   * (`prBodyFile`): it fences model text, which the record never holds. Step 0 retries an owed publish from these. A
+   * record without the field never began a publish, or began one before this cut.
+   */
+  publishInput?: { title: string; description: string; leftIn: "In Progress" | "unknown"; piece: string | null; leaseSeconds: number };
+  /**
+   * How many of the publish's tries reached their push, the live run's own first (cut 3b-3c): step 0 counts each retry
+   * before it is made, uncounts one that stopped before its push (0 when the live run's own did), and stops at its cap
+   * (reconcile.ts PUBLISH_TRIES). A record without the field tried once, if at all.
+   */
+  publishTries?: number;
+  /**
+   * The move to In Progress a published run needs, when the move at the claim may not have landed
+   * (`publishInput.leftIn`), was made or owed (cut 3b-3c review pass 3): once, so a move that lands isn't owed again.
+   */
+  publishMoved?: true;
+  /**
+   * The start of the publish's stall: its tries stopping before their push (the check before publishing, or its
+   * renewal, unreadable), uncounted (cut 3b-3c review pass 4). Set at the first such stop, moved on by the part of each
+   * gap between stops past PUBLISH_STALL_GAP_HOURS, and started again after a counted try the runner stopped during
+   * (review pass 6). `publishStalledLast` is the latest such stop (review pass 5). Both are cleared by a try that
+   * reaches its push and by a PR found or recorded. A stop that brings the span to PUBLISH_STALL_HOURS hands the run
+   * back in its own tick (reconcile.ts), so a lasting fault doesn't hold the ticket for good, while time with no tick
+   * (a weekend, the Mac asleep) counts no more than PUBLISH_STALL_GAP_HOURS a gap.
+   */
+  publishStalledSince?: string;
+  publishStalledLast?: string;
   /** The step the run last reached. */
   step: Step;
   /** How it ended, or null while it runs. */
@@ -107,6 +191,13 @@ export type RunRecord = {
   owed: OwedStep[];
   startedAt: string;
   endedAt: string | null;
+  /**
+   * The install of the base's packages before the worker started (SMD-4973, packages.ts): whether it finished, the
+   * directories installed, in order, and the one it failed in (null when it finished, or failed before any install:
+   * the workflow unread, or a directory refused). The hand-back comment says it. A record without the field never
+   * reached the install, or was made before it was built.
+   */
+  packages?: { ok: boolean; installed: string[]; failed: string | null };
   /** Each session's turns and cost. */
   sessions: SessionCost[];
   /** The gate's verdict, once it has run. */
@@ -138,6 +229,8 @@ export const clonePath = (dir: string): string => join(dir, "clone");
 export const reviewCheckout = (dir: string): string => join(dir, "review");
 export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
+/** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */
+export const prBodyFile = (dir: string): string => join(dir, "pr-body.md");
 
 /** A run id from a time: the ISO string with ':' and '.' made '-', so it is a safe, sortable directory name. */
 export const runId = (at: Date = new Date()): string => at.toISOString().replace(/[:.]/g, "-");

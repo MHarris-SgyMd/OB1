@@ -81,7 +81,6 @@ process.env.OB1_METADATA_MODEL = "stub-meta";
 // Small enough that a modest thought chunks, so [4] has chunks to check.
 process.env.OB1_CHUNK_TOKENS = "60";
 delete process.env.OPENROUTER_API_KEY;
-delete process.env.SUPABASE_URL;
 
 const worker = await mcpUnderTest();
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
