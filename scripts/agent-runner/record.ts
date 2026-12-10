@@ -202,6 +202,13 @@ export type RunRecord = {
   owed: OwedStep[];
   startedAt: string;
   endedAt: string | null;
+  /**
+   * The install of the base's packages before the worker started (SMD-4973, packages.ts): whether it finished, the
+   * directories installed, in order, and the one it failed in (null when it finished, or failed before any install:
+   * the workflow unread, or a directory refused). The hand-back comment says it. A record without the field never
+   * reached the install, or was made before it was built.
+   */
+  packages?: { ok: boolean; installed: string[]; failed: string | null };
   /** Each session's turns and cost. */
   sessions: SessionCost[];
   /** The gate's verdict, once it has run. */

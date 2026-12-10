@@ -88,7 +88,6 @@ process.env.OB1_LLM_BASE_URL = STUB_BASE;
 process.env.OB1_LLM_LOCAL = "1";
 process.env.OPENROUTER_API_KEY = "stub";
 delete process.env.OB1_STORE;
-delete process.env.SUPABASE_URL;
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 process.env.MCP_ACCESS_KEY = "legacy-raw"; // the legacy single key: full write, named MCP_ACCESS_KEY
 delete process.env.OB1_QUERY_LOG; // off: a read through one door must leave nothing the other door's read would see

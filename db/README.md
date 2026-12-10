@@ -109,10 +109,20 @@ refused by name, exit 2, before the run reads anything.
 To record a single migration you applied by hand, insert its one
 `schema_migrations` row; `--dry-run` prints the `sha256` to use beside each name.
 
-Fifty-two migrations between 030 and 111 open with a guard that refuses, naming what the file needs
-and `--reapply`, where the ledger records a file the schema lacks. That was the
-state `--baseline` left; their hint still asks "adopted with --baseline?", the
-files being hashed. A new migration does not paste the guard.
+Ninety-eight migrations between 030 and 161 open with a guard that refuses,
+naming what the file needs and `--reapply`, where the ledger records a file
+whose objects the schema lacks: the state `--baseline` left, or a body removed
+from outside the migrations (§5). `db/test-upgrade.ts` holds the refusal for
+each of them from 110 on. Their hint still asks "adopted with --baseline?", the
+files being hashed. A new migration that needs an earlier one's objects
+carries the guard, and its hint names `--reapply` alone:
+
+```sql
+HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
+```
+
+`scripts/check-consistency.ts` check 61 fails a migration numbered after 161
+that names `--baseline` anywhere, a comment included (SMD-4737).
 
 ### 5. Re-applying what the ledger already records
 
