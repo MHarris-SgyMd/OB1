@@ -809,6 +809,7 @@ Database size:   45.2 MB
 Board sync:      2026-10-05T16:57:19.368Z
 Relations:       14 standing (9 related, 4 evolves, 1 duplicate; 11 pair two tickets the board does not link)
 Proposals:       6 pending (the oldest judged 3 d ago; 4 pair two tickets the board does not link); 2 stale
+Settled parts:   3 pending, the oldest judged 2 d ago — the list_settled_parts tool, or cd db && bun consolidate.ts --url $DATABASE_URL --parts, shows each with its two quotes
 Threads:         41 (127 thoughts in them), every one linked
 Findings:        8 posted in 6 comment(s): 3 accepted, 1 rejected, 1 unanswered after 30 d, 2 open, 1 withdrawn — acceptance 60% (3 of 5: accepted over accepted, rejected and unanswered), median 4 d to an answer
 Workers:         board-sync alive (last stamped 2 min ago, every 300 s)
@@ -895,6 +896,34 @@ and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
 `status` and `judge_key`, with a cursor of its own. Nothing decides a part
 through a surface yet.
+`Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
+pending, how long ago the oldest pending one was judged, the stale ones, and
+where each is shown; `none pending` when there is none, `no table — migration
+151 makes it; …` where no table stands, whatever the ledger says (the row
+names preflight's, which is where the ledger is asked whether 151 is
+recorded), and `?` when its read did not answer. A pending
+part whose text has moved since it was judged counts as pending here:
+`consolidate.ts --status` and preflight's `lineage` row say which parts wait
+for the pass, and for what. Preflight's `settled parts` row says the queue in
+the same words. It never warns for a queue. It warns for a read that did not
+answer, with that read's own remedy: the server group's grant, or for a
+timeout the count (`consolidate.ts --status`) and the wait for a lock, a lock
+alone where the read's error was a lock's timeout (its SQLSTATE, 55P03, not
+the message's words). It skips before 151. And it **fails**, which
+stops a start, where `settled_parts` is missing from `public` though the
+ledger records 151: every read and write of a settled part faults there. Its
+remedy leads with putting the table back: where it still stands under
+another name or in another schema, rename it or move it back and run nothing
+more, since the migrator's re-run beside it makes a new, empty table. Beside
+a renamed table that one lacks the old one's indexes, and every part's write
+fails; beside a table in another schema it is whole, this row then reads ok
+over it, and the parts stay where they are (review pass 6, run on PostgreSQL
+16: the remedy named the rename alone). Where it stands under no name and in
+no schema, the re-run. Where the role cannot read the ledger the same state
+is a warning whose remedy gives all three: the table put back, else the file
+applied, else the re-run (review passes 3 and 4). A question to the catalog that fails is a warning
+with its message, and a table made between the run's two reads of it is a
+warning to run again (review pass 5).
 `Findings` is what became of the findings board-sync posted to the board
 (SMD-2681's `board_findings_posted`, SMD-2682), one per ticket pair and word
 this brain posted: accepted (its proposal accepted, or the board linking the
@@ -932,7 +961,8 @@ heartbeats as `workers`, `{ heartbeats, ignored }`, SMD-2261; the queue as
 relations as `relations`, `{ related, evolves, duplicate, distinct, boardPairs }` (`distinct` since SMD-3117: the pairs judged apart, outside the three and the board pairs); what
 became of the findings posted as `findings`, `{ posted, comments, found,
 accepted, rejected, withdrawn, open, unanswered, windowDays, medianAnswerS }`,
-SMD-2682; the work threads' census as `threads`, `{ threads, thoughts, standing, whole, unlinked,
+SMD-2682; the settled parts' queue as `settledParts`, `{ pending, stale, oldestPendingS }`, null before 151,
+SMD-4446; the work threads' census as `threads`, `{ threads, thoughts, standing, whole, unlinked,
 orphaned, keys, complete }` — counts of the keys before the census's first cut, `keys` of them subject keys,
 `complete` false when it stopped at its bound, null before 120 — SMD-3306 PR 7a-2c; each null when not read or absent; each `boardPairs` is a read of its own, last,
 null with `proposals.boardPairs` or `relations.boardPairs` in `unread` when it
@@ -952,7 +982,9 @@ than waiting again. The
 read is one transaction whose statements are capped at 800 ms and whose lock
 waits at 300 ms (never above a stricter setting the role already has), a read
 that does not answer is named in `unread` with its reason (`refused`,
-`timeout`, `deadline`, `invisible`, `error`), the facts read by the deadline
+`timeout`, `deadline`, `invisible`, `error`), its message's first line and,
+where its own error carried one, its `sqlstate` (a read not tried behind a
+refused lock carries that lock's, 55P03), the facts read by the deadline
 are kept, and a database whose catalog has not answered by then is
 `database.error`. Concurrent probes share one read, and requests of one key share
 one agent-registry lookup (at /health and the MCP route alike), so a burst during
