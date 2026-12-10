@@ -26,7 +26,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { PIPE_GRACE_MS, readTail } from "./packages.ts";
-import { oneLine } from "./text.ts";
+import { maskTokens, oneLine } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
 export const SUITE_IMAGE = "docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373";
@@ -89,8 +89,13 @@ export function suitesFor(changed: string[], suites: Suite[] = SUITES): Suite[] 
   return suites.filter((s) => s.watch.some((w) => changed.some((p) => p.startsWith(w))));
 }
 
-/** The directories the suites need installed, each once, in order. */
-export const installsFor = (suites: Suite[]): string[] => [...new Set(suites.flatMap((s) => s.needs))];
+/**
+ * The directories to install for the suites a branch selects: every directory any listed suite needs, each once, in
+ * SUITES' order, whichever are selected; none when none is. A need one suite's list misses (a server it starts by a
+ * name no check reads) is then installed all the same, so a missing package never fails a suite the branch didn't
+ * break; the warm install of all five takes 22 seconds against 3 for one (measured).
+ */
+export const installsFor = (suites: Suite[], all: Suite[] = SUITES): string[] => (suites.length === 0 ? [] : [...new Set(all.flatMap((s) => s.needs))]);
 
 /** One container's ending: its exit code (null when it didn't run to an exit), whether its time ran out, and its output's tail. */
 export type ContainerOutcome = { code: number | null; timedOut: boolean; output: string };
@@ -102,13 +107,14 @@ export type ContainerRun = (args: string[], timeoutMs: number) => Promise<Contai
  * its end; and an init as PID 1 (`--init`), so neither `timeout` nor the suite is PID 1: as PID 1, busybox's `timeout`
  * ended its command and the container still exited 0 (measured), and a PID 1 ignores a signal it has no handler for.
  * The podman machine is the brains' too: three lanes hold at most 4.5 GB and 6 CPUs of its 15.5 GB and 8 (the most a
- * suite peaked at was 520 MB, measured).
+ * suite peaked at was 520 MB, measured), and no swap beyond the memory bound, whatever the machine has.
  */
-export const HARDENING = ["--rm", "--init", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "1536m", "--cpus", "2"] as const;
+export const HARDENING = ["--rm", "--init", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "1536m", "--memory-swap", "1536m", "--cpus", "2"] as const;
 
 /**
- * What a suite's container adds: a read-only root and checkout, its writes only to a /tmp in memory (counted in its
- * memory bound), so a suite can fill neither the machine's disk nor the Mac's. All nine pass so (measured).
+ * What a suite's container adds: a read-only root and checkout, its writes only to memory (a 512 MB /tmp, and the
+ * /run, /var/tmp and /dev/shm podman's `--read-only` mounts in memory too, all counted in its memory bound), so a suite
+ * can fill neither the machine's disk nor the Mac's. All nine pass so (measured).
  */
 export const SUITE_ONLY = ["--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=1777"] as const;
 
@@ -163,8 +169,17 @@ export type SuitesInput = {
   home?: string;
 };
 
-/** The last lines of a container's output, plain and capped, for the PR body. */
-const tailOf = (output: string): string => output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n").slice(-TAIL_CHARS);
+/**
+ * The last lines of a container's output, plain and capped, for the PR body: tokens masked before the cut, so the cut
+ * can't leave one's tail unmasked, and a line the cut splits dropped (the publish masks and scans again).
+ */
+const tailOf = (output: string): string => {
+  const lines = maskTokens(output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]/g, "")).split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n");
+  if (lines.length <= TAIL_CHARS) return lines;
+  const cut = lines.slice(-TAIL_CHARS);
+  const whole = cut.indexOf("\n");
+  return whole === -1 ? cut : cut.slice(whole + 1);
+};
 
 /**
  * Whether a container's exit is its `timeout` ending it at its limit: once the limit has passed, whatever the exit.
@@ -209,11 +224,11 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
   if (clone.code !== 0) return { kind: "not-run", why: `the checkout failed: ${words(clone.stderr, 160)}` };
   // git counts ignored files as disposable: a branch that adds or changes a path under node_modules would replace what
   // the install put there, unseen. The gate doesn't refuse such a path, so the step does, before the install, in any
-  // case (the checkout's file system may fold it). One the base tracks, as main's recipes/node_modules link, is the
+  // case or compatibility form (the checkout's file system may fold it: APFS folds `Node_Modules`, and `ſ` to `s`). One the base tracks, as main's recipes/node_modules link, is the
   // install's own view.
   const changed = git(["-C", checkout, "diff", "--name-only", "-z", "--no-renames", base, head]);
   if (changed.code !== 0) return { kind: "not-run", why: `the gated commit's changes couldn't be listed: ${words(changed.stderr, 160)}` };
-  const vendored = changed.stdout.split("\0").find((p) => p.toLowerCase().split("/").includes("node_modules"));
+  const vendored = changed.stdout.split("\0").find((p) => p.normalize("NFKC").toLowerCase().split("/").includes("node_modules"));
   if (vendored !== undefined) return { kind: "not-run", why: "the branch changes a path under node_modules, which would replace what the install put there" };
   const atBase = git(["-C", checkout, "switch", "--quiet", "--detach", base]);
   if (atBase.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at the base ${base}: ${words(atBase.stderr, 160)}` };
@@ -225,7 +240,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     const started = now().getTime();
     let out: ContainerOutcome;
     try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, input.installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
-    if (out.code !== 0) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${oneLine(tailOf(scrub(out.output)), 200) || "it printed nothing"}` };
+    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${oneLine(tailOf(scrub(out.output)), 200) || "it printed nothing"}` };
   }
   const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${words(sw.stderr, 160)}` };

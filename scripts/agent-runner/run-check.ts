@@ -1452,7 +1452,7 @@ export async function selfCheck(): Promise<number> {
       const sp = await runScenario({ worker: { first: { act: touch("server-portable/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(sp.result.gatePassed === true && sp.suitesCalls.length === 1, "a run that passes the gate asks the seam once");
       const req = sp.suitesCalls[0];
-      ok(req?.suites.map(suitePath).join() === "server-portable/test-thoughts.ts,server-portable/test-rest.ts,server-portable/test-server.ts,rest-client/test-client.ts,mcp-server/test-mcp.ts,integrations/test-auth.ts" && req.installs.join() === "server-portable,mcp-server,rest-client,integrations", "with the suites a server-portable change selects, and the directories they need");
+      ok(req?.suites.map(suitePath).join() === "server-portable/test-thoughts.ts,server-portable/test-rest.ts,server-portable/test-server.ts,rest-client/test-client.ts,mcp-server/test-mcp.ts,integrations/test-auth.ts" && req.installs.join() === "server-portable,mcp-server,rest-client,jev,integrations", "with the suites a server-portable change selects, and every directory a listed suite needs");
       ok(req?.head === sp.record.head && req.base === sp.base && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit and its base, its branch, a checkout of the run's own, from the bare repository");
       ok(req !== undefined && req.deadline > Date.now() - 5_000 && req.deadline <= Date.now() + 60_000, "within the step's time (suitesMs)");
       ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 6 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
@@ -1514,51 +1514,105 @@ export async function selfCheck(): Promise<number> {
       const fileOf = (p: string): string | null => [p, `${p}.ts`, `${p}.mjs`, `${p}.js`, join(p, "index.ts")].find((c) => existsSync(c) && statSync(c).isFile()) ?? null;
       for (const s of SUITES) {
         const seen = new Set<string>();
-        // From the suite's file, and from each code file it names by path (from the repository's root, as test-auth's
-        // servers, or by `../`) to import or start at run time.
         const suiteFile = join(repoRoot, suitePath(s));
-        const namedCode = [...readFileSync(suiteFile, "utf8").matchAll(/["']((?:\.\.\/)*[\w.-]+(?:\/[\w.@-]+)+\.(?:ts|mts|mjs|js))["']/g)]
-          .flatMap((m) => [resolve(dirname(suiteFile), m[1]), resolve(repoRoot, m[1])])
-          .filter((p) => p.startsWith(`${repoRoot}/`) && !p.split("/").includes("node_modules") && existsSync(p) && statSync(p).isFile());
+        const suiteText = readFileSync(suiteFile, "utf8");
+        const isFile = (f: string) => f.startsWith(`${repoRoot}/`) && !f.split("/").includes("node_modules") && existsSync(f) && statSync(f).isFile();
+        // What runs: the suite's file, the entry files it declares it starts, and each bare file name it gives (a process
+        // it starts in its own directory by a name: `serveChild(import.meta.dir, "api.ts")`, `bun preflight.ts`).
         const starts = (s.starts ?? []).map((f) => join(repoRoot, f));
         ok(starts.every((f) => existsSync(f)), `${suitePath(s)}: each entry file it starts exists`);
-        // A process it starts in another directory (`${import.meta.dir}/../mcp-server`) needs its entry file declared.
-        const startedDirs = [...new Set([...readFileSync(suiteFile, "utf8").matchAll(/\$\{import\.meta\.dir\}\/\.\.\/([\w-]+)/g)].map((m) => m[1]))];
-        const undeclared = startedDirs.filter((d) => !(s.starts ?? []).some((f) => f.startsWith(`${d}/`)));
-        ok(undeclared.length === 0, `${suitePath(s)}: each directory it starts a process in has its entry file declared${undeclared.length ? ` (not: ${undeclared.join(", ")})` : ""}`);
-        const todo = [suiteFile, ...namedCode, ...starts.filter((f) => existsSync(f))];
+        const startDirs = [dirname(suiteFile), ...starts.map((f) => dirname(f))];
+        const bare = [...suiteText.matchAll(/["']([\w.-]+\.(?:ts|mts|mjs|js))["']/g)].flatMap((m) => startDirs.map((d) => resolve(d, m[1]))).filter(isFile);
+        // What it names by a path (from the repository's root, as test-auth's servers, or by `../`): imported or started,
+        // or only read as text (test-auth's TEXT_ONLY files).
+        const namedCode = [...suiteText.matchAll(/["']((?:\.\.\/)*[\w.-]+(?:\/[\w.@-]+)+\.(?:ts|mts|mjs|js))["']/g)]
+          .flatMap((m) => [resolve(dirname(suiteFile), m[1]), resolve(repoRoot, m[1])]).filter(isFile);
         const homes = new Map<string, string>();
         const unresolved: string[] = [];
-        while (todo.length > 0) {
-          const file = todo.pop() as string;
-          if (seen.has(file)) continue;
-          seen.add(file);
-          const text = readFileSync(file, "utf8");
-          const rel = relative(repoRoot, file);
-          for (const { path } of scan(file, text)) {
-            if (path.startsWith(".")) {
-              const next = fileOf(resolve(dirname(file), path));
-              if (next === null) unresolved.push(`${path} in ${rel}`);
-              if (next !== null && !next.includes("/node_modules/")) todo.push(next);
-              continue;
+        // Walks the imports from `roots`. A package imported by a file under no install directory is a gap where the
+        // file runs (Bun would auto-install it in CI, at the root, but the container has no network); where a file was
+        // reached only through a path the suite names, it may be text it reads, and is let be.
+        const ran = new Set<string>();
+        const walk = (roots: string[], runs: boolean): void => {
+          const todo = [...roots];
+          while (todo.length > 0) {
+            const file = todo.pop() as string;
+            if (seen.has(file)) continue;
+            seen.add(file);
+            if (runs) ran.add(file);
+            // A text or JSON import (`with { type: "text" }`) is a leaf: watched, not scanned.
+            if (!/\.(?:ts|mts|mjs|js)$/.test(file)) continue;
+            const text = readFileSync(file, "utf8");
+            const rel = relative(repoRoot, file);
+            for (const { path } of scan(file, text)) {
+              if (path.startsWith(".")) {
+                const next = fileOf(resolve(dirname(file), path));
+                if (next === null) unresolved.push(`${path} in ${rel}`);
+                if (next !== null && !next.includes("/node_modules/")) todo.push(next);
+                continue;
+              }
+              const name = path.startsWith("@") ? path.split("/").slice(0, 2).join("/") : path.split("/")[0];
+              if (own(name)) continue;
+              // A recipe's packages come from integrations' install, through main's recipes/node_modules link.
+              const home = rel.startsWith("recipes/") ? "integrations" : dirs.filter((d) => rel.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0] ?? (runs ? "(no install directory)" : undefined);
+              if (home !== undefined && !homes.has(home)) homes.set(home, `${name} in ${rel}`);
             }
-            const name = path.startsWith("@") ? path.split("/").slice(0, 2).join("/") : path.split("/")[0];
-            if (own(name)) continue;
-            // A recipe's packages come from integrations' install, through main's recipes/node_modules link. A file under
-            // no install at all can't run with a package in CI either: one a suite names to read as text (test-auth's).
-            const home = rel.startsWith("recipes/") ? "integrations" : dirs.filter((d) => rel.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
-            if (home !== undefined && !homes.has(home)) homes.set(home, `${name} in ${rel}`);
+          }
+        };
+        walk([suiteFile, ...starts.filter((f) => existsSync(f)), ...bare], true);
+        walk(namedCode, false);
+        // Where each file that runs starts a process: fail closed. Its own directory (`import.meta.dir`, whose entry
+        // files are found by name), another by `${import.meta.dir}/../X` with an entry file under X declared in
+        // `starts`, or a form held here as known; any other spelling (`join(import.meta.dir, "..", "x")`) fails, until
+        // its entry is declared and the form held.
+        const KNOWN_DIRS: [string, string][] = [
+          ["db/test-support.ts", "string"], ["db/test-support.ts", "cwd: string"], ["db/test-support.ts", "opts.cwd"], ["db/test-support.ts", "HERE"],
+          ["server-portable/test-thoughts.ts", '"/work/ob1"'], ["server-portable/test-rest.ts", "tmpdir()"], ["integrations/test-auth.ts", "ROOT"],
+          ["server-portable/test-server.ts", 'entry === "api" ? import.meta.dir : `${import.meta.dir}/../mcp-server`'],
+          // test-server's scan of every db/ and evals/ file, both directories watched whole.
+          ["server-portable/test-server.ts", "`../${dir}/${"], ["server-portable/test-server.ts", "dir"],
+          // The community schemas' directory: the database suites' helper, none of these suites calls it.
+          ["db/test-support.ts", '"schemas"'],
+        ];
+        const strays: string[] = [];
+        const startedDirs = new Set<string>();
+        for (const file of ran) {
+          if (!/\.(?:ts|mts|mjs|js)$/.test(file)) continue;
+          const rel = relative(repoRoot, file);
+          const text = readFileSync(file, "utf8");
+          for (const m of text.matchAll(/\$\{import\.meta\.dir\}\/\.\.\/([\w-]+)/g)) startedDirs.add(relative(repoRoot, resolve(dirname(file), "..", m[1])));
+          for (const m of text.matchAll(/(?:cwd:\s*|serveChild\(\s*)([^,\n]{1,120})/g)) {
+            const form = m[1].trim();
+            if (form.startsWith("import.meta.dir") && !/^import\.meta\.dir\w/.test(form)) continue;
+            if (/^`\$\{import\.meta\.dir\}\/\.\.\/[\w-]+`/.test(form)) continue;
+            if (KNOWN_DIRS.some(([f, k]) => f === rel && form.startsWith(k))) continue;
+            strays.push(`${form} in ${rel}`);
+          }
+          for (const m of text.matchAll(/`\.\.\/[^`]*\$\{/g)) if (!KNOWN_DIRS.some(([f, k]) => f === rel && m[0].startsWith(k))) strays.push(`${m[0]} in ${rel}`);
+          // A directory beside its own by segments (`join(import.meta.dir, "..", "evals")`, whatever the call is named):
+          // the root alone (`"..")`) is
+          // the repository's, whose paths are named whole elsewhere.
+          for (const m of text.matchAll(/[\w$]+\(\s*(?:import\.meta\.dir(?:name)?|HERE|__dirname)\s*,\s*"\.\."\s*,\s*([^,)]+)/g)) {
+            const seg = m[1].trim();
+            if (seg === '".."' || KNOWN_DIRS.some(([f, k]) => f === rel && seg.startsWith(k))) continue;
+            // A literal one is resolved, and passes when the suite watches it (pull-gmail's own data directory).
+            const literal = /^"([\w.-]+)"$/.exec(seg);
+            if (literal !== null && s.watch.some((w) => `${relative(repoRoot, resolve(dirname(file), "..", literal[1]))}/`.startsWith(w))) continue;
+            strays.push(`${m[0]} in ${rel}`);
           }
         }
+        ok(strays.length === 0, `${suitePath(s)}: each process its files start is in a directory the check can read${strays.length ? ` (not: ${strays.join("; ")})` : ""}`);
+        const undeclared = [...startedDirs].filter((d) => !(s.starts ?? []).some((f) => f.startsWith(`${d}/`)));
+        ok(undeclared.length === 0, `${suitePath(s)}: each directory its files start a process in has its entry file declared${undeclared.length ? ` (not: ${undeclared.join(", ")})` : ""}`);
         ok(unresolved.length === 0, `${suitePath(s)}: each relative import it reaches is a file${unresolved.length ? ` (not: ${unresolved.join(", ")})` : ""}`);
         const files = [...seen].map((f) => relative(repoRoot, f));
         const unwatched = files.filter((p) => !s.watch.some((w) => p.startsWith(w)));
         ok(files.length > 1 && unwatched.length === 0, `${suitePath(s)}: the ${files.length} files it reaches are watched${unwatched.length ? ` (not: ${unwatched.join(", ")})` : ""}`);
         // A path the suite's file names to read at run time (`new URL("../x", import.meta.url)`, a `../` string), not an
         // import: watched too. A directory by its prefix; the installs aside.
-        const suiteAbs = join(repoRoot, suitePath(s));
-        const named = [...readFileSync(suiteAbs, "utf8").matchAll(/["'`](\.\.\/[^"'`$\s]+)["'`]/g)]
-          .map((m) => resolve(dirname(suiteAbs), m[1]))
+        const named = [...suiteText.matchAll(/["'`](\.\.\/[^"'`$\s]+)["'`]/g)]
+          .map((m) => resolve(dirname(suiteFile), m[1]))
+          .map((p) => (existsSync(p) ? p : fileOf(p) ?? p))
           .filter((p) => existsSync(p) && !p.split("/").includes("node_modules"))
           .map((p) => `${relative(repoRoot, p)}${statSync(p).isDirectory() ? "/" : ""}`);
         const unread = [...new Set(named)].filter((p) => !s.watch.some((w) => p.startsWith(w)));
@@ -1576,13 +1630,13 @@ export async function selfCheck(): Promise<number> {
       ok(pick(["extensions/x/_shared/auth.ts"]) === "integrations/test-auth.ts" && pick(["plugins/registry.ts"]).split(",").length === 6 && pick(["server-portable/model-call.ts"]).split(",").length === 8, "test-auth by every extension too, whose shared auth it reads; the REST core's suites by its plugins; Jev and the broker by the model calls they import");
       ok(pick(["server-portable/jev.ts"]).includes("jev/test-jev.ts") && pick(["server-portable/slots.ts"]).includes("deploy/federated/test-broker.ts") && pick(["db/test-support.ts"]).split(",").length === 8, "a watched file selects its suites: jev's REST side, the broker's slots, and the test helpers every suite but the broker imports");
       ok(pick(["docs/x.md", "jevx/a.ts", "server-portable"]) === "", "nothing for other paths, a look-alike prefix, or a bare directory name");
-      ok(installsFor(suitesFor(["server-portable/a.ts"])).join() === "server-portable,mcp-server,rest-client,integrations" && installsFor(suitesFor(["deploy/federated/x"])).length === 0, "the directories to install, each once, in order; none for a root suite");
+      ok(installsFor(suitesFor(["server-portable/a.ts"])).join() === "server-portable,mcp-server,rest-client,jev,integrations" && installsFor(suitesFor(["deploy/federated/x"])).join() === installsFor(SUITES).join() && installsFor([]).length === 0, "every directory any listed suite needs, each once, in order, whichever are selected (a root suite's too); none for none");
     });
 
     await section("the containers' arguments: no network for a suite, the network only for the install, the hardening for both (SMD-4998)", () => {
       const s = suiteArgs("n1", "/c", SUITES[0], 42.7);
       ok(s.includes("--network") && s[s.indexOf("--network") + 1] === "none", "a suite runs with no network");
-      ok(SUITE_ONLY.every((f) => s.includes(f)) && s.includes("--read-only") && s[s.indexOf("--tmpfs") + 1].includes("size=512m") && ["--memory", "--cpus"].every((f) => s.includes(f)), "a read-only root and checkout, its writes to a bounded /tmp in memory, its memory and CPU bounded");
+      ok(SUITE_ONLY.every((f) => s.includes(f)) && s.includes("--read-only") && s[s.indexOf("--tmpfs") + 1].includes("size=512m") && ["--memory", "--cpus"].every((f) => s.includes(f)) && s[s.indexOf("--memory-swap") + 1] === s[s.indexOf("--memory") + 1], "a read-only root and checkout, its writes to a bounded /tmp in memory, its memory and CPU bounded");
       ok(HARDENING.every((h) => s.includes(h)) && ["--rm", "--init", "--cap-drop=ALL", "no-new-privileges"].every((h) => s.includes(h)), "with the hardening: removed at its end, an init as PID 1, no capability, no new privileges, bounded processes and memory");
       ok(s.slice(s.indexOf(SUITE_IMAGE)).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 bun test-thoughts.ts` && s[s.indexOf("-w") + 1] === "/w/server-portable" && s[s.indexOf("-v") + 1] === "/c:/w:ro", "in its directory, under timeout at the step's time left (SIGKILL 5 s after its SIGTERM), the checkout its only mount");
       ok(suiteArgs("n2", "/c", SUITES[7], 10)[suiteArgs("n2", "/c", SUITES[7], 10).indexOf("-w") + 1] === "/w", "a root suite in the checkout's root");
@@ -1639,6 +1693,14 @@ export async function selfCheck(): Promise<number> {
         ok(stopped.kind === "ran" && stopped.results[0].ok === null && stopped.results[0].note === `stopped at the step's time limit (exit ${code})` && stopped.results[0].tail === "slow", `a ${code} once the limit has passed is the timeout's: no result, the runner's note apart from the output`);
       }
       ok(atLimit(143, 52_000, 52_000) && atLimit(137, 60_000, 52_000) && atLimit(0, 60_000, 52_000) && !atLimit(137, 51_999, 52_000) && !atLimit(143, 1000, 52_000) && !atLimit(null, 60_000, 52_000), "atLimit: any exit from the limit on (a suite that traps SIGTERM may exit 0 then); a 137 or 143 sooner is the suite's own");
+      const raced = await runSuites(base({ container: async () => ({ code: 0, timedOut: true, output: "" }) }));
+      ok(raced.kind === "not-run" && raced.why.includes("ran out of the step's time"), "an install whose time ran out is not run, even had it exited 0 as the timer fired");
+      // A token the tail's cut would split is masked first, and the line the cut splits dropped.
+      const token = `wc_${"a".repeat(64)}`;
+      const longTail = await runSuites(base({ installs: [], suites: [SUITES[0]], container: async () => ({ code: 1, timedOut: false, output: `${"x".repeat(1990)} ${token} end\n${"y".repeat(1990)}` }) }));
+      ok(longTail.kind === "ran" && !longTail.results[0].tail.includes("aaaaaa") && longTail.results[0].tail === "y".repeat(1990), `a token the tail's cut would split never shows; the line it cuts is dropped (${longTail.kind === "ran" ? longTail.results[0].tail.length : longTail.kind})`);
+      const oneLong = await runSuites(base({ installs: [], suites: [SUITES[0]], container: async () => ({ code: 1, timedOut: false, output: `${"x".repeat(1990)} ${token}` }) }));
+      ok(oneLong.kind === "ran" && !oneLong.results[0].tail.includes("aaaaaa") && oneLong.results[0].tail.endsWith("wc_…"), "a token on one long line the cut would split is masked before the cut");
       const failedInstall = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: "error: lockfile had changes" }) }));
       ok(failedInstall.kind === "not-run" && failedInstall.why === "the install in a container exited 1: error: lockfile had changes", "an install that fails is not run, with its words");
       const late = await runSuites(base({ deadline: Date.now() - 1 }));
@@ -1673,6 +1735,16 @@ export async function selfCheck(): Promise<number> {
       git(["-C", folded, "push", "-q", "origin", "HEAD:refs/heads/agent/smd-9-folded"]);
       const fold = await runSuites(base({ branch: "agent/smd-9-folded", head: git(["-C", folded, "rev-parse", "HEAD"]).stdout.trim() }));
       ok(fold.kind === "not-run" && fold.why.includes("under node_modules"), "a case variant of node_modules (Node_Modules): not run");
+      // A compatibility form APFS folds too: `ſ` (U+017F) for `s`.
+      const longS = join(fixture, `sw-${seq++}`);
+      git(["clone", "-q", "--branch", "main", repo.bare, longS]);
+      mkdirSync(join(longS, "server-portable", "node_module\u017f", "zod"), { recursive: true });
+      writeFileSync(join(longS, "server-portable", "node_module\u017f", "zod", "index.js"), "export default 'FROM-BRANCH';\n");
+      git(["-C", longS, "add", "-A", "-f"]);
+      git(["-C", longS, "commit", "-q", "-m", "[core] long s (SMD-9)"]);
+      git(["-C", longS, "push", "-q", "origin", "HEAD:refs/heads/agent/smd-9-long-s"]);
+      const folded2 = await runSuites(base({ branch: "agent/smd-9-long-s", head: git(["-C", longS, "rev-parse", "HEAD"]).stdout.trim() }));
+      ok(folded2.kind === "not-run" && folded2.why.includes("under node_modules"), "a compatibility form of node_modules (node_module\u017f): not run");
       // One the base already tracks (main's recipes/node_modules link) is the install's own view: the suites run.
       const vendoredBase = git(["-C", vendor, "rev-parse", "HEAD"]).stdout.trim();
       writeFileSync(join(vendor, "later.txt"), "later\n");
