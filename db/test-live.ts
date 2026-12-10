@@ -6695,8 +6695,13 @@ if (want("10")) {
     const restoreOutage = shortenOutage(1000, 2000);
     const claimOf = async (id: string) => (await sql`SELECT status, last_error FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${KEY}`)[0] as { status: string; last_error: string | null } | undefined;
     const created: string[] = [];
-    /** One follower (two workers, unless `o` says) over `texts`, seeded in order before it starts, until each is finished, the follower ends, or `ms` pass; then stopped. */
-    const followOver = async (texts: string[], ms: number, o: { workers?: number; follow?: number; timeout?: number; limit?: number } = {}) => {
+    /**
+     * One follower (two workers, unless `o` says) over `texts`, seeded in order before it starts, until each is finished,
+     * the follower ends, or `ms` pass; then stopped. Given `o.after`, once each is finished it polls on before the stop,
+     * for at most 10 s, until the lines hold `o.after` or the follower ends; `o.after` checks for a line the follower
+     * prints after the last claim settles, which a stop at once would cut (SMD-4551).
+     */
+    const followOver = async (texts: string[], ms: number, o: { workers?: number; follow?: number; timeout?: number; limit?: number; after?: (lines: string[]) => boolean } = {}) => {
       const ids: string[] = [];
       for (const text of texts) ids.push(await seed(text));
       created.push(...ids);
@@ -6709,6 +6714,7 @@ if (want("10")) {
       let tookMs = -1;
       try {
         if (await pollUntil(async () => code !== -1 || (await Promise.all(ids.map(claimOf))).every((c) => c?.status === "succeeded" || c?.status === "failed"), ms)) tookMs = Date.now() - startedAt;
+        if (o.after && tookMs >= 0) await pollUntil(async () => code !== -1 || o.after!(lines), 10_000);
       } finally {
         ac.abort();
         await running;
@@ -6752,7 +6758,15 @@ if (want("10")) {
         const poisonText = "Wren's crash-poison note, first in the pool, takes the runner down.";
         // An answer the stub knows ("migrated"), so its extraction writes mentions.
         const innocentText = "Xavi migrated the grafana board, second in the pool.";
-        const r = await followOver([poisonText, innocentText], 90_000);
+        // Failed at its third outage alone, the provider still down: the follower waits for it, not on into it (review
+        // pass 3, mutant). It says so after the failed record, which settles the last claim when the innocent was
+        // extracted first: the follower is stopped once the line is there, or 10 s on, not at once (SMD-4551).
+        const failedLine = /provider error again with this thought alone in flight at 3 outages/;
+        const waitedAfter = (lines: string[]) => {
+          const at = lines.findIndex((l) => failedLine.test(l));
+          return at >= 0 && lines.slice(at).some((l) => /^ {2}the provider is not answering \(/.test(l));
+        };
+        const r = await followOver([poisonText, innocentText], 90_000, { after: waitedAfter });
         const [poisonClaim, innocentClaim] = r.claims;
         const innocentId = r.ids[1];
         const alone = aloneCounts(r.lines) === "1,2" ? 2 : -1;
@@ -6760,11 +6774,10 @@ if (want("10")) {
         // The innocent still unretried when the poison is failed — its answered call after the last crash; which suspect
         // the pool hands out first is whichever went back last — is a suspect still, the outage after the failure keeping
         // it: retried alone.
-        const failedAt = r.lines.findIndex((l) => /provider error again with this thought alone in flight at 3 outages/.test(l));
+        const failedAt = r.lines.findIndex((l) => failedLine.test(l));
         const innocentLast = Math.max(...callOrder.map((t, i) => (t.includes("Xavi migrated") ? i : -1)), -1) > callOrder.lastIndexOf("crash");
         const innocentAlone = !innocentLast || (failedAt >= 0 && r.lines.slice(failedAt).some((l) => /^ {2}retrying the last outage's 1 suspect thought\(s\) one at a time/.test(l)));
-        // Failed at its third outage alone, the provider still down: the follower waits for it, not on into it (review pass 3, mutant).
-        const waitsAfter = failedAt >= 0 && r.lines.slice(failedAt).some((l) => /^ {2}the provider is not answering \(/.test(l));
+        const waitsAfter = waitedAfter(r.lines);
         // Each hand-back refunds the attempt its claim took: one each at the end (review pass 3, mutant).
         const attempts = ((await sql`SELECT attempt_count FROM thought_work_claims WHERE thought_id = ANY(${sql.array(r.ids, "TEXT")}::uuid[]) AND work_type = ${KEY}`) as { attempt_count: number }[]).map((a) => a.attempt_count);
         assert(innocentAlone && waitsAfter && attempts.join(",") === "1,1" && poisonClaim?.status === "failed" && /^provider error again with this thought alone in flight at 3 outages, the one-token call after each unanswered, so this thought's: Extraction request to [^ ]+ failed: 500/.test(poisonClaim.last_error ?? "")
@@ -18705,9 +18718,9 @@ if (want("16")) {
     /**
      * One follower (two workers, unless `o` says) over pairs, each an older thought and a newer one sharing a subject,
      * the olders seeded first and then the newers in order, before it starts; until each newer is finished, the follower
-     * ends, or `ms` pass; then stopped.
+     * ends, or `ms` pass; then stopped. `o.after` as [10]'s (SMD-4551).
      */
-    const followOver = async (pairs: [string, string][], ms: number, o: { workers?: number; follow?: number } = {}) => {
+    const followOver = async (pairs: [string, string][], ms: number, o: { workers?: number; follow?: number; after?: (lines: string[]) => boolean } = {}) => {
       const tags = pairs.map(() => `isolate-${axis}`);
       const axes = pairs.map(() => axis++);
       for (let i = 0; i < pairs.length; i++) created.push(await seed(pairs[i][0], axes[i], 3, [tags[i] + `-${i}`]));
@@ -18723,6 +18736,7 @@ if (want("16")) {
       let tookMs = -1;
       try {
         if (await pollUntil(async () => code !== -1 || (await Promise.all(ids.map(claimOf))).every((c) => c?.status === "succeeded" || c?.status === "failed"), ms)) tookMs = Date.now() - startedAt;
+        if (o.after && tookMs >= 0) await pollUntil(async () => code !== -1 || o.after!(lines), 10_000);
       } finally {
         ac.abort();
         await running;
@@ -18742,16 +18756,23 @@ if (want("16")) {
         judgeCallOrder.length = 0;
         const poison: [string, string] = ["The paging roster names the crash-free owner, first.", "The paging roster names the crash-poison owner now, first."];
         const innocent: [string, string] = ["The backup roster names the weekly owner, first.", "The backup roster names the daily owner now, first."];
-        const r = await followOver([poison, innocent], 90_000);
+        // The follower waits for the judge after the failure, and says so after the failed record: it is stopped once
+        // the line is there, or 10 s on (review pass 3; SMD-4551, as [10]'s).
+        const failedLine = /provider error again with this thought alone in flight at 3 outages/;
+        const waitedAfter = (lines: string[]) => {
+          const at = lines.findIndex((l) => failedLine.test(l));
+          return at >= 0 && lines.slice(at).some((l) => /^ {2}the provider is not answering \(/.test(l));
+        };
+        const r = await followOver([poison, innocent], 90_000, { after: waitedAfter });
         const [poisonClaim, innocentClaim] = r.claims;
         const alone = aloneCounts(r.lines) === "1,2" ? 2 : -1;
         const isolatedSaid = r.lines.some((l) => /^ {2}retrying the last outage's 2 suspect thought\(s\) one at a time, one worker, before the pass goes back to 2; one that errs again alone is blamed only on a one-token call made at once$/.test(l));
         // The innocent still unretried when the poison is failed is retried alone after it (review pass 1, as [10]'s).
-        const failedAt = r.lines.findIndex((l) => /provider error again with this thought alone in flight at 3 outages/.test(l));
+        const failedAt = r.lines.findIndex((l) => failedLine.test(l));
         const innocentLast = Math.max(...judgeCallOrder.map((t, i) => (t.includes("The backup roster names the daily owner now") ? i : -1)), -1) > judgeCallOrder.lastIndexOf("crash");
         const innocentAlone = !innocentLast || (failedAt >= 0 && r.lines.slice(failedAt).some((l) => /^ {2}retrying the last outage's 1 suspect thought\(s\) one at a time/.test(l)));
-        // The follower waits for the judge after the failure, and each hand-back refunds the claim's attempt (review pass 3, as [10]'s).
-        const waitsAfter = failedAt >= 0 && r.lines.slice(failedAt).some((l) => /^ {2}the provider is not answering \(/.test(l));
+        const waitsAfter = waitedAfter(r.lines);
+        // Each hand-back refunds the claim's attempt (review pass 3, as [10]'s).
         const attempts = ((await sql`SELECT attempt_count FROM thought_work_claims WHERE thought_id = ANY(${sql.array(r.ids, "TEXT")}::uuid[]) AND work_type = ${KEY}`) as { attempt_count: number }[]).map((a) => a.attempt_count);
         assert(innocentAlone && waitsAfter && attempts.join(",") === "1,1" && poisonClaim?.status === "failed" && /^provider error again with this thought alone in flight at 3 outages, the one-token call after each unanswered, so this thought's: .*500/.test(poisonClaim.last_error ?? "")
             && innocentClaim?.status === "succeeded" && alone === 2 && judgeCrashedBy.length === 4 && judgeCrashedBy.every((t) => t.includes("crash-poison")) && isolatedSaid && r.code === 0,
