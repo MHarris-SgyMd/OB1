@@ -731,6 +731,15 @@
  *      hint names --reapply alone. The files through 161 are hashed and stay
  *      as written. Not held: a plugin's migrations, numbered from 001 again
  *      and carrying no guard, and the flag written in parts
+ *  62. the claim rule's core is one text, and its reference covers every
+ *      code (SMD-5061): CLAUDE.md's and AGENTS.md's "Claim your work"
+ *      sections are the same, and docs/work-claims.md has a heading for
+ *      each reply code a claim tool can give, read from the exported
+ *      `…Code` types and every `Outcome<…>` (list_claims' has no type of
+ *      its own) in server-portable/core/claims.ts. Not held: a code the
+ *      server's words give that neither names (a type left unexported, or
+ *      imported from another file), the hook's own marker codes, and
+ *      whether a section's handling is right
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -14547,6 +14556,93 @@ function checkRetiredBaseline() {
   }
 }
 checkRetiredBaseline();
+
+// ── 62: the claim rule's core is one text, its reference covers every code (SMD-5061) ──
+//
+// The claim rule (SMD-3596) lived in full in CLAUDE.md and AGENTS.md, about
+// 3,800 words each, kept in step by hand. Each now carries the same short
+// core, and docs/work-claims.md the rest, a section for each reply code a
+// session can meet. So the two cores are one text, and a code a claim tool
+// gains has a section before it ships.
+const CLAIM_CORE_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
+const CLAIM_CORE_HEADING = "### Claim your work\n";
+const CLAIMS_REFERENCE = "docs/work-claims.md";
+const CLAIMS_CORE_TS = "server-portable/core/claims.ts";
+/**
+ * The "Claim your work" section of an agent file: its heading to the next heading of its level or above, or null when
+ * it has none. A `#` line inside a fenced block is no heading (review pass 1: a shell comment there ended the section,
+ * and the text after it went uncompared).
+ */
+function claimCore(text: string): string | null {
+  // The heading on a line of its own (review pass 2: an index search found it inside a `####` heading too).
+  const found = /^### Claim your work\n/m.exec(text);
+  if (!found) return null;
+  const lines = text.slice(found.index + CLAIM_CORE_HEADING.length).split("\n");
+  let fenced = false;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*(```|~~~)/.test(lines[i])) fenced = !fenced;
+    else if (!fenced && /^#{1,3} /.test(lines[i])) { end = i; break; }
+  }
+  return CLAIM_CORE_HEADING + lines.slice(0, end).join("\n");
+}
+/** A reply code: capitals, digits and underscores, as claims.ts's codes are. */
+const CLAIM_CODE = /"([A-Z][A-Z0-9_]+)"/g;
+/**
+ * The reply codes a claim tool can give: every code an exported `…Code` type in claims.ts names, on one line or
+ * several, and every code anywhere inside an `Outcome<…>` there (list_claims' has no type of its own) (review pass 1:
+ * a union over several lines, a digit, or a generic first argument went unread).
+ */
+function claimCodes(ts: string): string[] {
+  const codes = new Set<string>();
+  for (const m of ts.matchAll(/^export type \w+Code\s*=\s*([^;]+);/gm)) for (const c of m[1].matchAll(CLAIM_CODE)) codes.add(c[1]);
+  // Every code anywhere inside an `Outcome<…>`, its brackets balanced and an arrow's `=>` no close (review pass 3: a
+  // pattern for its arguments missed a code beside a type name, `Outcome<R, ClaimWorkCode | "NEW">`, and a first
+  // argument nested two deep).
+  for (const m of ts.matchAll(/\bOutcome</g)) {
+    let depth = 0;
+    let end = m.index + "Outcome".length;
+    for (; end < ts.length; end++) {
+      if (ts[end] === "<") depth++;
+      else if (ts[end] === ">" && ts[end - 1] !== "=" && --depth === 0) break;
+    }
+    for (const c of ts.slice(m.index, end).matchAll(CLAIM_CODE)) codes.add(c[1]);
+  }
+  return [...codes].sort();
+}
+/** The codes with no heading of their own in the reference: a heading line holding the code alone, in backticks. */
+function claimCodesUncovered(codes: string[], reference: string): string[] {
+  const headed = new Set([...reference.matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
+  return codes.filter((c) => !headed.has(c));
+}
+function checkClaimRule() {
+  // The readers, against probes: were one blind, the tree would pass for clean.
+  const ts = 'export type ACode = "X_ONE" | "X_TWO";\nexport type BCode = "X_TWO";\nexport async function f(): Promise<Outcome<R, "X_THREE">> {}\ntype NotACode = "X_FOUR";\n'
+    + 'export type CCode =\n  | "X_FIVE"\n  | "X_6";\nexport async function g(): Promise<Outcome<Page<Row>, "X_SEVEN">> {}\n'
+    + 'export async function h(): Promise<Outcome<Page<Row<X>>, BCode | "X_EIGHT">> { const k = "X_NINE"; }\n';
+  const read = JSON.stringify(claimCodes(ts));
+  if (read !== JSON.stringify(["X_6", "X_EIGHT", "X_FIVE", "X_ONE", "X_SEVEN", "X_THREE", "X_TWO"])) fail(SELF, `check 62 no longer reads a claim tool's codes as written — one line or several, a digit, a generic first argument at any depth, a code beside a type name, and nothing past the Outcome's close (read ${read}) (SMD-5061)`);
+  const ref = "## Reply codes\n### `X_ONE`\ntext naming `X_TWO`\n### `X_THREE` and more\n### `X_6`\n";
+  if (JSON.stringify(claimCodesUncovered(["X_ONE", "X_TWO", "X_THREE", "X_6"], ref)) !== JSON.stringify(["X_TWO", "X_THREE"])) fail(SELF, `check 62 no longer finds a code with no heading of its own (SMD-5061)`);
+  const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
+  if (claimCore(doc) !== `${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore`) fail(SELF, `check 62 no longer cuts a "Claim your work" section at the next heading of its level, past a fenced block's # line (SMD-5061)`);
+  if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
+  const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
+  for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
+    if (!codes.includes(known)) fail(SELF, `check 62 does not read ${known} from ${CLAIMS_CORE_TS} — the reading is broken, not the tree clean (SMD-5061)`);
+  }
+  const cores = CLAIM_CORE_FILES.map((f) => [f, claimCore(readFileSync(join(ROOT, f), "utf8"))] as const);
+  for (const [f, core] of cores) if (core === null) fail(f, `has no "Claim your work" section (${CLAIM_CORE_HEADING.trim()}); the claim rule's core lives here (check 62, SMD-5061)`);
+  const [[firstFile, first], ...rest] = cores;
+  for (const [f, core] of rest) {
+    if (first !== null && core !== null && core !== first) fail(f, `its "Claim your work" section differs from ${firstFile}'s; the two carry the same core, word for word — change both (check 62, SMD-5061)`);
+  }
+  if (!existsSync(join(ROOT, CLAIMS_REFERENCE))) { fail(CLAIMS_REFERENCE, `is missing; the claim rule's core points every code and marker here (check 62, SMD-5061)`); return; }
+  for (const code of claimCodesUncovered(codes, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section for ${code}, a code ${CLAIMS_CORE_TS} gives a claim tool: add a heading "### \`${code}\`" under "Reply codes" saying what a session does on it (check 62, SMD-5061)`);
+  }
+}
+checkClaimRule();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
