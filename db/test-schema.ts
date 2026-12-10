@@ -22919,7 +22919,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     const trg = (await q<{ n: string; f: string }>(`SELECT t.tgname AS n, p.proname AS f FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = 'settled_parts'::regclass AND NOT t.tgisinternal ORDER BY 1`)).map((r) => `${r.n}=${r.f}`).join();
     const kindCheck = (await q<{ n: string; d: string }>(`SELECT conname AS n, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'derivations'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%artifact_kind = ANY%'`));
     const cols = (await q<{ a: string }>(`SELECT attname AS a FROM pg_attribute WHERE attrelid = 'settled_parts'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)).map((r) => r.a).join();
-    // The listing's index is the parts' listing file's, a later one ([146]); this file's two stand beside the key's.
+    // The listing's index is the parts' listing file's, a later one ([147]); this file's two stand beside the key's.
     assert(named.test(tableComment) && idx.map((i) => i.n).join() === "settled_parts_listing_idx,settled_parts_newer_idx,settled_parts_one_statement,settled_parts_pkey"
         && cols === "id,older_id,newer_id,holder,holder_id,statement,shown_by,word,word_group,reason,older_fingerprint,newer_fingerprint,judge_key,judged_at,canonical_agent_id,status,reviewed_at,review_note,reviewed_by,reviewed_by_agent_id,reviewed_by_kind"
         && trg === "settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
@@ -25764,7 +25764,7 @@ console.log("\n[145] Migration 160: an operator's order that ends one caller's l
   await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[145] op', '[145] ag', '[145] plain')`);
 }
 
-console.log("\n[146] Migration 161: the settled parts' listing — list_settled_parts lists the parts in one status (NULL: every status), oldest judged first and ties by id, each as its row holds it with who decided it, both thoughts as they are now with their first 200 characters and whether the text goes on beyond them, whether each text has moved, its trust and the thought that supersedes it now, its newest successor, and the whole-thought proposal on its pair, one the pass itself settled marked as the pass's with the settle's note; each quote shown in its thought's text with the context asked for either side and whether the text goes on beyond it, at the text's edges and at its first place as whole words (ob1_quote_place, held to the pass's own rule), read as the part's identity reads a statement where the text holds it in other capitals or spacing; a text that has not moved since the part was judged is not judged again (ob1_part_quote_place), and one that has moved is said to have lost a quote it no longer holds as whole words, a letter or a digit standing beside one of its ends (one that goes on past a punctuation mark is still held: SMD-4638); the statement read in the holder's text and the showing words in the other's; one pass's by its key; a keyset cursor of two values with page_key and remaining, a partial one refused by name; the page capped at 200 and the context at 500; the index on (status, judged_at, id); a re-apply a no-op (SMD-4446)");
+console.log("\n[147] Migration 162: the settled parts' listing — list_settled_parts lists the parts in one status (NULL: every status), oldest judged first and ties by id, each as its row holds it with who decided it, both thoughts as they are now with their first 200 characters and whether the text goes on beyond them, whether each text has moved, its trust and the thought that supersedes it now, its newest successor, and the whole-thought proposal on its pair, one the pass itself settled marked as the pass's with the settle's note; each quote shown in its thought's text with the context asked for either side and whether the text goes on beyond it, at the text's edges and at its first place as whole words (ob1_quote_place, held to the pass's own rule), read as the part's identity reads a statement where the text holds it in other capitals or spacing; a text that has not moved since the part was judged is not judged again (ob1_part_quote_place), and one that has moved is said to have lost a quote it no longer holds as whole words, a letter or a digit standing beside one of its ends (one that goes on past a punctuation mark is still held: SMD-4638); the statement read in the holder's text and the showing words in the other's; one pass's by its key; a keyset cursor of two values with page_key and remaining, a partial one refused by name; the page capped at 200 and the context at 500; the index on (status, judged_at, id); a re-apply a no-op (SMD-4446)");
 {
   const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
@@ -25775,13 +25775,13 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
   // settle_stale_part's file comes with the parts' own (CARRIES): it amends three of the catalog comments that file
   // writes, and restored without it they stood as that file left them to the suite's end (review pass 5, which
   // named the function here; review pass 6 put the rule in the helper, for every restore that reaches the file).
-  const restored146 = await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
+  const restored147 = await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
   // Two of this section's thoughts begin with white space (the row that reads a page's own fingerprint): the
   // cleanup reads past it. Left standing, their part's lineage row fails the next section's restore of an older
   // file, whose CHECK on a lineage row's kind names no part.
-  const MINE = `btrim(content, E' \n\t') LIKE '[146]%'`;
+  const MINE = `btrim(content, E' \n\t') LIKE '[147]%'`;
   await db.exec(`DELETE FROM thoughts WHERE ${MINE}`);
-  await db.exec(`SELECT set_agent_kind('[146] op', 'operator'); INSERT INTO ob1_agents (label) VALUES ('[146] late') ON CONFLICT DO NOTHING`);
+  await db.exec(`SELECT set_agent_kind('[147] op', 'operator'); INSERT INTO ob1_agents (label) VALUES ('[147] late') ON CONFLICT DO NOTHING`);
 
   try {
     // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER, its columns in order, its
@@ -25849,31 +25849,31 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     const part = async (o: string, n: string, holder: string, statement: string, shown: string, word: string, reason: string, key = JUDGE) =>
       made((await one<{ r: Rec }>(`SELECT ${PART(3)} AS r`, [o, n, holder, statement, shown, word, reason, key])).r);
 
-    const O1 = await cap("[146] The exporter ships on Friday. The count stands at 40. The review is open. Once more: The count stands at 40.", 90);
-    const N1 = await cap("[146] the exporter shipped on Thursday; the count is 52 now; the review closed on Monday", 91);
-    const O2 = await cap("[146] rota: Ana covers Monday; the pager is with Ben", 92);
-    const N2 = await cap("[146] rota changed: Cy covers Monday; the pager went to Dee", 93);
-    const pA = await part(O1, N1, "older", "The exporter ships on Friday", "the exporter shipped on Thursday", "implements", "[146] reason A");
-    const pB = await part(O1, N1, "older", "The count stands at 40", "the count is 52 now", "updates", "[146] reason B");
-    const pC = await part(O1, N1, "newer", "the review closed on Monday", "The review is open", "corrects", "[146] reason C");
-    const pD = await part(O2, N2, "older", "Ana covers Monday", "Cy covers Monday", "revises", "[146] reason D");
-    const pE = await part(O2, N2, "older", "the pager is with Ben", "the pager went to Dee", "withdraws", "[146] reason E", OTHER);
+    const O1 = await cap("[147] The exporter ships on Friday. The count stands at 40. The review is open. Once more: The count stands at 40.", 90);
+    const N1 = await cap("[147] the exporter shipped on Thursday; the count is 52 now; the review closed on Monday", 91);
+    const O2 = await cap("[147] rota: Ana covers Monday; the pager is with Ben", 92);
+    const N2 = await cap("[147] rota changed: Cy covers Monday; the pager went to Dee", 93);
+    const pA = await part(O1, N1, "older", "The exporter ships on Friday", "the exporter shipped on Thursday", "implements", "[147] reason A");
+    const pB = await part(O1, N1, "older", "The count stands at 40", "the count is 52 now", "updates", "[147] reason B");
+    const pC = await part(O1, N1, "newer", "the review closed on Monday", "The review is open", "corrects", "[147] reason C");
+    const pD = await part(O2, N2, "older", "Ana covers Monday", "Cy covers Monday", "revises", "[147] reason D");
+    const pE = await part(O2, N2, "older", "the pager is with Ben", "the pager went to Dee", "withdraws", "[147] reason E", OTHER);
     const byId = (rows: Row[]) => new Map(rows.map((r) => [r.id, r]));
 
     // Each part as its row holds it, and both thoughts as they are: the default lists the pending ones.
     const first = byId(await list("pending", 50, JUDGE));
     const a = first.get(pA)!, b = first.get(pB)!, c = first.get(pC)!, d = first.get(pD)!;
     assert(first.size === 4 && !first.has(pE) && a.status === "pending" && a.holder === "older" && a.statement === "The exporter ships on Friday" && a.shown_by === "the exporter shipped on Thursday"
-        && a.word === "implements" && a.word_group === "done_or_settled" && c.word_group === "no_longer_holds" && a.reason === "[146] reason A" && a.judge_key === JUDGE
+        && a.word === "implements" && a.word_group === "done_or_settled" && c.word_group === "no_longer_holds" && a.reason === "[147] reason A" && a.judge_key === JUDGE
         && a.reviewed_by === null && a.reviewed_by_agent === false && a.reviewed_by_kind === null && a.reviewed_by_kind_now === null
-        && a.older_id === O1 && a.newer_id === N1 && d.older_id === O2 && d.newer_id === N2 && a.older_head === "[146] The exporter ships on Friday. The count stands at 40. The review is open. Once more: The count stands at 40."
-        && a.newer_head.startsWith("[146] the exporter shipped on Thursday") && !a.older_edited && !a.newer_edited && a.whole_id === null && a.whole_status === null,
+        && a.older_id === O1 && a.newer_id === N1 && d.older_id === O2 && d.newer_id === N2 && a.older_head === "[147] The exporter ships on Friday. The count stands at 40. The review is open. Once more: The count stands at 40."
+        && a.newer_head.startsWith("[147] the exporter shipped on Thursday") && !a.older_edited && !a.newer_edited && a.whole_id === null && a.whole_status === null,
       `the pending parts of one pass, each as its row holds it: the holder, both quotes, the word and its group, the reason and the key, no reviewer, and both thoughts with their heads, neither moved, no whole-thought proposal (${first.size} listed)`);
 
     // A quote in its text: the context asked for either side, at the text's edges, and the first place of a statement
     // the text says twice. The statement is read in the holder's text and the showing words in the other's.
-    assert(a.statement_in_text && a.statement_before === "[146] " && a.statement_after === ". The count "
-        && a.shown_by_in_text && a.shown_by_before === "[146] " && a.shown_by_after === "; the count "
+    assert(a.statement_in_text && a.statement_before === "[147] " && a.statement_after === ". The count "
+        && a.shown_by_in_text && a.shown_by_before === "[147] " && a.shown_by_after === "; the count "
         && b.statement_before === " on Friday. " && b.statement_after === ". The review"
         && c.holder === "newer" && c.statement_in_text && c.statement_before === " is 52 now; " && c.statement_after === ""
         && c.shown_by_in_text && c.shown_by_before === "ands at 40. " && c.shown_by_after === ". Once more:"
@@ -25882,33 +25882,33 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
       `each quote in its thought's text with twelve characters either side, and whether the text goes on beyond them: at the text's start, at its end (an empty context), a statement said twice at its first place, and a newer holder's statement read in the newer text with its showing words in the older (${JSON.stringify([a.statement_before, a.statement_after, b.statement_before, c.statement_before, c.statement_after, c.shown_by_before, a.statement_more_before, a.statement_more_after, c.statement_more_after])})`);
 
     // The context's bounds: 120 for NULL, none at zero or below, 500 at most.
-    const LONG_O = await cap(`[146] ${"x".repeat(700)} the long statement stands here ${"y".repeat(700)}`, 94);
-    const LONG_N_TEXT = `[146] the long statement was withdrawn ${"z".repeat(300)}`;
+    const LONG_O = await cap(`[147] ${"x".repeat(700)} the long statement stands here ${"y".repeat(700)}`, 94);
+    const LONG_N_TEXT = `[147] the long statement was withdrawn ${"z".repeat(300)}`;
     const LONG_N = await cap(LONG_N_TEXT, 95);
-    const pL = await part(LONG_O, LONG_N, "older", "the long statement stands here", "the long statement was withdrawn", "withdraws", "[146] reason L");
+    const pL = await part(LONG_O, LONG_N, "older", "the long statement stands here", "the long statement was withdrawn", "withdraws", "[147] reason L");
     const ctx = async (context: number | null) => { const r = byId(await list("pending", 50, JUDGE, { context })).get(pL)!; return `${r.statement_before?.length}/${r.statement_after?.length}`; };
     assert((await ctx(null)) === "120/120" && (await ctx(0)) === "0/0" && (await ctx(-5)) === "0/0" && (await ctx(7)) === "7/7" && (await ctx(500)) === "500/500" && (await ctx(5000)) === "500/500",
       `the context is 120 characters either side for NULL, none at zero or below, as many as asked up to 500, and 500 past that (${await ctx(null)}, ${await ctx(0)}, ${await ctx(7)}, ${await ctx(5000)})`);
     // A thought's head is its first 200 characters, each side's own.
     const longRow = byId(await list("pending", 50, JUDGE)).get(pL)!;
-    assert(longRow.older_head === `[146] ${"x".repeat(194)}` && longRow.newer_head === LONG_N_TEXT.slice(0, 200) && longRow.older_head.length === 200 && longRow.newer_head.length === 200
+    assert(longRow.older_head === `[147] ${"x".repeat(194)}` && longRow.newer_head === LONG_N_TEXT.slice(0, 200) && longRow.older_head.length === 200 && longRow.newer_head.length === 200
         // …and whether the text goes on beyond it is said beside it (review pass 4): both of these do, and neither thought of the first pair.
         && longRow.older_head_more === true && longRow.newer_head_more === true && a.older_head_more === false && a.newer_head_more === false,
       `each thought's head is its own first 200 characters, with whether its text goes on beyond them (${longRow.older_head.length}, ${longRow.newer_head.length}; ${longRow.older_head_more}/${longRow.newer_head_more}, ${a.older_head_more}/${a.newer_head_more})`);
 
     // A text edited in capitals and spacing alone still holds the statement as the part's identity reads it: not
     // edited by its fingerprint, in the text, and no context, the row's own characters being no longer there.
-    await edit(O2, "[146] rota:  ANA   covers monday; the pager is with Ben");
+    await edit(O2, "[147] rota:  ANA   covers monday; the pager is with Ben");
     const folded = byId(await list("pending", 50, JUDGE)).get(pD)!;
     assert(!folded.older_edited && folded.statement_in_text && folded.statement_before === null && folded.statement_after === null && folded.statement_more_before === null && folded.statement_more_after === null
         && folded.shown_by_in_text && folded.shown_by_before === "ta changed: ",
       `a text edited in capitals and spacing alone: not edited by its fingerprint, the statement still in the text as the identity reads it, with no context and no word of more text; the other quote as before (${folded.older_edited}, ${folded.statement_in_text}, ${folded.statement_before}, ${folded.statement_more_before})`);
     // An edit that takes the showing words out of the newer text: that side reads edited and its quote gone, and
     // the statement's side is as it was.
-    await edit(N1, "[146] the exporter shipped on Thursday; the count was corrected; the review closed on Monday");
+    await edit(N1, "[147] the exporter shipped on Thursday; the count was corrected; the review closed on Monday");
     const moved = byId(await list("pending", 50, JUDGE));
     assert(moved.get(pB)!.newer_edited && !moved.get(pB)!.older_edited && !moved.get(pB)!.shown_by_in_text && moved.get(pB)!.shown_by_before === null && moved.get(pB)!.statement_in_text && moved.get(pB)!.statement_before === " on Friday. "
-        && moved.get(pA)!.newer_edited && moved.get(pA)!.shown_by_in_text && moved.get(pA)!.shown_by_before === "[146] ",
+        && moved.get(pA)!.newer_edited && moved.get(pA)!.shown_by_in_text && moved.get(pA)!.shown_by_before === "[147] ",
       `an edit that takes one quote out of the newer text: every part of the pair reads that side edited, the quote that left is said gone with no context, and one still there is shown (${moved.get(pB)!.shown_by_in_text}, ${moved.get(pA)!.shown_by_in_text})`);
 
     // The statuses: a decision leaves the pending listing and joins its own, with who decided it; NULL lists every
@@ -25917,13 +25917,13 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     const agent = async (label: string) => (await one<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).id;
     const decide = async (id: string, decision: string, label: string, note: string) =>
       (await one<{ r: { ok: boolean } }>(`SELECT review_settled_part($1::uuid, $2, $3, $4::jsonb, true) AS r`, [id, decision, note, JSON.stringify({ name: label, agent_id: await agent(label) })])).r;
-    await decide(pA, "reject", "[146] op", "[146] not settled");
-    await decide(pC, "accept", "[146] late", "[146] agreed");
-    await db.exec(`SELECT set_agent_kind('[146] late', 'agent')`);
+    await decide(pA, "reject", "[147] op", "[147] not settled");
+    await decide(pC, "accept", "[147] late", "[147] agreed");
+    await db.exec(`SELECT set_agent_kind('[147] late', 'agent')`);
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     const rejected = await list("rejected", 50, JUDGE), accepted = await list("accepted", 50, JUDGE), pending = await list("pending", 50, JUDGE), every = await list(null, 50, JUDGE);
-    assert(rejected.length === 1 && rejected[0].id === pA && rejected[0].reviewed_by === "[146] op" && rejected[0].reviewed_by_agent === true && rejected[0].reviewed_by_kind === "operator" && rejected[0].review_note === "[146] not settled"
-        && accepted.length === 1 && accepted[0].id === pC && accepted[0].reviewed_by === "[146] late" && accepted[0].reviewed_by_agent === true && accepted[0].reviewed_by_kind === null && accepted[0].reviewed_by_kind_now === "agent"
+    assert(rejected.length === 1 && rejected[0].id === pA && rejected[0].reviewed_by === "[147] op" && rejected[0].reviewed_by_agent === true && rejected[0].reviewed_by_kind === "operator" && rejected[0].review_note === "[147] not settled"
+        && accepted.length === 1 && accepted[0].id === pC && accepted[0].reviewed_by === "[147] late" && accepted[0].reviewed_by_agent === true && accepted[0].reviewed_by_kind === null && accepted[0].reviewed_by_kind_now === "agent"
         && pending.map((r) => r.id).sort().join() === [pB, pD, pL].sort().join() && every.length === 5 && (await list("nonsense", 50, JUDGE)).length === 0,
       `a rejected part is listed under rejected with its reviewer, kind and note, an accepted one with the registry's kind now where its key was classified after it decided; pending lists the rest, NULL all five, and a word that is no status none (${rejected.length}/${accepted.length}/${pending.length}/${every.length})`);
     // Review pass 4. When a part was decided is its own column's: the row's own time on a decided part, and none
@@ -25938,15 +25938,15 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
 
     // One pass's parts by its key exactly; NULL lists every pass.
     const others = await list("pending", 50, OTHER);
-    const both = (await list("pending", 200, null)).filter((r) => r.reason.startsWith("[146]"));
+    const both = (await list("pending", 200, null)).filter((r) => r.reason.startsWith("[147]"));
     assert(others.length === 1 && others[0].id === pE && both.length === 4 && (await list("pending", 50, "consolidate:stub")).length === 0,
       `the judge key selects one pass's parts exactly, a prefix of a key none, and NULL every pass (${others.length}, ${both.length})`);
 
     // The whole-thought proposal on a part's pair: none, then pending with its verdict, then accepted with the
     // thought that stands.
-    const whole = String((await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.8, '[146] whole', 0.9, $3::text) AS id`, [O2, N2, JUDGE])).id);
+    const whole = String((await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.8, '[147] whole', 0.9, $3::text) AS id`, [O2, N2, JUDGE])).id);
     // Two proposals that each share one thought with the first pair and are not its own: a part names neither.
-    for (const [o, n] of [[O1, N2], [O2, N1]]) await db.query(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.7, '[146] another pair', 0.9, $3::text)`, [o, n, JUDGE]);
+    for (const [o, n] of [[O1, N2], [O2, N1]]) await db.query(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.7, '[147] another pair', 0.9, $3::text)`, [o, n, JUDGE]);
     const besideRows = await list("pending", 50, JUDGE);
     const beside = byId(besideRows);
     await db.query(`SELECT review_supersession_proposal($1::uuid, 'accept', NULL, NULL, NULL, true)`, [whole]);
@@ -25963,7 +25963,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // rows so ties fall inside pages and across their edges. Each row once, oldest first and ties by id, as this
     // row's own sort of the times and ids gives them; remaining counts from each page's first row on.
     await db.query(`INSERT INTO settled_parts (older_id, newer_id, holder, statement, shown_by, word, reason, older_fingerprint, newer_fingerprint, judge_key, judged_at)
-                    SELECT $1::uuid, $2::uuid, 'older', '[146] paged statement ' || g, '[146] shown ' || g, 'updates', '[146] paged', 'fp-o', 'fp-n', $3::text,
+                    SELECT $1::uuid, $2::uuid, 'older', '[147] paged statement ' || g, '[147] shown ' || g, 'updates', '[147] paged', 'fp-o', 'fp-n', $3::text,
                            timestamptz '2026-10-01 00:00:00.123456+00' + make_interval(secs => (g % 3))
                       FROM generate_series(1, 207) g`, [O1, N1, PAGED]);
     const stored = await q<{ id: string; us: string }>(`SELECT id::text AS id, (extract(epoch FROM judged_at) * 1000000)::bigint::text AS us FROM settled_parts WHERE judge_key = $1`, [PAGED]);
@@ -26012,20 +26012,20 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // more. (A row read the subquery's OFFSET 0 from the source: with it taken out the places are asked again at
     // each of their readers.)
     let calls = -1, counted = 0;
-    await db.exec(`CREATE SEQUENCE calls_146; ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_shipped;
-      CREATE FUNCTION ob1_quote_place(p_text text, p_quote text) RETURNS int LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $f$ BEGIN PERFORM nextval('calls_146'); RETURN ob1_quote_place_shipped(p_text, p_quote); END $f$`);
+    await db.exec(`CREATE SEQUENCE calls_147; ALTER FUNCTION ob1_quote_place(text, text) RENAME TO ob1_quote_place_shipped;
+      CREATE FUNCTION ob1_quote_place(p_text text, p_quote text) RETURNS int LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $f$ BEGIN PERFORM nextval('calls_147'); RETURN ob1_quote_place_shipped(p_text, p_quote); END $f$`);
     try {
       counted = (await list("pending", 20, PAGED)).length;
-      calls = Number((await one<{ n: string }>(`SELECT last_value::text AS n FROM calls_146`)).n);
+      calls = Number((await one<{ n: string }>(`SELECT last_value::text AS n FROM calls_147`)).n);
     } catch { /* the row fails */ } finally {
-      await db.exec(`DROP FUNCTION ob1_quote_place(text, text); ALTER FUNCTION ob1_quote_place_shipped(text, text) RENAME TO ob1_quote_place; DROP SEQUENCE calls_146`);
+      await db.exec(`DROP FUNCTION ob1_quote_place(text, text); ALTER FUNCTION ob1_quote_place_shipped(text, text) RENAME TO ob1_quote_place; DROP SEQUENCE calls_147`);
     }
     // Review pass 7. "The shipped helper is back" asked only that one function has the name, which the counting copy
     // has too: with the restore taken out of the finally the row passed, the copy under the name, the shipped body
     // beside it under another and the sequence standing. The row asks what it says: the name holds the shipped body,
     // by its sentinel, and neither leaving stands.
     const back = await one<{ shipped: boolean | null; copy: boolean; seq: boolean }>(`SELECT (SELECT bool_and(p.prosrc LIKE '%ob1:a-quote-stands-as-whole-words%') FROM pg_proc p WHERE p.proname = 'ob1_quote_place') AS shipped,
-        to_regprocedure('ob1_quote_place_shipped(text, text)') IS NOT NULL AS copy, to_regclass('calls_146') IS NOT NULL AS seq`);
+        to_regprocedure('ob1_quote_place_shipped(text, text)') IS NOT NULL AS copy, to_regclass('calls_147') IS NOT NULL AS seq`);
     assert(counted === 20 && calls === 4 * counted && (await functionsNamed("ob1_quote_place")) === 1 && back.shipped === true && back.copy === false && back.seq === false,
       `a page asks where each quote stands once a row: ${calls} calls of the helper for ${counted} rows whose two quotes their texts do not hold, two for the places and two for the fold's arm, and the shipped helper is back under its name, by its sentinel, with neither the counting copy nor its sequence left (${back.shipped}/${back.copy}/${back.seq})`);
     const [top] = await list("pending", 1, PAGED), dflt = await list("pending", null, PAGED), least = await list("pending", 0, PAGED);
@@ -26088,14 +26088,14 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // begins on a mark beside a letter, and the listing said of the unmoved text "no longer in its text". That case
     // is recorded as a part and listed.
     const RUNS: [string, string, string][] = [
-      ["[146] Config: we set retry_count to 5 for the exporter.", "count to 5", "_count to 5"],
-      ["[146] It is **done** now, and stays so.", "done", "**done**"],
-      ["[146] The __bold__ claim stands.", "bold claim", "__bold__ claim"],
-      ["[146] Run `make all` first, then test.", "make all", "`make all`"],
-      ["[146] The [status page](https://x.example/s) is green today.", "status page is green", "[status page](https://x.example/s) is green"],
-      ["[146] See the [status page](https://x.example/s)", "the status page", "the [status page](https://x.example/s)"],
-      ["[146] The rate is 80% this week.", "rate is 80%", "rate is 80%"],
-      ["[146] The count is 5 today.", "The count is 5", "The count is 5"],
+      ["[147] Config: we set retry_count to 5 for the exporter.", "count to 5", "_count to 5"],
+      ["[147] It is **done** now, and stays so.", "done", "**done**"],
+      ["[147] The __bold__ claim stands.", "bold claim", "__bold__ claim"],
+      ["[147] Run `make all` first, then test.", "make all", "`make all`"],
+      ["[147] The [status page](https://x.example/s) is green today.", "status page is green", "[status page](https://x.example/s) is green"],
+      ["[147] See the [status page](https://x.example/s)", "the status page", "the [status page](https://x.example/s)"],
+      ["[147] The rate is 80% this week.", "rate is 80%", "rate is 80%"],
+      ["[147] The count is 5 today.", "The count is 5", "The count is 5"],
     ];
     const runs: string[] = [];
     for (const [t, typed, want] of RUNS) {
@@ -26103,8 +26103,8 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
       const at = run === null ? null : await placeOf(t, run);
       if (run !== want || at !== [...t.slice(0, t.indexOf(want))].length + 1) runs.push(`${JSON.stringify(typed)} in ${JSON.stringify(t)}: the pass records ${JSON.stringify(run)}, the helper finds it at ${at}`);
     }
-    const RO = await cap(RUNS[0][0], 110), RN = await cap("[146] the retry count was raised to 8 for the exporter", 111);
-    const pRun = await part(RO, RN, "older", RUNS[0][2], "raised to 8", "updates", "[146] reason run");
+    const RO = await cap(RUNS[0][0], 110), RN = await cap("[147] the retry count was raised to 8 for the exporter", 111);
+    const pRun = await part(RO, RN, "older", RUNS[0][2], "raised to 8", "updates", "[147] reason run");
     const ran = byId(await list("pending", 50, JUDGE)).get(pRun)!;
     assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "we set retry" && ran.statement_after === " for the exp",
       `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with such a run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
@@ -26134,7 +26134,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // run stands, whatever the helper says of it under this database's classes, and a moved text gets the helper's
     // answer. What the helper says is in the row's message, and is no part of the row: the classes are the locale's.
     const SEAMS: [string, string][] = [
-      ["[146] ระบบนี้ดีมากแล้ว ใช้งานได้", "มากแล้ว"], ["[146] यह काम पूरा हो गया है", "काम पूर"], [`[146] see note ${String.fromCodePoint(0x24b6)}the count is 5`, "the count is 5"],
+      ["[147] ระบบนี้ดีมากแล้ว ใช้งานได้", "มากแล้ว"], ["[147] यह काम पूरा हो गया है", "काम पूर"], [`[147] see note ${String.fromCodePoint(0x24b6)}the count is 5`, "the count is 5"],
     ];
     const seams: string[] = [], helperSaid: (number | null)[] = [];
     for (const [t, typed] of SEAMS) {
@@ -26147,8 +26147,8 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     assert(partPlaced.length === 0 && seams.length === 0,
       `ob1_part_quote_place does not judge again a text the part was judged at: ${PART_PLACES.length} cases by hand (an unmoved text's quote at a whole-words place where there is one, else where its characters first stand; a moved text's, and one not known to be unmoved, by the helper alone; 0 for no quote or no text), and the ${SEAMS.length} runs the pass records beside a vowel sign or a circled letter, each placed in its own unmoved text (${partPlaced.concat(seams).join("; ") || `the helper alone says ${helperSaid.join(", ")} of them here`})`);
     // …and by the listing: a part whose statement is such a run is listed in its unmoved text, with its context.
-    const TO = await cap(SEAMS[0][0], 112), TN = await cap("[146] the system was switched off in May", 113);
-    const pT = await part(TO, TN, "older", SEAMS[0][1], "switched off in May", "updates", "[146] reason seam");
+    const TO = await cap(SEAMS[0][0], 112), TN = await cap("[147] the system was switched off in May", 113);
+    const pT = await part(TO, TN, "older", SEAMS[0][1], "switched off in May", "updates", "[147] reason seam");
     const seamRow = byId(await list("pending", 100, JUDGE)).get(pT)!, seamAt = SEAMS[0][0].indexOf(SEAMS[0][1]);
     assert(!seamRow.older_edited && seamRow.statement_in_text && seamRow.statement_before === SEAMS[0][0].slice(seamAt - 12, seamAt) && seamRow.statement_after === SEAMS[0][0].slice(seamAt + SEAMS[0][1].length)
         && seamRow.statement_more_before === true && seamRow.statement_more_after === false,
@@ -26158,21 +26158,21 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // text has moved. An edit of the older text alone asks that text's two again, which it does not say, and leaves
     // the newer text's two as they were. An edit of the newer text's capitals alone is no move by the fingerprint:
     // its two quotes stay in the text as the identity reads them, with no context, their own characters being gone.
-    const MO = await cap("[146] seam: the count is 52 in the ledger, and the tally is 70 too", 114);
-    const MN = await cap("[146] seam: the count rose to 60 by June, and the tally fell to 31", 115);
-    const pM1 = await part(MO, MN, "older", "the count is 5", "the count rose to 6", "updates", "[146] reason M1");
-    const pM2 = await part(MO, MN, "newer", "the tally fell to 3", "the tally is 7", "corrects", "[146] reason M2");
+    const MO = await cap("[147] seam: the count is 52 in the ledger, and the tally is 70 too", 114);
+    const MN = await cap("[147] seam: the count rose to 60 by June, and the tally fell to 31", 115);
+    const pM1 = await part(MO, MN, "older", "the count is 5", "the count rose to 6", "updates", "[147] reason M1");
+    const pM2 = await part(MO, MN, "newer", "the tally fell to 3", "the tally is 7", "corrects", "[147] reason M2");
     const quotesOf = async (id: string) => {
       const r = byId(await list("pending", 100, JUDGE)).get(id)!;
       return JSON.stringify([r.statement_in_text, r.statement_before, r.statement_after, r.shown_by_in_text, r.shown_by_before, r.shown_by_after]);
     };
     const m1 = await quotesOf(pM1), m2 = await quotesOf(pM2);
-    await edit(MO, "[146] seam: the count is 52 in the ledger, and the tally is 70 too (checked)");
+    await edit(MO, "[147] seam: the count is 52 in the ledger, and the tally is 70 too (checked)");
     const m1o = await quotesOf(pM1), m2o = await quotesOf(pM2);
-    await edit(MN, "[146] seam: THE COUNT rose to 60 by June, and THE TALLY fell to 31");
+    await edit(MN, "[147] seam: THE COUNT rose to 60 by June, and THE TALLY fell to 31");
     const m1n = await quotesOf(pM1), m2n = await quotesOf(pM2), mEdited = byId(await list("pending", 100, JUDGE)).get(pM1)!;
-    assert(m1 === JSON.stringify([true, "[146] seam: ", "2 in the led", true, "[146] seam: ", "0 by June, a"]) && m2 === JSON.stringify([true, "y June, and ", "1", true, "ledger, and ", "0 too"])
-        && m1o === JSON.stringify([false, null, null, true, "[146] seam: ", "0 by June, a"]) && m2o === JSON.stringify([true, "y June, and ", "1", false, null, null])
+    assert(m1 === JSON.stringify([true, "[147] seam: ", "2 in the led", true, "[147] seam: ", "0 by June, a"]) && m2 === JSON.stringify([true, "y June, and ", "1", true, "ledger, and ", "0 too"])
+        && m1o === JSON.stringify([false, null, null, true, "[147] seam: ", "0 by June, a"]) && m2o === JSON.stringify([true, "y June, and ", "1", false, null, null])
         && m1n === JSON.stringify([false, null, null, true, null, null]) && m2n === JSON.stringify([true, null, null, false, null, null]) && mEdited.older_edited && !mEdited.newer_edited,
       `each quote is read by its own text's flag: four quotes inside longer numbers are shown in place while neither text has moved, the older text's two are asked again and found gone once it is edited, an older holder's statement and a newer holder's showing words, and the newer text's two stay through an edit of its capitals alone, read through the fold with no context (${m1} → ${m1o} → ${m1n}; ${m2} → ${m2o} → ${m2n})`);
     // Review pass 3, what no row held. Each side's capture time is its own thought's: no row read either column, and
@@ -26180,46 +26180,46 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // column read from the name passed).
     const dated = async (content: string, at: string) =>
       (await one<{ id: string }>(`INSERT INTO thoughts (content, content_fingerprint, metadata, created_at) VALUES ($1, content_fingerprint_of($1), '{}', $2::timestamptz) RETURNING id::text`, [content, at])).id;
-    const DO = await dated("[146] dated: the gate opens at nine", "2030-01-02T03:04:05Z"), DN = await dated("[146] dated: the gate now opens at ten", "2030-06-07T08:09:10Z");
-    const pDt = await part(DO, DN, "older", "the gate opens at nine", "the gate now opens at ten", "updates", "[146] reason dated");
+    const DO = await dated("[147] dated: the gate opens at nine", "2030-01-02T03:04:05Z"), DN = await dated("[147] dated: the gate now opens at ten", "2030-06-07T08:09:10Z");
+    const pDt = await part(DO, DN, "older", "the gate opens at nine", "the gate now opens at ten", "updates", "[147] reason dated");
     const datedRow = byId(await list("pending", 100, JUDGE)).get(pDt)!;
-    await db.query(`SELECT review_settled_part($1::uuid, 'reject', '[146] by a name alone', $2::jsonb, true)`, [pDt, JSON.stringify({ name: "[146] a name alone" })]);
+    await db.query(`SELECT review_settled_part($1::uuid, 'reject', '[147] by a name alone', $2::jsonb, true)`, [pDt, JSON.stringify({ name: "[147] a name alone" })]);
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     const nameless = byId(await list("rejected", 50, JUDGE)).get(pDt);
     // Review pass 4. The registry's kind now is read for a recorded agent alone. The name above is one the registry
     // does not hold, so it read no kind with the guard or without it; this one the registry classifies (the
     // section's operator), and a decision under it that named no agent has no kind now either. (Without the guard
     // the registry's reading of the bare label came back: an operator, beside "no agent recorded".)
-    const pDn = await part(DO, DN, "older", "opens at nine", "opens at ten", "updates", "[146] reason a held name");
-    await db.query(`SELECT review_settled_part($1::uuid, 'reject', '[146] by a held name alone', $2::jsonb, true)`, [pDn, JSON.stringify({ name: "[146] op" })]);
+    const pDn = await part(DO, DN, "older", "opens at nine", "opens at ten", "updates", "[147] reason a held name");
+    await db.query(`SELECT review_settled_part($1::uuid, 'reject', '[147] by a held name alone', $2::jsonb, true)`, [pDn, JSON.stringify({ name: "[147] op" })]);
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     const heldName = byId(await list("rejected", 50, JUDGE)).get(pDn);
-    const registrySays = (await one<{ k: string | null }>(`SELECT ob1_registry_kind(NULL::uuid, '[146] op') AS k`)).k;
+    const registrySays = (await one<{ k: string | null }>(`SELECT ob1_registry_kind(NULL::uuid, '[147] op') AS k`)).k;
     assert(new Date(datedRow.older_created_at).toISOString() === "2030-01-02T03:04:05.000Z" && new Date(datedRow.newer_created_at).toISOString() === "2030-06-07T08:09:10.000Z"
-        && nameless?.reviewed_by === "[146] a name alone" && nameless.reviewed_by_agent === false && nameless.reviewed_by_kind === null && nameless.reviewed_by_kind_now === null
-        && heldName?.reviewed_by === "[146] op" && heldName.reviewed_by_agent === false && heldName.reviewed_by_kind_now === null && registrySays === "operator",
+        && nameless?.reviewed_by === "[147] a name alone" && nameless.reviewed_by_agent === false && nameless.reviewed_by_kind === null && nameless.reviewed_by_kind_now === null
+        && heldName?.reviewed_by === "[147] op" && heldName.reviewed_by_agent === false && heldName.reviewed_by_kind_now === null && registrySays === "operator",
       `each side's capture time is its own thought's, and a decision that names a reviewer and no agent is listed with the name and no agent, and with no kind now though the registry classifies that name (${new Date(datedRow.older_created_at).toISOString()}, ${new Date(datedRow.newer_created_at).toISOString()}; ${nameless?.reviewed_by}/${nameless?.reviewed_by_agent}; ${heldName?.reviewed_by}: now ${heldName?.reviewed_by_kind_now}, the registry of the name ${registrySays})`);
     // Review pass 6. The kind now is the deciding agent's own, read by its id alone. Asked by the id and else by the
     // name the row recorded, a key that decided unclassified, was renamed, and whose old name a new key then took
     // and was classified under, read as the new key's kind: "classified after it decided", of a key nobody had
     // classified. And the restore above brought 154 with 151, by the helper's own table.
-    await db.exec(`INSERT INTO ob1_agents (label) VALUES ('[146] renamed') ON CONFLICT DO NOTHING`);
-    const pRn = await part(DO, DN, "older", "gate opens at nine", "gate now opens at ten", "updates", "[146] reason a key renamed since");
-    await decide(pRn, "reject", "[146] renamed", "[146] by a key renamed since");
+    await db.exec(`INSERT INTO ob1_agents (label) VALUES ('[147] renamed') ON CONFLICT DO NOTHING`);
+    const pRn = await part(DO, DN, "older", "gate opens at nine", "gate now opens at ten", "updates", "[147] reason a key renamed since");
+    await decide(pRn, "reject", "[147] renamed", "[147] by a key renamed since");
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
-    const renamedId = await agent("[146] renamed");
-    await db.query(`UPDATE ob1_agents SET label = '[146] renamed away' WHERE canonical_agent_id = $1::uuid`, [renamedId]);
-    await db.exec(`SELECT set_agent_kind('[146] renamed', 'operator')`);
+    const renamedId = await agent("[147] renamed");
+    await db.query(`UPDATE ob1_agents SET label = '[147] renamed away' WHERE canonical_agent_id = $1::uuid`, [renamedId]);
+    await db.exec(`SELECT set_agent_kind('[147] renamed', 'operator')`);
     const reused = byId(await list("rejected", 50, JUDGE)).get(pRn);
-    const nameSays = (await one<{ k: string | null }>(`SELECT ob1_registry_kind(NULL::uuid, '[146] renamed') AS k`)).k;
+    const nameSays = (await one<{ k: string | null }>(`SELECT ob1_registry_kind(NULL::uuid, '[147] renamed') AS k`)).k;
     const idSays = (await one<{ k: string | null }>(`SELECT ob1_registry_kind($1::uuid, NULL) AS k`, [renamedId])).k;
-    await db.query(`SELECT set_agent_kind('[146] renamed away', 'agent')`);
+    await db.query(`SELECT set_agent_kind('[147] renamed away', 'agent')`);
     const classified = byId(await list("rejected", 50, JUDGE)).get(pRn);
-    assert(reused?.reviewed_by === "[146] renamed" && reused.reviewed_by_agent === true && reused.reviewed_by_kind === null && reused.reviewed_by_kind_now === null
-        && nameSays === "operator" && idSays === null && (await agent("[146] renamed")) !== renamedId
+    assert(reused?.reviewed_by === "[147] renamed" && reused.reviewed_by_agent === true && reused.reviewed_by_kind === null && reused.reviewed_by_kind_now === null
+        && nameSays === "operator" && idSays === null && (await agent("[147] renamed")) !== renamedId
         && classified?.reviewed_by_kind === null && classified.reviewed_by_kind_now === "agent"
-        && restored146.some((f) => f.startsWith("154_")) && restored146.some((f) => f.startsWith("151_")),
-      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154 with it (${restored146.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
+        && restored147.some((f) => f.startsWith("154_")) && restored147.some((f) => f.startsWith("151_")),
+      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154 with it (${restored147.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
     // 151's CHECK names the four statuses the reader's one list holds (part-listing.ts's PART_STATUSES, from which
     // the selection's words are made): a status added to one and not the other fails here.
     const { PART_STATUSES } = await import("../server-portable/part-listing.ts");
@@ -26229,21 +26229,21 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
 
     // The listing asks ob1_quote_place's rule of each text as it stands. A context that reaches its text's edge exactly
     // is not cut; a statement the text says first inside a longer word is shown at its first place as whole words.
-    const WO = await cap("[146] It is Compatible with PostgreSQL 16 on the fleet. The count is 5 today. Untested on staging; later tested on staging.", 96);
-    const WN = await cap("[146] the fleet moved to PostgreSQL 17 and the count rose", 97);
-    const pW1 = await part(WO, WN, "older", "Compatible with PostgreSQL 16", "moved to PostgreSQL 17", "updates", "[146] reason W1");
-    const pW2 = await part(WO, WN, "older", "The count is 5", "the count rose", "updates", "[146] reason W2");
-    const pW3 = await part(WO, WN, "older", "tested on staging", "the fleet moved", "resolves", "[146] reason W3");
+    const WO = await cap("[147] It is Compatible with PostgreSQL 16 on the fleet. The count is 5 today. Untested on staging; later tested on staging.", 96);
+    const WN = await cap("[147] the fleet moved to PostgreSQL 17 and the count rose", 97);
+    const pW1 = await part(WO, WN, "older", "Compatible with PostgreSQL 16", "moved to PostgreSQL 17", "updates", "[147] reason W1");
+    const pW2 = await part(WO, WN, "older", "The count is 5", "the count rose", "updates", "[147] reason W2");
+    const pW3 = await part(WO, WN, "older", "tested on staging", "the fleet moved", "resolves", "[147] reason W3");
     const words = byId(await list("pending", 50, JUDGE));
-    assert(words.get(pW1)!.statement_in_text && words.get(pW1)!.statement_before === "[146] It is " && words.get(pW1)!.statement_more_before === false && words.get(pW1)!.statement_more_after === true
+    assert(words.get(pW1)!.statement_in_text && words.get(pW1)!.statement_before === "[147] It is " && words.get(pW1)!.statement_more_before === false && words.get(pW1)!.statement_more_after === true
         && words.get(pW3)!.statement_in_text && words.get(pW3)!.statement_before === "ging; later " && words.get(pW3)!.statement_after === "." && words.get(pW3)!.statement_more_before === true && words.get(pW3)!.statement_more_after === false
         && words.get(pW2)!.shown_by_in_text && words.get(pW2)!.shown_by_after === "" && words.get(pW2)!.shown_by_more_after === false,
       `a context of twelve characters that reaches its text's start exactly is not said to be cut, and a statement the text says first inside a longer word is shown at its first place as whole words (${JSON.stringify([words.get(pW1)!.statement_before, words.get(pW1)!.statement_more_before, words.get(pW3)!.statement_before, words.get(pW3)!.statement_after])})`);
     // An edit that runs a quote on into a letter or a digit takes it out of the text, read through the fold (the
     // capitals moved too) and read exactly (the other side's digits); one still there as a whole word, in other
     // capitals, stays. (One an edit continues past a punctuation mark is still held, "5" in "5,000": SMD-4638.)
-    await edit(WO, "[146] It is Incompatible with PostgreSQL 16 on the fleet. THE count is 52 today. Untested on staging; later Tested on staging.");
-    await edit(WN, "[146] the fleet moved to PostgreSQL 170 and the count rose");
+    await edit(WO, "[147] It is Incompatible with PostgreSQL 16 on the fleet. THE count is 52 today. Untested on staging; later Tested on staging.");
+    await edit(WN, "[147] the fleet moved to PostgreSQL 170 and the count rose");
     const inside = byId(await list("pending", 50, JUDGE));
     assert(inside.get(pW1)!.older_edited && !inside.get(pW1)!.statement_in_text && inside.get(pW1)!.statement_before === null && !inside.get(pW2)!.statement_in_text
         && inside.get(pW3)!.statement_in_text && inside.get(pW3)!.statement_before === null
@@ -26253,29 +26253,29 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
 
     // Whether the text goes on beyond a context is the listing's word, said at each edge: the context as long as
     // what lies beside the quote is whole, and one character shorter is cut.
-    const EO = await cap("[146] ab The edge statement cd", 98), EN = await cap("[146] the edge statement was withdrawn", 99);
-    const pEdge = await part(EO, EN, "older", "The edge statement", "the edge statement was withdrawn", "withdraws", "[146] reason edge");
+    const EO = await cap("[147] ab The edge statement cd", 98), EN = await cap("[147] the edge statement was withdrawn", 99);
+    const pEdge = await part(EO, EN, "older", "The edge statement", "the edge statement was withdrawn", "withdraws", "[147] reason edge");
     const edge = async (context: number) => {
       const r = byId(await list("pending", 50, JUDGE, { context })).get(pEdge)!;
       return JSON.stringify([r.statement_before, r.statement_more_before, r.statement_after, r.statement_more_after, r.shown_by_before, r.shown_by_more_before, r.shown_by_after, r.shown_by_more_after]);
     };
-    assert((await edge(9)) === JSON.stringify(["[146] ab ", false, " cd", false, "[146] ", false, "", false]) && (await edge(8)) === JSON.stringify(["146] ab ", true, " cd", false, "[146] ", false, "", false])
-        && (await edge(6)) === JSON.stringify(["6] ab ", true, " cd", false, "[146] ", false, "", false])
+    assert((await edge(9)) === JSON.stringify(["[147] ab ", false, " cd", false, "[147] ", false, "", false]) && (await edge(8)) === JSON.stringify(["147] ab ", true, " cd", false, "[147] ", false, "", false])
+        && (await edge(6)) === JSON.stringify(["7] ab ", true, " cd", false, "[147] ", false, "", false])
         // Review pass 5: one character short of what stands before the showing words (the flag was read at 6 and at 3).
-        && (await edge(5)) === JSON.stringify(["] ab ", true, " cd", false, "146] ", true, "", false])
-        && (await edge(3)) === JSON.stringify(["ab ", true, " cd", false, "6] ", true, "", false]) && (await edge(2)) === JSON.stringify(["b ", true, " c", true, "] ", true, "", false])
+        && (await edge(5)) === JSON.stringify(["] ab ", true, " cd", false, "147] ", true, "", false])
+        && (await edge(3)) === JSON.stringify(["ab ", true, " cd", false, "7] ", true, "", false]) && (await edge(2)) === JSON.stringify(["b ", true, " c", true, "] ", true, "", false])
         && (await edge(0)) === JSON.stringify(["", true, "", true, "", true, "", false]),
       `more text is said before a context that stops short of the text's start and after one that stops short of its end, and not at a context that reaches the edge exactly, for either quote and whatever its length; with no context asked for, wherever text stands beside the quote (9: ${await edge(9)}; 6: ${await edge(6)}; 2: ${await edge(2)})`);
     // The fold a quote is read through is its own text's: an older holder's statement in the older text and its
     // showing words in the newer, a newer holder's the other way round. Three of the four here are held by their own
     // text as the fold reads it alone, by neither text exactly nor by the other text's fold; the older holder's
     // statement still stands in its text exactly, and is shown there.
-    const pEdgeN = await part(EO, EN, "newer", "the edge statement was withdrawn", "ab The edge", "corrects", "[146] reason edge N");
-    await edit(EN, "[146] THE  edge statement was withdrawn");
-    await edit(EO, "[146] AB  The edge statement cd");
+    const pEdgeN = await part(EO, EN, "newer", "the edge statement was withdrawn", "ab The edge", "corrects", "[147] reason edge N");
+    await edit(EN, "[147] THE  edge statement was withdrawn");
+    await edit(EO, "[147] AB  The edge statement cd");
     const sides = byId(await list("pending", 50, JUDGE));
     const eo = sides.get(pEdge)!, en = sides.get(pEdgeN)!;
-    assert(eo.statement_in_text && eo.statement_before === "[146] AB  " && eo.shown_by_in_text && eo.shown_by_before === null
+    assert(eo.statement_in_text && eo.statement_before === "[147] AB  " && eo.shown_by_in_text && eo.shown_by_before === null
         && en.holder === "newer" && en.statement_in_text && en.statement_before === null && en.shown_by_in_text && en.shown_by_before === null && !eo.older_edited && !eo.newer_edited,
       `each quote is read through the fold of its own text, whichever thought holds the statement: an older holder's showing words in the newer text's fold, and a newer holder's statement in the newer text's and its showing words in the older's (${[eo.statement_in_text, eo.shown_by_in_text, en.statement_in_text, en.shown_by_in_text].join("/")})`);
 
@@ -26288,18 +26288,18 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // Each side's trust, and the thought that supersedes it now, a third thought among them: its newest successor by
     // capture time, the one 068's pointer holds and every read of a thought names (review pass 2: the listing named
     // the first, as the proposals' listing does, 094). A part's pair says nothing of a thought outside it.
-    const IO = await cap("[146] a page an importer copied in says the gate is open", 100, "ingested"), IN = await cap("[146] the gate was closed on Monday", 101);
-    const pI = await part(IO, IN, "older", "the gate is open", "the gate was closed on Monday", "updates", "[146] reason I");
+    const IO = await cap("[147] a page an importer copied in says the gate is open", 100, "ingested"), IN = await cap("[147] the gate was closed on Monday", 101);
+    const pI = await part(IO, IN, "older", "the gate is open", "the gate was closed on Monday", "updates", "[147] reason I");
     const trustOf = async (id: string) => (await one<{ t: string | null }>(`SELECT metadata->>'trust' AS t FROM thoughts WHERE id = $1::uuid`, [id])).t;
     // Each superseder with an id of this row's choosing, so the newest by capture time has neither the lowest id nor
     // the highest, and it is the first of the three written.
     const later = async (id: string, content: string, at: string, supersedes: string) =>
       (await one<{ id: string }>(`INSERT INTO thoughts (id, content, content_fingerprint, metadata, created_at, supersedes) VALUES ($1::uuid, $2, content_fingerprint_of($2), '{}', $3::timestamptz, $4::uuid) RETURNING id::text`, [id, content, at, supersedes])).id;
     const none = byId(await list("pending", 50, JUDGE)).get(pI)!;
-    const third = await later("14100000-0000-4000-8000-000000000002", "[146] a third thought that replaces the page", "2031-06-01T00:00:00Z", IO);
+    const third = await later("14100000-0000-4000-8000-000000000002", "[147] a third thought that replaces the page", "2031-06-01T00:00:00Z", IO);
     const one3 = byId(await list("pending", 50, JUDGE)).get(pI)!;
-    const earlier = await later("14100000-0000-4000-8000-000000000003", "[146] an earlier thought that replaced the page first", "2031-01-01T00:00:00Z", IO);
-    await later("14100000-0000-4000-8000-000000000001", "[146] a thought between the two that replaces the page too", "2031-03-01T00:00:00Z", IO);
+    const earlier = await later("14100000-0000-4000-8000-000000000003", "[147] an earlier thought that replaced the page first", "2031-01-01T00:00:00Z", IO);
+    await later("14100000-0000-4000-8000-000000000001", "[147] a thought between the two that replaces the page too", "2031-03-01T00:00:00Z", IO);
     const two3 = byId(await list("pending", 50, JUDGE)).get(pI)!;
     const pointer = (await one<{ n: string | null }>(`SELECT new_id::text AS n FROM ob1_superseded_by WHERE old_id = $1::uuid`, [IO]))?.n ?? null;
     assert(none.older_trust === "ingested" && none.older_trust === (await trustOf(IO)) && none.newer_trust === (await trustOf(IN)) && none.newer_trust !== "ingested"
@@ -26309,7 +26309,7 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
 
     // Review pass 3. Two superseders captured at one instant: the higher id, as 068's rule orders them (capture time
     // then id, both descending), and as the brain's own pointer names it. The id's term was held by no row.
-    const fourth = await later("14100000-0000-4000-8000-000000000004", "[146] a fourth thought that replaces the page at the third's own instant", "2031-06-01T00:00:00Z", IO);
+    const fourth = await later("14100000-0000-4000-8000-000000000004", "[147] a fourth thought that replaces the page at the third's own instant", "2031-06-01T00:00:00Z", IO);
     const tie3 = byId(await list("pending", 100, JUDGE)).get(pI)!;
     const pointerAtTie = (await one<{ n: string | null }>(`SELECT new_id::text AS n FROM ob1_superseded_by WHERE old_id = $1::uuid`, [IO]))?.n ?? null;
     assert(tie3.older_superseded_by === fourth && pointerAtTie === fourth && fourth !== third,
@@ -26317,9 +26317,9 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
 
     // A whole-thought proposal the pass itself settled (067's marker) is marked as the pass's: no reviewer made
     // that rejection. A reviewer's is not, though its note holds the marker's words further in.
-    const SO = await cap("[146] the valve is open, the engineer noted", 102), SN = await cap("[146] the valve was shut in May", 103);
-    const pS = await part(SO, SN, "older", "the valve is open", "the valve was shut in May", "updates", "[146] reason S");
-    const propose = async (o: string, n: string) => String((await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.8, '[146] whole', 0.9, $3::text) AS id`, [o, n, JUDGE])).id);
+    const SO = await cap("[147] the valve is open, the engineer noted", 102), SN = await cap("[147] the valve was shut in May", 103);
+    const pS = await part(SO, SN, "older", "the valve is open", "the valve was shut in May", "updates", "[147] reason S");
+    const propose = async (o: string, n: string) => String((await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.8, '[147] whole', 0.9, $3::text) AS id`, [o, n, JUDGE])).id);
     const sWhole = await propose(SO, SN);
     const wholeOf = async (id: string) => { const r = byId(await list(null, 200, JUDGE)).get(id)!; return `${r.whole_status}/${r.whole_by_pass}`; };
     const wholeNoteOf = async (id: string) => byId(await list(null, 200, JUDGE)).get(id)!.whole_note;
@@ -26329,9 +26329,9 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // Review pass 3. A stale part is listed under stale, and not under pending: one status is one status.
     const staleIds = (await list("stale", 100, JUDGE)).map((r) => r.id), pendingIds = (await list("pending", 100, JUDGE)).map((r) => r.id);
     const settledBy = (await one<{ r: { ok?: boolean; settled?: boolean } }>(`SELECT settle_supersession_proposal($1::uuid, $2::text, $3::jsonb, $4::text, content_fingerprint_of((SELECT content FROM thoughts WHERE id = $5::uuid)), content_fingerprint_of((SELECT content FROM thoughts WHERE id = $6::uuid)), '{"deterministic": false}'::jsonb) AS r`,
-      [sWhole, `${PASS_SETTLED_PREFIX} no conflict found again at ${JUDGE}`, JSON.stringify({ name: "[146] op", agent_id: await agent("[146] op") }), JUDGE, SO, SN])).r;
+      [sWhole, `${PASS_SETTLED_PREFIX} no conflict found again at ${JUDGE}`, JSON.stringify({ name: "[147] op", agent_id: await agent("[147] op") }), JUDGE, SO, SN])).r;
     const wWhole = await propose(WO, WN);
-    await db.query(`SELECT review_supersession_proposal($1::uuid, 'reject', $2, NULL, NULL, false)`, [wWhole, `[146] a reviewer's no, not ${PASS_SETTLED_PREFIX} a person's`]);
+    await db.query(`SELECT review_supersession_proposal($1::uuid, 'reject', $2, NULL, NULL, false)`, [wWhole, `[147] a reviewer's no, not ${PASS_SETTLED_PREFIX} a person's`]);
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     const settledWhole = await wholeOf(pS), settledNote = await wholeNoteOf(pS);
     // A later rebuild sets the pass's own rejection stale again (067): no longer a settle. And the mark is a
@@ -26362,29 +26362,29 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // A page reads each thought once and takes its fingerprint by 016's rule from its own fold: a text whose white
     // space and capitals the fold changes, at both ends too, reads unmoved, and its quote is shown in it.
     const raw = async (content: string) => (await one<{ id: string }>(`INSERT INTO thoughts (content, content_fingerprint, metadata) VALUES ($1, content_fingerprint_of($1), '{}') RETURNING id::text`, [content])).id;
-    const FO = await raw("  [146]\tThe  Lantern\n is LIT in Été  "), FN = await raw("\n[146] the lantern\twent out\n");
-    const pF = await part(FO, FN, "older", "The  Lantern", "went out", "updates", "[146] reason F");
+    const FO = await raw("  [147]\tThe  Lantern\n is LIT in Été  "), FN = await raw("\n[147] the lantern\twent out\n");
+    const pF = await part(FO, FN, "older", "The  Lantern", "went out", "updates", "[147] reason F");
     const folds = byId(await list("pending", 50, JUDGE)).get(pF)!;
-    assert(!folds.older_edited && !folds.newer_edited && folds.statement_in_text && folds.statement_before === "  [146]\t" && folds.statement_more_before === false
+    assert(!folds.older_edited && !folds.newer_edited && folds.statement_in_text && folds.statement_before === "  [147]\t" && folds.statement_more_before === false
         && folds.shown_by_in_text && folds.shown_by_after === "\n" && folds.shown_by_more_after === false,
       `a text with white space at both ends, a tab, a line break and capitals reads unmoved by the page's own fingerprint of it, 016's rule, and its quotes are shown in it as it stands (${folds.older_edited}/${folds.newer_edited}; ${JSON.stringify([folds.statement_before, folds.shown_by_after])})`);
 
     // Review pass 3. A quote is folded as its text is, its own runs of white space among them: the text wrapped
     // again and set in other capitals, which is no move by the fingerprint, still holds a statement recorded with
     // two spaces in it. (The quote's own collapse was held by no row: every folded statement here had single spaces.)
-    await edit(FO, "[146] THE LANTERN is lit in Été");
+    await edit(FO, "[147] THE LANTERN is lit in Été");
     const rewrapped = byId(await list("pending", 100, JUDGE)).get(pF)!;
     assert(!rewrapped.older_edited && rewrapped.statement === "The  Lantern" && rewrapped.statement_in_text && rewrapped.statement_before === null,
       `a statement recorded with a run of two spaces is still in its text once the text is wrapped again, read through the fold of both (${rewrapped.older_edited}, ${rewrapped.statement_in_text}, ${rewrapped.statement_before})`);
     // Review pass 4. The showing words are folded by the same rule, in their own arm: the row above reads the
     // statement's alone, and the other arm with the quote's white space left as it came passed every row.
-    const BKO = await raw("[146] the beacon is lit"), BKN = await raw("[146] the beacon\twent  out at dawn");
-    const pSh = await part(BKO, BKN, "older", "the beacon is lit", "went  out", "updates", "[146] reason shown fold");
+    const BKO = await raw("[147] the beacon is lit"), BKN = await raw("[147] the beacon\twent  out at dawn");
+    const pSh = await part(BKO, BKN, "older", "the beacon is lit", "went  out", "updates", "[147] reason shown fold");
     const shownPlain = byId(await list("pending", 100, JUDGE)).get(pSh)!;
-    await edit(BKN, "[146] THE BEACON went out at dawn");
+    await edit(BKN, "[147] THE BEACON went out at dawn");
     const shownFold = byId(await list("pending", 100, JUDGE)).get(pSh)!;
     assert(shownPlain.shown_by_in_text && shownPlain.shown_by_before === " the beacon\t" && !shownFold.newer_edited && shownFold.shown_by === "went  out" && shownFold.shown_by_in_text && shownFold.shown_by_before === null
-        && shownFold.statement_in_text && shownFold.statement_before === "[146] ",
+        && shownFold.statement_in_text && shownFold.statement_before === "[147] ",
       `showing words recorded with a run of two spaces are still in their text once it is wrapped again, read through the fold of both (${shownFold.newer_edited}, ${shownFold.shown_by_in_text}, ${shownFold.shown_by_before})`);
     // Review pass 7. White space at a quote's own ends, which 151's CHECK admits and a raw caller's row can carry.
     // The listing's catalog comment says a quote is read with "white space at either end folded", and no row held
@@ -26393,11 +26393,11 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // the text has moved it is asked for whole words as recorded, which a letter beside its space fails; then it is
     // read through the fold, its ends trimmed, and is still in its text, with no context, though the text holds its
     // characters as they were. Whether a row may carry such a quote, and how one is read, is SMD-4529's.
-    const ENDS_O = await cap("[146] ends: plan the count stands at 40 now, and the rest", 136), ENDS_N = await cap("[146] ends: status the count is 52 by June", 137);
-    const pEnds = await part(ENDS_O, ENDS_N, "older", " the count stands at 40 ", " the count is 52 ", "updates", "[146] reason ends");
+    const ENDS_O = await cap("[147] ends: plan the count stands at 40 now, and the rest", 136), ENDS_N = await cap("[147] ends: status the count is 52 by June", 137);
+    const pEnds = await part(ENDS_O, ENDS_N, "older", " the count stands at 40 ", " the count is 52 ", "updates", "[147] reason ends");
     const endsUnmoved = await quotesOf(pEnds);
-    await edit(ENDS_O, "[146] ends: plan the count stands at 40 now, and the rest (checked)");
-    await edit(ENDS_N, "[146] ends: status the count is 52 by June (checked)");
+    await edit(ENDS_O, "[147] ends: plan the count stands at 40 now, and the rest (checked)");
+    await edit(ENDS_N, "[147] ends: status the count is 52 by June (checked)");
     const endsRow = byId(await list("pending", 100, JUDGE)).get(pEnds), endsMoved = await quotesOf(pEnds);
     assert(endsRow?.statement === " the count stands at 40 " && endsRow.shown_by === " the count is 52 "
         && endsUnmoved === JSON.stringify([true, "] ends: plan", "now, and the", true, "ends: status", "by June"])
@@ -26406,37 +26406,37 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     // Review pass 4. Whether a thought's text goes on beyond its head, at the edge: a text of 200 characters does
     // not, and one of 201 does, by the text's own length (the longer one holds a run of two spaces, so its fold
     // is 200 long: the fold's length said nothing followed).
-    const H200 = `[146] exact ${"e".repeat(188)}`, H201 = `[146] exactly  ${"f".repeat(186)}`;
+    const H200 = `[147] exact ${"e".repeat(188)}`, H201 = `[147] exactly  ${"f".repeat(186)}`;
     const HO = await raw(H200), HN = await raw(H201);
-    const pH = await part(HO, HN, "older", "exact", "exactly", "updates", "[146] reason head");
+    const pH = await part(HO, HN, "older", "exact", "exactly", "updates", "[147] reason head");
     const heads = byId(await list("pending", 100, JUDGE)).get(pH)!;
     assert(H200.length === 200 && H201.length === 201 && heads.older_head === H200 && heads.older_head_more === false && heads.newer_head === H201.slice(0, 200) && heads.newer_head_more === true,
       `a thought of 200 characters is all in its head, and one of 201 goes on beyond it (${heads.older_head.length}: ${heads.older_head_more}; ${heads.newer_head.length}: ${heads.newer_head_more})`);
     // Review pass 5. Each side's flag at both lengths: the row above puts the 200 on the older side and the 201 on the
     // newer alone, so a newer text of exactly 200 said to go on, and an older one of 201 said not to, each passed.
-    const HEAD_O2 = await raw(`[146] exactly  ${"g".repeat(186)}`), HEAD_N2 = await raw(`[146] exact ${"h".repeat(188)}`);
-    const pHead2 = await part(HEAD_O2, HEAD_N2, "older", "exactly", "exact", "updates", "[146] reason head twin");
+    const HEAD_O2 = await raw(`[147] exactly  ${"g".repeat(186)}`), HEAD_N2 = await raw(`[147] exact ${"h".repeat(188)}`);
+    const pHead2 = await part(HEAD_O2, HEAD_N2, "older", "exactly", "exact", "updates", "[147] reason head twin");
     const heads2 = byId(await list("pending", 100, JUDGE)).get(pHead2);
     assert(heads2?.older_head.length === 200 && heads2.older_head_more === true && heads2.newer_head.length === 200 && heads2.newer_head_more === false,
       `…and the other way round: an older thought of 201 characters goes on beyond its head, and a newer one of 200 does not (${heads2?.older_head_more}; ${heads2?.newer_head_more})`);
     // Review pass 5. The newer side's trust and superseder: the rows above give both to the older side alone, and
     // with the newer side's two columns read as NULL every row passed. Its showing words stand at another place than
     // the statement, with nine characters after them: what follows them is counted from their own place.
-    const GATE_N_TEXT = "[146] a later page an importer copied in says the gate is shut, for now";
-    const GATE_O = await cap("[146] the gate was open on Friday", 130), GATE_N = await cap(GATE_N_TEXT, 131, "ingested");
-    const pGate = await part(GATE_O, GATE_N, "older", "the gate was open on Friday", "the gate is shut", "updates", "[146] reason gate");
-    const gateLater = await later("14100000-0000-4000-8000-000000000009", "[146] a thought that replaces the later page", "2031-08-01T00:00:00Z", GATE_N);
+    const GATE_N_TEXT = "[147] a later page an importer copied in says the gate is shut, for now";
+    const GATE_O = await cap("[147] the gate was open on Friday", 130), GATE_N = await cap(GATE_N_TEXT, 131, "ingested");
+    const pGate = await part(GATE_O, GATE_N, "older", "the gate was open on Friday", "the gate is shut", "updates", "[147] reason gate");
+    const gateLater = await later("14100000-0000-4000-8000-000000000009", "[147] a thought that replaces the later page", "2031-08-01T00:00:00Z", GATE_N);
     const gate = async (context: number) => byId(await list("pending", 100, JUDGE, { context })).get(pGate);
     const mirrored = await gate(12), follows = GATE_N_TEXT.length - (GATE_N_TEXT.indexOf("the gate is shut") + "the gate is shut".length);
     assert(mirrored?.newer_trust === "ingested" && mirrored.older_trust === (await trustOf(GATE_O)) && mirrored.older_trust !== "ingested"
         && mirrored.newer_superseded_by === gateLater && mirrored.older_superseded_by === null
         && follows === 9 && (await gate(follows))?.shown_by_more_after === false && (await gate(follows - 1))?.shown_by_more_after === true,
       `the newer side carries its own trust and the thought that supersedes it, as the older side does, and what follows the showing words is counted from their own place (${mirrored?.older_trust}/${mirrored?.newer_trust}; ${mirrored?.newer_superseded_by === gateLater}; ${follows} follow)`);
-    // Review pass 5. A quote at its text's first character: every other text here begins "[146] " ahead of its quote,
+    // Review pass 5. A quote at its text's first character: every other text here begins "[147] " ahead of its quote,
     // and twelve readings of a place of 1 as no place passed. Both quotes here begin their texts; 22 characters
     // follow the showing words, so a context of 21 is cut and one of 22 reaches the text's end.
-    const KILN_O = await cap("[146] the kiln is hot today", 132), KILN_N = await cap("[146] the kiln cooled by noon, and the rest", 133);
-    const pKiln = await part(KILN_O, KILN_N, "older", "[146] the kiln is hot", "[146] the kiln cooled", "updates", "[146] reason first");
+    const KILN_O = await cap("[147] the kiln is hot today", 132), KILN_N = await cap("[147] the kiln cooled by noon, and the rest", 133);
+    const pKiln = await part(KILN_O, KILN_N, "older", "[147] the kiln is hot", "[147] the kiln cooled", "updates", "[147] reason first");
     const kiln = async (context: number) => {
       const r = byId(await list("pending", 100, JUDGE, { context })).get(pKiln);
       return JSON.stringify(r ? [r.statement_in_text, r.statement_before, r.statement_more_before, r.statement_after, r.statement_more_after, r.shown_by_in_text, r.shown_by_before, r.shown_by_more_before, r.shown_by_after, r.shown_by_more_after] : "not listed");
@@ -26446,16 +26446,16 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
         && (await kiln(22)) === JSON.stringify([true, "", false, " today", false, true, "", false, " by noon, and the rest", false]),
       `a quote that begins its text is in it, with an empty context before it that is not cut, and what follows it is cut or whole by the text's own length (${await kiln(12)})`);
     // …and through the fold: each text written again in other capitals still says its quote, from its first character.
-    await edit(KILN_O, "[146] THE KILN is hot today");
-    await edit(KILN_N, "[146] THE KILN cooled by noon, and the rest");
+    await edit(KILN_O, "[147] THE KILN is hot today");
+    await edit(KILN_N, "[147] THE KILN cooled by noon, and the rest");
     assert((await kiln(12)) === JSON.stringify([true, null, null, null, null, true, null, null, null, null]),
       `…and one its text holds from its first character in other capitals is in its text too, with no context (${await kiln(12)})`);
     // Review pass 5. A moved text is read as it is written, through 016's fold of capitals and white space alone, and
     // not through the fold of markup and typography the pass reads a quote by: an edit that only sets one word of the
     // statement in bold reads as having taken the statement out. Said in the file's header; SMD-4529 has the cure.
-    const VANE_O = await cap("[146] the vane points north today", 134), VANE_N = await cap("[146] the vane was turned south at noon", 135);
-    const pVane = await part(VANE_O, VANE_N, "older", "the vane points north", "the vane was turned south", "updates", "[146] reason vane");
-    await edit(VANE_O, "[146] the **vane** points north today");
+    const VANE_O = await cap("[147] the vane points north today", 134), VANE_N = await cap("[147] the vane was turned south at noon", 135);
+    const pVane = await part(VANE_O, VANE_N, "older", "the vane points north", "the vane was turned south", "updates", "[147] reason vane");
+    await edit(VANE_O, "[147] the **vane** points north today");
     const vane = byId(await list("pending", 100, JUDGE)).get(pVane);
     assert(vane?.older_edited === true && vane.statement_in_text === false && vane.statement_before === null && vane.shown_by_in_text === true && vane.newer_edited === false,
       `a statement whose text an edit only re-marked, one word set in bold, reads as no longer in its text: a moved text is read by its characters and 016's fold, not by the pass's fold of markup (${vane?.older_edited}, ${vane?.statement_in_text})`);
@@ -26469,11 +26469,11 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     const FP_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
     const fpSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
     const fpDefiner = lastDefinerOf("content_fingerprint_of");
-    const AWKWARD = ["[146] lantern a\u00a0no-break space", "[146] lantern zero\u200bwidth", "[146] lantern narrow\u202fno-break", "[146] lantern composed \u00e9t\u00e9", "[146] lantern decomposed e\u0301te\u0301", "[146] lantern form\ffeed and line\u2028separator", "[146] lantern \u3000ideographic space\u3000", "[146] lantern CAPITALS \t and\n breaks  "];
+    const AWKWARD = ["[147] lantern a\u00a0no-break space", "[147] lantern zero\u200bwidth", "[147] lantern narrow\u202fno-break", "[147] lantern composed \u00e9t\u00e9", "[147] lantern decomposed e\u0301te\u0301", "[147] lantern form\ffeed and line\u2028separator", "[147] lantern \u3000ideographic space\u3000", "[147] lantern CAPITALS \t and\n breaks  "];
     const misread: string[] = [];
     for (const [i, t] of AWKWARD.entries()) {
-      const ao = await raw(t), an = await raw(`[146] the lantern went out, ${i}`);
-      const pa = await part(ao, an, "older", "lantern", "went out", "updates", `[146] reason awkward ${i}`);
+      const ao = await raw(t), an = await raw(`[147] the lantern went out, ${i}`);
+      const pa = await part(ao, an, "older", "lantern", "went out", "updates", `[147] reason awkward ${i}`);
       const r = byId(await list("pending", 100, JUDGE)).get(pa);
       if (!r || r.older_edited || r.newer_edited) misread.push(JSON.stringify(t));
     }
@@ -26492,9 +26492,9 @@ console.log("\n[146] Migration 161: the settled parts' listing — list_settled_
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     // The parts go with their thoughts (151's cascade), and their lineage rows with them.
     await db.exec(`DELETE FROM thoughts WHERE ${MINE}`);
-    const left = (await one<{ c: number }>(`SELECT (SELECT count(*) FROM thoughts WHERE content LIKE '%[146]%')::int + (SELECT count(*) FROM settled_parts WHERE reason LIKE '[146]%')::int AS c`)).c;
+    const left = (await one<{ c: number }>(`SELECT (SELECT count(*) FROM thoughts WHERE content LIKE '%[147]%')::int + (SELECT count(*) FROM settled_parts WHERE reason LIKE '[147]%')::int AS c`)).c;
     assert(left === 0, `the section leaves no thought and no part of its own behind (${left})`);
-    await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[146] op', '[146] late', '[146] renamed', '[146] renamed away')`);
+    await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[147] op', '[147] late', '[147] renamed', '[147] renamed away')`);
   }
 }
 

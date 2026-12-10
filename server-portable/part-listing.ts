@@ -1,4 +1,4 @@
-// The settled parts' listing (SMD-4446 PR 3a): migration 161's list_settled_parts read as a value. One read for
+// The settled parts' listing (SMD-4446 PR 3a): migration 162's list_settled_parts read as a value. One read for
 // db/consolidate.ts --parts and for the server's store, as proposal-review.ts is one decision for both: the columns
 // are named here once, so the CLI and the server cannot list by different ones.
 
@@ -15,7 +15,7 @@ export const PART_GROUP_WORDS = { no_longer_holds: "no longer holds", done_or_se
 export type PartGroup = keyof typeof PART_GROUP_WORDS;
 
 /**
- * How many characters of a text the listing gives either side of a quote (161's p_context, which admits 0 to 500).
+ * How many characters of a text the listing gives either side of a quote (162's p_context, which admits 0 to 500).
  * Whether a context was cut from a longer text is the listing's to say (PartQuote's `moreBefore` and `moreAfter`):
  * a reader that told it from the context's length marked one that reached its text's edge as cut (review pass 1).
  */
@@ -26,7 +26,7 @@ export const PART_CONTEXT = 120;
  * pass read them. `inText`: the thought's text holds it, read as the part's identity reads a statement (case and
  * white space folded). A text that has not moved since the part was judged is not judged again: the pass found the
  * quote there by its own rule. One that has moved is asked for whole words, no letter or digit on either side, by
- * the database's classes (161's ob1_part_quote_place; review pass 3: every text was asked, and where the database's
+ * the database's classes (162's ob1_part_quote_place; review pass 3: every text was asked, and where the database's
  * classes differ from the pass's an unmoved text read as having lost its quote).
  * `before` and `after`: up to PART_CONTEXT characters either side of the place the listing shows it at, where the
  * text holds the row's characters there: the first place the database reads as whole words, or, in a text that has
@@ -57,7 +57,7 @@ export type PartSide = { id: string; created_at: string | null; head: string; he
 export type PartWhole = { id: string; status: string; verdict: string; supersedingId: string | null; byPass: boolean; note: string | null };
 
 /**
- * One row of migration 161's listing: a settled part (151), with its two quotes as its thoughts hold them now. The
+ * One row of migration 162's listing: a settled part (151), with its two quotes as its thoughts hold them now. The
  * holder's thought holds the statement, and the pair's other thought the words that show it.
  */
 export type SettledPart = {
@@ -127,9 +127,9 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
 }
 
 /**
- * The error a brain short of migration 161 answers the listing with, and one that records 161 whose listing was
+ * The error a brain short of migration 162 answers the listing with, and one that records 162 whose listing was
  * dropped since: the function by the six arguments listParts calls it with. A later file that gives the listing
- * other arguments is another error on a brain that holds 161, and is not answered with this file's name (review
+ * other arguments is another error on a brain that holds 162, and is not answered with this file's name (review
  * pass 3 of PR 3a-2: any signature read as this one).
  */
 export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text, ?timestamp with time zone, ?uuid, ?integer\) does not exist/;
@@ -138,7 +138,7 @@ export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text,
 // (consolidate-decide.ts's PARTS_STORE_SQL and PARTS_LISTING_HINT, since review pass 6).
 
 /**
- * A page of the settled parts in one status (null: every status), oldest judged first: migration 161's listing, its
+ * A page of the settled parts in one status (null: every status), oldest judged first: migration 162's listing, its
  * six arguments always given and its columns by name, never `*`, as the proposals' listing is read (SMD-3302: a
  * later file that adds a column leaves this statement's result type as it was). `after` starts past that place. A
  * cursor whose time Postgres cannot read is the caller's (ListCursorRefused), as list_thoughts' is. The time is

@@ -42,7 +42,7 @@
  *   bun db/consolidate.ts --url … --list <status> [--key <judge key>] --after <cursor>   # the next page: the line a capped page printed, its --list and --key with its cursor (110, SMD-3249)
  *   bun db/consolidate.ts --url … --accept <proposal-id> [--direction newer|older] [--note "…"] [--force]   # --force: a text edited since judged, a stale row, a lineage pair (070), or a WRITER flag (094)
  *   bun db/consolidate.ts --url … --reject <proposal-id> [--note "…"]
- *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (161, SMD-4446)
+ *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (162, SMD-4446)
  *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
  *   bun db/consolidate.ts --url … --stale [DAYS]          # entities nothing has mentioned within DAYS (90; at most 2000000, inside Postgres's timestamp range)
  *   await run({ url, dryRun: true })                      # a dry run, in-process: import { run } from "./consolidate.ts" (SMD-2304)
@@ -423,7 +423,7 @@ export interface ConsolidateOptions {
   /** --dump <file>: append every verdict as JSONL (below). */
   dump?: string;
   list?: string;
-  /** --parts [status]: the settled parts in one status, or all, oldest judged first (161, SMD-4446 PR 3a). A listing of its own: not beside --list. */
+  /** --parts [status]: the settled parts in one status, or all, oldest judged first (162, SMD-4446 PR 3a). A listing of its own: not beside --list. */
   parts?: string;
   /** --key <judge key>, with --list or --parts: one pass's proposals, relations or parts alone, by its judge key exactly (109, SMD-3248). */
   key?: string;
@@ -1231,7 +1231,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   /**
    * --parts (SMD-4446 PR 3a): the settled parts in one status, or all, oldest judged first, each as partBlock prints
-   * it (the list_settled_parts reply's words). Migration 161's listing through the one read the server's store makes
+   * it (the list_settled_parts reply's words). Migration 162's listing through the one read the server's store makes
    * too (server-portable/part-listing.ts). Up to 50 a page; a capped page ends with the line that lists the next.
    */
   async function printParts(word: PartSelectionWord): Promise<void> {
@@ -1341,7 +1341,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       }
     }
     if (PARTS !== undefined) {
-      // A brain short of 161 under this tree has no listing, and neither has one that records 161 whose listing was
+      // A brain short of 162 under this tree has no listing, and neither has one that records 162 whose listing was
       // dropped since: the one error --parts meets on either, named with its file and the run that mends each.
       try { await printParts(PARTS); } catch (e) {
         if (!PARTS_LISTING_MISSING.test((e as Error).message)) throw e;
@@ -1573,7 +1573,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   /**
    * Whether this brain has the parts' store (151), and this role may read it: --status, --dry-run and a judge-mode
-   * pass run where neither holds. And whether it holds their listing (161), which a status line asks before it names
+   * pass run where neither holds. And whether it holds their listing (162), which a status line asks before it names
    * --parts.
    */
   async function partsStore(): Promise<{ has: boolean; reads: boolean; lists: boolean }> {

@@ -21533,7 +21533,7 @@ if (want("16")) {
             const restValue = firstValue.next ? await listParts(sql, { judgeKey: PKEY, limit: 50, after: firstValue.next }) : null;
             // Review pass 7. The read's own place to go on from (listParts' `next`), walked past a tie. The 55 stand a
             // second apart, each at a time of its own: with the id of `next` made another, every row here passed (the
-            // cursor's own round trip is test-server [38]'s and the listing's walk across ties test-schema [146]'s; this
+            // cursor's own round trip is test-server [38]'s and the listing's walk across ties test-schema [147]'s; this
             // is the hop between them, which the CLI's cursor and PR 3a-2's route both take). Seven parts of a pass of
             // their own on the same pair, in two instants and each at a fraction of a second, walked two a page: every
             // page's edge falls inside a tie. They go with their thoughts, as the 55 do.
@@ -21669,7 +21669,7 @@ if (want("16")) {
               `listParts gives a decided part as a value, its three times as ISO text (judged ${v?.judgedAt}), its reviewer by name and kind with no agent id, the ingested side's trust, the thought that supersedes the other and the whole the pass settled, with the settle's note; a NULL status lists all 55 of the pass and no status the 53 pending (${statusesOf(everyValue.parts)}; ${JSON.stringify(v?.reviewer)})`);
             // An unrelated failure inside the listing is shown as itself; a brain without the listing names its file.
             // The unrelated failure is the listing itself, its body replaced under its own arguments and columns.
-            const the161 = String((await sql`SELECT name FROM schema_migrations WHERE name ~ '^[0-9]{3}_parts_listing[.]sql$'`)[0].name);
+            const the162 = String((await sql`SELECT name FROM schema_migrations WHERE name ~ '^[0-9]{3}_parts_listing[.]sql$'`)[0].name);
             await sql.unsafe(`DO $do$ DECLARE f regprocedure := 'list_settled_parts(text, int, text, timestamptz, uuid, int)'::regprocedure; BEGIN
               EXECUTE format('CREATE OR REPLACE FUNCTION list_settled_parts(%s) RETURNS %s LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION ''boom: an unrelated failure inside the listing''; END $f$',
                              pg_get_function_arguments(f), pg_get_function_result(f)); END $do$`);
@@ -21680,7 +21680,7 @@ if (want("16")) {
             // Review pass 7: with both ways to it. This brain is the second of the two the hint names, its ledger
             // recording the file and the listing's function dropped since, where the hint said "which this brain has
             // not applied" and gave a plain run, which skips a recorded file.
-            const LISTING_HINT = `the settled parts' listing needs migration ${the161.slice(0, 3)} (db/migrations/${the161}): it is not applied on this brain (cd db && bun migrate.ts --url <url>), or it is recorded and the listing's function was dropped since (cd db && bun migrate.ts --url <url> --reapply runs every file again, with the server and every worker stopped)`;
+            const LISTING_HINT = `the settled parts' listing needs migration ${the162.slice(0, 3)} (db/migrations/${the162}): it is not applied on this brain (cd db && bun migrate.ts --url <url>), or it is recorded and the listing's function was dropped since (cd db && bun migrate.ts --url <url> --reapply runs every file again, with the server and every worker stopped)`;
             const statusShort = (await decide(denv, "--status")).out.split("\n").find((l) => /^ {2}settled parts: /.test(l))?.trim() ?? "no settled parts line";
             const rebuildShort = (await runScript(["bun", join(HERE, "rebuild.ts"), "--url", URL_!, "--status"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, cwd: HERE }))
               .out.split("\n").find((l) => /^ {2}parts: /.test(l))?.trim() ?? "no parts line";
@@ -21692,10 +21692,10 @@ if (want("16")) {
               .out.split("\n").find((l) => /^ {2}parts: /.test(l))?.trim() ?? "no parts line";
             const partsOther = await decide(denv, "--parts");
             await sql.unsafe(`DROP FUNCTION list_settled_parts(text)`);
-            await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === the161 });
+            await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === the162 });
             const partsBack = await decide(denv, "--parts", "stale");
             // The hint names the listing's file by the number and the name the tree gives it (review pass 2: the row
-            // pinned the hint's own "161", so a renumber would have shipped a hint naming another change's file).
+            // pinned the hint's own "162", so a renumber would have shipped a hint naming another change's file).
             assert(partsShort.code === 1 && partsShort.out.includes(`--parts: ${LISTING_HINT}`) && !/PostgresError/.test(partsShort.out)
                 && partsBoom.code !== 0 && /boom: an unrelated failure inside the listing/.test(partsBoom.out) && !/needs migration \d{3}/.test(partsBoom.out)
                 && partsBack.code === 0 && partsBack.out.includes("  1 stale settled part(s), oldest judged first."),
