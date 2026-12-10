@@ -1,4 +1,4 @@
-// The settled parts that stand on a thought (SMD-4446 PR 3c): migration 162's settled_parts_on read as a value. One
+// The settled parts that stand on a thought (SMD-4446 PR 3c): migration 163's settled_parts_on read as a value. One
 // read for every surface that shows a thought with its accepted parts, as part-listing.ts is one read for the
 // listing: the columns are named here once.
 
@@ -6,7 +6,7 @@ import type { SQL } from "bun";
 import { isoTimestampOrNull } from "./store.ts";
 import type { PartGroup } from "./part-listing.ts";
 
-/** How many parts of one thought fetch shows; the rest are counted (162's p_per admits 1 to 50). */
+/** How many parts of one thought fetch shows; the rest are counted (163's p_per admits 1 to 50). */
 export const PARTS_ON_FETCH = 20;
 /** How many parts of one result a search or list page shows; the rest are counted, and fetch shows the thought's first PARTS_ON_FETCH. */
 export const PARTS_ON_PAGE = 3;
@@ -27,7 +27,7 @@ export type PartOther = { id: string; created_at: string | null; trust: string |
  * `otherIs`: which of the pair the other thought is, by capture order. `holderEdited`: the thought's text has moved
  * since the part was judged, the statement still in it. `shownByInText`: the other thought's text says the words
  * that show it, as written or as the fold reads them. When a part stands, and how a text is asked for a quote, is
- * the function's rule: 162's header, item 2, and its COMMENT (PR 3c-1's review pass 4: the rule was written out
+ * the function's rule: 163's header, item 2, and its COMMENT (PR 3c-1's review pass 4: the rule was written out
  * here as well, one of a dozen copies to keep alike).
  */
 export type PartOn = {
@@ -64,7 +64,7 @@ export function normalisePartOn(r: Record<string, unknown>): PartOn {
   };
 }
 
-/** Why 162's read cannot be made on a brain, as its catalog says it: the function is not there, or this role holds no SELECT on the parts' table. */
+/** Why 163's read cannot be made on a brain, as its catalog says it: the function is not there, or this role holds no SELECT on the parts' table. */
 export type PartsUnread = "no_function" | "ungranted";
 /**
  * Each reason as the log says it. PR 3c-3's review pass 6: the first named the plain run alone. That mends a brain
@@ -134,7 +134,7 @@ export async function partsUnreadNow(sql: SQL): Promise<PartsUnread | null> {
 
 /**
  * The accepted parts standing on each of `ids`, at most `per` of each in the order its text says them: migration
- * 162's read, its two arguments always given and its columns by name, never `*` (SMD-3302: a later file that adds a
+ * 163's read, its two arguments always given and its columns by name, never `*` (SMD-3302: a later file that adds a
  * column leaves this statement's result type as it was). A thought with none is absent. The rows come grouped by
  * thought and in order, as the function returns them. The function's row also gives when a part was judged and its
  * place in the text. No surface shows either, so neither is read here (PR 3c-1's review pass 2: both were
