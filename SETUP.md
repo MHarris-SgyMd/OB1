@@ -452,8 +452,9 @@ cd server-portable
 bun keygen.ts --name household --scope read   # reads everything, changes nothing
 ```
 
-Its line joins `MCP_ACCESS_KEYS` and the stack restarts, as Step 1 says.
-Their client connects to `/mcp` with their key. Unless they use this machine,
+Its line joins the others in `MCP_ACCESS_KEYS` in `deploy/.env` (Step 1),
+and Step 2's `up` runs again so the servers read it: a `restart` keeps the
+environment they started with. Their client connects to `/mcp` with their key. Unless they use this machine,
 that is through a TLS proxy or tunnel, as Step 4 says, since by default
 nothing outside your machine can reach the stack. A key of their own records
 their writes as theirs in the audit, and you can revoke it alone
