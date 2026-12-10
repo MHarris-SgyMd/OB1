@@ -115,9 +115,10 @@ export const REVIEW_TABLE_HEADER = ["Pass", "Finding", "Caught", "Fix"];
  * merged fragment: neither is the table named here, and each is read.
  * Named: the 79 review tables that differed in 69 fragments on main at
  * 5f993955, three of them begun after SMD-4874 merged (in smd-4087-cut-3c-2b,
- * smd-4715-pr-5 and smd-4867), and those of the seven pull requests of
- * SMD-4446's third piece, one each, begun before it and open as this is
- * written.
+ * smd-4715-pr-5 and smd-4867), those of the seven pull requests of SMD-4446's
+ * third piece, one each, begun before it and open as this is written, and
+ * smd-5032's, begun after it and merged at d706297a while this was in review,
+ * with a word of its own in one Caught cell.
  * A name whose file is not in changes/ is passed over: not merged yet, or
  * numbered by a release, after which the entry exempts nothing and stays
  * until it is taken out. Check 16 refuses an entry whose file is there
@@ -202,6 +203,7 @@ export const REVIEW_TABLE_ENTRIES: readonly (readonly [name: string, marks: read
   ["smd-4812.md", ["4f2e1069"]],
   ["smd-4838.md", ["b2c9377b"]],
   ["smd-4867.md", ["41b35a60"]],
+  ["smd-5032.md", ["8f1a574e"]],
 ];
 /** REVIEW_TABLE_ENTRIES by fragment: the marks of the review tables in it that are not read. */
 export const REVIEW_TABLES_BEFORE: ReadonlyMap<string, readonly string[]> = new Map(REVIEW_TABLE_ENTRIES);
@@ -270,16 +272,19 @@ export type ReviewTable = { header: string; rows: string[]; print: string; byLea
  * passes found something has a table at all; a review table under another
  * header and no such lead, or under a lead worded otherwise (`**Review.**`,
  * `**Review pass 1.**`, a heading); a table in a quotation (`> | …`).
- * Read otherwise than GitHub shows it. For want of the indent: a table in an
- * HTML comment or block, or set in four spaces under no list, is read; a
- * fence that its list item ends unclosed is taken to run on; a fence line set
- * in four spaces opens and closes; a line of prose set out of its list item,
- * right under the item's table, is taken for a row. For reading each line
- * alone: a number other than 1 that opens a line in a paragraph's middle is
+ * Read otherwise than GitHub shows it. For want of the indent: a table set in
+ * four spaces under no list is read; a line set four spaces further in than
+ * the table right above it is taken for a row; a fence that its list item
+ * ends unclosed is taken to run on, and a fence line at the margin after it
+ * for its closer; a fence line set in four spaces opens and closes; a line of
+ * prose set out of its list item, right under the item's table, is taken for
+ * a row. For reading each line alone: a table in an HTML comment or block is
+ * read, and a line of raw HTML right under a table's last row is taken for a
+ * row; a number other than 1 that opens a line in a paragraph's middle is
  * taken for a list marker, so a fence or a table after it on that line is
  * read as one; a header and a delimiter row are read as a table though they
  * stand in two list items, or the second is not set in under the first; a
- * line of raw HTML right under a table's last row is taken for a row. And
+ * heading written as a line over a rule of `=` or `-` ends no lead. And
  * three rules not taken: a table of one column whose delimiter row has a
  * colon and no pipe is not seen; a `|` alone right under a table, which ends
  * it, is a short row; a line of a no-break space alone, which is a row, ends
@@ -340,7 +345,7 @@ export function reviewTables(body: string): ReviewTable[] {
           if (words.some((w) => !MECHANISMS.includes(w)) || new Set(words).size !== words.length) (said.get(cells[2]) ?? said.set(cells[2], []).get(cells[2])!).push(k + 1);
         }
       });
-      if (few.length) problems.push(`row ${few.join(", ")} of its review table has fewer cells than the header's four: a line right under a table's last row is a row of it, as GitHub shows it — leave a blank line above what is none`);
+      if (few.length) problems.push(`row ${few.join(", ")} of its review table has fewer cells than the header's four: a line right under a table's last row is a row of it, as GitHub shows it — leave a blank line above what is none; and a \`|\` with a backslash right before it ends no cell`);
       if (many.length) problems.push(`row ${many.join(", ")} of its review table has more cells than the header's four: a \`|\` inside a cell splits it, in a code span too — write it \`\\|\``);
       if (said.size) problems.push(`its review table says ${[...said].map(([w, at]) => `\`${shown(w)}\` (row ${at.join(", ")})`).join(", ")} under Caught, where changes/README.md gives the words a commit's \`(caught: …)\` tag takes — ${MECHANISMS.join(", ")} — one or more of them, each once, with a comma and a space between; CI is \`automated\``);
     }
