@@ -195,7 +195,7 @@ test -s /home/you/.config/open-brain/stable-claims.key && echo written
 
 A connector that carries its key on its url (`?key=`) has no header, so the file comes out empty: put the raw key you kept at keygen time in it instead. Keep the file mode 600; `--check` warns about one others can read.
 
-If that key is your operator key, which a default install hands its coding client (SETUP.md classifies it `operator`), first give sessions an agent key of their own, as AGENTS.md's "Claim your work" says under **Keys**. The claim key then holds no operator power. The operator key can force-release any claim, and it sits in a file read at every tool call. A Codex session on a different key can't be renewed through this brain's one claim key; its agent renews by the rule.
+If that key is your operator key, which a default install hands its coding client (SETUP.md classifies it `operator`), first give sessions an agent key of their own, as the claim rule's reference, `docs/work-claims.md`, says under **Keys**. The claim key then holds no operator power. The operator key can force-release any claim, and it sits in a file read at every tool call. A Codex session on a different key can't be renewed through this brain's one claim key; its agent renews by the rule.
 
 ```json
 {
