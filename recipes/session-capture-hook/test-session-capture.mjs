@@ -1023,17 +1023,17 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   });
   assert(long4663.every((x) => x.ok && x.ms < 500), `a secret after 384,000 characters of words joined by . - + or _ is found at its offsets, each text read in under 0.5 s (SMD-4663) (${JSON.stringify(long4663)})`);
   // The scheme, read back, and the name, read without a loop over its prefix, start where they did: a scheme is a letter,
-  // then letters, digits, `+`, `.` or `-`, with no word character before it; a name begins a word or follows `_`, and a
-  // prefixed `token` follows a word and `_`.
+  // then letters, digits, `+`, `.` or `-`, with no letter or digit before it (SMD-4718: `_` may stand there, as before a
+  // name); a name begins a word or follows `_`, and a prefixed `token` follows a word and `_`.
   const has4663 = (t, r) => scanForSecrets(`seen ${t} ok`).some((x) => x.reason === r);
   const starts4663 = {
-    url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `db.1://user:zqpw1234@h`, `s3-2://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`].map((t) => has4663(t, "url with a password")),
-    noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
+    url: [`git+ssh://user:zqpw1234@h`, `web+3d://user:zqpw1234@h`, `db.1://user:zqpw1234@h`, `s3-2://user:zqpw1234@h`, `x.y-z://user:zqpw1234@h`, `see.https://user:zqpw1234@h`, `(https://user:zqpw1234@h)`, `_https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
+    noUrl: [`://user:zqpw1234@h`, `1https://user:zqpw1234@h`].map((t) => has4663(t, "url with a password")),
     name: [`_api_key=abcd1234efgh5678ijkl`, `MY_API_KEY=abcd1234efgh5678ijkl`, `(api_key: abcd1234efgh5678ijkl)`, `GITHUB_TOKEN=abcd1234efgh5678ijkl`, `svc_9_token: abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
     noName: [`xapi_key=abcd1234efgh5678ijkl`, `9api_key=abcd1234efgh5678ijkl`, `_token=abcd1234efgh5678ijkl`, `token=abcd1234efgh5678ijkl`].map((t) => has4663(t, "credential assignment")),
   };
   assert([...starts4663.url, ...starts4663.name].every(Boolean) && ![...starts4663.noUrl, ...starts4663.noName].some(Boolean),
-    `a scheme and a name start where they did: \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\` and one after \`.\` are schemes, a bare \`://\`, \`1https\` and \`_https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
+    `a scheme and a name start where they did, but that a scheme may follow \`_\` (SMD-4718): \`git+ssh\`, \`web+3d\`, \`db.1\`, \`s3-2\`, \`x.y-z\`, one after \`.\` and one after \`_\` are schemes, a bare \`://\` and \`1https\` none; a name after \`_\` or \`(\` is read, and a \`token\` after a word and \`_\`; one glued after a letter or digit is not, nor a \`token\` with no word before its \`_\` or none at all (SMD-4663) (${JSON.stringify(starts4663)})`);
   // Review pass 1: read back from its `=` through a loop over its prefix, a name with two or more words before its
   // `_TOKEN` (`SVC_A_B_C_TOKEN`) passed JSC's backtracking limit at about 155,000 such lines, and a key after them was
   // missed.
@@ -1041,6 +1041,84 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   // `X_TOKEN=a.b.c.d.e.f.g.h`, each a dotted reference the value's guard turns down, where main's chain did not.
   const lines4663 = ["SVC_A_B_C_TOKEN=x\n".repeat(200_000), "GITHUB_TOKEN=a.b.c.d.e.f.g.h\n".repeat(70_000)].map((t) => t + "API_KEY=abcd1234efgh5678ijkl\n");
   assert(lines4663.every((t) => scanForSecrets(t).some((x) => x.reason === "credential assignment" && x.at === t.length - 21)), `a key after 200,000 lines of \`SVC_A_B_C_TOKEN=x\` or 70,000 of \`GITHUB_TOKEN=a.b.c.d.e.f.g.h\` is found at its offset (SMD-4663)`);
+  // SMD-4714: Bun's regex engine gives up on a search after a budget of backtracking steps and reports no match, and
+  // one search spends the budget over every place it tries. The credential rule's guard spends it on the dotted values
+  // it turns down: a key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines, or about 0.8 MB of lines of one long
+  // dotted value, was missed and sent. A rule that finds nothing in a long text is now searched again a window at a
+  // time (searchFrom). The key is one only the hook's rule reads: db/sensitivity.ts's own wants `token` as a word. The
+  // last unit is a name the rule reads from two starts, before 78 dotted letters (review pass 2); before 4,000 it is
+  // the densest shape found, which the window's test below measures.
+  const { searchFrom, SEARCH_WINDOW, SEARCH_LEAD, SEARCH_TAIL } = await import(join(HERE, "lib", "secrets.mjs"));
+  const key4714 = "SVC_TOKEN=Ab3dE5fG7hI9jK1lM3nO", marker4714 = "[redacted:credential assignment]";
+  // Each text below checked by `spent4714` is one that a search of the whole misses, so its keys are the windows' to
+  // find: a Bun whose budget grew past these texts fails here rather than passing without the windows.
+  const credential4714 = SECRET_PATTERNS.find(([name]) => name === "credential assignment")[1];
+  const spent4714 = (t, from = 0) => { const g = new RegExp(credential4714.source, `${credential4714.flags}g`); g.lastIndex = from; return g.exec(t) === null; };
+  const after4714 = ["api_key=", "\"api_key\"=", "\"api_key\": ", "auth-token: ", "bearer=", "secret=", "x-brain-key: ", "MCP_ACCESS_KEY=", "OB1_A_B_KEY="]
+    .map((name) => `${name}a.b.c.d.e.f.g.h\n`).concat(`secret=${"a.".repeat(5000)}a\n`, `OB1_API_KEY=${"abcdefghijklmnopqrstuvwxyz".repeat(3).split("").join(".")}\n`).map((unit) => {
+      const t = unit.repeat(Math.ceil(3e6 / unit.length)) + key4714 + "\n", f = scanForSecrets(t), r = redactSecrets(t, { softWrap: true }).text;
+      return { unit: unit.slice(0, 16), ok: spent4714(t) && f.length === 1 && f[0].reason === "credential assignment" && f[0].at === t.length - 21 && r === t.slice(0, -21) + marker4714 + "\n" };
+    });
+  assert(after4714.every((x) => x.ok), `a key after 3 MB of lines of each name SMD-4663's review measured (\`api_key=\`, \`"api_key"=\`, \`"api_key": \`, \`auth-token: \`, \`bearer=\`, \`secret=\`, \`x-brain-key: \`, \`MCP_ACCESS_KEY=\`, \`OB1_A_B_KEY=\`) with a dotted value, of one long dotted value, or of \`OB1_API_KEY=\` and 78 dotted letters, each a text one search of the whole misses, is found at its offset and blanked, and nothing else is (SMD-4714) (${JSON.stringify(after4714.filter((x) => !x.ok))})`);
+  // A window's read stays under the budget with room (review passes 2 and 3). The budget is the engine's and differs by
+  // platform (Linux's about a tenth smaller than macOS's, on Bun 1.4.3), so it is measured here: the shortest run of
+  // the densest near-miss found, `OB1_API_KEY=` and 4,000 dotted letters a line, after which one search of the
+  // credential rule misses a key must be three windows' reads or more, and the miss must come by 2 MB.
+  const dense4714 = `OB1_API_KEY=${Array.from({ length: 4000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz"[i % 26]).join(".")}\n`;
+  const hides4714 = (lines) => {
+    const g = new RegExp(credential4714.source, `${credential4714.flags}g`), t = dense4714.repeat(lines) + key4714 + "\n";
+    return g.exec(t)?.index !== t.length - key4714.length - 1;
+  };
+  let fits4714 = 1, hides4714At = Math.ceil(2e6 / dense4714.length);
+  const spends4714 = !hides4714(fits4714) && hides4714(hides4714At);
+  if (spends4714) while (hides4714At - fits4714 > 1) { const mid = (fits4714 + hides4714At) >> 1; if (hides4714(mid)) hides4714At = mid; else fits4714 = mid; }
+  const floor4714 = hides4714At * dense4714.length, reads4714 = floor4714 / (SEARCH_LEAD + SEARCH_WINDOW + SEARCH_TAIL);
+  assert(spends4714 && reads4714 >= 3, `one search of the credential rule over \`OB1_API_KEY=\` and 4,000 dotted letters a line, the densest near-miss found, misses the key after it only past three windows' reads, measured on this platform (SMD-4714) (${spends4714 ? `${floor4714} characters, ${reads4714.toFixed(2)} reads` : "no miss by 2 MB, or one at the first line"})`);
+  // A search that finds a match finds the one it always did: the whole text is searched first, as before, and a spent
+  // budget only hides a match. Searched a window at a time first, SMD-4713's chain of names was blanked from its last
+  // window on, all before it sent. And a match a window finds runs on past it: it is matched again on the whole text.
+  const chain4714 = redactSecrets("api_key=".repeat(50_000) + "zq8pw1234abcdefg end").text;
+  const longKey4714 = "Ab3dE5fG7h".repeat(20_000), past4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000) + "SVC_TOKEN=" + longKey4714 + " end", runs4714 = scanForSecrets(past4714);
+  assert(chain4714 === `api_key=${marker4714} end` && spent4714(past4714) && runs4714.length === 1 && runs4714[0].at === past4714.length - 4 - longKey4714.length && runs4714[0].end === past4714.length - 4,
+    `a long text in which a search of the whole finds a match is read as before (SMD-4713's chain of 50,000 names is blanked from its first value), and a 200,000-character key after 3 MB of dotted lines, which one search of the whole misses, is found whole, its span longer than a window (SMD-4714) (${JSON.stringify({ chain: chain4714.slice(0, 60), runs: runs4714 })})`);
+  // Past the budget every key is found, not the first alone (review pass 4): a key, 3 MB of dotted lines, a second key,
+  // 3 MB more, a third. After a match each search starts past it, so its windows start there: with the windows skipped
+  // after the first match, the second and third keys were sent.
+  const lines4714 = "api_key=a.b.c.d.e.f.g.h\n".repeat(125_000), keys4714 = ["api_key=zq8pw1234abcdefgh", key4714, "SVC_TOKEN=Zz9yY8xX7wW6vV5uU4tT"];
+  const three4714 = `${keys4714[0]}\n${lines4714}${keys4714[1]}\n${lines4714}${keys4714[2]}\n`;
+  const found4714 = scanForSecrets(three4714, { every: true }).map((f) => `${f.reason}@${f.at}`).join(), blanked4714 = redactSecrets(three4714, { softWrap: true }).text;
+  assert(spent4714(three4714, keys4714[0].length) && found4714 === ["8", "3000036", "6000067"].map((at) => `credential assignment@${at}`).join()
+    && keys4714.every((k) => !blanked4714.includes(k.slice(k.indexOf("=") + 1))) && blanked4714.split(marker4714).length === 4,
+    `past the budget, a key after a first key and 3 MB of dotted lines, and a third after 3 MB more, are each found at their offsets and blanked, the search after each match spending the budget (SMD-4714) (${found4714})`);
+  // The window's edges, read through searchFrom with four small rules whose guard spends the budget as the credential
+  // rule's does: after 4.2 MB of dotted values a search of the whole text finds nothing, so each match is found by a
+  // window alone. Each text puts what the rule must read just before `at` (`before`), and the rest after; `at` is a
+  // window's start in every case but the fourth.
+  const edge4714 = (src, before, after, at = Math.ceil(4.2e6 / SEARCH_WINDOW) * SEARCH_WINDOW) => {
+    const g = new RegExp(src, "g"), y = new RegExp(src, "y"), unit = `k=${"a.".repeat(300)}a\n`;
+    const head = unit.repeat(Math.floor((at - before.length) / unit.length)), t = head + " ".repeat(at - before.length - head.length) + before + after;
+    g.lastIndex = 0;
+    const spent = g.exec(t) === null, m = searchFrom(t, g, y, 0);
+    return { spent, at: m ? m.index - at : null };
+  };
+  const edges4714 = [
+    // A lookbehind reads the lead before the window: `k=` before its start, the value at it.
+    edge4714(String.raw`(?<=k=)(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, "k=", "abc1\n"),
+    // A lookahead reads the tail after the window: a match three characters before the next window's start, its value's
+    // digit after it.
+    edge4714(String.raw`(?<![a-z])k=(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, "k=a", "bc1\n"),
+    // A start that only the window's edge made is passed over, and the window searched on: `#` and 5,000 spaces, more
+    // than the lead, before the first `k=`, which the whole text turns down; the second is found.
+    edge4714(String.raw`(?<!#\s*)k=(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, `#${" ".repeat(5000)}`, "k=abc1\nk=def2\n"),
+    // The windows meet: a start that windows stepping on past their tails would skip, half a tail before where the next
+    // such window would start.
+    edge4714(String.raw`(?<![a-z])k=(?![A-Za-z_]\w*(?:\.\w+)+\s)\w*\d`, "", "k=abc1\n", Math.ceil(4.2e6 / (SEARCH_WINDOW + SEARCH_TAIL)) * (SEARCH_WINDOW + SEARCH_TAIL) - SEARCH_TAIL / 2),
+    // A start inside one the whole text turns down is still tried (review pass 4): a value that may hold `k=` (`[\w=]*`),
+    // its first start turned down by the `#` before it, the second three characters on.
+    edge4714(String.raw`(?<!#\s*)k=(?![A-Za-z_]\w*(?:\.\w+)+\s)[\w=]*\d`, `#${" ".repeat(5000)}`, "k=ak=abc1\n"),
+  ];
+  assert(edges4714.every((x) => x.spent) && JSON.stringify(edges4714.map((x) => x.at)) === "[0,-3,7,0,3]",
+    `past the budget, a match is found whose lookbehind reads before its window, whose lookahead reads past it, one after a start that only the window's edge made, one where windows that stepped past their tails would leave a gap, and one inside a start the whole text turns down (SMD-4714) (${JSON.stringify(edges4714)})`);
   // SMD-4713: a value runs to the next space or quote, so it took in the next name when nothing stood between, and the
   // search went on after it: the name was blanked and its value sent. The value gives its trailing
   // name back to the next search, whether its `:` or `=` is in the value or follows a quote or spaces, or white space
@@ -1073,11 +1151,234 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     return { ms, ok: !r.includes("zq8pw") };
   });
   assert(long4713.every((x) => x.ok && x.ms < 500), `400 KB of one value ending in a name, or of names chained in one value, and 100 KB of glued pairs, are blanked whole in under 0.5 s (SMD-4713) (${JSON.stringify(long4713)})`);
+  // SMD-4767: when a hex rule's first text of a width (one-byte or two-byte) held hex in certain shapes (a run of 16
+  // hex digits, a short git sha), Bun's JIT compiled it, for that width, without its skip to the places a
+  // match can start, and at each place in a run of white space the rule's lookbehinds read back over the run: 64 KB took
+  // about 3 s, 400 KB over 90 s. Each rule now looks for a hex digit before it reads back. Since the first text decides,
+  // each width is read in a process of its own whose rules read `0123456789abcdef` first (two-byte: then a space, an em
+  // space and an em dash): there, 64 KB of spaces, tabs or mixed white space is read by each hex rule in under 50 ms and
+  // redacted whole, unchanged, in under 0.5 s. 64 KB, not 400: on a regression each text then fails in seconds, not
+  // minutes. A copy of the 64-hex rule without its lookahead, warmed the same way, must take 20 ms or more on 16 KB of
+  // such white space: if a later Bun no longer goes slow after this warm-up, the test could not fail, and says so.
+  const units4767 = (twoByte) => (twoByte ? [" ", "\t", " \t" + String.fromCharCode(0xa0, 0x2003)] : [" ", "\t", " \t \n\r\f\v "]);
+  const child4767 = (twoByte) => `
+    const { SECRET_PATTERNS, redactSecrets } = await import(${JSON.stringify(join(HERE, "lib", "secrets.mjs"))});
+    const wide = ${JSON.stringify(twoByte ? String.fromCharCode(0x2003, 0x2014) : "")}, hex = "0123456789abcdef" + (wide && " " + wide);
+    const rules = SECRET_PATTERNS.filter(([name]) => /hex token/.test(name));
+    for (const [, re] of rules) re.test(hex);
+    redactSecrets("seen " + hex + " ok", { softWrap: true });
+    const unfixed = new RegExp(rules[0][1].source.replace("(?=[0-9a-f])", ""), rules[0][1].flags);
+    unfixed.test(hex);
+    const c0 = performance.now(); unfixed.test("key " + " ".repeat(16_384) + wide + " end"); const unfixedMs = Math.round(performance.now() - c0);
+    const texts = ${JSON.stringify(units4767(twoByte))}.map((u) => "key " + u.repeat(65_536 / u.length) + wide + " end");
+    let slow = "";
+    for (const [name, re] of rules) for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(); re.test(t); const ms = performance.now() - t0;
+      if (ms >= 50) slow = name.split(" (")[0] + ", text " + i + ": " + Math.round(ms) + " ms";
+    }
+    for (const [i, t] of texts.entries()) {
+      if (slow) break;
+      const t0 = performance.now(), same = redactSecrets(t, { softWrap: true }).text === t, ms = performance.now() - t0;
+      if (ms >= 500 || !same) slow = "whole text " + i + ": " + Math.round(ms) + " ms" + (same ? "" : ", changed");
+    }
+    console.log(JSON.stringify({ rules: rules.length, slow, unfixedMs }));`;
+  const runs4767 = [false, true].map((twoByte) => {
+    const r = spawnSync(process.execPath, ["-e", child4767(twoByte)], { encoding: "utf8", timeout: 300_000 });
+    try { return { twoByte, ...JSON.parse(r.stdout.trim().split("\n").pop()) }; } catch { return { twoByte, rules: 0, slow: `exit ${r.status}: ${(r.stderr ?? "").slice(0, 200)}` }; }
+  });
+  assert(runs4767.every((r) => r.rules === 2 && !r.slow), `in a process whose hex rules read a 16-hex run first, one-byte or two-byte, 64 KB of spaces, tabs or mixed white space of that width is read by each hex rule in under 50 ms and redacted whole, unchanged, in under 0.5 s (SMD-4767) (${JSON.stringify(runs4767)})`);
+  assert(runs4767.every((r) => r.unfixedMs >= 20), `…and the warm-up still puts Bun's JIT in its slow state, so the assertion above can fail: a copy of the 64-hex rule without its lookahead, warmed the same way, takes 20 ms or more on 16 KB of white space of each width; if not, find another warm-up (SMD-4767) (${JSON.stringify(runs4767)})`);
+  // SMD-4781: the redaction did work per key over the whole text, though the scan found the keys in milliseconds. Each
+  // key's growth read the text back to its start at each step, read its whole line, and grew over the whole block or
+  // line again; each key looked for its line's ends from its place; each grown span was read for a line break; and
+  // each key's span was replaced in a copy of the whole text (the times before and after: changes/smd-4781.md). Now
+  // each shape is redacted, every key blanked, 400 KB in under 0.5 s and 4 MB in under 2 s: the ticket's keys after
+  // 100 spaces on one line, one key per line, keys with digits on one line (each grows over the line), keys joined by
+  // commas (each reads the same line), and a base64 block (one block, refused). The line read, the line's ends, the
+  // line-break read and the copies each cost little per key, so with any one of them put back 400 KB can still pass.
+  // At 4 MB each fails: its slowest shape takes 4.5 s or more, where 1.13.3 takes at most 0.5 s under load. Each size
+  // stops at its first slow shape, and 4 MB is read only once 400 KB passes. A reading over its limit is taken once more and the faster kept, so one pause for garbage collection does
+  // not fail it. On a runner too slow for 2 s at 4 MB, the limit can rise to about 4 s and still fail each part put
+  // back; past 4.5 s it no longer can.
+  const b64_4781 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const long4781 = [];
+  for (const [size, limit] of [[409_600, 500], [4_194_304, 2_000]]) {
+    if (long4781.some((x) => !x.ok || x.ms >= x.limit)) break;
+    const fill = (unit) => { let t = ""; for (let i = 0; t.length < size; i++) t += unit(i); return t; };
+    for (const [shape, unit, left] of [
+      ["100 spaces, a key", () => " ".repeat(100) + "c".repeat(64), /c{64}/],
+      ["a key per line", () => "c".repeat(64) + "\n", /c{64}/],
+      ["keys with digits on one line", () => " " + "0123456789abcdef".repeat(4), /[0-9a-f]{64}/],
+      ["keys joined by commas", () => "0123456789abcdef".repeat(4) + ",", /[0-9a-f]{64}/],
+      ["a base64 block", (i) => b64_4781.slice(i % 64) + b64_4781.slice(0, i % 64) + "\n", null],
+    ]) {
+      const t = fill(unit), read = () => { const t0 = performance.now(), r = redactSecrets(t, { softWrap: true }); return { r, ms: Math.round(performance.now() - t0) }; };
+      let { r, ms } = read();
+      if (ms >= limit) ({ r, ms } = [{ r, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+      long4781.push({ shape, kb: size / 1024, ms, limit, ok: left ? r.blocks.length === 0 && r.spans.length > 0 && !left.test(r.text) : r.blocks.length === 1 });
+      if (ms >= limit) break;
+    }
+  }
+  assert(long4781.length === 10 && long4781.every((x) => x.ok && x.ms < x.limit), `many keys are redacted, every key blanked or the block refused, 400 KB in under 0.5 s and 4 MB in under 2 s: after 100 spaces on one line, one per line, with digits on one line, joined by commas, and a base64 block (SMD-4781) (${JSON.stringify(long4781)})`);
+  // SMD-4781 review pass 4: what the redaction's caches and lookups must still give, each case the smallest that a
+  // mistake in them changes (each found by a mutant of the new code that the suite above let through, or failed only by
+  // its time). A line's reading is kept per line: kept once for the whole text, the key in prose took the line above's
+  // reading and was sent. The last line ends at the text's end, and a growth with no white space beside it stands
+  // still. A value cut only by a line break after it is a value, not a block. A hex line's growth is kept apart from a
+  // base64 line's: kept together, the block below left `Please` out. Keys are made from a seed, never written out: the generator's product
+  // passes 2^53, so it is no true LCG, but the language defines every step, so each engine makes the same keys.
+  const gen4781 = (chars, seed, n) => { let s = seed, out = ""; for (let i = 0; i < n; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; out += chars[(s >> 8) % chars.length]; } return out; };
+  const key4781 = (seed, n = 40) => gen4781("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", seed, n);
+  const token4781 = "[redacted:high-entropy token]";
+  const cases4781 = [
+    ["a key alone on its line, then a key in prose", redactSecrets(`${key4781(1)}\nthe value ${key4781(2)} here`), (r) => r.text === `${token4781}\nthe value ${token4781} here` && r.spans.length === 2],
+    ["a key on the text's last line", redactSecrets(`key:\n${key4781(3)}`), (r) => r.text === `key:\n${token4781}`],
+    ["a key alone, the whole text", redactSecrets(key4781(4)), (r) => r.text === token4781],
+    ["a private key header with `Ab1=` glued to it", redactSecrets("-----BEGIN RSA PRIVATE KEY-----Ab1="), (r) => r.text === "[redacted:private key block]Ab1="],
+    ["a quoted key, then a line break", redactSecrets(`apikey="${key4781(7, 32)}\n"`, { softWrap: true }), (r) => r.text === 'apikey="[redacted:credential assignment, high-entropy token]"' && r.spans.length === 1 && r.blocks.length === 0],
+    ["a hex key, a key line, Please", redactSecrets(`${gen4781("0123456789abcdef", 1, 64)}\n${key4781(1001, 44)}\nPlease`), (r) => r.text === "[redacted:64-hex token (a raw key, or a digest out of its context), high-entropy token]" && r.blocks.length === 1],
+  ].map(([shape, r, ok]) => ({ shape, ok: ok(r), text: r.text.replace(/[A-Za-z0-9]{20,}/g, "<key>"), spans: r.spans.length, blocks: r.blocks.length }));
+  assert(cases4781.every((x) => x.ok), `the redaction's caches give what a fresh reading gives: a key in prose after a key alone on its line, a key on the last line, a key that is the whole text, a private key header with \`Ab1=\` glued to it, a quoted key before a line break, and a block of a hex key, a key line and a capitalised word (SMD-4781) (${JSON.stringify(cases4781.filter((x) => !x.ok))})`);
+  // SMD-4768: a password's name with a digit in it was no name (`[A-Z_]*` took no digit), so its value was sent: the
+  // ticket's names, one in lower case, and a number of two digits. A name is any word that ends in `password`, or ends
+  // in it and a number. A name with a digit given as another's value is blanked as that value, and its own value after
+  // it (main sent the one after `REDIS_PASSWORD_2 =`). A word after `password`, and a word of digits and `password` (a
+  // product's name), name none, as on main; `passwd` is still a name.
+  // Review pass 1: the value's guard reads a name as main did. Read with digits, it took a weak password for a name, and
+  // a quoted value from its name on, and sent each: these four main blanked.
+  const PA4768 = "[redacted:password assignment]";
+  const names4768 = [
+    ["OB1_DB_PASSWORD=hunter22", `OB1_DB_PASSWORD=${PA4768}`], ["PG2_PASSWORD=hunter22", `PG2_PASSWORD=${PA4768}`],
+    ["S3_SECRET_PASSWORD: hunter22", `S3_SECRET_PASSWORD: ${PA4768}`], ["MYSQL8_ROOT_PASSWORD=hunter22", `MYSQL8_ROOT_PASSWORD=${PA4768}`],
+    ["REDIS_PASSWORD_2=hunter22", `REDIS_PASSWORD_2=${PA4768}`], ["PASSWORD2=hunter22", `PASSWORD2=${PA4768}`], ["db2_password = 'hunter22'", `db2_password = '${PA4768}'`],
+    ["PASSWORD_12=hunter22", `PASSWORD_12=${PA4768}`], ["passwd=hunter22", `passwd=${PA4768}`],
+    // Review pass 2: a digit glued before `password`, a number of two digits without `_` and of three with it, and a
+    // product's name of two digits.
+    ["PG2PASSWORD=hunter22", `PG2PASSWORD=${PA4768}`], ["x1password = 'hunter22'", `x1password = '${PA4768}'`],
+    ["PASSWORD12=hunter22", `PASSWORD12=${PA4768}`], ["PASSWORD_123=hunter22", `PASSWORD_123=${PA4768}`],
+    ["password: REDIS_PASSWORD_2 = hunter22", `password: ${PA4768} = ${PA4768}`], ["password: OB1_DB_PASSWORD=hunter22", `password: ${PA4768}`],
+    ["password=Password123: login failed", `password=${PA4768}: login failed`], ["DB_PASSWORD=Password1:admin", `DB_PASSWORD=${PA4768}`],
+    ["password: 'PASSWORD2=Kp7m Wq2z R9x'", `password: '${PA4768}'`], ['password="OB1_DB_PASSWORD=correct horse 42"', `password="${PA4768}"`],
+    ["POSTGRES_PASSWORD_FILE=/run/secrets/db", null], ["PASSWORD_2_PROD=hunter22", null], ["passwordless=hunter22x", null], ["Unlock 1Password: biometrics enabled", null], ["12Password: biometrics enabled", null],
+  ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => redactSecrets(t, { softWrap }).text === (want ?? t)) }));
+  assert(names4768.every((x) => x.ok), `a password's name with digits in it or a number after it is read, and its value blanked: \`OB1_DB_PASSWORD\`, \`PG2_PASSWORD\`, \`S3_SECRET_PASSWORD\`, \`MYSQL8_ROOT_PASSWORD\`, \`REDIS_PASSWORD_2\`, \`PASSWORD2\`, \`db2_password\`, \`PASSWORD_12\`, \`PG2PASSWORD\`, \`x1password\`, \`PASSWORD12\`, \`PASSWORD_123\`, and two given as another's value; \`passwd\` still is; a weak password before \`:\` and a quoted value starting with a name are blanked whole, as on main; \`PASSWORD_FILE\`, \`PASSWORD_2_PROD\`, \`passwordless\`, \`1Password\` and \`12Password\` name none (SMD-4768) (${JSON.stringify(names4768.filter((x) => !x.ok).map((x) => x.t))})`);
+  // The name is found where `password` stands, and only digits are read back from there. 400 KB of words with digits
+  // joined by `_` (`password` among them, then `_2` and a word), of `_1`, or of `PASSWORD_1_`, is read by the rule in
+  // under 50 ms, and the password after it is found at its offset. A name read from each `_` to the run's end (as
+  // SMD-4663 found `(?<![A-Za-z0-9])` and a word chain do) takes seconds a text. A reading over its limit is taken once
+  // more and the faster kept, and the first slow shape ends the test.
+  const rule4768 = new RegExp(SECRET_PATTERNS.find(([name]) => name === "password assignment")[1].source, "dig");
+  const fill4768 = (unit) => { let t = ""; for (let i = 0; t.length < 409_600; i++) t += unit(i); return t; };
+  const long4768 = [];
+  for (const [shape, unit] of [["words with digits", (i) => ["ob1", "db", "x9", "PASSWORD", "2", "s3"][i % 6] + "_"], ["_1", () => "_1"], ["PASSWORD_1_", () => "PASSWORD_1_"]]) {
+    const t = fill4768(unit) + " REDIS_PASSWORD_2=zq8pw12 end";
+    const read = () => { rule4768.lastIndex = 0; const t0 = performance.now(), all = []; for (let m; (m = rule4768.exec(t));) all.push(m.indices.groups.v); return { all, ms: Math.round(performance.now() - t0) }; };
+    let { all, ms } = read();
+    if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+    long4768.push({ shape, ms, ok: all.length === 1 && all[0][0] === t.length - 11 && all[0][1] === t.length - 4 });
+    if (ms >= 50) break;
+  }
+  assert(long4768.length === 3 && long4768.every((x) => x.ok && x.ms < 50), `400 KB of words with digits joined by \`_\`, of \`_1\` or of \`PASSWORD_1_\` is read by the password rule in under 50 ms, and the password after it found at its offset (SMD-4768) (${JSON.stringify(long4768)})`);
+  // SMD-4718: a URL with a password and no user (`redis://:<password>@host`, Redis's own form) was no URL, and its
+  // password was sent. The user may be empty, and a scheme may follow `_`, as a credential's name may. A scheme glued
+  // after a digit, a bare `://`, a password under four characters, a placeholder and a URL with no password are none.
+  const UP4718 = "[redacted:url with a password]";
+  const urls4718 = [
+    ["redis://:zq8pw1234@cache:6379/0", `redis://:${UP4718}@cache:6379/0`], ["rediss://:zq8pw1234@host:6380/0", `rediss://:${UP4718}@host:6380/0`],
+    ["postgres://:zq8pw1234@db/x", `postgres://:${UP4718}@db/x`], ["REDIS_URL=redis://:Kp7mWq2z9@cache:6379", `REDIS_URL=redis://:${UP4718}@cache:6379`],
+    ["ab_postgres://admin:zq8pw1234@db/app", `ab_postgres://admin:${UP4718}@db/app`], ["x_redis://:zq8pw1234@h", `x_redis://:${UP4718}@h`],
+    // Review pass 1: a password with a `:` in it is blanked whole. A user that may hold a `:` reads `:ab` as the user
+    // and sends `ab:`.
+    ["redis://:ab:cd1234@h", `redis://:${UP4718}@h`],
+    // Review pass 2: a scheme in capitals is a scheme, and a path's `name:digits@` after a host is no password. A rule
+    // without `i` sends the first; a user that may hold `/` blanks the second's `1234`.
+    ["REDIS://:zq8pw1234@CACHE:6379", `REDIS://:${UP4718}@CACHE:6379`], ["see https://host/path/a.ts:1234@v2 ok", null],
+    ["1https://user:zqpw1234@h", null], ["://:zqpw1234@h", null], ["redis://:abc@h", null], ["redis://:[YOUR_PASSWORD]@h", null],
+    ["http://[::1]:8080/x", null], ["redis://cache:6379", null], ["redis://user@h", null],
+  ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text).length === 0; }) }));
+  assert(urls4718.every((x) => x.ok), `a URL's password with no user before it is blanked, one with a \`:\` in it whole, one with a scheme in capitals, and one with a scheme after \`_\`, each text then clean; \`1https://\`, a bare \`://\`, a password of three characters, a placeholder, an IPv6 host, a path's \`name:digits@\` and URLs with no password are unchanged (SMD-4718) (${JSON.stringify(urls4718.filter((x) => !x.ok).map((x) => x.t))})`);
+  // The scheme is still read back from the `://`, and the user, now perhaps empty, still holds no `:`: 400 KB of
+  // `x_y://:p`, of `redis://:`, or of schemes glued after a digit is read by the rule in under 50 ms, and the password
+  // after it found at its offset. A reading over its limit is taken once more and the faster kept, and the first slow
+  // shape ends the test.
+  const rule4718 = new RegExp(SECRET_PATTERNS.find(([name]) => name === "url with a password")[1].source, "dig");
+  const long4718 = [];
+  for (const [shape, unit] of [["x_y://:p", () => "x_y://:p"], ["redis://:", () => "redis://:"], ["1aaaa://:zzzz@h/", () => "1aaaaaaaaaaaaaaaaaaa://:zzzz@h/"]]) {
+    const t = fill4768(unit) + " redis://:zq8pw1234@cache:6379 end";
+    const read = () => { rule4718.lastIndex = 0; const t0 = performance.now(), all = []; for (let m; (m = rule4718.exec(t));) all.push(m.indices.groups.v); return { all, ms: Math.round(performance.now() - t0) }; };
+    let { all, ms } = read();
+    if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+    long4718.push({ shape, ms, ok: all.length === 1 && all[0][0] === t.length - 24 && all[0][1] === t.length - 15 });
+    if (ms >= 50) break;
+  }
+  assert(long4718.length === 3 && long4718.every((x) => x.ok && x.ms < 50), `400 KB of \`x_y://:p\`, of \`redis://:\` or of schemes glued after a digit is read by the URL rule in under 50 ms, and the password after it found at its offset (SMD-4718) (${JSON.stringify(long4718)})`);
+  // SMD-4864: a URL's password may hold a `/` (`openssl rand -base64` makes one), and what it ends in before its `@` is
+  // its own, not a sentence's. Read to its first `/`, such a password was sent whole; the trim sent `;:` or `).`.
+  const urls4864 = [
+    ["redis://u:ab+c/d9Qz==@cache:6379", `redis://u:${UP4718}@cache:6379`], ["postgres://app:Xy7/kQ2+mZ9=@db/x", `postgres://app:${UP4718}@db/x`],
+    ["redis://:ab+c/d9Qz==@cache", `redis://:${UP4718}@cache`], ["redis://u:zq8pw;:@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:zq8pw1).@cache", `redis://u:${UP4718}@cache`], ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr@h", `redis://u:${UP4718}@h`],
+    // Review pass 1: with no user, the trim's case; a password that starts with `/`, or with six digits; libpq's empty
+    // host (`@/db?host=/tmp`).
+    ["redis://:zq8pw;:@cache", `redis://:${UP4718}@cache`], ["redis://u:/abc+d9Qz==@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:123456/ab+c=@cache", `redis://u:${UP4718}@cache`], ["postgresql://app:Xy7/kQ2+mZ9=@/db?host=/tmp", `postgresql://app:${UP4718}@/db?host=/tmp`],
+    // The password ends at its first `@`, and one with no `/` where it did on main: at its last `@` before a `/`.
+    ["redis://u:ab1/x@db/y@z", `redis://u:${UP4718}@db/y@z`], ["postgres://u:pw1234@db/x@y", `postgres://u:${UP4718}@db/x@y`],
+    ["redis://u:p@ss@host", `redis://u:${UP4718}@host`],
+    // Not a password: up to five digits before a path's `/` (`8080/path`, `3000/@alice`), an empty port before a path
+    // with no digit (`/path`), an IPv6 host, a path with no `:` before it, nine `/`, a `:` in a password with a `/`, no
+    // host after the `@`, under four characters, and no digit, `+` or `=`. One ending in `/`, as one unpadded password
+    // in 64 does, is read (review pass 2).
+    ["http://host:8080/path@x", null], ["https://h/a/b@c", null], ["http://localhost:3000/@alice", null], ["http://host:/path@x", null],
+    ["file://C:/Users/x@y", null], ["http://[::1]:8080/a@b", null], ["http://[2001:db8::1]:80/a@b", null], ["redis://u:1234/abcd@cache", null],
+    ["redis://u:a1/cd/ef/gh/ij/kl/mn/op/qr/st@h", null], ["redis://u:ab/c:d9@h", null], ["redis://u:ab+c/d9Qz==@)", null], ["redis://u:a/b@c", null], ["redis://u:a/1@c", null],
+    ["redis://u:ab/cdef@h", null], ["redis://u:a1/@h", null], ["redis://u:ab1/c:d9@h", null], ["redis://u:Ab3dEf5g/hIjKlMnOpQ/@cache", `redis://u:${UP4718}@cache`],
+    // Review pass 1: a host's port and path, the port a placeholder or a word, or digits before a `?`, `#` or `;`, and
+    // a remote's or an image's path, each before an `@` in the path, were taken for a password.
+    ["http://devbox:${PORT}/@vite/client", null], ["http://localhost:$PORT/@vite/client", null], ["http://localhost:<port>/@fs/src/main.ts", null],
+    ["http://localhost:{port}/@alice", null], ["https://${HOST}:${PORT}/api/users/@me", null], ["http://HOST:PORT/img/logo@2x.png", null],
+    ["http://localhost:PORT/api/v2/@me", null], ["http://localhost:3000#/profile/@alice", null], ["http://localhost:8080?next=/@alice", null],
+    ["http://host:8080;jsessionid=x/a@b", null], ["git+ssh://github.com:org/repo.git@v1.0", null], ["docker://registry.local:latest/img@sha256:abc", null],
+    // Review pass 2: `PORT` or `port` before a path with a digit, and a drive's path with one, are no password; a
+    // password before an `@` that a quote, a backtick or a line feed follows is one (code that joins a host on), and a
+    // one-letter user before a leading `/` is a user outside `file://`.
+    ["curl http://localhost:PORT/api/v1/users/jane@example.com", null], ["http://host:port/v1@x", null], ["http://HOST:PORT/img/v2/logo@2x.png", null],
+    ["open file://C:/Users/dev/proj2/assets/icon@3x.png", null], ["file://D:/data/v2/logo@2x.png", null], ["redis://u:ab+c/d9Qz==@ cache", null],
+    ["const url = 'postgres://app:Xy7/kQ2+mZ9=@' + host;", `const url = 'postgres://app:${UP4718}@' + host;`], ["redis://u:ab+c/d9Qz==@`cache`", `redis://u:${UP4718}@\`cache\``],
+    ["redis://u:ab+c/d9Qz==@\ncache", `redis://u:${UP4718}@\ncache`], ["redis://C:/abc+d9Qz==@cache", `redis://C:${UP4718}@cache`],
+    // Review pass 3: a five-digit port, a dotted part, and each character that may not follow the `@` (white space but
+    // `\r` or `\n`, a closing bracket, `,`, `;`, a second `@`, and their fullwidth forms) leave a text whole; a
+    // password of four characters with a `/` is read.
+    ["http://localhost:50051/v1/users/@me", null], ["ssh://github.com:org/repo2.git@v1", null], ["redis://u:ab/1@h", `redis://u:${UP4718}@h`],
+    // Review pass 4: a `+` or an `=` stands for the digit, `_` and `-` are a part's, and an `@` before `\r\n` or a
+    // byte-order mark is a password's.
+    ["redis://u:ab+c/dQzx@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:abc/dQz==@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:ab_c/d9-Qz@cache", `redis://u:${UP4718}@cache`],
+    ["redis://u:ab+c/d9Qz==@\r\ncache", `redis://u:${UP4718}@\r\ncache`], ["redis://u:ab+c/d9Qz==@\ufeffcache", `redis://u:${UP4718}@\ufeffcache`],
+    ...["\t", "]", "}", ">", ",", ";", "@", "\u00a0", "\u2009", "\u3000", "\uff09", "\uff3d", "\uff5d", "\uff1e", "\uff0c", "\uff1b", "\uff20"].map((c) => [`redis://u:Xy7/kQ2+mZ9=@${c}cache`, null]),
+  ].map(([t, want]) => ({ t, ok: [false, true].every((softWrap) => { const r = redactSecrets(t, { softWrap }); return r.text === (want ?? t) && scanForSecrets(r.text, { softWrap }).length === 0; }) }));
+  assert(urls4864.every((x) => x.ok), `a URL's password with a \`/\` in it is blanked whole, one starting with \`/\`, one before libpq's empty host, one before a quote, a backtick, a carriage return, a line feed or a byte-order mark, one with a \`+\` or an \`=\` for its digit and one with \`_\` and \`-\` in it too, and one ending in \`;:\` or \`).\` with its ending, each text then clean in both views; one with no \`/\` ends where it did; a port's or an IPv6 host's path, the port a placeholder or \`PORT\` too, a drive's path, nine \`/\`, a \`:\` beside a \`/\`, no host, no digit, \`+\` or \`=\`, a five-digit port, a dotted part, each character that may not follow the \`@\` and a password of three characters are unchanged (SMD-4864) (${JSON.stringify(urls4864.filter((x) => !x.ok).map((x) => x.t))})`);
+  // The slashed password reads at most nine parts, none holding a `:`, so a start never reads on into the next
+  // URL: 400 KB of URLs whose password has a `/` and no `@`, of such URLs 1,000 characters apart, of a `/` before
+  // an `@`, or one start before 400 KB of base64 (review pass 1), is read by the rule in under 50 ms, and the
+  // password after it found at its offset.
+  const long4864 = [];
+  for (const [shape, make] of [["x://u:Ab+9/", () => fill4768(() => "x://u:Ab+9/")], ["x://u:Ab+9/a…", () => fill4768(() => "x://u:Ab+9/" + "a".repeat(1000))], ["x://u:a1/@b ", () => fill4768(() => "x://u:a1/@b ")], ["x://u: Ab+9…", () => "x://u:" + fill4768(() => "Ab+9")]]) {
+    const t = make() + " redis://u:ab+c/d9Qz==@cache:6379 end";
+    const read = () => { rule4718.lastIndex = 0; const t0 = performance.now(), all = []; for (let m; (m = rule4718.exec(t));) all.push(m.indices.groups.v); return { all, ms: Math.round(performance.now() - t0) }; };
+    let { all, ms } = read();
+    if (ms >= 50) ({ all, ms } = [{ all, ms }, read()].sort((a, b) => a.ms - b.ms)[0]);
+    long4864.push({ shape, ms, ok: all.length === 1 && all[0][0] === t.length - 26 && all[0][1] === t.length - 15 });
+    if (ms >= 50) break;
+  }
+  assert(long4864.length === 4 && long4864.every((x) => x.ok && x.ms < 50), `400 KB of URLs whose password has a \`/\` and no \`@\`, of them 1,000 characters apart, of a \`/\` before an \`@\`, or of base64 after one start is read by the URL rule in under 50 ms, and the password after it found at its offset (SMD-4864) (${JSON.stringify(long4864)})`);
   assert(scanForSecrets(renderSummary(summariseTranscript(CLAUDE_T))).length === 0, "the fixture's own summary is clean");
   const f = scanForSecrets("aaa sk-ant-api03-" + "Ab1".repeat(12));
   assert(f[0].at === 4 && !JSON.stringify(f).includes("Ab1Ab1"), "a finding carries the reason and the offset, never the match");
   assert(f.length === 1 && f[0].end === 53, `…and the span's end; an anthropic key is one finding — the openai rule steps off sk-ant- (SMD-2127; ${JSON.stringify(f)})`);
-  // Redaction (SMD-2127): the span is the VALUE where a rule names one, so the marker keeps the name; every match, not the first; overlapping spans are one marker; offsets stay true right to left.
+  // Redaction (SMD-2127): the span is the VALUE where a rule names one, so the marker keeps the name; every match, not the first; overlapping spans are one marker; each span is read at the input's own offsets, whatever an earlier marker's length.
   const live = "set LINEAR_API_KEY=lin_api_" + "a1b2c3d4e5f6g7h8i9j0k1l2" + " now";
   const v = scanForSecrets(live);
   assert(v.length === 3 && v.every((x) => x.at === 19 && x.end === 51) && v.map((x) => x.reason).join() === "linear key,credential assignment,high-entropy token",
@@ -1088,7 +1389,7 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
   assert(redactionMarker(["a", "b"]) === "[redacted:a, b]", "the marker's shape");
   const two = redactSecrets("first sk-ant-api03-" + "Ab1".repeat(12) + " then POSTGRES_PASSWORD=hunter2 end");
   assert(two.text === "first [redacted:anthropic key] then POSTGRES_PASSWORD=[redacted:password assignment] end" && two.spans.map((s) => `${s.at}-${s.end}`).join() === "6-30,54-84" && two.spans.every((s) => /^\[redacted:[^\]]+\]$/.test(two.text.slice(s.at, s.end))),
-    `two secrets of different lengths: each its own marker, the second's offsets true after the first's marker changed the length — replaced right to left; the spans returned are the markers' places in the blanked text (${two.text})`);
+    `two secrets of different lengths: each its own marker, the second's offsets true after the first's marker changed the length; the spans returned are the markers' places in the blanked text (${two.text})`);
   const twice = redactSecrets("the key is sk-ant-api03-" + "Ab1".repeat(12) + " and again sk-ant-api03-" + "Ab1".repeat(12));
   assert(twice.spans.length === 2 && !/Ab1Ab1/.test(twice.text) && scanForSecrets(twice.text).length === 0, "the same key twice is blanked twice: every match of a pattern, where the report reads the first");
   assert(scanForSecrets("a sk-ant-api03-" + "Ab1".repeat(12) + " b sk-ant-api03-" + "Ab1".repeat(12)).length === 1 && scanForSecrets("a sk-ant-api03-" + "Ab1".repeat(12) + " b sk-ant-api03-" + "Ab1".repeat(12), { every: true }).length === 2, "…the report's scan stays one finding per pattern; `every` is the redaction's");
@@ -1408,6 +1709,18 @@ console.log("\n[5] The foreground half decides, writes a payload, and never a ke
   assert(inlineOk.code === 0 && inlineOk.payloadPath && /MCP_ACCESS_KEY=\[redacted:credential assignment, high-entropy token\]/.test(inlineOk.payload.text) && !/abcdefghijklmnop/.test(inlineOk.payload.text),
     `an inline key beside a git sha is redacted and sent — the backstop does not refuse it (${inlineOk.message.slice(0, 80)})`);
   if (inlineOk.payloadPath) unlinkSync(inlineOk.payloadPath);
+  // SMD-4718: a URL's password with no user before it, in a prompt and in the outcome, is blanked and the rest sent.
+  writeFileSync(join(TMP, "nouser.jsonl"), [user("connect to redis://:zq8pw1234@cache:6379/0 now", { origin: { kind: "human" } }), assistant([{ type: "text", text: "it answers at rediss://:Kp7mWq2z9@host:6380/0" }])].join("\n"));
+  const nouser = prepare({ ...base, session_id: "s-nouser", transcript_path: join(TMP, "nouser.jsonl") });
+  assert(nouser.code === 0 && nouser.payloadPath && nouser.payload.text.includes("redis://:[redacted:url with a password]@cache:6379/0") && nouser.payload.text.includes("rediss://:[redacted:url with a password]@host:6380/0") && !/zq8pw1234|Kp7mWq2z9/.test(nouser.payload.text),
+    `a URL's password with no user is blanked in the prompt and the outcome, and the summary sent (SMD-4718) (${nouser.message.slice(0, 80)})`);
+  if (nouser.payloadPath) unlinkSync(nouser.payloadPath);
+  // SMD-4864: a URL's password with a `/`, in a prompt, and one ending in `;:`, in the outcome, are blanked whole.
+  writeFileSync(join(TMP, "slash.jsonl"), [user("connect to redis://u:ab+c/d9Qz==@cache:6379 now", { origin: { kind: "human" } }), assistant([{ type: "text", text: "it answers at redis://u:zq8pw;:@cache too" }])].join("\n"));
+  const slash = prepare({ ...base, session_id: "s-slash", transcript_path: join(TMP, "slash.jsonl") });
+  assert(slash.code === 0 && slash.payloadPath && slash.payload.text.includes("redis://u:[redacted:url with a password]@cache:6379") && slash.payload.text.includes("redis://u:[redacted:url with a password]@cache too") && !/d9Qz|ab\+c|zq8pw|;:@/.test(slash.payload.text),
+    `a URL's password with a \`/\` in it is blanked whole in the prompt, and one ending in \`;:\` with its ending in the outcome, and the summary sent (SMD-4864) (${slash.message.slice(0, 80)})`);
+  if (slash.payloadPath) unlinkSync(slash.payloadPath);
   // The backstop: a blanking the scan still finds something after is refused as every hit was — the net under the redaction. A URL's password blanked, the URL no longer reads as one, and the digest in its path reads as a bare key.
   writeFileSync(join(TMP, "backstop.jsonl"), [user("pull https://u:p4ssw0rd@h/blobs/" + "3f9a".repeat(16) + " now", { origin: { kind: "human" } }), assistant([{ type: "text", text: "pulled" }])].join("\n"));
   const bs = prepare({ ...base, session_id: "s-backstop", transcript_path: join(TMP, "backstop.jsonl") });
@@ -2790,7 +3103,7 @@ console.log("\n[7] As a hook: JSON on stdin, exit codes, and what reaches the en
       [{ code: "REFUSED_SUPERSEDES_SHAPE", retryable: false }, 'Refused: `supersedes` must be a thought id (the ID: line of a search result), not "not-an-id".'],
       [{ code: "REFUSED_DERIVED_FROM_SHAPE", retryable: false }, 'Refused: every `derived_from` entry must be a thought id (the ID: line of a search result), not "nope".'],
       [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "reserved_key", key: "trust" }, "Refused: `metadata.trust` is set by the server, not the caller — use the `source` argument for the origin label; drop the rest."],
-      [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "too_many_keys" }, "Refused: `metadata` carries 9 keys — at most 8."],
+      [{ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "too_many_keys" }, "Refused: `metadata` carries 33 keys — at most 32."],
     ];
     for (const [sc, text] of coded) {
       const [a, b] = [vc(sc, text), vp(text)];

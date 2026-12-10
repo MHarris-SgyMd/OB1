@@ -91,7 +91,8 @@ MINOR, with an upgrade line. Two things sit outside it:
 - **Maintainer tooling**, which a release neither attaches nor builds into an
   image: `deploy/compose.host-ports.yaml`, the edge (`deploy/edge/`), the
   federated coordinator (`deploy/federated/`), the scripts under `deploy/`
-  (`canary.sh` and its `canary-env.py`, `canary-upgrade.sh`, `tier.sh`,
+  (`canary.sh` and its `canary-env.py` and `forwarding.sh`,
+  `canary-upgrade.sh`, `tier.sh`, the `lib.sh` those three source,
   `instance.ts`, `smoke.sh`) and the `db/` scripts the migrator does not
   carry.
 - **Vendored code**: `integrations/`, `extensions/` and the `recipes/` servers,
@@ -382,6 +383,41 @@ is not `ok`, a `reads.sh` warning among that run's annotations names the job
 by the same id and says why. Main's next green run writes new lists. A watch
 lost run after run is a fault to mend, and nothing counts the runs for you.
 
+**A watching job's list that holds every folder (SMD-4627).** Three jobs watch
+what their containers open, the ones `changes.sh`'s `WATCHED` names:
+deploy-stack-auth, deploy-stack-observability and auth-poc. A folder in a
+job's list runs the job on a pull request that is judged by the lists and
+adds a path to that folder, deletes one from it or changes one's mode there.
+When the list of one of the three holds every tracked folder, `reads.sh` warns
+among the run's annotations, `<job>'s list holds every tracked folder (N)`:
+such a path anywhere then runs the job. That costs time and risks nothing, and
+nothing else says it: the job passes, and its list is used as before. (Beside
+a warning that the watch was lost or never began, it says only what the list
+holds: no pull request is judged by that list.) A job makes its list whenever
+it runs, so the warning shows first on the run of the pull request that caused
+it, where the cause is in its diff; once that merges, each run of the job says
+it again. With no such change, look at the runner image and its buildx. What
+has listed every folder, or could:
+
+- a pattern character in an exception of the root `.dockerignore`, which
+  check 57 refuses, or an ignore file named for a Dockerfile
+  (`<Dockerfile>.dockerignore`), which BuildKit reads in place of the root's
+  and no check reads: a build that copies by wildcard then enters every
+  folder of its context. Auth-poc's build names each file it copies, and
+  neither reaches its list while it does;
+- `BUILDX_GIT_CHECK_DIRTY` set true for a build: buildx then runs
+  `git status` over the checkout;
+- a step of the job that walks the tree: a `find`, a recursive `grep` or a
+  `git status` each lists every folder;
+- a runner image whose buildx walks a context by another rule.
+
+It is mended when the job's next run gives no warning, and its list step's
+log line says `listed D of N tracked folders` with D short of N. No warning
+is not no growth: a list a few folders short of all draws none, nor does one
+of a job that does not watch, nor one with every file and few folders.
+Compare that line, and `opened F of N tracked files` in it, with an earlier
+run's.
+
 ---
 
 ## Review passes: what caught a finding is written at the catch
@@ -548,22 +584,21 @@ Deliberate. Recorded so nobody assumes they were missed.
   machine (measured in change 99's fourth review pass; `OLLAMA_HOST=0.0.0.0`,
   which this bullet used to prescribe, put an unauthenticated model API on the
   LAN for nothing).
-- **The codemod-migrated files are not individually tested.** Most need live
-  credentials (Gmail, Slack). The shim itself is tested against
-  real Postgres, and CI checks every banner-carrying file still parses and that
-  the codemod round-trips byte-for-byte — but exercise the ones you actually run
-  before trusting them. The hand ports — `recipes/thought-enrichment`'s three
-  scripts (SMD-2139), `recipes/brain-backup`'s and `recipes/lint-sweep`'s
-  (SMD-2144) — carried no banner and were driven as deployed by
-  `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
+- **No vendored file runs on the SQL shim any more.** The shim, its codemod
+  and its CI job retired with SMD-3216, once the last file it served, the
+  editorial-policy auditor, became a REST client (SMD-3320). The hand ports —
+  `recipes/thought-enrichment`'s three scripts (SMD-2139),
+  `recipes/brain-backup`'s and `recipes/lint-sweep`'s (SMD-2144) — were driven
+  as deployed by `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
   `db/lint-sweep.ts` and `db/backfill-metadata.ts` (SMD-3318, [50], [26] and
   [51]), and the enrichment retired for the core's re-tag worker,
   `db/retag.ts` (SMD-2298, [29]).
 - **No file imports supabase-js at runtime any more.** The six servers that
   used resource embedding and nested `.or()` moved with SMD-1798; the
   dashboard's type-only import went with its Supabase sign-in (SMD-1801). Check
-  22 holds the tree there; `bun scripts/migrate-to-sql-shim.ts` triages a
-  file that imports it again.
+  22 holds the tree there. A file that imports it again becomes a client of
+  the brain's REST core through `rest-client/`, or a plugin (SMD-2310); the
+  SQL shim and its codemod retired with SMD-3216.
 - **`CLAUDE.md` and `AGENTS.md` disagree** — a duplicated worktrees block, then
   divergent content, and `AGENTS.md` mandates updating a private tracker.
   [PR #274](https://github.com/NateBJones-Projects/OB1/pull/274) proposed the

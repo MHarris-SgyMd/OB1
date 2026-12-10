@@ -278,7 +278,7 @@ BEGIN
     RAISE EXCEPTION USING
       MESSAGE = 'migration 162 needs 016, 025, 029, 046 and 151; this schema lacks ' || v_missing,
       -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
-      HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
+      HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
 END

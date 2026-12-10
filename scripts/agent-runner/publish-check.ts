@@ -51,6 +51,9 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     resumeReport: null,
     addressed: [],
     openFindings: [],
+    installed: ["scripts", "server-portable"],
+    checks: [],
+    checksOmitted: 0,
     ...over,
   };
 }
@@ -229,6 +232,29 @@ export async function selfCheck(): Promise<number> {
     ok(b.includes("2 files changed"), "includes the diff stat");
   });
 
+  await section("buildPrBody: the packages installed and the checks the worker ran, as the runner read them (SMD-4973)", () => {
+    const b = buildPrBody(body({}), clean);
+    ok(b.includes("**Packages installed:** `scripts`, `server-portable`, from the base's lockfiles before the worker started."), "names the directories installed");
+    ok(b.includes("### Checks the worker ran\n\nNone: the worker ran no `bun` or `bunx` command in the session that made the commit published."), "a worker that ran no check is said so, in the runner's words, of the commit published (a resume not taken may have run some)");
+    ok(buildPrBody(body({ installed: [] }), clean).includes("**Packages installed:** none."), "with nothing installed, it says none");
+    const checks = [
+      { command: "bunx tsc --noEmit", dir: "scripts", ok: true, resumed: false },
+      { command: "bun test-thoughts.ts", dir: "server-portable", ok: false, resumed: false },
+      { command: "bun x.ts", dir: ".", ok: null, resumed: true },
+    ];
+    const ran = buildPrBody(body({ checks }), clean);
+    const listed = ran.slice(ran.indexOf("### Checks the worker ran"));
+    ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(listed) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(listed) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(listed), "each check: how it ended, the resume's marked, where it ran, and the command");
+    ok(/```\npassed/.test(listed) && listed.includes("CI runs them.") && !listed.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
+    ok(listed.includes("Those not marked (resume) ran before the resume, on the commit the review read.") && !buildPrBody(body({ checks: checks.filter((c) => !c.resumed) }), clean).includes("Those not marked"), "with a resume's checks beside them, the unmarked are said to predate it; alone, nothing is said");
+    const capped = buildPrBody(body({ checks, checksOmitted: 7 }), clean);
+    ok(capped.includes("The latest 3 are listed; 7 earlier checks are left out._") && buildPrBody(body({ checks, checksOmitted: 1 }), clean).includes("1 earlier check is left out._"), "checks the cap left out are counted, so the list doesn't read as whole");
+    const hidden = buildPrBody(body({ checks: [{ command: `bun a.ts wc_${"f".repeat(64)} \u202e${"x".repeat(400)}`, dir: "a\u200bb", ok: true, resumed: false }] }), clean);
+    ok(hidden.includes("<U+202E>") && hidden.includes("a<U+200B>b") && !hidden.includes("\u202e") && !hidden.includes("f".repeat(20)) && !hidden.includes("x".repeat(250)), "a hidden code point is named, a token masked, and a long command cut");
+    const flagged = buildPrBody(body({ checks: [{ command: "bun a.ts SECRETMARK", dir: ".", ok: true, resumed: false }] }), scanFor("SECRETMARK"));
+    ok(flagged.includes("_Withheld: the secret scanner flagged the commands (1 finding(s))") && !flagged.includes("SECRETMARK"), "commands the scanner flags are withheld");
+  });
+
   await section("buildPrBody: ciCheckFiles are capped so the facts block can't dominate", () => {
     const many = Array.from({ length: 70 }, (_, i) => `scripts/check-${i}.ts`);
     const b = buildPrBody(body({ gate: { pass: true, failed: [], ciCheckFiles: many } }), clean);
@@ -386,6 +412,7 @@ export async function selfCheck(): Promise<number> {
       ok(m.pushes[0]?.branch === "agent/smd-1234-fix-the-thing" && m.pushes[0]?.commit === "d".repeat(40), "pushBranch got the run's branch and the gated commit");
       ok(m.prs[0]?.head === m.input.branch && m.prs[0]?.head === m.pushes[0]?.branch && m.prs[0]?.base === "main" && m.prs[0]?.body === m.input.body, "openDraftPr got the pushed branch as its head, the base and the body");
       ok(readRecord(m.dir).pr === 777, "the record holds the PR number");
+      ok(readRecord(m.dir).owed.length === 0, "nothing owed in the record once its link's comment is said");
       ok(readToken(claimsDir(root), m.input.claimId).lease_seconds === WEEK, "the token file's lease is bumped to a week after the PR opens");
       ok(m.seq.filter((s) => s === "renew").length === 2, "two renewals: the day-lease confirm, then the week lease after the PR");
       ok(m.leases.length === 2 && m.leases[0] === DAY && m.leases[1] === WEEK, "step 8 renews with the day lease, step 9 with the week lease");
@@ -659,8 +686,9 @@ export async function selfCheck(): Promise<number> {
       const m = makePublish(root, { comment: false });
       const r = await publish(m.input, m.deps);
       ok(r.published && r.prNumber === 777 && !r.commented, "published but the comment didn't land");
-      ok(r.owed.some((o) => o.kind === "comment") && !r.owed.some((o) => o.kind === "publish"), "only the comment is owed");
-      ok(readRecord(m.dir).pr === 777, "the PR number is still recorded");
+      ok(r.owed.some((o) => o.kind === "comment" && o.about === "pr-link") && !r.owed.some((o) => o.kind === "publish"), "only the comment is owed, as the PR's link");
+      const rec = readRecord(m.dir);
+      ok(rec.pr === 777 && rec.owed.filter((o) => o.kind === "comment" && o.about === "pr-link").length === 1, "the PR number is recorded, with its link's comment owed in the record itself (so a stop before the comment leaves it for step 0)");
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

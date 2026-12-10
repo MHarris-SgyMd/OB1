@@ -1686,7 +1686,6 @@ export const CONTRIB_DIR = join(HERE, "..");
  * the community files must come first.
  */
 export const CONTRIB_SCHEMA_FILES: readonly string[] = [
-  "recipes/adaptive-capture-classification/schema.sql",
   "recipes/brain-health-monitoring/ops-views.sql",
   "recipes/chatgpt-conversation-import/schema.sql",
   "recipes/life-engine/schema.sql",
@@ -2103,9 +2102,12 @@ export function buffersOf(plan: string, node?: RegExp): number {
 }
 
 /**
- * A seeded PRNG for suites that need reproducible random vectors, so the same
- * seed produces the same rows on every machine and in CI. bench-hnsw.ts,
- * test-live.ts and evals/eval-filtered.ts each carried a copy; this is the one.
+ * A seeded PRNG for suites and benches that need reproducible random vectors or
+ * text, so the same seed produces the same rows on every machine and in CI.
+ * bench-hnsw.ts, test-live.ts and evals/eval-filtered.ts each carried a copy;
+ * this is the one. bench-keyword.ts's and bench-trgm.ts's filler and
+ * bench-brains.ts's notes are drawn from it too, where each had a generator of
+ * its own (SMD-4748).
  *
  * mulberry32, in 32-bit integer arithmetic via Math.imul. The copy this
  * replaced was an LCG written as `s * 1103515245` in doubles: the product

@@ -113,7 +113,7 @@ process.env.OB1_AGENT_CACHE_TTL_MS = "0";
 // (DATABASE_URL and MCP_ACCESS_KEYS are set above; LINEAR_API_KEY is
 // db/sync-linear.ts's, never spawned here). A door added tomorrow under
 // another name is the residual this list carries.
-for (const k of ["MCP_ACCESS_KEY", "OPENROUTER_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]) delete process.env[k];
+for (const k of ["MCP_ACCESS_KEY", "OPENROUTER_API_KEY", "SUPABASE_SERVICE_ROLE_KEY"]) delete process.env[k];
 
 const worker = await mcpUnderTest();
 if (!servedByMcpServer()) throw new Error("the server under test is not the MCP server (mcp-server/stack.ts)");

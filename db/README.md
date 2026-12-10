@@ -109,10 +109,20 @@ refused by name, exit 2, before the run reads anything.
 To record a single migration you applied by hand, insert its one
 `schema_migrations` row; `--dry-run` prints the `sha256` to use beside each name.
 
-Fifty-two migrations between 030 and 111 open with a guard that refuses, naming what the file needs
-and `--reapply`, where the ledger records a file the schema lacks. That was the
-state `--baseline` left; their hint still asks "adopted with --baseline?", the
-files being hashed. A new migration does not paste the guard.
+Ninety-eight migrations between 030 and 161 open with a guard that refuses,
+naming what the file needs and `--reapply`, where the ledger records a file
+whose objects the schema lacks: the state `--baseline` left, or a body removed
+from outside the migrations (§5). `db/test-upgrade.ts` holds the refusal for
+each of them from 110 on. Their hint still asks "adopted with --baseline?", the
+files being hashed. A new migration that needs an earlier one's objects
+carries the guard, and its hint names `--reapply` alone:
+
+```sql
+HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
+```
+
+`scripts/check-consistency.ts` check 61 fails a migration numbered after 161
+that names `--baseline` anywhere, a comment included (SMD-4737).
 
 ### 5. Re-applying what the ledger already records
 
@@ -384,7 +394,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 162 SMD-4446).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-4446).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -2146,8 +2156,9 @@ the migration fails each listing on a connection that had already listed
 it restarts: its reads asked for `*`. Since SMD-3302 the brain's own code
 names the columns it reads from a function, table or view (check 41), so a
 statement re-plans to the same result type when a later migration adds a
-column; compat/supabase-sql names the columns it can, at run time, since
-SMD-3329. DDL alone; no row moves; no grant is carried. Refuses by name
+column; the SQL shim named the columns it could, at run time, from
+SMD-3329 until it retired with SMD-3216. DDL alone; no row moves; no grant
+is carried. Refuses by name
 without 016, 025 or 029; a re-apply is a no-op. test-schema [98] (230 rows
 walked in pages of 200 and of 7, ties across page edges, a stale row
 re-judged under the cursor, the partial cursor, 109 re-applied beside it),
@@ -2796,6 +2807,21 @@ alone, so a restatement of the one a racing delete left open is `unchanged`. Nee
 115, 116, 117, 122 and 133, refusing
 by name without any function the writers call; a re-apply is a no-op. test-schema
 [125], test-upgrade [20cc].
+
+Migration 161 tightens two points in 158's `set_work_claim_waiting` (SMD-4716).
+The writer skips a stamp that says what the last one said, but it compared the
+piece a claim waits behind exactly, so the same `maintainer` stamp sent with the
+piece as `pr 1` and then `PR 1` wrote a second row. The two are now compared
+case-folded, as a claim's own piece is everywhere; the row keeps the spelling of
+the stamp that was written. And its `NOT_OPERATOR` answer carries `kind`, as
+140's and 145's do: what the registry classifies the key by its agent id, NULL
+where the call names no agent id or the key is unclassified. The server reads
+that field. It reads the end of the message only from a brain whose writer is
+still 158's, which answers no field. One function redefined on 158's body, its
+signature unchanged; no row is written, and the stamps standing are kept. Its
+header also corrects 158's: the session hook (1.13.0 on) stamps `work` at each
+prompt, not at each turn. Needs 046, 115 and 158; a re-apply is a no-op.
+test-schema [146], test-upgrade [20cx].
 
 Migration 159 adds the review list (SMD-4596's third PR): of the work already
 claimed, what the maintainer should review or merge next. The agenda orders what
@@ -3457,8 +3483,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `crm_persons`, `crm_person_mentions` (schemas/crm-person-tiers) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `readwise_books` (schemas/readwise-books — upstream granted the table nothing; its integration wrote it through Supabase's default privileges) | `SELECT, INSERT, UPDATE, DELETE` |
 | | functions `merge_thought_provenance_metadata(uuid, jsonb)`, `merge_thought_eval_metadata(uuid, jsonb)` (schemas/provenance-chains; SECURITY DEFINER, `REVOKE`d `FROM PUBLIC`) | `EXECUTE` |
-| **recipes** — the six recipe SQL files a brain applies as a schema (tables or views; `CONTRIB_SCHEMA_FILES` in `db/test-support.ts`), applied by hand as each README says (SMD-1810). Upstream granted most of these to `service_role` (adaptive-capture's four to `authenticated`; lint-sweep's views nothing), enabled RLS on most with policies on `auth.uid()`; all cut. No function is `REVOKE`d from PUBLIC (none is SECURITY DEFINER, and there is no PostgREST here to expose one), so EXECUTE stays PUBLIC's and no function row is needed; ob-graph, repo-learning-coach and work-operating-model-activation retired (SMD-2920, SMD-2923). Every id is a `uuid` or text: no sequences. The privileges are upstream's own for its roles | `correction_learnings`, `classification_outcomes`, `capture_thresholds`, `ab_comparisons` (recipes/adaptive-capture-classification — upstream's three privileges to its API role, kept; the recipe deletes nothing) | `SELECT, INSERT, UPDATE` |
-| | views `ops_source_volume_24h`, `ops_recent_thoughts`, `ops_enrichment_gaps`, `ops_type_distribution`, `ops_sensitivity_distribution`, `ops_stalled_entity_queue`, `ops_graph_coverage` (recipes/brain-health-monitoring, its `ops-views.sql`; the last two exist only where entity-extraction is applied, and are skipped until then; the ingestion summary retired with schemas/smart-ingest, SMD-2690) | `SELECT` |
+| **recipes** — the five recipe SQL files a brain applies as a schema (tables or views; `CONTRIB_SCHEMA_FILES` in `db/test-support.ts`), applied by hand as each README says (SMD-1810). Upstream granted most of these to `service_role` (lint-sweep's views nothing), enabled RLS on most with policies on `auth.uid()`; all cut. No function is `REVOKE`d from PUBLIC (none is SECURITY DEFINER, and there is no PostgREST here to expose one), so EXECUTE stays PUBLIC's and no function row is needed; ob-graph, repo-learning-coach and work-operating-model-activation retired (SMD-2920, SMD-2923), and adaptive-capture-classification's four tables went with its move to the adaptive-capture plugin (SMD-3320). Every id is a `uuid` or text: no sequences. The privileges are upstream's own for its roles | views `ops_source_volume_24h`, `ops_recent_thoughts`, `ops_enrichment_gaps`, `ops_type_distribution`, `ops_sensitivity_distribution`, `ops_stalled_entity_queue`, `ops_graph_coverage` (recipes/brain-health-monitoring, its `ops-views.sql`; the last two exist only where entity-extraction is applied, and are skipped until then; the ingestion summary retired with schemas/smart-ingest, SMD-2690) | `SELECT` |
 | | `chatgpt_conversations` (recipes/chatgpt-conversation-import; `user_id` is a plain nullable `uuid` now — upstream's referenced `auth.users`) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `life_engine_habits`, `life_engine_habit_log`, `life_engine_checkins`, `life_engine_briefings`, `life_engine_evolution`, `life_engine_state` (recipes/life-engine) | `SELECT, INSERT, UPDATE, DELETE` |
 | | views `lint_orphans_by_tag`, `lint_over_tagged`, `lint_empty_content`, `lint_very_long`, `lint_low_signal`, `lint_exact_duplicates`, `lint_high_importance_isolated` (recipes/lint-sweep, its `views.sql`; the last two are guarded on `content_fingerprint` and `thought_entities`, both the migrations', so all seven exist on a migrated brain) | `SELECT` |
@@ -7345,7 +7370,7 @@ on the tables is enough. A page is held in memory whole, and the snapshot holds
 back vacuum's horizon for the run's length, as pg_dump's does.
 
 It is the `db/` home of `recipes/brain-backup`'s export (SMD-2144), which
-leaves `compat/supabase-sql` (SMD-3216). It is not the whole brain:
+left the SQL shim, retired with SMD-3216. It is not the whole brain:
 `pg_dump` is (`deploy/README.md`, the `postgres` service row). test-live
 [50] (in the sweep shard) holds the round trip, a companion table present,
 one named absent and a view and a keyless table under companions' names passed
@@ -7454,7 +7479,7 @@ bun backfill-metadata.ts --pass type --apply  # one pass
 `backfill-sensitivity.mjs` (SMD-2139), one script (SMD-3318). Both passes write
 the metadata key through `update_thought`, and `schemas/enhanced-thoughts`'
 column too where a brain has it, for that schema's readers (its search and
-stats functions, the bio worker, ops views). A row's writes are one
+stats functions, ops views). A row's writes are one
 transaction: its keys in one `update_thought` call (one audit event,
 `actor_name` `backfill-metadata`; the row's own actor stamp kept), then its
 columns (a column's write alone records no audit event, as the old scripts' did
@@ -7560,6 +7585,219 @@ database outage waited out, an outage mid-pass waited out on its heartbeat
 read), and the backlog pooled again at every pass — no capture trigger feeds
 the pool. The sleep scheduler runs it as a pass beside consolidation since
 PR 4b-3 (db/sleep.ts). test-live [29] drives it against a stub chat endpoint.
+
+## The bio profile (SMD-3319)
+
+### `bio-profile.ts`
+
+```bash
+bun bio-profile.ts --url postgres://… --name "Sarah Chen" --dry-run   # the profile printed, nothing written
+bun bio-profile.ts --url postgres://… --name "Sarah Chen"             # written: the subject's profile, rewritten in place
+bun bio-profile.ts --url postgres://…                                 # subject "self": every person's notes are sources
+#   --name TEXT (matched in each source's text, and the profile's subject, in any case; else the subject is "self")   --model ID (OB1_BIO_MODEL's, else OB1_METADATA_MODEL's)   --dry-run
+#   exits 0 written, printed (--dry-run), nothing to write from, or the profile tiered restricted and left as it is · 1 nothing written: the egress gate refused every source, the previous profile or one of its sources, a profile is left with no source to rewrite it from, the model failed, the profile changed while the model ran (run again), the text is another thought's, or the write was refused; also 1 when the profile was written but the run failed after it, or the database errors · 2 usage, the URL, the worker key (OB1_WORKER_KEY, which must be in MCP_ACCESS_KEYS), or a sensitivity_tier column the role may not read
+```
+
+`integrations/consolidation-workers/bio`'s stopgap port (SMD-3319, decided
+2026-12-03): the recipe's kinds of source, prompt and profile, on the brain's
+own parts. Moving it to a plugin task once the coordinator has them (SMD-3215
+step 4) is still the plan. One run writes one subject's profile:
+
+- **Sources**, each the newest 20 of its kind that no pass wrote
+  (`metadata.generated_by` unset), naming the subject when `--name` is given:
+  person notes (`metadata.type = 'person_note'`), decisions (the extractor's
+  `type_raw = 'decision'`, or an import's `type = 'decision'`; every one, the
+  recipe's importance gate gone with importance, SMD-3661), and the last 90
+  days' journals (`type_raw` or `type`). A type is matched in any case, leading
+  and trailing spaces trimmed. Newest first, once each, at most 50.
+- **Held back:** a row tiered restricted, by `metadata.sensitivity_tier`, the
+  `schemas/enhanced-thoughts` column where present, and the brain's own
+  sensitivity patterns over its whole text (`db/sensitivity.ts`). Restricted
+  alone, as the recipe held back (the maintainer's call, 2026-12-03): a personal
+  note reaches the model, where `weekly-digest.ts` holds it back.
+- **Left out by the gate:** a row the egress gate refuses, on what the prompt
+  carries of it or on its whole text (a writer's marker anywhere in a thought is
+  the thought's), as lint-sweep's Tier 3 judges its rows. The rest go; with
+  every source refused nothing is sent and the run exits 1. `actor:<the worker
+  key's name>` in `OB1_EGRESS_ALLOW` lets every source and the profile out. A
+  `source:` or `type:` term reads each row's own `metadata.source` and
+  `metadata.type`: the extractor's decisions and journals are typed
+  `observation`, so `type:decision` reaches an import's decisions alone, and a
+  profile the vendored worker wrote has neither.
+- **The previous profile** goes only when the patterns and the gate allow it,
+  and none of the sources it was written from is now restricted, deleted,
+  forgotten or refused by the gate (on its whole text and what a prompt carries
+  of it, as a source is judged): it summarizes them. Its `derived_from` names
+  every source its text carries (a refinement keeps the previous profile's
+  sources beside its own, up to 1,000; past that, the profile is rewritten from
+  the run's sources alone), and a forgotten one is read from
+  `thought_forgotten`'s ledger, since `forget_thought` takes its id out of
+  `derived_from`. Tiered restricted itself (a person's mark, or
+  `backfill-metadata.ts`'s, which rates its own text), it is left as it is:
+  nothing sent or written, exit 0; delete it for a run to write it afresh. Held
+  back as restricted otherwise, the profile is rewritten from the sources alone,
+  which takes the restricted text out of it, and records the forget ledger's
+  rows it left behind (`metadata.forgotten_cleared`, as a rewrite past the cap
+  does too), so they hold it no longer. With no source left to rewrite it from,
+  nothing is written and the run exits 1, saying it still carries what it was
+  written from (delete it, or mark it restricted to keep it). Held back by the
+  egress gate alone, on its own text or a source's, it is kept: nothing is sent
+  and the run exits 1, since a rewrite without it would drop what it holds. A
+  profile the vendored worker wrote names no sources, and is judged on its own
+  tier and text. A ledger this role may not read holds the profile back.
+- **The model**, asked once through `providerCall`: the egress gate judges each
+  source row and the previous profile (kind `profile`, their own metadata, the
+  worker key as `actor`). Under the default deny a row goes only when a term
+  allows it, or the chat endpoint is declared local. The text goes in two
+  envelopes the model is told to treat as data, a closing tag inside them
+  softened. A source's day is the store's date helper's: `undated` for none, a
+  sentinel (`infinity`) whole (SMD-2379).
+- **The profile** is the thought the recipe's discriminator names
+  (`metadata.generated_by = 'consolidation-bio'`, `artifact_type =
+  'biographical_profile'`, `subject` in any case), so a profile the vendored
+  worker wrote is the one rewritten. The write looks the profile up again under
+  a transaction lock on the subject: one written, changed or deleted while the
+  model ran was never judged by this run, so nothing is written and the run
+  exits 1 (run it again), and two runs at once write one profile. A text another
+  thought already holds is refused, rather than captured into that thought. The
+  profile is rewritten through `update_thought`, or captured through
+  `upsert_thought` when there is none. Its fields: `type: person_note`,
+  `source: bio-profile`, `source_type: system_profile`, `derived_from` its
+  sources, trust `agent` (declared on a rewrite too; capped at the worker key's
+  kind, so null with no key or one never classified:
+  `SELECT set_agent_kind('<key name>', 'agent')`), the worker key (or
+  `bio-profile`) as its actor and this script as the door. It carries a vector
+  from the brain's embedder, gated as any capture's; if the gate refuses it, or
+  the embedder fails, the profile is written without one, and the vector mender
+  fills it in once the provider answers and the gate allows it. On a brain with
+  `schemas/enhanced-thoughts`, its `type` column is left to
+  `backfill_thought_types()` and its `source_type` column unset, as every core
+  write leaves them; the vendored worker set them, and `importance`, by a raw
+  write. The database URL is the authority, as for every `db/` script: the
+  worker key names the writer, and a read-scoped one writes too, where the
+  vendored worker took only a dry run from it.
+- **Its record:** the thought's own audit row, a summary on stdout, and, on a
+  brain that has `schemas/entity-extraction`'s `consolidation_log` (the
+  maintainer's call, 2026-12-03), a row there.
+
+test-live [52] drives it against a stub chat and embedding endpoint.
+
+## Imported metadata re-typed (SMD-3319)
+
+### `metadata-norm.ts`
+
+```bash
+bun metadata-norm.ts --url postgres://… --dry-run          # what a run would change, nothing written
+bun metadata-norm.ts --url postgres://…                    # a batch of 20 re-typed
+bun metadata-norm.ts --url … --limit 100 --max-calls 0     # a larger batch, no cap on rows asked
+bun metadata-norm.ts --url … --retry failed,unread         # ask again the rows those marks set aside
+#   --limit N (1–100, 20)   --max-calls N (rows asked a run, each with its retries, 100; 0 for no cap)   --model ID (OB1_METADATA_MODEL's)   --retry MARKS (failed, unread, unsure, held: those marks cleared first, so their rows are asked again; a dry run clears none)   --dry-run
+#   exits 0 a batch done, nothing to classify, or every candidate refused by a policy that has terms set · 1 a row refused by the model (its length, a content filter: marked failed), an answer with no JSON object or no confidence in it (marked unread), a fault every row would meet (a timeout, a body that is no JSON, a 4xx, an empty answer or one the token budget cut off: the run stops there, nothing marked but the row's count of stops), update_thought refusing a write for a reason other than a stale stamp or a deleted row (the run stops there), an empty batch with refused rows stopping the read short of older candidates, or, under deny with no allow term at all, the gate refusing every candidate · 2 usage (an unknown --retry mark among it), the URL or a database that does not answer, a worker key OB1_WORKER_KEY that MCP_ACCESS_KEYS does not list (or that is revoked, or set with MCP_ACCESS_KEYS unset), allow terms no call of this run carries (actor: with no worker key, plugin:) under deny with an endpoint not on this box, or a sensitivity_tier column the role may not read
+```
+
+`integrations/consolidation-workers/metadata-norm`'s stopgap port (SMD-3319,
+decided 2026-12-03), for imported rows that carry `metadata.confidence`. Moving
+it to a plugin task once the coordinator has them (SMD-3215 step 4) is still the
+plan. One run re-types a batch:
+
+- **Candidates**, the newest first: a thought whose `metadata.confidence` is a
+  number below 0.7 (a JSON number, or a string that is one with plain spaces
+  around it), that no pass wrote (`metadata.generated_by` unset), no run
+  reviewed (`metadata.consolidation_reviewed` unset), and the extractor never
+  tagged or tried to (no tags row in `derivations`, no
+  `metadata_extraction_failed`): a captured row's type and topics are
+  `db/retag.ts`'s to mend, and a captured row's own `confidence`, such as the
+  adaptive-capture plugin's 0–10 score, is no import's. A run counts the rows
+  whose confidence is no readable number (the ChatGPT import's words, `firm`,
+  `tentative` and `exploring`) and says so. The recipe asked only for rows typed
+  `reference` or at importance's default of 3; that default matched every row,
+  and with importance gone (SMD-3661) both clauses are dropped, so the type is
+  no condition either.
+- **Held back:** a row tiered restricted, by `metadata.sensitivity_tier` or the
+  `schemas/enhanced-thoughts` column where present, is not read. One the brain's
+  sensitivity patterns rate restricted, over what its prompt carries (its type,
+  its topics and its text) or its whole text, is marked
+  `consolidation_reviewed: "held"`, so a run reads past it; clear the key to
+  have it judged again. Restricted alone, as for `bio-profile.ts` (the
+  maintainer's call, 2026-12-03); the recipe held back no tier.
+- **Left out by the gate:** a row the egress gate refuses, on what its prompt
+  carries or on its whole text (a writer's marker anywhere in a thought, or in
+  its type or topics, is the thought's). It is not marked, since a policy can
+  change. Held and refused rows are read past — a page at a time, until 500
+  candidates are judged held or sendable, or 5,000 are read with the refused —
+  so they never fill the batch; a run that stops reading there says so. With
+  every candidate refused, nothing is sent and the run says so: under deny with
+  no allow term, it names `actor:<the worker key's name>` for
+  `OB1_EGRESS_ALLOW` and offers the endpoint's local knob, to be used only if
+  the endpoint runs on this box, and fails; under deny with terms, or under
+  allow, it says the policy is working as set, and fails only when the batch is
+  empty and the refused rows stop the read short of older candidates. Under
+  deny, with an endpoint not on this box, allow terms over units no call of
+  this run carries (`actor:` with no worker key, `plugin:` always) could let no
+  row out: the run says so and exits 2 before it reads.
+- **The model**, asked once a row through the core's `providerCallPrepared`
+  (kind `retag`, the row's own metadata, the worker key as `actor`), at most
+  `--max-calls` rows a run: the row's type, its topics, a confidence and a
+  reason. The prompt carries the row's type, up to 12 of its topics, each cut to
+  64 characters, and its text cut to 4,000, every cut between characters, the
+  text in an envelope the model is told to treat as data, and offers the core's
+  five types. The call sends a budget of 512 answer tokens, and none with
+  `OB1_METADATA_REASONING=on`. Inside the model's slot, on every attempt,
+  retries included, the row is read and judged again, so one restricted,
+  edited, tagged or deleted since the batch was read is not sent as it was. The
+  answer — JSON, whole, fenced, or in prose; its confidence a number or a
+  numeric string — goes through the core's `canonicalType`, so an alias
+  resolves (`todo` is `task`) and a word outside the five is recorded as
+  `observation`, the word kept as `type_raw`. An answer that opens with a
+  reasoning block is read only after its `</think>`, so a draft inside the
+  block is never the answer; one with no confidence is no answer. An answer
+  read whole is kept even if the budget cut what followed it. Importance is no
+  longer asked. A refusal of the row's own — its length (a 413, or a 400 that
+  says so, vLLM's naming `max_tokens` beside the context included, but not one
+  refusing a parameter as unsupported) or a content filter, on the input or as
+  the answer's finish — marks it `consolidation_reviewed: "failed"` and the run
+  goes on. Every other fault every row would meet — a timeout, a body that is
+  no JSON, a 4xx, a fault still there after its retries (5, 15 and 45 s), an
+  empty answer, one the token budget cut off before an answer was read (a
+  model that reasons wants `OB1_METADATA_REASONING=on`) — stops the run and
+  marks nothing, the rest waiting for the next. Where the answer or a timeout
+  may be the row's own (an empty or cut-off answer, a timeout), the row counts
+  the stop in `metadata.consolidation_stops`; at its third it is marked
+  `"failed"`, so one row stalls the batch three runs at most.
+- **The write**, through `update_thought` with the row's stamp, so a row changed
+  while the model ran (an edit, or another run) is not written; a refusal for
+  any other reason stops the run, since every write would meet it. An answer of
+  confidence above 0.8 that changes something material (another type, or topics
+  where the row had none) writes `metadata.type`, `type_raw` (the answer's word
+  when it is outside the five or an alias, else the row's own word outside the
+  five, else none, clearing an older one), the topics merged (the row's own
+  list kept as it is, items that are no string included, and the answer's new
+  ones, none the row holds in another case, added up to the recipe's 12; topics
+  that are no list are left as they are, and an empty string counts as none),
+  and `consolidation_reviewed`, `consolidation_model`, `consolidation_reason`
+  and `consolidation_confidence`. Every other answer marks the row, so none is
+  asked again and again: `consolidation_reviewed: true` alone when nothing
+  material changes; `"unsure"`, with the confidence and reason, for one of 0.8
+  or less (the recipe left it to be asked again, and a schedule asked the same
+  rows every run); `"unread"` for an answer with no JSON object or no
+  confidence in it. `--retry failed,unread,unsure,held` clears the marks named
+  and the row's count of stops, through `update_thought`, before the run reads,
+  so their rows are asked again. The worker key (or `metadata-norm`) is the
+  actor and this script the door; as for every `db/` script, the database URL
+  is the authority, and a read-scoped worker key writes too, where the vendored
+  worker took only a dry run from it. On a brain that has
+  `schemas/entity-extraction`'s `consolidation_log`, each change also writes a
+  row there, as the recipe's did: the change's shape (the old and new type,
+  `type_raw`, the count of topics added, the confidence), none of the row's
+  text, topics or reason, since `forget_thought` does not reach that table.
+
+On a brain that runs `db/retag.ts`, run one or the other: retag's backlog holds
+every imported row with a type or topics and no tags lineage. A row it reaches
+first is no candidate here; one this script wrote it re-tags, its extractor's
+answer replacing the type and topics, the `consolidation_*` keys staying beside
+it and describing a type the row no longer holds.
+
+test-live [53] drives it against a stub chat endpoint.
 
 ## Extensions
 
@@ -9413,7 +9651,10 @@ Every script reaches its database through `connect.ts` (SMD-2302): `--url`, else
 `DATABASE_URL`, else exit 2 with one refusal (a URL that does not parse is
 refused too, and never printed); one client constructor; and one answer to
 "may this database be reset?". `tier.ts --refresh` and the suites'
-`dropSchema` both ask it, and print why not.
+`dropSchema` both ask it, and print why not. `connect.ts`'s `errorReason`
+(SMD-4749) names the error in `backup.ts`'s, `lint-sweep.ts`'s and
+`backfill-metadata.ts`'s failure lines: a database error's SQLSTATE, else Bun's
+or Node's `ERR_` code, then the message's first line.
 
 The resolver refuses a URL that Bun and libpq would take to different places
 (SMD-2317): a query key other than `sslmode`, `application_name` and `options` (Bun sends

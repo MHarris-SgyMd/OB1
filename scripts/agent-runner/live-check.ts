@@ -17,9 +17,9 @@ import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { handbackComment, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
+import { handbackComment, installFailedOf, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, isFinished, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
+import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
 import type { RunInput, RunResult } from "./run.ts";
 
 const CFG = { team: "SMD", restUrl: "http://127.0.0.1:8010/api" } as unknown as Config;
@@ -29,8 +29,15 @@ const HANDED = "label-handed-back";
 /** The fetch replies claims.ts reads, by the scenario. */
 type FetchScenario = {
   brain?: "stable" | "canary" | "down";
-  claim?: "claimed" | "closed" | "held" | "error";
+  /**
+   * The claim's answer. `held` is WORK_CLAIMED by another key's claim, `held-own` by a claim of the runner's own key,
+   * `held-mixed` by both; `held-nobody` names no holder, `held-blank` only entries that can't be read, and
+   * `held-own-blank` another key's claim beside an entry marked the runner's own that names no one.
+   */
+  claim?: "claimed" | "closed" | "held" | "held-own" | "held-mixed" | "held-nobody" | "held-blank" | "held-own-blank" | "error";
   release?: "released" | "unattributed" | "error" | "closed-meanwhile";
+  /** Run when a release reaches the brain, before its answer reaches the runner (cut 3b-3b review pass 4: the record write after it failing). */
+  onRelease?: () => void;
   /** The renewal before a publish (cut 3b-2b), answered for publish.ts's real sequence; the week's renewal after it is always clean. */
   renew?: "clean" | "taken-over" | "refused";
 };
@@ -55,13 +62,22 @@ function stubFetch(s: FetchScenario, seq: string[] = []): { fetch: Fetch; calls:
       return resp(403, { code: "FORBIDDEN", message: "no" });
     }
     if (url.includes("/release") && method === "POST") {
+      s.onRelease?.();
       if (s.release === "error") throw new Error("ETIMEDOUT");
       if (s.release === "unattributed") return resp(503, { code: "CLAIM_UNATTRIBUTED", retryable: true, message: "retry shortly" });
       if (s.release === "closed-meanwhile") return resp(200, { outcome: "already_released", claim: { id: "claim-1", issue: "SMD-9", piece: null, holder: "board-sync", holderKind: "operator", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t", releasedAt: "t", releasedBy: "board-sync", releasedByKind: "operator", releaseReason: "SMD-9 closed: Done", state: "released" }, message: "already released" });
       return resp(200, { outcome: "released", claim: null, message: "released" });
     }
     if (url.endsWith("/v1/claims") && method === "POST") {
-      if (s.claim === "held") return resp(409, { code: "WORK_CLAIMED", heldBy: [{ id: "c0", holder: "someone-else", holderKind: "agent", ownKey: false, expiresAt: "t" }], message: "held" });
+      const otherKey = { id: "c0", holder: "someone-else", holderKind: "agent", ownKey: false, expiresAt: "t" };
+      const ownKey = { id: "c1", holder: "agent-runner", holderKind: "agent", ownKey: true, expiresAt: "t" };
+      const held = (heldBy?: unknown[]): Response => resp(409, { code: "WORK_CLAIMED", ...(heldBy ? { heldBy } : {}), message: "held" });
+      if (s.claim === "held") return held([otherKey]);
+      if (s.claim === "held-own") return held([ownKey]);
+      if (s.claim === "held-mixed") return held([otherKey, ownKey]);
+      if (s.claim === "held-nobody") return held();
+      if (s.claim === "held-blank") return held([null, "x", {}]);
+      if (s.claim === "held-own-blank") return held([otherKey, { ownKey: true }]);
       if (s.claim === "error") return resp(500, { message: "boom" });
       const claim = { id: "claim-1", issue: "SMD-9", piece: null, holder: "agent-runner", holderKind: "agent", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t2", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live" };
       return resp(200, { claim, token: `wc_${"a".repeat(64)}`, ...(s.claim === "closed" ? { ticketClosed: { status: "Done", statusType: "completed" } } : {}) });
@@ -123,7 +139,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [] } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0 } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -305,13 +321,29 @@ export async function selfCheck(): Promise<number> {
       ok(!existsSync(tokenPath(dir)) && m.gqlCalls.length === 0, "no token written, no Linear move");
     });
 
-    await section("the work is held by another claim: stop, nothing moved", async () => {
+    await section("the work is held by another claim: stop, nothing moved, and whose claim was in the way said", async () => {
       const dir = join(root, "held");
       const seen = { claimId: undefined as string | null | undefined };
       const m = makeInput(dir, { brain: "stable", claim: "held" }, {}, null, seen);
       const r = await liveRun(m.input);
       ok(r.stage === "claim" && !r.ran && r.claimId === null, "it stopped at the claim");
       ok(seen.claimId === undefined && m.gqlCalls.length === 0 && !existsSync(tokenPath(dir)), "run() not called, no move, no token");
+      ok(r.claimBlock === "other-key", "it says another key's claim was in the way, so the tick goes on to its next candidate (cut 3c-2a)");
+      // The claim refused other ways, each in a directory of its own: own-key first, then none.
+      const notClaimed = (claim: NonNullable<FetchScenario["claim"]>, dirName: string = claim) => liveRun(makeInput(join(root, dirName), { brain: "stable", claim }, {}, null, { claimId: undefined }).input);
+      const own = await notClaimed("held-own");
+      ok(own.stage === "claim" && own.claimBlock === "own-key", "a claim of the runner's own key in the way is said as its own: an orphan step 0 missed, for a person");
+      const mixed = await notClaimed("held-mixed");
+      ok(mixed.claimBlock === "own-key", "another key's claim and one of its own: its own, for a person (review pass 1)");
+      const ownBlank = await notClaimed("held-own-blank");
+      ok(ownBlank.claimBlock === "own-key", "an entry the brain marks the runner's own, though it names no one, is its own: never skipped as another key's (review pass 3)");
+      const failed = await notClaimed("error", "claim-error");
+      ok(failed.stage === "claim" && failed.claimBlock === "none", "a claim that failed with no claim in the way says none");
+      const nobody = await notClaimed("held-nobody");
+      ok(nobody.stage === "claim" && nobody.claimBlock === "none", "a refusal naming no holder it can read says none: whose it is can't be told (review pass 1)");
+      const blank = await notClaimed("held-blank");
+      ok(blank.stage === "claim" && blank.claimBlock === "none", "and so does one whose entries can't be read (null, a string, an empty object) (review pass 2)");
+      ok(blank.detail === "not claimed: held by another claim", "its words name no empty holders: held by another claim (review pass 3)");
     });
 
     await section("a closed ticket: claimed then released at once, never run", async () => {
@@ -470,8 +502,30 @@ export async function selfCheck(): Promise<number> {
       m.input.deps.run = async () => run;
       const r = await liveRun(m.input);
       const rec = readRecord(run.dir);
-      ok(!m.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && isFinished(rec) && rec.notes.some((n) => n.includes("already been ended")) && !existsSync(tokenPath(dir)) && !r.handedBack, "the brain had released the claim when its ticket closed mid-run: no move back, relabel or comment, the record finished and saying why");
+      ok(!m.gqlCalls.some((g) => (g.query.includes("issueUpdate") && (g.variables.input as { stateId?: string })?.stateId === "st-bl") || g.query.includes("commentCreate")) && isFinished(rec) && rec.notes.some((n) => n.includes("already been ended")) && !existsSync(tokenPath(dir)) && !r.handedBack && rec.claimEnd === "ended", "the brain had released the claim when its ticket closed mid-run: no move back, relabel or comment, the record finished and saying why (claimEnd)");
+      const relDir = join(root, "released-says");
+      const relM = makeInput(relDir, { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+      const relRun = runOf("released-says-run", "work-failure");
+      relM.input.deps.run = async () => relRun;
+      await liveRun(relM.input);
+      ok(readRecord(relRun.dir).claimEnd === "released" && !existsSync(tokenPath(relDir)), "a release that lands: the record says so (claimEnd), and the token is deleted");
       if (process.getuid?.() !== 0) {
+        // The record write that says the claim had ended fails: the token is kept for step 0, which then releases again
+        // and finds it ended, rather than reading a token gone as its own release landing (cut 3b-3b review pass 4).
+        const roDir = join(root, "ended-ro");
+        const ro = makeInput(roDir, { brain: "stable", claim: "claimed", release: "closed-meanwhile", onRelease: () => chmodSync(roRun.dir, 0o500) }, {}, null, { claimId: undefined });
+        const roRun = runOf("ended-ro-run", "work-failure");
+        ro.input.deps.run = async () => roRun;
+        await liveRun(ro.input);
+        chmodSync(roRun.dir, 0o700);
+        ok(existsSync(tokenPath(roDir)) && readRecord(roRun.dir).owed.some((o) => o.kind === "release"), "an ended release whose record write fails: the token kept, the release still owed in the record");
+        const relRoDir = join(root, "released-ro");
+        const relRo = makeInput(relRoDir, { brain: "stable", claim: "claimed", release: "released", onRelease: () => chmodSync(relRoRun.dir, 0o500) }, {}, null, { claimId: undefined });
+        const relRoRun = runOf("released-ro-run", "work-failure");
+        relRo.input.deps.run = async () => relRoRun;
+        await liveRun(relRo.input);
+        chmodSync(relRoRun.dir, 0o700);
+        ok(existsSync(tokenPath(relRoDir)) && readRecord(relRoRun.dir).owed.some((o) => o.kind === "release"), "a release that lands, its record write failing: the token kept too, its release still owed for step 0");
         const mark = publishing("mark-fails", { published: true, pushed: true, prNumber: 5, prUrl: "https://github.com/o/r/pull/5", step: "done", reason: "ok" });
         chmodSync(mark.run.dir, 0o500);
         await liveRun(mark.input);
@@ -540,6 +594,24 @@ export async function selfCheck(): Promise<number> {
       const p = publishing("owed-comment", { published: true, pushed: true, prNumber: 78, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t" }], reason: "published draft PR #78" });
       const r = await liveRun(p.input);
       ok(r.stage === "published" && r.owed.some((o) => o.startsWith("comment:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "comment"), "the comment is owed in the result and the record, for step 0");
+      ok(readRecord(p.run.dir).pr === 78, "the PR's number is in the record though the publish's own write of it didn't land: step 0 won't find the PR again and owe its link twice");
+      // publish.ts owes the link's comment in the record itself, with the PR's number (cut 3b-3b review pass 1): not twice.
+      const q = publishing("owed-link-once", { published: true, pushed: true, prNumber: 79, prUrl: "u", commented: false, step: "done", owed: [{ kind: "comment", why: "comment the PR link on SMD-9: down", at: "t", about: "pr-link" }], reason: "published draft PR #79" });
+      const inner = q.input.deps.publish!.publish!;
+      q.input.deps.publish!.publish = async (input, deps) => {
+        updateRecord(input.dir, (rec) => { rec.pr = 79; rec.owed.push({ kind: "comment", why: "comment the PR link on SMD-9", at: "t0", about: "pr-link" }); });
+        return inner(input, deps);
+      };
+      await liveRun(q.input);
+      ok(readRecord(q.run.dir).owed.filter((o) => o.kind === "comment" && o.about === "pr-link").length === 1, "a link's comment publish owed in the record is owed once, not again from its result");
+      const said = publishing("link-said", { published: true, pushed: true, prNumber: 80, prUrl: "u", commented: true, step: "done", reason: "published draft PR #80" });
+      const inner2 = said.input.deps.publish!.publish!;
+      said.input.deps.publish!.publish = async (input, deps) => {
+        updateRecord(input.dir, (rec) => { rec.pr = 80; rec.owed.push({ kind: "comment", why: "comment the PR link on SMD-9", at: "t0", about: "pr-link" }); });
+        return inner2(input, deps);
+      };
+      await liveRun(said.input);
+      ok(!readRecord(said.run.dir).owed.some((o) => o.kind === "comment" && o.about === "pr-link"), "a link publish said, its removal from the record not landed: not owed again");
     });
 
     await section("a failed In Progress move tells the check before publishing that the ticket's state is unknown (cut 3b-2b)", async () => {
@@ -632,6 +704,7 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(p.input);
       const ips = updates(p.gqlCalls).filter((u) => u.stateId === "st-ip").length;
       ok(r.stage === "published" && ips === 2 && r.owed.some((o) => o.startsWith("move:")) && readRecord(p.run.dir).owed.some((o) => o.kind === "move" && o.to === "In Progress"), "the move is tried twice, then owed in the result and the record");
+      ok(readRecord(p.run.dir).publishMoved === true, "its record says the move was made or owed, so step 0 doesn't owe it again (cut 3b-3c review pass 3)");
       const fine = publishing("ip-once", { published: true, pushed: true, prNumber: 81, prUrl: "u", commented: true, step: "done", reason: "ok" });
       await liveRun(fine.input);
       ok(updates(fine.gqlCalls).filter((u) => u.stateId === "st-ip").length === 1 && readRecord(fine.run.dir).owed.length === 0, "a move that landed is not tried again");
@@ -654,15 +727,70 @@ export async function selfCheck(): Promise<number> {
       ok(rec.pushed === "yes", "and the record says the branch reached GitHub");
     });
 
-    await section("an owed publish is handed back too, until cut 3b-3 retries it, and nothing is left owed for it (cut 3b-2b)", async () => {
-      const p = publishing("owed", { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" });
+    await section("an owed publish is left owed for step 0, its claim held, its record keeping what a retry needs (cut 3b-3c)", async () => {
+      const OWED_PUSH: Partial<PublishResult> = { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" };
+      const p = publishing("owed", OWED_PUSH);
+      p.input.deps.stepZero = true;
       const r = await liveRun(p.input);
-      ok(r.outcome === "work-failure" && r.handedBack && commentBody(p.gqlCalls).includes("the push didn't complete") && commentBody(p.gqlCalls).includes("until the runner retries publishes"), "handed back, saying the push couldn't be done now and why the ticket comes back");
-      ok(!r.owed.some((o) => o.startsWith("publish")) && !readRecord(p.run.dir).owed.some((o) => o.kind === "publish"), "no publish is left owed: the ticket is a person's now");
-      ok(commentBody(p.gqlCalls).includes("may have reached this repo") && releaseBody(p.fetchCalls).includes("may have reached GitHub") && readRecord(p.run.dir).pushed === "maybe" && readRecord(p.run.dir).stop?.unsent === false && commentBody(p.gqlCalls).includes("the ticket can be run again only once the branch is deleted"), "a push that didn't finish may have landed: the comment, the release and the record say so (its stop not unsent), and the comment that only deleting the branch lets the ticket run again");
+      const rec = readRecord(p.run.dir);
+      ok(r.stage === "owed" && r.outcome === null && r.released === "held" && existsSync(tokenPath(p.dir)) && r.owed.some((o) => o.startsWith("publish")), "left owed: no outcome, its claim held, its token kept");
+      ok(r.detail.includes("for step 0 to retry") && !r.detail.includes("comes back to a person"), "its detail says it is left for step 0, not that it comes back to a person");
+      ok(!p.gqlCalls.some((g) => (g.query.includes("issueUpdate") && ((g.variables.input as { stateId?: string; labelIds?: string[] })?.stateId === "st-bl" || (g.variables.input as { labelIds?: string[] })?.labelIds !== undefined)) || g.query.includes("commentCreate")) && !p.fetchCalls.some((c) => c.url.includes("/release")), "nothing handed back: no release, no move to Backlog or relabel, no comment");
+      ok(rec.outcome === null && rec.step === "publish" && rec.owed.some((o) => o.kind === "publish") && rec.pushed === "maybe" && rec.stop?.step === "push" && rec.stop.final === false && rec.stop.unsent === false, "its record owes the publish, says where it stopped, and that the push may have landed");
+      ok(rec.publishTries === 1 && rec.publishInput?.title === "t" && rec.publishInput.leftIn === "In Progress" && rec.publishInput.leaseSeconds === 86400 && existsSync(prBodyFile(p.run.dir)) && readFileSync(prBodyFile(p.run.dir), "utf8").includes("SMD-9"), "with what a retry needs: the brief's text, where the move left the ticket, the lease, one try counted, and the PR body kept beside it");
       const u = publishing("unsent", { step: "push", unsent: true, owed: [{ kind: "publish", why: "the push failed: no token", at: "t" }], reason: "the push failed: no token" });
-      const ru = await liveRun(u.input);
-      ok(ru.outcome === "work-failure" && commentBody(u.gqlCalls).includes("the push couldn't start, so nothing reached GitHub") && commentBody(u.gqlCalls).includes("it was not pushed") && !commentBody(u.gqlCalls).includes("may have reached") && !releaseBody(u.fetchCalls).includes("may have reached") && readRecord(u.run.dir).pushed === undefined && readRecord(u.run.dir).stop?.unsent === true, "a push that stopped before it ran (no token) reached nothing: the comment says it was not pushed, neither it nor the release says it may have, and its record holds no push and says unsent");
+      u.input.deps.stepZero = true;
+      await liveRun(u.input);
+      ok(readRecord(u.run.dir).pushed === undefined && readRecord(u.run.dir).stop?.unsent === true, "a push that stopped before it ran: owed, its record holding no push and saying unsent");
+      const pc = publishing("owed-piece", OWED_PUSH);
+      pc.input.deps.stepZero = true;
+      pc.input.piece = "PR 2";
+      await liveRun(pc.input);
+      ok(readRecord(pc.run.dir).publishInput?.piece === "PR 2", "the claim's piece kept for a retry");
+      const pre = publishing("owed-precheck", { step: "precheck", owed: [{ kind: "publish", why: "the check threw", at: "t" }], reason: "the check threw" });
+      pre.input.deps.stepZero = true;
+      await liveRun(pre.input);
+      ok(readRecord(pre.run.dir).publishTries === 0 && typeof readRecord(pre.run.dir).publishStalledSince === "string" && readRecord(pre.run.dir).publishStalledLast === readRecord(pre.run.dir).publishStalledSince, "a try stopped at its check: uncounted, its stall's start and last kept (review passes 4, 5)");
+      const ren = publishing("owed-renew", { step: "renew", owed: [{ kind: "publish", why: "renew before publishing: the registry can't attribute the key yet", at: "t" }], reason: "renew" });
+      ren.input.deps.stepZero = true;
+      await liveRun(ren.input);
+      ok(readRecord(ren.run.dir).publishTries === 0 && typeof readRecord(ren.run.dir).publishStalledSince === "string", "a try whose renewal didn't land: uncounted too, its stall started (review pass 5)");
+      const fo = publishing("final-owing", { ...OWED_PUSH, handToPerson: true });
+      fo.input.deps.stepZero = true;
+      const fr = await liveRun(fo.input);
+      ok(fr.stage !== "owed" && fr.outcome === "work-failure" && fr.handedBack, "a final stop is handed back, though its result owes a publish too");
+      const nb = publishing("body-unwritable", OWED_PUSH);
+      nb.input.deps.stepZero = true;
+      mkdirSync(prBodyFile(nb.run.dir));
+      const nr = await liveRun(nb.input);
+      ok(nb.pubSeen.input === null && nr.stage !== "owed" && nr.handedBack && nr.outcome === "work-failure" && commentBody(nb.gqlCalls).includes("the publish stopped on an error in the runner") && !commentBody(nb.gqlCalls).includes("not asked to publish"), "a PR body that can't be kept: nothing goes to GitHub, handed back as the runner's own error");
+      if (process.getuid?.() !== 0) {
+        const ro = publishing("owed-unwritable", OWED_PUSH);
+        ro.input.deps.stepZero = true;
+        const realPublish = ro.input.deps.publish!.publish!;
+        ro.input.deps.publish!.publish = async (i, dd) => {
+          const res = await realPublish(i, dd);
+          chmodSync(ro.run.dir, 0o500);
+          return res;
+        };
+        const rr = await liveRun(ro.input);
+        chmodSync(ro.run.dir, 0o700);
+        ok(rr.stage !== "owed" && !readRecord(ro.run.dir).owed.some((o) => o.kind === "publish"), "an owed publish whose record can't be written then isn't said owed: it goes to the hand-back");
+      }
+    });
+
+    await section("until step 0 runs (no `stepZero`), an owed publish is handed back as before (cut 3b-3c review pass 1)", async () => {
+      const p = publishing("owed-no-step-zero", { step: "push", owed: [{ kind: "publish", why: "the push failed: 503", at: "t" }], reason: "the push failed: 503" });
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
+      ok(r.stage === "ran" && r.outcome === "work-failure" && r.handedBack && !existsSync(tokenPath(p.dir)) && rec.outcome === "work-failure" && !rec.owed.some((o) => o.kind === "publish") && commentBody(p.gqlCalls).includes("may have reached GitHub"), "handed back as a work failure, released, the comment saying the push may have reached GitHub");
+      ok(commentBody(p.gqlCalls).includes("it couldn't be done now") && !commentBody(p.gqlCalls).includes("tries") && !releaseBody(p.fetchCalls).includes("tries"), "its comment and release say it couldn't be done now, never that the runner's tries ran out after one (review pass 2)");
+    });
+
+    await section("a publish stopped in a way no retry mends is handed back, in the runner's words (cut 3b-2b)", async () => {
+      const p = publishing("final-push", { step: "push", handToPerson: true, reason: "the push was refused: not a fast-forward" });
+      const r = await liveRun(p.input);
+      ok(r.outcome === "work-failure" && r.handedBack && commentBody(p.gqlCalls).includes("the push was refused") && !readRecord(p.run.dir).owed.some((o) => o.kind === "publish"), "handed back, saying the push was refused, no publish owed");
     });
 
     await section("a branch pushed with no draft PR: the comment and the release say it was pushed (cut 3b-2b)", async () => {
@@ -742,6 +870,16 @@ export async function selfCheck(): Promise<number> {
       await liveRun(e.input);
       const re = readRecord(er.dir);
       ok(re.owed.some((o) => o.kind === "move" && o.to === "Backlog") && !re.owed.some((o) => o.kind === "label"), "an env hand-back owes its move to Backlog alone, its label kept");
+      // A run ended by its install carries it on the live result, for the tick's count (SMD-4973); another env failure doesn't.
+      const ie = makeInput(join(root, "env-install"), { brain: "stable", claim: "claimed", release: "released" }, {}, "env-failure", { claimId: undefined });
+      const ir = runOf("env-install-run", "env-failure");
+      ir.record.packages = { ok: false, installed: ["scripts"], failed: "db" };
+      ie.input.deps.run = async () => ir;
+      const il = await liveRun(ie.input);
+      const oe = makeInput(join(root, "env-other"), { brain: "stable", claim: "claimed", release: "released" }, {}, "env-failure", { claimId: undefined });
+      oe.input.deps.run = async () => runOf("env-other-run", "env-failure");
+      const ol = await liveRun(oe.input);
+      ok(il.stage === "ran" && il.installFailed === "the install of the base's packages stopped at db" && ol.stage === "ran" && ol.installFailed === undefined, "the live result names a failed install, and only that");
       const h = publishing("over-write-owed", { handToPerson: true, acted: true, step: "precheck", reason: "pre-publish check failed" }, { updateFail: "all" });
       await liveRun(h.input);
       const ch = commentBody(h.gqlCalls);
@@ -786,12 +924,38 @@ export async function selfCheck(): Promise<number> {
       bounded.record.step = "review";
       bounded.record.gate = null;
       bounded.record.bound = "file";
-      bounded.record.notes = ["the worker's branch is over the runner's bounds (a file over 1000000 bytes in a commit): commit abc adds or changes a file over 1000000 bytes: secret-plan.txt (2000000 bytes)"];
+      bounded.record.notes = ["the worker's branch is over the runner's bounds (a file over 1000000 bytes in a commit: new at that path, pushed over from the base's size, grown more than 262144 bytes past it, at a path that may not be UTF-8, or not a regular file): commit abc adds or changes a file over 1000000 bytes beyond the base's: secret-plan.txt (2000000 bytes, and no regular file over 1000000 bytes at that path on the base)"];
       const boundedBody = handbackComment(bounded);
-      ok(boundedBody.includes("Bounds: the worker's branch was over the runner's bounds — a file over 1000000 bytes in a commit.") && !boundedBody.includes("secret-plan"), "a run ended over the bounds names which, in the runner's words, and no file name");
+      ok(boundedBody.includes("Bounds: the worker's branch was over the runner's bounds — a file over 1000000 bytes in a commit: new at that path, pushed over from the base's size, grown more than 262144 bytes past it, at a path that may not be UTF-8, or not a regular file.") && !boundedBody.includes("secret-plan"), "a run ended over the bounds names which, in the runner's words, and no file name");
+      const named = fakeResult("work-failure", kept);
+      named.record.step = "review";
+      named.record.gate = null;
+      named.record.bound = "names";
+      ok(handbackComment(named).includes("Bounds: the worker's branch was over the runner's bounds — two paths in a commit that read as one name (a byte that isn't UTF-8)."), "the twin-path bound (SMD-4967) is named in the runner's words too");
       const odd = fakeResult("work-failure", kept);
       (odd.record as { bound?: unknown }).bound = "toString";
       ok(handbackComment(odd).includes("over the runner's bounds — see the record"), "a bound the runner doesn't know (a record edited by hand) reads as see the record");
+      // The base's packages (SMD-4973): the directories, in the runner's words, and never Bun's output from the note.
+      const installedRun = fakeResult(null, kept);
+      installedRun.record.packages = { ok: true, installed: ["scripts", "deploy/auth"], failed: null };
+      ok(handbackComment(installedRun).includes("Packages: installed in `scripts`, `deploy/auth`, from the base's lockfiles."), "a run says which directories it installed");
+      const failedInstall = fakeResult("env-failure");
+      failedInstall.record.step = "prepare";
+      failedInstall.record.gate = null;
+      failedInstall.record.sessions = [];
+      failedInstall.record.packages = { ok: false, installed: ["scripts"], failed: "db" };
+      failedInstall.record.notes = ["prepare failed: the install in db exited 1: error: lockfile had changes, but lockfile is frozen"];
+      const failedBody = handbackComment(failedInstall);
+      ok(failedBody.includes("Packages: the install stopped at `db` (it failed, or the prepare phase's time ran out), after `scripts`; the run's record says why.") && !failedBody.includes("lockfile had changes"), "a failed install names where it stopped and what came before, and not Bun's words");
+      ok(failedBody.includes("The base's packages couldn't be installed before the work started; the label is kept") && !failedBody.includes("did not answer"), "the closing sentence says the install failed, not that a step didn't answer");
+      const unread = fakeResult("env-failure");
+      unread.record.packages = { ok: false, installed: [], failed: null };
+      ok(handbackComment(unread).includes("Packages: the runner couldn't tell which directories to install, or refused one; the run's record says why."), "a failure before any install says so");
+      const before = fakeResult("env-failure");
+      ok(!handbackComment(before).includes("Packages:") && handbackComment(before).includes("An environment step did not answer"), "a run that never reached the install says nothing of packages");
+      // What the tick counts toward the kill switch (SMD-4973): a run ended by its install alone.
+      ok(installFailedOf(failedInstall) === "the install of the base's packages stopped at db" && installFailedOf(unread)?.startsWith("the base's packages couldn't be installed") === true, "a run ended by its install says where it stopped, or that it couldn't start, for the tick to count");
+      ok(installFailedOf(before) === undefined && installFailedOf(installedRun) === undefined && installFailedOf(fakeResult("work-failure")) === undefined, "a run that never reached the install, one whose install finished, and a work failure are not counted");
       return Promise.resolve();
     });
 

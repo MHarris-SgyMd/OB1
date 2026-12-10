@@ -36,10 +36,12 @@ function loadEnv() {
   };
 }
 
+/** Why the retired extraction flags do nothing, or stop the run (SMD-3319). */
+const EXTRACTION_GONE = "the entity-extraction phase is gone — its worker retired (SMD-3319); the brain's own extract pass writes entities";
+
 function defaultArgs() {
   return {
     outDir: DEFAULT_OUT_DIR,
-    extractLimit: 25,
     edgeLimit: 50,
     edgeMinSupport: 2,
     edgeMaxCostUsd: 2.0,
@@ -54,12 +56,10 @@ function defaultArgs() {
     bestEffort: false,
     mirrorSupersedes: false,
     semanticExpand: false,
-    skipExtraction: false,
     skipEdges: false,
     skipEntityWiki: false,
     skipTopicWiki: false,
     skipGmailWiki: false,
-    requireExtraction: false,
     topics: [],
     scopes: [],
   };
@@ -77,16 +77,13 @@ function parseArgs(argv) {
     else if (current === "--semantic-expand") args.semanticExpand = true;
     else if (current === "--gmail") args.gmail = true;
     else if (current === "--re-evaluate") args.reEvaluate = true;
-    else if (current === "--skip-extraction") args.skipExtraction = true;
     else if (current === "--skip-edges") args.skipEdges = true;
     else if (current === "--skip-entity-wiki") args.skipEntityWiki = true;
     else if (current === "--skip-topic-wiki") args.skipTopicWiki = true;
     else if (current === "--skip-gmail-wiki") args.skipGmailWiki = true;
-    else if (current === "--require-extraction") args.requireExtraction = true;
     else if (current === "--topic") args.topics.push(next());
     else if (current === "--scope") args.scopes.push(next());
     else if (current === "--out-dir") args.outDir = path.resolve(REPO_ROOT, next());
-    else if (current === "--extract-limit") args.extractLimit = Number(next()) || args.extractLimit;
     else if (current === "--edge-limit") args.edgeLimit = Number(next()) || args.edgeLimit;
     else if (current === "--edge-min-support") args.edgeMinSupport = Number(next()) || args.edgeMinSupport;
     else if (current === "--edge-max-cost-usd") args.edgeMaxCostUsd = Number(next()) || args.edgeMaxCostUsd;
@@ -96,7 +93,15 @@ function parseArgs(argv) {
     else if (current === "--entity-batch-min-linked") args.entityBatchMinLinked = Number(next()) || args.entityBatchMinLinked;
     else if (current === "--entity-output-mode") args.entityOutputMode = next();
     else if (current === "--gmail-limit") args.gmailLimit = Number(next()) || 0;
-    else throw new Error(`Unknown flag: ${current}`);
+    // The entity-extraction phase triggered the vendored worker, retired with SMD-3319: the brain's own extract pass
+    // (db/extract-entities.ts, run by sleep) writes the core's entities. A schedule that skipped the phase, or bounded
+    // it, asks for what now always happens, so it runs on with a warning; one that required it cannot be served.
+    else if (current === "--skip-extraction" || current === "--extract-limit") {
+      if (current === "--extract-limit") next();
+      console.warn(`[wiki-compiler] ${current} ignored: ${EXTRACTION_GONE}`);
+    } else if (current === "--require-extraction") {
+      throw new Error(`${current}: ${EXTRACTION_GONE}`);
+    } else throw new Error(`Unknown flag: ${current}`);
   }
   if (!args.skipTopicWiki && args.topics.length === 0) {
     args.topics.push("autobiography");
@@ -112,11 +117,10 @@ Usage:
 
 Core behavior:
   Runs the compiled wiki pipeline in phases:
-  1. Trigger entity extraction worker (optional remote step)
-  2. Classify typed reasoning edges into thought_edges
-  3. Batch-generate entity wiki pages
-  4. Generate topic wiki pages (defaults to autobiography)
-  5. Optionally synthesize Gmail thread wiki pages
+  1. Classify typed reasoning edges into thought_edges
+  2. Batch-generate entity wiki pages
+  3. Generate topic wiki pages (defaults to autobiography)
+  4. Optionally synthesize Gmail thread wiki pages
 
 Flags:
   --dry-run                    Preview where supported; skip writes when possible
@@ -129,15 +133,10 @@ Flags:
   --re-evaluate                Re-check already-processed Gmail threads
 
 Phase toggles:
-  --skip-extraction            Do not trigger the entity extraction worker
   --skip-edges                 Do not run typed-edge classification
   --skip-entity-wiki           Do not batch-generate entity pages
   --skip-topic-wiki            Do not run topic synthesis
   --skip-gmail-wiki            Skip Gmail wiki synthesis even if --gmail is set
-  --require-extraction         Fail instead of warn if extraction worker credentials are missing
-
-Entity extraction:
-  --extract-limit <N>          Queue items to process (default: 25)
 
 Typed edges:
   --edge-limit <N>             Candidate thought pairs (default: 50)
@@ -156,8 +155,6 @@ Entity wiki:
 Environment:
   OPEN_BRAIN_URL
   OPEN_BRAIN_SERVICE_KEY
-  ENTITY_EXTRACTION_WORKER_URL (the entity-extraction-worker server's address; unset, the trigger is skipped)
-  ENTITY_EXTRACTION_MCP_ACCESS_KEY or MCP_ACCESS_KEY (for worker trigger)
   LLM_API_KEY / LLM_MODEL / related vars used by the underlying recipes
 `);
 }
@@ -194,51 +191,10 @@ function spawnNode(scriptPath, scriptArgs, envOverrides = {}) {
   });
 }
 
-async function triggerEntityExtraction(args, env) {
-  // The worker's own address, never derived from another URL: the `${OPEN_BRAIN_URL}/functions/v1/…` fallback was
-  // upstream's Edge Function path, and in Daemonic Brain the worker is a server of its own
-  // (SMD-2110).
-  const workerUrl = String(env.ENTITY_EXTRACTION_WORKER_URL || "").trim() || null;
-  if (workerUrl && !/^https?:\/\//i.test(workerUrl)) {
-    throw new Error("ENTITY_EXTRACTION_WORKER_URL must be an http(s) URL — the entity-extraction-worker server's address.");
-  }
-  const accessKey = env.ENTITY_EXTRACTION_MCP_ACCESS_KEY || env.MCP_ACCESS_KEY || null;
-  if (!workerUrl || !accessKey) {
-    const missing = [];
-    if (!workerUrl) missing.push("ENTITY_EXTRACTION_WORKER_URL");
-    if (!accessKey) missing.push("ENTITY_EXTRACTION_MCP_ACCESS_KEY or MCP_ACCESS_KEY");
-    const message = `Skipping entity extraction trigger; missing ${missing.join(" and ")}.`;
-    if (args.requireExtraction) throw new Error(message);
-    console.warn(`[wiki-compiler] ${message}`);
-    return { skipped: true, reason: message };
-  }
-
-  const url = new URL(workerUrl);
-  url.searchParams.set("limit", String(args.extractLimit));
-  if (args.dryRun) url.searchParams.set("dry_run", "true");
-
-  console.log(`[wiki-compiler] triggering entity extraction worker: ${url.toString().replace(/\/\/[^/@]*@/, "//…@")}`); // userinfo, if any, redacted
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "x-brain-key": accessKey },
-  });
-  const bodyText = await response.text();
-  let payload = null;
-  try {
-    payload = bodyText ? JSON.parse(bodyText) : null;
-  } catch {
-    payload = { raw: bodyText };
-  }
-  if (!response.ok) {
-    throw new Error(`Entity extraction worker ${response.status}: ${bodyText.slice(0, 500)}`);
-  }
-  return payload;
-}
-
 function startManifest(args) {
   return {
     recipe: "wiki-compiler",
-    version: "1.0.0",
+    version: "1.1.0",
     started_at: new Date().toISOString(),
     repo_root: REPO_ROOT,
     out_dir: args.outDir,
@@ -288,7 +244,6 @@ async function main() {
 
   ensureScriptsExist();
 
-  const env = loadEnv();
   const entityOutDir = path.join(args.outDir, "entities");
   const topicOutDir = path.join(args.outDir, "topics");
   ensureDir(args.outDir);
@@ -300,15 +255,6 @@ async function main() {
   console.log(`[wiki-compiler] repo=${REPO_ROOT}`);
   console.log(`[wiki-compiler] out=${args.outDir}`);
   console.log(`[wiki-compiler] topics=${args.topics.join(", ") || "(none)"}`);
-
-  if (!args.skipExtraction) {
-    await runStep(
-      manifest,
-      "entity-extraction",
-      () => triggerEntityExtraction(args, env),
-      args.bestEffort,
-    );
-  }
 
   if (!args.skipEdges) {
     const edgeArgs = [

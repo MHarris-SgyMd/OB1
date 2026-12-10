@@ -1102,7 +1102,7 @@ network of its own, `postgres-port`, for its loopback port, and
 | `orchestration-runner` (`--profile orchestration`) | `orchestration-runner:8090` on `egress`, which n8n's import templates dial with `OB1_RUNNER_KEY`; it dials `postgres:5432` on `data` as its own role, `ob1_orchestration_runner`, and the model provider, and for a live-API emitter the hosts its pipeline names. Its emitters dial nothing (SMD-2289) | Nothing | Nothing |
 | `lgtm` (`--profile observability`) | `lgtm.ob1.internal` on the `mesh` network: the MCP server and the REST core send their OTLP to `:4318` there, and with `compose.grafana-public.yaml` the proxy dials its Grafana at `:3000` for `/grafana`. On the internal `telemetry` network its collector scrapes `pg-exporter` every 30 s. Its Prometheus, Tempo, Loki and Pyroscope listen on its own loopback. It dials nothing else by itself — a data source its admin adds reaches any name on `mesh` or `telemetry` ("The observability profile" below) — and shares no network with Postgres or the model providers | Nothing by default. `compose.grafana-port.yaml` publishes its Grafana on `${GRAFANA_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}`, an origin of its own; `compose.grafana-public.yaml` routes `/grafana` on the proxy's port | Grafana's own sign-in, anonymous access off: through a TLS proxy to the loopback port (`GRAFANA_ORIGIN` its https origin), or at `/grafana` with `compose.grafana-public.yaml`, which shares the stack's origin ("The observability profile" below) |
 | `pg-exporter` (`--profile observability`) | `pg-exporter.ob1.internal:9187` on the internal `telemetry` network, where lgtm's collector scrapes it at `/cgi-bin/metrics`, the one path that answers; nothing on `data` reaches that port, and the exporter itself listens on the container's loopback (SMD-3023). It dials `postgres:5432` on `data` as `ob1_monitor` (a member of `pg_monitor` alone). It shares no network with the model providers or the mesh | Nothing | Nothing |
-| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
+| `auth` (`--profile auth`) | `auth.ob1.internal:3000` on the `mesh` network, which the proxy dials for `/auth` and the discovery paths ("One origin" below), and the MCP server for its `/healthz` probe (SMD-2382); its admin listener, `auth.ob1.internal:3001`, which the operator GUI's page of grants dials and no proxy rule routes to (SMD-3307 PR 3), and which the MCP server is to ask of ended grants (SMD-4493; nothing asks it yet); it dials client metadata documents outward on `auth-egress`, its own, through its fetch guard. It shares no network with Postgres, Ollama, Jev, n8n or the workers, and holds no Postgres credential | Nothing of its own: `/auth` and the discovery paths on the proxy's port. `compose exec auth …` for the backup below | Through the proxy, as the server |
 
 A canary stood beside this
 stack (`deploy/canary.sh`, "A canary beside the stack" below) is this file
@@ -1257,9 +1257,9 @@ first start marks lost any job the old server left running (door
 carried to `index.ts`, reaches no server now: no header carries it to the REST
 core (`rest-client/README.md`), and `/mcp` has refused it since PR 5b. Mint
 its client a new key (`keygen.ts`) and drop the old one from
-`MCP_ACCESS_KEYS`. `canary.sh up` removes a canary's old `server` container
-itself. **Rolling back** to a release from before it is the old
-`compose.yaml`, which builds and runs `server` again.
+`MCP_ACCESS_KEYS`. `canary.sh down` removes a canary's old `server` container
+(its `--remove-orphans`). **Rolling back** to a release from before it is
+the old `compose.yaml`, which builds and runs `server` again.
 
 **Upgrading a stack from before SMD-2583's forwarder** is one plain `compose
 up -d` (with its `-f` files and profiles): compose recreates the proxy without
@@ -1817,6 +1817,8 @@ bun scripts/podman-forwarding.ts clean --dry-run              # what clean would
 bun scripts/podman-forwarding.ts clean                        # writes inside the machine
 bun scripts/podman-forwarding.ts before-up                    # what a launcher runs before its up
 bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
+bun scripts/podman-forwarding.ts probe --project open-brain \
+  --image open-brain-server --reach host.containers.internal:11434 --port 8000  # what the stack sees
 ```
 
 - **`check`** lists each outward bridge network (of the compose project
@@ -1867,6 +1869,36 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
   so too where it finds no network on the machine carrying NAME, the stack
   being on another engine than that machine's: it says so and writes
   nothing.
+- **`probe --project NAME`** is what the stack itself would see, beside the
+  read: a network can read as forwarding and still not carry a packet. With
+  `--image IMAGE --reach HOST:PORT`, a throwaway container on each outward
+  network of the project, from an image the machine already holds (the
+  stack's own server image, which has `bun`), opens one connection to
+  HOST:PORT. A connection that opens reaches. One refused at once passes
+  too, so a provider that is down fails no probe: a network that forwards
+  nothing gives no answer at all, not a refusal. Five seconds with no
+  answer says the network does not reach. bun 1.4.3 gives a connection with
+  no route the code of a refusal, so at a refusal the container reads its
+  own route table: where that holds no route to the address the network was
+  not probed, since a sound network can be made with no default route. A
+  name the container could not look up says nothing of the network either:
+  that probe was not made. HOST is one outside the container: `localhost`
+  and the 127 addresses are refused. With
+  `--port N`, this host asks `127.0.0.1:N` for a byte, three times at most:
+  a port that takes the connection and sends nothing back in seven seconds
+  is what a published port gives where its network forwards nothing (seven:
+  past either five-second deadline of `deploy/forwarder.ts`, and short of
+  the ten at which a podman machine gives a connection up). Each of the two
+  is made whatever became of the other. Exit 1 where a network does not
+  reach or the port is silent; exit 2 where a probe could not be made and
+  none failed (the image is not there, a name did not resolve, nothing
+  listens on the port yet).
+  The script writes nothing: each container is removed as it ends, and the
+  engine makes and removes what a run needs (the bridge of a network not
+  yet up, and its file). `after-up` takes the same options and probes once
+  a check has read the stack's networks forwarding: a probe that fails is
+  its exit 3 too, and one that could not be made is said and is no stop.
+  Where its check had nothing to read, it makes no probe.
 - **Who runs them:** `deploy/canary.sh up` (through `deploy/forwarding.sh`)
   and the eval kit's `--up`, where their engine is podman's: podman itself,
   under its own name or as a `docker` that lists podman's machines (a link
@@ -1876,7 +1908,14 @@ bun scripts/podman-forwarding.ts after-up --project open-brain  # and after it
   canary's answer, which would give up after minutes. A transient failure of
   the machine at the check after the clean also stops a canary whose network
   was mended, and the lines above the stop say which it was. A first check
-  that was not made is said, and that wait is what holds. Neither launcher can
+  that was not made is said, and that wait is what holds. Both hand
+  `after-up` a probe: the stack's server image, the host, and the stack's
+  published port. `canary.sh` reaches for the host as its REST core dials
+  it: the provider's own port where the provider is on the host, a port
+  nothing listens on where it is elsewhere, since a provider out on the
+  internet is no measure of the network. The eval kit reaches for
+  `host.docker.internal:11434`, as its own env file is first written. A
+  probe that fails stops the run as the check does. Neither launcher can
   name a machine: where podman's default one is stopped and another runs, each
   run says so and makes no check. A stack brought up by hand, stable's
   included, has the two run by hand.
@@ -1893,7 +1932,10 @@ killed for giving no answer in two minutes; a machine that stops after the
 write; a machine podman calls starting that is not up yet; the default
 machine stopped while another runs (name the one to read). A network list
 the script cannot place is refused: exit 2 too, as are a usage error and a
-fault of the script's own.
+fault of the script's own. One exception: the probe `after-up` makes once
+its check has passed. Podman or the machine failing there, or a fault of
+the script's own, is a probe not made, which is said and is no stop. And
+the verb `probe` asks its port of this host whatever became of the machine.
 
 ## Using smoke.sh against a real deployment
 
@@ -1965,8 +2007,8 @@ value that fails its rule is `?`, and a key with nothing to say is left out:
 | `tool` | the tool an MCP tool call names, a REST route runs or a mirror mirrors (the job routes' is `job_status`), from the manifest (`tools.ts`); a batch names none |
 | `agent` | the configured name of the key that authenticated — never the key; the single legacy `MCP_ACCESS_KEY` is named `MCP_ACCESS_KEY` |
 | `status` | the HTTP status (an MCP tool call is a 200 whatever the tool said). At the MCP endpoint, 0 when the client left before there was an answer — during the key check, the registry's answer, the body read or the transport's parse — and 408 when it was gone before the route ran; on an `abandoned` line from anywhere else, the status of the answer no one received (a REST body read the client cut off is the 500 it became), or 0 when the stop came before any answer |
-| `outcome` | on every request's line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500 — or its refusal is the brain's own embedding provider failing, `EMBEDDING_PROVIDER_ERROR`, SMD-2892); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED`, `STORE_UNAVAILABLE` or `EMBEDDING_PROVIDER_ERROR`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok` (but a listen refused at a bound, on a server that holds listen streams, is `refused` with its code, though it too is a 200, or the 202 of a notification). A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
-| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which), or at a bound on listen streams, `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL` (on a server that holds them: none yet, SMD-4347); the REST core's from its 4xx or 5xx answer |
+| `outcome` | on every request's line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500 — or its refusal is the brain's own embedding provider failing, `EMBEDDING_PROVIDER_ERROR`, SMD-2892); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED`, `STORE_UNAVAILABLE` or `EMBEDDING_PROVIDER_ERROR`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok` (but a listen refused at a bound or for its grant, on a server that holds listen streams, is `refused` with its code, though it too is a 200, or the 202 of a notification). A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
+| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which), or at a bound on listen streams, `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL`, or for a listen under a grant that has ended, `LISTEN_GRANT_ENDED` (each on a server that holds them: none yet, SMD-4347); the REST core's from its 4xx or 5xx answer |
 | `ms` | milliseconds from arrival to the line: a stream (an MCP answer, either server's job stream) to its end, including the time a slow reader takes to drain it; any other answer to its handing over, before its body is sent. A listen stream a server holds open is written at its opening: its `ms` is the time to open it, it has no `bytes`, and its end's line has `held_ms` (below) |
 | `bytes` | the bytes of a stream that ran to its end — an MCP answer's, either server's job stream's — the server's own keepalive frames apart (the MCP SDK transport's, every 15 s of a long call, are in the stream it writes, and counted) |
 | `trace` | the W3C trace id of the request's span (below): its own, or with `OB1_OTEL_TRUST_TRACEPARENT=1` — or at the REST core, for a request its forwarder carried — an incoming `traceparent`'s, continued — and with no collector set, a trusted incoming `traceparent`'s alone, so a line can still be found beside a trusted proxy's; absent otherwise. 32 hex digits, checked like any value |
@@ -2306,7 +2348,8 @@ A server that holds listen streams (the MCP server, once SMD-4347's last PR
 turns them on; none does yet) says how many are open, in two places (SMD-4458).
 A server that holds none sends no such series and has no such field. A stream
 is open from the answer that holds it until its connection ends, the server
-stops, or the server ends it because its caller no longer stands (below).
+stops, the server ends it because its caller no longer stands, or an operator
+orders its caller's streams ended (both below).
 Whether its client still reads it is not asked. A client that is frozen keeps
 its place. A client that has vanished keeps it until whatever faces it gives
 up on it: a quarter of an hour where that was a Linux kernel or a podman
@@ -2359,6 +2402,9 @@ Each of these lines is also a log record where log records are sent:
 answered again; under no span. Its body is the line as `message` and what it
 says as fields: `door`, `event` (`listen_pass`), `state`, and, by the state,
 `cause`, `requests` and `unanswered`, or `after_s`, or `streams`, or `error`.
+The two lines of an operator's orders unread (below) are such records too:
+`state` is `orders_unread`, with `cause`, `requests` and `unread`, and
+`orders_read`, at `INFO`, with `after_s`.
 Loki carries no label for a record's name, so the body's
 `"event":"listen_pass"` is what finds one. On the container's own stderr a
 line is lost when the container is recreated.
@@ -2410,6 +2456,116 @@ digest for, as a REST core from before SMD-4493 gives none, is never asked of:
 one line says so while any is held (`listen pass: N listen streams held for a
 caller …`). Each of these lines is a log record too, as the outage's own two
 are.
+
+An operator can order one caller's streams ended (SMD-4493), on a server
+that holds streams, which none does yet: the lever short of restarting `mcp`,
+for streams whose clients are gone. It is the REST core's
+`end_listen_streams`, a tool and `POST /v1/listen-streams/orders`, for a key
+classified `operator` alone, with the caller's whole name as `listen` shows it
+on keyed `/health` (below) and a reason; `server-portable/README.md` has the
+operation whole.
+
+In short, with a caller at its bound and its clients gone: read the caller's
+name under `listen` on keyed `/health`, and call the tool with the operator's
+key, from an MCP client that holds it or by hand:
+
+```bash
+curl -s -H "x-brain-key: $KEY" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"end_listen_streams","arguments":{"name":"<the name under listen>","reason":"<why>"}}}' \
+  http://127.0.0.1:${SERVER_PORT:-8000}/mcp
+```
+
+Within about a minute `mcp` writes a `listen_end` line whose `end` is
+`ordered` for each stream it ended, and the caller's count under `listen`
+falls. If nothing has happened two minutes on: hold the name against `listen`,
+letter for letter; look in `mcp`'s log for a `listen pass:` line; and the
+restart is the other lever. What follows is each of those at length.
+
+The order is a row in the database. The MCP server reads it on the same
+once-a-minute asking, and ends the streams held under that name that were
+opened before the order, whatever key each was opened under: a minute at most,
+and that pass's requests. A caller whose streams are all held under no digest,
+as a REST core from before SMD-4493 gives none, is not asked of, and no order
+reaches it. Each stream the order ends is sent a closing frame, its place
+comes back, and its end is `ordered` (below). That end is the one record that
+an order was applied: the operation's answer says the order was made, not what
+it ended, and an order for a name that holds no stream ends none. A stream the
+caller opens after the order is kept, a clock set back aside (below). The
+order keeps no caller out: a client that is still there opens its stream again
+at once, one of its reopens in the hour, and to keep a caller out its key is
+revoked.
+
+What an order costs: the caller's live streams go with the dead, and each live
+client opens its stream again, one of the five reopens in an hour after which
+Claude Code's documentation has it wait about six hours for a new list of
+tools, its calls going on meanwhile (below). So a second order on one name is
+refused for 20 minutes, which holds a name to four in any hour. Any key
+classified `operator` can give the order against any caller, whose name every
+key that may call `brain_info` reads on keyed `/health`; a default install's
+one key is the coding client's and is of that kind (`CLAUDE.md`, "Keys", has
+the steps that give sessions a key of the agent's kind).
+
+Each order is applied once. The server remembers the order it last applied to
+a name, and places an order in time by its age as the database read it,
+counted back from when the pass asked. That is no later than it was made, so a
+stream opened after an order is not ended by it. One opened in the moment
+before it, less than the pass's request took, can be missed, and the order is
+then spent: the next may be made once the 20 minutes have passed, and the
+restart is the other lever. The machine's clock set back around an order, or
+set either way while a pass is asking, can misplace the order by up to what
+it was set: a stream opened after the order is ended, or one opened before
+it is missed (`docs/mcp-listen-streams.md`, decision 4, "Why
+that clock", has each case). An order made before `mcp` last started ends
+nothing: every stream that server holds was opened after it. A caller that no
+longer stands and is ordered too has the streams under its key ended as
+`revoked`, and any other under its name as `ordered`.
+
+An order reaches `mcp` only on a pass that is answered. While the REST core
+does not say which callers stand (above), no order is applied, and the lever
+is the restart again. Where an answer says that and does not give the
+orders, a revoked caller's streams are ended all the same, no order is
+applied from that answer, and the server writes one line as that begins:
+
+```
+listen pass: the REST core said which callers stand and not which an operator has ordered ended, in N of the pass's M requests (<cause>): an order ends no listen stream meanwhile, and is applied by the first pass that reads it
+```
+
+and one as it ends, `listen pass: an operator's orders are read again, N s
+after an answer first gave none`. The cause is one of:
+
+| `<cause>` | What it is, and what to do |
+| -- | -- |
+| `the REST core could not read them` | `api` could not read the orders, and its own log has a line for it (`callers/standing: an operator's orders to end listen streams could not be read (…)`): the database away for that read, the orders' table held by a lock, or migration 160 not applied |
+| `its answer says nothing of them, …` | `api` is a release from before the orders: upgrade it with `mcp` |
+| `an order that is not of the route's shape` | Not the stack's own answer to this server: something between `mcp` and `api`, or the two of different releases |
+
+Both lines are log records, as the pass's others are. No metric and no alert
+reads them, and keyed `/health` does not say them: an order that has ended
+nothing two minutes on is looked for in `mcp`'s log. The cause named is the
+first one met, and is not said again if it changes. With no stream held
+nothing is asked for the orders' sake, where through an outage the server goes
+on asking. A time of orders unread is over, with no line, at a pass that has
+no caller to ask of: no stream held, or only streams held under no digest. The
+first line is written again if a caller is asked of again and the orders are
+still not given. So the second line, where there is one, counts a time through
+which a caller was asked of at every pass.
+
+An order that was read and ended nothing writes nothing at all: no `ordered`
+end, and neither of the two lines. The name is taken as given, so a name
+mistyped, or one that holds no stream opened before the order, reads the same
+in the log as an order made a moment ago. `listen` on keyed `/health` has
+each name whole, to hold the order's against.
+
+No operation lists the orders. They are read in the database:
+
+```bash
+podman compose -f deploy/compose.yaml exec postgres psql -U postgres openbrain -c "SELECT id, name, ordered_by, ordered_at FROM listen_stream_orders ORDER BY ordered_at DESC LIMIT 5"
+```
+
+An `ordered` end whose name and time fit no row there (a line's `agent` is
+the name's first 64 characters) is not the stack's own doing: whatever
+answers `mcp` in `api`'s place, at its `OB1_REST_URL`, can end streams by
+name, as it could already by saying `revoked` of a caller.
 
 As a metric, `ob1.mcp.listen_streams`: the total, with no label of its own, an
 up-down counter, `ob1_mcp_listen_streams` in the profile's Prometheus (measured
@@ -2466,10 +2622,12 @@ told nothing, its answer a 202. The server's bound is asked first, so a caller
 at its own bound on a full server is `LISTEN_SERVER_FULL`. `listen` is what to
 read the line against, as it is when asked, not as it was at the refusal. No
 setting changes the bounds. A place comes back when a client closes its
-stream, its connection ends, or the server ends the stream of a caller that
-no longer stands, and not before: a caller at its bound has that many streams
-open, or left open. Restarting `mcp` ends every stream, and is no lever
-to pull twice. What a client does when its stream ends is its own: Claude Code
+stream, its connection ends, or the server ends the stream, of a caller
+that no longer stands, under an operator's order or of a grant that has
+ended, and not before: a
+caller at its bound has that many streams open, or left open. Restarting
+`mcp` ends every stream, and is no lever to pull twice. What a client
+does when its stream ends is its own: Claude Code
 asks again 6, 8 and 12 seconds on and then stops asking (measured, SMD-4347),
 its documentation says five reopens in an hour make it wait about six hours,
 and no other client has been measured. Of what the documentation says,
@@ -2477,6 +2635,18 @@ measured against a probe (SMD-4493): with its stream ended every 15 seconds,
 and in another session every 20, Claude Code opened a stream again five
 times, and after the sixth end made no attempt in the 75 and the 90 seconds
 watched. The six hours were not watched.
+
+A listen refused for its grant is a line whose `outcome` is `refused` and
+whose `code` is `LISTEN_GRANT_ENDED` (SMD-4493): its caller came by an OAuth
+token, and the grant that token was issued under has ended at the
+authorization server. A request's client was told so in a JSON-RPC error,
+with the code a refused key has (-32001), and to sign in again; a
+notification's was told nothing, its answer a 202. The grant is asked before
+either bound, so a listen refused for it keeps no place, and its line's code
+is the same at a bound. The refusal is of the listen alone: the same token's
+calls are served until the token lapses. No listen is refused so yet:
+no server holds a stream, and nothing yet asks the authorization server
+which grants have ended.
 
 On a server that holds listen streams, a stream's end writes a line of its own
 (SMD-4459), where the request lines go:
@@ -2505,8 +2675,10 @@ from the stream's opening to its end. `end` says how it ended.
 | `stop` | The server's stop closed it, or was about to: a stream still open as the stop's drain ends is the stop's, though its client may leave in the moment before it is closed. The line is written as the stop's drain ends, before its flush, so that a collector has it; the stream itself is closed after that flush where the drain finished. So `held_ms` is short of the real close by the flush: milliseconds as a rule, and up to 5 s where a collector is slow to answer |
 | `server` | The server ended it itself: a listen that asks for nothing this server sends is acknowledged and closed at once |
 | `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking. No stream is ended so yet: no server holds one |
+| `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. This end is the one record that an order was applied. No stream is ended so yet: no server holds one |
+| `grant_ended` | The server ended it because the grant its caller's token was issued under has ended at the authorization server (SMD-4493): a stream opened under an OAuth token keeps the grant that token names, for as long as it is held. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands: its calls are served until its token lapses, and a sign-in again is a new grant. A listen it asks for under a token of the ended grant is refused, `LISTEN_GRANT_ENDED`. No stream is ended so yet: no server holds one, and nothing yet asks the authorization server which grants have ended |
 
-None of the four says a failure by itself, and none is in the alert for
+None of the six says a failure by itself, and none is in the alert for
 failed requests ("Alerts" below): a `client` end is a client done and a
 connection dropped alike, and what follows it tells which.
 
@@ -2551,10 +2723,13 @@ count for that name climbing, then a `LISTEN_CALLER_FULL` for each further
 ask. With a relay that hid a client's leaving from the server altogether, a
 caller reached its bound of 32 in 22 s (SMD-4459's third review); a close
 and a kill were hidden by none of a podman machine's port relay, the stack's
-forwarder, its proxy and a quick tunnel, each tried once. The one lever is
-restarting `mcp`, which ends every stream: each session's client is left to
-open its stream again, one of its reopens in the hour, and it is no lever to
-pull twice (above).
+forwarder, its proxy and a quick tunnel, each tried once. There are two
+levers. An operator's order ends that one caller's streams, the live with the
+dead (above), and is refused a second time on that name for 20 minutes; it
+needs the REST core, its registry and its database answering, and a pass that
+is answered. Restarting `mcp` ends every stream and needs none of them: each
+session's client is left to open its stream again, one of its reopens in the
+hour, and it is no lever to pull twice (above).
 
 A client that has stopped asking (above) leaves a `client` end with no
 `subscriptions/listen` line after it under its name, where its key has one
@@ -2569,7 +2744,21 @@ A caller whose streams the server ended (SMD-4493) leaves another picture: a
 `revoked` end for each stream; then, if its client asks again, listen lines
 whose `outcome` is `refused`, three at most from Claude Code and none after;
 and its other requests refused the same way. A caller refused by mistake
-reads the same, and has no stream until its session restarts.
+reads the same, and has no stream until its session restarts. A caller an
+operator ordered ended leaves an `ordered` end for each stream it had opened
+before the order; then, where its client is still there, an `ok` listen line
+as it opens its stream again; and its other requests go on as they were. A
+caller whose grant ended is to leave a `grant_ended` end for each stream
+opened under that grant; then, if its client asks again under a token of it,
+listen lines whose `outcome` is `refused` and whose `code` is
+`LISTEN_GRANT_ENDED`; and its other requests served until that token lapses.
+Refused a listen at a bound, in the same shape, Claude Code asked three times
+and no more (measured once, `../docs/mcp-client-refresh.md`): by that, the
+way back to a stream is a sign-in again and then a new session. Neither line
+names the grant. Which grant ended, and how, is in the authorization server's
+log, by the grant's id and its client's ("Authorization server", below): the
+end's time and the caller's name are what join the two. None of that is met
+yet.
 
 A stop writes a `stop` line for each stream that was open, in the log of the
 container that stopped; its own two lines count them too, as it began ("N
@@ -4173,27 +4362,36 @@ in-place migration would keep as the canary's. `--no-refresh` is still
 accepted: it keeps, as a plain `up` does, and is refused on a canary with no
 database to keep (no volume, changing nothing; or one whose database holds
 no relations), where a plain `up` would stand one up. Either form
-builds its images while the canary serves, then stops its writers before its
-Postgres is touched, its servers and its coordinator, and removes any
-container of the services the coordinator replaced (SMD-3476). Once the smoke
-has passed it recreates the coordinator on the new build, running the passes
-its env file's `OB1_PASSES` names (the canary's own, never stable's), board-sync
-as step 5 below says; a `sleep` or `workers` pass with no `OB1_WORKER_KEY` in
-the file is held, and `up` says so and exits 1. The first `up` after the
-coordinator came writes into the file the passes its old running containers
-ran, where it names none. A run that fails after the stop says what it left
-stopped and how to go on. A running writer of another profile (the import
-runner, the database monitor) is refused before anything changes: stop it
-first.
+builds its images while the canary serves, then, before its Postgres is
+touched, stops its writers: its servers and its coordinator (SMD-3476). Once
+the smoke has passed it recreates the coordinator on the new build, running
+the passes its env file's `OB1_PASSES` names (the canary's own, never
+stable's), board-sync as step 5 below says; a `sleep` or `workers` pass with
+no `OB1_WORKER_KEY` in the file is held, and `up` says so and exits 1. A run
+that fails after the stop says what it left stopped and how to go on. A
+running writer of another profile (the import runner, the database monitor)
+is refused before anything changes: stop it first.
 
 The canary is `compose.yaml` again under the project `<stable>-canary` (SMD-2873):
 `open-brain-canary` beside the default stable, `ob1b-canary` beside a brain whose
 env file names `COMPOSE_PROJECT_NAME=ob1b`. Stable's project is the one its env
 file names, as compose reads it, unless `--stable-project` names another.
 `canary.sh names` prints stable's project, the canary's, the connector and the
-canary's env file, and changes nothing. The read sees `COMPOSE_PROJECT_NAME`
-(the env file's, or the shell's, which wins); a stable brought up with `-p`, or
-with a `COMPOSE_FILE` overlay carrying a `name:` of its own, needs
+canary's env file, and changes nothing. A read compose fails is refused
+without compose's words, which can quote a value of the file, a password among
+them (SMD-3033): the refusal names the `compose --env-file … config --quiet`
+command that shows them in your own terminal, as `tier.sh`'s does. So does
+`up`'s read of the canary's configuration, and so does `down`, which first
+renders the canary's `compose.yaml`, so a value in the file that compose
+cannot use (a `POSTGRES_SHM_SIZE`, an `OB1_STOP_GRACE`) is refused without
+being quoted. Such a file is refused even where compose would still have gone
+down, falling back to the project the file names. That fallback ignores `-p`,
+so `down` also names the canary's project in its own shell, which compose
+takes over the file's, and the fallback lands on the canary. The read of
+stable's project sees
+`COMPOSE_PROJECT_NAME` (the env file's, or the shell's, which wins); a stable
+brought up with `-p`, or with a `COMPOSE_FILE` overlay carrying a `name:` of
+its own, needs
 `--stable-project`. A canary stood beside such a stable before SMD-2873 is
 `open-brain-canary`, whatever `--stable-project` said: take it down first with
 `--stable-project open-brain down`, since the next `up` stands `<stable>-canary`
@@ -4341,8 +4539,8 @@ on it needs `--port`.
 Its networks are its own project's: it joins none of stable's, so it cannot
 reach stable's database, stable's servers, or a service a compose profile
 runs there, and no name inside it resolves to stable. The refresh runs one
-half on each project's database network (SMD-2875), stable's read off its
-Postgres container: `data`, or `default` for a stable from before SMD-2583.
+half on each project's database network (SMD-2875): stable's `data`
+(SMD-2583), which its Postgres container must be on.
 Stable's half takes stable's password from stable's env file, and the
 canary's half the canary's from the canary's (`tier.sh --from-env-file`);
 neither holds the other's. With no profiles the canary advertises no OAuth.
@@ -4402,8 +4600,8 @@ stable is redeployed:
      stamped `canary` or `working`, or carries a
      refresh's mark (`canary`, `working`): that is a copy, not the record.
      A mark of `stable` or `off`, an operator's protection, is not one;
-   - stable's Postgres is on neither `<stable>_data` nor `<stable>_default`,
-     where the refresh would reach it (SMD-2583);
+   - stable's Postgres is not on `<stable>_data`, where the refresh would
+     reach it (SMD-2583);
    - the canary's env file, when it has one, holds no `POSTGRES_PASSWORD` of
      its own, or one built from the shell or spanning lines, or holds
      stable's database password anywhere (above), or names a project other
@@ -4517,8 +4715,9 @@ stable is redeployed:
 own networks. It
 deregisters the connector only when `claude` has it at user scope and at a
 URL of the canary's: one of its ports on loopback (`127.0.0.1`,
-`localhost`), with any path and any `?key=`. A connector at stable's own
-`/mcp`, or at `/canary/mcp` on stable's origin, is never the canary's. An
+`localhost`), with any path and any `?key=`. A connector on stable's port
+at `127.0.0.1` or `localhost`, whatever its path (stable's own `/mcp`, or
+`/canary/mcp`), is never the canary's, and `down` names it as stable's. An
 `up` that moves the canary to another port without `--connect` leaves the
 connector where it was, and says how to move it: that old port is no longer
 the canary's from the next run, so remove the connector first, then
@@ -4527,9 +4726,8 @@ One at the root of the canary's port, the URL from before `/mcp`, is one
 the canary no longer answers since v2.0.0, when the root became the proxy's
 404 (SMD-2532); `up` says so, and `--connect` moves it to `/mcp`.
 The canary's ports are `--port`, its env file's `SERVER_PORT`, and the one
-its forwarder publishes (its proxy's before SMD-2583), read from the
-container running or stopped (a reboot can leave it stopped: "After a
-reboot" above).
+its forwarder publishes, read from the container running or stopped (a
+reboot can leave it stopped: "After a reboot" above).
 `claude mcp get` shows the
 entry that wins for the current directory, so a local entry by the name
 hides a user one behind it. One by that name anywhere else, or in local or
@@ -4550,8 +4748,10 @@ On every PR, the deploy-stack-brains CI job runs `canary.sh` beside its stack, i
 two steps. The first is every refusal above, each with exit 2 and nothing
 started, stamped or registered: no port, a canary file naming stable's port,
 stable's port given, an empty `--port`, a `--stable-project` no project
-could be named, and a connector left at `/canary/mcp` among them. The second
-is the canary's life, in four `up`s:
+could be named, a stable env file compose cannot read and a canary one at
+`down` (the value compose's error would quote printed nowhere), and a connector
+left at `/canary/mcp` among them. The second is the canary's life, in four
+`up`s:
 - `up --port 8011 --connect` over a stable carrying the protective mark
   `stable`. The canary must answer at `127.0.0.1:8011/mcp` with tier
   `canary` and OAuth not configured, its env file must hold its own port,
@@ -4700,9 +4900,9 @@ canary, the trees and the dumps, and exits 2:
 - **The canary is `canary.sh`'s.** Its project comes from `canary.sh names`.
   `--runtime` is handed on, and so are `--stable-project` and
   `--canary-env-file`, for a canary stood up with them. Its containers are
-  found by the two labels `canary.sh` filters on, a stopped one too and never
-  a one-off `compose run`. Of a container's environment the script prints
-  the commit stamp alone.
+  found by `deploy/lib.sh`'s `containers_of`: a stopped one too, and never a
+  one-off `compose run`. Of a container's environment the script prints the
+  commit stamp alone.
 - **One upgrade at a time.** `canary.sh up` holds no lock: two sessions that
   upgrade one canary at once are not kept apart by this script either, past
   the second read of the stamp in step 5.
@@ -5228,10 +5428,83 @@ the confidential `gui` client, code and PKCE with a refresh token, with
 `OB1_AUTH_SECRET_GUI` (SMD-3307, `dashboard/README.md`), and lists and
 revokes grants on its page of grants through the server's admin listener:
 port 3001 on the mesh, which no proxy rule routes to, taking the `gui`
-client's credentials alone (`auth/admin.ts`). The
+client's credentials and no other's for the page's two routes
+(`auth/admin.ts`). The listener has one more route, which takes the MCP
+server's credentials instead: the question of ended grants, below. The
 MCP server sends clients to it (SMD-2382): at the public origin, while
 this server answers its probe on the mesh, it serves the protected-resource
 document and answers a keyless `/mcp` with the 401 challenge naming it.
+
+Each access token the authorization server issues for an MCP server under a
+grant names that grant in a claim, `ob1_grant`: a digest of the grant's id,
+the same in a first token and in each refreshed one (SMD-4493,
+`auth/layout.ts`). A token for a REST core carries none. No setting governs
+the claim. It is there once `auth` is rebuilt ("Upgrades", below), and a
+token issued before that names no grant for its ten minutes. The MCP server
+reads the claim, and keeps it with a listen stream opened under the token, so
+that the grant's end can end the stream. A stream opened under a token that
+names no grant names none for as long as it is held, and no grant's end
+reaches it: `end_listen_streams` ends it, by its caller's name. An order made
+within ten minutes of `auth`'s rebuild can be answered by a stream opened
+again under such a token, and a second order on that name is refused for 20
+minutes. Nothing tells an operator yet that such a stream is held. The MCP
+server is to end such a stream itself once its token has lapsed, where it
+has traded a token that names a grant since the stream was opened: against
+an `auth` that is not rebuilt it ends none. That is not built (SMD-4493).
+Nothing yet asks which grants have ended, so no stream
+is ended for its grant (`../docs/mcp-listen-streams.md`, decision 5).
+
+The server keeps a list of ended grants in its store, each under that digest
+(SMD-4493, `auth/store.ts`). Four things end a grant, and it is listed for
+each:
+- you revoke it on the GUI's page of grants;
+- its client signs out of it, which is the client revoking its refresh token;
+- the server ends it for a refresh token used twice;
+- the server ends it for an authorization code used twice.
+
+A grant stays listed 30 days. A signed-out grant is listed 600 s after its
+sign-out, when the last access token issued under it has lapsed, and the
+others at once. Each end is one line in the server's log, naming the grant's id,
+its client and the digest:
+
+```text
+grant <id> of client "<client>" revoked on the operator's page of grants; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by its client's sign-out; listed as ended from <time> (digest <digest>)
+grant <id> of client "<client>" ended by the server: a refresh token of it was used twice; listed as ended (digest <digest>)
+grant <id> of client "<client>" ended by the server: an authorization code of it was used twice; listed as ended (digest <digest>)
+```
+
+The operator GUI's own sign-outs are listed as any client's are. A grant that
+lapses at its 30 days is not listed, and neither is one ended while an `auth`
+built before the list ran. No setting governs the list.
+
+The admin listener answers one question of the list (SMD-4493,
+`auth/admin.ts`): `POST /ended-grants`, with a JSON body `{"digests": [...]}`
+of up to 256 digests, says of each whether its grant is listed now:
+`{"grants": [{"digest": "…", "listed": true}, …]}`. It says listed or not, and
+nothing of how a grant ended, when, or whose it was. A grant that was never
+ended, one signed out of less than 600 s ago, and one whose 30 days are over
+are all not listed. The route only reads. It takes the credentials of a
+tier's MCP server and no other's: the `mcp` client's, with
+`OB1_AUTH_SECRET_MCP`, and `mcp-canary`'s and `mcp-working`'s where
+`OB1_AUTH_TIERS` names those tiers. The GUI's credentials are refused there,
+as the MCP server's are on the page of grants' routes. A request the
+listener refuses for its credentials, one that carries none included, counts
+toward its limit, twenty failures from one address in 15 minutes, after
+which that address is answered 429 for the rest of them; a question it
+refuses for its shape (400, or 413 past 16 KiB) does not. No setting governs
+the route, and nothing asks it yet: the MCP server is to ask it of the
+grants its listen streams are held under, and that asking is not built. What
+ends a listed grant's streams, and refuses a listen under one, is built
+(`../docs/mcp-listen-streams.md`, decision 5).
+
+If the list cannot be written as a grant ends (the store's disk full, or its
+file damaged), the log says so with the grant's id:
+`grant <id> was not ended: …`. Your own revocation is then answered 500 and
+has changed nothing. A client's sign-out, or an end of the server's own,
+leaves the grant's row on the page of grants with its refresh tokens gone,
+and a client that signs out again is answered as done. Once the store can be
+written, revoke that grant on the page of grants, which lists it.
 
 Below, `compose` stands for `podman compose -f deploy/compose.yaml --profile
 auth`, or docker compose, with whatever other `-f` files the stack was
@@ -5361,7 +5634,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   the GUI's sign-out does its own. The operator revokes any client's on the
   GUI's page of grants (`/dashboard/grants`, SMD-3307 PR 3): its refresh
   tokens are refused at once, and the access token it holds lapses within
-  ten minutes (the maintainer's choice of 2026-10-26: no revocation list).
+  ten minutes (the maintainer's choice of 2026-10-26: no revocation list for
+  calls).
   The compromise steps under "Custody and backups" below end every grant.
 - **Upgrading past SMD-3064:** the one name `oauth:operator` is gone, and
   nothing that named it binds a client now. A ban on it in the registry no
@@ -5387,16 +5661,17 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   it, so a connector signs in again at least monthly. A replaced token used
   again within 10 s is honoured, as often as it comes, since MCP clients
   refresh several times at once; each use gets a new token. Used again
-  later, it is taken as stolen: the grant is revoked, and the client signs in
-  again. The price of the 10 s: a stolen token replayed inside them forks the
-  chain undetected.
+  later, it is taken as stolen: the grant is revoked, with a line in the
+  server's log, and the client signs in again. The price of the 10 s: a
+  stolen token replayed inside them forks the chain undetected.
 
-**Its state** — sessions, grants, refresh tokens and dynamically registered
-clients — is one SQLite file in the `auth-data` volume, so a restart keeps
-it, and so does an upgrade, which rebuilds and recreates the container. The server holds
-no Postgres credential and shares no network with Postgres (SMD-2583). On a stop it finishes
-what is in flight, closes the store and exits. The library's in-memory store,
-which the proof of concept first ran on, forgot all of it at every restart.
+**Its state** — sessions, grants, the list of ended grants, refresh tokens and
+dynamically registered clients — is one SQLite file in the `auth-data` volume,
+so a restart keeps it, and so does an upgrade, which rebuilds and recreates
+the container. The server holds no Postgres credential and shares no network
+with Postgres (SMD-2583). On a stop it finishes what is in flight, closes the
+store and exits. The library's in-memory store, which the proof of concept
+first ran on, forgot all of it at every restart.
 
 **Registration** is open, as MCP clients expect: claude.ai and Claude Code
 register themselves before anyone signs in. It is bounded two ways:
@@ -5511,7 +5786,10 @@ compose up -d --wait --no-deps auth
 ```
 
 A restored store brings back every grant and refresh token as it was when
-the copy was taken, including any revoked since. After a compromise, remove
+the copy was taken, including any revoked since. The list of ended grants is
+in the same file and comes back as it was then too: a grant ended since the
+copy is live again, and not listed, and a grant made since the copy is gone,
+and not listed either. After a compromise, remove
 every `OB1_AUTH_*` line from `deploy/.env` but `OB1_AUTH_TIERS` and
 `OB1_AUTH_SERVICES` (the signing key, the cookie keys, the password, its hash
 and the client secrets; a kept password would be hashed again as it was),

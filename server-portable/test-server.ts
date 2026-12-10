@@ -37,14 +37,14 @@ const { assert, report } = createAssert();
 const unheld = (clauses: Record<string, boolean>): string[] => Object.entries(clauses).filter(([, held]) => !held).map(([name]) => name);
 
 // Seed env before importing: the module itself no longer reads it at import
-// time, but the first request will, and request bindings are absent here.
+// time, but the first request will (initEnv reads process.env, not the
+// request).
 // No store configuration, on purpose (change 97, SMD-1797): nothing below calls
 // a tool, so the server never builds a store — [14] exercises the factory
 // directly — and a section that did reach one would surface the SQL store's
 // own "DATABASE_URL is not set" refusal inside a tool error.
 delete process.env.OB1_STORE;
 delete process.env.DATABASE_URL;
-delete process.env.SUPABASE_URL;
 process.env.OPENROUTER_API_KEY = "stub-openrouter";
 process.env.MCP_ACCESS_KEY = "test-key-xyz";
 
@@ -215,21 +215,15 @@ console.log("\n[2] Runtime neutrality");
   // The two HTTP apps that serve — the REST core's and the MCP server's (SMD-2287 PR 6b: index.ts was the one) — the
   // process root they build on and its stream keepalive (SMD-2284), and the MCP endpoint's HTTP edge.
   const read = (rel: string) => Bun.file(new URL(rel, import.meta.url)).text();
-  const rootSrc = await read("./root.ts");
-  const files: [string, string][] = [["rest/app.ts", await read("./rest/app.ts")], ["mcp-server/app.ts", await read("../mcp-server/app.ts")], ["root.ts", rootSrc], ["sse.ts", await read("./sse.ts")], ["mcp-edge.ts", await read("./mcp-edge.ts")]];
+  const files: [string, string][] = [["rest/app.ts", await read("./rest/app.ts")], ["mcp-server/app.ts", await read("../mcp-server/app.ts")], ["root.ts", await read("./root.ts")], ["sse.ts", await read("./sse.ts")], ["mcp-edge.ts", await read("./mcp-edge.ts")]];
   for (const [file, text] of files) {
     assert(!/\bDeno\./.test(text), `${file}: no Deno.* references`);
     assert(!/\bBun\./.test(text), `${file}: no Bun.* references`);
     assert(!/jsr:/.test(text), `${file}: no jsr: imports`);
   }
-  // initEnv is the in-process guard (a direct `bun api.ts` runs no preflight): a bad
-  // OB1_TIER throws here at the env-freeze boundary, so it never reaches the
-  // best-effort log write that would silently drop every query_log row (SMD-1953).
-  // The throw must come BEFORE `ENV = candidate`: the `if (ENV) return` at the top
-  // means a bad env assigned first would stick and let the next call skip the
-  // guard (the guard would fire once, then be bypassed).
-  assert(/tierProblem\(candidate\.OB1_TIER\)/.test(rootSrc) && rootSrc.indexOf("throw new Error(tierIssue)") < rootSrc.indexOf("ENV = candidate"),
-    "initEnv refuses an invalid OB1_TIER before assigning ENV, so a bad tier throws on every call, not just the first");
+  // initEnv's refusal of a bad OB1_TIER is held in [16a], by what it does
+  // (SMD-4739): a row here read root.ts's text, and passed with the throw
+  // deleted.
 }
 
 console.log("\n[3] CORS preflight");
@@ -2321,6 +2315,14 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // these rows fail on. Then the bounds against a stand-in server, the call
   // count, the grace period's parse and where compose and preflight read it.
   const { HEALTH_DEADLINE_MS } = await import("./core/reads.ts");
+  /**
+   * The busy child's health deadline, by the suite's preload (test-short-deadline.ts): a test's length, not
+   * HEALTH_DEADLINE_MS's 2.5 s. 2 s, not one: its answer then comes 1.7 s past the signal, so the busy row still fails
+   * a drain that waits on nothing (its pool's close of a second ends first) and one held to a second whatever its
+   * bound, with 0.7 s to spare for a signal handled late (review pass 1: at one, the second passed it; review pass 2:
+   * at 1.5 s, a signal 0.2 s late let it pass).
+   */
+  const BUSY_DEADLINE_MS = 2_000;
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {}, open() {} } });
   // stdout and stderr both read: the per-request lines are warnings. A child is the REST core, on the database that
   // never replies, or the MCP server's entry (SMD-2287 PR 6a), its REST core a listener that never answers, so a
@@ -2328,8 +2330,8 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // (SMD-3323) and says its port: seven start at once, then the MCP server in front of their REST core, and a port
   // picked here and freed could go to another child first, whose answers and stop would then read as this one's
   // (SMD-3296).
-  const start = async (env: Record<string, string> = {}, entry: "api" | "mcp" = "api") => {
-    const proc = Bun.spawn(["bun", "--no-env-file", entry === "api" ? "api.ts" : "index.ts"], {
+  const start = async (env: Record<string, string> = {}, entry: "api" | "mcp" = "api", preload?: string) => {
+    const proc = Bun.spawn(["bun", "--no-env-file", ...(preload ? ["--preload", preload] : []), entry === "api" ? "api.ts" : "index.ts"], {
       cwd: entry === "api" ? import.meta.dir : `${import.meta.dir}/../mcp-server`,
       env: { ...process.env, PORT: "0", DATABASE_URL: `postgres://u:p@127.0.0.1:${silent.port}/db`, MCP_ACCESS_KEY: KEY,
         ...(entry === "mcp" ? { OB1_REST_URL: `http://127.0.0.1:${silent.port}`, OB1_FORWARDER_KEY: "f".repeat(64), OB1_PLUGINS: "" } : {}), ...env, OB1_LISTEN_HOST: "127.0.0.1" },
@@ -2361,7 +2363,10 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
   // REST core of its own, with no store, so the call runs to its embedding, which this suite's provider stub holds.
   const stopForwarder = "e".repeat(64);
   const [busy, idle, ctrlC, cutter, graced, leftBehind, callingCore] = await Promise.all([
-    start(),
+    // Its keyed /health's deadline BUSY_DEADLINE_MS (SMD-4715): the preload changes that one number for this child
+    // alone. Its grace pinned to the default (an empty value), as the calling child's is: the row needs a drain bound
+    // past its answer, and the suite's own environment could set a shorter one (review pass 3).
+    start({ OB1_TEST_HEALTH_DEADLINE_MS: String(BUSY_DEADLINE_MS), OB1_STOP_GRACE: "" }, "api", "./test-short-deadline.ts"),
     // A malformed grace period: said, and read as the default (8 s of drain).
     start({ OB1_STOP_GRACE: "soon" }),
     // With no connection string its store never builds, so it holds no pool: its stop must not say it closed one
@@ -2375,7 +2380,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     start({ DATABASE_URL: "", MCP_ACCESS_KEYS: [process.env.MCP_ACCESS_KEYS, `stop-forwarder:forward:${hashKey(stopForwarder)}`].filter(Boolean).join(",") }),
   ]);
   // Its REST core's port known, the calling MCP server starts.
-  const calling = await start({ OB1_REST_URL: `http://127.0.0.1:${callingCore.port}`, OB1_FORWARDER_KEY: stopForwarder }, "mcp");
+  const calling = await start({ OB1_REST_URL: `http://127.0.0.1:${callingCore.port}`, OB1_FORWARDER_KEY: stopForwarder, OB1_STOP_GRACE: "" }, "mcp");
   try {
     // All eight asked at once, each one not up named (SMD-3296).
     const kids = Object.entries({ busy, idle, ctrlC, cutter, graced, leftBehind, callingCore, calling });
@@ -2398,13 +2403,21 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
       else await Bun.sleep(50);
     }
     const answered = await inFlight;
-    const code = await exited(busy.proc, HEALTH_DEADLINE_MS + 5_000);
+    const code = await exited(busy.proc, BUSY_DEADLINE_MS + 5_000);
     const took = performance.now() - t0;
     const log = await busy.out;
-    assert(answered.status === 200 && answered.body === JSON.stringify({ status: "ok" }) && answered.at >= HEALTH_DEADLINE_MS - 100,
-      `the keyed /health in flight when SIGTERM landed is answered, 200 \`ok\` at its deadline (${Math.round(answered.at)} ms; got ${answered.status} ${answered.body.slice(0, 60)})`);
+    assert(answered.status === 200 && answered.body === JSON.stringify({ status: "ok" }) && answered.at >= BUSY_DEADLINE_MS - 100 && answered.at < HEALTH_DEADLINE_MS - 100,
+      `the keyed /health in flight when SIGTERM landed is answered, 200 \`ok\` at its deadline, the preload's ${BUSY_DEADLINE_MS} ms and not the server's own ${HEALTH_DEADLINE_MS} (${Math.round(answered.at)} ms; got ${answered.status} ${answered.body.slice(0, 60)})`);
     assert(late === "refused" && refusedAt < answered.at, `…a new connection after the signal is refused while it is in flight (${late} at ${Math.round(refusedAt)} ms, the request answered at ${Math.round(answered.at)} ms)`);
-    assert(code === 0 && took < HEALTH_DEADLINE_MS + 2_500, `…and the server exits 0 once it is, not at the drain bound (${code} at ${Math.round(took)} ms)`);
+    // The drain ended with the answer, and only then did the pool's close begin, its bound a second on this silent
+    // database: so the exit comes about a second after the answer. A stop that waited on nothing closes the pool at its
+    // signal and exits a second after that, 1.3 s in: before the answer, which is cut, as at the server's own 2.5 s.
+    // Were the answer to come inside that close (at a deadline of a second it did, and such a stop passed the row until
+    // this check), the exit would follow it by the close's second less the time from the signal to the answer: 0.3 s at
+    // that deadline, less at a later one. 650 ms lies between that and a draining stop's second, with room on each side
+    // for the suite's own lag in reading either end.
+    assert(code === 0 && took < BUSY_DEADLINE_MS + 2_500 && took >= answered.at + 650,
+      `…and the server exits 0 once it is, its pool closed after the answer and not from the signal, and not at the drain bound (${code} at ${Math.round(took)} ms, the answer at ${Math.round(answered.at)})`);
     assert(/SIGTERM: no longer accepting; 1 request in flight/.test(log) && /SIGTERM: stopped in [\d.]+ s; database pool not closed within 1000 ms; exit 0/.test(log),
       `…saying so on stdout, the request counted (${log.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
 
@@ -2506,10 +2519,10 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     // so Bun counts its request done once the client has gone, and only the entry's count of tool calls holds the stop
     // until the call ends; before SMD-2250's review pass 3 a stop like this exited under the call, and its capture was
     // lost. Nothing held the entry's stop to that count until SMD-3201. Its order is the events', not the clock's: the
-    // stub says when the embedding has arrived, and answers no sooner than SLOW_CALL_MS after it nor PAST_SIGNAL_MS after
-    // the signal, stamping when; the entry's exit is held after that answer.
+    // stub says when the embedding has arrived, and answers PAST_SIGNAL_MS after the signal, stamping when; the entry's
+    // exit is held after that answer. (Until SMD-4715 it also waited 1.5 s from the embedding's arrival: a fixed time
+    // the signal's gate makes needless, the answer held until after the signal either way.)
     const SLOW_QUERY = "a call the stop waits on";
-    const SLOW_CALL_MS = 1_500;
     const PAST_SIGNAL_MS = 500;
     const arrived = Promise.withResolvers<void>();
     const signalled = Promise.withResolvers<void>();
@@ -2517,7 +2530,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     embedHold = async (input) => {
       if (!input.includes(SLOW_QUERY)) return;
       arrived.resolve();
-      await Promise.all([Bun.sleep(SLOW_CALL_MS), signalled.promise.then(() => Bun.sleep(PAST_SIGNAL_MS))]);
+      await signalled.promise.then(() => Bun.sleep(PAST_SIGNAL_MS));
       answeredAt = performance.now();
     };
     try {
@@ -2535,12 +2548,19 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
       await Bun.sleep(100); // the abort reaches the entry, so its request is let go and the call alone holds the stop
       calling.proc.kill("SIGTERM");
       signalled.resolve();
-      const callCode = await exited(calling.proc, SLOW_CALL_MS + 3_000);
+      const callCode = await exited(calling.proc, PAST_SIGNAL_MS + 3_000);
       const exitedAt = performance.now();
       const callLog = await calling.out;
       const callStop = callLog.split("\n").find((l) => l.startsWith("SIGTERM: no longer accepting")) ?? "";
-      assert(reached && leftCall === "left" && callCode === 0 && exitedAt >= answeredAt && /; (?:0 requests|1 request) in flight, 1 tool call running\b/.test(callStop),
-        `a tool call running past its client when SIGTERM lands holds the MCP server's stop until it ends, exit 0 (${reached ? "reached its embedding" : "no embedding within 5 s"}, ${leftCall}; ${callCode} at ${Math.round(exitedAt - tw)} ms, ${answeredAt === Infinity ? "before the call was answered" : `the call answered at ${Math.round(answeredAt - tw)} ms`}; ${callStop})`);
+      // …and its drain bound the default grace's 8 s, as its stop line says. This child's work outlasts its signal by
+      // half a second since SMD-4715 (this call's answer waited 1.5 s past its embedding before), so an MCP entry that
+      // drained for a second whatever OB1_STOP_GRACE said passed every row (review pass 1); the REST core's malformed
+      // grace row reads its 8 s the same way. The child is started with OB1_STOP_GRACE set empty, read as the default,
+      // whatever the suite's own environment says (review pass 2). And its exit comes within 750 ms of the call's
+      // answer, about 20 ms as a rule: a count kept a second past its handler's end held the stop that much longer and
+      // passed, the exit bounded only below (review pass 2).
+      assert(reached && leftCall === "left" && callCode === 0 && exitedAt >= answeredAt && exitedAt - answeredAt < 750 && /; (?:0 requests|1 request) in flight, 1 tool call running\b/.test(callStop) && /waited on for up to 8 s/.test(callStop),
+        `a tool call running past its client when SIGTERM lands holds the MCP server's stop until it ends, exit 0 within 750 ms of the call's answer, the stop's bound the default's 8 s (${reached ? "reached its embedding" : "no embedding within 5 s"}, ${leftCall}; ${callCode} at ${Math.round(exitedAt - tw)} ms, ${answeredAt === Infinity ? "before the call was answered" : `the call answered at ${Math.round(answeredAt - tw)} ms`}; ${callStop})`);
     } finally {
       signalled.resolve();
       embedHold = undefined;
@@ -3090,6 +3110,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
 
   const aborter = new AbortController();
   embedDelayMs = 700;
+  const goneAt = performance.now();
   const gone = fetch(BASE, { method: "POST", headers: AUTH, signal: aborter.signal, body: JSON.stringify({ jsonrpc: "2.0", id: 60, method: "tools/call", params: { name: "search_thoughts", arguments: { query: "a call whose client leaves" } } }) }).then(async (r) => { await r.text(); return "read"; }, () => "left");
   const quiet = console.warn;
   console.warn = () => {};
@@ -3101,9 +3122,13 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
     // The server under test's own count, the MCP server's (SMD-2287 PR 4b).
     const running = worker.toolCallsRunning;
     const whileRunning = running();
-    await Bun.sleep(900);
-    assert(whileRunning === 1 && running() === 0,
-      `the server counts a tool call past its client leaving, and lets it go when the handler ends (${whileRunning} after the client left, ${running()} after)`);
+    // Waited for, to a bound of 3 s, where until SMD-4715 it was a fixed sleep of 0.9 s: the count falls as the handler
+    // ends, about 0.75 s from the call's start (its embedding takes 0.7 s), and must by 1.3 s. A count let go a second
+    // after its handler ended passed the wait alone, where main's sleep failed it (review pass 2).
+    for (let waited = 0; running() !== 0 && waited < 3_000; waited += 20) await Bun.sleep(20);
+    const fellMs = Math.round(performance.now() - goneAt);
+    assert(whileRunning === 1 && running() === 0 && fellMs < 1_300,
+      `the server counts a tool call past its client leaving, and lets it go when the handler ends (${whileRunning} after the client left, ${running()} after, at ${fellMs} ms of the call, within 1300)`);
   } finally {
     console.warn = quiet;
     embedDelayMs = 0;
@@ -3115,7 +3140,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
 
 console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgrest is refused by name (SMD-1797, SMD-3152)");
 {
-  const { createStore, databaseUrl, DEFAULT_STORE, isPostgresUrl, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind } = await import("./store.ts");
+  const { createStore, databaseUrl, DEFAULT_STORE, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind } = await import("./store.ts");
   assert(DEFAULT_STORE === "sql" && storeKind({}) === "sql", "an empty env selects sql");
   assert(storeKind({ OB1_STORE: "PostgREST" }) === "postgrest", "the name is read case-insensitively");
 
@@ -3126,19 +3151,11 @@ console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgre
   assert(/OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(msg) && /Set DATABASE_URL to the brain's postgres:\/\/ connection string/.test(msg),
          `…and without DATABASE_URL is refused as the SQL store, with the fix (${msg.slice(0, 48)}…)`);
 
-  // An https:// SUPABASE_URL (the retired PostgREST store's base URL) is said
-  // not to be a connection string, and no other store is offered.
-  msg = await refusal({ SUPABASE_URL: "https://x.supabase.co" });
-  assert(/SUPABASE_URL holds a non-postgres:\/\/ URL, not a connection string/.test(msg) && !/OB1_STORE=postgrest/.test(msg),
-         "an https:// SUPABASE_URL is named as no connection string, and postgrest is not offered as the way out");
-  msg = await refusal({ SUPABASE_URL: "http://localhost:3000" });
-  assert(/non-postgres:\/\/ URL/.test(msg) && !/https:\/\/ URL/.test(msg), "…and a self-hosted http:// one is not called https");
-
-  // The PostgREST selection: refused by name, whatever SUPABASE_URL holds.
-  for (const url of ["https://x.supabase.co", "postgres://u:p@127.0.0.1:1/x"]) {
-    msg = await refusal({ OB1_STORE: "postgrest", SUPABASE_URL: url });
+  // The PostgREST selection: refused by name, a connection string set or not.
+  for (const env of [{}, { DATABASE_URL: "postgres://u:p@127.0.0.1:1/x" }]) {
+    msg = await refusal({ OB1_STORE: "postgrest", ...env });
     assert(msg === POSTGREST_RETIRED && /retired/.test(msg) && /SMD-3152/.test(msg) && /Unset OB1_STORE and set DATABASE_URL/.test(msg),
-           `OB1_STORE=postgrest is refused as retired, naming the fix, with SUPABASE_URL ${url.split(":")[0]}:// (${msg.slice(0, 60)}…)`);
+           `OB1_STORE=postgrest is refused as retired, naming the fix, ${"DATABASE_URL" in env ? "with" : "without"} DATABASE_URL (${msg.slice(0, 60)}…)`);
   }
   assert(maskUrl("postgres://u:hunter2@h:5432/x") === "postgres://***@h:5432/x" && maskUrl("https://x.supabase.co") === "https://x.supabase.co", "maskUrl blanks the credentials of a URL that has them and leaves one without alone");
   assert(maskUrl("postgres://u:p@ss@h/x") === "postgres://***@h/x" && maskUrl("postgres://u:p@[::1]:5432/x") === "postgres://***@[::1]:5432/x" && maskUrl("postgres://u:p@h") === "postgres://***@h",
@@ -3146,16 +3163,16 @@ console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgre
   assert(maskUrl("postgres://h/db?application_name=a@b") === "postgres://h/db?application_name=a@b" && maskUrl("postgres://u:p%40w@h/db?x=a@b") === "postgres://***@h/db?x=a@b",
          "…and an @ past the first slash is not taken for credentials, while real credentials before it still are");
 
-  // SUPABASE_URL holding a postgres:// URL IS the connection string — the SQL
-  // shim's spelling — read after DATABASE_URL.
-  assert(isPostgresUrl("postgres://u:p@h/db") && isPostgresUrl(" postgresql://h/db") && !isPostgresUrl("https://x.supabase.co") && !isPostgresUrl(undefined),
-         "isPostgresUrl: both schemes, trimmed; neither https nor unset");
-  assert(databaseUrl({ SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" })?.from === "SUPABASE_URL", "a postgres:// SUPABASE_URL is read as the connection string…");
-  assert(databaseUrl({ DATABASE_URL: "postgres://a/1", SUPABASE_URL: "postgres://b/2" })?.url === "postgres://a/1", "…after DATABASE_URL");
-  assert(databaseUrl({ SUPABASE_URL: "https://x.supabase.co" }) === null, "…and an https:// one is not a connection string");
-  const viaAlias = await createStore({ SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" });
-  assert(viaAlias.kind === "sql", "createStore builds the SQL store from it (Bun's client connects on first use; nothing is dialled here)");
-  await viaAlias.close();
+  // DATABASE_URL alone is the connection string. A postgres:// SUPABASE_URL, the SQL shim's spelling, is read no
+  // more (SMD-4739 part 2): alone, the SQL store is refused for want of DATABASE_URL.
+  assert(databaseUrl({ DATABASE_URL: "postgres://a/1" }) === "postgres://a/1" && databaseUrl({}) === null, "databaseUrl is DATABASE_URL, null when it is unset");
+  const alias: Record<string, string> = { SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" };
+  msg = await refusal(alias as Parameters<typeof createStore>[0]);
+  assert(/^OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set\. Set DATABASE_URL/.test(msg),
+         `a postgres:// SUPABASE_URL alone is no connection string: the SQL store is refused for want of DATABASE_URL (${msg.slice(0, 60)}…)`);
+  const viaUrl = await createStore({ DATABASE_URL: "postgres://u:p@127.0.0.1:1/x" });
+  assert(viaUrl.kind === "sql", "createStore builds the SQL store from DATABASE_URL (Bun's client connects on first use; nothing is dialled here)");
+  await viaUrl.close();
 
   // An unknown name is refused naming sql as the only store; an explicit sql selection is named as such.
   msg = await refusal({ OB1_STORE: "typo" });
@@ -3175,7 +3192,6 @@ console.log("\n[15] A server with OB1_STORE=postgrest refuses at its store's bui
   // (Until SMD-3152 this row held the "retired on Bun" notice the PostgREST
   // store earned here; the store is gone and the selection is a refusal.)
   process.env.OB1_STORE = "postgrest";
-  process.env.SUPABASE_URL = "https://stub.invalid";
   const freshSpecifier = "./root.ts?postgrest-refused"; // a variable, so tsc does not try to resolve the query string as a module
   const fresh = (await import(freshSpecifier)) as { initEnv: () => void; db: () => Promise<unknown> };
   const reasons: string[] = [];
@@ -3184,7 +3200,6 @@ console.log("\n[15] A server with OB1_STORE=postgrest refuses at its store's bui
     for (let i = 0; i < 2; i++) await fresh.db().then(() => reasons.push("built"), (e: Error) => reasons.push(e.message));
   } finally {
     delete process.env.OB1_STORE;
-    delete process.env.SUPABASE_URL;
   }
   const { POSTGREST_RETIRED } = await import("./store.ts");
   assert(reasons.length === 2 && reasons.every((r) => r === POSTGREST_RETIRED),
@@ -3229,6 +3244,47 @@ console.log("\n[16a] tierProblem validates OB1_TIER at the boundary initEnv and 
   assert(tierProblem("prod") !== null && tierProblem("canary ") !== null, "an unknown value, or one with surrounding space (the caller trims first), is refused");
   const msg = tierProblem("prod") ?? "";
   assert(msg.includes("prod") && msg.includes("stable, canary, working") && /045|query_log/.test(msg), "the message names the bad value, the allowed set, and why it matters (the silent drop)");
+
+  // initEnv by what it does (SMD-4739): a fresh process root for each case,
+  // as [15] makes one, since a root seeds its env once. initEnv is the
+  // in-process guard (a direct `bun api.ts` runs no preflight): a bad
+  // OB1_TIER throws at the env-freeze boundary, before ENV is assigned, so
+  // every call refuses it, not only the first.
+  type FreshRoot = { initEnv: () => void; env: () => Record<string, unknown> };
+  const freshRoot = async (tag: string): Promise<FreshRoot> => {
+    const specifier = `./root.ts?init-env-${tag}`; // a variable, so tsc does not try to resolve the query string as a module
+    return (await import(specifier)) as FreshRoot;
+  };
+  const threw = (f: () => unknown): string | null => { try { f(); return null; } catch (e) { return String((e as Error).message); } };
+  const savedTier = process.env.OB1_TIER;
+  // Outside the OB1_ prefix, so a trim of the OB1_ knobs alone fails the row:
+  // MCP_ACCESS_KEYS and the provider keys are SMD-1843's case.
+  const PROBE = "SMD4739_PROBE";
+  try {
+    process.env.OB1_TIER = "Stable";
+    const bad = await freshRoot("bad-tier");
+    const first = threw(() => bad.initEnv()), second = threw(() => bad.initEnv());
+    assert(first !== null && first === tierProblem("Stable") && second === first && threw(() => bad.env()) !== null,
+      `a bad OB1_TIER makes initEnv throw tierProblem's words on every call, and leaves env() unread (${JSON.stringify(first?.slice(0, 40))}, then ${JSON.stringify(second?.slice(0, 40))})`);
+
+    process.env.OB1_TIER = " canary ";
+    process.env[PROBE] = "\t padded \r"; // a tab and a carriage return too: a trim of spaces alone fails
+    const good = await freshRoot("trimmed");
+    const snapshot = () => JSON.stringify(Object.entries(process.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    const before = snapshot();
+    // Each call caught, and env() read only once a seed succeeded (unseeded,
+    // it throws): a tier read untrimmed fails this row, not the suite.
+    const seedFailed = threw(() => good.initEnv());
+    const seeded = seedFailed ?? { tier: good.env().OB1_TIER, probe: good.env()[PROBE], untouched: snapshot() === before };
+    process.env[PROBE] = "changed";
+    const againFailed = seedFailed ?? threw(() => good.initEnv());
+    const after = seedFailed === null && againFailed === null ? good.env()[PROBE] : null;
+    assert(seedFailed === null && againFailed === null && typeof seeded === "object" && seeded.tier === "canary" && seeded.probe === "padded" && seeded.untouched && after === "padded",
+      `initEnv trims every value it reads from process.env, leaves every key of process.env as it was, and keeps what it read: a later change is not seen (${JSON.stringify(seeded)}, then ${JSON.stringify(after)})`);
+  } finally {
+    if (savedTier === undefined) delete process.env.OB1_TIER; else process.env.OB1_TIER = savedTier;
+    delete process.env[PROBE];
+  }
 }
 
 console.log("\n[16b] said_by and actor fold into the filter, and the By: line renders the row's mark and nothing else (SMD-1726)");
@@ -6115,6 +6171,8 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       endListenStream({ agent: "a\nb", end: "nonsense" as never, heldMs: -5, trace: "not-a-trace" });
       endListenStream({ end: "stop", heldMs: 90_000 });
       endListenStream({ agent: "desk", end: "revoked", heldMs: 3_000 });
+      endListenStream({ agent: "desk", end: "ordered", heldMs: 61_000 });
+      endListenStream({ agent: "desk", end: "grant_ended", heldMs: 125_000 });
       try {
         // A name that is no string is `?`, a number's or a null's alike; a record that is null is left unsaid, with
         // no line, no point and no log record, and nothing is thrown for any of them.
@@ -6133,12 +6191,14 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const endsTo = performance.timeOrigin + performance.now();
     const endsSaid = endLines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const endsWithoutTs = endsSaid.map((e) => { const { ts: _ts, ...rest } = e; return rest; });
-    assert(endsSaid.length === 6 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
+    assert(endsSaid.length === 8 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
       && endsWithoutTs.map((e) => JSON.stringify(e)).join(" ") === [
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "client", held_ms: 4250, trace: TRACE }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "a?b", end: "?", held_ms: 0 }),
         JSON.stringify({ door: "mcp", event: "listen_end", end: "stop", held_ms: 90000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "revoked", held_ms: 3000 }),
+        JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ordered", held_ms: 61000 }),
+        JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "grant_ended", held_ms: 125000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "client", held_ms: 1 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "stop", held_ms: 2 }),
       ].join(" ")
@@ -6149,20 +6209,21 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const heldHistograms = metricsNow.filter((m) => m.descriptor.name === "ob1.mcp.listen_stream.duration");
     const heldPoints = heldHistograms.flatMap((m) => m.dataPoints as unknown[]) as { attributes: Record<string, unknown>; value: { count: number; sum: number; buckets: { boundaries: number[] } } }[];
     const heldBy = (end: string) => heldPoints.find((p) => p.attributes["ob1.end"] === end);
-    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 5 && heldBy("revoked")?.value.count === 1 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
+    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 7 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldBy("grant_ended")?.value.count === 1 && heldBy("grant_ended")?.value.sum === 125 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
       && heldBy("client")?.value.count === 2 && Math.abs((heldBy("client")?.value.sum ?? 0) - 4.251) < 1e-9 && heldBy("stop")?.value.count === 2 && Math.abs((heldBy("stop")?.value.sum ?? 0) - 90.002) < 1e-9 && heldBy("?")?.value.count === 1 && heldBy("?")?.value.sum === 0 && heldBy("server")?.value.count === 1
       && heldBy("client")?.value.buckets.boundaries.join() === "1,5,15,60,300,900,3600,14400,43200,86400" && requestPointsBefore > 0 && requestPointsNow() === requestPointsBefore,
       `…and each end one point on ob1.mcp.listen_stream.duration, in seconds from one to a day, labelled with how it ended and nothing else, none for a record that is null; none on the request-duration histogram, which counts the requests it did (${JSON.stringify(heldPoints.map((p) => [p.attributes, p.value.count, p.value.sum]))}; ${requestPointsBefore} request point(s) before, ${requestPointsNow()} after)`);
     const endRecords = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_end");
-    assert(endThrew === "" && endRecords.length === 7 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
-      && JSON.stringify(endRecords.slice(0, 6).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[6].body as Record<string, unknown>).end === "server"
+    assert(endThrew === "" && endRecords.length === 9 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
+      && JSON.stringify(endRecords.slice(0, 8).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[8].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
-    // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the line
-    // that says a pass was answered again; its body the line as `message` and what it says as fields; under no
-    // span; no request's record more; and nothing thrown.
+    // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the lines
+    // that say a pass was answered again and that an operator's orders are read again; its body the line as
+    // `message` and what it says as fields; under no span; no request's record more; and nothing thrown.
     const { sayListenPass } = await import("./telemetry.ts");
     const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";
     let passSaidThrew = "";
     const passSaidFrom = performance.timeOrigin + performance.now();
     try {
@@ -6174,17 +6235,21 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       sayListenPass("listen pass: answered again, 125 s after it first had no answer", { state: "answered", after_s: 125 });
       sayListenPass("listen pass: 2 listen streams held for a caller the REST core's whoami gave no digest for", { state: "unasked", streams: 2 });
       sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
+      sayListenPass(ORDERS_UNREAD, { state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1 });
+      sayListenPass("listen pass: an operator's orders are read again, 180 s after an answer first gave none", { state: "orders_read", after_s: 180 });
     } catch (e) {
       passSaidThrew = (e as Error).message;
     }
     const passSaidTo = performance.timeOrigin + performance.now();
     const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
     const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
-    assert(passSaidThrew === "" && passSaid.length === 4 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13"
+    assert(passSaidThrew === "" && passSaid.length === 6 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9"
       && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
       && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
-      && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore,
-      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
+      && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore
+      && JSON.stringify(passSaid[4].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1, message: ORDERS_UNREAD })
+      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" }),
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again or that an operator's orders are read again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();
@@ -7938,10 +8003,20 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   let badEnvelope = "", badPair = "";
   try { normaliseWaitingAnswer(answer("renewed", stampJ), "set_work_claim_waiting"); } catch (e) { badEnvelope = (e as Error).message; }
   try { normaliseWaitingAnswer(answer("stamped", stampJ, "CLAIM_NOT_YOURS"), "set_work_claim_waiting"); } catch (e) { badPair = (e as Error).message; }
-  const kinds = ["agent", "ingested", "unclassified", "named by its name alone"].map((k) => normaliseWaitingAnswer(answer("refused", unknownJ, "NOT_OPERATOR", `only an operator key, named by its agent id, parks a claim or lifts a park; a key that is agent is ${k}`), "t").kind);
-  assert(/answered no envelope this server reads/.test(badEnvelope) && /answered no envelope/.test(badPair) && JSON.stringify(kinds) === '["agent","ingested",null,null]'
+  assert(/answered no envelope this server reads/.test(badEnvelope) && /answered no envelope/.test(badPair)
       && !("kind" in normaliseWaitingAnswer(answer("stamped", stampJ), "t")) && normaliseWaitingAnswer(answer("stamped", stampJ), "t").claim?.waiting?.state === "maintainer",
-    `set_work_claim_waiting's envelope: an outcome or a pairing not 158's throws unprinted; NOT_OPERATOR's kind read off 158's last word; the claim carries the answer's waiting (${badEnvelope} | ${JSON.stringify(kinds)})`);
+    `set_work_claim_waiting's envelope: an outcome or a pairing not 158's throws unprinted; the claim carries the answer's waiting, and an answer that is no NOT_OPERATOR no kind (${badEnvelope})`);
+  // NOT_OPERATOR's kind is the answer's field (migration 161, SMD-4716), whatever the message says: each message here ends as 158's would for another kind.
+  const notOpJ = (message: string, kind?: unknown) => ({ ...answer("refused", unknownJ, "NOT_OPERATOR", message), ...(kind === undefined ? {} : { kind }) });
+  const fromField = [["agent", "claude-code is ingested"], ["ingested", "claude-code is agent"], [null, "claude-code is agent"], [7, "claude-code is ingested"]].map(([k, m]) => normaliseWaitingAnswer(notOpJ(`only an operator key parks a claim; ${m}`, k), "t").kind);
+  assert(JSON.stringify(fromField) === '["agent","ingested",null,null]',
+    `NOT_OPERATOR's kind is read from the answer's kind field, the message reworded to end with another kind: agent, ingested, and null for a null or a value that is no string (${JSON.stringify(fromField)})`);
+  // A brain whose writer is still 158's (a server newer than its brain) answers no field: there alone the kind is the last word of 158's
+  // message, so an agent key is not told it is unclassified (review pass 1). Another wording with no field reads null.
+  const absent = ["agent", "ingested", "unclassified", "named by its name alone"].map((k) => normaliseWaitingAnswer(notOpJ(`only an operator key, named by its agent id, parks a claim or lifts a park; claude-code is ${k}`), "t"));
+  const absentReworded = normaliseWaitingAnswer(notOpJ("this key is no operator's: the registry holds it as an agent's key"), "t");
+  assert(absent.every((a) => "kind" in a) && JSON.stringify(absent.map((a) => a.kind)) === '["agent","ingested",null,null]' && "kind" in absentReworded && absentReworded.kind === null,
+    `with no kind field in the answer (158's writer), NOT_OPERATOR's kind is the last word of 158's message, agent or ingested, and null for its other endings or another wording (${JSON.stringify(absent.map((a) => a.kind))}; ${JSON.stringify(absentReworded.kind)})`);
   const why = (errno: string, message: string) => waitingUnreadWhy(Object.assign(new Error(message), { errno }));
   assert(why("42883", "function ob1_work_claim_waiting(work_claims, timestamp with time zone) does not exist") === "before_158" && why("42501", "permission denied for table work_claim_waits") === "ungranted"
       && why("42501", "permission denied for table work_claims") === null && why("42883", "function list_work_claims(text[], text, boolean) does not exist") === null && why("57014", "canceling statement") === null,
@@ -7984,7 +8059,10 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   const notFound = await named(setClaimWaiting(core(answer("refused", null, "CLAIM_NOT_FOUND", `no claim ${ID}`, null)) as never, P, input({ token: TOKEN })));
   const ended = await named(setClaimWaiting(core(answer("refused", unknownJ, "CLAIM_RELEASED", "ended", claimJ({ state: "released", released_at: "2026-11-30T12:00:00+00:00", released_by: "codex", release_reason: "lapsed; taken over" }))) as never, P, input({ token: TOKEN })));
   const notYours = await named(setClaimWaiting(core(answer("refused", unknownJ, "CLAIM_NOT_YOURS", "held by codex", claimJ({ holder: "codex" }))) as never, P, input({ token: TOKEN })));
-  const notOp = await named(setClaimWaiting(core(answer("refused", unknownJ, "NOT_OPERATOR", "only an operator key, named by its agent id, parks a claim or lifts a park; claude-code is agent")) as never, P, input({ state: "parked" })));
+  // 161's answer carries the kind as a field; the message here is reworded, so a read of its last word would give null.
+  const notOp = await named(setClaimWaiting(core(notOpJ("this key is no operator's: the registry holds it as an agent's key", "agent")) as never, P, input({ state: "parked" })));
+  // 158's answer, no field, under this server: the refusal's kind is its message's last word, and the words tell an agent key to use the operator's own.
+  const notOp158 = await named(setClaimWaiting(core(notOpJ("only an operator key, named by its agent id, parks a claim or lifts a park; claude-code is agent")) as never, P, input({ state: "parked" })));
   const raisedMsg = "only a claim waiting on the maintainer waits behind other work; the state given is work";
   const raised = await named(setClaimWaiting(core(new ClaimRefused("argument", "behind", raisedMsg)) as never, P, input({ state: "work", token: TOKEN, behind_piece: "PR 1" })));
   let fault = "";
@@ -7996,7 +8074,9 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
       && !notOp.ok && notOp.refusal.code === "REFUSED_NOT_OPERATOR" && notOp.refusal.kind === "agent" && notOp.refusal.key === "claude-code" && !("unidentified" in notOp.refusal)
       && !raised.ok && raised.refusal.code === "REFUSED_CLAIM_INPUT" && raised.refusal.problem === "behind" && raised.refusal.message === raisedMsg
       && /set_work_claim_waiting.*does not exist/.test(fault),
-    `158's refusals as the house codes: a string no uuid and no such claim CLAIM_NOT_FOUND, an ended claim CLAIM_RELEASED, another's CLAIM_NOT_YOURS, NOT_OPERATOR as REFUSED_NOT_OPERATOR with the key's kind, a raise REFUSED_CLAIM_INPUT in the database's words; any other failure a fault (${[notUuid, notFound, ended, notYours, notOp, raised].map((o) => (!o.ok ? o.refusal.code : "ok")).join(" ")})`);
+    `158's refusals as the house codes: a string no uuid and no such claim CLAIM_NOT_FOUND, an ended claim CLAIM_RELEASED, another's CLAIM_NOT_YOURS, NOT_OPERATOR as REFUSED_NOT_OPERATOR with the kind the answer's field carries under a reworded message, a raise REFUSED_CLAIM_INPUT in the database's words; any other failure a fault (${[notUuid, notFound, ended, notYours, notOp, raised].map((o) => (!o.ok ? o.refusal.code : "ok")).join(" ")})`);
+  assert(!notOp158.ok && notOp158.refusal.code === "REFUSED_NOT_OPERATOR" && notOp158.refusal.kind === "agent" && notOp158.refusal.key === "claude-code" && !("unidentified" in notOp158.refusal),
+    `an answer with no kind field (a brain whose writer is still 158's) is REFUSED_NOT_OPERATOR with the kind 158's message ends with, agent: never null, which the words would call unclassified (${JSON.stringify(!notOp158.ok ? notOp158.refusal : "ok")})`);
 
   // The agent id not to hand. A holder's own claim, proved by its token: CLAIM_UNATTRIBUTED as renew_claim answers it,
   // with its lapse; a wrong token stays CLAIM_NOT_YOURS. An operator's state: nothing reaches the store.
@@ -9270,15 +9350,17 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const say = await import("./render.ts");
   const text = (r: { content: { text: string }[] }) => r.content[0].text;
 
-  // The operation's own words and its schema. The description carries the cost, the least time and that nothing applies an order yet (the maintainer's word: the cost in the tool's own description); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
+  // The operation's own words and its schema. The description carries the cost and the least time (the maintainer's word: the cost in the tool's own description), and, before it says what an order does, that no MCP server holds a stream yet (SMD-4347 turns them on; until SMD-4493's PR 3b it said that nothing applies an order); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
   const spec = SPECS.end_listen_streams;
   const input = z.object(spec.inputSchema).strict();
   const taken = (name: unknown, reason: unknown = "why") => input.safeParse({ name, reason }).success;
   const c = (...codes: number[]) => String.fromCharCode(...codes);
   const asGiven = input.safeParse({ name: "  Büro laptop\t", reason: " why " });
   const blankReasons = [" ", "\t\n", c(0x200b), c(0xad), c(0x2060), c(0xfeff), c(1), c(0x7f), c(0x85), ` ${c(0x200b)} ${c(0x1f)}`];
-  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && /No MCP server applies an order yet \(SMD-4493's next change\)/.test(spec.description)
-      && spec.description.indexOf("No MCP server applies an order yet") > 0 && spec.description.indexOf("No MCP server applies an order yet") < spec.description.indexOf("the MCP server ends that name's streams at its next pass")
+  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing/.test(spec.description)
+      && /the MCP server ends the streams that name opened before the order at its next pass/.test(spec.description) && /an order it cannot read waits for the pass that reads it/.test(spec.description)
+      && spec.description.indexOf("No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end.") > 0
+      && spec.description.indexOf("No MCP server holds a listen stream yet") < spec.description.indexOf("the MCP server ends the streams that name opened before the order")
       && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description) && /512 characters at most/.test(spec.description)
       && /to keep a caller out, revoke its key/.test(spec.description) && /at its next pass, within about a minute, each with a closing frame, and gives their places back/.test(spec.description)
       && /a client that reopens five times in an hour may then wait about six hours for a new list of tools \(Claude Code's documentation\), its calls going on meanwhile/.test(spec.description) && spec.annotations.openWorldHint === false
@@ -9287,7 +9369,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
       && taken("n".repeat(512)) && !taken("n".repeat(513)) && !taken("") && taken(" ") && !taken(`a${c(0)}b`) && !taken(`a${c(0xd800)}b`) && !taken(`a${c(0xdc00)}`) && taken(`a${c(0xd83d, 0xde00)}b`)
       && taken("x", "r".repeat(500)) && !taken("x", "r".repeat(501)) && !taken("x", "") && !taken("x", `why${c(0)}`) && !taken("x", `why${c(0xd800)}`) && blankReasons.every((r) => !taken("x", r)) && taken("x", `${c(0x200b)}why`)
       && !input.safeParse({ name: "x", reason: "why", force: true }).success,
-    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out and, before what an order is to do, that nothing applies one yet; not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
+    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out, that the streams ended are those opened before the order, that an order unread waits, and, before what an order does, that no MCP server holds a stream yet; not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
   assert(REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED === 503 && REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON === 409 && REFUSAL_STATUS.REFUSED_NOT_OPERATOR === 403
       && ROUTES.end_listen_streams.method === "POST" && ROUTES.end_listen_streams.path === "/v1/listen-streams/orders" && ROUTES.end_listen_streams.ok === 200,
     `the route is POST /v1/listen-streams/orders, answering 200; the registry away is a 503, an order too soon a 409, a key that is no operator's a 403 (${REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED}/${REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON})`);
@@ -9355,12 +9437,12 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   // A name with what JSON escapes: a quote, a backslash, a line's end. The text has it as JSON writes it.
   const tricky = 'a"b\\c\nd';
   const escaped = text(valueOf(tricky, "op", "gone"));
-  assert(text(rMade) === `No MCP server applies an order yet (SMD-4493's next change): until then it is recorded and ends nothing. Ordered: the listen streams held under " Laptop" are ended at the MCP server's next pass, within about a minute (order ${ID}). The order was made; what it ends is the MCP server's to say, and a name that holds no stream ends none. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
+  assert(text(rMade) === `Ordered (order ${ID}): the listen streams held under " Laptop" that were opened before this order. No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. A server that holds them ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
       && rMade.isError !== true && sv.order.id === ID && sv.order.caller === null && sv.order.orderedBy === "op-key" && sv.order.orderedAt === "2026-11-30T20:21:13.755Z" && sv.leastSeconds === 1200 && sv.againAt === "2026-11-30T20:41:13.755Z"
       && !JSON.stringify(rMade).includes("its client is gone") && !JSON.stringify(plain).includes("gone")
       && (plain.structuredContent as Value).order.caller === "oauth:op+gui" && (plain.structuredContent as Value).order.orderedBy === "claude-code@laptop"
-      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} are ended`) && umlaut.order.caller === null
-      && escaped.includes(`held under ${JSON.stringify(tricky)} are ended`) && !escaped.includes("\n")
+      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} that were opened before this order. No MCP server`) && umlaut.order.caller === null
+      && escaped.includes(`held under ${JSON.stringify(tricky)} that were opened before this order. No MCP server`) && !escaped.includes("\n")
       && rAgent.isError === true && text(rAgent).includes("This key, op-key, is classified agent") && text(rAgent).startsWith("Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
       && rSoon.isError === true && text(rSoon) === `Refused: an order on this name (${ID}) was made at 2026-11-30T20:21:13.755Z, and the least time between two is 1200 seconds, since each order has every live client of the caller open its stream again. The next may be made after 2026-11-30T20:41:13.755Z.`
       && (rSoon.structuredContent as Record<string, unknown>).orderId === ID && (rSoon.structuredContent as Record<string, unknown>).againAt === "2026-11-30T20:41:13.755Z"

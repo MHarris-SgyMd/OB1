@@ -144,13 +144,16 @@ if [ -z "$BACKUPS" ]; then
   else echo "neither XDG_DATA_HOME nor HOME is set: name the dump's directory with --backups." >&2; exit 2
   fi
 fi
-if [ -z "$RUNTIME" ]; then
-  if command -v docker >/dev/null 2>&1; then RUNTIME=docker
-  elif command -v podman >/dev/null 2>&1; then RUNTIME=podman
-  else echo "neither docker nor podman is on PATH." >&2; exit 2
-  fi
+# lib.sh's runtime pick, shared with canary.sh and tier.sh (SMD-4335), tested for once the arguments are read, so
+# --help and a usage error answer without it. The file is tested for, and parsed by this bash, before it is sourced,
+# as those two test for it: a `.` that fails says only the shell's words.
+if ! { [ -f "$HERE/lib.sh" ] && [ -r "$HERE/lib.sh" ] && "$BASH" -n "$HERE/lib.sh"; }; then
+  echo "deploy/lib.sh is not beside canary-upgrade.sh (in $HERE), or this bash cannot parse it (its line above): this checkout is not whole." >&2
+  exit 2
 fi
-command -v "$RUNTIME" >/dev/null 2>&1 || { echo "--runtime $RUNTIME is not on PATH." >&2; exit 2; }
+# shellcheck source=deploy/lib.sh
+. "$HERE/lib.sh"
+pick_runtime
 # The services that carry the build. The GUI is checked where the canary has one.
 SERVICES="api mcp coordinator app"
 
@@ -201,13 +204,10 @@ trap 'interrupted $?' INT TERM HUP
 # The first line of what a command prints, or nothing where it fails. Read whole, then cut: under pipefail a `head`
 # that stops early can fail the pipe that feeds it.
 first() { local all; all="$("$@")" || return 0; printf '%s\n' "${all%%$'\n'*}"; }
-# The canary's container for a service, by the two labels canary.sh's container_of filters on; unlike it, a stopped
-# one too (a canary a failed up left stopped is still the canary), and never a one-off `compose run`, which carries
-# the same two (Compose v2 labels it oneoff=True).
-box() { first "$RUNTIME" ps -aq --filter "label=com.docker.compose.project=$CANARY" --filter "label=com.docker.compose.service=$1" --filter "label=com.docker.compose.oneoff=False"; }
-# docker calls a container between two restarts Running too: its status is asked, as canary.sh asks it.
-status_of() { [ -z "$1" ] || "$RUNTIME" inspect --format '{{.State.Status}}' "$1" 2>/dev/null || true; }
-running() { [ "$(status_of "$1")" = running ]; }
+# The canary's container for a service, by lib.sh's containers_of, as canary.sh's container_of finds it: never a
+# one-off `compose run`; unlike it, a stopped one too (a canary a failed up left stopped is still the canary). Its
+# state is read with lib.sh's status_of and running.
+box() { first containers_of "$CANARY" "$1" --all; }
 # NAME's value in a container's environment, or nothing. The environment goes through a pipe that keeps the one
 # name: nothing of it is printed but what the caller prints, and the callers print the commit stamp alone.
 environment() { "$RUNTIME" inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n "s/^$2=//p"; }
