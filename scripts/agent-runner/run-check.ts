@@ -22,12 +22,12 @@
 
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, SUITES, SUITE_IMAGE, installArgs, installsFor, probeVerdict, runSuites, suiteArgs, suitePath, suitesFor, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, RM_TIMEOUT_MS, SUITES, SUITE_IMAGE, installArgs, installsFor, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, suitesFor, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -1452,7 +1452,7 @@ export async function selfCheck(): Promise<number> {
       ok(sp.result.gatePassed === true && sp.suitesCalls.length === 1, "a run that passes the gate asks the seam once");
       const req = sp.suitesCalls[0];
       ok(req?.suites.map(suitePath).join() === "server-portable/test-thoughts.ts,server-portable/test-rest.ts,server-portable/test-server.ts,rest-client/test-client.ts,mcp-server/test-mcp.ts,integrations/test-auth.ts" && req.installs.join() === "server-portable,rest-client,mcp-server,integrations", "with the suites a server-portable change selects, and the directories they need");
-      ok(req?.head === sp.record.head && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit, its branch, a checkout of the run's own, from the bare repository");
+      ok(req?.head === sp.record.head && req.base === sp.base && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit and its base, its branch, a checkout of the run's own, from the bare repository");
       ok(req !== undefined && req.deadline > Date.now() - 5_000 && req.deadline <= Date.now() + 60_000, "within the step's time (suitesMs)");
       ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 6 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
       ok(sp.result.publishable?.suites.kind === "ran" && sp.result.publishable.suites.results[0]?.tail === "PASS", "the PR's input keeps the outcome whole");
@@ -1489,24 +1489,38 @@ export async function selfCheck(): Promise<number> {
       }
       const installs = installDirs(readFileSync(join(repoRoot, WORKFLOW), "utf8"));
       ok(installs.ok && SUITES.every((s) => s.needs.every((d) => installs.dirs.includes(d))), "each suite needs only directories CI installs");
-      ok(SUITES.every((s) => s.watch.length > 0 && s.watch.every((w) => w.endsWith("/"))), "each watches path prefixes that end at a directory");
+      ok(SUITES.every((s) => s.watch.length > 0 && s.watch.every((w) => w.endsWith("/") || existsSync(join(repoRoot, w)))), "each watches directories (prefixes ending at one) or files that exist");
       ok(SUITE_IMAGE === /image: (docker\.io\/oven\/bun:[^\s]+)/.exec(readFileSync(join(repoRoot, "deploy", "compose.yaml"), "utf8"))?.[1], "the image is the repository's own Bun pin, by digest (deploy/compose.yaml)");
+    });
+
+    await section("each suite watches every file it imports, so a change to what it tests selects it (SMD-4998)", () => {
+      const repoRoot = join(import.meta.dir, "..", "..");
+      for (const s of SUITES) {
+        const abs = join(repoRoot, suitePath(s));
+        const text = readFileSync(abs, "utf8");
+        const imported = [...text.matchAll(/(?:from\s+|import\s*\(\s*|import\s+)["'](\.\.?\/[^"']+)["']/g)]
+          .map((m) => relative(repoRoot, resolve(dirname(abs), m[1])))
+          .filter((p) => !p.includes("node_modules/") && existsSync(join(repoRoot, p)));
+        const unwatched = imported.filter((p) => !s.watch.some((w) => p.startsWith(w)));
+        ok(imported.length > 0 && unwatched.length === 0, `${suitePath(s)}: its ${imported.length} imports are watched${unwatched.length ? ` (not: ${unwatched.join(", ")})` : ""}`);
+      }
     });
 
     await section("suitesFor and installsFor (SMD-4998)", () => {
       const pick = (paths: string[]) => suitesFor(paths).map(suitePath).join();
       ok(pick(["jev/serve.ts"]) === "jev/test-jev.ts", "a change selects the suites watching its directory");
-      ok(pick(["rest-client/index.ts"]) === "rest-client/test-client.ts" && pick(["server-portable/a.ts"]).split(",").length === 6, "a client's suite watches its own directory and the REST core's");
-      ok(pick(["recipes/_shared/gmail.mjs", "deploy/federated/broker.ts"]) === "recipes/_shared/test-gmail.mjs,deploy/federated/test-broker.ts", "a root suite by its own directory");
+      ok(pick(["rest-client/index.ts"]) === "rest-client/test-client.ts,mcp-server/test-mcp.ts" && pick(["server-portable/a.ts"]).split(",").length === 6, "a client's suite watches its own directory and the REST core's; the MCP server's watches the REST client it imports");
+      ok(pick(["recipes/_shared/gmail.mjs"]) === "integrations/test-auth.ts,recipes/_shared/test-gmail.mjs" && pick(["deploy/federated/broker.ts"]) === "deploy/federated/test-broker.ts", "a root suite by its own directory; test-auth by every recipe, whose servers it starts");
+      ok(pick(["server-portable/jev.ts"]).includes("jev/test-jev.ts") && pick(["server-portable/slots.ts"]).includes("deploy/federated/test-broker.ts") && pick(["db/test-support.ts"]).split(",").length === 8, "a watched file selects its suites: jev's REST side, the broker's slots, and the test helpers every suite but the broker imports");
       ok(pick(["docs/x.md", "jevx/a.ts", "server-portable"]) === "", "nothing for other paths, a look-alike prefix, or a bare directory name");
-      ok(installsFor(suitesFor(["server-portable/a.ts"])).join() === "server-portable,rest-client,mcp-server,integrations" && installsFor(suitesFor(["recipes/_shared/x"])).length === 0, "the directories to install, each once, in order; none for a root suite");
+      ok(installsFor(suitesFor(["server-portable/a.ts"])).join() === "server-portable,rest-client,mcp-server,integrations" && installsFor(suitesFor(["deploy/federated/x"])).length === 0, "the directories to install, each once, in order; none for a root suite");
     });
 
     await section("the containers' arguments: no network for a suite, the network only for the install, the hardening for both (SMD-4998)", () => {
       const s = suiteArgs("n1", "/c", SUITES[0], 42.7);
       ok(s.includes("--network") && s[s.indexOf("--network") + 1] === "none", "a suite runs with no network");
       ok(HARDENING.every((h) => s.includes(h)) && ["--rm", "--init", "--cap-drop=ALL", "no-new-privileges"].every((h) => s.includes(h)), "with the hardening: removed at its end, an init as PID 1, no capability, no new privileges, bounded processes and memory");
-      ok(s.slice(s.indexOf(SUITE_IMAGE)).join(" ") === `${SUITE_IMAGE} timeout 42 bun test-thoughts.ts` && s[s.indexOf("-w") + 1] === "/w/server-portable" && s[s.indexOf("-v") + 1] === "/c:/w", "in its directory, under timeout at the step's time left, the checkout its only mount");
+      ok(s.slice(s.indexOf(SUITE_IMAGE)).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 bun test-thoughts.ts` && s[s.indexOf("-w") + 1] === "/w/server-portable" && s[s.indexOf("-v") + 1] === "/c:/w", "in its directory, under timeout at the step's time left (SIGKILL 5 s after its SIGTERM), the checkout its only mount");
       ok(suiteArgs("n2", "/c", SUITES[7], 10)[suiteArgs("n2", "/c", SUITES[7], 10).indexOf("-w") + 1] === "/w", "a root suite in the checkout's root");
       const i = installArgs("n3", "/c", "/cache", ["a", "b/c"]);
       ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === "cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress && cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress" && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
@@ -1515,16 +1529,28 @@ export async function selfCheck(): Promise<number> {
     await section("runSuites on a stand-in container: the checkout, the install, three at a time, the deadline, and each ending (SMD-4998)", async () => {
       const repo = freshRepo();
       const br = "agent/smd-9-suites";
-      git(["-C", repo.bare, "branch", br, repo.base]);
+      // The branch adds an .npmrc on top of the base: the install must not see it, the suites must.
+      const work = join(fixture, `sw-${seq++}`);
+      git(["clone", "-q", "--branch", "main", repo.bare, work]);
+      mkdirSync(join(work, "server-portable"), { recursive: true });
+      writeFileSync(join(work, "server-portable", ".npmrc"), "registry=http://127.0.0.1:9/\n");
+      git(["-C", work, "add", "-A"]);
+      git(["-C", work, "commit", "-q", "-m", "[core] work (SMD-9)"]);
+      git(["-C", work, "push", "-q", "origin", `HEAD:refs/heads/${br}`]);
+      const tip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
       const base = (o: Partial<Parameters<typeof runSuites>[0]> = {}): Parameters<typeof runSuites>[0] => ({
-        checkout: join(mkdtempSync(join(fixture, "sc-")), "co"), bareRepo: repo.bare, branch: br, head: repo.base, suites: SUITES.slice(0, 5), installs: ["server-portable"],
+        checkout: join(mkdtempSync(join(fixture, "sc-")), "co"), bareRepo: repo.bare, branch: br, base: repo.base, head: tip, suites: SUITES.slice(0, 5), installs: ["server-portable"],
         cacheDir: join(fixture, "lc"), deadline: Date.now() + 60_000, now: () => new Date(), git, container: async () => ({ code: 0, timedOut: false, output: "ok" }), name: "t", ...o,
       });
       let live = 0, most = 0;
       const calls: string[][] = [];
+      const seen: { install?: boolean; suite?: boolean } = {};
       const container: ContainerRun = async (args) => {
         calls.push(args);
-        if (args.includes("sh")) return { code: 0, timedOut: false, output: "installed" };
+        const mount = args[args.indexOf("-v") + 1].split(":")[0];
+        const branchFile = existsSync(join(mount, "server-portable", ".npmrc"));
+        if (args.includes("sh")) { seen.install = branchFile; return { code: 0, timedOut: false, output: "installed" }; }
+        seen.suite = branchFile;
         live++; most = Math.max(most, live);
         await Bun.sleep(20);
         live--;
@@ -1533,7 +1559,8 @@ export async function selfCheck(): Promise<number> {
       };
       const input = base({ container });
       const out = await runSuites(input);
-      ok(existsSync(join(input.checkout, "README.md")) && git(["-C", input.checkout, "rev-parse", "HEAD"]).stdout.trim() === repo.base, "the checkout is the branch at the gated commit");
+      ok(existsSync(join(input.checkout, "README.md")) && git(["-C", input.checkout, "rev-parse", "HEAD"]).stdout.trim() === tip, "the checkout ends at the gated commit");
+      ok(seen.install === false && seen.suite === true, "the install ran on the base, where the branch's .npmrc isn't, and the suites on the gated commit, where it is");
       ok(calls[0]?.includes("sh") && calls.length === 6, "the install first, then each suite");
       ok(most === CONCURRENCY, `at most ${CONCURRENCY} suites at once, and as many as that (${most})`);
       ok(out.kind === "ran" && out.results.map((r) => `${r.suite}:${r.ok}`).join() === "server-portable/test-thoughts.ts:true,server-portable/test-rest.ts:false,server-portable/test-server.ts:null,rest-client/test-client.ts:true,mcp-server/test-mcp.ts:true", "each ending in SUITES' order: passed, not passed, and no result for one timeout ended (143)");
@@ -1545,11 +1572,47 @@ export async function selfCheck(): Promise<number> {
       const noInstall = base({ installs: [], suites: [SUITES[7]], deadline: Date.now() + 500, container });
       const tooLate = await runSuites(noInstall);
       ok(tooLate.kind === "ran" && tooLate.results[0].ok === null && tooLate.results[0].tail.includes("time ran out first"), "a suite whose turn comes with too little time left isn't started, said so");
+      const badBase = await runSuites(base({ base: "0".repeat(40) }));
+      ok(badBase.kind === "not-run" && badBase.why.includes("couldn't be put at the base"), "a base the branch doesn't hold: not run, before any install");
       const badHead = await runSuites(base({ head: "0".repeat(40) }));
       ok(badHead.kind === "not-run" && badHead.why.includes("couldn't be put at"), "a head the branch doesn't hold: not run");
       const threw = await runSuites(base({ container: async (args) => { if (args.includes("sh")) return { code: 0, timedOut: false, output: "" }; throw new Error("spawn failed"); } }));
       ok(threw.kind === "ran" && threw.results.every((r) => r.ok === null && r.tail === "spawn failed"), "a container that can't start is no result, with why");
       ok((await runSuites(base({ suites: [] }))).kind === "none", "no suites: none");
+    });
+
+    await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {
+      const root = realpathSync(mkdtempSync(join(fixture, "pr-")));
+      const log = join(root, "calls.log");
+      // A stand-in podman: logs each call; `run` prints its env and arguments, then as its last argument asks, exits 4,
+      // prints a lot, or sleeps (until `rm -f` of its name, which it logs).
+      const fake = join(root, "podman");
+      writeFileSync(fake, [
+        "#!/bin/sh",
+        `echo "$*" >> ${log}`,
+        "case \"$1\" in rm) exit 0 ;; esac",
+        "/usr/bin/env | /usr/bin/sort",
+        "last=$(eval echo \\${$#})",
+        "case \"$last\" in",
+        "  big) /usr/bin/yes 0123456789 | /usr/bin/head -c 2000000; echo; echo the end; exit 0 ;;",
+        "  slow) sleep 5; exit 0 ;;",
+        "  *) echo \"args $*\"; exit 4 ;;",
+        "esac",
+        "",
+      ].join("\n"));
+      chmodSync(fake, 0o755);
+      const runner = podmanRunner(fake, "/home/x");
+      const plain = await runner(["--rm", "--name", "c1", "img", "plain"], 10_000);
+      ok(plain.code === 4 && !plain.timedOut && plain.output.includes("args run --rm --name c1 img plain"), "it runs `podman run` with the arguments, its exit code the container's");
+      const names = plain.output.split("\n").filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split("=")[0]).filter((n) => !["PWD", "SHLVL", "_", "OLDPWD"].includes(n));
+      ok(names.join() === "HOME,PATH" && plain.output.includes(`PATH=${root}:/usr/bin:/bin:/usr/sbin:/sbin`), `its environment is podman's directory, the system's and the home alone (${names.join(",")})`);
+      const big = await runner(["--rm", "--name", "c2", "img", "big"], 10_000);
+      ok(big.code === 0 && big.output.length <= 16_000 && big.output.trimEnd().endsWith("the end"), `a long output is kept as its tail (${big.output.length} characters)`);
+      const t0 = Date.now();
+      const slow = await runner(["--rm", "--name", "c3", "img", "slow"], 300);
+      ok(slow.timedOut && slow.code === null && Date.now() - t0 < 4000, `past its limit the container is stopped, and said to be (${Date.now() - t0} ms)`);
+      ok(readFileSync(log, "utf8").split("\n").includes("rm -f -t 0 c3"), "by `podman rm -f` of its name");
+      ok(RM_TIMEOUT_MS === 30_000, "that rm is bounded, so a wedged machine can't hold the run");
     });
 
     await section("probeVerdict: the container's own loopback answers, nothing outside it does (SMD-4998)", () => {

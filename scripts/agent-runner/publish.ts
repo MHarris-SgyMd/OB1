@@ -196,12 +196,6 @@ export function unreviewedLine(sessions: SessionCost[]): string | null {
 /** The most of one check's command the PR body shows. */
 export const CHECK_COMMAND_CAP = 200;
 
-/**
- * The checks the worker ran, for the PR body (SMD-4973): the runner's reading of its calls, each line saying whether
- * the command passed, where it ran and the command itself. The commands are the worker's text, so they are fenced,
- * each shown with hidden code points named and cut to CHECK_COMMAND_CAP, and the whole is withheld if the secret
- * scanner flags it. With none, the runner says so.
- */
 /** The most of the failed suites' output tails the PR body shows, in all. */
 export const SUITE_TAILS_CAP = 6_000;
 
@@ -214,7 +208,13 @@ export const SUITE_TAILS_CAP = 6_000;
 function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string {
   const heading = "### Suites the runner ran in a container";
   if (outcome.kind === "none") return `${heading}\n\nNone: the branch changes no path that selects one of the runner's container suites.`;
-  if (outcome.kind === "not-run") return `${heading}\n\nNot run: ${shownText(maskTokens(outcome.why), 300)}. CI runs these suites on this PR.`;
+  if (outcome.kind === "not-run") {
+    // The reason can carry an install's or podman's own words (a URL among them): fenced and scanned, not prose.
+    const why = cap(maskTokens(shownText(outcome.why, 600)), 600);
+    return scanSecrets(why).length > 0
+      ? `${heading}\n\nNot run; its reason is withheld (the secret scanner flagged it). CI runs these suites on this PR.`
+      : `${heading}\n\nNot run (CI runs these suites on this PR):\n\n${fenced(why)}`;
+  }
   const ending = (ok: boolean | null) => (ok === true ? "passed" : ok === false ? "did not pass" : "no result");
   const lines = outcome.results.map((r) => `${ending(r.ok).padEnd(12)} ${r.suite} (${Math.round(r.ms / 1000)} s)`).join("\n");
   const intro = "_The runner ran these itself after the gate, each in a container with no network, where a suite's own stub servers work and nothing outside it is reachable: the suites the worker's sandbox can't run. A failure doesn't stop this PR; CI runs every suite again._";
@@ -228,6 +228,12 @@ function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string
   return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\n${tailPart}`;
 }
 
+/**
+ * The checks the worker ran, for the PR body (SMD-4973): the runner's reading of its calls, each line saying whether
+ * the command passed, where it ran and the command itself. The commands are the worker's text, so they are fenced,
+ * each shown with hidden code points named and cut to CHECK_COMMAND_CAP, and the whole is withheld if the secret
+ * scanner flags it. With none, the runner says so.
+ */
 function checksSection(checks: CheckRun[], omitted: number, scanSecrets: ScanSecrets): string {
   const heading = "### Checks the worker ran";
   if (checks.length === 0) return `${heading}\n\nNone: the worker ran no \`bun\` or \`bunx\` command in the session that made the commit published.`;
@@ -237,7 +243,7 @@ function checksSection(checks: CheckRun[], omitted: number, scanSecrets: ScanSec
   if (found.length > 0) return `${heading}\n\n_Withheld: the secret scanner flagged the commands (${found.length} finding(s)); the worker's transcript, kept with the run's record, has them._`;
   const before = checks.some((c) => c.resumed) && checks.some((c) => !c.resumed) ? " Those not marked (resume) ran before the resume, on the commit the review read." : "";
   const earlier = omitted > 0 ? ` The latest ${checks.length} are listed; ${omitted} earlier ${omitted === 1 ? "check is" : "checks are"} left out.` : "";
-  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them.${before}${earlier}_\n\n${fenced(lines)}`;
+  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them, and the runner runs the local-server ones it knows (below).${before}${earlier}_\n\n${fenced(lines)}`;
 }
 
 /** The facts section, the checks the worker ran and the diff stat — the runner's own computed output, with no model text but the worker's commands in the checks (fenced and scanned, checksSection) and the branch's file names in the diff stat (fenced). */

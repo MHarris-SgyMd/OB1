@@ -9,11 +9,12 @@
  *   - SUITES lists them: each suite CI runs that starts a server of its own and needs no database server, with the
  *     paths whose change selects it and the directories it needs installed. run-check.ts holds the list to the
  *     workflow (each one a step CI runs, in that directory) and to the file (it starts a server).
- *   - suitesFor picks the ones a branch's changes select. The install is always the base's: the gate refuses a branch
- *     that changes a package manifest, a lockfile or a bunfig.toml (gate.ts), and the step runs only after it passes.
- *   - runSuites checks the gated commit out, installs the directories the suites need in a container (the network on,
- *     lifecycle scripts off: Linux's own packages, since the host's are macOS's), then runs the suites in containers
- *     with no network, CONCURRENCY at a time, within the step's deadline, each its exit, time and output's tail.
+ *   - suitesFor picks the ones a branch's changes select.
+ *   - runSuites checks the branch out at the base, installs the directories the suites need there in a container (the
+ *     network on, lifecycle scripts off: Linux's own packages, since the host's are macOS's), so the install reads no
+ *     file of the branch's (a `.npmrc` or `.env` of its own would set the registry), then switches the checkout to the
+ *     gated commit, its untracked `node_modules` kept, and runs the suites in containers with no network, CONCURRENCY at
+ *     a time, within the step's deadline, each its exit, time and output's tail.
  *   - podmanRunner is the real container runner; `--probe` checks from inside such a container that the host's loopback
  *     and the internet are out of reach.
  *
@@ -24,6 +25,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
+import { PIPE_GRACE_MS, readTail } from "./packages.ts";
 import { oneLine } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
@@ -43,27 +45,33 @@ export const LINUX_CACHE_DIR = "bun-cache-linux";
  */
 export type Suite = { file: string; dir: string; watch: string[]; needs: string[] };
 
+/** What every suite imports: the shared test helpers. */
+const TEST_SUPPORT = "db/test-support.ts";
+
 /**
  * The suites: each CI runs (brain-checks.yml, `bun <file>` in `dir`), each starts a stub server of its own on
  * 127.0.0.1, and none needs a database server. Measured passing in a container with no network on main at 5f993955
- * (SMD-4998). A suite of the REST core's clients watches server-portable too.
+ * (SMD-4998). Each watches its own directory and every file or directory its file imports (run-check.ts holds that):
+ * the REST core's clients watch server-portable, and test-auth, which starts every server that imports the shared
+ * auth, watches recipes. test-broker's own directory is one the gate refuses a change to, so the broker's slots select
+ * it.
  */
 export const SUITES: Suite[] = [
-  { file: "test-thoughts.ts", dir: "server-portable", watch: ["server-portable/"], needs: ["server-portable"] },
-  { file: "test-rest.ts", dir: "server-portable", watch: ["server-portable/"], needs: ["server-portable"] },
-  { file: "test-server.ts", dir: "server-portable", watch: ["server-portable/"], needs: ["server-portable"] },
-  { file: "test-client.ts", dir: "rest-client", watch: ["rest-client/", "server-portable/"], needs: ["rest-client", "server-portable"] },
-  { file: "test-mcp.ts", dir: "mcp-server", watch: ["mcp-server/", "server-portable/"], needs: ["mcp-server", "server-portable"] },
-  { file: "test-jev.ts", dir: "jev", watch: ["jev/"], needs: ["jev"] },
-  { file: "test-auth.ts", dir: "integrations", watch: ["integrations/", "server-portable/"], needs: ["integrations", "server-portable"] },
-  { file: "recipes/_shared/test-gmail.mjs", dir: ".", watch: ["recipes/_shared/"], needs: [] },
-  { file: "deploy/federated/test-broker.ts", dir: ".", watch: ["deploy/federated/"], needs: [] },
+  { file: "test-thoughts.ts", dir: "server-portable", watch: ["server-portable/", TEST_SUPPORT, "db/config.mjs", "db/worker-bootstrap.ts"], needs: ["server-portable"] },
+  { file: "test-rest.ts", dir: "server-portable", watch: ["server-portable/", TEST_SUPPORT, "deploy/auth/layout.ts"], needs: ["server-portable"] },
+  { file: "test-server.ts", dir: "server-portable", watch: ["server-portable/", TEST_SUPPORT, "db/config.mjs", "db/version.mjs", "deploy/auth/layout.ts"], needs: ["server-portable"] },
+  { file: "test-client.ts", dir: "rest-client", watch: ["rest-client/", "server-portable/", TEST_SUPPORT], needs: ["rest-client", "server-portable"] },
+  { file: "test-mcp.ts", dir: "mcp-server", watch: ["mcp-server/", "server-portable/", "rest-client/", TEST_SUPPORT, "deploy/auth/layout.ts"], needs: ["mcp-server", "server-portable"] },
+  { file: "test-jev.ts", dir: "jev", watch: ["jev/", "server-portable/jev.ts", "server-portable/jev-contract.ts", "server-portable/embed.ts", TEST_SUPPORT], needs: ["jev"] },
+  { file: "test-auth.ts", dir: "integrations", watch: ["integrations/", "server-portable/", "recipes/", TEST_SUPPORT], needs: ["integrations", "server-portable"] },
+  { file: "recipes/_shared/test-gmail.mjs", dir: ".", watch: ["recipes/_shared/", "recipes/gmail-smart-pull/", "recipes/email-history-import/", TEST_SUPPORT], needs: [] },
+  { file: "deploy/federated/test-broker.ts", dir: ".", watch: ["deploy/federated/", "server-portable/slots.ts"], needs: [] },
 ];
 
 /** A suite's path from the repository's root, as the PR body names it. */
 export const suitePath = (s: Suite): string => (s.dir === "." ? s.file : `${s.dir}/${s.file}`);
 
-/** The suites a branch's changed paths select, in SUITES' order. */
+/** The suites a branch's changed paths select, in SUITES' order: a path under a watched directory, or a watched file itself. */
 export function suitesFor(changed: string[], suites: Suite[] = SUITES): Suite[] {
   return suites.filter((s) => s.watch.some((w) => changed.some((p) => p.startsWith(w))));
 }
@@ -94,11 +102,12 @@ export function installArgs(name: string, checkout: string, cacheDir: string, di
 
 /**
  * A suite's container: no network at all (`--network none`, loopback its own), the checkout mounted, the suite run in
- * its directory under `timeout`, so a container left by a runner that died ends at its own limit.
+ * its directory under `timeout`, which sends SIGTERM at its limit and SIGKILL 5 s after (`-k 5`), so a container left
+ * by a runner that died ends at its own limit, a suite that traps SIGTERM included.
  */
 export function suiteArgs(name: string, checkout: string, suite: Suite, limitS: number): string[] {
   const workdir = suite.dir === "." ? "/w" : `/w/${suite.dir}`;
-  return [...HARDENING, "--network", "none", "--name", name, "-v", `${checkout}:/w`, "-w", workdir, SUITE_IMAGE, "timeout", String(Math.max(1, Math.floor(limitS))), "bun", suite.file];
+  return [...HARDENING, "--network", "none", "--name", name, "-v", `${checkout}:/w`, "-w", workdir, SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "bun", suite.file];
 }
 
 /** How one suite went: its path, passed (exit 0), not (another exit), or null (no exit: its time ran out, or it didn't start); its time; its output's tail. */
@@ -111,6 +120,8 @@ export type SuitesInput = {
   checkout: string;
   bareRepo: string;
   branch: string;
+  /** The base the branch builds on: the install runs on its files, so nothing of the branch's is read while the network is on. */
+  base: string;
   head: string;
   suites: Suite[];
   installs: string[];
@@ -128,17 +139,18 @@ export type SuitesInput = {
 const tailOf = (output: string): string => output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n").slice(-TAIL_CHARS);
 
 /**
- * Checks the gated commit out (the branch alone, from the bare repository, at `head`), installs `installs` in a
- * container, then runs each suite in a container with no network, CONCURRENCY at a time, while the deadline allows: a
- * suite whose turn comes after it is said not to have run. A checkout or install that fails is `not-run`, with why.
+ * Checks the branch out (alone, from the bare repository) at the base, installs `installs` there in a container, then
+ * switches the checkout to `head`, its untracked `node_modules` kept, and runs each suite in a container with no
+ * network, CONCURRENCY at a time, while the deadline allows: a suite whose turn comes after it is said not to have run.
+ * A checkout, install or switch that fails is `not-run`, with why.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
-  const { checkout, bareRepo, branch, head, git, container, now, deadline } = input;
+  const { checkout, bareRepo, branch, base, head, git, container, now, deadline } = input;
   if (input.suites.length === 0) return { kind: "none" };
   const clone = git(["clone", "--no-local", "--single-branch", "--branch", branch, "--no-tags", "--quiet", bareRepo, checkout]);
   if (clone.code !== 0) return { kind: "not-run", why: `the checkout failed: ${oneLine(clone.stderr, 160)}` };
-  const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
-  if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${oneLine(sw.stderr, 160)}` };
+  const atBase = git(["-C", checkout, "switch", "--quiet", "--detach", base]);
+  if (atBase.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at the base ${base}: ${oneLine(atBase.stderr, 160)}` };
   if (input.installs.length > 0) {
     mkdirSync(input.cacheDir, { recursive: true, mode: 0o700 });
     const left = deadline - now().getTime();
@@ -147,6 +159,8 @@ export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
     try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, input.installs), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
     if (out.code !== 0) return { kind: "not-run", why: `the install in a container ${out.timedOut ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${oneLine(tailOf(out.output), 200) || "it printed nothing"}` };
   }
+  const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
+  if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${oneLine(sw.stderr, 160)}` };
   const results: SuiteResult[] = new Array(input.suites.length);
   let next = 0;
   const lane = async (): Promise<void> => {
@@ -177,8 +191,10 @@ const OUTPUT_KEEP = 16_000;
 
 /**
  * The real container runner: `podman run` with the arguments, its environment the runner's making (podman's and the
- * system's directories on the PATH, the home, for podman's machine connection), stopped with `podman rm -f` of the
- * container's name and the CLI killed at the time limit. The output is a capped tail.
+ * system's directories on the PATH, the home, for podman's machine connection), stopped at the time limit with
+ * `podman rm -f` of the container's name (itself bounded, so a wedged machine can't hold the run) and the CLI killed.
+ * The output is read as a rolling tail of OUTPUT_KEEP characters (packages.ts `readTail`), so a suite that logs
+ * without end can't fill the runner's memory, and read for at most PIPE_GRACE_MS once the CLI has exited.
  */
 export function podmanRunner(podman: string, home: string): ContainerRun {
   const env = { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home };
@@ -188,17 +204,29 @@ export function podmanRunner(podman: string, home: string): ContainerRun {
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      try { Bun.spawnSync([podman, "rm", "-f", "-t", "0", name], { env, stdout: "ignore", stderr: "ignore" }); } catch { /* gone */ }
+      try { Bun.spawnSync([podman, "rm", "-f", "-t", "0", name], { env, stdout: "ignore", stderr: "ignore", timeout: RM_TIMEOUT_MS }); } catch { /* gone */ }
       try { child.kill("SIGKILL"); } catch { /* gone */ }
     }, Math.max(1, Math.floor(timeoutMs)));
+    const tail = { text: "" };
+    let release: () => void = () => {};
+    const stop = new Promise<void>((resolve) => { release = resolve; });
+    const reading = Promise.all([readTail(child.stdout, tail, stop, OUTPUT_KEEP), readTail(child.stderr, tail, stop, OUTPUT_KEEP)]);
     try {
-      const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-      return { code: child.signalCode ? null : code, timedOut, output: `${stdout}${stderr}`.slice(-OUTPUT_KEEP) };
+      const code = await child.exited;
+      clearTimeout(timer);
+      const grace = setTimeout(release, PIPE_GRACE_MS);
+      await reading;
+      clearTimeout(grace);
+      return { code: child.signalCode ? null : code, timedOut, output: tail.text };
     } finally {
       clearTimeout(timer);
+      release();
     }
   };
 }
+
+/** How long `podman rm -f` of a container past its limit may take before the runner goes on without it. */
+export const RM_TIMEOUT_MS = 30_000;
 
 /** Whether podman answers: its machine up (on macOS) and its engine reachable. The reason it doesn't, or null. */
 export function podmanProblem(podman: string, home: string): string | null {

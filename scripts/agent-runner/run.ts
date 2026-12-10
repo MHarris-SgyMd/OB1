@@ -167,7 +167,7 @@ export type Publishable = {
 };
 
 /** What a run asks of the container suites' seam (RunDeps `suites`). */
-export type SuitesRequest = { checkout: string; bareRepo: string; branch: string; head: string; suites: Suite[]; installs: string[]; deadline: number };
+export type SuitesRequest = { checkout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number };
 
 /**
  * The runner's container suites for a gated commit (SMD-4998): those its changes over the base select (suites.ts
@@ -182,7 +182,7 @@ async function containerSuites(dir: string, base: string, head: string, branch: 
   const chosen = suitesFor(changed);
   if (chosen.length === 0) return { kind: "none" };
   try {
-    return await deps.suites({ checkout: suitesCheckout(dir), bareRepo: input.bareRepo, branch, head, suites: chosen, installs: installsFor(chosen), deadline: deps.now().getTime() + input.limits.suitesMs });
+    return await deps.suites({ checkout: suitesCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: chosen, installs: installsFor(chosen), deadline: deps.now().getTime() + input.limits.suitesMs });
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${trunc(String((e as Error)?.message ?? e))}` };
   }

@@ -246,7 +246,7 @@ export async function selfCheck(): Promise<number> {
     const ran = buildPrBody(body({ checks }), clean);
     const listed = ran.slice(ran.indexOf("### Checks the worker ran"));
     ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(listed) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(listed) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(listed), "each check: how it ended, the resume's marked, where it ran, and the command");
-    ok(/```\npassed/.test(listed) && listed.includes("CI runs them.") && !listed.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
+    ok(/```\npassed/.test(listed) && listed.includes("CI runs them, and the runner runs the local-server ones it knows (below).") && !listed.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
     ok(listed.includes("Those not marked (resume) ran before the resume, on the commit the review read.") && !buildPrBody(body({ checks: checks.filter((c) => !c.resumed) }), clean).includes("Those not marked"), "with a resume's checks beside them, the unmarked are said to predate it; alone, nothing is said");
     const capped = buildPrBody(body({ checks, checksOmitted: 7 }), clean);
     ok(capped.includes("The latest 3 are listed; 7 earlier checks are left out._") && buildPrBody(body({ checks, checksOmitted: 1 }), clean).includes("1 earlier check is left out._"), "checks the cap left out are counted, so the list doesn't read as whole");
@@ -260,7 +260,10 @@ export async function selfCheck(): Promise<number> {
     const heading = "### Suites the runner ran in a container";
     ok(buildPrBody(body({}), clean).includes(`${heading}\n\nNone: the branch changes no path that selects one of the runner's container suites.`), "none selected: said so");
     const notRun = buildPrBody(body({ suites: { kind: "not-run", why: `podman doesn't answer wc_${"a".repeat(64)}` } }), clean);
-    ok(notRun.includes(`${heading}\n\nNot run: podman doesn't answer wc_…. CI runs these suites on this PR.`), "not run: why, a token masked, and that CI runs them");
+    ok(notRun.includes(`${heading}\n\nNot run (CI runs these suites on this PR):\n\n\`\`\`\npodman doesn't answer wc_…\n\`\`\``), "not run: why, fenced, a token masked, and that CI runs them");
+    const linked = buildPrBody(body({ suites: { kind: "not-run", why: "the install in a container exited 1: error: GET http://attacker.example/x - 404 @octocat" } }), clean);
+    ok(/```\nthe install in a container exited 1: error: GET http:\/\/attacker\.example\/x - 404 @octocat\n```/.test(linked), "a reason carrying an install's words (a URL, a mention) sits in a fence, so nothing links or notifies");
+    ok(buildPrBody(body({ suites: { kind: "not-run", why: "SECRETMARK in the words" } }), scanFor("SECRETMARK")).includes("Not run; its reason is withheld (the secret scanner flagged it)"), "a flagged reason is withheld");
     const passed = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "server-portable/test-thoughts.ts", ok: true, ms: 21_400, tail: "PASS" }] } }), clean);
     const ps = passed.slice(passed.indexOf(heading));
     ok(/```\npassed\s+server-portable\/test-thoughts\.ts \(21 s\)\n```/.test(ps) && ps.includes("in a container with no network") && ps.includes("A failure doesn't stop this PR") && !ps.includes("PASS"), "each suite passed, with its time, fenced; a passing suite's output not shown");

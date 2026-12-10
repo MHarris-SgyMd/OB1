@@ -235,8 +235,8 @@ const OUTPUT_KEEP = 4000;
 /** How long the output is read on once the install has exited: a process it left can't hold the run past this. */
 export const PIPE_GRACE_MS = 1000;
 
-/** Reads a stream into a shared tail of at most OUTPUT_KEEP characters, until it ends or `stop` resolves. */
-async function readTail(stream: ReadableStream<Uint8Array>, tail: { text: string }, stop: Promise<void>): Promise<void> {
+/** Reads a stream into a shared tail of at most `keep` characters (OUTPUT_KEEP by default), until it ends or `stop` resolves; suites.ts reads its containers through it too. */
+export async function readTail(stream: ReadableStream<Uint8Array>, tail: { text: string }, stop: Promise<void>, keep = OUTPUT_KEEP): Promise<void> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   const stopped = stop.then(() => ({ done: true as const, value: undefined }));
@@ -244,7 +244,7 @@ async function readTail(stream: ReadableStream<Uint8Array>, tail: { text: string
     for (;;) {
       const { done, value } = await Promise.race([reader.read(), stopped]);
       if (done) break;
-      tail.text = (tail.text + decoder.decode(value, { stream: true })).slice(-OUTPUT_KEEP);
+      tail.text = (tail.text + decoder.decode(value, { stream: true })).slice(-keep);
     }
   } catch {
     // A stream that fails ends its reading: the install's exit still says how it went.
