@@ -452,10 +452,12 @@ cd server-portable
 bun keygen.ts --name household --scope read   # reads everything, changes nothing
 ```
 
-Its line joins `MCP_ACCESS_KEYS` and the stack restarts, as Step 1 says, and
-their client connects to the same `/mcp` URL with their key (Step 4). A key of
-their own records their writes as theirs in the audit, and you can revoke it
-alone (`revoke_agent_key`, Step 1) without touching your own clients.
+Its line joins `MCP_ACCESS_KEYS` and the stack restarts, as Step 1 says.
+Their client connects to `/mcp` with their key. Unless they use this machine,
+that is through a TLS proxy or tunnel, as Step 4 says, since by default
+nothing outside your machine can reach the stack. A key of their own records
+their writes as theirs in the audit, and you can revoke it alone
+(`revoke_agent_key`, Step 1) without touching your own clients.
 
 Classify it `agent` (`SELECT set_agent_kind('household', 'agent');`, as
 Step 1 says), never `operator`. The operator kind is yours. Its writes carry
@@ -464,9 +466,10 @@ force-releasing a claim, setting the priority weights or the work-claim cap,
 and resetting a capture stamp.
 
 Pick the scope knowing it is the whole of what they get:
-- **`read`** searches and reads every thought, and the records of every plugin
-  named in `OB1_PLUGINS` (the meal plan, the calendar, the contacts). It
-  changes none of them.
+- **`read`** reads everything the brain keeps, and changes none of it: every
+  thought and to-do, the claims and priorities, the records of every plugin
+  named in `OB1_PLUGINS` (the meal plan, the calendar, the contacts), and,
+  with `OB1_QUERY_LOG` on, the searches every key has made, yours included.
 - **`capture`** adds thoughts, keeps its own to-dos and calls the plugins'
   capture operations, and cannot search or read what the brain holds.
 - **`write`** does what your own write key does, update and delete included,
