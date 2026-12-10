@@ -59,7 +59,18 @@ export type CommentAbout = "pr-link" | "merged" | "closed" | "taken" | "ci";
 export type GateSummary = { pass: boolean; failed: string[]; ciCheckFiles: string[] };
 
 /** A session's reported cost and turns, by role, as the run counts them (docs, "Limits"). */
-export type SessionCost = { role: "worker" | "review"; turns: number | null; costUsd: number | null; ended: string };
+export type SessionCost = {
+  role: "worker" | "review";
+  turns: number | null;
+  costUsd: number | null;
+  ended: string;
+  /**
+   * Edits Claude Code refused before its hooks ran that the session tolerated (session.ts refusedBeforeHooks, at most
+   * MAX_REFUSED), for a reader of the record (SMD-5017). An entry with none, or written before this field, has no
+   * count.
+   */
+  refusedEdits?: number;
+};
 
 /**
  * The `ended` of a session the run started but whose end it never recorded: run.ts writes the session so, with no cost
