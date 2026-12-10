@@ -167,10 +167,14 @@ const ids: string[] = [];
 // Data each comparison has something to say about: two logged searches, a
 // pending supersession proposal, failed rows in two pools and two stale leases.
 const proposalIds: string[] = [];
+// The writer's agent id, which its captures above registered: the logged searches are its own, since a key that is no
+// operator's lists only the searches logged under its agent id (SMD-5056).
+const writerAgentId = (await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`)[0]?.id as string | undefined;
+assert(writerAgentId !== undefined, "the writer's key has its agent id, for the searches it logged");
 {
   for (const q of ["seeded search one", "seeded search two"]) {
-    await sql`INSERT INTO query_log (kind, tool, query, match_count, threshold, recency_weight, filter, result_ids, result_scores, arm)
-              VALUES ('search', 'search_thoughts', ${q}, 10, 0, 0, '{}'::jsonb, ARRAY[${ids[0]}::uuid], ARRAY[0.9::real], 'hybrid')`;
+    await sql`INSERT INTO query_log (kind, tool, agent_id, query, match_count, threshold, recency_weight, filter, result_ids, result_scores, arm)
+              VALUES ('search', 'search_thoughts', ${writerAgentId ?? null}::uuid, ${q}, 10, 0, 0, '{}'::jsonb, ARRAY[${ids[0]}::uuid], ARRAY[0.9::real], 'hybrid')`;
   }
   proposalIds.push(String((await sql`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[1]}::uuid, 'conflict_undirected', 0.7, 'a seeded reason', 0.9, 'consolidate:stub@p2', NULL) AS pid`)[0].pid));
   // SMD-3249: a second, under another pass, so a page of one has a next page to list.
@@ -206,7 +210,10 @@ const CORE_OP: Record<string, keyof typeof direct> = {
 };
 const directly = async (tool: string, args: Record<string, unknown>): Promise<{ ok: boolean; value?: unknown }> => {
   const input = z.object(SPECS[tool as keyof typeof SPECS].inputSchema as z.ZodRawShape).parse(args);
-  return (direct[CORE_OP[tool]] as unknown as (p: unknown, i: unknown) => Promise<{ ok: boolean; value?: unknown }>)(writer, input);
+  // The REST core resolves the key's agent id; the in-process principal has none, so whose logged searches it reads
+  // (SMD-5056) is given it as the registry gives the door.
+  const principal = tool === "list_logged_searches" ? { ...writer, agentId: writerAgentId } : writer;
+  return (direct[CORE_OP[tool]] as unknown as (p: unknown, i: unknown) => Promise<{ ok: boolean; value?: unknown }>)(principal, input);
 };
 
 console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST answer, text and structuredContent");

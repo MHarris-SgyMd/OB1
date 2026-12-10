@@ -22,6 +22,7 @@ import {
   compareBrains,
   diffRow,
   fetchLoggedSearches,
+  logSource,
   freshnessVerdict,
   getBrainInfo,
   replayPlanFromLog,
@@ -64,7 +65,7 @@ interface FakeConfig {
   /** the brain's thought-id set for list_thought_ids; omit to make the tool absent (a brain older than SMD-2244). */
   corpus?: { ids: string[]; digest?: string | null; pageCap?: number; fail?: string; failAfter?: boolean; badShape?: boolean; stuckCursor?: boolean; fakeTotal?: number };
   /** the brain's logged searches for list_logged_searches; omit to make the tool absent. */
-  log?: { searches: { query: string; arm: "keyword" | "hybrid" | "current" | "literal" | null }[]; truncated?: boolean };
+  log?: { searches: { query: string; arm: "keyword" | "hybrid" | "current" | "literal" | null }[]; truncated?: boolean; keys?: "every" | "own" };
   /** a gateway/proxy that answers every tools/call POST with a plain 404 body (GET /health still routes). */
   proxy404?: boolean;
   /** frame the tools/call reply as an SSE stream rather than raw JSON. */
@@ -170,7 +171,7 @@ function startFake(cfg: FakeConfig): { server: ReturnType<typeof Bun.serve>; ep:
           text = `Total thoughts: ${total}\nDate range: 1/1/2026 → ${cfg.newest}`;
         } else if (name === "list_logged_searches") {
           if (!cfg.log) return replyError(body.id, "unknown tool list_logged_searches", cfg.sse);
-          text = JSON.stringify({ searches: cfg.log.searches, truncated: cfg.log.truncated === true });
+          text = JSON.stringify({ searches: cfg.log.searches, truncated: cfg.log.truncated === true, ...(cfg.log.keys ? { keys: cfg.log.keys } : {}) });
         } else if (name === "search_thoughts_keyword" || name === "search_thoughts") {
           const q = body.params.arguments.query ?? "";
           if (cfg.refuse?.includes(q)) return replyError(body.id, `Refused: the query may not leave the box`, cfg.sse);
@@ -798,10 +799,24 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
   try {
     const page = await fetchLoggedSearches(a.ep, null);
     ok(page.searches.length === 1 && page.searches[0].query === "x" && page.truncated === true, "fetchLoggedSearches parses the page");
+    ok(page.keys === "every" && logSource("stable", page) === "the log of stable", "a page with no keys (a brain before SMD-5056) holds every key's searches, and the source says no more");
     let threw = "";
     try { await fetchLoggedSearches(b.ep, null); } catch (e) { threw = (e as Error).message; }
     ok(/unknown tool|not found/i.test(threw), "a brain without list_logged_searches throws (the caller surfaces it)");
   } finally { a.server.stop(true); b.server.stop(true); }
+}
+
+// Whose searches (SMD-5056): a key that is not the brain's operator's lists its own alone, and the source says so.
+{
+  const own = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], keys: "own" } });
+  const every = startFake({ info: baseInfo({}), newest: "9/24/2026", hits: {}, log: { searches: [{ query: "x", arm: "keyword" }], keys: "every" } });
+  try {
+    const mine = await fetchLoggedSearches(own.ep, null);
+    const all = await fetchLoggedSearches(every.ep, null);
+    ok(mine.keys === "own" && logSource("stable", mine) === "the log of stable (this key's own searches only: a key the brain does not classify operator lists no other key's)",
+      `a page of one key's own searches is named so in the source (${logSource("stable", mine)})`);
+    ok(all.keys === "every" && logSource("stable", all) === "the log of stable", "a page of every key's searches is the log, as before");
+  } finally { own.server.stop(true); every.server.stop(true); }
 }
 
 // A --from-log source that resolves but LACKS the tool (older brain) degrades — the

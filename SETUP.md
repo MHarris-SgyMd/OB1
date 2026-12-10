@@ -471,7 +471,8 @@ Pick the scope knowing it is the whole of what they get:
 - **`read`** reads everything the brain keeps, and changes none of it: every
   thought and to-do, the claims and priorities, the records of every plugin
   named in `OB1_PLUGINS` (the meal plan, the calendar, the contacts), and,
-  with `OB1_QUERY_LOG` on, the searches every key has made, yours included.
+  with `OB1_QUERY_LOG` on, the searches it made itself. Only a key classified
+  `operator` lists every key's searches.
 - **`capture`** adds thoughts, keeps its own to-dos and calls the plugins'
   capture operations, and cannot search or read what the brain holds.
 - **`write`** does what your own write key does, update and delete included,
