@@ -251,7 +251,7 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     // SMD-3248: one pass's proposals by its judge key (109), the key echoed in the value beside each row's.
     ["list_supersession_proposals", { status: "all", judge_key: "consolidate:stub@p2" }, "GET", "/v1/proposals?status=all&judge_key=consolidate%3Astub%40p2", undefined, (v) => say.renderSupersessionProposals(ok(v)),
       (v) => v.judgeKey === "consolidate:stub@p2" && Array.isArray(v.proposals) && v.proposals.length > 0 && (v.proposals as { judgeKey: string }[]).every((p) => p.judgeKey === "consolidate:stub@p2")],
-    // SMD-4446 PR 3a: the settled parts' listing (161), every status, and one pass's by its judge key, the key's + encoded.
+    // SMD-4446 PR 3a: the settled parts' listing (162), every status, and one pass's by its judge key, the key's + encoded.
     ["list_settled_parts", { status: "all" }, "GET", "/v1/settled-parts?status=all", undefined, (v) => say.renderSettledParts(ok(v)), has("parts")],
     ["list_settled_parts", { judge_key: "consolidate:stub+writer@p4d6" }, "GET", "/v1/settled-parts?judge_key=consolidate%3Astub%2Bwriter%40p4d6", undefined, (v) => say.renderSettledParts(ok(v)),
       // SMD-4446 PR 3a-2, review pass 6: the part read by `?.` (it was indexed behind a test of the page's length, inside

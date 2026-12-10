@@ -1109,7 +1109,7 @@ console.log("\n[9] list_supersession_proposals renders the queue for a client: b
   await sql.close();
 }
 
-console.log("\n[9b] list_settled_parts lists the settled parts for a client: each quote in its thought's text between its marks, both ids and the part's, the value with no word of a thought in it, a page and its cursor, a cursor that is not this listing's or was made under other filters refused, one pass's by its key, an edit since judged, the whole-thought proposal on the pair, a decision's reviewer, and a brain without the listing named by its file (migration 161, SMD-4446)");
+console.log("\n[9b] list_settled_parts lists the settled parts for a client: each quote in its thought's text between its marks, both ids and the part's, the value with no word of a thought in it, a page and its cursor, a cursor that is not this listing's or was made under other filters refused, one pass's by its key, an edit since judged, the whole-thought proposal on the pair, a decision's reviewer, and a brain without the listing named by its file (migration 162, SMD-4446)");
 {
   const sql = new SQL({ url: URL_, max: 1 });
   const vec = `[${new Array(EMBEDDING_DIM).fill(0).map((_, i) => (i === 5 ? 1 : 0)).join(",")}]`;
@@ -1262,15 +1262,15 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
 
   // A brain without the listing: the tool's error names the file.
   await sql`DROP FUNCTION list_settled_parts(text, int, text, timestamptz, uuid, int)`;
-  const pre161 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
+  const pre162 = await call("list_settled_parts", {}).catch((e: Error) => e.message);
   await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parts_listing\.sql$/.test(f) });
   // The hint whole, as consolidate-decide.ts words it, and its file's name by this row's own pin (the merge of PR
   // 3a-1's review pass 7: the row pinned the hint's words by a pattern of its own, and that pass gave the hint a
   // second remedy).
   const { PARTS_LISTING_HINT } = await import("./consolidate-decide.ts");
-  await readsAwaited(async () => /list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre161) && pre161.includes(` — ${PARTS_LISTING_HINT}`) && /the settled parts' listing needs migration 161 \(db\/migrations\/161_parts_listing\.sql\)/.test(pre161)
+  await readsAwaited(async () => /list_settled_parts\(text, integer, text, timestamp with time zone, uuid, integer\) does not exist/.test(pre162) && pre162.includes(` — ${PARTS_LISTING_HINT}`) && /the settled parts' listing needs migration 162 \(db\/migrations\/162_parts_listing\.sql\)/.test(pre162)
       && (await call("list_settled_parts", {})).startsWith("1 pending settled part(s)"),
-    `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre161.replace(/\n/g, " ").slice(0, 160)})`);
+    `on a brain without the listing the tool's error names its file, and the file applied, it lists again (${pre162.replace(/\n/g, " ").slice(0, 160)})`);
 
   await sql`DELETE FROM supersession_proposals WHERE id = ${whole}::uuid`;
   await sql`DELETE FROM thoughts WHERE id IN (${older}::uuid, ${newer}::uuid)`;
