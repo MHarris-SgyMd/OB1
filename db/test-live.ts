@@ -6697,8 +6697,9 @@ if (want("10")) {
     const created: string[] = [];
     /**
      * One follower (two workers, unless `o` says) over `texts`, seeded in order before it starts, until each is finished,
-     * the follower ends, or `ms` pass; then, given `o.after`, until its lines hold it or the follower ends, 10 s at most
-     * more: a line the follower prints after the last claim settles, which a stop at once would cut (SMD-4551); then stopped.
+     * the follower ends, or `ms` pass; then stopped. Given `o.after`, once each is finished it polls on, for at most 10 s,
+     * until the lines hold `o.after` or the follower ends: a line the follower prints after the last claim settles,
+     * which a stop at once would cut (SMD-4551).
      */
     const followOver = async (texts: string[], ms: number, o: { workers?: number; follow?: number; timeout?: number; limit?: number; after?: (lines: string[]) => boolean } = {}) => {
       const ids: string[] = [];
@@ -18717,7 +18718,7 @@ if (want("16")) {
     /**
      * One follower (two workers, unless `o` says) over pairs, each an older thought and a newer one sharing a subject,
      * the olders seeded first and then the newers in order, before it starts; until each newer is finished, the follower
-     * ends, or `ms` pass; then, given `o.after`, as [10]'s (SMD-4551); then stopped.
+     * ends, or `ms` pass; then stopped. `o.after` as [10]'s (SMD-4551).
      */
     const followOver = async (pairs: [string, string][], ms: number, o: { workers?: number; follow?: number; after?: (lines: string[]) => boolean } = {}) => {
       const tags = pairs.map(() => `isolate-${axis}`);
