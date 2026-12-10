@@ -1026,8 +1026,9 @@ export function endListenStream(r: ListenEndRecord): void {
  * a pass that threw, by its error's name; and, of an operator's orders to end a caller's streams, that an answer
  * did not give them, with its cause and how many of the pass's answers gave none, and that they are read again.
  * And of the pass's second question, of the authorization server (decision 5): that it has no answer, with its
- * cause and how many of its requests had none; that it is answered again; and streams held under a token that
- * names no grant.
+ * cause and how many of its requests had none; that it is answered again; streams held under a token that
+ * names no grant; and a grant told as listed, by its digest, with how many streams were ended for it (the
+ * maintainer's answer of 2026-12-10).
  */
 export type ListenPassSaid =
   | { state: "unanswered"; cause: string; requests: number; unanswered: number }
@@ -1038,21 +1039,23 @@ export type ListenPassSaid =
   | { state: "orders_read"; after_s: number }
   | { state: "grants_unanswered"; cause: string; requests: number; unanswered: number }
   | { state: "grants_answered"; after_s: number }
-  | { state: "ungranted"; streams: number };
+  | { state: "ungranted"; streams: number }
+  | { state: "grant_listed"; grant: string; streams: number };
 
 /**
  * A line of the pass as a log record, where log records are sent (SMD-4493; the maintainer's word of 2026-11-29
  * for the four kinds of line there were then, and the author's for the two of orders unread and the three of the
  * second question): named `ob1.listen_pass`, at WARN, or at INFO for the lines that say a pass was answered again,
- * that the orders are read again and that the authorization server answers again; its body the line itself as
+ * that the orders are read again, that the authorization server answers again and that a grant is listed; its body the line itself as
  * `message` and what it says as fields; under no span. The line goes to the
  * server's stderr all the same, which the entry writes: this adds the record and nothing else, and throws nothing.
- * A line carries no caller's name and no digest, and neither does a record.
+ * A line carries no caller's name and no caller's digest, and neither does a record. One carries a grant's digest:
+ * the line for a grant told as listed, which is there to be joined to the authorization server's line by it.
  */
 export function sayListenPass(line: string, said: ListenPassSaid): void {
   try {
     if (!sdk) return;
-    sdk.emit({ name: "ob1.listen_pass", body: { door: "mcp", event: "listen_pass", ...said, message: line }, severity: said.state === "answered" || said.state === "orders_read" || said.state === "grants_answered" ? "INFO" : "WARN", context: otel.ROOT_CONTEXT, at: performance.now() });
+    sdk.emit({ name: "ob1.listen_pass", body: { door: "mcp", event: "listen_pass", ...said, message: line }, severity: said.state === "answered" || said.state === "orders_read" || said.state === "grants_answered" || said.state === "grant_listed" ? "INFO" : "WARN", context: otel.ROOT_CONTEXT, at: performance.now() });
   } catch {}
 }
 

@@ -6078,6 +6078,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";
     const GRANTS_UNANSWERED = "listen pass: the authorization server did not say which grants have ended (503: the list of ended grants not read): no listen stream is ended for its grant meanwhile, and it is asked again every 60 s";
     const GRANTS_ANSWERED = "listen pass: the authorization server says again which grants have ended, 240 s after it first did not";
+    const GRANT_LISTED = "listen pass: the authorization server lists grant abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0 as ended: 2 listen streams ended for it";
     let passSaidThrew = "";
     const passSaidFrom = performance.timeOrigin + performance.now();
     try {
@@ -6094,21 +6095,23 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       sayListenPass(GRANTS_UNANSWERED, { state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1 });
       sayListenPass(GRANTS_ANSWERED, { state: "grants_answered", after_s: 240 });
       sayListenPass("listen pass: 3 listen streams held under a token that names no grant", { state: "ungranted", streams: 3 });
+      sayListenPass(GRANT_LISTED, { state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2 });
     } catch (e) {
       passSaidThrew = (e as Error).message;
     }
     const passSaidTo = performance.timeOrigin + performance.now();
     const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
     const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
-    assert(passSaidThrew === "" && passSaid.length === 9 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9,WARN 13,INFO 9,WARN 13"
+    assert(passSaidThrew === "" && passSaid.length === 10 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9,WARN 13,INFO 9,WARN 13,INFO 9"
       && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
       && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
       && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore
       && JSON.stringify(passSaid[4].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1, message: ORDERS_UNREAD })
       && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" })
       && JSON.stringify(passSaid[6].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1, message: GRANTS_UNANSWERED })
-      && JSON.stringify(passSaid[7].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_answered", after_s: 240, message: GRANTS_ANSWERED }) && JSON.stringify(passSaid[8].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "ungranted", streams: 3, message: "listen pass: 3 listen streams held under a token that names no grant" }),
-      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again, that an operator's orders are read again or that the authorization server answers again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
+      && JSON.stringify(passSaid[7].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_answered", after_s: 240, message: GRANTS_ANSWERED }) && JSON.stringify(passSaid[8].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "ungranted", streams: 3, message: "listen pass: 3 listen streams held under a token that names no grant" })
+      && JSON.stringify(passSaid[9].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2, message: GRANT_LISTED }),
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again, that an operator's orders are read again, that the authorization server answers again or that a grant is listed; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();

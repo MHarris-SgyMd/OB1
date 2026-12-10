@@ -50,6 +50,10 @@
 // one. Against an authorization server that names no grant in any token none is traded, and nothing is ended. One
 // line says that such streams are held, for as long as any is.
 //
+// A grant told as listed is said in one line, by its digest, with how many streams were ended for it: the digest
+// is the one the authorization server's line for the grant's end gives, and what joins the two logs (the
+// maintainer's answer of 2026-12-10). No other line of this server names a grant.
+//
 // Where one stream could be ended for more than one reason in a pass, the first of these names its end: its caller
 // no longer stands; its grant is listed; an operator's order; its token named no grant.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
@@ -402,8 +406,15 @@ export function createListenPass(deps: {
         if (listedUntil.size <= grantsRemembered) break;
         listedUntil.delete(grant);
       }
-      const toEndGrants = [...grants.listed, ...grants.known];
-      if (toEndGrants.length > 0) ended += streams.endGrants(toEndGrants);
+      for (const grant of grants.known) ended += streams.endGrants([grant]);
+      // Each grant told as listed at this pass is said in a line of its own, with how many streams were ended for it
+      // (the maintainer's answer of 2026-12-10): by the digest the authorization server's own line for the grant's
+      // end gives, so that an operator joins the two. It is the one place this server names a grant.
+      for (const grant of grants.listed) {
+        const endedFor = streams.endGrants([grant]);
+        ended += endedFor;
+        warn(`listen pass: the authorization server lists grant ${grant} as ended: ${endedFor} listen stream${endedFor === 1 ? "" : "s"} ended for it`, { state: "grant_listed", grant, streams: endedFor });
+      }
     }
     // An operator's orders, each applied once: across the whole pass, since one name can be in two requests, and
     // after the revoked, whose streams are theirs. Its id is remembered whatever it ended.

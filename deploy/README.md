@@ -2411,9 +2411,10 @@ says as fields: `door`, `event` (`listen_pass`), `state`, and, by the state,
 The two lines of an operator's orders unread (below) are such records too:
 `state` is `orders_unread`, with `cause`, `requests` and `unread`, and
 `orders_read`, at `INFO`, with `after_s`.
-So are the three lines of the pass's second question (below):
+So are the four lines of the pass's second question (below):
 `grants_unanswered`, with `cause`, `requests` and `unanswered`;
-`grants_answered`, at `INFO`, with `after_s`; and `ungranted`, with `streams`.
+`grants_answered`, at `INFO`, with `after_s`; `ungranted`, with `streams`;
+and `grant_listed`, at `INFO`, with `grant` and `streams`.
 Loki carries no label for a record's name, so the body's
 `"event":"listen_pass"` is what finds one. On the container's own stderr a
 line is lost when the container is recreated.
@@ -2492,6 +2493,21 @@ pass: each is sent a closing frame, its place comes back, and its end is
 | The authorization server ended it, for a refresh token or an authorization code used twice | The same |
 | Its client signed out of it | At the first pass 600 s or more after the sign-out, when the grant is listed and its last token has lapsed |
 
+At the pass that is told a grant is listed, the MCP server writes one line for
+that grant:
+
+```
+listen pass: the authorization server lists grant <digest> as ended: N listen streams ended for it
+```
+
+The digest is the one in the authorization server's own line for the grant's
+end ("Authorization server", below: `(digest <digest>)`), and it is what joins
+the two logs. From a `grant_ended` end, its time leads to this line; from this
+line, the digest leads to the grant's id, its client and how it ended. N is
+how many streams were ended for that grant at that pass: 0 where they were
+ended there for another reason, as a revoked caller's. No other line of the
+MCP server's names a grant.
+
 The two questions are sent side by side, and the pass ends streams once both
 have their answers or their ten seconds. Neither depends on the other's
 answer: with the REST core away a listed grant's streams are ended all the
@@ -2539,7 +2555,8 @@ While it is open the server goes on asking once a minute, of no grant where
 no stream names one, so that it ends when the authorization server answers
 again; `mcp` restarted holds no outage. The two lines and their records are
 all that say it: the gauge above, `listen`'s `pass` on keyed `/health` and
-the alert read the REST core's question alone. With `auth` stopped for four
+the alert read the REST core's question alone; the second question is to
+have its own (SMD-5037). With `auth` stopped for four
 and a half minutes on a scratch stack, the cause read `no answer within 10
 s`, every stream was kept, and the line that ended it read 300 s (measured
 once, SMD-4493).
@@ -2896,12 +2913,11 @@ sign-in again and then a new session. A caller whose client signed out
 leaves its `grant_ended` ends ten minutes on, and no refusal for the grant:
 its last token has lapsed by then, and a listen under it is refused as any
 lapsed token is, a 401. A client signed in again opens its stream under the
-new grant, an `ok` line. Neither line names the grant. Which grant ended,
-and how, is in the authorization server's log, by the grant's id and its
-client's ("Authorization server", below): the end's time and the caller's
-name are what join the two. A caller's name is one for every grant of its
-client, and a sign-out's end comes ten minutes after the authorization
-server's line, so the two do not always tell which grant. A caller whose
+new grant, an `ok` line. Neither line names the grant. The pass's line for
+the listing does, by its digest, written at the pass of those ends ("The
+same pass asks a second question", above); the authorization server's own
+line for the grant's end has the same digest, with the grant's id, its client
+and how it ended ("Authorization server", below). A caller whose
 stream was ended `ungranted` leaves that end. Its token has lapsed by then,
 so its next request under it is refused as a lapsed token's is (a listen so
 refused, a 401, was seen once on a scratch stack); once its client has
@@ -3307,7 +3323,7 @@ folder, each evaluated every 30 s:
   ends a listed grant's streams and those whose token named no grant as it
   does at any pass ("The same pass asks a second question", above). The
   rule's own description in Grafana, and the panel's, still say such streams
-  "are kept meanwhile". It fires about 5
+  "are kept meanwhile" (SMD-5037 puts both right). It fires about 5
   minutes into an outage with a stream held throughout, and in one already
   past 3 minutes, 2 minutes after a stream is held. A reading of 0, which is
   every reading while no stream is held, starts the 2 minutes again: streams
@@ -5629,7 +5645,9 @@ grant <id> of client "<client>" ended by the server: a refresh token of it was u
 grant <id> of client "<client>" ended by the server: an authorization code of it was used twice; listed as ended (digest <digest>)
 ```
 
-The operator GUI's own sign-outs are listed as any client's are. A grant that
+The MCP server's line for a grant it is told is listed gives the same digest
+("The same pass asks a second question", above): it is what joins the two
+logs. The operator GUI's own sign-outs are listed as any client's are. A grant that
 lapses at its 30 days is not listed, and neither is one ended while an `auth`
 built before the list ran. No setting governs the list.
 
