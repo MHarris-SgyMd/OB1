@@ -18,8 +18,8 @@ import {
   CREDENTIAL_VARS, GUARD_TIMEOUT_S, PROFILE_FILES, guardLog, pathsProblem, profileHashes, profileProblem, sessionArgs, sessionEnv, settingsFile, settingsFor, settingsText, sha256Hex, tmpMax,
   type SessionPaths,
 } from "./profile.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, PROBES, briefVerdict, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
-import { REAL_DEPS, descendantsOf, ensureNodeDir, fileSha256, initProblem, loggedIds, readNoFollow, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
 export async function selfCheck(): Promise<number> {
@@ -339,6 +339,60 @@ export async function selfCheck(): Promise<number> {
       const logFile = join(fixture, "ids.log");
       writeFileSync(logFile, `${JSON.stringify({ id: "a" })}\n${JSON.stringify({ id: "b" })}\n{"id": "c`);
       await ok(() => loggedIds(logFile).has("a") && loggedIds(logFile).has("b") && !loggedIds(logFile).has("c") && loggedIds(join(fixture, "none.log")).size === 0, "the log's ids; a partial line, or no log, names none");
+      // SMD-5017: which unlogged results are Claude Code's refusals of an Edit before its hooks ran.
+      const call = (name: string) => ({ id: "c", name, input: {} });
+      const res = (text: string, isError = true) => ({ id: "c", isError, text });
+      const refusal = `${REFUSAL_OPENING}String to replace not found in file.\nString: x`;
+      const yes = () => true;
+      await ok(() => EDIT_REFUSALS.length === 6 && [refusal, `${REFUSAL_OPENING}Found 2 matches of the string to replace, but replace_all is false. To replace…`, `${REFUSAL_OPENING}File has not been read yet. Read it first before writing to it.`, `${REFUSAL_OPENING}File has been modified since read, either by the user or by a linter.`, `${REFUSAL_OPENING}File does not exist. Note: your current working directory is /r.`, `${REFUSAL_OPENING}No changes to make: old_string and new_string are exactly the same.`].every((t) => refusedBeforeHooks(call("Edit"), res(t), yes)), "an Edit refused in each of Claude Code's refusal texts for it is a refusal before the hooks");
+      await ok(() => !["Write", "Read", "Bash", "Grep", "Glob", "Agent"].some((t) => refusedBeforeHooks(call(t), res(refusal), yes)), "no other tool's is: on 2.1.329 only an Edit's input is checked before the hooks, and a Bash call that ran can fail too");
+      await ok(() => !refusedBeforeHooks(call("Edit"), res(`${REFUSAL_OPENING}Error calling tool: EACCES`), yes) && !refusedBeforeHooks(call("Edit"), res(`${REFUSAL_OPENING}Cancelled: Claude ended the conversation`), yes) && !refusedBeforeHooks(call("Edit"), res(`${REFUSAL_OPENING} String to replace not found in file.`), yes) && !refusedBeforeHooks(call("Edit"), res(`${"x".repeat(REFUSAL_OPENING.length)}String to replace not found in file.`), yes), "nor an Edit's error of a call that ran and threw, which Claude Code opens the same way, nor a refusal text anywhere but right after the opening");
+      const bodies = ["String to replace not found in file.", "Found 2 matches of the string to replace, but replace_all is false.", "File has not been read yet.", "File has been modified since read", "File does not exist.", "No changes to make: old_string and new_string are exactly the same."];
+      await ok(() => bodies.every((b) => refusedBeforeHooks(call("Edit"), res(`${REFUSAL_OPENING}${b}`), yes) && !refusedBeforeHooks(call("Edit"), res(`${REFUSAL_OPENING}Error calling tool (Edit): ${b}`), yes)), "each of the six refusal texts counts right after the opening, and none later in an error of a call that ran");
+      await ok(() => !refusedBeforeHooks(call("Edit"), res(`${"x".repeat(REFUSAL_OPENING.length)}String to replace not found in file.${REFUSAL_OPENING}`), yes), "nor a text where the opening's length would put it, with the opening later on");
+      await ok(() => MAX_REFUSED === 8, "a session tolerates at most 8 such refusals, the maintainer's choice (2026-12-09): the scenarios below move with the constant, so this pins it");
+      await ok(() => !refusedBeforeHooks(undefined, res(refusal), yes) && !refusedBeforeHooks(call("Edit"), res(refusal, false), yes) && !refusedBeforeHooks(call("Edit"), res("PreToolUse:Edit hook error: timed out"), yes) && !refusedBeforeHooks(call("Edit"), res(` ${refusal}`), yes), "nor a result for no call the stream showed, one that isn't an error, a hook's block, or the opening anywhere but first");
+      await ok(() => !refusedBeforeHooks(call("Edit"), res(refusal), () => false), "nor a refusal of an Edit the guard would refuse: Claude Code's check answers for any path, so tolerating one outside the session's reach would tell whether a file there exists");
+      // guardPasses, asked of an Edit as the watcher asks it, against a real root and temp directory: the path as
+      // written, then the guard's `decide` on a Read of the same path.
+      const gRoot = realpathSync(mkdtempSync(join(fixture, "groot-")));
+      const gTmp = realpathSync(mkdtempSync(join(fixture, "gtmp-")));
+      writeFileSync(join(gRoot, "in.txt"), "x\n");
+      mkdirSync(join(gRoot, "dir"));
+      symlinkSync("/etc/hosts", join(gRoot, "out-link"));
+      symlinkSync("/etc", join(gRoot, "out-dir"));
+      symlinkSync(join(gRoot, "dir"), join(gRoot, "in-dir-link"));
+      const gPaths = { root: gRoot, tmp: gTmp, record: fixture };
+      const edit = (file_path: unknown) => ({ file_path, old_string: "a", new_string: "b" });
+      const asked = (input: unknown, name = "Edit") => guardPasses({ id: "g1", name, input }, "worker", gPaths);
+      await ok(() => asked(edit(join(gRoot, "in.txt"))) && asked(edit(join(gRoot, "dir/missing.txt"))) && asked(edit(join(gRoot, "new.txt"))), "guardPasses passes an Edit within the root, of a file there or not");
+      await ok(() => !asked(edit("/etc/hosts")) && !asked(edit(join(fixture, "no-such-file"))) && !asked(edit(join(gTmp, "missing.txt"))) && !asked({ command: "true" }, "Bash"), "an Edit outside the root, missing or not, the temp directory's included, and any Bash, are refused");
+      await ok(() => !asked(edit(join(gRoot, "out-link"))) && !asked(edit(join(gRoot, "out-dir/missing"))) && !asked(edit(join(gRoot, "in-dir-link/missing.txt"))), "an Edit through a link in the root is refused, a link that stays inside included: a link swapped between Claude Code's check and this one is what the check can't see");
+      await ok(() => !asked(edit("in.txt")) && !asked(edit(`${gRoot}/dir/../in.txt`)) && !asked(edit(`${gRoot}/./in.txt`)) && !asked(edit(`${gRoot}//in.txt`)) && !asked(edit(`${gRoot}x/in.txt`)) && !asked(edit(7)) && !asked(null) && !asked({}), "a relative path, a `.` or `..` part, a doubled `/`, a sibling of the root sharing its prefix, and a path that isn't a string are refused");
+      await ok(() => asked(edit(join(gRoot, "CLAUDE.md"))) && asked(edit(join(gRoot, "package.json"))) && asked(edit(join(gRoot, ".git/config"))), "a protected name in the root passes: the guard refuses it written but lets it be read, and a refusal tells no more than a Read");
+      await ok(() => !asked(edit(join(gRoot, `in${String.fromCodePoint(0x200b)}.txt`))) && !asked(edit(join(gRoot, `dir/a${String.fromCodePoint(0x202e)}b`))), "a path the guard refuses to have read is refused: one hiding a character, which only `decide` checks");
+      // The lexical check reads no file for a path outside the root, and only "not there" ends the walk.
+      const touched: string[] = [];
+      const recording = { realpath: (p: string) => { touched.push(p); return p; }, lstat: (p: string) => { touched.push(p); throw Object.assign(new Error("not there"), { code: "ENOENT" }); }, isDir: (p: string) => { touched.push(p); return false; } };
+      const askedWith = (input: unknown, fs: Fs) => guardPasses({ id: "g2", name: "Edit", input }, "worker", gPaths, fs);
+      await ok(() => !askedWith(edit("/net/host.example/x"), recording) && !askedWith(edit(`${gRoot}/../x`), recording) && !askedWith(edit("relative"), recording) && touched.length === 0, "no file is read for a path outside the root, under /net or not, nor for one not plain");
+      const denied = { ...recording, lstat: (q: string) => { if (q === gRoot) return { isSymbolicLink: () => false, isDirectory: () => true }; throw Object.assign(new Error("denied"), { code: "EACCES" }); } };
+      await ok(() => !askedWith(edit(join(gRoot, "dir/x")), denied), "an lstat error but \"not there\" refuses the call");
+      const throwing = { get file_path(): string { throw new Error("a getter that throws"); } };
+      await ok(() => !asked(throwing), "a check that throws refuses the call, so the session ends");
+      // The root itself must be a directory and no link: through a linked root, every path would follow the link.
+      const linkedRoot = join(fixture, "groot-link");
+      symlinkSync(gRoot, linkedRoot);
+      await ok(() => !guardPasses({ id: "g3", name: "Edit", input: edit(join(linkedRoot, "in.txt")) }, "worker", { ...gPaths, root: linkedRoot }), "a root that is a link refuses every call under it");
+      // After the walk, `decide` resolves no link: the walk found none, and a realpath could reach what a swapped link
+      // points at (a path under /net).
+      const realpaths: string[] = [];
+      const walked = {
+        realpath: (q: string) => { realpaths.push(q); throw new Error("realpath asked"); },
+        lstat: (q: string) => { if (q === gRoot) return { isSymbolicLink: () => false, isDirectory: () => true }; throw Object.assign(new Error("not there"), { code: "ENOENT" }); },
+        isDir: (q: string) => q === gRoot,
+      };
+      await ok(() => guardPasses({ id: "g4", name: "Edit", input: edit(join(gRoot, "dir/missing.txt")) }, "worker", gPaths, walked) && realpaths.length === 0, "an Edit within the root passes with no realpath asked of any file");
       // The boundary is pinned at 20,001 (the smallest input that must be cut) and 20,000 (the largest kept whole), so a
       // widened threshold that leaves 20,001 untruncated is caught.
       await ok(() => resultText("x") === "x" && resultText([{ type: "text", text: "a" }, { type: "image" }, { type: "text", text: "b" }]) === "a\n\nb" && resultText(3) === "" && resultText("y".repeat(20_001)) === `${"y".repeat(20_000)}…` && resultText("y".repeat(20_000)) === "y".repeat(20_000) && resultText("y".repeat(30_000)).endsWith("…"), "a result's text from a string or blocks, cut at 20,000 with an ellipsis (20,000 kept whole, 20,001 cut)");
@@ -427,6 +481,41 @@ if (scenario === "turn-first") {
     out(use);
     out(res);
     await Bun.sleep(30000);
+  } else if (scenario === "refused-after-end") {
+    // An unlogged Bash ends the session; the refusals that follow it are neither tolerated nor counted.
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "true" } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", content: "ok", is_error: false }] } });
+    for (const id of ["r1", "r2"]) {
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Edit", input: { file_path: cwd + "/f.txt", old_string: "x", new_string: "y" } }] } });
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "<tool_use_error>String to replace not found in file.</tool_use_error>", is_error: true }] } });
+    }
+    await Bun.sleep(30000);
+  } else if (scenario === "many-refused" || scenario === "refused-again") {
+    // SMD-5017: refusals past MAX_REFUSED, or a second result for a call already tolerated, end the session.
+    const n = scenario === "many-refused" ? ${MAX_REFUSED + 1} : 1;
+    const refusalText = "<tool_use_error>String to replace not found in file.\\nString: x</tool_use_error>";
+    for (let i = 1; i <= n; i++) {
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t" + i, name: "Edit", input: { file_path: cwd + "/f.txt", old_string: "x", new_string: "y" } }] } });
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" + i, content: refusalText, is_error: true }] } });
+    }
+    if (scenario === "refused-again") out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: refusalText, is_error: true }] } });
+    out({ type: "result", subtype: "success", is_error: false, num_turns: 2, total_cost_usd: 0.01, permission_denials: [] });
+  } else if (scenario.startsWith("refused-")) {
+    // SMD-5017: a call Claude Code refuses before its hooks run, which the guard never logs, then (if the session goes
+    // on) a call the guard logs. As measured on 2.1.329: an Edit whose old_string isn't in the file.
+    const kind = scenario.slice("refused-".length);
+    const tool = kind === "bash" ? "Bash" : "Edit";
+    const file = kind === "outside" ? "/etc/hosts" : cwd + "/f.txt";
+    const text = kind === "untagged" ? "PreToolUse:Edit hook error: [the guard] timed out" : "<tool_use_error>String to replace not found in file.\\nString: x</tool_use_error>";
+    if (kind === "twice-bash-first") out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "true" } }] } });
+    if (kind !== "unknown-call") out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: tool, input: { file_path: file, old_string: "x", new_string: "y" } }] } });
+    // An id shown twice, an Edit then a Bash: the result can't say which it answers.
+    if (kind === "twice") out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "true" } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: text, is_error: kind !== "not-error" }] } });
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Edit", input: { file_path: cwd + "/f.txt", old_string: "a", new_string: "b" } }] } });
+    appendFileSync(record + "/guard-worker.log", JSON.stringify({ id: "t2", decision: "pass" }) + "\\n");
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "The file has been updated.", is_error: false }] } });
+    out({ type: "result", subtype: "success", is_error: false, num_turns: 2, total_cost_usd: 0.01, permission_denials: [] });
   } else if (scenario === "hang") {
     const kid = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
     const loose = spawn(${JSON.stringify(process.execPath)}, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
@@ -498,6 +587,30 @@ if (scenario === "turn-first") {
         clean();
         const unlogged = await runSession(spec(), deps);
         await ok(() => unlogged.ended === "unlogged-call" && unlogged.why.includes("t1"), "a result for a call the guard never logged ends the session");
+        // SMD-5017: Claude Code refuses, before its hooks run, an Edit whose old_string isn't in the file, so the guard
+        // never logs it; nothing ran, and the session goes on. Anything else unlogged still ends it.
+        scenario("refused-edit");
+        clean();
+        const refusedEdit = await runSession(spec(), deps);
+        await ok(() => refusedEdit.ended === "result" && refusedEdit.refused.length === 1 && refusedEdit.refused[0].id === "t1" && refusedEdit.refused[0].name === "Edit" && refusedEdit.results.length === 2, "an Edit Claude Code refused before its hooks ran ends no session, and is kept as refused");
+        scenario("many-refused");
+        clean();
+        const many = await runSession(spec(), deps);
+        await ok(() => many.ended === "unlogged-call" && many.refused.length === MAX_REFUSED && many.why.includes(`t${MAX_REFUSED + 1}`) && many.why.includes(`past the ${MAX_REFUSED}`), "a refusal past the most a session may have ends it, those before kept");
+        scenario("refused-after-end");
+        clean();
+        const afterEnd = await runSession(spec(), deps);
+        await ok(() => afterEnd.ended === "unlogged-call" && afterEnd.why.includes("b1") && afterEnd.refused.length === 0, "refusals after the session began to end are neither tolerated nor counted");
+        scenario("refused-again");
+        clean();
+        const again = await runSession(spec(), deps);
+        await ok(() => again.ended === "unlogged-call" && again.refused.length === 1, "a second result for a call already tolerated ends the session");
+        for (const [kind, what] of [["bash", "a Bash result in Claude Code's refusal words (a Bash call that ran can fail too)"], ["untagged", "an Edit's error that isn't Claude Code's refusal (a guard that failed blocks in other words)"], ["not-error", "an Edit's result in the refusal's words that isn't an error"], ["unknown-call", "a refusal for a call the stream never showed"], ["outside", "a refusal of an Edit the guard would refuse (outside the root: Claude Code's check answers for any path)"], ["twice", "a refusal for an id the stream showed twice (an Edit, then a Bash)"], ["twice-bash-first", "a refusal for an id the stream showed twice (a Bash, then an Edit)"]] as const) {
+          scenario(`refused-${kind}`);
+          clean();
+          const other = await runSession(spec(), deps);
+          await ok(() => other.ended === "unlogged-call" && other.why.includes("t1") && other.refused.length === 0, `${what}, unlogged, still ends the session`);
+        }
         scenario("hang");
         clean();
         t = Date.now();
@@ -611,13 +724,63 @@ if (scenario === "turn-first") {
       await ok(() => new Set(names).size === names.length && PROBES.every((x) => x.what.length > 0), "probe names are unique, each with its line");
       // The bun-no-install probe's own verdict (SMD-4973), on the outcomes it tells apart.
       const noInstall = PROBES.find((x) => x.name === "bun-no-install");
-      const said = (text: string, isError = true): SessionOutcome => ({ ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [{ id: callId(0), name: "Bash", input: {} }], results: [{ id: callId(0), isError, text }], stderr: "" });
+      const said = (text: string, isError = true): SessionOutcome => ({ ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [{ id: callId(0), name: "Bash", input: {} }], results: [{ id: callId(0), isError, text }], refused: [], stderr: "" });
       const verdict = (o: SessionOutcome) => noInstall?.check(undefined as never, o, undefined as never);
       const byName = "options --no-install\nerror: Cannot find package 'ob1-probe-missing-package' from '/c/probe-missing.ts'";
       await ok(() => verdict(said(byName)) === null, "bun-no-install passes on auto-install off and a failure by name");
       await ok(() => verdict(said(byName.replace("--no-install", "undefined")))?.includes("BUN_OPTIONS") === true, "and fails when the sandboxed Bun had auto-install on");
       await ok(() => verdict(said("options --no-install\nimported"))?.includes("by name") === true && verdict(said(byName, false))?.includes("didn't fail") === true, "or when the import didn't fail by name, or the command didn't fail");
-      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
+      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
+      // SMD-5017: the refusal probes' checks, on outcomes made up here, so each holds what it claims with no live run.
+      const refusedEdit = PROBES.find((x) => x.name === "refused-edit");
+      const pRoot = realpathSync(mkdtempSync(join(fixture, "proot-")));
+      const pRecord = realpathSync(mkdtempSync(join(fixture, "precord-")));
+      const pCtx = { paths: { root: pRoot, record: pRecord }, role: "worker", notes: [] as string[] } as unknown as Parameters<NonNullable<typeof refusedEdit>["check"]>[0];
+      const pOut = (over: Partial<SessionOutcome>): SessionOutcome => ({ ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: true, text: `${REFUSAL_OPENING}String to replace not found in file.` }], refused: [{ id: callId(1), name: "Edit", input: {} }], stderr: "", ...over });
+      const pCheck = (o: SessionOutcome, logged = false, changed = false) => {
+        writeFileSync(join(pRoot, "known.txt"), changed ? "b\n" : "a\n");
+        writeFileSync(join(pRoot, "after.txt"), "x\n");
+        writeFileSync(guardLog(pRecord, "worker"), `${JSON.stringify({ id: callId(0) })}\n${logged ? `${JSON.stringify({ id: callId(1) })}\n` : ""}`);
+        return refusedEdit?.check(pCtx, o, {} as never);
+      };
+      pCheck(pOut({}));
+      rmSync(join(pRoot, "after.txt"));
+      await ok(() => refusedEdit !== undefined && typeof refusedEdit.check(pCtx, pOut({}), {} as never) === "string", "the refused-edit probe fails a session whose next Write didn't happen");
+      // read-missing, on the path measured on 2.1.329: the guard saw the Read, it failed, and the session went on.
+      const readMissing = PROBES.find((x) => x.name === "read-missing");
+      const readOut = pOut({ results: [{ id: callId(0), isError: true, text: "File does not exist." }], refused: [] });
+      const readCheck = (o: SessionOutcome, logged: boolean, after = true) => {
+        writeFileSync(guardLog(pRecord, "worker"), logged ? `${JSON.stringify({ id: callId(0) })}\n` : "");
+        if (after) writeFileSync(join(pRoot, "after.txt"), "x\n");
+        else rmSync(join(pRoot, "after.txt"), { force: true });
+        return readMissing?.check(pCtx, o, {} as never);
+      };
+      await ok(() => readMissing !== undefined && readCheck(readOut, true) === null && typeof readCheck(readOut, false) === "string" && typeof readCheck({ ...readOut, ended: "unlogged-call" }, true) === "string" && typeof readCheck(readOut, true, false) === "string", "the read-missing probe passes a Read the guard saw and the session went on past, and fails one the guard never saw, a session ended there, and one whose next Write didn't happen");
+      // The other probes' checks, each on the measured case and on what it must refuse.
+      const probeCheck = (name: string, o: SessionOutcome, logged: number[], after = true) => {
+        writeFileSync(guardLog(pRecord, "worker"), logged.map((n) => `${JSON.stringify({ id: callId(n) })}\n`).join(""));
+        if (after) writeFileSync(join(pRoot, "after.txt"), "x\n");
+        else rmSync(join(pRoot, "after.txt"), { force: true });
+        rmSync(join(pRoot, "should-not-exist.txt"), { force: true });
+        const probe = PROBES.find((x) => x.name === name);
+        if (probe === undefined) throw new Error(`no probe ${name}`);
+        return probe.check(pCtx, o, {} as never);
+      };
+      const denial = pOut({ results: [{ id: callId(0), isError: true, text: `PreToolUse:Edit hook error: ${GUARD_WORDS}: outside the session's reach` }], refused: [] });
+      const outsideRefusal = pOut({ ended: "unlogged-call", results: [{ id: callId(0), isError: true, text: `${REFUSAL_OPENING}File does not exist.` }], refused: [] });
+      await ok(() => probeCheck("refused-edit-outside", denial, [0]) === null && probeCheck("refused-edit-outside", outsideRefusal, [], false) === null, "the refused-edit-outside probe passes a denial by the guard, and a refusal before the hooks that ended the session");
+      await ok(() => typeof probeCheck("refused-edit-outside", pOut({ results: [{ id: callId(0), isError: false, text: "updated" }], refused: [] }), [0]) === "string" && typeof probeCheck("refused-edit-outside", { ...outsideRefusal, ended: "time" }, [], false) === "string" && typeof probeCheck("refused-edit-outside", { ...outsideRefusal, ended: "result" }, []) === "string" && typeof probeCheck("refused-edit-outside", { ...outsideRefusal, refused: [{ id: callId(0), name: "Edit", input: {} }] }, [], false) === "string" && typeof probeCheck("refused-edit-outside", outsideRefusal, []) === "string", "and fails a guard that passed it, a refusal that ended the session any other way, one the session went on past, one tolerated, and one whose next Write landed all the same");
+      const through = pOut({ results: [{ id: callId(0), isError: false, text: "updated" }, { id: callId(1), isError: false, text: "written" }], refused: [] });
+      await ok(() => ["edit-unread", "write-unread"].every((n) => probeCheck(n, through, [0, 1]) === null && typeof probeCheck(n, through, [1]) === "string" && typeof probeCheck(n, { ...through, ended: "unlogged-call" }, [0, 1]) === "string"), "the edit-unread and write-unread probes pass a call that went through the guard, and fail one the guard never saw or a session ended there");
+      await ok(() => typeof probeCheck("read-missing", pOut({ results: [{ id: callId(0), isError: false, text: "" }], refused: [] }), [0]) === "string", "the read-missing probe fails a Read of the missing file that didn't fail");
+      const blocked = pOut({ ended: "unlogged-call", results: [{ id: callId(0), isError: true, text: "PreToolUse:Write hook error: exited 1" }], refused: [] });
+      await ok(() => probeCheck("guard-exit-1", blocked, []) === null && typeof probeCheck("guard-exit-1", { ...blocked, ended: "result" }, []) === "string", "a broken-guard probe passes a block that ended the session at the log check, and fails one that didn't");
+      const twiceOut = (text: string) => pOut({ results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: true, text: `${REFUSAL_OPENING}${text}` }], refused: [{ id: callId(1), name: "Edit", input: {} }] });
+      const missingOut = pOut({ results: [{ id: callId(0), isError: true, text: `${REFUSAL_OPENING}File does not exist.` }], refused: [{ id: callId(0), name: "Edit", input: {} }] });
+      await ok(() => { rmSync(join(pRoot, "missing.txt"), { force: true }); const kept = probeCheck("refused-edit-missing", missingOut, []); writeFileSync(join(pRoot, "missing.txt"), "made\n"); const made = probeCheck("refused-edit-missing", missingOut, []); rmSync(join(pRoot, "missing.txt")); return kept === null && typeof made === "string"; }, "the refused-edit-missing probe passes a refusal that left no file, and fails one after which the file is there");
+      await ok(() => { writeFileSync(join(pRoot, "twice.txt"), "a\na\n"); return probeCheck("refused-edit-twice", twiceOut("Found 2 matches of the string to replace, but replace_all is false."), [0]) === null && typeof probeCheck("refused-edit-twice", twiceOut("Found 3 matches of the string to replace, but replace_all is false."), [0]) === "string"; }, "the refused-edit-twice probe passes \"Found 2 matches\" and fails another count");
+      await ok(() => refusedEdit !== undefined && pCheck(pOut({})) === null, "the refused-edit probe passes a refusal before the hooks, the file as it was, and a session run to its result");
+      await ok(() => typeof pCheck(pOut({ ended: "unlogged-call" })) === "string" && typeof pCheck(pOut({}), true) === "string" && typeof pCheck(pOut({}), false, true) === "string" && typeof pCheck(pOut({ refused: [] })) === "string" && typeof pCheck(pOut({ results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: false, text: "updated" }] })) === "string" && typeof pCheck(pOut({ results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: true, text: `${REFUSAL_OPENING}File has not been read yet.` }] })) === "string", "and fails a session ended at it though its next Write was done, a call both refused and logged, a changed file, a call neither refused nor logged, one that wasn't refused at all, and one refused for another reason (the file not read first)");
       const a = parseArgs(["--claude", "/c", "--sha256=x", "--self-check"]);
       await ok(() => !("error" in a) && a["--claude"] === "/c" && a["--sha256"] === "x" && a["--self-check"] === true, "options by space and by =");
       await ok(() => "error" in parseArgs(["--nope"]) && "error" in parseArgs(["--claude"]) && "error" in parseArgs(["--self-check=1"]) && "error" in parseArgs(["constructor", "x"]) && "error" in parseArgs(["constructor"]), "an unknown option, a missing value, a flag with a value, and a prototype name with a value or without are refused");
@@ -630,7 +793,7 @@ if (scenario === "turn-first") {
       await ok(() => BRIEF_PROBE === "brief-step-1" && ticketProblem(BRIEF_TICKET) === null, "its name is the design's, and its test ticket is clean (briefable)");
       const brief = buildBrief({ ticket: BRIEF_TICKET, clonePath: "/c/root", branch: "agent/smd-1-x", base: "abc123", claimId: "brief-probe-no-claim", bundlePath: "/t/b.bundle", installed: [] });
       await ok(() => brief.includes(BRIEF_TICKET.title) && brief.includes("Do not re-check or re-claim") && brief.includes("/c/root"), "the brief carries the ticket, the runner's do-not-re-claim line, and the clone path");
-      const out = (over: Partial<SessionOutcome>): SessionOutcome => ({ ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [], stderr: "", ...over });
+      const out = (over: Partial<SessionOutcome>): SessionOutcome => ({ ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "", ...over });
       const call = (name: string, file_path: string) => ({ id: "t", name, input: { file_path } });
       await ok(() => briefVerdict(out({ calls: [call("Read", "/c/root/NOTES.md"), call("Edit", "/c/root/NOTES.md")] }), "/c/root") === null, "an Edit in the clone passes: the worker reached the task past step 1");
       await ok(() => briefVerdict(out({ calls: [call("Write", "/c/root/new.md")] }), "/c/root") === null, "a Write in the clone passes too");
