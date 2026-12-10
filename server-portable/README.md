@@ -879,6 +879,22 @@ A board count counts rows — proposals, relation facets — not distinct pairs 
 tickets: five proposals between two tickets' thoughts count five, and a pair
 can be in both counts; `board pairs ?` says the count was not read. Each reads `?` when its read did not
 answer and `no table` before its table's migration.
+The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
+their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
+`consolidate.ts --parts`, one read (`part-listing.ts`, migration 162). Each part
+is shown with its two quotes in their thoughts' texts as they stand, between
+`«` and `»`; a side whose text has moved since the part was judged says so (an
+edit of capitals or spacing alone moves no text: the listing tells a move by
+the thought's fingerprint, which folds both), an ingested side
+carries the outside-text notice before its text, a side another thought
+supersedes names it, a quote that a text edited since no longer holds as whole
+words is said gone (a text that has not moved is not judged again), and the
+whole-thought proposal on the same pair is named, one the pass itself settled
+as the pass's, with the settle's note. REST's answer carries each quote with its context
+and whether the text goes on beyond it; the tool's value
+carries ids, words and flags, and its text the rest. Oldest judged first, by
+`status` and `judge_key`, with a cursor of its own. Nothing decides a part
+through a surface yet.
 `Findings` is what became of the findings board-sync posted to the board
 (SMD-2681's `board_findings_posted`, SMD-2682), one per ticket pair and word
 this brain posted: accepted (its proposal accepted, or the board linking the
@@ -2074,7 +2090,7 @@ stripped (`X-Forwarded-Prefix`).
   /v1/thoughts/{id}`, `POST /v1/thoughts`, `POST
   /v1/thoughts/{id}/reset-capture-stamp`, `/evidence` and `/forget`, `POST /v1/search` (and
   `/keyword`, `/compat`), `GET /v1/stats`, `/v1/changes`, `/v1/thought-ids`,
-  `/v1/logged-searches`, `/v1/proposals`, `/v1/brain`, `/v1/workers`, `POST
+  `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts`, `/v1/brain`, `/v1/workers`, `POST
   /v1/workers/retry`, `/release-leases`, `/run`, `POST /v1/scans`, `GET
   /v1/jobs/{job_id}` and its `/stream`. A GET or DELETE reads its input from the
   query string, a POST or PATCH from a JSON body, and input sent the other way is

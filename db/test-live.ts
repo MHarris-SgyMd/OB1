@@ -21467,8 +21467,8 @@ if (want("16")) {
             const staleBlock = listedStale.out.split("\n");
             assert(listedStale.code === 0 && listedStale.out.includes("  1 stale settled part(s), oldest judged first.")
                 && staleBlock.includes("  1. [stale] done or settled (the writer's word: resolves)") && staleBlock.includes("     reason: the shelf was stocked")
-                && staleBlock.some((l) => /^ {5}older \[\d{4}-\d{2}-\d{2}\] holds the statement: \[16d\] The pantry «shelf is bare»\.$/.test(l)) && staleBlock.includes(`        ID: ${pantryOld}`)
-                && staleBlock.some((l) => /^ {5}newer \[\d{4}-\d{2}-\d{2}\] shows it: \[16d\] The pantry «shelf was stocked in May»\.$/.test(l)) && staleBlock.includes(`        ID: ${pantryNew}`)
+                && staleBlock.some((l) => /^ {5}older \[\d{4}-\d{2}-\d{2}\] holds the statement: in its text: \[16d\] The pantry «shelf is bare»\.$/.test(l)) && staleBlock.includes(`        ID: ${pantryOld}`)
+                && staleBlock.some((l) => /^ {5}newer \[\d{4}-\d{2}-\d{2}\] shows it: in its text: \[16d\] The pantry «shelf was stocked in May»\.$/.test(l)) && staleBlock.includes(`        ID: ${pantryNew}`)
                 && staleBlock.includes("        begins: [16d] The pantry shelf is bare.")
                 && staleBlock.includes("     WAITS: a rebuild marked this part stale") && listedStale.out.split(PARTS_WAIT_KEY).length === 2
                 && staleBlock.some((l) => /^ {5}WHOLE: this pair also holds a whole-thought proposal, pending \(the newer thought supersedes the older\) — proposal [0-9a-f-]{36}$/.test(l)),

@@ -10,6 +10,7 @@
  * meet, and the normalisers below keep each row shape in one place.
  */
 
+import type { PartPage, PartsQuery } from "./part-listing.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
 import type { EgressRecord } from "./egress.ts";
 import type { DatabaseFacts, ReadOptions, ReadProgress, readHeartbeats } from "./brain-info.ts";
@@ -746,6 +747,18 @@ export type CaptureResult = {
 };
 
 /**
+ * A proposal's statuses (029's CHECK; `stale` since 063) and its verdicts, one list each. The row's type below, the
+ * words a proposals selection takes (core/list-cursor.ts, and the tool's input from there), the words the CLI's
+ * --list takes (db/consolidate.ts) and the checks the settled parts' reply makes of a whole-thought proposal's status
+ * and verdict (render.ts's safeParts) are made from these (SMD-4446 PR 3a-2, review pass 3: the words stood typed in
+ * four places, and a status added to one would have printed in a reply's text and come out null in its value).
+ * The proposals' own listing gives a row's status and verdict in its value as they come, as it did before this
+ * list was one (review pass 4: this said every reply's checks are made from these).
+ */
+export const PROPOSAL_STATUS_WORDS = ["pending", "accepted", "rejected", "stale"] as const;
+export const PROPOSAL_VERDICT_WORDS = ["newer_supersedes_older", "older_supersedes_newer", "conflict_undirected"] as const;
+
+/**
  * One row of migration 029's review queue, with both thoughts (SMD-1294): a
  * pair the consolidation pass judged one to outdate or duplicate the other, the judge's verdict on which
  * is current, and where the review stands. `list_supersession_proposals`'s
@@ -754,8 +767,8 @@ export type CaptureResult = {
 export type SupersessionProposal = {
   id: string;
   /** `stale` since migration 063: rebuild_derived found a text moved under a pending verdict; the next consolidation pass replaces the row when it proposes the pair again, and settles one it does not (SMD-1732). */
-  status: "pending" | "accepted" | "rejected" | "stale";
-  verdict: "newer_supersedes_older" | "older_supersedes_newer" | "conflict_undirected";
+  status: (typeof PROPOSAL_STATUS_WORDS)[number];
+  verdict: (typeof PROPOSAL_VERDICT_WORDS)[number];
   confidence: number;
   reason: string | null;
   similarity: number | null;
@@ -3680,7 +3693,15 @@ export interface ThoughtStore {
    * the tool names the migration.
    */
   /** `lineage` true selects the proposals standing on a lineage pair, false the rest, absent every pair (migration 070, SMD-2313). */
-  listSupersessionProposals(opts: { status?: "pending" | "accepted" | "rejected" | "stale" | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage>;
+  listSupersessionProposals(opts: { status?: SupersessionProposal["status"] | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage>;
+
+  /**
+   * The settled parts in one status (null: every status), oldest judged first, each with its two quotes as its
+   * thoughts hold them now: migration 162's listing, through the one read db/consolidate.ts --parts makes too
+   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 162, and
+   * ListCursorRefused for a cursor whose time Postgres cannot read; the tool names the migration.
+   */
+  listSettledParts(opts: PartsQuery): Promise<PartPage>;
 
   /**
    * Migration 052's change feed (SMD-1296): one page of thought_audit, oldest
@@ -3822,7 +3843,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 
