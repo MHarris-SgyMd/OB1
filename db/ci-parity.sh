@@ -14,6 +14,15 @@
 # a suite's row then says the section it was in and what it had passed
 # (SMD-4366).
 #
+# One run at a time on a machine (SMD-4712): a run takes a host-wide lock
+# (db/parity-lock.sh) before it starts its Postgres or any lane, and gives it
+# back when it ends, however it ends. A run that finds it held waits, naming
+# the run it waits on, and the waiting counts toward no row's limit; a Ctrl-C
+# while it waits leaves no lock behind. OB1_PARITY_LOCK=off runs at once, as
+# before, and its summary says it ran unlocked. The summary prints the load
+# average at the start and the end, so a flake report carries the load it ran
+# under.
+#
 # This exists because running the suites individually cannot catch a whole class
 # of bug. `with-postgres.sh` starts a fresh container per invocation, so state one
 # suite leaves behind is invisible; CI reuses a single Postgres service across
@@ -40,6 +49,8 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT="$PWD"
+# The host-wide lock: parity_locked, parity_lock_held (SMD-4712).
+. "$ROOT/db/parity-lock.sh" || exit 1
 # A run is every shard of each suite, so a shard named in the caller's shell
 # applies to none of its rows. Left set, it would drop that shard from a row's
 # name, and a live lane is held to its row's name (SMD-3688 review pass 4).
@@ -475,6 +486,7 @@ free_rows() {
   nodb db                 claim-report.ts --self-check
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
+  nodb db                 test-parity-lock.ts
   nodb .                 recipes/_shared/test-atomize-text.mjs
   nodb .                 recipes/_shared/test-gmail.mjs
   at_row ''
@@ -768,8 +780,18 @@ wait_lane() {
   return 0
 }
 
+# load_now: the load average over 1, 5 and 15 minutes, as uptime prints it
+# on macOS ("load averages: 1.2 1.3 1.4") and Linux ("load average: 1.2,
+# 1.3, 1.4"); empty when it prints neither.
+load_now() { uptime 2>/dev/null | sed -n 's/.*load averages*: *//p' | tr -d ','; }
+
 main() {
+  # The run's own seconds: a run under parity_locked is a subshell, whose
+  # SECONDS counts from its parent's start, the lock's wait included.
+  SECONDS=0
   FAILED=0
+  LOAD_AT_START=$(load_now)
+  echo "  … load average (1, 5, 15 min) at the start: ${LOAD_AT_START:-not read}"
   FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
   FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
   BASE_ENV=$(env | LC_ALL=C sort)
@@ -854,6 +876,10 @@ main() {
   free_count
   echo
   [ "$FAILED" -eq 0 ] && echo "  all suites passed in $SECONDS s" || echo "  FAILURES above ($SECONDS s), a failing row's full output in the file named under it"
+  # The load the run ran under, and whether other runs were held off it
+  # (SMD-4712).
+  echo "  load average (1, 5, 15 min): ${LOAD_AT_START:-not read} at the start, $(load_now) at the end"
+  [ "${OB1_PARITY_LOCK:-on}" != off ] || echo "  ran unlocked (OB1_PARITY_LOCK=off): another session's run may have shared the machine"
   return "$FAILED"
 }
 
@@ -875,4 +901,11 @@ elif [ "${1:-}" = --preflight-rest ]; then
 elif [ "${1:-}" = --live ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --live runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
   live_rows "${2:-}" "${3:-}"
-elif [ -n "${DATABASE_URL:-}" ]; then main; else exec "$ROOT/db/with-postgres.sh" "$0"; fi
+# A run of its own, not a lane's (SMD-4712): it takes the lock first, before
+# with-postgres.sh starts its Postgres, and runs it as a child, not by exec,
+# so the shell holding the lock lives as long as the run. That run, with a
+# DATABASE_URL now, finds its caller's lock held for it (parity_lock_held). One
+# given a DATABASE_URL by its caller takes the lock itself.
+elif [ -z "${DATABASE_URL:-}" ]; then parity_locked "$ROOT/db/with-postgres.sh" "$0"
+elif parity_lock_held; then main
+else parity_locked main; fi

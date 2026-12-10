@@ -279,6 +279,18 @@ SMD-4440). Check 35 holds it to the workflow, both ways: a script a step
 runs, from the same directory, with the same flags and environment, or an
 excuse with its reason (SMD-2903).
 
+**One run at a time on a machine (SMD-4712).** A run takes a host-wide lock,
+`~/.cache/ob1-ci-parity/lock`, before it starts anything, and gives it back
+when it ends, however it ends. A second session's run waits, naming the run
+it waits on (its pid, worktree and start), and says so again once a minute;
+waiting counts toward no row's limit, and a Ctrl-C while waiting leaves no
+lock behind. A holder that was killed leaves no lock either (it is the
+kernel's), and the next run says it took the lock over. `OB1_PARITY_LOCK=off`
+runs at once, as before, and its summary says it ran unlocked. The summary
+gives the load average at the start and the end: quote it in a flake report.
+Overlapping runs had pushed the load past 25 on 18 cores, and every such run
+failed a timing row that then passed alone.
+
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
 bullets) — `scripts/commitlint.config.ts`, which shares its tag parser with
