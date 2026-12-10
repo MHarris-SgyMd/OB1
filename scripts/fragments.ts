@@ -208,20 +208,15 @@ export const REVIEW_TABLES_BEFORE: ReadonlyMap<string, readonly string[]> = new 
 
 /**
  * A table row's cells, as GitHub's tables split a row (GFM, "Tables"): at each
- * `|` that no backslash escapes, a backslash escaping whatever follows it, so
- * `\|` is a pipe in a cell and `\\|` a backslash and then a split; one in a
- * code span splits the row too. A pipe that opens or closes the row is no
- * cell's, and each cell's spaces are taken off.
+ * `|` with no backslash right before it, however many stand there, so `\|` is
+ * a pipe in a cell and so is the pipe of `\\|`: cmark-gfm takes a cell as the
+ * longest run of escaped characters and others, and GitHub shows a row so
+ * written with the pipe in its cell. A pipe in a code span splits the row
+ * too. A pipe that opens or closes the row is no cell's, and each cell's
+ * spaces are taken off; its backslashes stay.
  */
 function rowCells(line: string): string[] {
-  const t = line.trim(), cells: string[] = [];
-  let cell = "";
-  for (let i = 0; i < t.length; i++) {
-    if (t[i] === "\\" && i + 1 < t.length) cell += t[i] + t[++i];
-    else if (t[i] === "|") { cells.push(cell); cell = ""; }
-    else cell += t[i];
-  }
-  cells.push(cell);
+  const cells = line.trim().split(/(?<!\\)\|/);
   if (cells.length > 1 && cells[0].trim() === "") cells.shift();
   if (cells.length > 1 && cells[cells.length - 1].trim() === "") cells.pop();
   return cells.map((c) => c.trim());
@@ -257,9 +252,11 @@ export type ReviewTable = { header: string; rows: string[]; print: string; byLea
  * more backticks or tildes to a line of as many or more of the same and
  * nothing else, or to the end; a line of backticks with a backtick after them
  * opens none, being a code span. A line is read without the list markers it
- * opens with, so a fence, a lead or a table may stand on an item's own line;
- * and without its indent, so where a block ends by its indent alone is not
- * known (below).
+ * opens with (`-`, `*`, `+`, or up to nine digits and `.` or `)`, then spaces
+ * or tabs or the line's end), so a fence's opener, a lead or a table may stand
+ * on an item's own line; a fence's closer is read as written, a marker before
+ * it making it the block's text. And a line is read without its indent, so
+ * where a block ends by its indent alone is not known (below).
  *
  * Which table is a review table is taken from the records themselves, the 131
  * fragments and 530 numbered files on main at 5f993955: a table whose header
@@ -273,25 +270,35 @@ export type ReviewTable = { header: string; rows: string[]; print: string; byLea
  * passes found something has a table at all; a review table under another
  * header and no such lead, or under a lead worded otherwise (`**Review.**`,
  * `**Review pass 1.**`, a heading); a table in a quotation (`> | …`).
- * Read otherwise than GitHub shows it, each for want of the indent: a table
- * in an HTML comment or block, or set in four spaces under no list, is read;
- * a fence that its list item ends unclosed is taken to run on; a fence line
- * set in four spaces opens and closes; a line of raw HTML right under a
- * table's last row is taken for a row.
+ * Read otherwise than GitHub shows it. For want of the indent: a table in an
+ * HTML comment or block, or set in four spaces under no list, is read; a
+ * fence that its list item ends unclosed is taken to run on; a fence line set
+ * in four spaces opens and closes; a line of prose set out of its list item,
+ * right under the item's table, is taken for a row. For reading each line
+ * alone: a number other than 1 that opens a line in a paragraph's middle is
+ * taken for a list marker, so a fence or a table after it on that line is
+ * read as one; a header and a delimiter row are read as a table though they
+ * stand in two list items, or the second is not set in under the first; a
+ * line of raw HTML right under a table's last row is taken for a row. And
+ * three rules not taken: a table of one column whose delimiter row has a
+ * colon and no pipe is not seen; a `|` alone right under a table, which ends
+ * it, is a short row; a line of a no-break space alone, which is a row, ends
+ * the table.
  */
 export function reviewTables(body: string): ReviewTable[] {
-  const ITEM = /^(?:[-*+]|\d{1,9}[.)])(?: +|$)/, RULE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+  const ITEM = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/, RULE = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
   const raw = body.split("\n").map((l) => l.trim());
   // Each line without the list markers it opens with.
   const lines: (string | null)[] = raw.map((l) => { let t = l; while (ITEM.test(t)) t = t.replace(ITEM, ""); return t; });
-  // Fenced blocks out: null is a line of one, its opener and closer too.
+  // Fenced blocks out: null is a line of one, its opener and closer too. An opener may stand on a list item's own
+  // line; a closer is a line of the fence's characters alone, as written: with a marker before them it is the
+  // block's text (`- ` and three backticks in a fence close none).
   for (let i = 0, open: string | null = null; i < lines.length; i++) {
-    const l = lines[i]!;
     if (open === null) {
-      const m = /^(`{3,}|~{3,})(.*)$/.exec(l);
+      const m = /^(`{3,}|~{3,})(.*)$/.exec(lines[i]!);
       if (m && !(m[1][0] === "`" && m[2].includes("`"))) { open = m[1]; lines[i] = null; }
     } else {
-      if (l.length >= open.length && l === open[0].repeat(l.length)) open = null;
+      if (raw[i].length >= open.length && raw[i] === open[0].repeat(raw[i].length)) open = null;
       lines[i] = null;
     }
   }
@@ -303,7 +310,7 @@ export function reviewTables(body: string): ReviewTable[] {
     const l = lines[i];
     if (l === null) continue;
     if (/^\*\*review passes\b/i.test(l)) lead = true;
-    else if (/^\*\*|^#{1,6}(?: |$)/.test(l)) lead = false;
+    else if (/^\*\*|^#{1,6}(?:[ \t]|$)/.test(l)) lead = false;
     const next = lines[i + 1];
     if (!l.includes("|") || next == null || !isDelimiter(next, rowCells(l).length)) continue;
     const header = rowCells(l), plain = header.map((c) => c.replace(/[*_`]/g, "").trim().toLowerCase());
@@ -311,7 +318,7 @@ export function reviewTables(body: string): ReviewTable[] {
     let j = i + 2;
     for (; j < lines.length; j++) {
       const r = lines[j];
-      if (r === null || r === "" || /^#{1,6}(?: |$)|^>/.test(r) || ITEM.test(raw[j]) || RULE.test(raw[j])) break;
+      if (r === null || r === "" || /^#{1,6}(?:[ \t]|$)|^>/.test(r) || ITEM.test(raw[j]) || RULE.test(raw[j])) break;
       rows.push(r);
     }
     const named = plain.includes("pass") && plain.includes("finding"), isReview = lead || named;
@@ -333,7 +340,7 @@ export function reviewTables(body: string): ReviewTable[] {
           if (words.some((w) => !MECHANISMS.includes(w)) || new Set(words).size !== words.length) (said.get(cells[2]) ?? said.set(cells[2], []).get(cells[2])!).push(k + 1);
         }
       });
-      if (few.length) problems.push(`row ${few.join(", ")} of its review table has fewer cells than the header's four`);
+      if (few.length) problems.push(`row ${few.join(", ")} of its review table has fewer cells than the header's four: a line right under a table's last row is a row of it, as GitHub shows it — leave a blank line above what is none`);
       if (many.length) problems.push(`row ${many.join(", ")} of its review table has more cells than the header's four: a \`|\` inside a cell splits it, in a code span too — write it \`\\|\``);
       if (said.size) problems.push(`its review table says ${[...said].map(([w, at]) => `\`${shown(w)}\` (row ${at.join(", ")})`).join(", ")} under Caught, where changes/README.md gives the words a commit's \`(caught: …)\` tag takes — ${MECHANISMS.join(", ")} — one or more of them, each once, with a comma and a space between; CI is \`automated\``);
     }
