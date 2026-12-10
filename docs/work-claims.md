@@ -1,6 +1,6 @@
 # Work claims: the reference
 
-CLAUDE.md and AGENTS.md carry the short core of the claim rule, under "Claim your work". It covers the routine path: check, claim, keep the token, renew, stamp, release. This page holds the rest, sorted by what a session meets (SMD-5061). The core's steps keep their numbers here, and so do the citations of them.
+CLAUDE.md and AGENTS.md carry the short core of the claim rule, under "Claim your work". It covers the routine path: check, claim, keep the token, renew, stamp, release. This page holds the rest, sorted by what a session meets (SMD-5061). The core's steps keep their numbers here, and so do the citations of them. A citation of "CLAUDE.md step 4" for a lapse or a refusal means this page's step 4 and the sections it sends to: "A lapse and its revival", "Reply codes" and "Marker files".
 
 - **A reply code** has a section named by the code: `WORK_CLAIMED`, `CLAIM_UNATTRIBUTED`, `CLAIM_RELEASED` and the rest, under "Reply codes". `scripts/check-consistency.ts` check 62 fails when a claim tool's code has no section here.
 - **A marker file** beside a token file has its own section: `<claim id>.ended.json`, `<claim id>.blocked.json`.
@@ -110,7 +110,7 @@ If you lose the token, wait for the lease to lapse and claim the work again: you
 - **your key's, but not in your files:** another session of yours. Stop, and give the user its label from `list_claims`.
 - **another key's:** stop, and tell the user who holds it.
 
-**On a renewal,** yours or the hook's, it means your claim lapsed and another claim now covers its work. It shows as a `<claim id>.blocked.json` (`<claim id>.blocked.json`, below); with no marker, treat your own refusal the same. Another agent may have built part of the work since. Stop: finish a local commit in progress, but don't push, open a PR or ask for a merge. Tell the user, and renew again only on their decision:
+**On a renewal,** yours or the hook's, it means your claim lapsed and another claim now covers its work. It shows as a `<claim id>.blocked.json` (its section is under "Marker files"); with no marker, treat your own refusal the same. Another agent may have built part of the work since. Stop: finish a local commit in progress, but don't push, open a PR or ask for a merge. Tell the user, and renew again only on their decision:
 - **carry on:** each other claim must end first, if it is still live: its holder releases it, the user releases it with the operator key and a reason, or it lapses. A release, forced or by its holder, can be refused `CLAIM_UNATTRIBUTED` too: one saying an operator must act leaves only a lapse. List the ticket's claims with `include_ended: true` at each renewal point to see whether it has ended. Then delete the marker and renew with the file's lease. Once yours is renewed, a lapsed claim on its work can't be revived while yours stays live. What follows is under "After the user's carry on".
 - **drop it:** call `release_claim` on your claim (a lapsed claim can be released). Once the release lands, delete the token file and the marker; on `CLAIM_UNATTRIBUTED`, keep both (`CLAIM_UNATTRIBUTED`).
 - **split around it:** follow "Splitting a ticket into pieces".
