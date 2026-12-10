@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Primitives are reusable concept guides that get referenced by multiple extensions. They teach foundational patterns (like Row Level Security or Shared MCP Servers) that users learn once and apply everywhere.
+        Primitives are reusable concept guides that get referenced by multiple extensions. They teach foundational patterns (like Row Level Security or Remote MCP Connection) that users learn once and apply everywhere.
 
         Before proposing, check if a similar primitive already exists in the `/primitives` directory.
 

@@ -2301,8 +2301,10 @@ jobs:
           # read another's /proc/<pid>/environ, which it reads with the users
           # dropped. The suite is no file of the image's: mounted for this run alone,
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
-          # of the federated project's, self-contained.
-          docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
+          # of the federated project's, self-contained, and with db/test-support.ts,
+          # whose createAssert it counts by (SMD-4719); the files that one
+          # imports, config.mjs, version.mjs and connect.ts, the image has.
+          docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,
       # the same way. Its supervisor holds the scheduler without a worker key
