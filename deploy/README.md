@@ -4165,6 +4165,11 @@ brain holds and the other does not, via `list_thought_ids`, SMD-2244); and, with
 `--replay`, the two search tools over a query set that is either supplied
 (`--query`/`--queries-file`) or drawn from a brain's own `query_log`
 (`--from-log`, SMD-2245 — each logged search replayed on the arm that ran it).
+`--from-log` reads the log with that brain's own key, its connector's or a
+URL's `?key=` (else `OB1_COMPARE_KEY`), and takes no key flag of its own. A
+brain lists every key's searches only to a key it classifies `operator`, and
+any other key's own alone, which the report then says (SMD-5056). To replay
+every key's, name the brain by a URL that carries the operator's key.
 The vector arm needs no local model — each brain embeds its own query. It never
 prints a key and prints a one-line verdict ("current with each other" / "canary
 is 1 migration behind; 407 vs 597 thoughts"), and exits non-zero when anything
