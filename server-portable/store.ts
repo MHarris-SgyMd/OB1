@@ -3709,19 +3709,19 @@ export interface ThoughtStore {
 
   /**
    * The settled parts in one status (null: every status), oldest judged first, each with its two quotes as its
-   * thoughts hold them now: migration 161's listing, through the one read db/consolidate.ts --parts makes too
-   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 161, and
+   * thoughts hold them now: migration 162's listing, through the one read db/consolidate.ts --parts makes too
+   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 162, and
    * ListCursorRefused for a cursor whose time Postgres cannot read; the tool names the migration.
    */
   listSettledParts(opts: PartsQuery): Promise<PartPage>;
 
   /**
    * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
-   * of each in the order its text says them and how many stand in all: migration 162's read (parts-on.ts; SMD-4446
+   * of each in the order its text says them and how many stand in all: migration 163's read (parts-on.ts; SMD-4446
    * PR 3c), whose header and COMMENT say when a part stands. The reads use it to SHOW a thought's parts: it labels,
    * and ranks nothing. `words`: with the other thought's words and head, as fetch shows a part, or without them,
    * left in the database, as a page marks one. Its `parts` are empty when nothing is given or none holds a part. On
-   * a schema before 162, or for a role that may not read the parts, it answers `unread` with the reason and no parts
+   * a schema before 163, or for a role that may not read the parts, it answers `unread` with the reason and no parts
    * (SqlStore: the catalog asked and no statement sent to fail, PR 3c-1's review pass 4; a value and not an error
    * since its review pass 5, PartsRead). It throws for any other fault, and for one of those two while a SqlStore
    * still remembers that it could read: a minute at most (its review pass 7; store-sql.ts's settledUnreadNow says

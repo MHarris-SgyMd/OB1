@@ -881,7 +881,7 @@ can be in both counts; `board pairs ?` says the count was not read. Each reads `
 answer and `no table` before its table's migration.
 The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
 their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
-`consolidate.ts --parts`, one read (`part-listing.ts`, migration 161). Each part
+`consolidate.ts --parts`, one read (`part-listing.ts`, migration 162). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
 `«` and `»`; a side whose text has moved since the part was judged says so (an
 edit of capitals or spacing alone moves no text: the listing tells a move by
@@ -1158,7 +1158,7 @@ gives `relations: null` on the reads, and faults the `relations` operation, the 
 A settled part is a statement in one thought that the other thought of a pair shows no longer holds, or is done
 (migration 151; `list_settled_parts` lists them). Once a reviewer accepts one, **the reads of a thought show it on the
 thought that holds the statement**: `fetch` whole (PR 3c-1), and `search_thoughts`, `search_thoughts_keyword` and
-`list_thoughts` as a mark (PR 3c-2). All of them read migration 162's `settled_parts_on` through one read
+`list_thoughts` as a mark (PR 3c-2). All of them read migration 163's `settled_parts_on` through one read
 (`parts-on.ts`). The accept supersedes and demotes nothing, and nothing ranks by a part: a search gives the same
 results, in the same order, with the same scores. A thought that another supersedes whole shows its parts all the
 same, and `fetch` does not name what supersedes it (SMD-4686).
@@ -1199,7 +1199,7 @@ same, and `fetch` does not name what supersedes it (SMD-4686).
 - **`settled: null`** says the parts couldn't be read, and the fetch goes on. The log says why once a reason, until a
   read of the parts succeeds, a page's among them: the line may be an earlier read's, a search's hours before. Over
   MCP the title then starts `[settled parts not read]` and a `settledNote` says so, and that the log has the cause;
-  REST's answer carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 162's own bound,
+  REST's answer carries `settled: null` alone. The read waits at most 200 ms for a lock (migration 163's own bound,
   as 098's): past that it is not read.
 - **On a page, every result carries `settled`:** the first 3 parts, with `settledMore` for the rest; `[]` with none.
   - **Each part** is as fetch's, less the other thought's words: no `shownBy`, and `by` has no title. By type (a
@@ -1245,7 +1245,7 @@ same, and `fetch` does not name what supersedes it (SMD-4686).
 - **The ChatGPT-shape `search` carries none.** `fetch` has them. Nor do a thread and the `relations` read.
 
 The read needs SELECT on `settled_parts`, which the server group holds since 151, and on `thoughts`. A role without
-the first, or a brain before 162, gives `settled: null`. The store asks the catalog for both before it reads, and
+the first, or a brain before 163, gives `settled: null`. The store asks the catalog for both before it reads, and
 remembers for a minute that it could read: a read the catalog rules out sends no statement to fail
 (PR 3c-1's review pass 4). It asks for the function by its name, so a brain whose later migration widened the read
 is still read; a read it rules out is the store's answer, not a fault of the store's operation; and it asks the
