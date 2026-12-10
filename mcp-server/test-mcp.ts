@@ -4041,10 +4041,40 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         const passApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: () => {}, listen: passStreams, stop: passStop });
         type Said = { line: string; said: { state: string; [k: string]: unknown } };
         const passSaid: Said[] = [];
-        const passOver = (more: { rest?: typeof tokenRest; grantsARequest?: number; grantsRemembered?: number; grants?: typeof asker | null; deadlineMs?: number; warn?: (line: string, said: Said["said"]) => void } = {}) => createListenPass({
-          streams: passStreams, rest: more.rest ?? tokenRest, stopped: () => passStop.drainEnded, warn: more.warn ?? ((line, said) => void passSaid.push({ line, said })), deadlineMs: more.deadlineMs ?? 2_000, now: passNow,
-          ...(more.grants === null ? {} : { grants: more.grants ?? asker }), grantedAt: () => tradedNamed, ...(more.grantsARequest ? { grantsARequest: more.grantsARequest } : {}), ...(more.grantsRemembered ? { grantsRemembered: more.grantsRemembered } : {}),
-        });
+        // Every line of every pass made here, with the pass run it was said in, whatever a row empties of `passSaid`;
+        // and keyed /health as it reads after each such run. The block's last row reads both for a grant's digest.
+        const everySaid: (Said & { run: number })[] = [];
+        const healthsSaid: string[] = [];
+        let [passRuns, healthsReading] = [0, 0];
+        const keyedHealth = async () => (await passApp.fetch(new Request("http://mcp/mcp/health", { headers: { "x-brain-key": "write-raw" } }))).text();
+        const passOver = (more: { rest?: typeof tokenRest; grantsARequest?: number; grantsRemembered?: number; grants?: typeof asker | null; deadlineMs?: number; warn?: (line: string, said: Said["said"]) => void } = {}) => {
+          const said = more.warn ?? ((line: string, said: Said["said"]) => void passSaid.push({ line, said }));
+          const made = createListenPass({
+            streams: passStreams, rest: more.rest ?? tokenRest, stopped: () => passStop.drainEnded, warn: (line, record) => { everySaid.push({ line, said: record, run: passRuns }); said(line, record); }, deadlineMs: more.deadlineMs ?? 2_000, now: passNow,
+            ...(more.grants === null ? {} : { grants: more.grants ?? asker }), grantedAt: () => tradedNamed, ...(more.grantsARequest ? { grantsARequest: more.grantsARequest } : {}), ...(more.grantsRemembered ? { grantsRemembered: more.grantsRemembered } : {}),
+          });
+          const run = made.run;
+          // The run's own promise is given back as it is, so that a row reads what holds in the very turn a pass
+          // comes back (a read awaited here hid a stream still held after its end). Keyed /health is read beside
+          // it once the run is back, and not once the stop's drain has ended: the app answers nothing more then. A
+          // run that never comes back has no read, and nothing here waits on one (a read chained to such a run and
+          // waited on at the block's end hung the suite, where the row that stalls a request should fail).
+          made.run = () => {
+            passRuns++;
+            const going = run();
+            void going.then(async () => {
+              if (passStop.drainEnded) return;
+              healthsReading++;
+              try {
+                healthsSaid.push(await keyedHealth());
+              } finally {
+                healthsReading--;
+              }
+            }).catch(() => {});
+            return going;
+          };
+          return made;
+        };
         const statesSaid = () => passSaid.map((s) => s.said.state);
         /** A pass's result, or null where it has not come back in five seconds, far past its deadline: a question that never comes back fails its row, and does not hang the suite. */
         const backInTime = <T>(ran: Promise<T>): Promise<T | null> => Promise.race([ran, new Promise<null>((done) => { setTimeout(() => done(null), 5_000).unref(); })]);
@@ -4067,7 +4097,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         const p1End = await p1.read(500);
         const listedEnds = endsSaid().slice(passEndsFrom).map((l) => `${l.end} ${l.agent}`);
         const [refusedNow, othersOpen] = [await refusedCode(g1Again), [!(await p2.read(30)).ended, !(await pKey.read(30)).ended]];
-        const healthOnceListed = await (await passApp.fetch(new Request("http://mcp/mcp/health", { headers: { "x-brain-key": "write-raw" } }))).text();
+        const healthOnceListed = await keyedHealth();
         assert(same(unlisted, { asked: 1, answered: 1, ended: 0, grants: { asked: 1, answered: 1 } }) && same(sawUnlisted, [[G1, G2].sort()]) && same(listedRun, { asked: 1, answered: 1, ended: 1, grants: { asked: 1, answered: 1 } })
           && healthOnceListed.includes('"unanswered_since"') && !runsOf(G1).some((run) => healthOnceListed.includes(run))
           && p1End.ended && closings(p1End.text) === 1 && lastFrame(p1End.text).includes('"id":"listen:p1"') && same(listedEnds, [`grant_ended ${NAME}`]) && refusedNow === -32001 && same(othersOpen, [true, true]) && passStreams.count === 2
@@ -4774,6 +4804,56 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         onList.clear();
         assert(unwrittenThrew instanceof Error && same(unwrittenEnds, ["grant_ended", "grant_ended", "ungranted"]) && passStreams.count === 0 && passStreams.listed(G1) && passStreams.listed(G2),
           `where the line for a listed grant cannot be written, the pass fails with every end it had to make already made: each listed grant's stream, and after them a stream whose token named no grant (${unwrittenThrew instanceof Error ? unwrittenThrew.message : String(unwrittenThrew)}; ${JSON.stringify(unwrittenEnds)}; ${passStreams.count} open)`);
+
+        // ── Since the sixth review. ──
+        // Nought for a grant whose one stream its client closed while the question was out, and the line of the
+        // grant told after it all the same, in the order told.
+        pass = passOver();
+        passSaid.length = 0;
+        const [leaving, staying] = [await opening({ token: g1 }, "listen:leaving"), await opening({ token: g2 }, "listen:staying")];
+        for (const g of [G1, G2]) onList.add(g);
+        oddly = async (req) => {
+          await leaving.close();
+          await until(() => passStreams.count === 1);
+          return fetch(req);
+        };
+        const leftRun = (await backInTime(pass.run())) ?? { asked: 0, answered: 0, ended: -1 };
+        oddly = null;
+        await staying.read(500);
+        onList.clear();
+        const leftSaid = passSaid.map((s) => [s.said.state, s.said.grant, s.said.streams, s.line.replace(/^.* as ended: /, "")]);
+        assert(leftRun.ended === 1 && passStreams.count === 0 && passStreams.listed(G1) && passStreams.listed(G2)
+          && same(leftSaid, [["grant_listed", G1, 0, "0 listen streams ended for it"], ["grant_listed", G2, 1, "1 listen stream ended for it"]]),
+          `a grant whose one stream its client closed while the question was out is said as listed all the same, with nought, and remembered; and the grant told after it has its own line, with its one stream (${JSON.stringify(leftRun)}; ${JSON.stringify(leftSaid.map((s) => [s[0], s[2]]))})`);
+
+        // The REST core answering again in the very pass that lists a grant: the grant's line, then that one.
+        let coreAway = true;
+        const comingBack = { ...tokenRest, call: async (...args: Parameters<typeof tokenRest.call>) => (coreAway && (args[0] as string) === "callers_standing" ? { status: 503, body: { code: "STORE_UNAVAILABLE" } } : tokenRest.call(...args)) } as typeof tokenRest;
+        pass = passOver({ rest: comingBack });
+        passSaid.length = 0;
+        const backBeside = await opening({ token: g3 }, "listen:back-beside");
+        const awayFirst = await pass.run();
+        coreAway = false;
+        onList.add(G3);
+        const backRun = await pass.run();
+        await backBeside.read(500);
+        onList.clear();
+        assert(same(awayFirst, { asked: 1, answered: 0, ended: 0, grants: { asked: 1, answered: 1 } }) && same(backRun, { asked: 1, answered: 1, ended: 1, grants: { asked: 1, answered: 1 } }) && same(statesSaid(), ["unanswered", "grant_listed", "answered"]) && passStreams.count === 0,
+          `the REST core answers again in the pass that lists a grant: the grant's stream is ended and its line written, and then the line that says the REST core answers again (${JSON.stringify(awayFirst)}; ${JSON.stringify(backRun)}; ${JSON.stringify(statesSaid())})`);
+
+        // No line of a pass but a listed grant's own names a grant, and keyed /health names none: read of every line
+        // every pass of this block wrote, and of keyed /health after every run, for sixteen characters of a digest.
+        const namesAGrant = (text: string) => [G1, G2, G3].some((g) => runsOf(g).some((run) => text.includes(run)));
+        const listedSaid = everySaid.filter((s) => s.said.state === "grant_listed");
+        const otherSaid = [...everySaid, ...bareSaid].filter((s) => s.said.state !== "grant_listed");
+        const naming = otherSaid.filter((s) => namesAGrant(JSON.stringify([s.line, s.said])));
+        const listingRuns = new Set(listedSaid.map((s) => s.run));
+        const besideAListing = [...new Set(everySaid.filter((s) => s.said.state !== "grant_listed" && listingRuns.has(s.run)).map((s) => s.said.state))].sort();
+        const healthsRead = await until(() => healthsReading === 0);
+        const healthsNaming = healthsSaid.filter(namesAGrant).length;
+        assert(naming.length === 0 && healthsNaming === 0 && healthsRead && healthsSaid.length >= 60 && healthsSaid.every((h) => h.includes('"unanswered_since"')) && listedSaid.length >= 15 && listedSaid.every((s) => namesAGrant(s.line) && namesAGrant(JSON.stringify(s.said)))
+          && ["answered", "grants_answered", "grants_unanswered", "unanswered"].every((state) => besideAListing.includes(state)) && ["unasked", "ungranted"].every((state) => otherSaid.some((s) => s.said.state === state)),
+          `no line of a pass but a listed grant's own names a grant, and keyed /health names none: of every line the passes of these rows wrote and of keyed /health after every run, none has sixteen characters of a digest, the lines of a time with no answer and of an answer again said in passes that listed a grant among them; and each listed grant's line and record have it (${otherSaid.length} other line(s), ${naming.length} naming: ${JSON.stringify(naming.map((s) => s.said.state))}; ${healthsSaid.length} read(s) of keyed /health, ${healthsNaming} naming; ${listedSaid.length} line(s) for a listed grant; beside a listing: ${JSON.stringify(besideAListing)})`);
       } finally {
         oddly = null;
         routeServer.closeAllConnections();

@@ -434,7 +434,9 @@ export function createListenPass(deps: {
     // Each grant told as listed at this pass is said in a line of its own, with how many streams were ended for it
     // (the maintainer's answer of 2026-12-10): by the digest the authorization server's own line for the grant's
     // end gives, so that an operator joins the two. It is the one place this server names a grant. The lines are
-    // written once every end of the pass is made: a line that cannot be written leaves no stream held for it.
+    // written once every end of the pass is made, so that no end waits on a line: a line that cannot be written
+    // leaves no stream held. The other way about, a pass that throws as it makes a later end writes no line for the
+    // grants it was told of. Either needs a sink or an end that throws, and none here does.
     for (const [grant, endedFor] of listedEnded) {
       warn(`listen pass: the authorization server lists grant ${grant} as ended: ${endedFor} listen stream${endedFor === 1 ? "" : "s"} ended for it`, { state: "grant_listed", grant, streams: endedFor });
     }

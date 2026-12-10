@@ -2504,28 +2504,51 @@ The digest is the one in the authorization server's own line for the grant's
 end ("Authorization server", below: `(digest <digest>)`), and it is what joins
 the two logs: from this line, the digest leads to the grant's id, its client
 and how it ended. N is how many streams were ended for that grant at that
-pass. It is 0 where none was left to end for it: ended at that pass for
-another reason first, as a revoked caller's, or closed by its client while
+pass. It is 0 where none was left to end for it: its caller was revoked too,
+and the stream ended `revoked` at that pass; or its client closed it while
 the pass waited for its answers. No other line of the MCP server's names a
 grant. This one puts a grant's digest in the MCP server's log, and in the log
 records sent to the collector, for whoever reads either.
 
-The line joins a grant to a count, and not each end to its grant. It names no
-caller and no stream, and a `grant_ended` end's line names no grant:
+**Where the line is.** On `mcp`'s stderr, straight after the end lines of
+its pass, which are on `mcp`'s stdout. It carries no time of its own:
+`docker logs -t open-brain-mcp-1` gives it the container's, beside the
+ends', and its log record has one, found by `"state":"grant_listed"` or by
+the digest.
+
+**What it joins.** A grant to a count, and not each end to its grant. The
+line names no caller and no stream, and a `grant_ended` end's line names no
+grant:
 
 - **One grant listed at a pass:** the `grant_ended` ends of that pass are its
-  streams.
-- **Two grants of one client listed at the same pass:** the lines say how
-  many streams each grant lost, and not which stream was whose. The ends name
-  the one caller for both.
+  streams, those of the last case here aside.
+- **Grants of different clients listed at one pass:** each line's digest
+  leads to its client, in the authorization server's line, and each end
+  names its caller by that client.
+- **Two grants of one client listed at one pass:** the lines say how many
+  streams each grant lost, and not which stream was whose. The ends name the
+  one caller for both.
 - **A `grant_ended` end with no such line at its pass:** a stream found under
   a grant the server was told of at an earlier pass and still remembers
   (below). The line is at that earlier pass. The server refuses a listen
   under a remembered grant, so no such stream should come to be held.
 
-The server is told of a grant again, and writes the line again, where a
-stream names the grant after a restart of `mcp` or once the grant is
-forgotten (below).
+**No line for a grant you ended** means that no pass was told of it. The
+pass asks only of the grants its held streams name, so the usual reason is
+that no stream was held under the grant. The others:
+
+- the authorization server gave no answer: the pass says so in a line of its
+  own ("With no answer from the authorization server", below);
+- the stream's token named no grant (below);
+- the grant ended by its client's sign-out, and its ten minutes are not up;
+- `mcp` was restarted or recreated before its next pass. Its streams ended
+  with it, and a recreated container's log is gone. A client
+  whose token is still good can open a stream again: the first pass ends it,
+  and its line counts that stream alone.
+
+After a restart of `mcp`, or once a grant is forgotten (below), the server
+is told of the grant again where a stream names it, and writes the line
+again.
 
 The two questions are sent side by side, and the pass ends streams once both
 have their answers or their ten seconds. Neither depends on the other's
@@ -2933,7 +2956,9 @@ leaves its `grant_ended` ends ten minutes on, and no refusal for the grant:
 its last token has lapsed by then, and a listen under it is refused as any
 lapsed token is, a 401. A client signed in again opens its stream under the
 new grant, an `ok` line. Neither line names the grant. The pass's line for
-the listing does, by its digest, written at the pass of those ends ("The
+the listing does, by its digest. It is written at the pass that was told of
+the grant, which is the pass of those ends unless the server already
+remembered the grant ("The
 same pass asks a second question", above); the authorization server's own
 line for the grant's end has the same digest, with the grant's id, its client
 and how it ended ("Authorization server", below). A caller whose

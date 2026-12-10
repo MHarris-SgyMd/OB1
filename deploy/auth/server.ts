@@ -29,8 +29,8 @@
  *   told apart by the request each comes in, read where the library deletes
  *   the row. A sign-out is listed 600 s on, an access token's lifetime, and
  *   the others at once. The admin listener's route for the MCP servers
- *   answers which of some digests are listed (admin.ts); no MCP server asks
- *   it yet;
+ *   answers which of some digests are listed (admin.ts); an MCP server asks
+ *   it once a minute, where it holds listen streams (SMD-4493 PR 4c-2);
  * - `getResourceServerInfo`, which the library says MUST be replaced: a
  *   resource outside the layout, or outside the client's allowance, is
  *   `invalid_target`. A request that names no resource is refused before
