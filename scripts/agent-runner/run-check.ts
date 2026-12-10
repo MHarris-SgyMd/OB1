@@ -28,7 +28,7 @@ import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } fro
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, FAILED_IN, MIN_SUITE_MS, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -183,7 +183,7 @@ export async function selfCheck(): Promise<number> {
       const ticket = opts.ticket ?? CLEAN_TICKET;
       const branch = branchFor(ticket.identifier, ticket.title);
       const bundlePath = join(workerTmp, "branch.bundle");
-      const limits: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, suitesMs: 60_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, ...opts.limits };
+      const limits: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, suitesMs: 47_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, ...opts.limits };
       const bot = { name: "Agent Bot", email: "bot@runner" };
 
       // The installs the run asked for, each with the clone's HEAD and whether a session had started by then.
@@ -1449,12 +1449,13 @@ export async function selfCheck(): Promise<number> {
         git(["-C", root, "commit", "-q", "-m", "[core] work (SMD-9)"]);
         git(["-C", root, "bundle", "create", bundlePath, branch]);
       };
+      const before = Date.now();
       const sp = await runScenario({ worker: { first: { act: touch("server-portable/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(sp.result.gatePassed === true && sp.suitesCalls.length === 1, "a run that passes the gate asks the seam once");
       const req = sp.suitesCalls[0];
       ok(req?.suites.map(suitePath).join() === SUITES.map(suitePath).join() && req.suites.length === 9 && req.installs.join() === "server-portable,mcp-server,rest-client,jev,integrations", "with every listed suite, and every directory they need");
       ok(req?.head === sp.record.head && req.base === sp.base && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit and its base, its branch, a checkout of the run's own, from the bare repository");
-      ok(req !== undefined && req.deadline > Date.now() - 5_000 && req.deadline <= Date.now() + 60_000, "within the step's time (suitesMs)");
+      ok(req !== undefined && req.deadline >= before + 47_000 && req.deadline <= Date.now() + 47_000, "within the step's time: suitesMs (47 s here, a value no other limit has) from when the step began");
       ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 9 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
       ok(sp.result.publishable?.suites.kind === "ran" && sp.result.publishable.suites.results[0]?.tail === "PASS", "the PR's input keeps the outcome whole");
       ok(!existsSync(join(sp.dir, "suites")), "the suites' checkout (the stand-in makes it) is deleted with the clone");
@@ -1611,7 +1612,7 @@ export async function selfCheck(): Promise<number> {
       const tip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
       const base = (o: Partial<Parameters<typeof runSuites>[0]> = {}): Parameters<typeof runSuites>[0] => ({
         checkout: join(mkdtempSync(join(fixture, "sc-")), "co"), bareRepo: repo.bare, branch: br, base: repo.base, head: tip, suites: SUITES.slice(0, 5), installs: ["server-portable"],
-        cacheDir: join(fixture, "lc"), deadline: Date.now() + 60_000, now: () => new Date(), git, container: async () => ({ code: 0, timedOut: false, output: "ok" }), name: "t", ...o,
+        cacheDir: join(fixture, "lc"), deadline: Date.now() + 300_000, now: () => new Date(), git, container: async () => ({ code: 0, timedOut: false, output: "ok" }), name: "t", ...o,
       });
       let live = 0, most = 0;
       const calls: string[][] = [];
@@ -1638,7 +1639,7 @@ export async function selfCheck(): Promise<number> {
       ok(most === CONCURRENCY, `at most ${CONCURRENCY} suites at once, and as many as that (${most})`);
       ok(out.kind === "ran" && out.results.map((r) => `${r.suite}:${r.ok}`).join() === "server-portable/test-thoughts.ts:true,server-portable/test-rest.ts:false,server-portable/test-server.ts:false,rest-client/test-client.ts:true,mcp-server/test-mcp.ts:true", "each ending in SUITES' order: passed, and not passed, a 143 before the limit among them (the suite's own exit)");
       ok(out.kind === "ran" && out.results[1].tail === "✗ boom\nline two" && out.results.every((r) => r.note === null), "a tail without terminal escapes; no runner's note on an exit");
-      ok(limits.length === 6 && limits.every((l) => l.inner + 5000 < l.host && l.host <= 60_000 && l.host - l.inner >= STOP_MARGIN_MS), "each container's own timeout, its SIGKILL included, ends before the runner's limit, which is the step's deadline");
+      ok(limits.length === 6 && limits.every((l) => l.inner + 5000 < l.host && l.host <= 300_000 && l.host - l.inner >= STOP_MARGIN_MS), "each container's own timeout, its SIGKILL included, ends before the runner's limit, which is the step's deadline");
       const startOrder = calls.filter((a) => !a.includes("sh")).map((a) => a.at(-1));
       ok(startOrder.slice(0, 3).join() === "test-server.ts,test-mcp.ts,test-thoughts.ts", `the longest start first, so a slow install cuts the short ones (${startOrder.join(",")})`);
       // The list drifted from the base: a directory the base lacks isn't installed, its suites are not run; the rest run.
@@ -1655,8 +1656,8 @@ export async function selfCheck(): Promise<number> {
       git(["-C", moved, "push", "-q", "origin", "HEAD:refs/heads/agent/smd-9-moved"]);
       const movedOut = await runSuites(base({ branch: "agent/smd-9-moved", head: git(["-C", moved, "rev-parse", "HEAD"]).stdout.trim(), suites: [SUITES[5], SUITES[0]] }));
       ok(movedOut.kind === "ran" && movedOut.results[0].note === "not run: the gated commit has no such file" && movedOut.results[0].ok === null && movedOut.results[1].ok === true, "a suite the gated commit has no file for: not run, the others run");
-      // Under MIN_SUITE_MS left after the margin, a suite is not started.
-      const window = await runSuites(base({ installs: [], suites: [SUITES[0]], deadline: Date.now() + STOP_MARGIN_MS + MIN_SUITE_MS - 2000 }));
+      // Under its floor left after the margin, a suite is not started.
+      const window = await runSuites(base({ installs: [], suites: [SUITES[0]], deadline: Date.now() + STOP_MARGIN_MS + floorMs(SUITES[0]) - 2000 }));
       ok(window.kind === "ran" && window.results[0].note === "not run: the step's time ran out first", "too little time for a useful run: not started");
       // Cut by code points: no half of a surrogate pair.
       const emoji = await runSuites(base({ installs: [], suites: [SUITES[0]], container: async () => ({ code: 1, timedOut: false, output: "\u{1F600}".repeat(2500) }) }));
@@ -1666,10 +1667,22 @@ export async function selfCheck(): Promise<number> {
       ok(controls.kind === "ran" && controls.results[0].tail === "at ~/x\tend", `control characters stripped before the scrub (${controls.kind === "ran" ? JSON.stringify(controls.results[0].tail) : controls.kind})`);
       for (const code of [143, 137]) {
         let clock = Date.now();
-        const stopped = await runSuites(base({ installs: [], suites: [SUITES[2]], deadline: clock + 60_000, now: () => new Date(clock), container: async () => { clock += 55_000; return { code, timedOut: false, output: "slow" }; } }));
+        const stopped = await runSuites(base({ installs: [], suites: [SUITES[2]], deadline: clock + 120_000, now: () => new Date(clock), container: async () => { clock += 115_000; return { code, timedOut: false, output: "slow" }; } }));
         ok(stopped.kind === "ran" && stopped.results[0].ok === null && stopped.results[0].note === `stopped at the step's time limit (exit ${code})` && stopped.results[0].tail === "slow", `a ${code} once the limit has passed is the timeout's: no result, the runner's note apart from the output`);
       }
       ok(atLimit(143, 52_000, 52_000) && atLimit(137, 60_000, 52_000) && atLimit(0, 60_000, 52_000) && !atLimit(137, 51_999, 52_000) && !atLimit(143, 1000, 52_000) && !atLimit(null, 60_000, 52_000), "atLimit: any exit from the limit on (a suite that traps SIGTERM may exit 0 then); a 137 or 143 sooner is the suite's own");
+      // The install had the checkout's .git in reach: a hook it planted doesn't run at the switch to the gated commit.
+      const hookMark = join(fixture, `hook-ran-${seq++}`);
+      const hooked = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
+        if (args.includes("sh")) {
+          const mount = args[args.indexOf("-v") + 1].split(":")[0];
+          mkdirSync(join(mount, ".git", "hooks"), { recursive: true });
+          writeFileSync(join(mount, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch ${hookMark}\n`, { mode: 0o755 });
+          return { code: 0, timedOut: false, output: "" };
+        }
+        return { code: 0, timedOut: false, output: "" };
+      } }));
+      ok(hooked.kind === "ran" && !existsSync(hookMark), "a hook the install planted in the checkout's .git doesn't run at the switch");
       const raced = await runSuites(base({ container: async () => ({ code: 0, timedOut: true, output: "" }) }));
       ok(raced.kind === "not-run" && raced.why.includes("ran out of the step's time"), "an install whose time ran out is not run, even had it exited 0 as the timer fired");
       // A token the tail's cut would split is masked first, and the line the cut splits dropped.
@@ -1698,8 +1711,19 @@ export async function selfCheck(): Promise<number> {
       // An install that timed out wrote no line of its own: one in its output is the packages' words, and names nothing.
       const spoof = await runSuites(base({ container: async () => ({ code: null, timedOut: true, output: `${FAILED_IN}evil (exit 0)\nfetching` }) }));
       ok(spoof.kind === "not-run" && spoof.why.startsWith("the install in a container ran out of the step's time: ") && !spoof.why.includes(" in evil"), `a timed-out install names no directory (${spoof.kind === "not-run" ? spoof.why : spoof.kind})`);
+      // The same when the container's own timeout stops the install (143 past its limit, not the runner's timer).
+      let clock143 = Date.now();
+      const spoof143 = await runSuites(base({ deadline: clock143 + 60_000, now: () => new Date(clock143), container: async () => { clock143 += 55_000; return { code: 143, timedOut: false, output: `${FAILED_IN}evil (exit 0)\nfetching` }; } }));
+      ok(spoof143.kind === "not-run" && spoof143.why.startsWith("the install in a container ran out of the step's time: ") && !spoof143.why.includes(" in evil"), `an install the container's own timeout stopped names no directory (${spoof143.kind === "not-run" ? spoof143.why : spoof143.kind})`);
+      // An escape left open ends at its line: the lines after it stay; a C1 CSI goes with its parameters.
+      const openOsc = await runSuites(base({ installs: [], suites: [SUITES[0]], container: async () => ({ code: 1, timedOut: false, output: "line one\n\x1b]0;a title\nline two\n\x9b31mred\n2 failed" }) }));
+      ok(openOsc.kind === "ran" && openOsc.results[0].tail === "line one\nline two\n31mred\n2 failed", `an unterminated OSC loses only its own line; a C1 control goes alone, never a character after it, which could be a path's (${openOsc.kind === "ran" ? JSON.stringify(openOsc.results[0].tail) : openOsc.kind})`);
       // A short suite's floor is its own: with 15 s left after the margin, test-gmail (1 s) runs, test-thoughts (22 s) doesn't.
-      ok(floorMs(SUITES[7]) === 8000 && floorMs(SUITES[0]) === MIN_SUITE_MS, "a suite's floor: three times its length and 5 s, at most MIN_SUITE_MS");
+      ok(floorMs(SUITES[7]) === 6000 && floorMs(SUITES[0]) === 27_000 && floorMs(SUITES[8]) === 86_000, "a suite's floor: its measured length and 5 s");
+      // Late in the step, the long suites are not started, so they leave the lanes to the short ones, which run.
+      const late60 = await runSuites(base({ installs: [], suites: SUITES, deadline: Date.now() + STOP_MARGIN_MS + 60_000 }));
+      const notStarted = late60.kind === "ran" ? late60.results.filter((r) => r.note === "not run: the step's time ran out first").map((r) => r.suite).join() : "";
+      ok(notStarted === "server-portable/test-server.ts,mcp-server/test-mcp.ts,deploy/federated/test-broker.ts" && late60.kind === "ran" && late60.results.filter((r) => r.ok === true).length === 6, `a minute left: the three long suites not started, the six short ones run (${notStarted})`);
       const lateShort = await runSuites(base({ installs: [], suites: [SUITES[7], SUITES[0]], deadline: Date.now() + STOP_MARGIN_MS + 15_000 }));
       ok(lateShort.kind === "ran" && lateShort.results[0].ok === true && lateShort.results[1].note === "not run: the step's time ran out first", "late in the step, a short suite still runs, a long one is said not to");
       const late = await runSuites(base({ deadline: Date.now() - 1 }));

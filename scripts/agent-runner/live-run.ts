@@ -807,9 +807,9 @@ function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
 /** The plan's word on the container suites (SMD-4998): podman there and answering, or what isn't. */
 function suitesPlanLine(): string {
   const podman = findPodman();
-  if (podman === null) return `NO — no podman at ${PODMAN_PATHS.join(", ")}: every PR body would say the container suites didn't run`;
+  if (podman === null) return `not run — no podman at ${PODMAN_PATHS.join(", ")}: every PR body would say the container suites didn't run (this blocks nothing)`;
   const problem = podmanProblem(podman, homedir());
-  return problem === null ? `podman at ${podman}, answering: all ${SUITES.length} container suites run after the gate` : `NO — ${problem}`;
+  return problem === null ? `podman at ${podman}, answering: all ${SUITES.length} container suites run after the gate` : `not run — ${problem} (this blocks nothing)`;
 }
 
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */

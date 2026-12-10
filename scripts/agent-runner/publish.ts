@@ -32,7 +32,7 @@ import type { Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { PrecheckAnswer } from "./precheck.ts";
 import type { CheckRun, ResumeKind } from "./run.ts";
-import type { SuitesOutcome } from "./suites.ts";
+import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
@@ -196,14 +196,15 @@ export function unreviewedLine(sessions: SessionCost[]): string | null {
 /** The most of one check's command the PR body shows. */
 export const CHECK_COMMAND_CAP = 200;
 
-/** The most of the failed suites' output tails the PR body shows, in all. */
+/** The most of the failed suites' output tails the PR body shows, in all: each tail gets an even share of it. */
 export const SUITE_TAILS_CAP = 6_000;
 
 /**
- * The suites the runner ran itself, for the PR body (SMD-4998): each one's ending and time, in the runner's words, then
- * the tail of each that didn't pass. A tail is the output of the branch's own code, so it is fenced, each line shown
- * with hidden code points named, masked of tokens, the whole cut at SUITE_TAILS_CAP and withheld if the scanner flags
- * it. With the step not run, the runner says why.
+ * The suites the runner ran itself, for the PR body (SMD-4998): each one's ending and time, in the runner's words (a
+ * suite it didn't start says so and why, with no time), then the tail of each that didn't pass, under its own name
+ * outside its fence. A tail is the output of the branch's own code (or, for a container that didn't start, Bun's or
+ * podman's error), so it is fenced, each line shown with hidden code points named, masked of tokens, cut to its even
+ * share of SUITE_TAILS_CAP, and all of them withheld if the scanner flags any. With the step not run, the runner says why.
  */
 function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string {
   const heading = "### Suites the runner ran in a container";
@@ -214,22 +215,29 @@ function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string
       ? `${heading}\n\nNot run; its reason is withheld (the secret scanner flagged it). CI runs these suites on this PR.`
       : `${heading}\n\nNot run (CI runs these suites on this PR):\n\n${fenced(why)}`;
   }
-  const ending = (ok: boolean | null) => (ok === true ? "passed" : ok === false ? "did not pass" : "no result");
+  const NOT_RUN = "not run: ";
+  const started = (r: SuiteResult) => !(r.note ?? "").startsWith(NOT_RUN);
+  const ending = (r: SuiteResult) => (r.ok === true ? "passed" : r.ok === false ? "did not pass" : "no result");
   // The note is the runner's own fixed text; the tails below are what the containers printed.
-  const lines = outcome.results.map((r) => `${ending(r.ok).padEnd(12)} ${r.suite} (${Math.round(r.ms / 1000)} s)${r.note !== null ? `: ${r.note}` : ""}`).join("\n");
-  const intro = "_The runner ran these itself after the gate, each in a container with no network, where a suite's own stub servers work and nothing outside it is reachable: the suites the worker's sandbox can't run. A failure doesn't stop this PR; CI runs every suite again._";
+  const lines = outcome.results.map((r) => (started(r)
+    ? `${ending(r).padEnd(12)} ${r.suite} (${Math.round(r.ms / 1000)} s)${r.note !== null ? `: ${r.note}` : ""}`
+    : `${"not run".padEnd(12)} ${r.suite}: ${(r.note ?? "").slice(NOT_RUN.length)}`)).join("\n");
+  const intro = outcome.results.some(started)
+    ? "_The runner ran these itself after the gate, each in a container with no network, where a suite's own stub servers work and nothing outside it is reachable: the suites the worker's sandbox can't run. A failure doesn't stop this PR; CI runs every suite again._"
+    : "_The runner started none of its container suites (each line says why); CI runs every suite on this PR._";
   const failed = outcome.results.filter((r) => r.ok !== true && r.tail.trim() !== "");
   if (failed.length === 0) return `${heading}\n\n${intro}\n\n${fenced(lines)}`;
-  // A tail is the container's output (the branch's code's words) or podman's: never the runner's.
   // Masked whole before each line is cut, and the scanner reads the uncut text too, so a token the cut splits is caught.
-  const whole = failed.map((r) => `== ${r.suite}\n${maskTokens(r.tail)}`).join("\n\n");
-  const tails = cap(whole.split("\n").map((l) => shownText(l, 300)).join("\n"), SUITE_TAILS_CAP);
-  const found = scanSecrets(whole);
-  const flagged = found.length > 0 ? found : scanSecrets(tails);
-  const tailPart = flagged.length > 0
-    ? `_The output of those that didn't pass is withheld: the secret scanner flagged it (${flagged.length} finding(s)). CI's run of the same suites shows it._`
-    : `The output's tail of each that didn't pass, as its container or podman printed it (not the runner's words):\n\n${fenced(tails)}`;
-  return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\n${tailPart}`;
+  const share = Math.floor(SUITE_TAILS_CAP / failed.length);
+  const tails = failed.map((r) => {
+    const masked = maskTokens(r.tail);
+    return { r, masked, shown: cap(masked.split("\n").map((l) => shownText(l, 300)).join("\n"), share) };
+  });
+  const found = scanSecrets(tails.map((t) => t.masked).join("\n\n"));
+  const flagged = found.length > 0 ? found : scanSecrets(tails.map((t) => t.shown).join("\n\n"));
+  if (flagged.length > 0) return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\n_The output of those that didn't pass is withheld: the secret scanner flagged it (${flagged.length} finding(s)). CI's run of the same suites shows it._`;
+  const parts = tails.map(({ r, shown }) => `\`${shownText(r.suite, 120)}\`${r.note === "the container didn't start" ? " (the error starting its container, Bun's or podman's words)" : ""}:\n\n${fenced(shown)}`);
+  return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\nThe output's tail of each that didn't pass, as its container printed it (not the runner's words), each cut at ${share} characters:\n\n${parts.join("\n\n")}`;
 }
 
 /**

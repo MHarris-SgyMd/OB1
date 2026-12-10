@@ -73,10 +73,12 @@ export const SUITES: Suite[] = [
   { file: "deploy/federated/test-broker.ts", dir: ".", needs: [], expectS: 81 },
 ];
 
-/** The most a suite needs left to be started: below its floor, it is said not to have run, not started only to be stopped. */
-export const MIN_SUITE_MS = 20_000;
-/** A suite's floor: three times its measured length and 5 s for podman's start-up, at most MIN_SUITE_MS, so a short one still runs late. */
-export const floorMs = (s: Suite): number => Math.min(MIN_SUITE_MS, s.expectS * 3000 + 5000);
+/**
+ * A suite's floor: the time it needs left to be started, its measured length and 5 s for podman's start-up. Below it,
+ * it is said not to have run rather than started only to be stopped, so a long suite late in the step leaves its lane
+ * to the short ones, which still run.
+ */
+export const floorMs = (s: Suite): number => s.expectS * 1000 + 5000;
 
 /** A suite's path from the repository's root, as the PR body names it. */
 export const suitePath = (s: Suite): string => (s.dir === "." ? s.file : `${s.dir}/${s.file}`);
@@ -176,7 +178,7 @@ const lastPoints = (t: string, n: number): string => {
  * scrubbed and tokens masked, all before any cut.
  */
 const plainOf = (output: string, scrub: (t: string) => string): string =>
-  maskTokens(scrub(output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]?|\r(?=\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "").replace(/\r/g, "\n")));
+  maskTokens(scrub(output.replace(/\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]?|\r(?=\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "").replace(/\r/g, "\n")));
 
 /**
  * The last lines of a container's output, plain (plainOf) and capped, for the PR body: a line the cut splits dropped,
@@ -233,7 +235,7 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
  * Checks the branch out (alone, from the bare repository) at the base; refuses a branch that changes a path under
  * node_modules; installs those of `installs` the base has there in a container; then switches the checkout to `head`,
  * its untracked `node_modules` kept, and runs each suite in a container with no network, CONCURRENCY at a time, the
- * longest first, while the deadline leaves one MIN_SUITE_MS: a suite whose turn comes after, whose needs the base lacks,
+ * longest first, while the deadline leaves a suite its floor (floorMs): a suite whose turn comes after, whose needs the base lacks,
  * or whose file the gated commit lacks is said not to have run. A checkout, install or switch that fails is `not-run`,
  * with why. The host's paths in git's or podman's words are placeholders, put in before any cut.
  */
@@ -281,11 +283,14 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     let out: ContainerOutcome;
     try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
     const failure = installFailure(out.output, scrub);
-    // A timed-out install wrote no line of its own: one that looks like it is the packages' words, not the script's.
-    const where = failure.dir === null || out.timedOut || out.code === null ? ":" : ` in ${failure.dir}:`;
-    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}${where} ${failure.end}` };
+    // Stopped by its time, the runner's own timer or the container's `timeout`: the script wrote no line of its own,
+    // and one that looks like it is the packages' words.
+    const stopped = out.timedOut || atLimit(out.code, now().getTime() - started, limitMs);
+    const where = failure.dir === null || stopped || out.code === null ? ":" : ` in ${failure.dir}:`;
+    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${stopped ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}${where} ${failure.end}` };
   }
-  const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
+  // The install had the checkout's .git in reach with the network on: no hook or fsmonitor of the checkout's config runs here.
+  const sw = git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${words(sw.stderr, 160)}` };
   // A suite whose file the gated commit doesn't have (the branch moved it, or the list drifted from main) is said not to
   // have run, not to have failed.

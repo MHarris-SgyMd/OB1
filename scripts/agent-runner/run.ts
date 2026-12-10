@@ -495,7 +495,7 @@ export function removeWorkTrees(dir: string): string | null {
       cleanup(dir);
       return null;
     } catch {
-      return `its clone couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;
+      return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;
     }
   }
 }
