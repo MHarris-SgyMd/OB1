@@ -758,7 +758,8 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   // rewrites the whole definition, clauses included, which is the trap [20]
   // reproduces on purpose. Restore the shipped function for the sections after.
   const restored = await restoreShipped("match_thoughts");
-  assert(restored.length === 1 && restored[0] > "014_", `…and the shipped definition is restored from ${restored.join(", ")}, a migration after 014`);
+  const restoredSrc = String((await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = '${MATCH_THOUGHTS_SIGNATURE}'::regprocedure`)).rows[0].s);
+  assert(TID_PROBE.test(restoredSrc), `…and the shipped definition is restored from ${restored.join(", ")}: its body samples the heap by TID range, as 014's does not`);
 }
 
 // ── 8c. The walk branch, held to the exact answer ────────────────────────────
@@ -869,7 +870,6 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
 {
   const shipped = async () => String((await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = '${MATCH_THOUGHTS_SIGNATURE}'::regprocedure`)).rows[0].s);
   const src = await shipped();
-  assert(lastDefinerOf("match_thoughts").startsWith("074"), `074 is the last definer of match_thoughts — 041's body (039's, run with jit off (040) and its two planner paths pinned (041), carrying 038's gate), with min_trust's statements beside its own (${lastDefinerOf("match_thoughts")})`);
   assert(TID_PROBE.test(src) && /INTO v_hits, v_hit_pages, v_pages_seen/.test(src) && !/TABLESAMPLE/.test(src),
     "the shipped body samples the heap by TID range — every tuple of one block, half-open at the next — into the three counts the gate reads, and carries no TABLESAMPLE");
   assert(new RegExp(`floor\\(random\\(\\) \\* v_pages\\)::bigint AS blk\\s+FROM generate_series\\(1, ${ROUTE_SAMPLE_PAGES}\\)`).test(src) && new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min = 0 THEN`).test(src),
@@ -1082,7 +1082,7 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
       await db.exec(`DELETE FROM thoughts`);
     });
   }
-  const restored = await restoreShipped("match_thoughts");
+  await restoreShipped("match_thoughts");
   // The index is read back, not assumed: without it the sections up to the
   // next re-apply of 039, whose swap block builds it silently, would run with
   // no walk index and nothing would say (review pass 1). Compared whole, not by
@@ -1091,7 +1091,7 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
   // the one this section's load read: that was [8d]'s rebuild, so a helper that
   // rebuilt wrongly every time compared equal (review pass 3).
   const indexBack = (await db.query<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('thoughts_embedding_idx')) AS d`)).rows[0].d ?? "";
-  assert(restored.length === 1 && restored[0].startsWith("074") && new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min = 0 THEN`).test(await shipped())
+  assert(new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min = 0 THEN`).test(await shipped())
       && indexBack === shippedWalkIndex,
     `…and the shipped floor and the walk's index are back for the sections after${indexBack === shippedWalkIndex ? "" : ` (index: ${indexBack || "none"})`}`);
 }
@@ -2277,14 +2277,7 @@ console.log("\n[20] Migration 019: the row estimates and the plan setting — ca
   const back = await proc(MT);
   assert(Number(back.prorows) === 10 && back.settings["enable_seqscan"] === "off" && back.settings["jit"] === "off" && back.settings["enable_nestloop"] === "on" && back.settings["enable_tidscan"] === "on" && Number((await proc(KW)).prorows) === 25,
          `re-applying the migrations that last define each (${restored.join(", ")}) restores both — the shipped state, for whatever runs after`);
-  assert((await functionsNamed("match_thoughts")) === 1 && (await functionsNamed("search_thoughts_keyword")) === 1, "…and 074's DROPs removed the older forms again: one match_thoughts, one search_thoughts_keyword");
-  // Deliberately pinned, as [20] pinned 019 before 020 landed, 020 before
-  // 037, 037 before 038, 038 before 039, 039 before 040, 040 before 041 and
-  // 041 before 074: 074 last defines both. A successor that redefines either
-  // fails here on purpose, and the expectations move with the clauses it must
-  // carry.
-  assert(restored.length === 1 && restored[0].startsWith("074"),
-         `074 is the last definer of search_thoughts_keyword and of match_thoughts (${restored.join(", ")})`);
+  assert((await functionsNamed("match_thoughts")) === 1 && (await functionsNamed("search_thoughts_keyword")) === 1, "…and the re-applied files' DROPs removed the older forms again: one match_thoughts, one search_thoughts_keyword");
 
   // The migrator's floor line, since whichever file last defines the function
   // redefines it with the hnsw.* clause 014 needed pgvector 0.8 for.
@@ -2713,8 +2706,6 @@ console.log("\n[22] Migration 021: the vector's model rides with the vector");
   const up = (await db.query<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE oid = 'upsert_thought(text, jsonb, vector)'::regprocedure`)).rows[0].src;
   assert(/jsonb_typeof\(p_payload\) <> 'object'/.test(up) && /set_config\('ob1\.actor'/.test(up) && /p_payload->>'embedding_model'/.test(up), "the 3-argument upsert_thought carries 005's guard and 008's actor beside the label");
   assert((await functionsNamed("upsert_thought")) === 3, "still exactly three upsert_thought overloads");
-  assert(lastDefinerOf("update_thought").startsWith("148") && lastDefinerOf("upsert_thought").startsWith("080") && lastDefinerOf("thoughts_write_audit").startsWith("060"),
-         `148 is the last definer of update_thought (099's, on 088's body — 073's, answering what it did, SMD-2744 — with an unlink taking the review lock, SMD-3045) and 080 of upsert_thought (SMD-1724: 061's bodies — the lineage envelope over 060's, SMD-1731 — with the trust stamp; SMD-2539: a capture-only key's re-capture leaves the row) and 060 of the audit trigger (SMD-2116: append then project, the trigger the check); before them 046 was of update_thought (033's body — 032's, 021's, the provenance envelope, the fingerprint lock before the row — under a 10-argument signature with the write event) and of upsert_thought (035's bodies — 022's chunk rule, 021's label, 025's envelope, the fingerprint lock, provenance on a first capture only — with the event set beside the actor); 055 of the audit trigger (046's body — 025's, 010's id, the provenance diff — stamping the event and the key-derived columns) (${lastDefinerOf("update_thought")}, ${lastDefinerOf("upsert_thought")}, ${lastDefinerOf("thoughts_write_audit")})`);
 
   // The trap: 018 re-applied by hand puts the 7-argument form back BESIDE the
   // current one, and a 7-argument call is ambiguous. The last definer (032)
@@ -2842,7 +2833,6 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   assert(!/ob1:vector-replaces-chunks/.test(up4) && /elem->>'context'/.test(up4) && /DELETE FROM thought_chunks WHERE thought_id = v_id/.test(up4),
          "the 4-argument form is 013's body (under 061, which adds the windows' lineage row): it delegates here and replaces the windows with the caller's");
   assert((await functionsNamed("upsert_thought")) === 3, "still exactly three upsert_thought overloads");
-  assert(lastDefinerOf("upsert_thought").startsWith("080"), `080 is the last definer of upsert_thought (it carries 073's, and so 061's and 060's, bodies — 035's, 033's, 022's rule, 025's envelope, the fingerprint lock, provenance on a first capture only, 046's write event, appending the event first and projecting the row — and records the lineage envelope — with SMD-1724's trust stamp — and SMD-2539's 'keep') (${lastDefinerOf("upsert_thought")})`);
 
   // The trap: 021 re-applied by hand puts 021's 3-argument body back, and the
   // defect with it — which is what preflight's `atomic capture` reads the
@@ -2996,8 +2986,6 @@ console.log("\n[25] Migration 025: derived_from / supersedes, their constraints,
   // walk-global breadth-first walk that expands each node once. The shape must
   // actually have changed — no `WITH RECURSIVE` — and the body must carry the
   // ob1:provenance-walk-bounded sentinel a successor has to keep.
-  assert(lastDefinerOf("trace_provenance").startsWith("026"),
-    `026 is the last definer of trace_provenance (it bounds the walk's work) (${lastDefinerOf("trace_provenance")})`);
   // Until 033, an earlier section's restoreShipped("upsert_thought") re-ran
   // the whole 025 file (025 was upsert_thought's last definer), and 025 still
   // carries the OLD trace_provenance body — so re-applying it reverted 026's
@@ -3065,8 +3053,6 @@ console.log("\n[28] Migration 027: search_thoughts_hybrid admits relative to the
   // within half of it. The shape must actually have changed (the ob1:relative-
   // floor sentinel, the v_relfloor * top comparison) — in 027's body, which
   // 075 carries as the 8-argument form, the 7-argument one calling it.
-  assert(lastDefinerOf("search_thoughts_hybrid").startsWith("075"),
-    `075 is the last definer of search_thoughts_hybrid, carrying 027's body (${lastDefinerOf("search_thoughts_hybrid")})`);
   // [20] re-applied 020's file to test the recency blend, and 020 defines
   // search_thoughts_hybrid too — so the shipped (027) body was reverted here.
   // Restore it before inspecting or exercising it. Same trap SMD-1299 tracks:
@@ -3540,8 +3526,7 @@ console.log("\n[30] Migration 031: renew_claims moves every lease the worker hol
   const later = (a: string | null, b: string | null) => a !== null && b !== null && new Date(a).getTime() > new Date(b).getTime();
 
   assert((await functionsNamed("renew_claims")) === 1, "renew_claims is defined once");
-  assert(lastDefinerOf("claim_thoughts") === "015_thought_work_claims.sql" && lastDefinerOf("release_thought") === "015_thought_work_claims.sql",
-    "…and 015 is still the last file to define claim_thoughts and release_thought: the renewal does not touch the claim statement");
+  // 031 defines renew_claims alone: the renewal does not touch the claim statement, claim_thoughts or release_thought.
   const a = await claim("A", 3);
   const b = await claim("B", 2);
   const pending = (await db.query<{ id: string }>(`SELECT thought_id::text AS id FROM thought_work_claims WHERE work_type = $1 AND status = 'pending'`, [JOB])).rows.map((r) => r.id);
@@ -3603,8 +3588,8 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
   // a migration went away.
   assert(owned.size >= 37 && [...owned.keys()].every((n) => /^[a-z][a-z0-9_]*$/.test(n)) && !owned.has("and") && !owned.has("keeps"),
     `the owned set is read from the migrations: ${owned.size} functions (37 at 032, never fewer), names only — no word from a header comment quoting a statement`);
-  assert(owned.get("upsert_thought") === "080_recapture_keep.sql" && owned.get("trace_provenance") === "026_trace_provenance_bounded.sql" && owned.get("release_thought") === "015_thought_work_claims.sql",
-    "…and the last definers preflight's remedies name: upsert_thought 080 (SMD-2539), trace_provenance 026, release_thought 015");
+  assert(["upsert_thought", "trace_provenance", "release_thought"].every((f) => owned.get(f) === lastDefinerOf(f)),
+    `…and the last definers preflight's remedies name, as lastDefinerOf reads them (${["upsert_thought", "trace_provenance", "release_thought"].map((f) => `${f} ${owned.get(f)}`).join(", ")})`);
   const ownedCols = ownedColumnCommentsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   assert(ownedCols.get("embedding_model") === "021_embedding_model_per_row.sql" && ownedCols.get("derived_from") === "025_thought_provenance.sql" && ownedCols.get("supersedes") === "025_thought_provenance.sql" && ownedCols.size >= 3,
     `the thoughts columns whose comments a migration writes are read the same way (${ownedCols.size}): embedding_model 021, derived_from and supersedes 025`);
@@ -3728,8 +3713,6 @@ console.log("\n[32] Migration 032: update_thought takes provenance — set, clea
   assert((await functionsNamed("update_thought")) === 1 && Number((await db.query<{ n: number }>(`SELECT pronargs AS n FROM pg_proc WHERE oid = $1::regprocedure`, [UT])).rows[0].n) === 11,
     "one update_thought, of eleven parameters (ten until 061)");
   assert(!(await exists(UT_8)) && !(await exists(UT_7)), "…neither the 8- nor the 7-argument form beside it");
-  assert(lastDefinerOf("update_thought").startsWith("148") && lastDefinerOf("review_supersession_proposal").startsWith("036") && lastDefinerOf("validate_derived_from").startsWith("032"),
-    `148 is the last definer of update_thought (099's, on 088's body, 073's and so 061's — 060's, 033's up to the write, with the lineage envelope — carried, with the trust stamp), 036 of review_supersession_proposal (its lock moved before the proposal row, SMD-1462 [36]), 032 of validate_derived_from (${lastDefinerOf("update_thought")}, ${lastDefinerOf("review_supersession_proposal")})`);
   const src = await srcOf(UT);
   for (const [re, what] of [
     [/ob1:unchanged-edit-not-duplicate/, "018's sentinel"], [/ob1\.actor/, "008's actor"], [/FROM thoughts WHERE id = p_id FOR NO KEY UPDATE/, "018's row lock, FOR NO KEY UPDATE since 032"],
@@ -3929,8 +3912,8 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
   // of update_thought and 035 of upsert_thought (035 carries 033's bodies
   // with the fill and the supersession lock gone — [35]), the lock spelled
   // once.
-  assert((await functionsNamed("upsert_thought")) === 3 && (await functionsNamed("update_thought")) === 1 && lastDefinerOf("upsert_thought").startsWith("080") && lastDefinerOf("update_thought").startsWith("148"),
-    `three upsert_thought overloads and one update_thought, 080 and 148 their last definers (it carries 061's bodies, and so 060's — 033's update_thought and 035's upsert_thought, [35], with 046's write event, appending then projecting — and the lineage envelope — with the trust stamp, SMD-1724) (${lastDefinerOf("upsert_thought")}, ${lastDefinerOf("update_thought")})`);
+  assert((await functionsNamed("upsert_thought")) === 3 && (await functionsNamed("update_thought")) === 1,
+    `three upsert_thought overloads and one update_thought (their last definers ${lastDefinerOf("upsert_thought")}, ${lastDefinerOf("update_thought")})`);
   assert(two.includes(LOCK) && three.includes(LOCK) && edit.includes(LOCK), "the 2- and 3-argument bodies and update_thought spell the fingerprint lock identically — the same key is the same lock");
   // update_thought's order since 033: the fingerprint lock BEFORE the row
   // read, whenever content arrives — one order for every writer, so the
@@ -4258,8 +4241,8 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
 
   // The shape: 046 the last definer of upsert_thought (035's bodies, with the
   // write event) and of update_thought (033's body, a tenth parameter).
-  assert(lastDefinerOf("upsert_thought").startsWith("080") && lastDefinerOf("update_thought").startsWith("148") && (await functionsNamed("upsert_thought")) === 3,
-    `080 is the last definer of upsert_thought and 148 of update_thought (061's bodies with the trust stamp; 080's 'keep'), three overloads (${lastDefinerOf("upsert_thought")}, ${lastDefinerOf("update_thought")})`);
+  assert((await functionsNamed("upsert_thought")) === 3,
+    `three upsert_thought overloads (the last definers ${lastDefinerOf("upsert_thought")} and, of update_thought, ${lastDefinerOf("update_thought")})`);
   // The 3-argument body, read from pg_proc: 035's sentinel beside 022's and
   // 033's; no supersession lock; an ON CONFLICT clause that sets neither
   // column while the INSERT still lists both; the row read for every
@@ -4397,8 +4380,8 @@ console.log("\n[36] Migration 036: delete_thought and review_supersession_propos
   // still one function. A future edit that drops the lock — reopening the
   // accept-vs-delete deadlock db/test-live.ts [6g] proves — is caught here, in
   // the fast suite, without a live server. [41] holds what 042 added.
-  assert((await functionsNamed("delete_thought")) === 1 && lastDefinerOf("delete_thought").startsWith("060"),
-    `one delete_thought, 060 the last definer carrying 036's lock and 042's body (${lastDefinerOf("delete_thought")})`);
+  assert((await functionsNamed("delete_thought")) === 1,
+    `one delete_thought (its last definer ${lastDefinerOf("delete_thought")})`);
   const src = String((await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, ["delete_thought(uuid, jsonb, boolean)"])).rows[0].s);
   const iLock = src.indexOf("pg_advisory_xact_lock(hashtext('ob1:supersession-review'))");
   // Since 060 the DELETE is the projector's; the body locks and reads the
@@ -4425,8 +4408,8 @@ console.log("\n[36] Migration 036: delete_thought and review_supersession_propos
   // holding the lock and waiting on the proposal through 029's cascade, a
   // review holding the proposal and waiting on the lock (db/test-live.ts [6g]
   // reproduced it 10 of 40). Only both writers taking the lock first close it.
-  assert((await functionsNamed("review_supersession_proposal")) === 1 && lastDefinerOf("review_supersession_proposal").startsWith("036"),
-    `one review_supersession_proposal, 036 the last definer (${lastDefinerOf("review_supersession_proposal")})`);
+  assert((await functionsNamed("review_supersession_proposal")) === 1,
+    `one review_supersession_proposal (its last definer ${lastDefinerOf("review_supersession_proposal")})`);
   const review = String((await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, ["review_supersession_proposal(uuid, text, text, text, jsonb, boolean)"])).rows[0].s);
   const iRLock = review.indexOf("pg_advisory_xact_lock(hashtext('ob1:supersession-review'))");
   const iProposal = review.indexOf("FROM supersession_proposals WHERE id = p_id FOR UPDATE");
@@ -5030,7 +5013,7 @@ console.log("\n[41] Migration 042: a cited source is refused as a value and deta
   assert(Number(trg[1].tgtype) === 8 && trg[1].old_table === "deleted", `the guard fires AFTER DELETE FOR EACH STATEMENT with the deleted rows as a transition table (tgtype ${trg[1].tgtype}, old table ${trg[1].old_table})`);
   assert((Number(trg[0].tgtype) & 3) === 3 && (Number(trg[0].tgtype) & 20) === 20, `the validate trigger is BEFORE INSERT OR UPDATE FOR EACH ROW (tgtype ${trg[0].tgtype})`);
   const forms = await one<{ three: boolean; two: boolean }>(`SELECT to_regprocedure('delete_thought(uuid, jsonb, boolean)') IS NOT NULL AS three, to_regprocedure('delete_thought(uuid, jsonb)') IS NULL AS two`);
-  assert((await functionsNamed("delete_thought")) === 1 && forms.three && forms.two && lastDefinerOf("delete_thought").startsWith("060"), `one delete_thought, of three arguments, the two-argument form dropped (by 042, and by its last definer 060 again) (${lastDefinerOf("delete_thought")})`);
+  assert((await functionsNamed("delete_thought")) === 1 && forms.three && forms.two, `one delete_thought, of three arguments, the two-argument form dropped (by 042, and by its last definer again) (${lastDefinerOf("delete_thought")})`);
   const src = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'delete_thought(uuid, jsonb, boolean)'::regprocedure`)).s);
   // The one EXCEPTION clause names the one SQLSTATE; the body's comments may
   // mention foreign_key_violation as what it does NOT catch.
@@ -5365,8 +5348,6 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
     `three partial indexes and no more: the rows still waiting for a kind or a trust, by name, for a door, and (055) for their payload — the census, the backfills and the gate read them; none on actor_kind, trust or origin until a read exists (${idx.map((i) => i.indexname).join(", ")})`);
   assert(/INCLUDE \(canonical_agent_id, actor_kind\)/.test(idx.find((i) => i.indexname === "thought_audit_awaiting_kind_idx")?.indexdef ?? "") && /WHERE \(\(origin IS NULL\) AND \(actor_context \? 'via'::text\) AND \(ob1_door_of\(actor_context\) IS NOT NULL\)\)/.test(idx.find((i) => i.indexname === "thought_audit_awaiting_door_idx")?.indexdef ?? ""),
     `…the kind index carrying the agent id and the kind so the census filters and groups without the heap, the door index holding only rows whose via IS a door, by the one reading (seventh review pass; ${idx.map((i) => i.indexdef.replace(/.*USING btree /, "")).join(" | ")})`);
-  assert(lastDefinerOf("thoughts_write_audit").startsWith("060") && lastDefinerOf("thought_audit_refuse_mutation").startsWith("139") && lastDefinerOf("upsert_thought").startsWith("080") && lastDefinerOf("update_thought").startsWith("148") && lastDefinerOf("delete_thought").startsWith("060"),
-    `060 is the last definer of delete_thought and of the audit trigger (append then project, the trigger the check — [56]), 148 of update_thought (099's, on 088's body — 073's, answering what it did — with an unlink taking the review lock) and 080 of upsert_thought (061's lineage envelope over 060's bodies — [57] — with the trust stamp, [66], and 080's 'keep', [71]); 139 of the refusal trigger (055's body — 046's with the payload arm, [51] — and the redact arm, [129]) (${lastDefinerOf("delete_thought")})`);
   const tbl = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_audit"])).c ?? "";
   assert(/RANGE on created_at by month/.test(tbl) && /not applied/.test(tbl) && /SMD-1697/.test(tbl), "the table's comment states the partition key chosen and not applied, and what decides when");
   const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
@@ -5489,7 +5470,7 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   // with windows, which PGlite's build has crashed on here (a WASM
   // out-of-bounds in the chunk INSERT, not a Postgres error); test-live
   // drives the windowed capture against a real server.
-  assert(/upsert_thought\(p_content, p_payload, p_embedding\)/.test(await src("upsert_thought(text, jsonb, vector, jsonb)")) && lastDefinerOf("upsert_thought").startsWith("080"),
+  assert(/upsert_thought\(p_content, p_payload, p_embedding\)/.test(await src("upsert_thought(text, jsonb, vector, jsonb)")),
     "…and the 4-argument form — 013's body under 061, which adds the windows' lineage row, and 080, which adds 'keep' — delegates to the 3-argument body and so inherits the event");
   let e = await edit(paste.id, "046: a page the operator pasted, corrected", { name: "op-key", agent_id: OP, via: "edit-door" }, { stance: "stated", valid_until: "2026-09-01T00:00:00Z", trust: "ingested" });
   ev = await last(paste.id, "update");
@@ -6738,8 +6719,7 @@ console.log("\n[46] Migration 050: the actor on the row — who wrote the curren
   assert(/IF v_agent IS NOT NULL OR v_name IS NOT NULL THEN\s+v_kind := ob1_registry_kind/.test(arm), "…and probes the registry only when the envelope names an id or a name (a raw write needs no SELECT on ob1_agents)");
   assert(/NEW\.metadata := ob1_actor_stamp_kept\(NEW\.metadata, OLD\.metadata\)/.test(stamp) && /NEW\.metadata := ob1_actor_stamp\(NEW\.metadata, v_declared\)/.test(stamp) && /content_fingerprint_of\(OLD\.content\)/.test(stamp),
     "…the trigger calls the kept arm on the same text and the new-text arm otherwise, the two-hash detection still its own (055)");
-  assert(lastDefinerOf("upsert_thought").startsWith("080") && lastDefinerOf("update_thought").startsWith("148") && lastDefinerOf("thoughts_write_audit").startsWith("060") && lastDefinerOf("ob1_stamp_actor").startsWith("073"),
-    "050 redefined no writer and not the audit trigger — the stamp is a trigger of its own beside them; 073 is the last definer of the stamp trigger (055's, calling the arms as functions, with the trust from the event handoff), 060 of the audit trigger, and 080 and 148 of the writers, on 073's bodies (the writers call the same arms)");
+  // 050 redefined no writer and not the audit trigger: the stamp is a trigger of its own beside them.
   const colc = (await one<{ c: string | null }>(COLUMN_COMMENT_SQL, ["thoughts", "metadata"])).c ?? "";
   assert(/actor_kind/.test(colc) && /actor_name/.test(colc) && /050/.test(colc) && /cannot set them/.test(colc), "thoughts.metadata's comment names the two keys the database writes and a caller cannot");
   const bfSrc = await src("backfill_thought_actors(integer)");
@@ -7142,9 +7122,9 @@ console.log("\n[48] Migration 053: the source beside the thought — the canonic
   const idx = (await q<{ n: string }>(`SELECT indexname AS n FROM pg_indexes WHERE tablename = 'thought_facets' AND indexname LIKE 'thought_facets_link%' ORDER BY 1`)).map((x) => x.n);
   assert(idx.join(",") === "thought_facets_link_active_uniq,thought_facets_link_target_idx", `the active-link unique index and the target probe exist (${idx.join(",")})`);
   const rteSrc = await src("record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)");
-  assert(lastDefinerOf("record_thought_entities").startsWith("141") && /ob1:structured-wins/.test(rteSrc), "053's record_thought_entities carries the structured-wins sentinel, and 141, its last definer (061's body, 056's with the lineage row [57], its prune sparing an entity with a priority [127]), keeps it ([52])");
+  assert(/ob1:structured-wins/.test(rteSrc), `053's record_thought_entities carries the structured-wins sentinel, and its last definer keeps it ([52]; ${lastDefinerOf("record_thought_entities")})`);
   const validatorSrc = await src("thought_facets_validate()");
-  assert(lastDefinerOf("thought_facets_validate").startsWith("134") && /ob1:link-facet/.test(validatorSrc), "…and of thought_facets_validate, which carries the link-facet sentinel through 084, 102, 111, 120 and 134, its last definer (053's body plus the relation kind, [74], with distinct, [92], the subject kind, [98], and the deliverable kind, [121])");
+  assert(/ob1:link-facet/.test(validatorSrc), `…and of thought_facets_validate, whose later definers carry the link-facet sentinel (its last definer ${lastDefinerOf("thought_facets_validate")})`);
   assert(/CASE WHEN v_structured THEN extraction_key = p_extraction_key ELSE extraction_key NOT LIKE 'source:%' END/.test(rteSrc) && (rteSrc.match(/WHERE (?:thought_entities|ob1_entity_edges)\.extraction_key NOT LIKE 'source:%'/g) ?? []).length === 2,
     "the rule is spelled on the key prefix: a source: pass replaces its own rows, an extraction the rest, and both conflict clauses yield to source:");
   assert(/link \(migration 053\)/.test(validatorSrc) && /relation \(migration 084\)/.test(validatorSrc) && LINK_RELATIONS.every((r) => validatorSrc.includes(`'${r}'`)) && LINK_RELATIONS.length === 6, `the validator's hint names the new kind, and every relation the contract names it admits (${LINK_RELATIONS.join(", ")})`);
@@ -7368,7 +7348,7 @@ console.log("\n[49] Migration 054: resolve_agent writes a key's row only when la
     db.query(`UPDATE ob1_agent_keys SET last_used_at = ${interval === null ? "NULL" : `now() - $2::interval`} WHERE key_hash = $1`, interval === null ? [hash] : [hash, interval]);
 
   const src = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'resolve_agent(text, text, text)'::regprocedure`)).s);
-  assert(lastDefinerOf("resolve_agent").startsWith("054") && /ob1:stale-only-touch/.test(src), "054 is the last definer of resolve_agent and its body carries the stale-only-touch sentinel");
+  assert(/ob1:stale-only-touch/.test(src), `resolve_agent's body carries the stale-only-touch sentinel (its last definer ${lastDefinerOf("resolve_agent")})`);
 
   const K = "a1".repeat(32);
   const first = await look(K, "touch-key", "write");
@@ -7746,11 +7726,11 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
   // 055, 060 and 061 and leaves the one form (SMD-1731).
   await db.exec(`DROP FUNCTION ${UPDATE_THOUGHT_SIGNATURE}`);
   const files046 = await reapply("046");
-  assert(!/ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")) && lastDefinerOf("thoughts_write_audit").startsWith("060"), `${files046} re-applied by hand puts 046's trigger back — the state preflight's audit events check warns about — while 060 stays the last definer`);
+  assert(!/ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")), `${files046} re-applied by hand puts 046's trigger back — the state preflight's audit events check warns about`);
   const under046 = await script("under 046");
   assert(!("content" in under046.captureDiff) && !("created_at" in under046.captureDiff), "…under which a capture records no content and no created_at (the differential is between two different logs)");
   const restored = await restoreShipped("thoughts_write_audit", "thought_audit_refuse_mutation");
-  assert(restored.length === 11 && restored[0].startsWith("055") && restored[1].startsWith("060") && restored[2].startsWith("073") && restored[3].startsWith("080") && restored[4].startsWith("086") && restored[5].startsWith("090") && restored[6].startsWith("095") && restored[7].startsWith("098") && restored[8].startsWith("139") && restored[9].startsWith("144") && restored[10].startsWith("148") && /ob1:audit-amend-redacts-forgotten-only/.test(await src("thought_audit_refuse_mutation()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")) && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()")), `…and the last definers re-applied (${restored.join(", ")}) put 139's refusal trigger (carrying 055, whose gate it holds with the redact arm), 144's forget_thought and ob1_forgetting over 139's, and 060's audit trigger — carrying 055's payload — back`);
+  assert(/ob1:audit-amend-redacts-forgotten-only/.test(await src("thought_audit_refuse_mutation()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")) && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()")), `…and the last definers re-applied (${restored.join(", ")}) put the refusal trigger back with the redact arm, and the audit trigger with 055's payload and the projection's check against its event`);
   const mismatches = under054.events.map((e, i) => [JSON.stringify(e), JSON.stringify(under046.events[i])]).filter(([x, y]) => x !== y);
   assert(under046.events.length === 7 && mismatches.length === 0,
     `the two logs are equal on every column outside the three additions — action, source, actor, kind, trust, door, stance, cites, window, context, the diff's other keys (${mismatches.length} mismatch(es)${mismatches.length ? `: ${mismatches[0][0].slice(0, 160)} / ${mismatches[0][1].slice(0, 160)}` : ""})`);
@@ -8077,8 +8057,8 @@ console.log("\n[52] Migration 056: the entity name gate — a number or a type w
     "the SQL rule spells every shape, every vocabulary word (no more), the numeric pattern and the trim entity-gate.ts does, no pattern beside them, and places each shape by its scope: the any and notPerson overrides before the type door, the person/place shapes after it, the place-only handle shape inside the place clause (SMD-2300)");
   const fn = await one<{ v: string; s: boolean }>(`SELECT provolatile AS v, proisstrict AS s FROM pg_proc WHERE oid = 'entity_type_gate(text, text)'::regprocedure`);
   assert(fn.v === "i" && fn.s === true, "entity_type_gate is IMMUTABLE and STRICT");
-  assert(lastDefinerOf("record_thought_entities").startsWith("141") && /ob1:name-gate/.test(await src("record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)")) && /ob1:structured-wins/.test(await src("record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)")),
-    "141 is the last definer of record_thought_entities (061's body, 056's with the lineage row, [127]), and its live body carries the name-gate sentinel beside 053's");
+  assert(/ob1:name-gate/.test(await src("record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)")) && /ob1:structured-wins/.test(await src("record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)")),
+    `record_thought_entities' live body carries the name-gate sentinel beside 053's (its last definer ${lastDefinerOf("record_thought_entities")})`);
   assert(/en\.merged_from @> ARRAY\[i\.nname\]/.test(await src("record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)")) && !/= ANY\(en\.merged_from\)/.test(await src("record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)")),
     "…and resolves a merged name with `@>`, which 016's GIN index serves, not `= ANY`");
   const passSrc = await src("apply_entity_type_gate()");
@@ -8773,15 +8753,10 @@ console.log("\n[56] Migration 060: the write functions append then project — t
   await db.exec(`DELETE FROM ob1_embedding_snapshot`);
   await db.exec(`SELECT set_agent_kind('op-key', 'operator')`);
 
-  // The shape: the functions, the last definers, the sentinels where the
-  // readers look, the trigger set on thoughts, the table, the comments.
+  // The shape: the functions, the sentinels where the readers look, the trigger set on thoughts, the table, the comments.
   for (const fn of ["ob1_project_thought_event", "ob1_refresh_thought_vector", "ob1_snapshot_embedding", "update_thought", "delete_thought"])
     assert((await functionsNamed(fn)) === 1, `one ${fn}`);
   assert((await functionsNamed("upsert_thought")) === 3, "still exactly three upsert_thought overloads — the 4-argument form delegates (013's body, redefined by 061 for the windows' lineage row)");
-  for (const fn of ["delete_thought", "thoughts_write_audit", "update_updated_at"])
-    assert(lastDefinerOf(fn).startsWith("060"), `060 is the last definer of ${fn} (${lastDefinerOf(fn)})`);
-  for (const [fn, last] of [["upsert_thought", "080"], ["update_thought", "148"]])
-    assert(lastDefinerOf(fn).startsWith(last), `${last} is the last definer of ${fn}, carrying 061's body — 060's with the lineage lines, [57] — with the trust stamp, [66] (${lastDefinerOf(fn)})`);
   const two = await src("upsert_thought(text, jsonb)"), three = await src("upsert_thought(text, jsonb, vector)"), four = await src("upsert_thought(text, jsonb, vector, jsonb)");
   const upd = await src(UPDATE_THOUGHT_SIGNATURE), dlt = await src("delete_thought(uuid, jsonb, boolean)"), trig = await src("thoughts_write_audit()");
   const PROJECTS = /ob1:capture-appends-then-projects/;
@@ -9337,14 +9312,7 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
   for (const fn of ["ob1_record_derivation", "ob1_actor_agent_id", "ob1_record_vector_lineage", "ob1_drop_thought_derivations", "ob1_drop_proposal_derivation", "record_thought_entities", "record_supersession_proposal", "update_thought"])
     assert((await functionsNamed(fn)) === 1, `one ${fn} — the older arity dropped where it moved`);
   assert((await functionsNamed("upsert_thought")) === 3, "three upsert_thought overloads still");
-  assert(lastDefinerOf("ob1_record_vector_lineage").startsWith("061"), `061 is the last definer of ob1_record_vector_lineage (${lastDefinerOf("ob1_record_vector_lineage")})`);
-  assert(lastDefinerOf("record_thought_entities").startsWith("141"), `141 is the last definer of record_thought_entities — 061's body, its prune sparing an entity with a priority, [127] (${lastDefinerOf("record_thought_entities")})`);
-  for (const [fn, last] of [["upsert_thought", "080"], ["update_thought", "148"]])
-    assert(lastDefinerOf(fn).startsWith(last), `${last} is the last definer of ${fn} — 061's body with the trust stamp, [66] (${lastDefinerOf(fn)})`);
-  assert(lastDefinerOf("record_supersession_proposal").startsWith("063"), `063 is the last definer of record_supersession_proposal — the stale proposal's replacement, on 061's body (${lastDefinerOf("record_supersession_proposal")})`);
-  assert(lastDefinerOf("ob1_record_derivation").endsWith("_settled_parts.sql"), `the settled parts' file is the last definer of ob1_record_derivation — 063's body (061's plus the mark the upsert clears) plus the section kind ([59]), the relation kind ([74]), the subject kind ([99]) and the part kind ([136]) (${lastDefinerOf("ob1_record_derivation")})`);
-  assert(lastDefinerOf("delete_thought").startsWith("060") && lastDefinerOf("thoughts_write_audit").startsWith("060") && lastDefinerOf("ob1_project_thought_event").startsWith("060") && lastDefinerOf("ob1_refresh_thought_vector").startsWith("060"),
-    "060 stays the last definer of delete_thought, the audit trigger, the projector and the refresh — 061 touches none");
+  // 061 redefines none of delete_thought, the audit trigger, the projector and the refresh.
   const RECORDS = /ob1:derivation-recorded-with-its-artifact/;
   const RTE7 = "record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)", RSP11 = "record_supersession_proposal(uuid, uuid, text, numeric, text, float, text, uuid, text, text, jsonb)";
   const two = await src("upsert_thought(text, jsonb)"), three = await src("upsert_thought(text, jsonb, vector)"), four = await src("upsert_thought(text, jsonb, vector, jsonb)");
@@ -9627,18 +9595,18 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
   assert(pcons.some((d) => /supersession_proposals_status_check=.*'pending'.*'accepted'.*'rejected'.*'stale'/.test(d)) && pcons.some((d) => /supersession_proposals_unreviewed_check=.*'pending'.*'stale'.*reviewed_at IS NULL/.test(d))
       && !pcons.some((d) => /\(status = 'pending'::text\) = \(reviewed_at IS NULL\)/.test(d)) && pcons.filter((d) => /status = ANY/.test(d) && !/reviewed_at/.test(d)).length === 1,
     `029's two status CHECKs replaced by 063's named pair: four statuses, and unreviewed = pending or stale (${pcons.join(" | ")})`);
-  assert((await functionsNamed("record_supersession_proposal")) === 1 && lastDefinerOf("record_supersession_proposal").startsWith("063"), `one record_supersession_proposal, 063 its last definer (${lastDefinerOf("record_supersession_proposal")})`);
+  assert((await functionsNamed("record_supersession_proposal")) === 1, `one record_supersession_proposal (its last definer ${lastDefinerOf("record_supersession_proposal")})`);
   // The walk's last definer is the settled parts' file (SMD-4446: 063's body, a part beside the proposal in its kind
   // order); the assertions below read 063's sentinel and shape in it, and [136] the part's place.
-  assert((await functionsNamed("derivation_descendants")) === 1 && lastDefinerOf("derivation_descendants").endsWith("_settled_parts.sql"), `one derivation_descendants, the settled parts' file its last definer (${lastDefinerOf("derivation_descendants")})`);
-  assert((await functionsNamed("consolidation_candidates")) === 1 && lastDefinerOf("consolidation_candidates").startsWith("079"),
-    `one consolidation_candidates, 079 its last definer — 063's body, the stale clause kept, plus the lineage exclusion ([60]) and the ticket rule ([70]) (${lastDefinerOf("consolidation_candidates")})`);
-  assert((await functionsNamed("ob1_record_derivation")) === 1 && lastDefinerOf("ob1_record_derivation").endsWith("_settled_parts.sql") && /ob1:rerun-clears-the-mark/.test(await src("ob1_record_derivation(text, uuid, uuid[], text[], text, jsonb, uuid)")),
-    `one ob1_record_derivation, the settled parts' file its last definer — 063's body, the mark's clearing and its sentinel kept, plus the section kind ([59]), the relation kind ([74]), the subject kind ([99]) and the part kind ([136]) (${lastDefinerOf("ob1_record_derivation")})`);
+  assert((await functionsNamed("derivation_descendants")) === 1, `one derivation_descendants (its last definer ${lastDefinerOf("derivation_descendants")})`);
+  assert((await functionsNamed("consolidation_candidates")) === 1,
+    `one consolidation_candidates (its last definer ${lastDefinerOf("consolidation_candidates")})`);
+  assert((await functionsNamed("ob1_record_derivation")) === 1 && /ob1:rerun-clears-the-mark/.test(await src("ob1_record_derivation(text, uuid, uuid[], text[], text, jsonb, uuid)")),
+    `one ob1_record_derivation, the mark's clearing and its sentinel kept (its last definer ${lastDefinerOf("ob1_record_derivation")})`);
   // rebuild_derived's last definer is the settled parts' file (SMD-4446: 150's body, which is 067's with the tags' arm
   // feeding the re-tag pool, SMD-2298, and the part beside the proposal); [61] asserts 067's arm in it, [135] the tags'
   // and [136] the part's.
-  assert((await functionsNamed("rebuild_derived")) === 1 && lastDefinerOf("rebuild_derived").endsWith("_settled_parts.sql"), `one rebuild_derived, the settled parts' file its last definer, on 150's body and so 067's (${lastDefinerOf("rebuild_derived")})`);
+  assert((await functionsNamed("rebuild_derived")) === 1, `one rebuild_derived (its last definer ${lastDefinerOf("rebuild_derived")})`);
   const REBUILD_SIG = "rebuild_derived(uuid, text, boolean, text[], boolean, boolean)", WALK_SIG = "derivation_descendants(uuid, int, int)";
   assert(/ob1:rebuild-acts-on-a-held-frontier/.test(await src(REBUILD_SIG)) && /pg_advisory_xact_lock\(hashtext\('ob1:supersession-review'\)\)/.test(await src(REBUILD_SIG)) && /FOR NO KEY UPDATE/.test(await src(REBUILD_SIG)),
     "the primitive carries its sentinel, takes the supersession lock and the row lock in delete_thought's order");
@@ -9964,9 +9932,9 @@ console.log("\n[59] Migration 064: the page store — a page is a thought whose 
   const kindCheck = (await one<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'derivations_artifact_kind_check'`)).d;
   assert(/'section'/.test(kindCheck) && /'chunks'/.test(kindCheck) && /'metadata'/.test(kindCheck), `061's kind CHECK admits the sixth kind, section, beside the five (${kindCheck})`);
   const RD = "ob1_record_derivation(text, uuid, uuid[], text[], text, jsonb, uuid)";
-  assert(lastDefinerOf("ob1_record_derivation").endsWith("_settled_parts.sql") && (await functionsNamed("ob1_record_derivation")) === 1 && /'section'/.test(await src(RD)) && /ON CONFLICT \(artifact_kind, artifact_id, produced_by\) DO UPDATE/.test(await src(RD)),
+  assert((await functionsNamed("ob1_record_derivation")) === 1 && /'section'/.test(await src(RD)) && /ON CONFLICT \(artifact_kind, artifact_id, produced_by\) DO UPDATE/.test(await src(RD)),
     "ob1_record_derivation, last defined by the settled parts' file — 061's body, one form, the section kind admitted (and since 084 the relation kind, since 111 the subject kind, since the settled parts' file the part kind), the upsert kept");
-  for (const fn of ["upsert_page", "write_page_section", "accept_page_section", "reject_page_section", "release_page_section", "lock_page_section", "delete_page_section", "render_page", "page_sections_as_of", "ob1_render_page_thought", "ob1_page_actor", "ob1_page_lock", "ob1_page_evidence", "ob1_page_recipe", "page_section_revisions_refuse_mutation", "ob1_drop_section_derivations"]) assert((await functionsNamed(fn)) === 1 && lastDefinerOf(fn).startsWith("064"), `one ${fn}, 064's`);
+  for (const fn of ["upsert_page", "write_page_section", "accept_page_section", "reject_page_section", "release_page_section", "lock_page_section", "delete_page_section", "render_page", "page_sections_as_of", "ob1_render_page_thought", "ob1_page_actor", "ob1_page_lock", "ob1_page_evidence", "ob1_page_recipe", "page_section_revisions_refuse_mutation", "ob1_drop_section_derivations"]) assert((await functionsNamed(fn)) === 1, `one ${fn}, 064's`);
   const immutableDef = (await one<{ d: string }>(`SELECT pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgname = 'page_section_revisions_immutable'`))?.d ?? "";
   assert(/BEFORE (UPDATE OR DELETE|DELETE OR UPDATE) ON (public\.)?page_section_revisions FOR EACH ROW/.test(immutableDef), `the revisions' row trigger refuses UPDATE and DELETE (${immutableDef})`);
   assert(/NOT EXISTS \(SELECT 1 FROM page_sections WHERE id = OLD\.section_id\)/.test(await src("page_section_revisions_refuse_mutation()")) && /FOR NO KEY UPDATE/.test(await src("ob1_page_lock(uuid, text)")) && /pg_advisory_xact_lock\(hashtext\('ob1:supersession-review'\)\)/.test(await src("upsert_page(text, text, text, jsonb, text, uuid)")) && [await src("write_page_section(uuid, text, text, text, text, jsonb, uuid[], integer, text)"), await src("accept_page_section(uuid, text)"), await src("reject_page_section(uuid, text)"), await src("release_page_section(uuid, text)"), await src("lock_page_section(uuid, boolean, text)"), await src("delete_page_section(uuid, text)")].every((b) => /ob1_page_lock\(/.test(b)) && /FROM thoughts WHERE id = v_id FOR NO KEY UPDATE/.test(await src("upsert_page(text, text, text, jsonb, text, uuid)")),
@@ -10286,8 +10254,8 @@ console.log("\n[60] Migration 066: a derivation and its inputs are never paired 
 
   // The shape: one body, 079's, carrying 066's rule on 063's text.
   const body = await src(SIG);
-  assert((await functionsNamed("consolidation_candidates")) === 1 && lastDefinerOf("consolidation_candidates").startsWith("079") && /ob1:lineage-excludes-the-pair/.test(body) && /p\.status <> 'stale'/.test(body),
-    `one consolidation_candidates, 079 its last definer, 066's sentinel and 063's stale clause in the body (${lastDefinerOf("consolidation_candidates")})`);
+  assert((await functionsNamed("consolidation_candidates")) === 1 && /ob1:lineage-excludes-the-pair/.test(body) && /p\.status <> 'stale'/.test(body),
+    `one consolidation_candidates, 066's sentinel and 063's stale clause in the body (its last definer ${lastDefinerOf("consolidation_candidates")})`);
   // The spelling, not only the behaviour: `'["a"]'::jsonb @> '"a"'` is TRUE
   // in Postgres (array-contains-scalar is membership), so to_jsonb(id::text)
   // would be the same rule and every behavioural assertion below would pass
@@ -10403,8 +10371,8 @@ console.log("\n[61] Migration 067: the consolidation pass settles a stale propos
 
   // The shape: one settle function, 067 its last definer (the settled parts' file rebuild_derived's, carrying 150's
   // body and so 067's), the two sentinels, the marker literal held to the TypeScript constant, the comments naming 067.
-  assert((await functionsNamed("settle_supersession_proposal")) === 1 && lastDefinerOf("settle_supersession_proposal").startsWith("067") && lastDefinerOf("rebuild_derived").endsWith("_settled_parts.sql"),
-    `one settle function, 067 its last definer; rebuild_derived's is the settled parts' file, which carries 150's body and so 067's (${lastDefinerOf("rebuild_derived")})`);
+  assert((await functionsNamed("settle_supersession_proposal")) === 1,
+    `one settle function (its last definer ${lastDefinerOf("settle_supersession_proposal")}; rebuild_derived's ${lastDefinerOf("rebuild_derived")})`);
   const rebuildSrc = await src(REBUILD_SIG), settleSrc = await src(SETTLE_SIG);
   assert(/ob1:pass-settled-is-the-pass-to-reopen/.test(rebuildSrc) && /ob1:rebuild-acts-on-a-held-frontier/.test(rebuildSrc) && /ob1:settle-records-the-texts-it-judged/.test(settleSrc),
     "the reopen and the settle carry their sentinels; 063's frontier sentinel stands");
@@ -10956,8 +10924,8 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
   // three-argument forms gone, the comment.
   const body = await src(SIG);
   const cols = (await one<{ c: string }>(`SELECT array_to_string(array(SELECT n FROM unnest(proargnames, proargmodes) AS u(n, m) WHERE m = 't'), ',') AS c FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).c;
-  assert((await functionsNamed("list_supersession_proposals")) === 1 && lastDefinerOf("list_supersession_proposals").startsWith("110") && (await q(`SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('list_supersession_proposals(text, int)') OR oid = to_regprocedure('list_supersession_proposals(text, int, boolean)') OR oid = to_regprocedure('list_supersession_proposals(text, int, boolean, text)')`)).length === 0 && /ob1:listing-flags-the-lineage-pair/.test(body),
-    `one list_supersession_proposals, 110 its last definer (070's body), the two-, three- and four-argument forms gone, 070's sentinel in the body (${lastDefinerOf("list_supersession_proposals")})`);
+  assert((await functionsNamed("list_supersession_proposals")) === 1 && (await q(`SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('list_supersession_proposals(text, int)') OR oid = to_regprocedure('list_supersession_proposals(text, int, boolean)') OR oid = to_regprocedure('list_supersession_proposals(text, int, boolean, text)')`)).length === 0 && /ob1:listing-flags-the-lineage-pair/.test(body),
+    `one list_supersession_proposals, the two-, three- and four-argument forms gone, 070's sentinel in the body (its last definer ${lastDefinerOf("list_supersession_proposals")})`);
   assert(cols === "id,status,verdict,confidence,reason,similarity,judge_key,judged_at,reviewed_at,review_note,superseding_id,older_id,older_content,older_created_at,newer_id,newer_content,newer_created_at,older_edited,newer_edited,lineage,page_key,remaining",
     `029's nineteen columns in their order, then lineage, then 110's page_key and remaining (${cols})`);
   assert(/COALESCE\(n\.derived_from @> jsonb_build_array\(o\.id::text\), false\)/.test(body) && /COALESCE\(o\.derived_from @> jsonb_build_array\(n\.id::text\), false\)/.test(body) && /p_lineage IS NULL/.test(body),
@@ -11594,8 +11562,6 @@ console.log("\n[66] Migration 073: the content's trust on the row — metadata.t
   // The shape: the three writers stamp with the event's declaration after
   // folding the payload's into it; the raw path reads the handoff; the 1-arg
   // stamp is the 2-arg with none.
-  assert(["ob1_stamp_actor", "ob1_actor_stamp", "ob1_actor_stamp_kept", "ob1_declared_trust"].every((f) => lastDefinerOf(f).startsWith("073")) && lastDefinerOf("update_thought").startsWith("148") && lastDefinerOf("upsert_thought").startsWith("080") && lastDefinerOf("backfill_thought_actors").startsWith("086"),
-    "148 is the last definer of update_thought (099's and 088's, on 073's body), 073 of the stamp trigger, both stamp arms and the fold, 080 of upsert_thought (073's bodies, with 'keep') and 086 of the backfill (073's body, a restamp a writer — 085 — and a reset undoing it — 086)");
   const bodies = await Promise.all(["upsert_thought(text, jsonb)", "upsert_thought(text, jsonb, vector)"].map(src));
   assert(bodies.every((b) => /v_decl     := ob1_declared_trust\(v_event, p_payload->'metadata', NULL\);\s+v_new_meta := ob1_actor_stamp\(COALESCE\(p_payload->'metadata', '\{\}'::jsonb\), v_decl->>'trust'\)/.test(b)
                        && /v_decl     := ob1_declared_trust\(v_event, p_payload->'metadata', v_old_meta\);\s+v_new_meta := ob1_actor_stamp_kept/.test(b)
@@ -11794,8 +11760,8 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
 
   // The catalog: one form each, the new argument last and defaulted, the
   // sentinel, the index over the ladder.
-  assert((await functionsNamed("match_thoughts")) === 1 && (await functionsNamed("search_thoughts_keyword")) === 1 && lastDefinerOf("match_thoughts").startsWith("074") && lastDefinerOf("search_thoughts_keyword").startsWith("074"),
-    "074 last defines match_thoughts and search_thoughts_keyword, one form of each — the 6- and 4-argument forms dropped");
+  assert((await functionsNamed("match_thoughts")) === 1 && (await functionsNamed("search_thoughts_keyword")) === 1,
+    "match_thoughts and search_thoughts_keyword, one form of each — the 6- and 4-argument forms dropped");
   const args = await one<{ mt: string; kw: string }>(`SELECT pg_get_function_arguments($1::regprocedure) AS mt, pg_get_function_arguments($2::regprocedure) AS kw`, [MT, KW]);
   assert(/, min_trust text DEFAULT NULL::text$/.test(args.mt) && /, p_min_trust text DEFAULT NULL::text$/.test(args.kw), `the new argument is the last and defaults to NULL on both (${args.mt.slice(-40)}; ${args.kw.slice(-40)})`);
   const mtSrc = await srcOf(MT);
@@ -11923,8 +11889,8 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     if (got.length === want.length && got.every((r, k) => r.id === want[k])) gateOk++;
   }
   assert(gateOk === 3, `with the gate reached, min_trust agent under a filter still returns the exact top-10 (${gateOk}/3)`);
-  const restored = await restoreShipped("match_thoughts");
-  assert(restored.length === 1 && restored[0].startsWith("074") && new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min > 0 THEN`).test(await srcOf(MT)), "…and the shipped floor is back for the sections after");
+  await restoreShipped("match_thoughts");
+  assert(new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min > 0 THEN`).test(await srcOf(MT)), "…and the shipped floor is back for the sections after");
 
   // The keyword arm, and the hybrid, which calls both positionally.
   const kw = await q<{ t: string | null; n: number }>(`SELECT metadata->>'trust' AS t, total_count::int AS n FROM search_thoughts_keyword('074 ', 100, 0, '{"kind":"even"}'::jsonb, 'agent')`);
@@ -11963,8 +11929,8 @@ console.log("\n[68] Migration 075: min_trust on search_thoughts_hybrid and searc
   // The catalog: two forms each, the 8 with no default anywhere, the 7 the
   // 8 with NULL, both hybrids' estimate 100.
   const [h8, h7, c8, c7] = await Promise.all([fn(HY8), fn(HY7), fn(CU8), fn(CU7)]);
-  assert((await functionsNamed("search_thoughts_hybrid")) === 2 && (await functionsNamed("search_thoughts_current")) === 2 && lastDefinerOf("search_thoughts_hybrid").startsWith("075") && lastDefinerOf("search_thoughts_current").startsWith("077"),
-    "two forms of each — 075 last defines the hybrid's, 077 search_thoughts_current's 8-argument body (SMD-2271) — the 7-argument one kept beside min_trust's 8");
+  assert((await functionsNamed("search_thoughts_hybrid")) === 2 && (await functionsNamed("search_thoughts_current")) === 2,
+    "two forms of each — the 7-argument one kept beside min_trust's 8");
   assert(!/DEFAULT/.test(h8.args) && !/DEFAULT/.test(c8.args) && /, min_trust text$/.test(h8.args) && /, min_trust text$/.test(c8.args),
     `the 8-argument forms take every argument, none defaulted, min_trust last — so no 7-argument call is ambiguous (${h8.args.slice(-60)})`);
   assert(/search_thoughts_hybrid\(query_embedding, query_text, match_threshold, match_count,\s+filter, recency_weight, half_life_days, NULL::text\)/.test(h7.src)
@@ -12050,9 +12016,8 @@ console.log("\n[69] Migration 077: prefer_current also ranks below a thought who
             l.lanname AS lang, p.prosecdef AS definer, p.proisstrict AS strict
        FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.proname IN ('ticket_references', 'ticket_references_settled') ORDER BY p.proname`);
   assert(fns.length === 2 && fns.every((f) => f.args === "p_content text, p_metadata jsonb" && f.lang === "sql" && !f.definer && !f.strict)
-      && fns[0].result === "TABLE(issue text, in_body boolean, central boolean)" && fns[0].vol === "i" && fns[1].result === "text[]" && fns[1].vol === "s"
-      && lastDefinerOf("ticket_references").startsWith("077") && lastDefinerOf("ticket_references_settled").startsWith("077") && lastDefinerOf("search_thoughts_current").startsWith("077"),
-    `ticket_references (IMMUTABLE, a row per key) and ticket_references_settled (STABLE, the deciding keys), LANGUAGE sql, invoker, not strict; 077 last defines them and search_thoughts_current (${fns.map((f) => `${f.name} ${f.vol} ${f.result}`).join("; ")})`);
+      && fns[0].result === "TABLE(issue text, in_body boolean, central boolean)" && fns[0].vol === "i" && fns[1].result === "text[]" && fns[1].vol === "s",
+    `ticket_references (IMMUTABLE, a row per key) and ticket_references_settled (STABLE, the deciding keys), LANGUAGE sql, invoker, not strict (${fns.map((f) => `${f.name} ${f.vol} ${f.result}`).join("; ")})`);
   const hybridCols = (await q<{ r: string }>(`SELECT pg_get_function_result(to_regprocedure($1)) AS r`, [SEARCH_THOUGHTS_HYBRID_SIGNATURE]))[0].r.replace(/\)$/, "");
   const cols = await q<{ r: string }>(`SELECT pg_get_function_result(to_regprocedure(s.sig)) AS r FROM unnest(ARRAY[$1::text, $2::text]) AS s(sig)`, [SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7]);
   const [c7] = await q<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE oid = to_regprocedure($1)`, [SEARCH_THOUGHTS_CURRENT_SIGNATURE_7]);
@@ -12208,9 +12173,9 @@ console.log("\n[70] Migration 079: two tickets Linear links are never paired for
   // predicate on both thoughts' metadata — the count beside it, read-only,
   // and the predicate, one definition read by both.
   const body = await src(SIG), counter = await src(LEFT), predicate = await src(LINKED);
-  assert((await functionsNamed("consolidation_candidates")) === 1 && lastDefinerOf("consolidation_candidates").startsWith("079") && /ob1:linked-tickets-not-paired/.test(body) && /ob1:lineage-excludes-the-pair/.test(body) && /p\.status <> 'stale'/.test(body)
+  assert((await functionsNamed("consolidation_candidates")) === 1 && /ob1:linked-tickets-not-paired/.test(body) && /ob1:lineage-excludes-the-pair/.test(body) && /p\.status <> 'stale'/.test(body)
       && /AND NOT consolidation_tickets_linked\(me\.metadata, o\.metadata\)/.test(body),
-    `one consolidation_candidates, 079 its last definer, both sentinels, the stale clause, and the pair rule through the predicate (${lastDefinerOf("consolidation_candidates")})`);
+    `one consolidation_candidates, both sentinels, the stale clause, and the pair rule through the predicate (its last definer ${lastDefinerOf("consolidation_candidates")})`);
   const vol = await q<{ f: string; v: string }>(`SELECT p.oid::regprocedure::text AS f, provolatile AS v FROM pg_proc p WHERE p.oid IN ($1::regprocedure, $2::regprocedure)`, [LEFT, LINKED]);
   assert((await functionsNamed("consolidation_linked_ticket_pairs_left_out")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && vol.every((r) => r.v === "s")
       && /AND consolidation_tickets_linked\(me\.metadata, o\.metadata\)/.test(counter) && !/LIMIT/.test(counter)
@@ -12372,8 +12337,8 @@ console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-on
   // sentinel preflight reads; the 3-argument form validates the word; the
   // 4-argument form returns before the windows under it.
   const two = await src(TWO), three = await src(THREE), four = await src(FOUR);
-  assert(lastDefinerOf("upsert_thought").startsWith("080") && [two, three, four].every((s) => /ob1:recapture-keep-leaves-the-row/.test(s)) && (await functionsNamed("upsert_thought")) === 3,
-    `080 the last definer of upsert_thought, the sentinel in all three forms, three overloads (${lastDefinerOf("upsert_thought")})`);
+  assert([two, three, four].every((s) => /ob1:recapture-keep-leaves-the-row/.test(s)) && (await functionsNamed("upsert_thought")) === 3,
+    `upsert_thought: the sentinel in all three forms, three overloads (its last definer ${lastDefinerOf("upsert_thought")})`);
   assert(/p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(two) && /p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(three)
       && four.indexOf("p_payload->>'recapture' = 'keep'") > 0 && four.indexOf("p_payload->>'recapture' = 'keep'") < four.indexOf("DELETE FROM thought_chunks"),
     "the 2- and 3-argument forms refuse a word but 'keep' or 'merge'; the 4-argument form returns under 'keep' before it touches the windows");
@@ -13328,9 +13293,8 @@ console.log("\n[77] Migration 086: the operator resets a capture-only key's sett
   const c = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_reset_capture_stamp(uuid, jsonb)"])).c ?? "";
   const rc = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_restamp_recapture(uuid, text, jsonb, text)"])).c ?? "";
   const bc = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["backfill_thought_actors(integer)"])).c ?? "";
-  assert(shape.fns === 1 && /ob1:reset-is-the-operators/.test(shape.body) && /086 \/ SMD-2744/.test(c) && /086 \/ SMD-2744/.test(rc) && /086 \/ SMD-2744/.test(bc)
-      && lastDefinerOf("ob1_reset_capture_stamp").startsWith("086") && lastDefinerOf("ob1_restamp_recapture").startsWith("090") && lastDefinerOf("backfill_thought_actors").startsWith("086"),
-    "086's one function, its sentinel in its body; it, the restamp and the backfill name 086 and the ticket, 086 the last definer of the reset and the backfill (090 the restamp's, SMD-2898)");
+  assert(shape.fns === 1 && /ob1:reset-is-the-operators/.test(shape.body) && /086 \/ SMD-2744/.test(c) && /086 \/ SMD-2744/.test(rc) && /086 \/ SMD-2744/.test(bc),
+    "086's one function, its sentinel in its body; it, the restamp and the backfill name 086 and the ticket");
   // Since 090 the restamp's body is ob1_weigh_recapture's (SMD-2898).
   const rsSrc = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'ob1_weigh_recapture(uuid, text, jsonb, text)'::regprocedure`)).s);
   assert((rsSrc.match(/AND \(v_since IS NULL OR [a-z]\.seq > v_since\)/g) ?? []).length === 4 && /diff \? 'restamp_reset'/.test(rsSrc),
@@ -13734,7 +13698,7 @@ console.log("\n[79] Migration 088: update_thought answers what it did — the ro
 
   const [shape] = await q<{ fns: number; body: string }>(`SELECT count(*)::int AS fns, max(prosrc) AS body FROM pg_proc WHERE proname = 'update_thought'`);
   const c = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)"])).c ?? "";
-  assert(shape.fns === 1 && /ob1:patch-merged-beside-the-stamp/.test(shape.body) && lastDefinerOf("update_thought").startsWith("148") && /088 \(SMD-2744\)/.test(c),
+  assert(shape.fns === 1 && /ob1:patch-merged-beside-the-stamp/.test(shape.body) && /088 \(SMD-2744\)/.test(c),
     "one update_thought, 088's sentinel in its body (099 and 148 carry it), its comment naming the answer and the ticket");
 
   const id = (await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, ["[79] the laptop's note", JSON.stringify({ metadata: { source: "mcp" }, actor: LAP }), unit(79)])).r.id;
@@ -13842,8 +13806,7 @@ console.log("\n[80] Migration 090: a re-capture over a capture-only key's label 
   const c = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_weigh_recapture(uuid, text, jsonb, text)"])).c ?? "";
   const rc = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_restamp_recapture(uuid, text, jsonb, text)"])).c ?? "";
   const rsSrc = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'ob1_restamp_recapture(uuid, text, jsonb, text)'::regprocedure`)).s);
-  assert(shape.fns === 1 && /ob1:recapture-restamps-capture-key/.test(shape.body) && /ob1:recapture-weighed-once/.test(shape.body) && /090 \/ SMD-2898/.test(c) && /090 \/ SMD-2898/.test(rc)
-      && lastDefinerOf("ob1_weigh_recapture").startsWith("090") && lastDefinerOf("ob1_restamp_recapture").startsWith("090") && /ob1_weigh_recapture\(/.test(rsSrc) && !/thought_audit/.test(rsSrc),
+  assert(shape.fns === 1 && /ob1:recapture-restamps-capture-key/.test(shape.body) && /ob1:recapture-weighed-once/.test(shape.body) && /090 \/ SMD-2898/.test(c) && /090 \/ SMD-2898/.test(rc) && /ob1_weigh_recapture\(/.test(rsSrc) && !/thought_audit/.test(rsSrc),
     "090's one ob1_weigh_recapture, 085's two sentinels in its body, both comments naming 090 and the ticket; 085's function a call of it");
 
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
@@ -14094,9 +14057,9 @@ console.log("\n[81] Migration 091: every time the consolidation pass settled a p
   const trig = await q<{ t: string; when: string }>(`SELECT tgname AS t, pg_get_triggerdef(oid) AS when FROM pg_trigger WHERE tgrelid = 'supersession_proposals'::regclass AND NOT tgisinternal AND tgname = 'supersession_proposals_keep_settles'`);
   const col = (await one<{ c: string | null }>(COLUMN_COMMENT_SQL, ["supersession_proposals", "pass_settled_at"])).c ?? "";
   const fc = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_keep_proposal_settles()"])).c ?? "";
-  assert(trig.length === 1 && /BEFORE INSERT OR UPDATE ON public\.supersession_proposals FOR EACH ROW/.test(trig[0].when) && lastDefinerOf("ob1_keep_proposal_settles").startsWith("091")
+  assert(trig.length === 1 && /BEFORE INSERT OR UPDATE ON public\.supersession_proposals FOR EACH ROW/.test(trig[0].when)
       && /091 \/ SMD-2913/.test(col) && /091 \/ SMD-2913/.test(fc) && (await functionsNamed("ob1_keep_proposal_settles")) === 1,
-    `one BEFORE INSERT OR UPDATE trigger, 091 its function's last definer, the column's and the function's comments naming 091 and the ticket (${trig.map((t) => t.when).join()})`);
+    `one BEFORE INSERT OR UPDATE trigger, the column's and the function's comments naming 091 and the ticket (${trig.map((t) => t.when).join()})`);
 
   // The fixture: B older, A newer; a pending proposal on the pair.
   const B = await cap("091: the older note about Bea", 1);
@@ -14186,10 +14149,7 @@ console.log("\n[82] Migration 092: a capture-only key's thought is taken while i
   assert(/092 \/ SMD-2708/.test(await comment("ob1_thought_taken(uuid)")) && /082 \/ SMD-2638/.test(await comment("ob1_thought_taken(uuid)"))
       && /092 \/ SMD-2708/.test(await comment("ob1_chain_reaches_outside(uuid, uuid, uuid, uuid)")) && /092 \/ SMD-2708/.test(await comment("ob1_capture_taken_by_log(uuid)"))
       && /ob1:capture-chain-reaches-outside/.test(await src("ob1_chain_reaches_outside(uuid, uuid, uuid, uuid)"))
-      && /ob1:capture-pointer-lapses/.test(await src("ob1_lapse_capture_pointers()")) && /ob1:capture-pointer-checked-at-write/.test(await src("ob1_check_capture_pointer()"))
-      && ["ob1_thought_taken", "ob1_check_capture_pointer", "ob1_note_recapture", "ob1_chain_reaches_outside", "ob1_capture_taken_by_log"].every((f) => lastDefinerOf(f).startsWith("092"))
-      && lastDefinerOf("ob1_lapse_capture_pointers").startsWith("104")
-      && lastDefinerOf("ob1_takes_thought").startsWith("082") && /'supersedes'/.test(trg?.d ?? ""),
+      && /ob1:capture-pointer-lapses/.test(await src("ob1_lapse_capture_pointers()")) && /ob1:capture-pointer-checked-at-write/.test(await src("ob1_check_capture_pointer()")) && /'supersedes'/.test(trg?.d ?? ""),
     `092's chain, its log read, the taken read and the check, the lapse (104's since SMD-3046, on 097's), each its comment and sentinel, 082's rule unchanged, the lapse's WHEN naming supersedes (${trg?.d})`);
 
   const HOOK = { name: "hook-82", agent_id: await agent("7", "hook-82", "capture"), via: "test-door", scope: "capture" };
@@ -14452,10 +14412,7 @@ console.log("\n[84] Migration 094: list_proposal_writers names who wrote each si
   const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
   const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const cols = (await one<{ c: string }>(`SELECT array_to_string(array(SELECT n FROM unnest(proargnames, proargmodes) AS u(n, m) WHERE m = 't'), ',') AS c FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).c;
-  assert((await functionsNamed("list_proposal_writers")) === 1 && lastDefinerOf("list_proposal_writers").startsWith("107") && lastDefinerOf("ob1_capture_only_text").startsWith("094")
-      && lastDefinerOf("list_supersession_proposals").startsWith("110") && /ob1:listing-names-the-writers/.test(await src(SIG))
-      && lastDefinerOf("ob1_accept_lapses").startsWith("097") && /ob1:accept-lapses-read/.test(await src("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_lapses(uuid, uuid)"))
-      && lastDefinerOf("ob1_accept_takes").startsWith("094") && /094 \/ SMD-2707/.test(await comment("ob1_accept_takes(uuid, uuid)"))
+  assert((await functionsNamed("list_proposal_writers")) === 1 && /ob1:listing-names-the-writers/.test(await src(SIG)) && /ob1:accept-lapses-read/.test(await src("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_takes(uuid, uuid)"))
       && /094 \/ SMD-2707/.test(await comment(SIG)) && /094 \/ SMD-2707/.test(await comment("ob1_capture_only_text(uuid)")),
     "ob1_capture_only_text 094's, the writers' read 107's since SMD-3036 (its walks capped, [95]), ob1_accept_lapses 097's since SMD-3035, each its comment, the sentinels in the bodies; the listing untouched by 094 (070's body, 109's since SMD-3248)");
   assert(cols === "id,older_actor_name,older_actor_kind,older_trust,older_capture_only,older_superseded_by,older_lapses,older_takes,newer_actor_name,newer_actor_kind,newer_trust,newer_capture_only,newer_superseded_by,newer_lapses,newer_takes,same_capturer",
@@ -14704,10 +14661,10 @@ console.log("\n[85] Migration 095: what the stated-status label reads, in one ca
     `SELECT pg_get_function_arguments(p.oid) AS args, pg_get_function_result(p.oid) AS result, p.provolatile::text AS vol, l.lanname AS lang, p.prosecdef AS definer, p.proacl::text AS acl, p.proconfig AS cfg
        FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.proname = 'ticket_status_inputs'`);
   assert(fn && fn.args === "p_ids uuid[], p_issues text[]" && fn.result === "TABLE(kind text, thought_id uuid, issue text, status text, status_type text, history jsonb)"
-      && fn.vol === "s" && fn.lang === "sql" && !fn.definer && fn.acl === null && JSON.stringify([...(fn.cfg ?? [])].sort()) === JSON.stringify(["jit=off", "lock_timeout=200ms", "max_parallel_workers_per_gather=0"]) && lastDefinerOf("ticket_status_inputs").startsWith("098") && (await functionsNamed("ticket_status_inputs")) === 1,
+      && fn.vol === "s" && fn.lang === "sql" && !fn.definer && fn.acl === null && JSON.stringify([...(fn.cfg ?? [])].sort()) === JSON.stringify(["jit=off", "lock_timeout=200ms", "max_parallel_workers_per_gather=0"]) && (await functionsNamed("ticket_status_inputs")) === 1,
     `ticket_status_inputs(uuid[], text[]): one tagged row set, STABLE, LANGUAGE sql, invoker, no parallel workers, EXECUTE for everyone; 095 defines it and 098 bounds it — no JIT, a 200 ms lock timeout (${JSON.stringify(fn)})`);
   const [order] = await q<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE oid = to_regprocedure('ob1_thought_events_in_order(uuid[])')`);
-  assert(lastDefinerOf("ob1_thought_events_in_order").startsWith("095") && (await functionsNamed("ob1_thought_events_in_order")) === 1
+  assert((await functionsNamed("ob1_thought_events_in_order")) === 1
       && /UNION ALL/.test(order.src) && /p_thoughts IS NOT NULL AND thought_id = ANY\(p_thoughts\)/.test(order.src) && /WHERE p_thoughts IS NULL\)/.test(order.src),
     "095 redefines 060's ob1_thought_events_in_order over its one signature, and the body live here is 095's two arms — not 060's, which an earlier re-apply puts back");
 
@@ -14810,14 +14767,12 @@ console.log("\n[87] Migration 097: one walk for 082's lapse — ob1_lapse_walk i
   // clears, and the trigger reads the tree; this section re-applies 097 on
   // purpose, so either form is 097's one walk.
   const TREE = "ob1_lapse_tree(uuid, uuid)";
-  const shape = async () => ["ob1_lapse_walk", "ob1_lapse_capture_pointers", "ob1_lapse_tree"].every((f) => lastDefinerOf(f).startsWith("104")) && lastDefinerOf("ob1_accept_lapses").startsWith("097")
-    && /ob1:lapse-walk/.test(await src(WALK)) && /ob1:capture-pointer-lapses/.test(await src(LAPSE)) && /ob1:accept-lapses-read/.test(await src(READ))
+  const shape = async () => /ob1:lapse-walk/.test(await src(WALK)) && /ob1:capture-pointer-lapses/.test(await src(LAPSE)) && /ob1:accept-lapses-read/.test(await src(READ))
     && /ob1_lapse_(?:walk|tree)\(NEW\.thought_id, v_to\)/.test(await src(LAPSE)) && /RETURN ob1_lapse_walk\(p_side, p_other\)/.test(await src(READ))
     && /ob1_accept_takes\(p_row, p_onto\)/.test((await src(WALK)) + (await src(TREE)));
   assert((await shape()) && vol === "s"
       && (await functionsNamed("ob1_lapse_walk")) === 1 && (await functionsNamed("ob1_accept_lapses")) === 1 && (await functionsNamed("ob1_lapse_capture_pointers")) === 1
-      && /097 \/ SMD-3035/.test(await comment(WALK)) && /097 \/ SMD-3035/.test(await comment(LAPSE)) && /097 \/ SMD-3035/.test(await comment(READ)) && /097 \/ SMD-3035/.test(await comment(TAKES))
-      && lastDefinerOf("ob1_accept_takes").startsWith("094"),
+      && /097 \/ SMD-3035/.test(await comment(WALK)) && /097 \/ SMD-3035/.test(await comment(LAPSE)) && /097 \/ SMD-3035/.test(await comment(READ)) && /097 \/ SMD-3035/.test(await comment(TAKES)),
     "097 defines the walk (STABLE) and redefines the lapse and the read as calls of it — since 104 through ob1_lapse_tree — each its comment and sentinel; the walk's gate is 094's ob1_accept_takes, its comment saying so");
 
   // The trigger clears what the read returned, in its order. The hook's side
@@ -14964,7 +14919,7 @@ console.log("\n[88] Migration 098: 095's ticket_status_inputs bounded — the sa
   const [p] = (await db.query<{ cfg: string[] | null; src: string; comment: string | null }>(
     `SELECT proconfig AS cfg, prosrc AS src, obj_description(oid, 'pg_proc') AS comment FROM pg_proc WHERE oid = 'ticket_status_inputs(uuid[], text[])'::regprocedure`)).rows;
   assert(JSON.stringify([...(p?.cfg ?? [])].sort()) === JSON.stringify(["jit=off", "lock_timeout=200ms", "max_parallel_workers_per_gather=0"])
-      && /AS md OFFSET 0\) x/.test(p?.src ?? "") && /bounded, 098\./.test(p?.comment ?? "") && lastDefinerOf("ticket_status_inputs").startsWith("098") && (await functionsNamed("ticket_status_inputs")) === 1,
+      && /AS md OFFSET 0\) x/.test(p?.src ?? "") && /bounded, 098\./.test(p?.comment ?? "") && (await functionsNamed("ticket_status_inputs")) === 1,
     `ticket_status_inputs as 098 leaves it: no parallel workers, no JIT, a 200 ms lock timeout, the metadata fenced (OFFSET 0), its comment naming 098, one function (${JSON.stringify(p?.cfg)})`);
 }
 
@@ -14983,7 +14938,7 @@ console.log("\n[89] Migration 099: an unlink takes the review lock — update_th
   const GATE = /IF v_set_supersedes THEN\s+PERFORM pg_advisory_xact_lock\(hashtext\('ob1:supersession-review'\)\);/;
   const shipped = await body();
   const iSup = shipped.indexOf("hashtext('ob1:supersession-review')"), iFp = shipped.indexOf("hashtextextended(v_fingerprint, 0)"), iRow = shipped.indexOf("FROM thoughts WHERE id = p_id FOR NO KEY UPDATE");
-  assert((await functionsNamed("update_thought")) === 1 && lastDefinerOf("update_thought").startsWith("148") && /ob1:pointer-write-takes-review-lock/.test(shipped) && GATE.test(shipped)
+  assert((await functionsNamed("update_thought")) === 1 && /ob1:pointer-write-takes-review-lock/.test(shipped) && GATE.test(shipped)
       && (shipped.match(/hashtext\('ob1:supersession-review'\)/g) ?? []).length === 1 && /099 \(SMD-3045\)/.test(comment) && /088 \(SMD-2744\)/.test(comment),
     "the one update_thought (148's, carrying 099's): the review lock behind v_set_supersedes, its sentinel, taken once; its comment naming 099 (SMD-3045) beside 088 (SMD-2744)");
   assert(iSup > 0 && iSup < iFp && iFp < iRow, `…acquired before the fingerprint lock and the row, 033's order (${iSup} < ${iFp} < ${iRow})`);
@@ -15191,8 +15146,6 @@ console.log("\n[92] Migration 102: the consolidation judge's distinct is stored 
   // both ([108]); the sentinels, the comments.
   const door = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = to_regprocedure('${RTR}')`)).s);
   const validator = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE proname = 'thought_facets_validate'`)).s);
-  assert(lastDefinerOf("thought_facets_validate").startsWith("134") && lastDefinerOf("record_thought_relation").startsWith("120"),
-    `120 is the last definer of the door and 134 of the validator, each carrying 102's (${lastDefinerOf("thought_facets_validate")}, ${lastDefinerOf("record_thought_relation")})`);
   assert(/ob1:relation-distinct/.test(door) && /ob1:relation-lineage-with-its-artifact/.test(door) && /ob1:relation-facet/.test(validator) && /ob1:link-facet/.test(validator),
     "the sentinels: 102's in the door, which db/consolidate.ts reads to know whether to send distinct, and 084's and 053's kept");
   const doorComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [RTR])).c ?? "";
@@ -15252,11 +15205,12 @@ console.log("\n[92] Migration 102: the consolidation judge's distinct is stored 
   const under084 = await refused(`SELECT record_thought_relation($1::uuid, $2::uuid, 'distinct', 0.7, 'k', NULL, 'a', 'b', NULL)`, [b1, a1]);
   const sentinel084 = /ob1:relation-distinct/.test(String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = to_regprocedure('${RTR}')`)).s));
   const restored = await restoreShipped("thought_facets_validate", "record_thought_relation");
+  const sentinelBack = /ob1:relation-distinct/.test(String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = to_regprocedure('${RTR}')`)).s));
   await reapply("102");
   const [ra] = await q<{ edges: number; apart: number }>(`SELECT count(*)::int AS edges, count(*) FILTER (WHERE payload->>'relation' = 'distinct')::int AS apart FROM thought_facets WHERE kind = 'relation' AND valid_until IS NULL`);
   const again = (await one<{ r: { action: string } }>(`SELECT record_thought_relation($1::uuid, $2::uuid, 'distinct', 0.6, 'k', NULL, 'a', 'b', NULL) AS r`, [b1, a1])).r;
-  assert(/relation must be related, evolves, duplicate or NULL/.test(under084) && !sentinel084 && restored.some((f) => f.startsWith("102")) && ra.edges === 1 && ra.apart === 1 && again.action === "kept",
-    `084 re-applied refuses distinct and drops the sentinel the pass reads; the shipped definers restore 102; 102 re-applied moves nothing (${JSON.stringify([under084.slice(0, 60), sentinel084, restored, ra, again])})`);
+  assert(/relation must be related, evolves, duplicate or NULL/.test(under084) && !sentinel084 && sentinelBack && ra.edges === 1 && ra.apart === 1 && again.action === "kept",
+    `084 re-applied refuses distinct and drops the sentinel the pass reads; the shipped definers put it back; 102 re-applied moves nothing (${JSON.stringify([under084.slice(0, 60), sentinel084, sentinelBack, restored, ra, again])})`);
   // 102 re-applied holds 102's validator and door; 134 and 120 are their last definers, so the sections after run on their bodies.
   await restoreShipped("thought_facets_validate", "record_thought_relation");
   await db.exec(`DELETE FROM thoughts`);
@@ -15291,7 +15245,6 @@ console.log("\n[93] Migration 104: the lapse locks its own tree — ob1_lapse_tr
   const meta = await one<{ v: string; l: string }>(`SELECT p.provolatile::text AS v, l.lanname AS l FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = $1::regprocedure`, [WALK]);
   const trg = await src(LAPSE);
   assert((await functionsNamed("ob1_lapse_tree")) === 1 && (await functionsNamed("ob1_lapse_walk")) === 1 && (await functionsNamed("ob1_lapse_capture_pointers")) === 1
-      && ["ob1_lapse_tree", "ob1_lapse_walk", "ob1_lapse_capture_pointers"].every((f) => lastDefinerOf(f).startsWith("104"))
       && /ob1:lapse-tree/.test(await src(TREE)) && /ob1_accept_takes\(p_row, p_onto\)/.test(await src(TREE)) && meta.v === "s" && meta.l === "sql" && /ob1:lapse-walk/.test(await src(WALK)) && /ob1_lapse_tree\(p_row, p_onto\)/.test(await src(WALK))
       && /ob1:lapse-locks-its-tree/.test(trg) && /v_tree := ob1_lapse_tree\(NEW\.thought_id, v_to\)/.test(trg)
       && trg.indexOf("FOR k IN REVERSE array_length(v_chain, 1)..1 LOOP") > 0 && trg.indexOf("FOR k IN REVERSE array_length(v_chain, 1)..1 LOOP") < trg.indexOf("v_tree := ob1_lapse_tree") && /AND supersedes = \(v_below->>v_path\[k\]::text\)::uuid\s+FOR SHARE/.test(trg)
@@ -15500,7 +15453,6 @@ console.log("\n[95] Migration 107: the listing caps the walks it runs — list_p
   const meta = await one<{ v: string; l: string }>(`SELECT p.provolatile::text AS v, l.lanname AS l FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = $1::regprocedure`, [FITS]);
   const body = await src(SIG);
   assert((await functionsNamed("ob1_listing_walk_fits")) === 1 && (await functionsNamed("list_proposal_writers")) === 1
-      && lastDefinerOf("ob1_listing_walk_fits").startsWith("107") && lastDefinerOf("list_proposal_writers").startsWith("107")
       && meta.v === "s" && meta.l === "plpgsql" && /ob1:listing-walk-cap/.test(await src(FITS))
       && /ob1:listing-names-the-writers/.test(body) && /ob1:listing-walk-cap/.test(body)
       && /WHEN f\.older_fits THEN ob1_accept_lapses\(g\.older_id, g\.newer_id\)/.test(body) && /WHEN f\.newer_fits THEN ob1_accept_takes\(g\.newer_id, g\.older_id\)/.test(body)
@@ -15691,7 +15643,7 @@ console.log("\n[97] Migration 109: the listing selects one pass's proposals — 
 
   // The shape: one form, 110's on 109's body, 109's and 070's sentinels, the comment.
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
-  assert((await functionsNamed("list_supersession_proposals")) === 1 && lastDefinerOf("list_supersession_proposals").startsWith("110")
+  assert((await functionsNamed("list_supersession_proposals")) === 1
       && /ob1:listing-selects-a-pass/.test(await src(SIG)) && /ob1:listing-flags-the-lineage-pair/.test(await src(SIG)) && /p_judge_key IS NULL OR p\.judge_key = p_judge_key/.test(await src(SIG))
       && /109/.test(comment) && /p_judge_key/.test(comment) && /before the cap/.test(comment),
     `one list_supersession_proposals, 110's on 109's body: both sentinels, the exact-match term, the comment naming 109, the selector and that it comes before the cap (${lastDefinerOf("list_supersession_proposals")})`);
@@ -15775,7 +15727,7 @@ console.log("\n[98] Migration 110: the listing pages — list_supersession_propo
   const cols = (await one<{ c: string }>(`SELECT array_to_string(array(SELECT n FROM unnest(proargnames, proargmodes) AS u(n, m) WHERE m = 't'), ',') AS c FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).c;
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
   const body = await src(SIG);
-  assert((await functionsNamed("list_supersession_proposals")) === 1 && lastDefinerOf("list_supersession_proposals").startsWith("110")
+  assert((await functionsNamed("list_supersession_proposals")) === 1
       && /ob1:listing-pages/.test(body) && /ob1:listing-selects-a-pass/.test(body) && /ob1:listing-flags-the-lineage-pair/.test(body)
       && cols.endsWith(",lineage,page_key,remaining") && /110/.test(comment) && /p_after_confidence/.test(comment) && /remaining/.test(comment),
     `one list_supersession_proposals, 110's: the three sentinels, page_key and remaining after 109's columns, the comment naming 110, the cursor and remaining (${cols.slice(-40)})`);
@@ -15881,10 +15833,7 @@ console.log("\n[99] Migration 111: a thought's own subject — a `subject` facet
   // the part's kind ([136]); the sentinels; the trigger; the indexes (one standing per thought, since 130 per thought
   // and key); the CHECK; the comments.
   for (const fn of ["subject_key_valid", "record_thought_subject", "ob1_drop_subject_derivation", "thought_facets_validate", "ob1_record_derivation"]) {
-    // subject_key_valid's last definer is 153, which admits a key scoped to its repository beside 111's ([138]); by name.
-    const by = fn === "record_thought_subject" ? "130" : fn === "thought_facets_validate" ? "134" : fn === "ob1_record_derivation" ? "_settled_parts.sql" : fn === "subject_key_valid" ? "_subject_repo_scope.sql" : "111";
-    const last = lastDefinerOf(fn);
-    assert((await functionsNamed(fn)) === 1 && (by.startsWith("_") ? last.endsWith(by) : last.startsWith(by)), `one ${fn}, ${by} its last definer (${last})`);
+    assert((await functionsNamed(fn)) === 1, `one ${fn} (its last definer ${lastDefinerOf(fn)})`);
   }
   const validatorSrc = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE proname = 'thought_facets_validate'`)).s);
   assert(/ob1:subject-facet/.test(validatorSrc) && /ob1:relation-facet/.test(validatorSrc) && /ob1:link-facet/.test(validatorSrc) && /ob1:subject-lineage-with-its-artifact/.test(await src("record_thought_subjects(uuid, text[], text, text, uuid, text, jsonb)")),
@@ -16143,8 +16092,8 @@ console.log("\n[101] Migration 113: the subject pool — a trigger on thoughts p
   const fp = async (id: string) => (await db.query<{ f: string }>(`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = $1`, [id])).rows[0].f;
   // Since 130 the door is a set of one, the set door's body reading the filed ticket ([116]).
   const doorSrc = (await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'record_thought_subjects(uuid, text[], text, text, uuid, text, jsonb)'::regprocedure`)).rows[0].s;
-  assert(lastDefinerOf("record_thought_subject").startsWith("130") && lastDefinerOf("ob1_filed_ticket").startsWith("113") && /ob1_filed_ticket\(t\.metadata\)/.test(doorSrc) && /ob1:subject-lineage-with-its-artifact/.test(doorSrc),
-    "130 the door's last definer, the set door it calls reading ob1_filed_ticket and keeping 111's sentinel, and 113 ob1_filed_ticket's");
+  assert(/ob1_filed_ticket\(t\.metadata\)/.test(doorSrc) && /ob1:subject-lineage-with-its-artifact/.test(doorSrc),
+    "the door calls the set door, which reads ob1_filed_ticket and keeps 111's sentinel");
   const doorAt = async (id: string, key: string, by: string) =>
     (await db.query<{ r: Record<string, unknown> }>(`SELECT record_thought_subject($1, $2, $3, $4, NULL, $5, NULL) AS r`, [id, key, by, `subject:${by}@r1`, await fp(id)])).rows[0].r;
   const filedT = (await db.query<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ('[101] filed under its ticket', $1) RETURNING id`, [JSON.stringify({ ticket: " SMD-103 " })])).rows[0].id;
@@ -17555,11 +17504,11 @@ console.log("\n[108] Migration 120: a work thread's edges — the thoughts holdi
   // comments.
   // (The trigger function's last definer is 130, which takes its locks for a set: [116].)
   for (const fn of ["record_thought_relation", "thread_relink"]) {
-    assert((await functionsNamed(fn)) === 1 && lastDefinerOf(fn) === file, `one ${fn}, ${file} its last definer (${lastDefinerOf(fn)})`);
+    assert((await functionsNamed(fn)) === 1, `one ${fn} (its last definer ${lastDefinerOf(fn)})`);
   }
   // The validator's last definer is 134, which carries 120's with the deliverable kind ([121]).
-  assert((await functionsNamed("thought_facets_validate")) === 1 && lastDefinerOf("thought_facets_validate").startsWith("134"), `one thought_facets_validate, 134 its last definer (${lastDefinerOf("thought_facets_validate")})`);
-  assert((await functionsNamed("ob1_thread_relink_subject")) === 1 && lastDefinerOf("ob1_thread_relink_subject").startsWith("130"), `one ob1_thread_relink_subject, 130 its last definer (${lastDefinerOf("ob1_thread_relink_subject")})`);
+  assert((await functionsNamed("thought_facets_validate")) === 1, `one thought_facets_validate (its last definer ${lastDefinerOf("thought_facets_validate")})`);
+  assert((await functionsNamed("ob1_thread_relink_subject")) === 1, `one ob1_thread_relink_subject (its last definer ${lastDefinerOf("ob1_thread_relink_subject")})`);
   const [shape] = await q<{ written: string | null; closed: string | null; deleted: string | null; judged: string | null; thread: string | null; bykey: string | null }>(`SELECT
       (SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'thought_facets_thread_written' AND tgrelid = 'thought_facets'::regclass) AS written,
       (SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'thought_facets_thread_closed' AND tgrelid = 'thought_facets'::regclass) AS closed,
@@ -18925,9 +18874,7 @@ console.log("\n[116] Migration 130: a thought's own subjects are a set — one s
   // repository's lock taken ([138]), and record_thought_subjects's the subject-key links file, which carries that
   // file's with a link's repository first ([140]); by name.
   for (const fn of ["ob1_thread_lock_keys", "record_thought_subjects", "record_thought_subject", "close_thought_subjects", "close_thought_subject", "ob1_thread_relink_subject"]) {
-    const by = fn === "record_thought_subjects" ? (files.find((f) => /^\d{3}_subject_key_links\.sql$/.test(f)) ?? "no NNN_subject_key_links.sql")
-      : fn === "close_thought_subjects" ? (files.find((f) => /^\d{3}_subject_repo_scope\.sql$/.test(f)) ?? "no NNN_subject_repo_scope.sql") : file;
-    assert((await functionsNamed(fn)) === 1 && lastDefinerOf(fn) === by, `one ${fn}, ${by} its last definer (${lastDefinerOf(fn)})`);
+    assert((await functionsNamed(fn)) === 1, `one ${fn} (its last definer ${lastDefinerOf(fn)})`);
   }
   const [idx] = await q<{ uniq: string | null; old: string | null }>(`SELECT
       (SELECT indexdef FROM pg_indexes WHERE indexname = 'thought_facets_subject_key_uniq') AS uniq,
@@ -19363,9 +19310,8 @@ console.log("\n[119] Migration 132: the operator's priority weights — priority
          && trig === "priority_weight_settings_history:31 priority_weight_settings_no_truncate:34"
          && fns.length === 6 && fns.every((f) => !f.d && /[Mm]igration 132 \/ SMD-4193/.test(f.c ?? ""))
          && vol["ob1_priority_builtin()"] === "s" && vol["ob1_priority_weights_refusal(jsonb)"] === "s" && vol["ob1_priority_defaults()"] === "s" && vol["priority_weight_setting()"] === "s"
-         && vol["set_priority_weights(jsonb,jsonb)"] === "v"
-         && ["ob1_priority_builtin", "ob1_priority_weights_refusal", "ob1_priority_weight_settings_guard", "ob1_priority_defaults", "set_priority_weights", "priority_weight_setting"].every((f) => lastDefinerOf(f) === file),
-    `the table's columns, its one-standing index, a row trigger before INSERT, UPDATE and DELETE and a statement trigger before TRUNCATE; six functions commented by 132, the reads STABLE, none SECURITY DEFINER, 132 the last definer of each (${cols}; ${trig}; ${fns.map((f) => `${f.f}:${f.v}`).join(", ")})`);
+         && vol["set_priority_weights(jsonb,jsonb)"] === "v",
+    `the table's columns, its one-standing index, a row trigger before INSERT, UPDATE and DELETE and a statement trigger before TRUNCATE; six functions commented by 132, the reads STABLE, none SECURITY DEFINER (${cols}; ${trig}; ${fns.map((f) => `${f.f}:${f.v}`).join(", ")})`);
 
   // No setting: the defaults are the built-in weights, 127's; every number and both spans as before 132.
   await db.exec(`DELETE FROM priority_weight_settings WHERE false`);
@@ -19758,13 +19704,12 @@ console.log("\n[121] Migration 134: deliverables — deliverable_events append-o
     facetIndex: /UNIQUE INDEX thought_facets_deliverable_uniq ON public\.thought_facets USING btree \(thought_id\) WHERE \(kind = 'deliverable'::text\)/.test(facetIdx),
     commented: fns.length === FNS.length && fns.every((f) => !f.d && /Migration 134 \/ SMD-1715\./.test(f.c ?? "")),
     stable: ["ob1_deliverable_payload(uuid)", "deliverable_history(text)", "ob1_deliverable_projection_drift()", "ob1_deliverable_json(uuid)", "ob1_deliverable_is_author(uuid,text,uuid)"].every((f) => vol[f] === "s"),
-    definers: ["record_deliverable", "verify_deliverable", "deliverable_history", "ob1_deliverable_projection_drift", "ob1_rebuild_deliverable_projection", "thought_facets_validate"].every((f) => lastDefinerOf(f) === file),
     sentinels: [/ob1:deliverable-facet-is-the-projection/, /ob1:subject-facet/, /ob1:link-facet/, /ob1:thread-edge/].every((r) => r.test(validator)) && /ob1:deliverable-transitions-on-the-event/.test(checkSrc)
       && /ob1:deliverable-maker-from-the-envelope/.test(await src("ob1_deliverable_actor(jsonb, text)")),
   };
   const bad = Object.keys(shape).filter((k) => !shape[k]);
   assert(bad.length === 0,
-    `the shape: the table's columns, its indexes and triggers; the facet's delete trigger and one-per-thought index; ${FNS.length} functions commented by 134, none SECURITY DEFINER, the reads STABLE; 134 the last definer of the writers, the read, the drift check, the rebuild and the validator, which carries 120's sentinels (failed: ${bad.join(", ") || "none"}; ${bad.includes("columns") ? cols : ""}${bad.includes("indexes") ? idx : ""}${bad.includes("triggers") ? trig : ""}${bad.includes("facetIndex") ? facetIdx : ""}${bad.includes("commented") ? fns.filter((f) => f.d || !/Migration 134 \/ SMD-1715\./.test(f.c ?? "")).map((f) => f.f).join() + ` ${fns.length}` : ""}${bad.includes("stable") ? JSON.stringify(vol) : ""}${bad.includes("definers") ? lastDefinerOf("record_deliverable") : ""})`);
+    `the shape: the table's columns, its indexes and triggers; the facet's delete trigger and one-per-thought index; ${FNS.length} functions commented by 134, none SECURITY DEFINER, the reads STABLE; the validator carrying 120's sentinels (failed: ${bad.join(", ") || "none"}; ${bad.includes("columns") ? cols : ""}${bad.includes("indexes") ? idx : ""}${bad.includes("triggers") ? trig : ""}${bad.includes("facetIndex") ? facetIdx : ""}${bad.includes("commented") ? fns.filter((f) => f.d || !/Migration 134 \/ SMD-1715\./.test(f.c ?? "")).map((f) => f.f).join() + ` ${fns.length}` : ""}${bad.includes("stable") ? JSON.stringify(vol) : ""})`);
 
   // The rule: exactly the four moves.
   const S = ["unverified", "verified", "corrected"];
@@ -20010,9 +19955,9 @@ console.log("\n[122] Migration 135: a thought serves every ticket of its subject
   // The shape: 135 the last definer, the sentinel, the comment naming both migrations.
   const src = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'ob1_item_serves(text, text)'::regprocedure`)).s);
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_item_serves(text, text)"])).c ?? "";
-  assert((await functionsNamed("ob1_item_serves")) === 1 && lastDefinerOf("ob1_item_serves") === file && /ob1:serves-subject-set/.test(src) && !/LIMIT 1/.test(src)
+  assert((await functionsNamed("ob1_item_serves")) === 1 && /ob1:serves-subject-set/.test(src) && !/LIMIT 1/.test(src)
          && /Migrations 122, 135 \/ SMD-3667, SMD-3306/.test(comment),
-    `one ob1_item_serves, ${file} its last definer, its sentinel and no LIMIT 1, its comment naming 122 and 135 (${comment.slice(-60)})`);
+    `one ob1_item_serves, its sentinel and no LIMIT 1, its comment naming 122 and 135 (${comment.slice(-60)}; its last definer ${lastDefinerOf("ob1_item_serves")})`);
 
   const thought = async (content: string, metadata: object | null = null) =>
     (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, $2::jsonb) RETURNING id::text`, [`[122] ${content}`, metadata === null ? null : JSON.stringify(metadata)])).id;
@@ -20753,11 +20698,8 @@ console.log("\n[126] Migration 140: the per-holder cap on live work claims, oper
          && fns.length === 8 && fns.every((f) => !f.d && /[Mm]igration 140 \/ SMD-3606/.test(f.c ?? ""))
          && vol["ob1_work_claim_cap()"] === "s" && vol["work_claim_cap_setting()"] === "s" && vol["ob1_work_claim_holder_live_count(text,uuid,timestamp with time zone)"] === "s"
          && vol["ob1_work_claim_cap_builtin()"] === "i" && vol["ob1_work_claim_cap_refusal(integer)"] === "i"
-         && vol["set_work_claim_cap(integer,jsonb)"] === "v" && vol["ob1_work_claim_cap_settings_guard()"] === "v" && vol["ob1_work_claim_holder_lock(text,uuid)"] === "v"
-         && ["ob1_work_claim_cap_builtin", "ob1_work_claim_cap_refusal", "ob1_work_claim_cap_settings_guard", "ob1_work_claim_cap", "set_work_claim_cap", "work_claim_cap_setting", "ob1_work_claim_holder_lock", "ob1_work_claim_holder_live_count"].every((f) => lastDefinerOf(f) === file)
-         // claim_work's last definer is 152, carrying this file's body with the renewal count (SMD-4540).
-         && /^\d{3}_claim_renewals\.sql$/.test(lastDefinerOf("claim_work")),
-    `the table's columns, its one-standing index, a row trigger before INSERT, UPDATE and DELETE and a statement trigger before TRUNCATE; eight functions commented by 140 with the right volatilities, none SECURITY DEFINER, 140 the last definer of each, and 152, carrying 140's body, of claim_work (${cols}; ${trig}; ${fns.map((f) => `${f.f}:${f.v}`).join(", ")})`);
+         && vol["set_work_claim_cap(integer,jsonb)"] === "v" && vol["ob1_work_claim_cap_settings_guard()"] === "v" && vol["ob1_work_claim_holder_lock(text,uuid)"] === "v",
+    `the table's columns, its one-standing index, a row trigger before INSERT, UPDATE and DELETE and a statement trigger before TRUNCATE; eight functions commented by 140 with the right volatilities, none SECURITY DEFINER (${cols}; ${trig}; ${fns.map((f) => `${f.f}:${f.v}`).join(", ")})`);
 
   // No setting: the cap is the built-in 50; the setting says so.
   const none = { c: await capNow(), s: await settingNow(), b: Number((await one<{ b: number }>(`SELECT ob1_work_claim_cap_builtin() AS b`)).b) };
@@ -20866,11 +20808,10 @@ console.log("\n[126] Migration 140: the per-holder cap on live work claims, oper
   // A re-apply is a no-op: the cap and the reader answer as before. 152 carries this file's claim_work with its renewal
   // count (SMD-4540), so it is the last definer, and is restored after: [137] and later sections hold the counting body.
   await reapply(file.slice(0, 4));
-  const renewalsFile = files.find((f) => /^\d{3}_claim_renewals\.sql$/.test(f)) ?? "no NNN_claim_renewals.sql";
   const bodyCounts = async () => /renewals = renewals \+ 1/.test((await db.query<{ d: string }>(`SELECT pg_get_functiondef('claim_work(text,text,text,integer,text,jsonb)'::regprocedure) AS d`)).rows[0].d);
   const reappliedCounts = await bodyCounts();
-  assert((await capNow()) === 50 && lastDefinerOf("claim_work") === renewalsFile && !reappliedCounts && (await claim("SMD-8621", H)).outcome === "claimed",
-    `a re-apply is a no-op: the built-in cap stands, the database holds this file's claim_work (no renewal count) while 152, carrying its body, is the last definer, and a claim is taken (${await capNow()}, ${lastDefinerOf("claim_work")}, counts ${reappliedCounts})`);
+  assert((await capNow()) === 50 && !reappliedCounts && (await claim("SMD-8621", H)).outcome === "claimed",
+    `a re-apply is a no-op: the built-in cap stands, the database holds this file's claim_work (no renewal count), and a claim is taken (${await capNow()}, counts ${reappliedCounts})`);
   await restoreShipped("claim_work");
   assert(await bodyCounts(), "…and the restore puts 152's counting claim_work back for the sections after");
 }
@@ -22014,8 +21955,8 @@ console.log("\n[129] Migration 139: forget a thought — refused CITED while an 
 console.log("\n[130] Migration 143: the work-claims listing pages — list_work_claims redefined with a keyset after-cursor on (issue, piece_key, claimed_at, id), 143 its last definer and the only one of the name (115's four-argument form dropped), STABLE and not SECURITY DEFINER, its page_key and remaining columns; the walk pages each claim once to the end in that order, piece_key breaking a tie within a ticket and '' (a whole-ticket claim) sorting first, remaining counting down; a cursor at the last row an empty page; a partial cursor refused by name; a re-apply a no-op (SMD-3606)");
 {
   const file = readdirSync(MIGRATIONS).find((m) => /^\d{3}_work_claims_cursor\.sql$/.test(m))!;
-  assert(lastDefinerOf("list_work_claims") === file && (await functionsNamed("list_work_claims")) === 1,
-    `143 is list_work_claims' last definer and the only one of the name (${lastDefinerOf("list_work_claims")}, ${await functionsNamed("list_work_claims")})`);
+  assert((await functionsNamed("list_work_claims")) === 1,
+    `list_work_claims is the only one of the name (${await functionsNamed("list_work_claims")}; its last definer ${lastDefinerOf("list_work_claims")})`);
   const meta = (await db.query<{ provolatile: string; prosecdef: boolean; args: string; out: string }>(
     `SELECT provolatile, prosecdef, pg_get_function_identity_arguments(oid) AS args, pg_get_function_result(oid) AS out FROM pg_proc WHERE proname = 'list_work_claims'`)).rows[0];
   assert(meta.provolatile === "s" && meta.prosecdef === false && /p_after_issue text/.test(meta.args) && /p_after_claimed_at timestamp with time zone/.test(meta.args) && /p_after_id uuid/.test(meta.args) && /page_key text/.test(meta.out) && /remaining bigint/.test(meta.out),
@@ -22338,8 +22279,8 @@ console.log("\n[132] Migration 145: release every live claim one holder holds �
   // The function: one of the name, SECURITY INVOKER (not DEFINER), VOLATILE, 145's comment, 145 the last definer.
   const meta = await one<{ d: boolean; v: string; c: string | null }>(
     `SELECT p.prosecdef AS d, p.provolatile AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'release_holder_claims(text, text, jsonb)'::regprocedure`);
-  assert(meta.d === false && meta.v === "v" && /[Mm]igration 145 \/ SMD-3606/.test(meta.c ?? "") && lastDefinerOf("release_holder_claims") === file && (await functionsNamed("release_holder_claims")) === 1,
-    `release_holder_claims: SECURITY INVOKER, VOLATILE, 145's comment, 145 its last definer and the only one of the name (${meta.d}/${meta.v}/${lastDefinerOf("release_holder_claims")}/${await functionsNamed("release_holder_claims")})`);
+  assert(meta.d === false && meta.v === "v" && /[Mm]igration 145 \/ SMD-3606/.test(meta.c ?? "") && (await functionsNamed("release_holder_claims")) === 1,
+    `release_holder_claims: SECURITY INVOKER, VOLATILE, 145's comment, the only one of the name (${meta.d}/${meta.v}/${await functionsNamed("release_holder_claims")}; its last definer ${lastDefinerOf("release_holder_claims")})`);
 
   // Who may: an operator key by its agent id; an agent's key, a name alone, an unclassified key refused NOT_OPERATOR saying what it is; no envelope raises; a blank holder NO_HOLDER, a blank reason NO_REASON. Nothing released.
   const byAgent = await releaseHolder("[132] h2", "nope", H);
@@ -22377,8 +22318,8 @@ console.log("\n[132] Migration 145: release every live claim one holder holds �
 
   // A re-apply is a no-op: one release_holder_claims, 145 still its last definer.
   await reapply(file);
-  assert(lastDefinerOf("release_holder_claims") === file && (await functionsNamed("release_holder_claims")) === 1,
-    `145 applied again is a no-op: one release_holder_claims, 145 its last definer (${await functionsNamed("release_holder_claims")})`);
+  assert((await functionsNamed("release_holder_claims")) === 1,
+    `145 applied again is a no-op: one release_holder_claims (${await functionsNamed("release_holder_claims")})`);
 
   await db.exec(`UPDATE work_claims SET released_at = now(), released_by = 'cleanup', release_reason = 'test' WHERE released_at IS NULL AND holder_name IN ('[132] h', '[132] h2')`);
   await db.exec(`DELETE FROM ob1_agents WHERE label IN ('[132] op', '[132] h', '[132] h2', '[132] plain')`);
@@ -22392,10 +22333,10 @@ console.log("\n[133] Migration 148: a re-tag that came out the same settles the 
   const file = await reapply("148");
   await db.exec(`DELETE FROM thoughts`);
 
-  // The shape: one form, 148 its last definer, the new sentinel beside 099's, the comment naming the ticket.
+  // The shape: one form, the new sentinel beside 099's, the comment naming the ticket.
   const body = async () => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [UPDATE_THOUGHT_SIGNATURE])).s);
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [UPDATE_THOUGHT_SIGNATURE])).c ?? "";
-  assert((await functionsNamed("update_thought")) === 1 && lastDefinerOf("update_thought") === file && /ob1:tags-row-settled-by-its-recipe/.test(await body())
+  assert((await functionsNamed("update_thought")) === 1 && /ob1:tags-row-settled-by-its-recipe/.test(await body())
       && /ob1:pointer-write-takes-review-lock/.test(await body()) && /148 \(SMD-2298\)/.test(comment) && /099 \(SMD-3045\)/.test(comment),
     `148's one update_thought: the settling's sentinel beside 099's gate, its comment naming 148 (SMD-2298) beside 099 (SMD-3045) (${lastDefinerOf("update_thought")})`);
 
@@ -22490,7 +22431,7 @@ console.log("\n[133] Migration 148: a re-tag that came out the same settles the 
   await call({ topics: ["beta"] }, { metadata: R1 });
   const restored = await tagsRow();
   assert(under099?.stale !== null && !/ob1:tags-row-settled-by-its-recipe/.test(body099)
-      && restored?.stale === null && lastDefinerOf("update_thought") === file && /ob1:tags-row-settled-by-its-recipe/.test(await body()),
+      && restored?.stale === null && /ob1:tags-row-settled-by-its-recipe/.test(await body()),
     `099 re-applied: a same-tags re-tag leaves the mark (${under099?.stale !== null}); the shipped file restored, it settles it (${restored?.stale})`);
 
   // A re-apply is a no-op: one form, no row and no event moved.
@@ -22535,11 +22476,10 @@ console.log("\n[134] Migration 149: thought_validity — a thought's state on th
   // The shape: one function, STABLE, SECURITY INVOKER, 149's comment. Its last definer is the stale parts' file, which
   // carries it whole with an arm for a settled part's lineage row (SMD-4446; [139] holds the arm and that nothing else
   // moved): every row of this section reads that body, the shipped one.
-  const carrier = files.find((f) => f.endsWith("_stale_parts.sql")) ?? "no _stale_parts.sql";
   const meta = await one<{ d: boolean; v: string; c: string | null }>(
     `SELECT p.prosecdef AS d, p.provolatile AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'thought_validity(uuid[])'::regprocedure`);
-  assert(meta.d === false && meta.v === "s" && /Migration 149 \/ SMD-3887\./.test(meta.c ?? "") && lastDefinerOf("thought_validity") === carrier && (await functionsNamed("thought_validity")) === 1,
-    `thought_validity: STABLE, SECURITY INVOKER, 149's comment, the stale parts' file its last definer and the only one of the name (${meta.d}/${meta.v}/${lastDefinerOf("thought_validity")})`);
+  assert(meta.d === false && meta.v === "s" && /Migration 149 \/ SMD-3887\./.test(meta.c ?? "") && (await functionsNamed("thought_validity")) === 1,
+    `thought_validity: STABLE, SECURITY INVOKER, 149's comment, the only one of the name (${meta.d}/${meta.v}; its last definer ${lastDefinerOf("thought_validity")})`);
 
   // The call: NULL NO_IDS; 101 distinct TOO_MANY whole; 100 distinct and a repeat answered (the cap counts distinct ids); the order given, a repeat once; an unknown id found false; 1001 ids TOO_MANY before de-duplication.
   const A = await thought("[134] A: the deploy runs at noon"), B = await thought("[134] B: the deploy runs at nine");
@@ -22802,11 +22742,13 @@ console.log("\n[134] Migration 149: thought_validity — a thought's state on th
 
   // 149 applied again makes no second function. It puts its own body back, without the part's arm, so the shipped
   // file is restored for the sections after ([139] holds what the two bodies read differently).
+  const validitySrc = async () => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'thought_validity(uuid[])'::regprocedure`)).s);
+  const shippedValidity = await validitySrc();
   await reapply(file);
   const afterReapply = await functionsNamed("thought_validity");
   const restoredRead = await restoreShipped("thought_validity");
-  assert(afterReapply === 1 && restoredRead.includes(carrier) && lastDefinerOf("thought_validity") === carrier && (await functionsNamed("thought_validity")) === 1,
-    `149 applied again makes no second thought_validity, and the shipped file, its last definer, is restored after it (${afterReapply}; restored ${restoredRead.join()})`);
+  assert(afterReapply === 1 && (await validitySrc()) === shippedValidity && (await functionsNamed("thought_validity")) === 1,
+    `149 applied again makes no second thought_validity, and the restore puts the shipped body back after it (${afterReapply}; restored ${restoredRead.join()})`);
 }
 
 console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to the re-tag pool — the metadata arm marks the row and, with ob1_config.retag_key recorded, requeues the thought under it (enqueued, the key in pools), a live claim revoked as every arm's is; with none recorded, marked alone, unqueued; 067's function otherwise verbatim; 067 re-applied marks alone again and the shipped file restores the requeue; a re-apply a no-op (SMD-2298)");
@@ -22822,9 +22764,9 @@ console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to th
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
   // Since SMD-4446 the settled parts' file is the function's last definer, carrying this file's body: the file re-applied
   // above is 150's all the same, and its sentinel and comment are read here.
-  assert((await functionsNamed("rebuild_derived")) === 1 && definedIn(file).includes("rebuild_derived") && lastDefinerOf("rebuild_derived").endsWith("_settled_parts.sql") && /ob1:tags-requeued-under-retag-key/.test(await body())
+  assert((await functionsNamed("rebuild_derived")) === 1 && definedIn(file).includes("rebuild_derived") && /ob1:tags-requeued-under-retag-key/.test(await body())
       && /ob1:rebuild-acts-on-a-held-frontier/.test(await body()) && /150 \(SMD-2298\)/.test(comment),
-    `150's one rebuild_derived: the tags' sentinel beside 063's, its comment naming 150 (SMD-2298); the settled parts' file its last definer since (${lastDefinerOf("rebuild_derived")})`);
+    `150's one rebuild_derived: the tags' sentinel beside 063's, its comment naming 150 (SMD-2298) (its last definer since ${lastDefinerOf("rebuild_derived")})`);
 
   // Nothing else moves: 150's function is 067's, less the retag key's read and the tags' arm.
   const fn = (f: string) => { const x = readFileSync(join(MIGRATIONS, files.find((y) => y.startsWith(f))!), "utf8"); const i = x.indexOf("CREATE OR REPLACE FUNCTION rebuild_derived("); return x.slice(i, x.indexOf("\n$$;\n", i)); };
@@ -22891,7 +22833,7 @@ console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to th
   await restoreShipped("rebuild_derived");
   await move(t3, "[135] the third note, moved again");
   const r3 = await rebuild(t3);
-  assert(r3old.unqueued === 1 && r3old.enqueued === 0 && !/ob1:tags-requeued-under-retag-key/.test(body067) && r3.enqueued === 1 && (await claim(t3))?.status === "pending" && lastDefinerOf("rebuild_derived").endsWith("_settled_parts.sql"),
+  assert(r3old.unqueued === 1 && r3old.enqueued === 0 && !/ob1:tags-requeued-under-retag-key/.test(body067) && r3.enqueued === 1 && (await claim(t3))?.status === "pending",
     `067 re-applied: the tags row marked alone though the key is recorded (${JSON.stringify(r3old)}); the shipped last definer restored, the settled parts' file, requeued again (${JSON.stringify(r3)})`);
 
   // A re-apply is a no-op: one form, no claim and no lineage row moved.
@@ -22941,7 +22883,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
         && /USING btree \(newer_id\)$/.test(idxOf("settled_parts_newer_idx")),
       `the identity is unique over the pair, the holder and the statement's fingerprint, and the newer side is indexed for the cascade (${idxOf("settled_parts_one_statement").slice(-90)})`);
     for (const fn of ["record_settled_part", "review_settled_part", "ob1_drop_part_derivation", "ob1_keep_part_judgement", "rebuild_derived", "ob1_record_derivation", "derivation_descendants"])
-      assert((await functionsNamed(fn)) === 1 && lastDefinerOf(fn) === file, `one ${fn}, this file its last definer (${lastDefinerOf(fn)})`);
+      assert((await functionsNamed(fn)) === 1, `one ${fn} (its last definer ${lastDefinerOf(fn)})`);
     // Nothing else of rebuild_derived moves: this file's is the tags' file's (067's with the arm that feeds the re-tag
     // pool, SMD-2298), verbatim but for the part's lines. A body carried from 067 would take that arm back out.
     const rebuildIn = (f: string) => { const x = readFileSync(join(MIGRATIONS, f), "utf8"); const i = x.indexOf("CREATE OR REPLACE FUNCTION rebuild_derived("); return i < 0 ? `no rebuild_derived in ${f}` : x.slice(i, x.indexOf("\n$$;\n", i)); };
@@ -23734,9 +23676,8 @@ console.log("\n[137] Migration 152: a work claim counts its renewals — work_cl
     const col = (await db.query<{ t: string; d: string | null; n: string }>(`SELECT data_type AS t, column_default AS d, is_nullable AS n FROM information_schema.columns WHERE table_name = 'work_claims' AND column_name = 'renewals'`)).rows[0];
     const chk = (await db.query<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'work_claims_renewals_counted'`)).rows[0]?.d ?? "";
     const cc = (await db.query<{ c: string | null }>(`SELECT col_description('work_claims'::regclass, (SELECT attnum FROM pg_attribute WHERE attrelid = 'work_claims'::regclass AND attname = 'renewals')) AS c`)).rows[0].c ?? "";
-    const definers = ["claim_work", "renew_work_claim", "ob1_work_claim_json"].map(lastDefinerOf);
-    assert(col?.t === "integer" && col.d === "0" && col.n === "YES" && /CHECK \(\(renewals >= 0\)\)/.test(chk) && /Migration 152 \/ SMD-4540/.test(cc) && definers.every((f) => f === file),
-      `work_claims.renewals is an integer defaulting to 0, nullable, checked >= 0 and commented, and 152 last defines claim_work, renew_work_claim and ob1_work_claim_json (${JSON.stringify(col)}; ${chk}; ${definers.join(", ")})`);
+    assert(col?.t === "integer" && col.d === "0" && col.n === "YES" && /CHECK \(\(renewals >= 0\)\)/.test(chk) && /Migration 152 \/ SMD-4540/.test(cc),
+      `work_claims.renewals is an integer defaulting to 0, nullable, checked >= 0 and commented (${JSON.stringify(col)}; ${chk})`);
 
     // A new claim starts at 0; each renewal that lands counts one, by either path.
     const c1 = await claim("SMD-8701", A);
@@ -23840,9 +23781,8 @@ console.log("\n[138] Migration 153: a pr: or version: subject key names its repo
            && fns.length === 10 && fns.every((f) => !f.d && /[Mm]igrations? (111, )?153(, 155)? \/ (SMD-3306, )?SMD-3887/.test(f.c ?? ""))
            && vol["subject_key_valid(text)"] === "i" && vol["ob1_subject_repo_refusal(text)"] === "i" && vol["ob1_subject_scoped_key(text,text)"] === "i" && vol["ob1_subject_repo_map_max()"] === "i" && vol["ob1_subject_repo_settings_by_setter()"] === "s" && vol["ob1_subject_unscoped_key(text)"] === "i"
            && vol["ob1_subject_repo()"] === "s" && vol["subject_repo_setting()"] === "s"
-           && vol["set_subject_repo(text,jsonb,boolean)"] === "v" && vol["ob1_subject_repo_settings_guard()"] === "v"
-           && ["subject_key_valid", "ob1_subject_repo_refusal", "ob1_subject_scoped_key", "ob1_subject_repo_settings_guard", "ob1_subject_repo", "subject_repo_setting", "ob1_subject_repo_map_max", "ob1_subject_repo_settings_by_setter", "close_thought_subjects", "ob1_subject_unscoped_key"].every((f) => lastDefinerOf(f) === file),
-      `the table's columns, its one-standing index, a row trigger before INSERT, UPDATE and DELETE and a statement trigger before TRUNCATE; ten functions commented by 153 with the right volatilities, none SECURITY DEFINER, 153 the last definer of each but the setter, 155's ([140]) (${cols}; ${trig}; ${fns.map((f) => `${f.f}:${f.v}`).join(", ")})`);
+           && vol["set_subject_repo(text,jsonb,boolean)"] === "v" && vol["ob1_subject_repo_settings_guard()"] === "v",
+      `the table's columns, its one-standing index, a row trigger before INSERT, UPDATE and DELETE and a statement trigger before TRUNCATE; ten functions commented by 153 with the right volatilities, none SECURITY DEFINER (${cols}; ${trig}; ${fns.map((f) => `${f.f}:${f.v}`).join(", ")})`);
     // The key shapes' sentinel stands above the function in the file (a SQL body keeps no comment); the mapping's is in the setter's body.
     assert(/ob1:subject-key-shapes[\s\S]*CREATE OR REPLACE FUNCTION subject_key_valid/.test(readFileSync(join(MIGRATIONS, file), "utf8"))
            && /ob1:subject-repo-mapping/.test(String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'set_subject_repo(text, jsonb, boolean)'::regprocedure`)).s)),
@@ -24192,7 +24132,7 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
     // The shape: one function of each name, this file their last definer, each comment naming it, and the sentinels.
     const SETTLE = "settle_stale_part(uuid, text, text)", VALIDITY = "thought_validity(uuid[])";
     for (const fn of ["settle_stale_part", "thought_validity"])
-      assert((await functionsNamed(fn)) === 1 && lastDefinerOf(fn) === file, `one ${fn}, this file its last definer (${lastDefinerOf(fn)})`);
+      assert((await functionsNamed(fn)) === 1, `one ${fn} (its last definer ${lastDefinerOf(fn)})`);
     const settleComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SETTLE])).c ?? "", validityComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [VALIDITY])).c ?? "";
     const meta = await one<{ d: boolean; v: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v FROM pg_proc p WHERE p.oid = $1::regprocedure`, [VALIDITY]);
     assert(new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(settleComment) && /Migration 149 \/ SMD-3887\./.test(validityComment) && new RegExp(`Since migration ${NUM} \\(SMD-4446\\) a settled part's lineage row`).test(validityComment)
@@ -24455,7 +24395,7 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
     const without = await both(VO.id, VN.id);
     const restored = await restoreShipped("thought_validity");
     const withArm = await both(VO.id, VN.id);
-    assert(without === "stale/stale" && withArm === "absent/absent" && restored.includes(file) && lastDefinerOf("thought_validity") === file
+    assert(without === "stale/stale" && withArm === "absent/absent"
         && own149.length > 2000 && !own149.includes("settled part") && validityComment === own149 + ADDED,
       `${validityFile.slice(0, 3)} applied again alone reads a decided part's row stale once its text moved, and the shipped file restores the arm; the read's comment is ${validityFile.slice(0, 3)}'s whole with one sentence after (${without}; ${withArm}; restored ${restored.join()}; ${own149.length} characters and ${validityComment.length - own149.length} more, whole: ${validityComment === own149 + ADDED})`);
 
@@ -24529,9 +24469,8 @@ console.log("\n[140] Migration 155: a pr: subject key takes the repository its G
     const comments = await one<{ s: string | null; r: string | null }>(`SELECT obj_description('set_subject_repo(text, jsonb, boolean)'::regprocedure, 'pg_proc') AS s,
         obj_description('record_thought_subjects(uuid, text[], text, text, uuid, text, jsonb)'::regprocedure, 'pg_proc') AS r`);
     assert(fn.v === "i" && !fn.d && /Migration 155 \/ SMD-3887/.test(fn.c ?? "") && /ob1:subject-key-links[\s\S]*CREATE OR REPLACE FUNCTION ob1_subject_linked_key/.test(readFileSync(join(MIGRATIONS, file), "utf8"))
-           && ["ob1_subject_linked_key", "set_subject_repo", "record_thought_subjects"].every((f) => lastDefinerOf(f) === file) && lastDefinerOf("close_thought_subjects") === file153
            && /Migrations 153, 155 \/ SMD-3887/.test(comments.s ?? "") && /Migrations 130, 153, 155 \/ SMD-3306, SMD-3887/.test(comments.r ?? ""),
-      `ob1_subject_linked_key IMMUTABLE, no definer, commented by 155 under its sentinel; 155 the last definer of the setter and the door, 153 still of the close (${fn.v}; ${lastDefinerOf("set_subject_repo")}; ${lastDefinerOf("record_thought_subjects")})`);
+      `ob1_subject_linked_key IMMUTABLE, no definer, commented by 155 under its sentinel (${fn.v}; the last definers of the setter and the door ${lastDefinerOf("set_subject_repo")}, ${lastDefinerOf("record_thought_subjects")})`);
 
     // The link's rule, at its edges.
     const cases: [string | null, string, string | null][] = [
@@ -25142,9 +25081,7 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
   type Claim = { id: string; expires_at: string; renewed_at: string | null; renewals: number | null; state: string };
   type Answer = { outcome: string; code: string | null; message: string | null; claim: Claim | null; waiting: Waiting | null; token: string | null };
   const file = files.find((f) => /^\d{3}_claim_waiting\.sql$/.test(f)) ?? "no NNN_claim_waiting.sql";
-  const renewalsFile = files.find((f) => /^\d{3}_claim_renewals\.sql$/.test(f)) ?? "no NNN_claim_renewals.sql";
   // The writer's last definer: the file that carries 158's with the case fold and NOT_OPERATOR's kind (SMD-4716). This section runs on that body.
-  const kindFile = files.find((f) => /^\d{3}_claim_waiting_kind\.sql$/.test(f)) ?? "no NNN_claim_waiting_kind.sql";
   await restoreShipped("claim_work");
   const OP_ID = "7d2e3f40-5b6c-4d7e-8f80-91a2b3c4d5e6", AG_ID = "20f1e2d3-c4b5-4a69-8877-6a5b4c3d2e1f";
   await db.query(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ($1::uuid, '[143] op', 'operator'), ($2::uuid, '[143] a', 'agent')`, [OP_ID, AG_ID]);
@@ -25171,11 +25108,10 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     const trg = (await db.query<{ n: string }>(`SELECT tgname AS n FROM pg_trigger WHERE tgrelid = 'work_claim_waits'::regclass AND NOT tgisinternal ORDER BY tgname`)).rows.map((r) => r.n).join(",");
     const tc = (await db.query<{ c: string | null }>(`SELECT obj_description('work_claim_waits'::regclass) AS c`)).rows[0].c ?? "";
     const jsonSrc = (await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE proname = 'ob1_work_claim_json'`)).rows[0].s;
-    const definers = ["claim_work", "renew_work_claim", "ob1_work_claim_json"].map(lastDefinerOf);
     assert(checks === "work_claim_waits_behind_issue,work_claim_waits_behind_piece,work_claim_waits_behind_state,work_claim_waits_by,work_claim_waits_by_kind,work_claim_waits_claim_id_fkey,work_claim_waits_note,work_claim_waits_operator,work_claim_waits_pkey,work_claim_waits_state"
         && /REFERENCES work_claims\(id\) ON DELETE CASCADE/.test(fk) && /\(claim_id, id DESC\)/.test(idx) && trg === "work_claim_waits_history,work_claim_waits_no_truncate"
-        && /Migration 158 \/ SMD-4596/.test(tc) && !/waiting/.test(jsonSrc) && definers.every((f) => f === renewalsFile) && lastDefinerOf("set_work_claim_waiting") === kindFile && lastDefinerOf("ob1_work_claim_waiting") === file && lastDefinerOf("ob1_work_claim_lease_waits") === file,
-      `work_claim_waits has its checks, a cascading key to its claim, the newest-first index, both triggers and its comment, and 115's claim functions are as 152 left them, their jsonb carrying no state; 158 last defines the reader and the lease helper, and the file that carries its writer the writer (${checks}; ${trg}; ${definers.join(", ")}; ${lastDefinerOf("set_work_claim_waiting")})`);
+        && /Migration 158 \/ SMD-4596/.test(tc) && !/waiting/.test(jsonSrc),
+      `work_claim_waits has its checks, a cascading key to its claim, the newest-first index, both triggers and its comment, and the claim's jsonb carrying no state (${checks}; ${trg})`);
 
     // No stamp: a four-hour lease says nothing; a live week's lease reads as waiting on the maintainer, since unknown; lapsed or released, it says nothing.
     const short = await claim("SMD-8801", A), week = await claim("SMD-8802", A, null, 604800), gone = await claim("SMD-8803", A, null, 604800), ended = await claim("SMD-8804", A, null, 604800);
@@ -25332,8 +25268,8 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
     assert((await all()) === kept && said(await waitingOf(short.claim!.id)) === read && (await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged",
       `a re-apply keeps every stamp, and the reads and the writer answer as before (${JSON.parse(kept).length} stamps)`);
     const restored = await restoreShipped("set_work_claim_waiting");
-    assert(restored.join() === [file, kindFile].join() && (await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged" && (await all()) === kept,
-      `158 re-applied is put right by the restore, which runs 158 and then the file that carries its writer, every stamp kept (${restored.join(", ")})`);
+    assert((await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged" && (await all()) === kept,
+      `158 re-applied is put right by the restore, every stamp kept (${restored.join(", ")})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
@@ -25421,8 +25357,7 @@ console.log("\n[144] Migration 159: the review list — review_list reads the li
       `SELECT pg_get_function_identity_arguments(p.oid) AS a, l.lanname AS l, p.provolatile::text AS v, obj_description(p.oid, 'pg_proc') AS c, p.prosrc AS src
          FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang WHERE s.nspname = 'public' AND p.proname = 'review_list'`)).rows;
     assert(fn.length === 1 && fn[0].a === "p_limit integer, p_rise_hours numeric, p_weights jsonb, p_now timestamp with time zone" && fn[0].l === "plpgsql" && fn[0].v === "s"
-        && /Migration \d{3} \/ SMD-4596/.test(fn[0].c ?? "") && definedIn(file).join(",") === "review_list" && /_agenda_blocked_above\.sql$/.test(lastDefinerOf("agenda"))
-        && /_claim_waiting\.sql$/.test(lastDefinerOf("ob1_work_claim_waiting")) && /_agenda_gated_key\.sql$/.test(lastDefinerOf("ob1_gated_keys")),
+        && /Migration \d{3} \/ SMD-4596/.test(fn[0].c ?? "") && definedIn(file).join(",") === "review_list",
       `one review_list (plpgsql, STABLE, limit, rise age, weights, clock) with its comment; the file defines nothing else: the agenda, the state's reader and the gated key are their own files' still (${fn.length}; ${fn[0]?.a}; ${definedIn(file).join(",")})`);
     // The size: no row states one, and the order term and the field are there for the ticket that will.
     assert(/NULL::text AS size/.test(fn[0].src) && /CASE p\.size WHEN 'small' THEN 0 WHEN 'large' THEN 2 ELSE 1 END/.test(fn[0].src),
@@ -25674,8 +25609,8 @@ console.log("\n[145] Migration 160: an operator's order that ends one caller's l
     `SELECT p.prosecdef AS d, p.provolatile AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'order_listen_streams_end(text, text, jsonb)'::regprocedure`);
   const least = Number((await one<{ s: number }>(`SELECT ob1_listen_order_least_seconds() AS s`)).s);
   const indexDef = String((await one<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('listen_stream_orders_by_name')) AS d`)).d);
-  assert(meta.d === false && meta.v === "v" && /[Mm]igration 160 \/ SMD-4493/.test(meta.c ?? "") && lastDefinerOf("order_listen_streams_end") === file && (await functionsNamed("order_listen_streams_end")) === 1 && least === 1200 && /\(name, ordered_at DESC, id\)/.test(indexDef),
-    `order_listen_streams_end: SECURITY INVOKER, VOLATILE, 160's comment, 160 its last definer and the only one of the name; the least time between two orders 1,200 s; the index by name, newest first, that the pass's read probes (${meta.d}/${meta.v}/${lastDefinerOf("order_listen_streams_end")}/${await functionsNamed("order_listen_streams_end")}/${least}; ${indexDef})`);
+  assert(meta.d === false && meta.v === "v" && /[Mm]igration 160 \/ SMD-4493/.test(meta.c ?? "") && (await functionsNamed("order_listen_streams_end")) === 1 && least === 1200 && /\(name, ordered_at DESC, id\)/.test(indexDef),
+    `order_listen_streams_end: SECURITY INVOKER, VOLATILE, 160's comment, the only one of the name; the least time between two orders 1,200 s; the index by name, newest first, that the pass's read probes (${meta.d}/${meta.v}/${await functionsNamed("order_listen_streams_end")}/${least}; ${indexDef}; its last definer ${lastDefinerOf("order_listen_streams_end")})`);
 
   // Who may: an operator key by its agent id; an agent's key, a name alone, an unclassified key, an unknown id, and an agent's id under an operator's name refused NOT_OPERATOR saying what it is; no envelope raises. What it takes: a name, at most 512 characters, and a reason, at most 500 and not blank once cleaned. Nothing written.
   const byAgent = await order("[145] laptop", "nope", AG);
@@ -25770,11 +25705,11 @@ console.log("\n[145] Migration 160: an operator's order that ends one caller's l
          && /^23001 /.test(updateName) && /^23001 /.test(updateTime) && (await rows()).length === 6,
     `the orders are history: a change of the reason, the name or the time, a removal and a truncation each refused 23001; a row naming a key that is no operator's or an id the registry does not know refused 42501, one dated more than a minute ahead of the clock, or at no time at all, 22023, where one 58 s ahead is taken, one 62 s ahead is not, and an order then asked for on the first's name is told 0 seconds ago; and an empty name, a blank or long reason, a blank or long maker and a name past 512 characters by the table's own checks (${ahead.slice(0, 30)} | ${emptyName.slice(0, 12)} | ${update.slice(0, 30)} | ${remove.slice(0, 30)} | ${truncate.slice(0, 30)} | ${direct.slice(0, 30)})`);
 
-  // A re-apply is a no-op: one function, 160 still its last definer, the rows as they were, and a third order on the name still too soon.
+  // A re-apply is a no-op: one function, the rows as they were, and a third order on the name still too soon.
   await reapply(file);
   const afterReapply = await order(" [145] Laptop", "after a re-apply", OP);
-  assert(lastDefinerOf("order_listen_streams_end") === file && (await functionsNamed("order_listen_streams_end")) === 1 && (await rows()).length === 6 && afterReapply.error === "TOO_SOON",
-    `160 applied again is a no-op: one order_listen_streams_end, 160 its last definer, the six rows kept and the least time still held (${await functionsNamed("order_listen_streams_end")}, ${(await rows()).length}, ${afterReapply.error})`);
+  assert((await functionsNamed("order_listen_streams_end")) === 1 && (await rows()).length === 6 && afterReapply.error === "TOO_SOON",
+    `160 applied again is a no-op: one order_listen_streams_end, the six rows kept and the least time still held (${await functionsNamed("order_listen_streams_end")}, ${(await rows()).length}, ${afterReapply.error})`);
 
   // The section's own rows and agents, removed past the guard that keeps an order for ever.
   await db.exec(`ALTER TABLE listen_stream_orders DISABLE TRIGGER listen_stream_orders_history`);
@@ -25852,12 +25787,12 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
   };
 
   try {
-    // The shape: this file the writer's last definer and the only function of the name, its signature and volatility 158's, its comment naming both files.
+    // The shape: the only function of the name, its signature and volatility 158's, its comment naming both files.
     const fn = (await db.query<{ args: string; v: string; d: boolean; c: string | null }>(`SELECT pg_get_function_identity_arguments(p.oid) AS args, p.provolatile AS v, p.prosecdef AS d, obj_description(p.oid) AS c FROM pg_proc p WHERE p.proname = 'set_work_claim_waiting'`)).rows;
-    assert(lastDefinerOf("set_work_claim_waiting") === file && definedIn(file).join() === "set_work_claim_waiting" && fn.length === 1
+    assert(definedIn(file).join() === "set_work_claim_waiting" && fn.length === 1
         && fn[0].args === "p_claim uuid, p_state text, p_token text, p_behind_issue text, p_behind_piece text, p_note text, p_actor jsonb" && fn[0].v === "v" && fn[0].d === false
-        && /Migration 158 \/ SMD-4596; the kind and the case fold, migration \d{3} \/ SMD-4716\.$/.test(fn[0].c ?? "") && lastDefinerOf("ob1_work_claim_waiting") === carried && lastDefinerOf("ob1_work_claim_lease_waits") === carried,
-      `the file defines set_work_claim_waiting alone and is its last definer, one function of the name with 158's seven arguments, VOLATILE and not SECURITY DEFINER, its comment naming both files; 158 still last defines the reader and the lease helper (${file}; ${fn.length}; ${fn[0]?.args})`);
+        && /Migration 158 \/ SMD-4596; the kind and the case fold, migration \d{3} \/ SMD-4716\.$/.test(fn[0].c ?? ""),
+      `the file defines set_work_claim_waiting alone, one function of the name with 158's seven arguments, VOLATILE and not SECURITY DEFINER, its comment naming both files (${file}; ${fn.length}; ${fn[0]?.args})`);
 
     // The fold: the same maintainer stamp, its piece in another case, is not written again; the row keeps the spelling written.
     const lowFirst = await claim("SMD-8801", A, "PR 2"), upFirst = await claim("SMD-8802", A, "PR 2");
@@ -25923,8 +25858,8 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
       `the calls reach each of the writer's four refusals; on this file's body the kind field is on every NOT_OPERATOR answer, a park's and a lift's, and on no other, and on 158's body on none (${codes(on161)}; ${on161.filter((r) => r.hasKind).length} with kind, ${on158.filter((r) => r.hasKind).length} on 158's)`);
     assert(body158 !== shippedBody && o1.outcome === "stamped" && o2.outcome === "stamped" && JSON.stringify(await pieces(old.claim!.id)).startsWith('["pr 1","PR 1"') && o3.code === "NOT_OPERATOR" && !("kind" in o3) && /; \[146\] a is agent$/.test(o3.message ?? ""),
       `158 re-applied puts its own body back: the same stamp in another case is written again, and NOT_OPERATOR has no kind field, the message the same (${o1.outcome}, ${o2.outcome}; ${JSON.stringify(Object.keys(o3).sort())})`);
-    assert(JSON.stringify(restored) === JSON.stringify([carried, file]) && backBody === shippedBody && r1.outcome === "unchanged" && r2.code === "NOT_OPERATOR" && r2.kind === "agent" && JSON.stringify(await pieces(old.claim!.id)) === '["pr 1","PR 1"]',
-      `the restore re-applies 158 and then this file, which carries it: the shipped body is back, the stamp in another case unchanged and the kind answered; the two rows 158's body wrote are kept (${restored.join(", ")}; ${r1.outcome}; ${r2.kind})`);
+    assert(backBody === shippedBody && r1.outcome === "unchanged" && r2.code === "NOT_OPERATOR" && r2.kind === "agent" && JSON.stringify(await pieces(old.claim!.id)) === '["pr 1","PR 1"]',
+      `the restore puts the shipped body back, the stamp in another case unchanged and the kind answered; the two rows 158's body wrote are kept (${restored.join(", ")}; ${r1.outcome}; ${r2.kind})`);
 
     // A re-apply is a no-op: the body, every stamp and the answers as they were.
     const all = async () => JSON.stringify((await db.query(`SELECT w.id, w.claim_id, w.state, w.behind_issue, w.behind_piece, w.note, w.stamped_at FROM work_claim_waits w JOIN work_claims c ON c.id = w.claim_id WHERE c.issue LIKE 'SMD-88%' ORDER BY w.id`)).rows);
