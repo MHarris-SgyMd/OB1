@@ -6697,9 +6697,9 @@ if (want("10")) {
     const created: string[] = [];
     /**
      * One follower (two workers, unless `o` says) over `texts`, seeded in order before it starts, until each is finished,
-     * the follower ends, or `ms` pass; then stopped. Given `o.after`, once each is finished it polls on, for at most 10 s,
-     * until the lines hold `o.after` or the follower ends: a line the follower prints after the last claim settles,
-     * which a stop at once would cut (SMD-4551).
+     * the follower ends, or `ms` pass; then stopped. Given `o.after`, once each is finished it polls on before the stop,
+     * for at most 10 s, until the lines hold `o.after` or the follower ends; `o.after` checks for a line the follower
+     * prints after the last claim settles, which a stop at once would cut (SMD-4551).
      */
     const followOver = async (texts: string[], ms: number, o: { workers?: number; follow?: number; timeout?: number; limit?: number; after?: (lines: string[]) => boolean } = {}) => {
       const ids: string[] = [];
@@ -6760,7 +6760,7 @@ if (want("10")) {
         const innocentText = "Xavi migrated the grafana board, second in the pool.";
         // Failed at its third outage alone, the provider still down: the follower waits for it, not on into it (review
         // pass 3, mutant). It says so after the failed record, which settles the last claim when the innocent was
-        // extracted first: the run is stopped once the line is there, or 10 s on, not at once (SMD-4551).
+        // extracted first: the follower is stopped once the line is there, or 10 s on, not at once (SMD-4551).
         const failedLine = /provider error again with this thought alone in flight at 3 outages/;
         const waitedAfter = (lines: string[]) => {
           const at = lines.findIndex((l) => failedLine.test(l));
@@ -18756,7 +18756,7 @@ if (want("16")) {
         judgeCallOrder.length = 0;
         const poison: [string, string] = ["The paging roster names the crash-free owner, first.", "The paging roster names the crash-poison owner now, first."];
         const innocent: [string, string] = ["The backup roster names the weekly owner, first.", "The backup roster names the daily owner now, first."];
-        // The follower waits for the judge after the failure, said after the failed record: the run is stopped once
+        // The follower waits for the judge after the failure, and says so after the failed record: it is stopped once
         // the line is there, or 10 s on (review pass 3; SMD-4551, as [10]'s).
         const failedLine = /provider error again with this thought alone in flight at 3 outages/;
         const waitedAfter = (lines: string[]) => {
