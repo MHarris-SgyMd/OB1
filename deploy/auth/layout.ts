@@ -13,8 +13,10 @@
  * The static clients:
  * - `gui`, the operator GUI: a confidential client using authorization code
  *   with PKCE, for the stable tier's REST core;
- * - `mcp` (stable) and `mcp-<tier>`, each tier's MCP server: token exchange
- *   only, from its own tier's `/mcp` to its own tier's REST core;
+ * - `mcp` (stable) and `mcp-<tier>`, each tier's MCP server: at the token
+ *   endpoint, token exchange only, from its own tier's `/mcp` to its own
+ *   tier's REST core; its credentials also ask the admin listener which
+ *   grants are listed as ended (admin.ts);
  * - one service client per entry in OB1_AUTH_SERVICES: client credentials,
  *   for the named tiers' REST cores, with the named scopes.
  * Each one's secret is OB1_AUTH_SECRET_<ID> (secretName).
@@ -27,9 +29,12 @@
  * Its id is assigned by the server or is an https URL, so it cannot collide
  * with a static one.
  *
- * Dependency-free, so the proof of concept's verifier (evals/eval-auth.ts)
- * reads the same layout the server does.
+ * Dependency-free (the runtime's own `node:crypto` aside), so the proof of
+ * concept's verifier (evals/eval-auth.ts) reads the same layout the server
+ * does.
  */
+import { createHash } from "node:crypto";
+
 export const SCOPES = ["brain:read", "brain:write", "brain:capture"] as const;
 
 /**
@@ -116,6 +121,44 @@ export function refreshTtl(iiat: number | undefined, now: number): number {
   return Math.max(1, Math.min(REFRESH_IDLE_S, GRANT_TTL_S - spent));
 }
 
+/**
+ * The claim by which an access token for an MCP server names its grant
+ * (SMD-4493; decision 5 of docs/mcp-listen-streams.md), and its value: the
+ * SHA-256 of the grant's id, as base64url with no padding, 43 characters. A
+ * digest, so that neither the client nor the MCP server holds the id itself,
+ * which is the value the operator's page of grants revokes by (admin.ts).
+ * The id is the library's own, random, so its digest is not guessed back to
+ * it. The claim is for the MCP server, which is to end the listen streams of
+ * a grant that has ended: a token says which grant a stream is of by this
+ * alone, since one client id is many grants.
+ */
+export const GRANT_CLAIM = "ob1_grant";
+export const grantDigest = (grantId: string) => createHash("sha256").update(grantId).digest("base64url");
+/**
+ * The shape of that value, and nothing shorter, longer or padded: 43
+ * characters of base64url, the last carrying the digest's last four bits and
+ * so one of sixteen. It is what the admin listener's route takes as a digest
+ * (admin.ts). A grant's own id is 43 characters of the same alphabet, so the
+ * shape does not tell a digest from an id.
+ */
+export const GRANT_DIGEST = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+/**
+ * An access token's lifetime, in seconds: every resource's, and the most an
+ * exchanged token is given (server.ts). It is also how long after a client's
+ * sign-out its grant is listed as ended (store.ts): the token's `exp` is its
+ * issue plus this, and no token is issued after its grant's row is deleted,
+ * so at the listing no token of the grant is good.
+ */
+export const ACCESS_TTL_S = 600;
+
+/**
+ * How long an ended grant stays on the list of ended grants (store.ts;
+ * SMD-4493, decision 5 of docs/mcp-listen-streams.md): 30 days from its
+ * listing, a grant's whole life, so it is the grant's own setting.
+ */
+export const ENDED_LISTED_S = GRANT_TTL_S;
+
 export const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 export const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
@@ -167,6 +210,16 @@ export function layout(origin: string, tiers: TierName[], services: Record<strin
       if (!Object.hasOwn(clients, clientId)) return mcpResources;
       const p = clients[clientId];
       return p.kind === "exchange" ? [] : p.resources;
+    },
+    /**
+     * What an access token says of its grant (GRANT_CLAIM): a token for one
+     * of the MCP servers, issued under a grant, names it by its digest. A
+     * token for a REST core (the GUI's, a service's, an exchanged one) names
+     * none, and neither does a token with no grant.
+     */
+    grantClaim(audience: unknown, grantId: unknown): Record<string, string> | undefined {
+      if (typeof audience !== "string" || !mcpResources.includes(audience)) return undefined;
+      return typeof grantId === "string" && grantId ? { [GRANT_CLAIM]: grantDigest(grantId) } : undefined;
     },
     /** The four discovery paths the proxy routes to the server: RFC 8414 and OIDC under the issuer's path, and Claude Code's bare one. */
     discovery: [

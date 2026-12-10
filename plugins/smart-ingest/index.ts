@@ -434,7 +434,7 @@ const refusedBy = (name: string, r: { code: string; retryable: boolean }): Done 
   return failed(`${name} refused: ${r.code}`);
 };
 
-/** The thought's metadata: the job and item it came from, and what the caller called its source. At most five of capture's eight keys. */
+/** The thought's metadata: the job and item it came from, and what the caller called its source. Five of the 32 keys a capture takes. */
 const metadataOf = (job: Job, item: ItemRow) => ({
   smart_ingest_job: Number(job.job_id),
   smart_ingest_item: Number(item.id),

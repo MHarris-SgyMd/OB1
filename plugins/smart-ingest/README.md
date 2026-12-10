@@ -50,7 +50,7 @@ One call does all of its work before it answers. Extraction is one model call pe
 - **No `skip_classification`.** Every capture runs the core's metadata call.
 - **No entity-worker trigger.** The old server POSTed to `ENTITY_EXTRACTION_WORKER_URL` after a write. The brain's own passes extract entities from new thoughts.
 - **No `SMART_INGEST_*` variables.** A plugin reads no environment: the bounds are the old defaults, fixed (100,000 characters of text, 140 s of extraction). The old call cap (10,000) and chunk cap (10) are gone: the text's bound keeps an extraction to at most a dozen chunks.
-- **`source_metadata` stays on the job.** The old server spread it over each thought's metadata; `capture_thought` takes at most eight flat keys, so it is the job's alone.
+- **`source_metadata` stays on the job.** The old server spread it over each thought's metadata; the plugin keeps it on the job, and each thought carries the job's and item's keys alone.
 - **No fingerprint lookup.** The old server read `thoughts.content_fingerprint` to skip an exact duplicate. The plugin compares the search's hits' text with the thought's, at the dry run and again before each capture.
 - **No bare list from the model.** The old server asked for the array wrapped in an object and took a bare array too; the plugin asks for the object (`{"thoughts": [...]}`), which `ctx.model`'s JSON mode parses, and an answer that is none, a bare array among them, fails the job.
 - **A narrower bank-account pattern.** The restricted check reads an account number and its word within 200 characters of each other; the old server read the whole line, which on a long one held the REST core for most of a second.

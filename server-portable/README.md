@@ -23,9 +23,11 @@ Three changes.
 1. **No Deno globals.** `Deno.env.get(…)` and `Deno.serve(…)` are gone, and the
    `jsr:@supabase/functions-js/edge-runtime.d.ts` type import is removed.
 2. **Env is read lazily.** The import-time env reads and the eager client
-   became an `initEnv`/`env()`/`db()` shim, seeded by the first middleware (it
-   was written for Cloudflare Workers, whose bindings arrive on the request).
-   It reads `process.env`.
+   became an `initEnv`/`env()`/`db()` shim. It was written for Cloudflare
+   Workers, whose bindings arrived on the request; that target is retired
+   (SMD-3152). `env()` now returns `process.env` as `initEnv` read it at its
+   first success, at start-up or the first request (SMD-4739); a few knobs are
+   still read from `process.env` where they are used.
 3. **The data layer is an interface.** Every database call goes through the
    `ThoughtStore` interface in `store.ts`; the SQL store is its implementation.
 
@@ -248,9 +250,11 @@ default and "local" is declared, never guessed: a stack from before the gate tha
 points at Ollama by address needs `OB1_LLM_LOCAL=1`, and preflight's `embeddings
 egress` row says so with the line.
 
-A local endpoint — local by its hostname, the credential rule's sense and not
-`OB1_LLM_LOCAL`'s: loopback, a private address, the `ollama` service name, the two
-host aliases — is dialled once on every start, with or without `--deep`: the
+A local endpoint — local by its hostname (loopback, a private address, the
+`ollama` service name, the two host aliases), or declared local
+(`OB1_LLM_LOCAL`, `OB1_CHAT_LOCAL`) under any name: the credential rule's
+sense, the union since SMD-2893 — needs no key and is dialled once on every
+start, with or without `--deep`: the
 name resolved first, then one `GET /models`, no body, no credential, 2.5 s
 each, and any HTTP answer but a 5xx, 408 or 429 passes the
 `provider endpoint` row (a `chat endpoint` row for a chat base of its own). A
@@ -373,13 +377,12 @@ a generic plan is SMD-1464's to settle, so it recommends nothing.
 ## Choosing a data layer
 
 One store: `store-sql.ts`, Postgres directly through `Bun.sql`. It needs
-`DATABASE_URL` (or `SUPABASE_URL` holding a `postgres://` URL), and `OB1_STORE`
-stays unset (or `sql`). It became the default in FORK.md change 97 (SMD-1797)
-and the only store in SMD-3152, which retired the PostgREST store beside it and
-the Cloudflare Workers target that store was kept for: no brain ran either, and
-stable and canary run the compose stack. An `OB1_STORE` of `postgrest` is
-refused at start and by preflight's `store selection` row, naming the fix (unset
-it, set `DATABASE_URL`).
+`DATABASE_URL`, and `OB1_STORE` stays unset (or `sql`). It became the default in
+FORK.md change 97 (SMD-1797) and the only store in SMD-3152, which retired the
+PostgREST store beside it and the Cloudflare Workers target that store was kept
+for: no brain ran either, and stable and canary run the compose stack. An
+`OB1_STORE` of `postgrest` is refused at start and by preflight's
+`store selection` row, naming the fix (unset it, set `DATABASE_URL`).
 
 ### Two behaviours the SQL port had to preserve exactly
 
@@ -751,12 +754,10 @@ DATABASE_URL                 the brain's postgres:// connection string — the S
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
 
-A box that also runs a vendored server migrated onto `compat/supabase-sql` —
-which reads a `postgres://` URL from `SUPABASE_URL` — may set that one name for
-both: this server reads a `postgres://` `SUPABASE_URL` as `DATABASE_URL` when
-the latter is unset (`store.ts:databaseUrl`), and preflight says which variable
-supplied the string. An `https://` `SUPABASE_URL` is not a connection string,
-and preflight and the store's first use say so.
+`DATABASE_URL` alone is the connection string. A `postgres://` `SUPABASE_URL`
+was read in its place while it was unset, so a box that also ran a vendored
+server on the SQL shim could set one name for both; the alias went with the
+shim (SMD-3216, SMD-4739 part 2).
 
 Optional: `OPEN_BRAIN_CITATION_BASE_URL`, `PORT`, `OB1_LISTEN_HOST` (compose never forwards it; for a server run outside the stack: the one IP address to listen on, such as `127.0.0.1`; unset, every address — `::` is every address too, `0.0.0.0` every IPv4 address; a value that is no IP address, a link-local IPv6 one (it needs an interface the setting does not take), or one the host's interfaces do not list, stops the server at start with exit 2, in words, without printing the value; SMD-3323), and on Bun `OB1_STOP_GRACE` (the platform's grace period for a stop, in whole seconds with no unit; default 10 — see Caveats), `OB1_VECTOR_MEND_INTERVAL` (seconds between the vector mender's ticks, 1 to 86400; default 60, `0` or `off` for none — see "The vector mender" above) and `OB1_PROVIDER_REPROBE_INTERVAL` (seconds between re-probes of a local embedding provider that does not answer, 1 to 3600; default 15, `0` or `off` for the start's probe alone — see "serving degraded" above).
 
@@ -1756,8 +1757,8 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `{holder, released, claims}`: `released` the count ended, `claims` each ended claim's id,
   ticket and piece (bounded by the per-holder cap, since the cap holds how many live claims
   a holder may have).
-- **`end_listen_streams`** (`POST /v1/listen-streams/orders`, write scope; SMD-4493 PR 3a,
-  migration 160): the operator orders one caller's listen streams ended, the lever short
+- **`end_listen_streams`** (`POST /v1/listen-streams/orders`, write scope; SMD-4493 PRs 3a
+  and 3b, migration 160): the operator orders one caller's listen streams ended, the lever short
   of restarting `mcp` (`docs/mcp-listen-streams.md`, decision 4). `name` is the caller's
   whole name, 1 to 512 characters, exactly as keyed `/health` shows it under `listen`; it
   is taken as given, white space and case counting, and is not looked up, so an order for
@@ -1778,9 +1779,15 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   its agent id, alone, a token caller so classified among them: any other is refused
   `REFUSED_NOT_OPERATOR` (403), before anything of the name's orders is read; while the registry
   cannot give the key's agent id the call is refused `LISTEN_ORDER_UNATTRIBUTED` (503,
-  retryable where the registry is away), and the lever is the restart again. No MCP
-  server applies an order yet: reading one on the pass and ending the streams is
-  SMD-4493's next change, and until then an order is recorded and ends nothing.
+  retryable where the registry is away), and the lever is the restart again. The MCP
+  server reads the order on its once-a-minute pass and ends the streams that name
+  opened before it, once for each order, each recorded `ordered`
+  (`deploy/README.md`, "An operator can order one caller's streams ended"): the
+  REST core holds no stream, and an order made while the pass has no answer, or
+  cannot read the orders, waits for the pass that reads it. No MCP server holds
+  a listen stream yet (SMD-4347 turns them on), so until one does an order is
+  recorded and has nothing to end; the tool's description and its text say so
+  first, and that ticket's last change takes those sentences out.
 - **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
   migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
   GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
@@ -2245,10 +2252,22 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `REFUSED_CURSOR` (list_thoughts' with its `reason`, `shape` or `sort`, and for
   `sort` the one the cursor was made under). Capture's: the pointer and metadata shapes
   (`REFUSED_SUPERSEDES_SHAPE`, `REFUSED_DERIVED_FROM_SHAPE`,
-  `REFUSED_METADATA_SHAPE` with its `problem`, and the `key` unless the key itself
-  is malformed; a capture-only key is refused the keys a ticket's lifecycle is read
+  `REFUSED_METADATA_SHAPE` with its `problem`, the `key` unless the key itself
+  is malformed, and the `count` or `length` a client trims by; a capture-only key is refused the keys a ticket's lifecycle is read
   from, `issue`, `ticket`, `status`, `status_type` and `linear_updated_at`,
-  SMD-2617, SMD-2657), SMD-1978's pointer
+  SMD-2617, SMD-2657; since SMD-4769 a caller's metadata is at most 32 keys,
+  each any JSON value nested at most four arrays or objects deep, the whole at
+  most 32 KiB as compact UTF-8 JSON, each capture's (`too_many_keys` with its
+  `count`, `too_deep`, `too_large` with its `length` in bytes;
+  a write key's re-capture merges its keys onto the thought's, as before), no
+  string or object key holding a NUL or a lone surrogate (`bad_text`) and no
+  number past JSON's range (`bad_number`); the keys the brain reads —
+  `sensitivity_tier`, `project`, `priority`, `due_date`, `confidence`,
+  `summary_model` and the ticket keys — each one string, number or boolean of at
+  most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`), and
+  `kind`, read too, only a word as a key is, 2–40 lower-case letters, digits and
+  underscores starting with a letter (`bad_kind`); a key's own value is the
+  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync
@@ -2499,9 +2518,9 @@ Daemonic Brain's first answer over there was a drift guard that grepped
 there is nothing to diverge from, so the guards are unnecessary and absent.
 
 `test-e2e-sql.ts` goes further: it boots the real server with `OB1_STORE` unset —
-the default store is what it drives — and `SUPABASE_URL` deleted from the
-environment, and drives the tools over real JSON-RPC against real Postgres. Only the model provider is stubbed, so the suite
-stays hermetic and free.
+the default store is what it drives — and drives the tools over real JSON-RPC
+against real Postgres. Only the model provider is stubbed, so the suite stays
+hermetic and free.
 
 `test-egress.ts` holds the egress gate (SMD-1903): the policy's parsing, "local"
 as a declaration, every term unit, a second opinion that can only refuse, the

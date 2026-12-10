@@ -64,6 +64,16 @@ RUN bun run build
 # server-portable's node_modules (SMD-2310; before, the server sat at /app and
 # db/ at /db, which a plugin's import could not mirror).
 FROM oven/bun:1.4.3-alpine
+# Bun with auto-install off, in every Bun process a container of this image
+# runs (SMD-4872): Bun reads BUN_OPTIONS as arguments ahead of its own, so the
+# entrypoint's two, a compose command, an `--entrypoint bun`, an exec and
+# whatever they start with their environment all get --no-install. Without it
+# Bun fetches from npm, as the container starts, a package that a module with
+# no node_modules directory above it imports and no install here holds: db/'s
+# modules, a plugin's and dashboard/serve.ts are such modules. Check 60 of
+# scripts/check-consistency.ts holds the line in every image built on Bun:
+# this line as written, the first under the file's last FROM.
+ENV BUN_OPTIONS=--no-install
 WORKDIR /app/server-portable
 ENV NODE_ENV=production
 COPY --from=deps /app/server-portable/node_modules ./node_modules
@@ -129,8 +139,7 @@ ENV OB1_GIT_SHA=$OB1_GIT_SHA
 #   MCP_ACCESS_KEYS (or the legacy MCP_ACCESS_KEY), OPENROUTER_API_KEY or
 #                  OB1_LLM_API_KEY (and OB1_CHAT_API_KEY when OB1_CHAT_BASE_URL
 #                  names a hosted chat endpoint of its own)
-#   DATABASE_URL — the SQL store, the only one (SUPABASE_URL holding a
-#                  postgres:// URL is read as the same thing)
+#   DATABASE_URL — the SQL store, the only one
 # Optional: OPEN_BRAIN_CITATION_BASE_URL, PORT (default 8000), OB1_PG_POOL,
 # OB1_STOP_GRACE (the platform's grace period for a stop, whole seconds 1–3600;
 # default 10)

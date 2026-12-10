@@ -421,7 +421,6 @@ free_rows() {
   nodb db                 test-worker-bootstrap.ts
   typecheck jev
   typecheck deploy/auth
-  typecheck compat/supabase-sql
   nodb dashboard          test-oauth.ts
   nodb dashboard          test-parts-page.ts
   nodb .                 deploy/edge/edge.ts --self-check
@@ -437,6 +436,9 @@ free_rows() {
   nodb .                 scripts/agent-runner/publish-check.ts --self-check
   nodb .                 scripts/agent-runner/precheck-check.ts --self-check
   nodb .                 scripts/agent-runner/reconcile-check.ts --self-check
+  nodb .                 scripts/agent-runner/gates-check.ts --self-check
+  nodb .                 scripts/agent-runner/tick-check.ts --self-check
+  nodb .                 scripts/agent-runner/schedule-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts
@@ -474,6 +476,8 @@ free_rows() {
   nodb db                 claim-report.ts --self-check
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
+  nodb .                 recipes/_shared/test-atomize-text.mjs
+  nodb .                 recipes/_shared/test-gmail.mjs
   at_row ''
   printf '%s %s\n' "$WALKED" "$RAN" > "$NOW_FILE.rows"
   return "$FAILED"
@@ -785,7 +789,7 @@ main() {
   trap 'exit 129' HUP
   trap 'stop_lanes; exit 130' INT QUIT TERM
   trap drop_lanes EXIT
-  for dir in server-portable rest-client mcp-server db evals jev deploy/auth integrations scripts compat/supabase-sql dashboard; do install "$dir"; done
+  for dir in server-portable rest-client mcp-server db evals jev deploy/auth integrations scripts dashboard; do install "$dir"; done
 
   # Every other lane starts now, beside this one (SMD-3688): the six test-live
   # shards (live_rows), test-upgrade beside test-preflight's first shard
@@ -820,11 +824,11 @@ main() {
   run server-portable    test-chunking.ts
   run server-portable    test-chunk-context.ts
   run server-portable    test-embedding-dimensions.ts
-  run compat/supabase-sql test-compat.ts
   # The vendored writers of a thought's content or vector (change 69), as CI's
-  # data-layer job runs them — last, since it applies vendored schemas to the
-  # shared database and drops them after. (The extension tools' suite,
-  # test-tools.ts, retired with the last extension server: SMD-2311.)
+  # data-layer job runs them: the files that cannot run, read (the last writer
+  # it drove, the auditor, is a REST client since SMD-3320 PR 3). (The
+  # extension tools' suite, test-tools.ts, retired with the last extension
+  # server: SMD-2311.)
   run integrations       test-writes.ts
 
   # Each pid cleared once waited, so a trap after cannot signal a reused one.

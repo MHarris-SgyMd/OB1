@@ -108,7 +108,21 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // own marker — not a value: the marker must not be a hit on the second scan.
   // SMD-4663: the rule starts at the `://` and reads the scheme back from there, so a long run of words joined by `.`,
   // `-` or `+` is read once. Tried at each word, it read to the run's end each time, and 400 KB took seconds.
-  ["url with a password", /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:(?<v>(?!\[)[^\s/]{4,})@/di],
+  // SMD-4718: the user may be empty. `redis://:<password>@cache:6379/0` is Redis's own form; read with a user of one
+  // character or more, it was no URL, and its password was sent. A scheme may follow `_` (`ab_postgres://`), as a
+  // credential's name may, but not a letter or a digit: `1https://` is still none.
+  // SMD-4864: a password may hold a `/`, as `openssl rand -base64` makes one (`redis://u:ab+c/d9Qz==@cache`). Read to
+  // its first `/`, it found no `@` and was sent whole. A password with no `/` is read as before. One with a `/` is read
+  // as base64 is written: letters, digits, `+`, `=`, `_` and `-` in up to nine parts, a digit, `+` or `=` among them,
+  // and ends at its `@`, which a host must follow: no white space but `\r`, `\n` or a byte-order mark (which the
+  // brain strips; review pass 4), no closing `)`, `]`, `}`, `>`, `,` or `;`, and no second `@`, nor their fullwidth
+  // forms, which the brain folds to these (review pass 3). So a host's port and path are not taken for a user's
+  // password when the port is a placeholder (`localhost:${PORT}/@vite/client`), `PORT` in any case, digits before a
+  // `?`, `#` or `;` (`localhost:3000#/profile/@alice`), or up to five digits before a `/` (`host:8080/a1@b`), nor a
+  // drive's path (`file://C:/proj2/icon@3x.png`), nor an IPv6 host's, whose parts hold a `:` (review
+  // passes 1 and 2). Another word as the port, before a path with a digit and an `@`, is still read. No part holds a
+  // `:`, so a start never reads on into the next URL.
+  ["url with a password", /:\/\/(?<=(?<![a-z0-9])[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:(?<v>(?!\[)(?:[^\s/]{4,}(?=@)|(?!\d{1,5}\/|port\/|(?<=file:\/\/[a-z]:)\/)(?=[^\s@]{4})(?=[A-Za-z/_-]*[\d+=])[\w+=-]*(?:\/[\w+=-]*){1,8}(?=@(?![^\S\r\n\ufeff]|[)\]}>,;@\uff09\uff3d\uff5d\uff1e\uff0c\uff1b\uff20]))))@/di],
   ["slack webhook url", /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]{16,}/],
   // The connector form SETUP.md documents, `…/mcp?key=<raw key>` (and the root's `…/?key=` clients
   // set up before the proxy still hold), on any path: URLs are blanked
@@ -165,7 +179,16 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // - Review pass 6: the default is a quoted literal closed by its own quote's partner, then `,` or `)`. A bare name
   //   (`getenv("X", DEFAULT_PW).encode()`) let the value run past the call's `)`, and a mismatched quote past the
   //   default's end, each into a line the second scan refused; both are read as before, the call blanked.
-  ["password assignment", /\b(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\b["']?\s*[:=]\s*(?:(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*(?=(?:"[^"'`‘’“”«»\n]*"|'[^"'`‘’“”«»\n]*'|`[^"'`‘’“”«»\n]*`|‘[^"'`‘’“”«»\n]*’|“[^"'`‘’“”«»\n]*”|«[^"'`‘’“”«»\n]*»)\s*[,)]))?(?<q>["'`‘“«])?(?<v>(?!\[|(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\b["']?\s*[:=]|(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*["'`‘“«]\[redacted:[^\]\n]*\]["'`’”»]\s*[,)])(?:(?<=["'`‘“«])(?=[^"'`‘’“”«»\n]*\d)(?![^"'`‘’“”«»\n]*\b[a-z]{3,}\b)[^\s"'`‘’“”«»{<$][^"'`‘’“”«»\n]{5,}(?=["'`’”»])|[^\s"'`‘’“”«»]{6,}))/di],
+  // SMD-4768: a password's name is any word that ends in `password`, digits and all (`OB1_DB_PASSWORD`, `PG2_PASSWORD`),
+  // or ends in it and a number (`PASSWORD2`, `REDIS_PASSWORD_2`). Read as `\b[A-Z_]*PASSWORD\b`, a name with a digit in
+  // it was no name, and its value was sent. A word after it (`PASSWORD_FILE`, `PASSWORD_HASH`) names something else, and
+  // so does a word of digits and `password`, which no variable is (`1Password: <word>` is a product's name). The name is
+  // found where `password` stands, and only digits are read back from there, so a run of `_` and digits is read once.
+  // - Review pass 1: the value's guard reads a name as main did. Read with digits, it took a weak password for a name
+  //   (`password=Password123: x`) and a quoted value from its name on (`'PASSWORD2=<a b c>'`), and sent each, where main
+  //   blanked them. A name with a digit given as another's value is blanked as that value, and its own value after it
+  //   (SMD-4713).
+  ["password assignment", /(?:\bpasswd|password(?<!(?<!\w)\d+password)(?:_?\d+)?)\b["']?\s*[:=]\s*(?:(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*(?=(?:"[^"'`‘’“”«»\n]*"|'[^"'`‘’“”«»\n]*'|`[^"'`‘’“”«»\n]*`|‘[^"'`‘’“”«»\n]*’|“[^"'`‘’“”«»\n]*”|«[^"'`‘’“”«»\n]*»)\s*[,)]))?(?<q>["'`‘“«])?(?<v>(?!\[|(?:passw(?:or)?d|[A-Z_]*PASSWORD|PGPASSWORD)\b["']?\s*[:=]|(?:[A-Za-z_]+\.)*(?:environ\.get|getenv|env\.get|ENV\.fetch)\s*\(\s*["'`][^"'`\n]*["'`]\s*,\s*["'`‘“«]\[redacted:[^\]\n]*\]["'`’”»]\s*[,)])(?:(?<=["'`‘“«])(?=[^"'`‘’“”«»\n]*\d)(?![^"'`‘’“”«»\n]*\b[a-z]{3,}\b)[^\s"'`‘’“”«»{<$][^"'`‘’“”«»\n]{5,}(?=["'`’”»])|[^\s"'`‘’“”«»]{6,}))/di],
   // Daemonic Brain's own access keys are 64 hex characters (keygen.ts), as are
   // their digests — told apart only by where they sit: a digest follows
   // `name:scope:` in MCP_ACCESS_KEYS or `sha256:`; a bare 64-hex run is a key
@@ -177,6 +200,11 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // hex later on that line, a key included). The gap is whitespace on its line, never a line break (SMD-4546:
   // `\s{2}` read a blank line as the gap, and a bare key on its own line before one went out); a non-breaking or
   // other Unicode space is a gap still, as db/sensitivity.ts reads it after its fold (review pass 3).
+  // SMD-4767: the rule looks for a hex digit where it stands before it reads back. Bun's JIT skips to the next place a
+  // match can start, but not when the rule's first text of a width (one-byte or two-byte) holds hex in certain shapes
+  // (a run of 16 hex digits, a short git sha): then, in text of that width, each place in a run of white space
+  // ran the lookbehinds, each reading back over the run, and 400 KB took over 90 s. The lookahead keeps every match:
+  // each starts with a hex digit (`0x` with its `0`). The 96- or 128-hex rule reads so too.
   // A work claim's token (migration 115, SMD-3598): `wc_` and 64 lowercase hex digits, which proves a claim to any
   // agent under the key that holds it. The 64-hex rule never sees it — its lookbehind refuses a run after `_` — and
   // the entropy rule skips hex (SMD-3615). Read on the raw text, a URL's included. An underscore beside it does not
@@ -186,7 +214,7 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // hex as no token): the run of 64 or more is the token, blanked whole. A name ending in `wc` right before `_` and a
   // digest is unlikely, and a shorter run is still no token.
   ["work-claim token", /wc\\?_[0-9a-f]{64,}/i], // `wc\_` as markdown escapes it (SMD-3602)
-  ["64-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["64-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!:(?:read|write|capture|forward):)(?<!sha-?256\s*[:=]\s*)(?<!--sha-?256\s+)(?<![A-Za-z0-9_-])(?:0x)?[0-9a-f]{64}(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?[0-9a-f]{64})[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   // SMD-4592. A hex key of 96 or 128 digits (a 64-byte secret, an expanded ed25519 key) is found as the 64-hex rule
   // finds its own, by a rule of its own so that rule's name and marker stay. A SHA-384 or SHA-512 digest is no key in
   // these spellings: `sha512:`, `SHA384=`, `--sha512 <hex>`, and `sha512sum`'s or `b2sum`'s `<hex>  file`. Over 3.6
@@ -194,23 +222,54 @@ export const SECRET_SHAPES: readonly (readonly [string, RegExp])[] = [
   // is exempt. A run of 32, 40 or 48 (an id, a git sha) or past 128 (a device's EDID dump, pasted from ioreg) is no key
   // here. Unlike the 64-hex rule, no letter, `_` or `-` before the key spares it (review pass 3: `_<hex>_`, markdown's
   // italics, and `key_<hex>` were missed); only a hex digit at either end does, so a longer run is never cut into one.
+  // It looks for a hex digit before it reads back, as the 64-hex rule does (SMD-4767, above).
   // A Nostr secret key: `nsec1` and 58 bech32 characters, in any case; the entropy rule's mixed-case test never passes
   // it. Nothing at either end spares it: not `_` or a name before it (review pass 1: `_nsec1…_` and `key_nsec1…` were
   // missed), nor a letter glued after it (review pass 3: a plural, `nsec1…s are secret`, was missed too).
-  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
+  ["96- or 128-hex token (a raw key, or a digest out of its context)", /(?=[0-9a-f])(?<![0-9a-f])(?<!sha-?(?:384|512)\s*[:=]\s*)(?<!--sha-?(?:384|512)\s+)(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96})(?![0-9a-f])(?!(?<=(?:^|\n)[ \t]*(?:0x)?(?:[0-9a-f]{128}|[0-9a-f]{96}))[^\S\r\n\u2028\u2029\v\f]{2}\S)/i],
   ["nostr secret key", /nsec1[02-9ac-hj-np-z]{58}/i],
 ];
 /** The hook's URL_BLIND: the rules that read the text with its URLs and base64 payloads blanked, as the hook runs them (a hex id in a URL's path is an address). */
 export const URL_BLIND: ReadonlySet<string> = new Set(["64-hex token (a raw key, or a digest out of its context)", "96- or 128-hex token (a raw key, or a digest out of its context)"]);
+/**
+ * The hook's search within JSC's budget, and the window it reads when a search of the whole text finds nothing
+ * (`recipes/session-capture-hook/lib/secrets.mjs`, SMD-4714), copied as SECRET_SHAPES is; `db/test-live.ts` [51] holds
+ * the two equal. JSC gives up on a search after a budget of backtracking steps and reports no match, with no error: a
+ * key after about 1.3 MB of `api_key=a.b.c.d.e.f.g.h` lines was read as standard. Every rule here, the brain's own
+ * included, is searched so.
+ */
+export const SEARCH_WINDOW = 64 * 1024, SEARCH_LEAD = 4 * 1024, SEARCH_TAIL = 16 * 1024;
+/** The first match of `g` at or after `from`, within JSC's budget: the hook's searchFrom, whose comment says what a window cannot find. */
+export function searchFrom(input: string, g: RegExp, y: RegExp, from: number): RegExpExecArray | null {
+  g.lastIndex = from;
+  const m = g.exec(input);
+  if (m || input.length - from <= SEARCH_WINDOW + SEARCH_TAIL) return m;
+  for (let at = from; at < input.length; at += SEARCH_WINDOW) {
+    const lead = Math.max(0, at - SEARCH_LEAD), piece = input.slice(lead, at + SEARCH_WINDOW + SEARCH_TAIL), stop = at + SEARCH_WINDOW - lead;
+    g.lastIndex = at - lead;
+    for (let w; (w = g.exec(piece)) && w.index < stop;) {
+      y.lastIndex = lead + w.index;
+      const whole = y.exec(input);
+      if (whole) return whole;
+      g.lastIndex = w.index + 1;
+    }
+  }
+  return null;
+}
+/** A rule's test of a text, read as searchFrom reads it: the rule's `g` and `y` copies made once. */
+const finder = (re: RegExp) => {
+  const flags = re.flags.replace(/[gy]/g, ""), g = new RegExp(re.source, `${flags}g`), y = new RegExp(re.source, `${flags}y`);
+  return (text: string) => searchFrom(text, g, y, 0) !== null;
+};
 const RESTRICTED = [
-  ...PATTERNS.restricted.map(([source, flags, label]) => [new RegExp(source, flags), label, false] as const),
-  ...SECRET_SHAPES.map(([name, re]) => [new RegExp(re.source, re.flags.replace("d", "")), name, URL_BLIND.has(name)] as const),
+  ...PATTERNS.restricted.map(([source, flags, label]) => [finder(new RegExp(source, flags)), label, false] as const),
+  ...SECRET_SHAPES.map(([name, re]) => [finder(new RegExp(re.source, re.flags.replace("d", ""))), name, URL_BLIND.has(name)] as const),
 ];
 /** What the hook's blanking spaces out, in order: each URL, then each base64 payload. */
 export const URL_BLANKS: readonly RegExp[] = [/\bhttps?:\/\/[^\s)>\]"']+/gi, /\bbase64,[A-Za-z0-9+/=]+/g];
 /** The hook's blanking: each URL and base64 payload spaced out, offsets kept. */
 const blankUrls = (text: string) => URL_BLANKS.reduce((t, re) => t.replace(re, (m) => " ".repeat(m.length)), text);
-const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [new RegExp(source, flags), label] as const);
+const PERSONAL = PATTERNS.personal.map(([source, flags, label]) => [finder(new RegExp(source, flags)), label] as const);
 /**
  * Characters that show nothing and hide inside a word: the soft hyphen, the combining grapheme joiner, the Hangul
  * fillers, the Arabic letter mark, the Mongolian vowel separator, zero-width and bidirectional controls, variation
@@ -237,10 +296,10 @@ export function sensitivityText(text: string): string {
 export function sensitivityOf(raw: string): { tier: Tier; labels: string[] } {
   const text = sensitivityText(raw);
   let blanked: string | undefined;
-  for (const [re, label, urlBlind] of RESTRICTED) {
-    if (re.test(urlBlind ? (blanked ??= blankUrls(text)) : text)) return { tier: "restricted", labels: [label] };
+  for (const [finds, label, urlBlind] of RESTRICTED) {
+    if (finds(urlBlind ? (blanked ??= blankUrls(text)) : text)) return { tier: "restricted", labels: [label] };
   }
-  const labels = PERSONAL.filter(([re]) => re.test(text)).map(([, label]) => label);
+  const labels = PERSONAL.filter(([finds]) => finds(text)).map(([, label]) => label);
   return labels.length ? { tier: "personal", labels: [...new Set(labels)] } : { tier: "standard", labels: [] };
 }
 

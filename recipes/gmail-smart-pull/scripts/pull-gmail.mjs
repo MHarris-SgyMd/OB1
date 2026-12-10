@@ -41,7 +41,7 @@
 //   ANTHROPIC_API_KEY            (optional) for --atomize-provider=anthropic
 //   GMAIL_ATOMIZE_PROVIDER       (optional) default for --atomize-provider
 //   CLAUDE_CLI_PATH              (optional) bare path to the claude executable, for --atomize-provider=claude-cli
-//   ATOMIZE_DEBUG                (optional) 1 to include CLI stdout/stderr snippets in atomization errors
+//   ATOMIZE_DEBUG                (optional) 1 to include model output, provider error bodies and CLI stdout/stderr snippets in atomization errors
 //   GMAIL_STATE_DIR              (optional) where run state lives (default: ../data/gmail-state)
 //   GMAIL_OUTPUT_DIR             (optional) where packs are written (default: ../data/local-export/gmail)
 //   CONTACTS_CACHE_PATH          (optional) JSON file mapping emails → contact names
@@ -50,16 +50,54 @@
 // No real email addresses, OAuth IDs, or service-account keys are embedded.
 // Everything is injected through env vars or CLI flags.
 
-import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, chmodSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createServer } from "node:http";
-import { spawn } from "node:child_process";
 
-import { atomizeText, assertProviderReady, DEFAULT_ATOMIZE_PROMPT, KNOWN_PROVIDERS } from "./lib/atomize-text.mjs";
-import { parseRfc2822Address, normalizeEmail } from "./lib/entity-resolver.mjs";
+// The atomizer and the address parsers are shared with recipes/atomizer
+// (SMD-4723): this recipe kept its own copies until then.
+import { atomizeText, assertProviderReady, DEFAULT_ATOMIZE_PROMPT, KNOWN_PROVIDERS } from "../../_shared/atomize-text.mjs";
+import { parseRfc2822Address, normalizeEmail } from "../../_shared/email-address.mjs";
+// The Gmail reader is shared with recipes/email-history-import (SMD-4730).
+import {
+  authorize, cleanMessageBody, DEFAULT_CALLBACK_PORT, getHeader, getMessage, gmailFetch, listLabels, listMessages, wordCount,
+} from "../../_shared/gmail.mjs";
 import { detectSensitivity } from "./lib/sensitivity.mjs";
+
+// ─── Atomizer defaults ───────────────────────────────────────────────────────
+//
+// This recipe's own, passed at each call: the shared atomizer defaults to
+// openrouter and older models, recipes/atomizer's choices. OpenRouter names
+// its models with a dot (anthropic/claude-sonnet-4.6); the dashed id this
+// recipe's own copy sent is not one of its models.
+const ATOMIZE_DEFAULT_PROVIDER = "anthropic";
+const ATOMIZE_MODELS = { anthropicModel: "claude-sonnet-4-6", openrouterModel: "anthropic/claude-sonnet-4.6" };
+
+const EMAIL_ATOM_PROMPT = `${DEFAULT_ATOMIZE_PROMPT}
+
+EMAIL-SPECIFIC GUIDANCE:
+- Each atom should capture one distinct idea, decision, commitment, or question
+- Preserve quoted replies only if they convey a new idea in this message
+- Do NOT atomize pleasantries, greetings, or signatures as their own thoughts
+- Small emails that are already one thought should return a one-element array`;
+
+/**
+ * Split one email body into atoms: the run's one atomizer call, exported so
+ * recipes/_shared/test-atomize-text.mjs can hold what it sends (SMD-4723).
+ * The keys are read from the environment here, as the startup check reads
+ * them.
+ */
+export function atomizeEmail(body, provider = ATOMIZE_DEFAULT_PROVIDER) {
+  return atomizeText(body, {
+    prompt: EMAIL_ATOM_PROMPT,
+    provider,
+    timeoutMs: 45_000,
+    anthropicApiKey: process.env.ANTHROPIC_API_KEY,
+    openrouterApiKey: process.env.OPENROUTER_API_KEY,
+    ...ATOMIZE_MODELS,
+  });
+}
 
 // ─── Paths (all local to this recipe folder unless overridden) ──────────────
 
@@ -82,11 +120,7 @@ const OUTPUT_DIR = process.env.GMAIL_OUTPUT_DIR
 const ENGAGEMENT_CACHE_TTL_DAYS = 7;
 const CONTACTS_CACHE_TTL_DAYS = 7;
 
-const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
-// Read-only scope is all this recipe needs. Do not widen it.
-const SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"];
-const CALLBACK_PORT = parseInt(process.env.GMAIL_CALLBACK_PORT || "3847", 10);
-const CALLBACK_URI = `http://localhost:${CALLBACK_PORT}/callback`;
+const CALLBACK_PORT = parseInt(process.env.GMAIL_CALLBACK_PORT || String(DEFAULT_CALLBACK_PORT), 10);
 
 const ENGAGED_THREADS_PATH = process.env.ENGAGED_THREADS_PATH
   ? resolve(process.env.ENGAGED_THREADS_PATH)
@@ -310,7 +344,7 @@ function parseArgs(argv) {
     listLabels: false,
     atomize: true,
     atomizeMinWords: 150,
-    atomizeProvider: process.env.GMAIL_ATOMIZE_PROVIDER || "anthropic",
+    atomizeProvider: process.env.GMAIL_ATOMIZE_PROVIDER || ATOMIZE_DEFAULT_PROVIDER,
     loginHint: process.env.GMAIL_LOGIN_HINT || "",
     includeUnengaged: false,
     refreshEngagement: false,
@@ -368,7 +402,7 @@ Engagement filter:
 Atomization:
   --no-atomize                      Skip LLM atomization entirely
   --atomize-min-words=N             Only atomize messages >= N words (default: 150)
-  --atomize-provider=PROVIDER       ${[...KNOWN_PROVIDERS].map((p) => `'${p}'`).join(" | ")} (default: anthropic, or GMAIL_ATOMIZE_PROVIDER)
+  --atomize-provider=PROVIDER       ${[...KNOWN_PROVIDERS].map((p) => `'${p}'`).join(" | ")} (default: ${ATOMIZE_DEFAULT_PROVIDER}, or GMAIL_ATOMIZE_PROVIDER)
 
 Relationship tier (metadata only — does not gate):
   --skip-contacts-refresh           Don't warn about missing/stale contacts cache
@@ -397,237 +431,7 @@ function loadOAuthClient() {
   return { client_id: id, client_secret: secret };
 }
 
-function loadToken() {
-  if (!existsSync(TOKEN_PATH)) return null;
-  try {
-    return JSON.parse(readFileSync(TOKEN_PATH, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function saveToken(token) {
-  // Atomic write: tmp file + rename keeps token.json from ever being half-written
-  // under concurrent runs or crashes. Owner-only (0o600) prevents other local
-  // users/processes from reading the refresh token on POSIX. On Windows the
-  // mode bit is a best-effort hint — users who need hard isolation should put
-  // the token under a user-profile-restricted directory via GMAIL_TOKEN_PATH.
-  mkdirSync(dirname(TOKEN_PATH), { recursive: true });
-  const tmp = `${TOKEN_PATH}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(token, null, 2), { mode: 0o600 });
-  try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // Windows non-POSIX filesystems may reject chmod — ignore silently.
-  }
-  renameSync(tmp, TOKEN_PATH);
-}
-
-async function refreshAccessToken(creds, token) {
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: creds.client_id,
-      client_secret: creds.client_secret,
-      refresh_token: token.refresh_token,
-      grant_type: "refresh_token",
-    }),
-  });
-  // Check HTTP status before trying to parse JSON — proxy/5xx responses may
-  // not be valid JSON and should surface with useful status/body context.
-  if (!res.ok) {
-    let body = "";
-    try { body = await res.text(); } catch { /* ignore */ }
-    throw new Error(`Token refresh failed: HTTP ${res.status} ${res.statusText} — ${body.slice(0, 300)}`);
-  }
-  const data = await res.json();
-  if (data.error) throw new Error(`Token refresh failed: ${data.error_description || data.error}`);
-  const updated = {
-    access_token: data.access_token,
-    refresh_token: token.refresh_token,
-    token_type: data.token_type,
-    expiry_date: Date.now() + data.expires_in * 1000,
-  };
-  saveToken(updated);
-  return updated;
-}
-
-function openBrowser(url) {
-  // No shell on any platform (SMD-1251). The old Windows form, `cmd /c start "" <url>`,
-  // was a cmd.exe spawn, and cmd.exe read the OAuth URL's `&` as a command
-  // separator — the browser opened a truncated URL. rundll32's URL handler takes
-  // the URL as one argument and needs no shell.
-  const cmd = process.platform === "win32" ? "rundll32" : process.platform === "darwin" ? "open" : "xdg-open";
-  const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
-  try {
-    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
-    // A missing opener (a headless box without xdg-open) is reported on the
-    // 'error' event, not thrown; with no listener it would kill the process
-    // before the loopback callback server is listening. The URL is printed
-    // above, so ignoring it IS the fallback.
-    child.on("error", () => {});
-    child.unref();
-  } catch {
-    // Fall back to printing.
-  }
-}
-
-async function authorize(creds, loginHint = "") {
-  let token = loadToken();
-  if (token) {
-    if (Date.now() < token.expiry_date - 60_000) return token.access_token;
-    console.log("Access token expired, refreshing...");
-    token = await refreshAccessToken(creds, token);
-    return token.access_token;
-  }
-
-  // CSRF protection: generate a random state value and reject any callback
-  // that doesn't echo it back. Without this, any local process (or a
-  // malicious tab that can reach the loopback port) can race the real
-  // browser redirect with an attacker-controlled `code` and bind the
-  // script to the wrong Google account.
-  const oauthState = randomBytes(16).toString("hex");
-
-  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  authUrl.searchParams.set("client_id", creds.client_id);
-  authUrl.searchParams.set("redirect_uri", CALLBACK_URI);
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("scope", SCOPES.join(" "));
-  authUrl.searchParams.set("access_type", "offline");
-  authUrl.searchParams.set("prompt", "consent");
-  authUrl.searchParams.set("state", oauthState);
-  if (loginHint) authUrl.searchParams.set("login_hint", loginHint);
-
-  console.log("\nOpening browser for Gmail authorization...");
-  console.log("If the browser doesn't open, visit:\n  " + authUrl.toString() + "\n");
-  openBrowser(authUrl.toString());
-
-  // Escape untrusted querystring values before reflecting into HTML.
-  const escapeHtml = (s) => String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-
-  const code = await new Promise((resolveCode, rejectCode) => {
-    const server = createServer((req, res) => {
-      const url = new URL(req.url, CALLBACK_URI);
-      const authCode = url.searchParams.get("code");
-      const gotState = url.searchParams.get("state");
-      const err = url.searchParams.get("error");
-      if (err) {
-        res.writeHead(400, { "Content-Type": "text/html" });
-        res.end(`<html><body><h2>Authorization failed</h2><p>${escapeHtml(err)}</p></body></html>`);
-        server.close();
-        rejectCode(new Error(`OAuth error: ${err}`));
-        return;
-      }
-      if (authCode) {
-        // Reject callbacks whose state doesn't match the one we generated.
-        // Use a constant-time comparison? — not critical for a one-shot
-        // localhost callback, but we still want a hard match.
-        if (gotState !== oauthState) {
-          res.writeHead(400, { "Content-Type": "text/html" });
-          res.end("<html><body><h2>Authorization failed</h2><p>Invalid state.</p></body></html>");
-          setTimeout(() => server.close(), 200);
-          rejectCode(new Error("OAuth error: state mismatch (possible CSRF)"));
-          return;
-        }
-        res.writeHead(200, { "Content-Type": "text/html" });
-        res.end(
-          "<html><body><h2>Authorization complete</h2><p>You can close this tab and return to your terminal.</p></body></html>",
-        );
-        setTimeout(() => server.close(), 200);
-        resolveCode(authCode);
-        return;
-      }
-      res.writeHead(400);
-      res.end("Waiting for auth...");
-    });
-    // Bind to loopback explicitly. Default listen() on some Node/OS combos
-    // binds to :: / 0.0.0.0, which would expose the callback to any
-    // network peer for a few seconds. 127.0.0.1 keeps it strictly local.
-    server.listen(CALLBACK_PORT, "127.0.0.1");
-    server.on("error", rejectCode);
-  });
-
-  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code,
-      client_id: creds.client_id,
-      client_secret: creds.client_secret,
-      redirect_uri: CALLBACK_URI,
-      grant_type: "authorization_code",
-    }),
-  });
-  if (!tokenRes.ok) {
-    let body = "";
-    try { body = await tokenRes.text(); } catch { /* ignore */ }
-    throw new Error(`Token exchange failed: HTTP ${tokenRes.status} ${tokenRes.statusText} — ${body.slice(0, 300)}`);
-  }
-  const tokenData = await tokenRes.json();
-  if (tokenData.error) throw new Error(`Token exchange failed: ${tokenData.error_description || tokenData.error}`);
-  const newToken = {
-    access_token: tokenData.access_token,
-    refresh_token: tokenData.refresh_token,
-    token_type: tokenData.token_type,
-    expiry_date: Date.now() + tokenData.expires_in * 1000,
-  };
-  saveToken(newToken);
-  console.log("\nAuthorization successful. Token saved to " + TOKEN_PATH + "\n");
-  return newToken.access_token;
-}
-
-// ─── Gmail API helpers ──────────────────────────────────────────────────────
-
-// Retryable status codes per Google API guidance: 429 (rate limit),
-// 500/502/503/504 (server errors). Other 4xx are permanent.
-const GMAIL_RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
-const GMAIL_MAX_RETRIES = 5;
-
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-
-async function gmailFetch(accessToken, path) {
-  let lastErr;
-  for (let attempt = 0; attempt <= GMAIL_MAX_RETRIES; attempt++) {
-    let res;
-    try {
-      res = await fetch(`${GMAIL_API}${path}`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-    } catch (err) {
-      // Network-level failure (DNS, socket, abort). Retry with backoff.
-      lastErr = err;
-      if (attempt === GMAIL_MAX_RETRIES) throw new Error(`Gmail API network error after ${attempt + 1} attempts: ${err.message}`);
-      const backoff = Math.min(2000 * 2 ** attempt, 30_000) + Math.floor(Math.random() * 500);
-      console.warn(`   [gmail] network error on ${path}, retrying in ${backoff}ms (attempt ${attempt + 1}/${GMAIL_MAX_RETRIES})`);
-      await sleep(backoff);
-      continue;
-    }
-    if (res.ok) return res.json();
-    if (!GMAIL_RETRY_STATUS.has(res.status) || attempt === GMAIL_MAX_RETRIES) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Gmail API error ${res.status}: ${body.slice(0, 500)}`);
-    }
-    // Retryable. Respect Retry-After if present, else exponential backoff w/ jitter.
-    const retryAfter = parseInt(res.headers.get("retry-after") || "0", 10);
-    const backoff = retryAfter > 0
-      ? Math.min(retryAfter * 1000, 60_000)
-      : Math.min(2000 * 2 ** attempt, 30_000) + Math.floor(Math.random() * 500);
-    console.warn(`   [gmail] ${res.status} on ${path}, retrying in ${backoff}ms (attempt ${attempt + 1}/${GMAIL_MAX_RETRIES})`);
-    await sleep(backoff);
-  }
-  throw lastErr || new Error("Gmail API: exhausted retries");
-}
-
-async function listLabels(accessToken) {
-  const data = await gmailFetch(accessToken, "/labels");
-  return data.labels || [];
-}
+// ─── Date window ────────────────────────────────────────────────────────────
 
 function buildDateQuery(args) {
   const parts = [];
@@ -654,184 +458,15 @@ function buildDateQuery(args) {
   return `after:${y}/${m}/${d}`;
 }
 
-async function listMessagesForLabel(accessToken, label, query, limit) {
-  const messages = [];
-  let pageToken;
-  while (messages.length < limit) {
-    const maxResults = Math.min(100, limit - messages.length);
-    let path = `/messages?labelIds=${encodeURIComponent(label)}&maxResults=${maxResults}`;
-    if (query) path += `&q=${encodeURIComponent(query)}`;
-    if (pageToken) path += `&pageToken=${encodeURIComponent(pageToken)}`;
-    const data = await gmailFetch(accessToken, path);
-    if (!data.messages) break;
-    messages.push(...data.messages);
-    pageToken = data.nextPageToken;
-    if (!pageToken) break;
-  }
-  return messages.slice(0, limit);
-}
+// ─── Message to email record ────────────────────────────────────────────────
 
-async function listMessages(accessToken, labels, query, limit) {
-  const seen = new Set();
-  const all = [];
-  for (const label of labels) {
-    const msgs = await listMessagesForLabel(accessToken, label, query, limit);
-    for (const m of msgs) {
-      if (!seen.has(m.id)) {
-        seen.add(m.id);
-        all.push(m);
-      }
-    }
-  }
-  return all.slice(0, limit);
-}
-
-async function getMessage(accessToken, id) {
-  return gmailFetch(accessToken, `/messages/${id}?format=full`);
-}
-
-function getHeader(msg, name) {
-  const headers = msg.payload?.headers || [];
-  const h = headers.find((x) => x.name.toLowerCase() === name.toLowerCase());
-  return h?.value || "";
-}
-
-// ─── Body extraction + cleanup ──────────────────────────────────────────────
-
-function decodeBase64Url(data) {
-  const base64 = data.replace(/-/g, "+").replace(/_/g, "/");
-  const pad = base64.length % 4;
-  const padded = pad ? base64 + "=".repeat(4 - pad) : base64;
-  return Buffer.from(padded, "base64").toString("utf8");
-}
-
-function extractTextFromParts(part) {
-  let plain = "";
-  let html = "";
-  if (part.mimeType === "text/plain" && part.body?.data) {
-    plain += decodeBase64Url(part.body.data);
-  } else if (part.mimeType === "text/html" && part.body?.data) {
-    html += decodeBase64Url(part.body.data);
-  }
-  if (part.parts) {
-    for (const sub of part.parts) {
-      const e = extractTextFromParts(sub);
-      plain += e.plain;
-      html += e.html;
-    }
-  }
-  return { plain, html };
-}
-
-function htmlToText(html) {
-  return html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n\n")
-    .replace(/<\/div>/gi, "\n")
-    .replace(/<\/li>/gi, "\n")
-    .replace(/<\/h[1-6]>/gi, "\n\n")
-    .replace(/<\/tr>/gi, "\n")
-    .replace(/<li[^>]*>/gi, "- ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function stripQuotedReplies(text) {
-  const lines = text.split("\n");
-  const cleaned = [];
-  for (let i = 0; i < lines.length; i++) {
-    const t = lines[i].trim();
-    if (/^On .+ wrote:$/i.test(t)) break;
-    if (/^On .+/i.test(t) && !t.endsWith("wrote:")) {
-      const look = lines.slice(i, i + 4).join(" ");
-      if (/^On .+ wrote:$/im.test(look)) break;
-    }
-    if (/^-{3,}\s*Original Message\s*-{3,}$/i.test(t)) break;
-    if (/^_{3,}$/.test(t)) break;
-    if (/^From:.*@/.test(t) && cleaned.length > 0) break;
-    if (/^-{5,}\s*Forwarded message/i.test(t)) break;
-    if (/^>/.test(t) && cleaned.length > 0) break;
-    cleaned.push(lines[i]);
-  }
-  return cleaned.join("\n").trim();
-}
-
-function stripSignature(text) {
-  const lines = text.split("\n");
-  const cleaned = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === "--" || lines[i].trim() === "-- ") break;
-    if (i > lines.length - 8) {
-      const remaining = lines.slice(i).join("\n").toLowerCase();
-      if (/^(regards|best|thanks|cheers|sincerely|sent from)/i.test(lines[i].trim())) {
-        cleaned.push(lines[i]);
-        break;
-      }
-      if (remaining.includes("sent from my iphone") || remaining.includes("sent from my ipad")) break;
-    }
-    cleaned.push(lines[i]);
-  }
-  return cleaned.join("\n").trim();
-}
-
-function wordCount(text) {
-  return text.split(/\s+/).filter((w) => w.length > 0).length;
-}
-
-function isAutoGenerated(msg, body) {
-  const subject = getHeader(msg, "Subject").toLowerCase();
-  const from = getHeader(msg, "From").toLowerCase();
-  const autoHeader = getHeader(msg, "Auto-Submitted").toLowerCase();
-  if (autoHeader && autoHeader !== "no") return true;
-  if (subject === "unsubscribe") return true;
-  if (/reacted via gmail/i.test(body)) return true;
-  if (/this message was automatically generated/i.test(body)) return true;
-
-  const noiseFromPatterns = [
-    "no-reply", "noreply", "no.reply", "automated@", "donotreply",
-    "notifications@", "mailer-daemon", "postmaster@",
-  ];
-  if (noiseFromPatterns.some((p) => from.includes(p))) return true;
-
-  const noiseSubjectPatterns = [
-    /\b(receipt|invoice|payment|autopay|billing)\b/i,
-    /\byour (order|booking|reservation|subscription)\b/i,
-    /\bconfirmation #/i,
-    /\bbooking #/i,
-    /\bpassword reset\b/i,
-    /\bverify your (email|account)\b/i,
-    /\bpayment (is )?due\b/i,
-    /\bpayment failed\b/i,
-    /\brequests? \$[\d,.]+/i,
-  ];
-  if (noiseSubjectPatterns.some((p) => p.test(subject))) return true;
-
-  const cssRatio = (body.match(/{[^}]*}/g) || []).length;
-  if (cssRatio > 10) return true;
-
-  return false;
-}
-
-// Returns { ok: true, email } on success or { ok: false, reason } on skip.
-function processEmail(msg, labelMap) {
-  const { plain, html } = extractTextFromParts(msg.payload);
-  let body = plain || htmlToText(html);
-  if (!body.trim()) return { ok: false, reason: "empty_body" };
-  if (isAutoGenerated(msg, body)) return { ok: false, reason: "auto_generated" };
-  body = stripQuotedReplies(body);
-  body = stripSignature(body);
-  if (!body.trim()) return { ok: false, reason: "empty_after_strip" };
-  const wc = wordCount(body);
-  if (wc < 10) return { ok: false, reason: "too_short", wordCount: wc };
+// Returns { ok: true, email } on success, or cleanMessageBody's skip as it is:
+// { ok: false, reason }, with wordCount on a too_short one.
+// Exported for recipes/_shared/test-gmail.mjs.
+export function processEmail(msg, labelMap) {
+  const cleaned = cleanMessageBody(msg);
+  if (!cleaned.ok) return cleaned;
+  const { body, wordCount: wc } = cleaned;
 
   const rawLabels = msg.labelIds || [];
   const readableLabels = rawLabels
@@ -969,14 +604,18 @@ async function main() {
   // is the documented first step, so it is not gated on the atomizer.
   if (args.atomize && !args.listLabels) {
     try {
-      assertProviderReady({ provider: args.atomizeProvider });
+      assertProviderReady({
+        provider: args.atomizeProvider,
+        anthropicApiKey: process.env.ANTHROPIC_API_KEY,
+        openrouterApiKey: process.env.OPENROUTER_API_KEY,
+      });
     } catch (err) {
       console.error(`${err.message}\n  (--atomize-provider / GMAIL_ATOMIZE_PROVIDER is '${args.atomizeProvider}'; pass --no-atomize to skip atomization)`);
       process.exit(1);
     }
   }
   const creds = loadOAuthClient();
-  const accessToken = await authorize(creds, args.loginHint);
+  const accessToken = await authorize(creds, { tokenPath: TOKEN_PATH, callbackPort: CALLBACK_PORT, loginHint: args.loginHint });
 
   if (args.listLabels) {
     const labels = await listLabels(accessToken);
@@ -1144,14 +783,6 @@ async function main() {
 
   // Build pack records. Long emails (>= atomizeMinWords words) are split by
   // the LLM atomizer into multiple atomic thoughts; short emails remain as one.
-  const EMAIL_ATOM_PROMPT = `${DEFAULT_ATOMIZE_PROMPT}
-
-EMAIL-SPECIFIC GUIDANCE:
-- Each atom should capture one distinct idea, decision, commitment, or question
-- Preserve quoted replies only if they convey a new idea in this message
-- Do NOT atomize pleasantries, greetings, or signatures as their own thoughts
-- Small emails that are already one thought should return a one-element array`;
-
   const packMemories = [];
   let atomizedCount = 0;
   let atomizeFailures = 0;
@@ -1162,13 +793,7 @@ EMAIL-SPECIFIC GUIDANCE:
       continue;
     }
     try {
-      const atoms = await atomizeText(email.body, {
-        prompt: EMAIL_ATOM_PROMPT,
-        provider: args.atomizeProvider,
-        timeoutMs: 45_000,
-        anthropicApiKey: process.env.ANTHROPIC_API_KEY,
-        openrouterApiKey: process.env.OPENROUTER_API_KEY,
-      });
+      const atoms = await atomizeEmail(email.body, args.atomizeProvider);
       if (atoms.length === 1) {
         // LLM judged the email already-atomic. Use the curated text so we
         // don't silently drop the LLM's work (it may still have trimmed
@@ -1191,9 +816,10 @@ EMAIL-SPECIFIC GUIDANCE:
       atomizeFailures++;
       // A spawn failure (paths and errno text, marked safeToLog by the atomizer)
       // is logged whole so its hint survives; anything else is cut at 160
-      // characters, since an HTTP provider's error can echo the response body
-      // and a parse failure quotes the model's output — both may hold email
-      // text.
+      // characters. The atomizer already gives a provider's response body and
+      // the model's output only as a length unless ATOMIZE_DEBUG=1 (both may
+      // hold email text); the cut is the second guard. A CLI exit under
+      // ATOMIZE_DEBUG=1 is marked safeToLog too: its snippets were asked for.
       console.warn(`   [atomize] ${email.gmailId} failed, capturing whole-email: ${err.safeToLog ? err.message : err.message.slice(0, 160)}`);
       packMemories.push(buildAtomRecord(email, runId, recordCtx));
     }
@@ -1251,7 +877,12 @@ EMAIL-SPECIFIC GUIDANCE:
   console.log(`\nNext step: feed ${packPath} into your Daemonic Brain import pipeline.`);
 }
 
-main().catch((err) => {
-  console.error("Fatal:", err.stack || err.message);
-  process.exit(1);
-});
+// Run only as the entry script: recipes/_shared/test-atomize-text.mjs imports
+// atomizeEmail, and test-gmail.mjs processEmail. Bun sets import.meta.main;
+// elsewhere compare real paths, so a run through a symbolic link still starts.
+if (import.meta.main ?? (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(__filename))) {
+  main().catch((err) => {
+    console.error("Fatal:", err.stack || err.message);
+    process.exit(1);
+  });
+}

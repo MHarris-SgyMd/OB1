@@ -10,8 +10,10 @@
  *              into the runner's bare repository, and print what a run WOULD do. No session, no claim, no Linear write, no
  *              spend. That fetch, under the lock, is its one write there: it makes no bare repository and sweeps none, and
  *              stops when one is missing or a sweep is due (--execute and `setup.ts checkout` make and sweep it).
- *   --execute  the real run: `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and
- *              review sessions on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
+ *   --execute  the real run. Step 0 first (cut 3b-3d): under the lock, once the brain answers as stable's, the runner's
+ *              own open runs reconciled (reconcile.ts), and a ticket an earlier run still holds after it refused. Then
+ *              `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and review sessions
+ *              on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
  *              It spends (about $13) and writes to stable and Linear. It pushes nothing and opens no PR without --publish.
  *   --publish  with --execute (cut 3b-2b-2): a run that passes the gate is published (live.ts, publish.ts): the reads
  *              before a publish, the confirming renewal, the push of the gated commit as the GitHub App and its draft
@@ -32,28 +34,31 @@
  * sessions commit as the App's bot user once the config names the App (`runBot`).
  */
 
-import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { dlopen, FFIType } from "bun:ffi";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KEY_FILES, RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, type SpawnImpl } from "./dry-run.ts";
 import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
-import { linearClient, strict, type Gql } from "../../db/linear-api.ts";
+import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
-import { TICKET_ID, type Ticket } from "./select.ts";
-import { branchFor } from "./record.ts";
+import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
+import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
-import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
-import { IN_PROGRESS } from "./board.ts";
+import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
+import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
+import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { hostNow, stampReport } from "./install.ts";
+import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
+import { lockFile } from "./lock.ts";
+import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -73,6 +78,12 @@ export function runBot(cfg: Config): { name: string; email: string; app: boolean
 
 /** The branch a published run's draft PR goes into, and the one Linear's git automation is read for. */
 export const PUBLISH_BASE = "main";
+
+/**
+ * `--execute`'s exit code by how far the live run got: 0 once it ran (handed back, closed, published, or its publish
+ * owed for step 0 to retry, its claim held, cut 3b-3c), 1 when it stopped at the brain or the claim.
+ */
+export const exitOf = (stage: LiveResult["stage"]): number => stage === "ran" || stage === "closed" || stage === "published" || stage === "owed" ? 0 : 1;
 
 /** The App as the publish uses it: its ids, this repo, its bot's login, and its key. */
 export type PublishSetup = { app: App & { botLogin: string }; pem: string };
@@ -102,16 +113,26 @@ export function publishSetup(cfg: Config, runnerDir: string): { ok: true; setup:
 }
 
 /**
+ * git's words, or the spawner's kill at its time limit (143), for GitHub not answering: no address, no connection, a
+ * timeout, a connection cut short, a 408 or a 5xx. Any other failure (no credentials, a 401 or 403, no such
+ * repository) is GitHub answering (SMD-4087 cut 3c-2b review pass 5).
+ */
+const GIT_NO_ANSWER = /Could not resolve (?:host|proxy)|Failed to connect|Couldn't connect|Connection (?:timed out|refused|reset)|Operation timed out|timed out after|The requested URL returned error: (?:408|5\d\d)|RPC failed|early EOF|unexpected disconnect|Empty reply from server|Recv failure|SSL_ERROR_SYSCALL|gnutls_handshake|TLS connect error/i;
+export function gitDown(r: { code: number; stderr: string }): boolean {
+  return r.code === 143 || GIT_NO_ANSWER.test(r.stderr);
+}
+
+/**
  * The branch on this repo on GitHub that a push of `branch` would meet, or null when there is none: `branch` itself,
  * or one git can't hold beside it (`agent` beside `agent/smd-9-x`, or `agent/smd-9-x/y`), listed with `ls-remote` run
  * from outside any repository, as facts.ts `readBranches` runs it. A run's branch is fixed by its ticket's id and title
  * (`branchFor`), so one already there (an earlier run's, left after its PR closed) can't be fast-forwarded, and one in
  * its way can't be pushed beside: either way the push would be refused only after the whole run. Throws when the read
- * fails.
+ * fails, its `down` set when GitHub didn't answer (`gitDown`).
  */
 export async function remoteBranch(run: Runner, repo: string, branch: string): Promise<{ name: string; sha: string } | null> {
   const r = await run(["git", ...GIT_SAFE, "ls-remote", "--heads", `https://github.com/${repo}.git`], { cwd: "/" });
-  if (r.code !== 0) throw new Error(`git ls-remote exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`);
+  if (r.code !== 0) throw Object.assign(new Error(`git ls-remote exited ${r.code}: ${r.stderr.trim().slice(0, 300)}`), { down: gitDown(r) });
   // Read line by line, not by facts.ts's parser, which refuses the whole listing for one line it can't read: one branch
   // with an odd name anywhere in the repository would then stop every publish. A line is `<id>\t<ref>`, cut at its
   // tab and only its line end trimmed, so a name that differs from the run's only in trailing white space isn't it.
@@ -140,20 +161,149 @@ export function livePublishFor(setup: PublishSetup, reads: PrecheckDeps, bareRep
   };
 }
 
+/** What step 0 is handed for a publish (cut 3b-3d): the App, the publish's own wiring, the read token, and where the App's git runs. */
+export type StepZeroPublish = { setup: PublishSetup; live: LivePublish; githubToken: string | null; bareRepo: string; home: string };
+
+/**
+ * What step 0's reconcile is handed by --execute (cut 3b-3d; docs, "Reconciling open runs"):
+ *   - the run records under `state`, and the claim tokens under `runnerDir`;
+ *   - the pinned Claude Code's paths, one of which a leftover session's command line starts with (stepZeroClaudes);
+ *   - the run's own brain and Linear readers, the board's two labels, and the process table.
+ * With a publish, also GitHub's reads of a published run (github.ts `prReads`, with the read token or none, never the
+ * App's), the App's branch deletion (`appClient`, from the bare repository as the push is), and the publish's own
+ * wiring, for an owed publish's retry. Without one, a run that published, or stopped during its publish, is held, its
+ * claim renewed and nothing written to its ticket, until a tick that reads GitHub (reconcile.ts, review pass 1).
+ */
+export function stepZeroDeps(a: { state: string; runnerDir: string; claude: string | string[]; fetch: Fetch; brainKey: string; cfg: Config; gql: Gql; readyLabelId: string; handedBackLabelId: string; processes: ProcessDeps; publish?: StepZeroPublish }): ReconcileDeps {
+  const deps: ReconcileDeps = {
+    state: a.state, runnerDir: a.runnerDir, claude: a.claude, fetch: a.fetch, brainKey: a.brainKey, cfg: a.cfg, gql: a.gql,
+    readyLabelId: a.readyLabelId, handedBackLabelId: a.handedBackLabelId, processes: a.processes,
+  };
+  if (!a.publish) return deps;
+  const { setup, live, githubToken, bareRepo, home } = a.publish;
+  const app = appClient({ app: setup.app, pem: setup.pem, fetch: a.fetch, git: realGitSpawn, bareRepo, home });
+  return { ...deps, github: { ...prReads({ fetch: a.fetch, app: setup.app, token: githubToken }), deleteBranch: app.deleteBranch }, publish: live };
+}
+
+/**
+ * The Claude Code paths step 0 finds a leftover session by (cut 3b-3d review pass 1): this run's, and every pinned copy
+ * under the state directory (install.ts `copyClaude`'s `<state>/claude/<version>`), so a run that died under an earlier
+ * pin has its sessions ended before it is handed back. A directory that can't be read adds none.
+ */
+export function stepZeroClaudes(state: string, claude: string): string[] {
+  const dir = join(state, CLAUDE_DIR);
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    // no pinned copies there
+  }
+  const copies = names.map((n) => join(dir, n)).filter((p) => {
+    try {
+      return lstatSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+  return [claude, ...copies.filter((p) => p !== claude)];
+}
+
+/** What an earlier run still owes that holds its ticket (SMD-4087 cut 3b-3d review passes 3, 4): an owed comment or branch deletion holds nothing. */
+const HOLDING_STEPS = new Set(["release", "move", "label", "publish"]);
+
+/**
+ * Why `id` is held after step 0, by what the runner keeps rather than by the ticket (cut 3b-3d review passes 1 to 4), or
+ * null: a claim token file that can't be read (whose claim it keeps can't be told), or the claims directory itself; a
+ * claim token on `id`; a record of `id` still keeping its claim's token file, or still owing a release, a move, a relabel
+ * or a publish; or an earlier run of `id` step 0 reported published, publishing or released, left that tick. What is
+ * left (any other unfinished run of `id` step 0 reported) is the ticket's own read again, in main.
+ */
+export function heldAfterStepZero(state: string, runnerDir: string, id: string, zero: ReconcileResult): string | null {
+  const dir = claimsDir(runnerDir);
+  const tokens = listTokens(dir);
+  if (tokens.unreadable.length) return `a claim token file in ${dir} can't be read (${tokens.unreadable.map((u) => shownText(u, 80)).join(", ")}), so whose claim it keeps can't be told: no run goes on until it is removed (or the directory made readable)`;
+  const held = tokens.tokens.filter((t) => t.ticket === id);
+  if (held.length) return `the runner still keeps a claim token on ${id} from an earlier run (${held.map((t) => `claim ${shownText(t.id, 40)}`).join(", ")}): this run doesn't go on it while that token is there. Step 0 releases or deletes it at a tick that can (one with --publish, for a run that published), or a person releases the claim and removes the token`;
+  for (const run of listRuns(state).runs) {
+    let r: ReturnType<typeof readRecord>;
+    try {
+      r = readRecord(runDir(state, run));
+    } catch {
+      continue; // a record step 0 can't read: its token is counted above
+    }
+    if (r.ticket !== id) continue;
+    const keeps = r.claimId !== null && tokenState(dir, r.claimId) !== "none";
+    const owes = [...new Set((Array.isArray(r.owed) ? r.owed : []).map((o) => o.kind).filter((k) => HOLDING_STEPS.has(k)))];
+    if (keeps || owes.length) return `an earlier run of ${id} (${shownText(run, 60)}) still ${keeps ? "keeps its claim's token file" : `owes ${owes.join(", ")}`}: this run doesn't go on it until step 0 settles that`;
+  }
+  const fresh = zero.reports.filter((p) => p.ticket === id && (p.kind === "published" || p.kind === "publishing" || p.kind === "released"));
+  if (fresh.length) return `step 0 reported an earlier run of ${id} that ${fresh.map((p) => `${p.kind === "released" ? "ended without the runner holding its claim's token" : p.kind} (${shownText(p.run, 60)})`).join("; ")}: this run doesn't go on it this tick`;
+  return null;
+}
+
+/** The live run's deps from --execute: told that step 0 runs before every --execute's run (cut 3b-3d), so a publish a retry may mend is left owed for it (live.ts `stepZero`). */
+export function liveDepsFor(d: Omit<LiveDeps, "stepZero">): LiveDeps {
+  return { ...d, stepZero: true };
+}
+
+/**
+ * The run records and claim tokens step 0 would reconcile, for --plan (cut 3b-3d): what can't be read first (a record,
+ * by reconcile's own test of its shape, or a claim token file), then each open record (not finished, or still holding
+ * its claim's token) by its run, its ticket and its kind (reconcile.ts `classify`), then each claim token no record
+ * names. Read-only: the records and token files are read, each record's token path looked at, and nothing written.
+ */
+export function openRunLines(state: string, runnerDir: string): string[] {
+  const listed = listRuns(state);
+  const dir = claimsDir(runnerDir);
+  const tokens = listTokens(dir);
+  const open: string[] = [...listed.unreadable.map((u) => `${shownText(u, 120)} (can't be read)`), ...tokens.unreadable.map((u) => `${shownText(u, 120)} (a claim token that can't be read: --execute refuses every run while it is there)`)];
+  const named = new Set<string>();
+  for (const run of listed.runs) {
+    try {
+      const r = readRecord(runDir(state, run));
+      if (!Array.isArray(r.owed) || !Array.isArray(r.sessions) || typeof r.ticket !== "string" || !(STEPS as readonly string[]).includes(r.step)) throw new Error("not a record the runner writes");
+      if (r.claimId !== null) named.add(r.claimId);
+      const kept = r.claimId === null ? "none" : tokenState(dir, r.claimId);
+      const kind = classify(r, kept);
+      if (kind !== "finished") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, ${kind})`);
+      else if (kept !== "none") open.push(`${shownText(run, 60)} (${shownText(String(r.ticket), 20)}, finished, its leftover claim token for step 0 to delete)`);
+    } catch {
+      open.unshift(`${shownText(run, 60)} (its record can't be read)`);
+    }
+  }
+  // Step 0 releases no claim token no record names while a record can't be read, nor while there is no runs directory
+  // (review passes 1 to 3).
+  const held = !listed.exists || listed.unreadable.length > 0 || open.some((l) => l.endsWith("(its record can't be read)"));
+  for (const t of tokens.tokens.filter((t) => !named.has(t.id))) {
+    open.push(`a claim token no record names (${shownText(String(t.ticket), 20)}, claim ${shownText(t.id, 40)}${held ? `; held: step 0 releases none while ${listed.exists ? "a record can't be read" : "there is no runs directory"}` : ""})`);
+  }
+  if (open.length === 0) return [listed.exists ? "  step 0:   no open run records" : "  step 0:   no run records yet"];
+  return [`  step 0:   ${open.length} open run record(s) or token(s), which --execute reconciles before its run: ${open.slice(0, 10).join(", ")}${open.length > 10 ? ", …" : ""}`];
+}
+
 /**
  * A publish's reads before the claim: the run's branch on GitHub (`remoteBranch`) and the team's Linear rules for a PR
  * that opens (`automationMoves`). `refused` says why a run would be refused (the run's branch already there, or a branch
- * in its way; a rule that moves the ticket off In Progress, or one the runner can't read); `lines` are --plan's.
- * `failed` when a read fails.
+ * in its way; a rule that moves the ticket off In Progress, or one the runner can't read); `lines` are --plan's;
+ * `wide` when the refusal is one every run would meet. `failed` when a read fails: `limited` for Linear's rate limit,
+ * `answered` unless GitHub or Linear didn't answer (`gitDown`, board.ts `linearDown`).
  */
-export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[] } | { failed: string }> {
+export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branch: string, app: PublishSetup["app"]): Promise<{ refused: string[]; lines: string[]; wide: boolean } | { failed: string; limited: boolean; answered: boolean }> {
   let onGitHub: { name: string; sha: string } | null;
   let rules: AutomationRule[];
   try {
     onGitHub = await remoteBranch(run, cfg.repo, branch);
+  } catch (e) {
+    // GitHub refusing (no credentials, no such repository), or git failing to start, is no outage to the schedule's
+    // tick (cut 3c-2b review pass 5).
+    return { failed: String((e as Error)?.message ?? e), limited: false, answered: (e as { down?: unknown } | null)?.down !== true };
+  }
+  try {
     rules = await readAutomation(gql, cfg.team);
   } catch (e) {
-    return { failed: String((e as Error)?.message ?? e) };
+    // Only Linear not answering (board.ts `linearDown`) is an outage to the schedule's tick: its rate limit, a refusal,
+    // or rules that can't be read are not (cut 3c-2b review passes 3 to 5).
+    return { failed: String((e as Error)?.message ?? e), limited: isRateLimited(e), answered: !linearDown(e) };
   }
   // Not "open a PR from it": that would leave the branch there, and every later run refused alike.
   const branchSaid = onGitHub === null ? null : onGitHub.name === branch
@@ -163,6 +313,9 @@ export async function readsBeforeClaim(run: Runner, gql: Gql, cfg: Config, branc
   const movesSaid = linear.moves.length ? `the ${cfg.team} team's Linear git automation moves a ticket when its PR opens (${linear.moves.join(", ")}), so the runner's own draft PR would move its ticket, and a retried publish's check would take that for a person's act. Set those rules to In Progress, or to no state for ${PUBLISH_BASE} (the team's settings, Workflows & automations)` : null;
   const linearSaid = [movesSaid, linear.problem].filter((x): x is string => x !== null).join("; and ") || null;
   return {
+    // A refusal every run would meet: the team's rules, or a branch whose name is a path above every run branch
+    // (`agent`), not one of this ticket's own (the schedule's tick ends on these, cut 3c-2b review pass 2).
+    wide: linearSaid !== null || (onGitHub !== null && branch.startsWith(`${onGitHub.name}/`)),
     refused: [branchSaid, linearSaid].filter((x): x is string => x !== null),
     lines: [
       `  publish:  a draft PR into ${PUBLISH_BASE} as ${app.botLogin} (App ${app.appId}, installation ${app.installationId}), once the gate passes`,
@@ -310,73 +463,25 @@ export const SWEEP_PENDING = "ob1-sweep-pending";
 export const RUNNER_MADE = "ob1-runner-made";
 const RUNNER_MADE_TEXT = "made or swept by the agent runner (SMD-4574)\n";
 
-const LOCK_EX = 2;
-const LOCK_NB = 4;
-const LOCK_UN = 8;
-let flockFn: ((fd: number, op: number) => number) | null = null;
-/** flock(2), through Bun's FFI: Node has no binding for it. */
-function flock(fd: number, op: number): number {
-  if (!flockFn) {
-    const { symbols } = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
-    flockFn = (f, o) => symbols.flock(f, o) as number;
-  }
-  return flockFn(fd, op);
-}
-
 /**
- * One runner process at a time in the bare repository. `--execute` holds it for its whole run, `--plan` while it reads
- * and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
- * import, a fetch, a clone or another sweep in flight. The kernel holds it: an exclusive flock on `repo.git.lock`
- * beside the repository, which the kernel drops when its process ends, however it ends, so no lock outlives its holder
- * and none is taken over by a pid's word. The file holds the holder's pid for the refusal's words alone. Refused at
- * once when held; `release` is safe to call twice.
+ * One runner process at a time in the bare repository. `--execute` holds it for its whole run, the schedule's tick
+ * (tick.ts) for its whole tick, `--plan` while it reads and fetches, and `setup.ts checkout` for its sweep and install. So a sweep's `.keep` removal and prune never meet an
+ * import, a fetch, a clone or another sweep in flight. The kernel holds it (lock.ts `lockFile`): an exclusive flock on
+ * `repo.git.lock` beside the repository, which the kernel drops when its process ends, however it ends, so no lock
+ * outlives its holder and none is taken over on a pid's word. The file holds the holder's pid for the refusal's words
+ * alone. Refused at once when held (`held`), or when the file can't be locked at all (not `held`: a person's to mend);
+ * `release` is safe to call twice.
  */
-export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string } {
+export function lockBareRepo(bareRepo: string): { ok: true; release: () => void } | { ok: false; problem: string; held: boolean } {
   const path = `${bareRepo}.lock`;
-  let fd: number;
-  try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    fd = openSync(path, "a", 0o600);
-  } catch (e) {
-    return { ok: false, problem: `opening ${path} failed: ${(e as Error).message}` };
-  }
-  let got: number;
-  try {
-    got = flock(fd, LOCK_EX | LOCK_NB);
-  } catch (e) {
-    closeSync(fd);
-    return { ok: false, problem: `locking ${path} failed: ${(e as Error).message}` };
-  }
-  if (got !== 0) {
-    closeSync(fd);
-    let holder = "";
-    try {
-      holder = readFileSync(path, "utf8").trim();
-    } catch {
-      // Unreadable: the refusal names no pid.
-    }
-    // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
-    // and the words leave room for a filesystem that refused the call.
-    const who = /^\d+$/.test(holder) ? ` (pid ${holder}, the last to take it)` : "";
-    return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock` };
-  }
-  try {
-    ftruncateSync(fd, 0);
-    writeSync(fd, `${process.pid}\n`);
-  } catch {
-    // The pid is for the refusal's words; the lock holds without it.
-  }
-  let held = true;
-  const release = (): void => {
-    if (!held) return;
-    held = false;
-    try {
-      flock(fd, LOCK_UN);
-    } finally {
-      closeSync(fd);
-    }
-  };
-  return { ok: true, release };
+  const lock = lockFile(path, `${process.pid}\n`);
+  if (lock.ok) return lock;
+  if (!lock.held) return { ok: false, problem: lock.problem, held: false };
+  const holder = (lock.holder ?? "").trim();
+  // flock answers -1 for any failure, not only a lock held elsewhere: a pid in the file says whose it is likely to be,
+  // and the words leave room for a filesystem that refused the call.
+  const who = /^\d+$/.test(holder) ? ` (pid ${holder}, the last to take it)` : "";
+  return { ok: false, problem: `${path} could not be locked: another runner process${who} is likely using the bare repository, so try again when it ends; if none is running, the filesystem may not support flock`, held: true };
 }
 
 /**
@@ -563,9 +668,9 @@ export function installDir(): string {
 
 // ── The execute layer: the real RunDeps/LiveDeps and the run ──────────────────────────────────────────────
 
-/** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3 over both its reads, the $1 the resume and the review's second read each need, and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). */
+/** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3 over both its reads, the $1 the resume and the review's second read each need, the prepare phase's 5 minutes (the clone and the installs), and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). */
 export const RUN_LIMITS: RunLimits = {
-  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1,
+  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 5 * 60_000,
   workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
 };
 /** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
@@ -611,6 +716,9 @@ export type ExecCtx = {
   install: string; bun: string; devGit: string; runnerGit: GitRun; pinned: Pinned;
   gitConfig: string; keyFile: string; home: string; user: string; uid: number;
   bareRepo: string; base: string; workerTmp: string; reviewTmp: string;
+  /** The package cache the clone's installs share (packages.ts CACHE_DIR), and the empty home they run with (HOME_DIR), under the state directory. */
+  installCache: string;
+  installHome: string;
 };
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
@@ -645,7 +753,7 @@ export function sessionPaths(ctx: ExecCtx, root: string, role: "worker" | "revie
     install: ctx.install, bun: ctx.bun, git: ctx.devGit, root,
     tmp: role === "worker" ? ctx.workerTmp : ctx.reviewTmp,
     record: join(dir, "record"), configDir: join(dir, "config"),
-    keyFile: ctx.keyFile, gitConfig: ctx.gitConfig, home: ctx.home,
+    keyFile: ctx.keyFile, gitConfig: ctx.gitConfig, home: ctx.home, nodeDir: join(dir, "node"),
   };
 }
 
@@ -668,6 +776,7 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
 function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
+    install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
     runWorker: makeRunSession(ctx, "worker"),
     runReview: makeRunSession(ctx, "review"),
     workerTmp: ctx.workerTmp,
@@ -677,16 +786,16 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   };
 }
 
-/** `--name value` or `--name=value`; a flag takes none; anything unknown is refused. Mirrors probes.ts/dry-run.ts. */
+/** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
 const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
-export function parseArgs(argv: string[]): Record<string, string | true> | { error: string } {
+export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
   const out: Record<string, string | true> = {};
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
     const eq = tok.indexOf("=");
     const name = eq > 0 ? tok.slice(0, eq) : tok;
-    const kind = Object.hasOwn(KNOWN, name) ? KNOWN[name] : undefined;
-    if (!kind) return { error: `unknown option ${tok}; known: ${Object.keys(KNOWN).join(" ")}` };
+    const kind = Object.hasOwn(known, name) ? known[name] : undefined;
+    if (!kind) return { error: `unknown option ${tok}; known: ${Object.keys(known).join(" ")}` };
     if (kind === "flag") {
       if (eq > 0) return { error: `${name} takes no value` };
       out[name] = true;
@@ -712,6 +821,8 @@ export type Io = {
   spawnImpl: SpawnImpl;
   /** The runner's state directory, STATE_DIR (the bare repository, the probe stamp, the run records) unless the self-check gives its own. */
   stateDir?: string;
+  /** The process table step 0 ends a dead run's leftovers through (reconcile.ts REAL_PROCESSES unless the self-check gives its own; cut 3b-3d). */
+  processes?: ProcessDeps;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -719,8 +830,11 @@ export type Io = {
 /**
  * The executor from its arguments to an exit code. The checks are dry-run.ts's (Bun's start, the risky environment, the
  * runner's private directory, the config and the keys), then the ticket is taken and the bare repo provisioned. --plan
- * prints and stops; --execute (its pinned Claude Code's flags checked before any request) checks the probe stamp,
- * assembles the real deps, and runs liveRun. With --publish, the App
+ * prints and stops; --execute (its pinned Claude Code's flags checked before any request) runs step 0 under the lock
+ * once the brain answers as stable's (exit 1 when it doesn't), refuses a ticket an earlier run still holds after it
+ * (`heldAfterStepZero`) or that, read again once step 0 reported an earlier run of it, is closed, no longer
+ * agent-ready, for a person, or assigned or delegated (exit 1 when it can't be read), checks the probe stamp, assembles
+ * the real deps, and runs liveRun. With --publish, the App
  * (`publishSetup`) is checked with the config, and before the claim the run's branch is looked for on GitHub and the
  * team's Linear git automation read: the run's branch already there or a branch in its way, a rule that moves a ticket
  * off In Progress when its PR opens, or one it can't read, refuses --execute, every reason at once, and is a NO line in
@@ -763,75 +877,34 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if (typeof ticketId !== "string") return refuse("--ticket SMD-NNNN is required (a team key and a number)");
   if (!TICKET_ID.test(ticketId)) return refuse(`--ticket ${ticketId} is not a team key and a number`);
 
-  const risky = riskyEnv(io.env);
-  if (risky.length) return refuse(`the environment sets ${risky.join(", ")}: unset it for the run`);
-  const dirProblem = privateDirProblem(io.runnerDir);
-  if (dirProblem) return refuse(dirProblem);
-  const configPath = join(io.runnerDir, "config.json");
-  let cfg: Config;
-  let brainKey: string | null;
-  let linearKey: string | null;
-  let githubToken: string | null;
-  try {
-    const text = readOwnedFile(configPath, false);
-    if (text === null) return refuse(`no config at ${configPath}`);
-    const parsed = parseConfig(text, homedir());
-    if ("error" in parsed) return refuse(`${configPath}: ${parsed.error}`);
-    cfg = parsed;
-    brainKey = readKey(io.runnerDir, "brain");
-    linearKey = readKey(io.runnerDir, "linear");
-    // The optional read token dry-run.ts reads too: it raises GitHub's limit for the reads before a publish, and only a
-    // publish reads it.
-    githubToken = publishing ? readKey(io.runnerDir, "github") : null;
-  } catch (e) {
-    return refuse((e as Error).message);
-  }
-  if (!cfg.restUrl) return refuse("config has no restUrl: stable's /api must be reachable for a claim");
-  if (!brainKey) return refuse(`there is no brain key at ${join(io.runnerDir, KEY_FILES.brain)}`);
-  if (!linearKey) return refuse(`there is no Linear key at ${join(io.runnerDir, KEY_FILES.linear)}`);
-  const setup = publishing ? publishSetup(cfg, io.runnerDir) : null;
-  if (setup && !setup.ok) return refuse(setup.problem);
-  const safeFetch = noRedirect(io.fetch);
-  const gql = linearClient(linearKey, safeFetch, { timeoutMs: TIME_LIMITS.linear });
-  // A read's answer or a reader's error must never carry a key, as dry-run.ts guards: mask every value the keys could take.
-  const mask = masker([linearKey, brainKey, githubToken]);
+  const load = loadRunner(io, publishing);
+  if (!load.ok) return refuse(load.problem);
+  const loaded = load.loaded;
+  const { cfg, setup, gql, mask } = loaded;
 
-  // Take the ticket: it must be on the board, and its full fields must brief cleanly.
-  let board: Awaited<ReturnType<typeof readBoard>>;
+  let board: Board;
   try {
     board = await readBoard(gql, cfg);
   } catch (e) {
     io.err(`live-run: reading the board failed: ${mask((e as Error).message)}`);
     return 1;
   }
-  const row = board.tickets.find((t) => t.identifier === ticketId);
-  if (!row) return refuse(`${ticketId} is not on the board (team ${cfg.team}, initiative, open states). Only a labelled, open ticket can be taken.`);
-  const agentReady = row.labelIds.includes(board.readyLabelId);
-  if (mode === "execute" && !agentReady) return refuse(`${ticketId} is not labelled ${READY_LABEL}; the runner takes only tickets the maintainer marked for it`);
-  const built = await ticketFor(gql, row);
-  if (!built.ok) return refuse(mask(built.problem));
-  const branch = branchFor(built.ticket.identifier, built.ticket.title);
 
-  // A publish's reads before the claim: the run's branch on GitHub, and the team's Linear rules for a PR that opens.
-  // git runs with an empty HOME of its own (gitEnv), the push's too.
-  let gitHome: string | null = null;
-  let gitRun: Runner | null = null;
-  const publishLines: string[] = [];
-  if (setup?.ok) {
-    // An empty directory under the OS's temp directory, as dry-run.ts makes its own: git needs no short path, and
-    // shortTmp's `/private/tmp` is macOS's alone.
-    gitHome = mkdtempSync(join(tmpdir(), "agent-runner-git-"));
-    made.push(gitHome);
-    gitRun = spawner(gitHome, io.spawnImpl);
-    const before = await readsBeforeClaim(gitRun, gql, cfg, branch, setup.setup.app);
-    if ("failed" in before) {
-      if (mode === "execute") { io.err(`live-run: a read before the claim failed: ${mask(before.failed)}`); return 1; }
-      publishLines.push(`  publish:  NO — a read before the claim failed: ${before.failed}`);
-    } else {
-      if (mode === "execute" && before.refused.length) return refuse(mask(before.refused.join("; and ")));
-      publishLines.push(...before.lines);
-    }
-  }
+  // git runs with an empty HOME of its own (gitEnv), the push's too: made only once a publish's reads before the claim
+  // are reached, under the OS's temp directory, as dry-run.ts makes its own (git needs no short path, and shortTmp's
+  // `/private/tmp` is macOS's alone).
+  // Kept in an object, so what the closure sets is what is read after it (a narrowed `let` would read as null).
+  const git: { home: string | null; run: Runner | null } = { home: null, run: null };
+  const makeGitRun = (): Runner => {
+    const home = mkdtempSync(join(tmpdir(), "agent-runner-git-"));
+    made.push(home);
+    git.home = home;
+    git.run = spawner(home, io.spawnImpl);
+    return git.run;
+  };
+  const took = await takeTicket({ loaded, board, makeGitRun: setup?.ok ? makeGitRun : null }, ticketId, mode);
+  if (!took.ok) { io.err(`live-run: ${took.message}`); return took.code; }
+  const { built, branch, agentReady, publishLines } = took.taken;
 
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
   // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
@@ -847,10 +920,10 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     }
     // Said at once: --execute's later checks (the flags, the key, the probe stamp) may refuse, and the sweep is not undone.
     if (bare.swept) io.out(`live-run: ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`);
-    const bot = runBot(cfg);
 
     if (mode === "plan") {
-      const t = built.ticket;
+      const t = built;
+      const bot = runBot(cfg);
       io.out(mask([
         `A run would take ${t.identifier} — "${t.title}"`,
         `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
@@ -863,6 +936,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         ...publishLines,
+        ...openRunLines(state, io.runnerDir),
         "",
         `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
       ].join("\n")));
@@ -874,63 +948,281 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse(pinnedNeeded);
     let claudePath: string;
     try { claudePath = realpathSync(claudeOpt); } catch { return refuse(`--claude ${claudeOpt} doesn't resolve to a file`); }
-    const keyFile = join(io.runnerDir, "anthropic.key");
-    let keyMode: number;
-    try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
-    if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
-    const devGit = developerGit();
-    if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
+    const env = await execEnv({ io, state, bareRepo, base: bare.base, loaded, board, claudePath, sha256, version, gitHome: git.home, gitRun: git.run });
 
-    // Layer 5: a real session starts only under a probe stamp that covers this Claude Code, host and install — the profile
-    // is as-probed. Any change to a profile file (probes.ts included) voids it, so the maintainer re-runs the mock probes.
-    const install = installDir();
-    const pinned: Pinned = { path: claudePath, sha256, version };
-    let stamp: unknown;
-    try { stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")); }
-    catch { return refuse(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
-    const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
-    if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
-
-    // The hook's secret scanner, loaded before any temp directory is made (so an import failure leaks nothing).
-    // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
-    const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
-    const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
-
-    // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
-    mkdirSync(state, { recursive: true, mode: 0o700 });
-    const botConfig = writeBotConfig(state, bot);
-    if ("problem" in botConfig) return refuse(botConfig.problem);
-    const gitConfig = botConfig.path;
-
-    const ctx: ExecCtx = {
-      install, bun: process.execPath, devGit, runnerGit: io.git,
-      pinned, gitConfig, keyFile, home: homedir(),
-      user: userInfo().username, uid: process.getuid?.() ?? 0,
-      bareRepo, base: bare.base, workerTmp: shortTmp(), reviewTmp: shortTmp(),
-    };
-    const deps = runDepsFor(ctx, scanSecrets);
-    const runInput: Omit<RunInput, "claimId"> = { state, ticket: built.ticket, base: bare.base, bareRepo, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
-    // The publish (cut 3b-2b-2): the App's client, pushing from the bare repository with git's own empty HOME, and the
-    // reads before a publish over the same readers the selection uses.
-    const publish = setup?.ok && gitHome !== null && gitRun !== null ? livePublishFor(setup.setup, { run: gitRun, fetch: safeFetch, brainKey, githubToken, gql, cfg }, bareRepo, gitHome, scanSecrets) : undefined;
-    const liveDeps: LiveDeps = { fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) };
-
-    io.out(mask(`live-run: executing ${built.ticket.identifier} on ${branch}, base ${bare.base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
-    let result: LiveResult;
-    try {
-      result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });
-    } finally {
-      rmSync(ctx.workerTmp, { recursive: true, force: true });
-      rmSync(ctx.reviewTmp, { recursive: true, force: true });
-    }
-    io.out(mask(`live-run: ${result.stage} — outcome ${result.outcome ?? "gate passed"}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
-    if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
-    if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
-    if (result.prUrl !== null) io.out(mask(`draft PR: ${result.prUrl}`));
-    return result.stage === "ran" || result.stage === "closed" || result.stage === "published" ? 0 : 1;
+    // Step 0 (cut 3b-3d), then this run, on the ticket taken above.
+    const zero = await stepZero(env);
+    if (!zero.ok) { io.err(`live-run: ${zero.message}`); return 1; }
+    const ran = await runTaken(env, took.taken, zero.zero);
+    if (ran.kind === "refused") { io.err(`live-run: ${ran.message}`); return ran.code; }
+    return exitOf(ran.result.stage);
   } finally {
     lock.release();
   }
+}
+
+// ── The execute path, shared with the schedule's tick (cut 3c-2a) ───────────────────────────────────────────────
+
+/** The board as readBoard answers it: the two labels' ids, and the open labelled tickets. */
+export type Board = Awaited<ReturnType<typeof readBoard>>;
+
+/** What a run loads before any request: the config, the keys, the App when it publishes, and the readers over them. */
+export type Loaded = {
+  cfg: Config;
+  brainKey: string;
+  githubToken: string | null;
+  /** Why the read token couldn't be read, when it was read leniently (the schedule's tick without a publish); else null. */
+  githubTokenProblem: string | null;
+  setup: { ok: true; setup: PublishSetup } | null;
+  safeFetch: Fetch;
+  gql: Gql;
+  /** Masks every value the keys could take: a read's answer or a reader's error must never carry a key (dry-run.ts). */
+  mask: (text: string) => string;
+};
+
+/**
+ * The checks before any request, dry-run.ts's: the risky environment, the runner's private directory, the config and
+ * the keys, the REST URL, and with a publish the App (`publishSetup`). A problem is a refusal's words. The optional read
+ * token raises GitHub's limit: `--execute` reads it only to publish (`readGithubToken` true), and a token that can't be
+ * read refuses; the schedule's tick reads it on every tick, leniently without a publish ("lenient": one that can't be
+ * read is said in `githubTokenProblem`, and the tick goes on without it, cut 3c-2b review pass 3).
+ */
+export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishing: boolean, readGithubToken: boolean | "lenient" = publishing): { ok: true; loaded: Loaded } | { ok: false; problem: string } {
+  const risky = riskyEnv(io.env);
+  if (risky.length) return { ok: false, problem: `the environment sets ${risky.join(", ")}: unset it for the run` };
+  const dirProblem = privateDirProblem(io.runnerDir);
+  if (dirProblem) return { ok: false, problem: dirProblem };
+  const configPath = join(io.runnerDir, "config.json");
+  let cfg: Config;
+  let brainKey: string | null;
+  let linearKey: string | null;
+  let githubToken: string | null = null;
+  let githubTokenProblem: string | null = null;
+  try {
+    const text = readOwnedFile(configPath, false);
+    if (text === null) return { ok: false, problem: `no config at ${configPath}` };
+    const parsed = parseConfig(text, homedir());
+    if ("error" in parsed) return { ok: false, problem: `${configPath}: ${parsed.error}` };
+    cfg = parsed;
+    brainKey = readKey(io.runnerDir, "brain");
+    linearKey = readKey(io.runnerDir, "linear");
+    if (readGithubToken === "lenient") {
+      // A read token the tick doesn't need: one that can't be read is kept for the tick to say, and it goes on without it.
+      try {
+        githubToken = readKey(io.runnerDir, "github");
+      } catch (e) {
+        githubTokenProblem = (e as Error).message;
+      }
+    } else githubToken = readGithubToken ? readKey(io.runnerDir, "github") : null;
+  } catch (e) {
+    return { ok: false, problem: (e as Error).message };
+  }
+  if (!cfg.restUrl) return { ok: false, problem: "config has no restUrl: stable's /api must be reachable for a claim" };
+  if (!brainKey) return { ok: false, problem: `there is no brain key at ${join(io.runnerDir, KEY_FILES.brain)}` };
+  if (!linearKey) return { ok: false, problem: `there is no Linear key at ${join(io.runnerDir, KEY_FILES.linear)}` };
+  const setup = publishing ? publishSetup(cfg, io.runnerDir) : null;
+  if (setup && !setup.ok) return { ok: false, problem: setup.problem };
+  const safeFetch = noRedirect(io.fetch);
+  const gql = markedLinear(linearClient(linearKey, safeFetch, { timeoutMs: TIME_LIMITS.linear }));
+  return { ok: true, loaded: { cfg, brainKey, githubToken, githubTokenProblem, setup, safeFetch, gql, mask: masker([linearKey, brainKey, githubToken]) } };
+}
+
+/**
+ * A ticket taken for a run: its brief, its branch, whether it is labelled agent-ready, --plan's lines for a publish's
+ * reads before the claim, the mode it was taken in, and whether a publish's reads were made and found nothing in its
+ * way. `runTaken` runs only a ticket taken to execute, and with a publish only one whose reads were made (review
+ * pass 1).
+ */
+export type Taken = { built: BriefTicket; branch: string; agentReady: boolean; publishLines: string[]; mode: "plan" | "execute"; publishReads: boolean };
+
+/**
+ * Takes `ticketId` from the board: it must be on it, labelled agent-ready to execute, and its full fields must brief
+ * cleanly (`ticketFor`). With a publish, it makes the reads before the claim (`readsBeforeClaim`) over the git
+ * `makeGitRun` makes, called only once they are reached, so a ticket refused before them makes no git home. To execute,
+ * what those reads find in the way is refused, every reason at once, and so is a publish with no git to read with; to
+ * plan, each is a NO line. A refusal is code 2, and a read that fails code 1, saying whether Linear's rate limit
+ * (`limited`) or Linear refusing (`answered`) failed it. Each says its `scope`: this ticket alone, or the run (what
+ * every run would meet: the team's rules, a branch in the way of every run branch, no git).
+ */
+export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: (() => Runner) | null }, ticketId: string, mode: "plan" | "execute"): Promise<{ ok: true; taken: Taken } | { ok: false; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean }> {
+  const { cfg, gql, mask, setup } = a.loaded;
+  const row = a.board.tickets.find((t) => t.identifier === ticketId);
+  if (!row) return { ok: false, code: 2, message: `${ticketId} is not on the board (team ${cfg.team}, initiative, open states). Only a labelled, open ticket can be taken.`, scope: "ticket" };
+  const agentReady = row.labelIds.includes(a.board.readyLabelId);
+  if (mode === "execute" && !agentReady) return { ok: false, code: 2, message: `${ticketId} is not labelled ${READY_LABEL}; the runner takes only tickets the maintainer marked for it`, scope: "ticket" };
+  const built = await ticketFor(gql, row);
+  if (!built.ok) return { ok: false, code: 2, message: mask(built.problem), scope: "ticket" };
+  const branch = branchFor(built.ticket.identifier, built.ticket.title);
+  const publishLines: string[] = [];
+  let publishReads = false;
+  if (setup?.ok) {
+    if (a.makeGitRun === null) {
+      if (mode === "execute") return { ok: false, code: 2, message: "a publish needs git to make its reads before the claim, and none was given", scope: "run" };
+      publishLines.push("  publish:  NO — no git was given to make a publish's reads before the claim");
+    } else {
+      const before = await readsBeforeClaim(a.makeGitRun(), gql, cfg, branch, setup.setup.app);
+      if ("failed" in before) {
+        if (mode === "execute") return { ok: false, code: 1, message: `a read before the claim failed: ${mask(before.failed)}`, scope: "run", limited: before.limited, answered: before.answered };
+        publishLines.push(`  publish:  NO — a read before the claim failed: ${before.failed}`);
+      } else {
+        if (mode === "execute" && before.refused.length) return { ok: false, code: 2, message: mask(before.refused.join("; and ")), scope: before.wide ? "run" : "ticket" };
+        publishLines.push(...before.lines);
+        publishReads = before.refused.length === 0;
+      }
+    }
+  }
+  return { ok: true, taken: { built: built.ticket, branch, agentReady, publishLines, mode, publishReads } };
+}
+
+/**
+ * A run's environment once the bare repository is held and the pinned Claude Code resolved: what step 0 and the run
+ * share.
+ */
+export type ExecEnv = {
+  io: Io;
+  state: string;
+  bareRepo: string;
+  /** The base commit, `main` as ensureBareRepo fetched it. */
+  base: string;
+  loaded: Loaded;
+  board: Board;
+  claudePath: string;
+  sha256: string;
+  version: string;
+  scanSecrets: ScanSecrets;
+  /** The publish's wiring (cut 3b-2b-2), only with a publish. */
+  publish?: LivePublish;
+  /** git's empty HOME for the publish, only with a publish. */
+  gitHome: string | null;
+  /**
+   * git over that HOME, only with a publish. The tick makes both before step 0, which needs the publish's wiring,
+   * and hands this to `takeTicket` (with `const run = env.gitRun`, `makeGitRun: run ? () => run : null`), so its reads
+   * and the push are one git.
+   */
+  gitRun: Runner | null;
+};
+
+/**
+ * The run's environment: the hook's secret scanner, which the gate and the PR body read, and with a publish its wiring
+ * (the App's client, pushing from the bare repository with git's own empty HOME, and the reads before a publish over
+ * the selection's readers). Built before step 0, which is handed the publish's wiring for an owed publish's retry.
+ */
+export async function execEnv(a: Omit<ExecEnv, "scanSecrets" | "publish">): Promise<ExecEnv> {
+  // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
+  const hook = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
+  const scanSecrets: ScanSecrets = (text) => hook.scanForSecrets(text).map((f) => f.reason);
+  const { setup, safeFetch, brainKey, githubToken, gql, cfg } = a.loaded;
+  const publish = setup?.ok && a.gitHome !== null && a.gitRun !== null ? livePublishFor(setup.setup, { run: a.gitRun, fetch: safeFetch, brainKey, githubToken, gql, cfg }, a.bareRepo, a.gitHome, scanSecrets) : undefined;
+  return { ...a, scanSecrets, ...(publish ? { publish } : {}) };
+}
+
+/**
+ * Step 0 (cut 3b-3d; docs, "A run, step by step"): under the lock, once `GET /v1/brain` answers as stable's, the
+ * runner's own open runs reconciled, before any run's own checks and its claim. Each run it settles or leaves owed is
+ * said, shown printable (a run's directory, a record's ticket and Linear's state names reach these lines). A brain
+ * that isn't ready starts neither step 0 nor a run, and neither does a publishing run without the publish's wiring.
+ */
+export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: ReconcileResult } | { ok: false; message: string }> {
+  const { io, state, bareRepo, loaded, board, claudePath, publish, gitHome } = env;
+  const { cfg, brainKey, githubToken, setup, safeFetch, gql, mask } = loaded;
+  // A publishing run's step 0 needs the publish's wiring to retry an owed publish and settle a published run: without
+  // it those would be held, unsaid, at every tick (review pass 2).
+  if (setup?.ok && !publish) return { ok: false, message: "the run is asked to publish, and the publish's wiring is missing (execEnv was given no git home), so step 0 would hold every published run: neither step 0 nor a run starts" };
+  const ready = await brainReady(safeFetch, cfg, brainKey);
+  if (!ready.ok) return { ok: false, message: `the brain isn't ready, so neither step 0 nor a run starts: ${mask(ready.detail)}` };
+  const zeroPublish: StepZeroPublish | undefined = publish && setup?.ok && gitHome !== null ? { setup: setup.setup, live: publish, githubToken, bareRepo, home: gitHome } : undefined;
+  const zero = await reconcile(stepZeroDeps({
+    state, runnerDir: io.runnerDir, claude: stepZeroClaudes(state, claudePath), fetch: safeFetch, brainKey, cfg, gql,
+    readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, processes: io.processes ?? REAL_PROCESSES(),
+    ...(zeroPublish ? { publish: zeroPublish } : {}),
+  }));
+  const zeroLines = reconcileLines(zero);
+  io.out(mask(zeroLines.length ? zeroLines.map((l) => `step 0: ${shownText(l, 2000)}`).join("\n") : "step 0: no open run records"));
+  return { ok: true, zero };
+}
+
+/**
+ * The run on a taken ticket, after step 0. It runs only a ticket taken to execute, and with a publish only one whose
+ * reads before the claim were made and whose wiring is there. It goes on only if nothing of an earlier run holds the
+ * ticket (`heldAfterStepZero`, cut 3b-3d review passes 1 to 4), and, when step 0 reported any other unfinished run of
+ * it, if the ticket, read again (its board read is from before step 0), is still open, labelled agent-ready, not for a
+ * person, and assigned and delegated to no one: an owed comment or branch deletion alone holds nothing, once a person
+ * has put the ticket back. Then the Anthropic key and the developer git, the probe stamp (layer 5: a real session
+ * starts only under a stamp that covers this Claude Code, host and install), the bot identity, and `liveRun`. A
+ * refusal is code 2, or code 1 when the ticket can't be read again (`limited` or `answered` when Linear's rate limit or
+ * its refusal kept it unread), and says its `scope`; a run says how it went.
+ */
+export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult): Promise<{ kind: "refused"; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean } | { kind: "ran"; result: LiveResult }> {
+  const { io, state, bareRepo, base, loaded, board, claudePath, sha256, version, scanSecrets, publish } = env;
+  const { cfg, brainKey, safeFetch, gql, mask } = loaded;
+  // `scope` says whether a refusal is about this ticket alone (another candidate may go on) or about the run itself
+  // (the key, the stamp, the pieces: every candidate would meet it). The tick reads it (cut 3c-2b review pass 1).
+  const refuse = (message: string, scope: "ticket" | "run" = "run") => ({ kind: "refused" as const, code: 2 as const, message, scope });
+  const { built, branch } = taken;
+  const id = built.identifier;
+  // What takeTicket and execEnv vouch for, checked here, since a caller other than main (the tick) builds them apart.
+  if (taken.mode !== "execute") return refuse(`${id} was taken to plan, not to execute: no run on it`);
+  if (loaded.setup?.ok && !publish) return refuse("the run is asked to publish, and the publish's wiring is missing (execEnv was given no git home)");
+  if (publish && !taken.publishReads) return refuse(`a publish's reads before the claim weren't made for ${id}, or found something in its way: no run on it`);
+  const heldBy = heldAfterStepZero(state, io.runnerDir, id, zero);
+  // A claim token that can't be read holds every run, not this ticket alone (cut 3c-2b review pass 2).
+  if (heldBy) return refuse(heldBy, listTokens(claimsDir(io.runnerDir)).unreadable.length ? "run" : "ticket");
+  const mine = zero.reports.filter((p) => p.ticket === id && p.kind !== "finished");
+  if (mine.length) {
+    const again = await ticketNow(gql, id);
+    // Gone (deleted, moved to another team) is Linear's answer, about this ticket alone; a rate limit or Linear refusing
+    // is said apart (cut 3c-2b review passes 3, 4).
+    if (!again.ok && again.gone) return refuse(`step 0 reported an earlier run of ${id}, and ${id} is gone from Linear now (${mask(again.detail)}): this run doesn't go on it`, "ticket");
+    if (!again.ok) return { kind: "refused", code: 1, message: `step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`, scope: "ticket", ...(again.limited ? { limited: true } : {}), ...(again.answered ? { answered: true } : {}) };
+    const why = SETTLED_STATE_TYPES.includes(again.state.type) ? `it is ${shownText(again.state.name, 40)} now` : !again.labelIds.includes(board.readyLabelId) ? `it is no longer labelled ${READY_LABEL}` : again.labelIds.includes(board.handedBackLabelId) ? "it is labelled for a person" : again.assignee || again.delegate ? "it is assigned or delegated to someone now" : null;
+    if (why) return refuse(`step 0 reported an earlier run of ${id} (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and ${why}: this run doesn't go on it`, "ticket");
+  }
+
+  const keyFile = join(io.runnerDir, "anthropic.key");
+  let keyMode: number;
+  try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
+  if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
+  const devGit = developerGit();
+  if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
+
+  // Any change to a profile file (probes.ts included) voids the stamp, so the maintainer re-runs the mock probes.
+  const install = installDir();
+  const pinned: Pinned = { path: claudePath, sha256, version };
+  let stamp: unknown;
+  try { stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")); }
+  catch { return refuse(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
+  const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
+  if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
+
+  // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
+  const bot = runBot(cfg);
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const botConfig = writeBotConfig(state, bot);
+  if ("problem" in botConfig) return refuse(botConfig.problem);
+
+  const ctx: ExecCtx = {
+    install, bun: process.execPath, devGit, runnerGit: io.git,
+    pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
+    user: userInfo().username, uid: process.getuid?.() ?? 0,
+    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR),
+  };
+  const deps = runDepsFor(ctx, scanSecrets);
+  const runInput: Omit<RunInput, "claimId"> = { state, ticket: built, base, bareRepo, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
+  const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
+
+  io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
+  let result: LiveResult;
+  try {
+    result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });
+  } finally {
+    rmSync(ctx.workerTmp, { recursive: true, force: true });
+    rmSync(ctx.reviewTmp, { recursive: true, force: true });
+  }
+  io.out(mask(`live-run: ${result.stage} — outcome ${result.outcome ?? "gate passed"}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
+  if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
+  if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
+  if (result.prUrl !== null) io.out(mask(`draft PR: ${result.prUrl}`));
+  return { kind: "ran", result };
 }
 
 if (import.meta.main) {

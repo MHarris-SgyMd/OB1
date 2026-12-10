@@ -165,8 +165,8 @@ await client.close();
   const plain = { "content-type": "application/json", accept: "application/json, text/event-stream" };
   const META = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "probe-selfcheck", version: "0" }, "io.modelcontextprotocol/clientCapabilities": {} };
   /**
-   * A 2026-07-28 request in the shape Claude Code 2.1.331 sent it to the probe (docs/mcp-client-refresh.md, its last
-   * section): its user-agent and protocol headers, the envelope in its params, and its ids below, a number for a
+   * A 2026-07-28 request in the shape Claude Code 2.1.331 sent it to the probe (docs/mcp-client-refresh.md, its section
+   * of 2026-11-24): its user-agent and protocol headers, the envelope in its params, and its ids below, a number for a
    * tools/list and a tools/call, a string for a server/discover and a listen.
    */
   const modern = (method: string, id: string | number, params: Record<string, unknown> = {}, name?: string): Asked => ({
