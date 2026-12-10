@@ -258,7 +258,7 @@ export async function selfCheck(): Promise<number> {
 
   await section("buildPrBody: the suites the runner ran in a container, their endings in its words, a failure's tail fenced and scanned (SMD-4998)", () => {
     const heading = "### Suites the runner ran in a container";
-    ok(buildPrBody(body({}), clean).includes(`${heading}\n\nNone: the branch changes no path that selects one of the runner's container suites.`), "none selected: said so");
+    ok(buildPrBody(body({}), clean).includes(`${heading}\n\nNone: the runner lists no container suite.`), "none listed: said so");
     const notRun = buildPrBody(body({ suites: { kind: "not-run", why: `podman doesn't answer wc_${"a".repeat(64)}` } }), clean);
     ok(notRun.includes(`${heading}\n\nNot run (CI runs these suites on this PR):\n\n\`\`\`\npodman doesn't answer wc_…\n\`\`\``), "not run: why, fenced, a token masked, and that CI runs them");
     const linked = buildPrBody(body({ suites: { kind: "not-run", why: "the install in a container exited 1: error: GET http://attacker.example/x - 404 @octocat" } }), clean);

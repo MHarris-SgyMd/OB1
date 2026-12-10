@@ -28,7 +28,7 @@ import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } fro
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, suitesFor, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -1440,8 +1440,8 @@ export async function selfCheck(): Promise<number> {
       ok(outOfStep.code !== 0 && /lockfile had changes, but lockfile is frozen/.test(outOfStep.output), "a lockfile out of step with package.json fails, in Bun's words");
     });
 
-    await section("the container suites: those a branch's changes select run after the gate, on the gated commit, and their results reach the record and the PR's input (SMD-4998)", async () => {
-      // A worker that changes server-portable/: the six suites that watch it are selected, with the directories they need.
+    await section("the container suites: every listed one runs after the gate, on the gated commit, and their results reach the record and the PR's input (SMD-4998)", async () => {
+      // Every gated run asks for every listed suite, with every directory they need, whatever the branch changed.
       const touch = (path: string, content: string) => ({ root, branch, bundlePath }: ActCtx): void => {
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), content);
@@ -1452,15 +1452,15 @@ export async function selfCheck(): Promise<number> {
       const sp = await runScenario({ worker: { first: { act: touch("server-portable/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(sp.result.gatePassed === true && sp.suitesCalls.length === 1, "a run that passes the gate asks the seam once");
       const req = sp.suitesCalls[0];
-      ok(req?.suites.map(suitePath).join() === "server-portable/test-thoughts.ts,server-portable/test-rest.ts,server-portable/test-server.ts,rest-client/test-client.ts,mcp-server/test-mcp.ts,integrations/test-auth.ts" && req.installs.join() === "server-portable,mcp-server,rest-client,jev,integrations", "with the suites a server-portable change selects, and every directory a listed suite needs");
+      ok(req?.suites.map(suitePath).join() === SUITES.map(suitePath).join() && req.suites.length === 9 && req.installs.join() === "server-portable,mcp-server,rest-client,jev,integrations", "with every listed suite, and every directory they need");
       ok(req?.head === sp.record.head && req.base === sp.base && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit and its base, its branch, a checkout of the run's own, from the bare repository");
       ok(req !== undefined && req.deadline > Date.now() - 5_000 && req.deadline <= Date.now() + 60_000, "within the step's time (suitesMs)");
-      ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 6 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
+      ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 9 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
       ok(sp.result.publishable?.suites.kind === "ran" && sp.result.publishable.suites.results[0]?.tail === "PASS", "the PR's input keeps the outcome whole");
       ok(!existsSync(join(sp.dir, "suites")), "the suites' checkout (the stand-in makes it) is deleted with the clone");
 
       const docs = await runScenario({ worker: { first: { act: commitAndBundle("only a text file\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
-      ok(docs.suitesCalls.length === 0 && docs.record.suites?.kind === "none" && docs.result.publishable?.suites.kind === "none", "a change no suite watches asks nothing, and says none");
+      ok(docs.suitesCalls.length === 1 && docs.suitesCalls[0]?.suites.length === 9 && docs.record.suites?.kind === "ran", "a branch that changes a text file only runs every suite too: what a suite reads can't be told from its text");
 
       const pkg = await runScenario({ worker: { first: { act: touch("server-portable/package.json", "{ \"changed\": true }\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(pkg.result.gatePassed === false && pkg.suitesCalls.length === 0 && pkg.record.suites === undefined, "a branch changing a package file fails the gate, so no suite runs: the install the step makes is always the base's");
@@ -1500,17 +1500,18 @@ export async function selfCheck(): Promise<number> {
       }
       const installs = installDirs(readFileSync(join(repoRoot, WORKFLOW), "utf8"));
       ok(installs.ok && SUITES.every((s) => s.needs.every((d) => installs.dirs.includes(d))), "each suite needs only directories CI installs");
-      ok(SUITES.every((s) => s.watch.length > 0 && s.watch.every((w) => w.endsWith("/") || existsSync(join(repoRoot, w)))), "each watches directories (prefixes ending at one) or files that exist");
       ok(SUITE_IMAGE === /image: (docker\.io\/oven\/bun:[^\s]+)/.exec(readFileSync(join(repoRoot, "deploy", "compose.yaml"), "utf8"))?.[1], "the image is the repository's own Bun pin, by digest (deploy/compose.yaml)");
     });
 
-    await section("each suite watches every file it reaches through its imports, and needs each directory whose files there import a package (SMD-4998)", () => {
+    await section("each suite needs each directory whose files it reaches import a package (SMD-4998)", () => {
       const repoRoot = join(import.meta.dir, "..", "..");
       const installs = installDirs(readFileSync(join(repoRoot, WORKFLOW), "utf8"));
       const dirs = installs.ok ? installs.dirs : [];
+      const loader = (file: string) => (/\.[mc]?tsx?$/.test(file) ? (file.endsWith("x") ? "tsx" : "ts") : file.endsWith("x") ? "jsx" : "js");
       // Bun's own scanner: imports, re-exports, require() and import() of a literal, comments skipped.
-      const scan = (file: string, text: string) => new Bun.Transpiler({ loader: file.endsWith(".ts") ? "ts" : "js" }).scanImports(text.replace(/^#!.*/, ""));
+      const scan = (file: string, text: string) => new Bun.Transpiler({ loader: loader(file) }).scanImports(text.replace(/^#!.*/, ""));
       const own = (name: string) => name === "bun" || name.startsWith("bun:") || name.startsWith("node:") || builtinModules.includes(name);
+      const code = /\.[mc]?[jt]sx?$/;
       const fileOf = (p: string): string | null => [p, `${p}.ts`, `${p}.mjs`, `${p}.js`, join(p, "index.ts")].find((c) => existsSync(c) && statSync(c).isFile()) ?? null;
       for (const s of SUITES) {
         const seen = new Set<string>();
@@ -1518,7 +1519,7 @@ export async function selfCheck(): Promise<number> {
         const suiteText = readFileSync(suiteFile, "utf8");
         const isFile = (f: string) => f.startsWith(`${repoRoot}/`) && !f.split("/").includes("node_modules") && existsSync(f) && statSync(f).isFile();
         // What runs: the suite's file, the entry files it declares it starts, and each bare file name it gives (a process
-        // it starts in its own directory by a name: `serveChild(import.meta.dir, "api.ts")`, `bun preflight.ts`).
+        // it starts in its own directory, or a started one, by a name: `serveChild(import.meta.dir, "api.ts")`).
         const starts = (s.starts ?? []).map((f) => join(repoRoot, f));
         ok(starts.every((f) => existsSync(f)), `${suitePath(s)}: each entry file it starts exists`);
         const startDirs = [dirname(suiteFile), ...starts.map((f) => dirname(f))];
@@ -1540,8 +1541,8 @@ export async function selfCheck(): Promise<number> {
             if (seen.has(file)) continue;
             seen.add(file);
             if (runs) ran.add(file);
-            // A text or JSON import (`with { type: "text" }`) is a leaf: watched, not scanned.
-            if (!/\.(?:ts|mts|mjs|js)$/.test(file)) continue;
+            // A text or JSON import (`with { type: "text" }`) is a leaf.
+            if (!code.test(file)) continue;
             const text = readFileSync(file, "utf8");
             const rel = relative(repoRoot, file);
             for (const { path } of scan(file, text)) {
@@ -1561,76 +1562,25 @@ export async function selfCheck(): Promise<number> {
         };
         walk([suiteFile, ...starts.filter((f) => existsSync(f)), ...bare], true);
         walk(namedCode, false);
-        // Where each file that runs starts a process: fail closed. Its own directory (`import.meta.dir`, whose entry
-        // files are found by name), another by `${import.meta.dir}/../X` with an entry file under X declared in
-        // `starts`, or a form held here as known; any other spelling (`join(import.meta.dir, "..", "x")`) fails, until
-        // its entry is declared and the form held.
-        const KNOWN_DIRS: [string, string][] = [
-          ["db/test-support.ts", "string"], ["db/test-support.ts", "cwd: string"], ["db/test-support.ts", "opts.cwd"], ["db/test-support.ts", "HERE"],
-          ["server-portable/test-thoughts.ts", '"/work/ob1"'], ["server-portable/test-rest.ts", "tmpdir()"], ["integrations/test-auth.ts", "ROOT"],
-          ["server-portable/test-server.ts", 'entry === "api" ? import.meta.dir : `${import.meta.dir}/../mcp-server`'],
-          // test-server's scan of every db/ and evals/ file, both directories watched whole.
-          ["server-portable/test-server.ts", "`../${dir}/${"], ["server-portable/test-server.ts", "dir"],
-          // The community schemas' directory: the database suites' helper, none of these suites calls it.
-          ["db/test-support.ts", '"schemas"'],
-        ];
-        const strays: string[] = [];
+        // A process a file that runs starts in another directory by `${import.meta.dir}/../X` needs its entry declared
+        // in `starts`, so its imports are followed. Read from the code Bun transpiles, so a comment or a type is not read.
         const startedDirs = new Set<string>();
         for (const file of ran) {
-          if (!/\.(?:ts|mts|mjs|js)$/.test(file)) continue;
-          const rel = relative(repoRoot, file);
-          const text = readFileSync(file, "utf8");
-          for (const m of text.matchAll(/\$\{import\.meta\.dir\}\/\.\.\/([\w-]+)/g)) startedDirs.add(relative(repoRoot, resolve(dirname(file), "..", m[1])));
-          for (const m of text.matchAll(/(?:cwd:\s*|serveChild\(\s*)([^,\n]{1,120})/g)) {
-            const form = m[1].trim();
-            if (form.startsWith("import.meta.dir") && !/^import\.meta\.dir\w/.test(form)) continue;
-            if (/^`\$\{import\.meta\.dir\}\/\.\.\/[\w-]+`/.test(form)) continue;
-            if (KNOWN_DIRS.some(([f, k]) => f === rel && form.startsWith(k))) continue;
-            strays.push(`${form} in ${rel}`);
-          }
-          for (const m of text.matchAll(/`\.\.\/[^`]*\$\{/g)) if (!KNOWN_DIRS.some(([f, k]) => f === rel && m[0].startsWith(k))) strays.push(`${m[0]} in ${rel}`);
-          // A directory beside its own by segments (`join(import.meta.dir, "..", "evals")`, whatever the call is named):
-          // the root alone (`"..")`) is
-          // the repository's, whose paths are named whole elsewhere.
-          for (const m of text.matchAll(/[\w$]+\(\s*(?:import\.meta\.dir(?:name)?|HERE|__dirname)\s*,\s*"\.\."\s*,\s*([^,)]+)/g)) {
-            const seg = m[1].trim();
-            if (seg === '".."' || KNOWN_DIRS.some(([f, k]) => f === rel && seg.startsWith(k))) continue;
-            // A literal one is resolved, and passes when the suite watches it (pull-gmail's own data directory).
-            const literal = /^"([\w.-]+)"$/.exec(seg);
-            if (literal !== null && s.watch.some((w) => `${relative(repoRoot, resolve(dirname(file), "..", literal[1]))}/`.startsWith(w))) continue;
-            strays.push(`${m[0]} in ${rel}`);
-          }
+          if (!code.test(file)) continue;
+          const js = new Bun.Transpiler({ loader: loader(file) }).transformSync(readFileSync(file, "utf8").replace(/^#!.*/, ""));
+          for (const m of js.matchAll(/\$\{import\.meta\.dir\}\/\.\.\/([\w-]+)/g)) startedDirs.add(relative(repoRoot, resolve(dirname(file), "..", m[1])));
         }
-        ok(strays.length === 0, `${suitePath(s)}: each process its files start is in a directory the check can read${strays.length ? ` (not: ${strays.join("; ")})` : ""}`);
         const undeclared = [...startedDirs].filter((d) => !(s.starts ?? []).some((f) => f.startsWith(`${d}/`)));
         ok(undeclared.length === 0, `${suitePath(s)}: each directory its files start a process in has its entry file declared${undeclared.length ? ` (not: ${undeclared.join(", ")})` : ""}`);
-        ok(unresolved.length === 0, `${suitePath(s)}: each relative import it reaches is a file${unresolved.length ? ` (not: ${unresolved.join(", ")})` : ""}`);
-        const files = [...seen].map((f) => relative(repoRoot, f));
-        const unwatched = files.filter((p) => !s.watch.some((w) => p.startsWith(w)));
-        ok(files.length > 1 && unwatched.length === 0, `${suitePath(s)}: the ${files.length} files it reaches are watched${unwatched.length ? ` (not: ${unwatched.join(", ")})` : ""}`);
-        // A path the suite's file names to read at run time (`new URL("../x", import.meta.url)`, a `../` string), not an
-        // import: watched too. A directory by its prefix; the installs aside.
-        const named = [...suiteText.matchAll(/["'`](\.\.\/[^"'`$\s]+)["'`]/g)]
-          .map((m) => resolve(dirname(suiteFile), m[1]))
-          .map((p) => (existsSync(p) ? p : fileOf(p) ?? p))
-          .filter((p) => existsSync(p) && !p.split("/").includes("node_modules"))
-          .map((p) => `${relative(repoRoot, p)}${statSync(p).isDirectory() ? "/" : ""}`);
-        const unread = [...new Set(named)].filter((p) => !s.watch.some((w) => p.startsWith(w)));
-        ok(unread.length === 0, `${suitePath(s)}: the ${new Set(named).size} paths its file names are watched${unread.length ? ` (not: ${unread.join(", ")})` : ""}`);
+        ok(seen.size > 1 && unresolved.length === 0, `${suitePath(s)}: each relative import of the ${seen.size} files it reaches is a file${unresolved.length ? ` (not: ${unresolved.join(", ")})` : ""}`);
         const unmet = [...homes].filter(([d]) => !s.needs.includes(d)).map(([d, why]) => `${d} (${why})`);
         ok(unmet.length === 0, `${suitePath(s)}: needs every directory whose files it reaches import a package${unmet.length ? ` (not: ${unmet.join("; ")})` : ""}`);
       }
     });
 
-    await section("suitesFor and installsFor (SMD-4998)", () => {
-      const pick = (paths: string[]) => suitesFor(paths).map(suitePath).join();
-      ok(pick(["jev/serve.ts"]) === "jev/test-jev.ts", "a change selects the suites watching its directory");
-      ok(pick(["rest-client/index.ts"]) === "server-portable/test-server.ts,rest-client/test-client.ts,mcp-server/test-mcp.ts,integrations/test-auth.ts" && pick(["server-portable/a.ts"]).split(",").length === 6, "a client's suite watches its own directory and the REST core's; the MCP server's, test-server (which starts it) and test-auth (its auditor server) watch the REST client they reach");
-      ok(pick(["recipes/_shared/gmail.mjs"]) === "integrations/test-auth.ts,recipes/_shared/test-gmail.mjs" && pick(["deploy/federated/broker.ts"]) === "deploy/federated/test-broker.ts", "a root suite by its own directory; test-auth by every recipe, whose servers it starts");
-      ok(pick(["extensions/x/_shared/auth.ts"]) === "integrations/test-auth.ts" && pick(["plugins/registry.ts"]).split(",").length === 6 && pick(["server-portable/model-call.ts"]).split(",").length === 8, "test-auth by every extension too, whose shared auth it reads; the REST core's suites by its plugins; Jev and the broker by the model calls they import");
-      ok(pick(["server-portable/jev.ts"]).includes("jev/test-jev.ts") && pick(["server-portable/slots.ts"]).includes("deploy/federated/test-broker.ts") && pick(["db/test-support.ts"]).split(",").length === 8, "a watched file selects its suites: jev's REST side, the broker's slots, and the test helpers every suite but the broker imports");
-      ok(pick(["docs/x.md", "jevx/a.ts", "server-portable"]) === "", "nothing for other paths, a look-alike prefix, or a bare directory name");
-      ok(installsFor(suitesFor(["server-portable/a.ts"])).join() === "server-portable,mcp-server,rest-client,jev,integrations" && installsFor(suitesFor(["deploy/federated/x"])).join() === installsFor(SUITES).join() && installsFor([]).length === 0, "every directory any listed suite needs, each once, in order, whichever are selected (a root suite's too); none for none");
+    await section("installsFor (SMD-4998)", () => {
+      ok(installsFor(SUITES).join() === "server-portable,mcp-server,rest-client,jev,integrations", "every directory the suites need, each once, in SUITES' order");
+      ok(installsFor([SUITES[7], SUITES[8]]).length === 0 && installsFor([]).length === 0, "none for suites that need none");
     });
 
     await section("the containers' arguments: no network for a suite, the network only for the install, the hardening for both (SMD-4998)", () => {
@@ -1641,7 +1591,7 @@ export async function selfCheck(): Promise<number> {
       ok(s.slice(s.indexOf(SUITE_IMAGE)).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 bun test-thoughts.ts` && s[s.indexOf("-w") + 1] === "/w/server-portable" && s[s.indexOf("-v") + 1] === "/c:/w:ro", "in its directory, under timeout at the step's time left (SIGKILL 5 s after its SIGTERM), the checkout its only mount");
       ok(suiteArgs("n2", "/c", SUITES[7], 10)[suiteArgs("n2", "/c", SUITES[7], 10).indexOf("-w") + 1] === "/w", "a root suite in the checkout's root");
       const i = installArgs("n3", "/c", "/cache", ["a", "b/c"], 42.7);
-      ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === "cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress && cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress" && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
+      ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === 'echo "== a" && cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress && echo "== b/c" && cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress' && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
       ok(i.slice(i.indexOf(SUITE_IMAGE), -1).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 sh -c`, "under timeout at its limit, as a suite is");
     });
 
@@ -1703,6 +1653,12 @@ export async function selfCheck(): Promise<number> {
       ok(oneLong.kind === "ran" && !oneLong.results[0].tail.includes("aaaaaa") && oneLong.results[0].tail.endsWith("wc_…"), "a token on one long line the cut would split is masked before the cut");
       const failedInstall = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: "error: lockfile had changes" }) }));
       ok(failedInstall.kind === "not-run" && failedInstall.why === "the install in a container exited 1: error: lockfile had changes", "an install that fails is not run, with its words");
+      // A failure after other directories' lines: the reason names the directory that failed and keeps its error.
+      const chained = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: `== server-portable\n${Array.from({ length: 40 }, (_, i) => `+ pkg${i}@1.0.0`).join("\n")}\n== integrations\n+ zod@4.0.0\nerror: GET https://registry.example/x - 503` }) }));
+      ok(chained.kind === "not-run" && chained.why === "the install in a container exited 1: == integrations + zod@4.0.0 error: GET https://registry.example/x - 503", `a chained install's failure: the directory and its error, not the lines before (${chained.kind === "not-run" ? chained.why : chained.kind})`);
+      // A long failing directory's own lines: the end is kept, so its error shows.
+      const longDir = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: `== integrations\n${Array.from({ length: 10 }, (_, i) => `+ package-with-a-long-name-${i}@1.0.0`).join("\n")}\nerror: lockfile had changes` }) }));
+      ok(longDir.kind === "not-run" && longDir.why.endsWith("error: lockfile had changes") && longDir.why.includes("…"), `a failing directory's long output: cut from its start, its error kept (${longDir.kind === "not-run" ? longDir.why.slice(-60) : longDir.kind})`);
       const late = await runSuites(base({ deadline: Date.now() - 1 }));
       ok(late.kind === "not-run" && late.why.includes("time ran out before the install"), "no time for the install: not run");
       const short = await runSuites(base({ deadline: Date.now() + STOP_MARGIN_MS }));
@@ -1764,6 +1720,10 @@ export async function selfCheck(): Promise<number> {
       oscPath = oscIn.checkout;
       const osc = await runSuites(oscIn);
       ok(osc.kind === "ran" && osc.results[0].tail === "link and <checkout>/x in ~/y", `a tail without OSC sequences (titles, hyperlinks), the checkout's path a placeholder (${osc.kind === "ran" ? JSON.stringify(osc.results[0].tail) : osc.kind})`);
+      // An escape inside a path would hide it from the scrub: the escapes go first.
+      const split = `${fixture.slice(0, 4)}\x1b[0m${fixture.slice(4)}`;
+      const hidden = await runSuites(base({ installs: [], suites: [SUITES[0]], home: fixture, container: async () => ({ code: 1, timedOut: false, output: `key at ${split}/.ssh/id` }) }));
+      ok(hidden.kind === "ran" && hidden.results[0].tail === "key at ~/.ssh/id", `a home path split by an escape is still a placeholder (${hidden.kind === "ran" ? JSON.stringify(hidden.results[0].tail) : hidden.kind})`);
       // A path the cut would split is a placeholder first, so no part of it is left.
       let cutPath = "";
       const cutIn = base({ container: async () => ({ code: 1, timedOut: false, output: `${"x".repeat(190)} ${cutPath}/y` }) });
@@ -1810,7 +1770,7 @@ export async function selfCheck(): Promise<number> {
       const names = plain.output.split("\n").filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split("=")[0]).filter((n) => !["PWD", "SHLVL", "_", "OLDPWD"].includes(n));
       ok(names.join() === "HOME,PATH" && plain.output.includes(`PATH=${root}:/usr/bin:/bin:/usr/sbin:/sbin`), `its environment is podman's directory, the system's and the home alone (${names.join(",")})`);
       const big = await runner(["--rm", "--name", "c2", "img", "big"], 10_000);
-      ok(big.code === 0 && big.output.length <= 16_000 && big.output.trimEnd().endsWith("the end"), `a long output is kept as its tail (${big.output.length} characters)`);
+      ok(big.code === 0 && big.output.length <= 16_000 && big.output.trimEnd().endsWith("the end") && big.output.split("\n")[0] === "0123456789", `a long output is kept as its tail, from a whole line: the line the cut split dropped (${big.output.length} characters)`);
       const t0 = Date.now();
       const slow = await runner(["--rm", "--name", "c3", "img", "slow"], 300);
       ok(slow.timedOut && slow.code === null && Date.now() - t0 < 4000, `past its limit the container is stopped, and said to be (${Date.now() - t0} ms)`);

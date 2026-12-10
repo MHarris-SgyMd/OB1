@@ -200,7 +200,7 @@ export type RunRecord = {
   packages?: { ok: boolean; installed: string[]; failed: string | null };
   /**
    * The suites the runner ran itself after the gate, in containers with no network (SMD-4998, suites.ts): each suite's
-   * path, whether it passed (null: no exit), its time and the runner's note on an ending not an exit; or none selected; or why the step didn't run. The outputs'
+   * path, whether it passed (null: no exit), its time and the runner's note on an ending not an exit; or none listed; or why the step didn't run. The outputs'
    * tails go to the PR body, not here. A record without the field never passed the gate, or was made before it was built.
    */
   suites?: { kind: "ran"; results: { suite: string; ok: boolean | null; ms: number; note: string | null }[] } | { kind: "none" } | { kind: "not-run"; why: string };

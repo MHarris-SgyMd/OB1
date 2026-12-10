@@ -7,11 +7,12 @@
  * host is reachable.
  *
  *   - SUITES lists them: each suite CI runs that starts a server of its own and needs no database server, with the
- *     paths whose change selects it and the directories it needs installed. run-check.ts holds the list to the
- *     workflow (each one a step CI runs, in that directory) and to the file (it starts a server).
- *   - suitesFor picks the ones a branch's changes select.
- *   - runSuites checks the branch out at the base, installs the directories the suites need there in a container (the
- *     network on, lifecycle scripts off: Linux's own packages, since the host's are macOS's), so the install reads no
+ *     directories it needs installed. run-check.ts holds the list to the workflow (each one a step CI runs, in that
+ *     directory), to the file (it starts a server) and to its imports (each directory they need installed). Every one
+ *     runs on every branch that passes the gate: what a suite reads or starts at run time can't be read from its text
+ *     reliably (review passes 2 to 5), and all nine take 157 to 192 seconds with a warm install (measured).
+ *   - runSuites checks the branch out at the base, installs every directory a listed suite needs there in a container
+ *     (the network on, lifecycle scripts off: Linux's own packages, since the host's are macOS's), so the install reads no
  *     file of the branch's (a `.npmrc` or `.env` of its own would set the registry), then switches the checkout to the
  *     gated commit, its untracked `node_modules` kept, and runs the suites in containers with no network, CONCURRENCY at
  *     a time, within the step's deadline, each its exit, time and output's tail.
@@ -46,56 +47,39 @@ export const STOP_MARGIN_MS = 8000;
 export const LINUX_CACHE_DIR = "bun-cache-linux";
 
 /**
- * A suite the runner runs: its file and working directory (as CI runs it), the path prefixes whose change selects it,
- * the directories it needs installed, and the entry files it starts at run time by a working directory and a name,
- * which no scan of its text finds (run-check.ts follows their imports as its own).
+ * A suite the runner runs: its file and working directory (as CI runs it), the directories it needs installed, and the
+ * entry files it starts at run time by a working directory and a name, which no scan of its text finds (run-check.ts
+ * follows their imports as its own).
  */
-export type Suite = { file: string; dir: string; watch: string[]; needs: string[]; starts?: string[] };
-
-/** The db/ files the suites reach: the shared test helpers and what they and the REST core import. */
-const DB_FILES = ["db/test-support.ts", "db/config.mjs", "db/connect.ts", "db/lease.ts", "db/sensitivity.ts", "db/version.mjs", "db/worker-bootstrap.ts"];
-/** The REST core and everything it imports: its plugins, the auth layout, the db/ files. */
-const CORE = ["server-portable/", "plugins/", "deploy/auth/layout.ts", ...DB_FILES];
-/** The REST core's files Jev and the broker import. */
-const MODEL_CALL = ["server-portable/model-call.ts", "server-portable/spans.ts"];
+export type Suite = { file: string; dir: string; needs: string[]; starts?: string[] };
 
 /**
  * The suites: each CI runs (brain-checks.yml, `bun <file>` in `dir`), each starts a stub server of its own on
  * 127.0.0.1, and none needs a database server. Measured passing in a container with no network on main at 5f993955
- * (SMD-4998). Each watches its own directory, every file its file imports, directly or through another, and every
- * path its file names to read at run time (test-server reads mcp-server's app and scans db/ and evals/), and needs
- * every directory whose files it reaches import a package (run-check.ts holds these, over the imports Bun's own scanner
- * reads and the `../` paths the suite's file names): the REST core's clients watch it, and test-auth, which reads every
- * `_shared/{auth,sse}.ts` under extensions, recipes and integrations and starts the servers that import them, watches
- * those directories. test-broker's own directory is one the gate refuses a change to, so the broker's slots select it.
+ * (SMD-4998), each alone with its own installs. Each needs every directory whose files it reaches import a package
+ * (run-check.ts holds that over the imports Bun's own scanner reads, from its file, its `starts`, and the code files it
+ * names): test-server starts the MCP server, which imports the REST client; test-auth's auditor server imports it too.
  */
 export const SUITES: Suite[] = [
-  { file: "test-thoughts.ts", dir: "server-portable", watch: [...CORE, "recipes/session-capture-hook/"], needs: ["server-portable"] },
-  { file: "test-rest.ts", dir: "server-portable", watch: [...CORE, "integrations/chrome-capture-extension/"], needs: ["server-portable"] },
-  { file: "test-server.ts", dir: "server-portable", watch: [...CORE, "mcp-server/", "rest-client/", "db/", "evals/", "deploy/compose.yaml"], needs: ["server-portable", "mcp-server", "rest-client"], starts: ["server-portable/api.ts", "mcp-server/index.ts"] },
-  { file: "test-client.ts", dir: "rest-client", watch: ["rest-client/", ...CORE], needs: ["rest-client", "server-portable"] },
-  { file: "test-mcp.ts", dir: "mcp-server", watch: ["mcp-server/", "rest-client/", ...CORE], needs: ["mcp-server", "rest-client", "server-portable"] },
-  { file: "test-jev.ts", dir: "jev", watch: ["jev/", "server-portable/jev.ts", "server-portable/jev-contract.ts", "server-portable/embed.ts", "server-portable/chunk.ts", "server-portable/egress.ts", ...MODEL_CALL, ...DB_FILES], needs: ["jev"] },
-  { file: "test-auth.ts", dir: "integrations", watch: ["integrations/", "recipes/", "extensions/", "rest-client/", ...CORE], needs: ["integrations", "rest-client", "server-portable"] },
-  { file: "recipes/_shared/test-gmail.mjs", dir: ".", watch: ["recipes/_shared/", "recipes/gmail-smart-pull/", "recipes/email-history-import/", ...DB_FILES], needs: [] },
-  { file: "deploy/federated/test-broker.ts", dir: ".", watch: ["deploy/federated/", "server-portable/slots.ts", ...MODEL_CALL], needs: [] },
+  { file: "test-thoughts.ts", dir: "server-portable", needs: ["server-portable"] },
+  { file: "test-rest.ts", dir: "server-portable", needs: ["server-portable"] },
+  { file: "test-server.ts", dir: "server-portable", needs: ["server-portable", "mcp-server", "rest-client"], starts: ["server-portable/api.ts", "mcp-server/index.ts"] },
+  { file: "test-client.ts", dir: "rest-client", needs: ["rest-client", "server-portable"] },
+  { file: "test-mcp.ts", dir: "mcp-server", needs: ["mcp-server", "rest-client", "server-portable"] },
+  { file: "test-jev.ts", dir: "jev", needs: ["jev"] },
+  { file: "test-auth.ts", dir: "integrations", needs: ["integrations", "rest-client", "server-portable"] },
+  { file: "recipes/_shared/test-gmail.mjs", dir: ".", needs: [] },
+  { file: "deploy/federated/test-broker.ts", dir: ".", needs: [] },
 ];
 
 /** A suite's path from the repository's root, as the PR body names it. */
 export const suitePath = (s: Suite): string => (s.dir === "." ? s.file : `${s.dir}/${s.file}`);
 
-/** The suites a branch's changed paths select, in SUITES' order: a path under a watched directory, or a watched file itself. */
-export function suitesFor(changed: string[], suites: Suite[] = SUITES): Suite[] {
-  return suites.filter((s) => s.watch.some((w) => changed.some((p) => p.startsWith(w))));
-}
-
 /**
- * The directories to install for the suites a branch selects: every directory any listed suite needs, each once, in
- * SUITES' order, whichever are selected; none when none is. A need one suite's list misses (a server it starts by a
- * name no check reads) is then installed all the same, so a missing package never fails a suite the branch didn't
- * break; the warm install of all five takes 22 seconds against 3 for one (measured).
+ * The directories to install: every directory the suites need, each once, in SUITES' order; one suite's need another
+ * shares is installed once. The warm install of all five takes 22 seconds, a cold one 63 (measured).
  */
-export const installsFor = (suites: Suite[], all: Suite[] = SUITES): string[] => (suites.length === 0 ? [] : [...new Set(all.flatMap((s) => s.needs))]);
+export const installsFor = (suites: Suite[]): string[] => [...new Set(suites.flatMap((s) => s.needs))];
 
 /** One container's ending: its exit code (null when it didn't run to an exit), whether its time ran out, and its output's tail. */
 export type ContainerOutcome = { code: number | null; timedOut: boolean; output: string };
@@ -124,7 +108,8 @@ export const SUITE_ONLY = ["--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=177
  * Stops at the first failure.
  */
 export function installArgs(name: string, checkout: string, cacheDir: string, dirs: string[], limitS: number): string[] {
-  const script = dirs.map((d) => `cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress`).join(" && ");
+  // Each directory named first, so a failure's words say which one failed.
+  const script = dirs.map((d) => `echo "== ${d}" && cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress`).join(" && ");
   return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
 }
 
@@ -170,16 +155,28 @@ export type SuitesInput = {
 };
 
 /**
- * The last lines of a container's output, plain and capped, for the PR body: tokens masked before the cut, so the cut
- * can't leave one's tail unmasked, and a line the cut splits dropped (the publish masks and scans again).
+ * The last lines of a container's output, plain and capped, for the PR body: terminal escapes stripped first (one
+ * inside a path would hide it from the scrub), then the host's paths scrubbed and tokens masked, both before the cut,
+ * and a line the cut splits dropped (the publish masks and scans again).
  */
-const tailOf = (output: string): string => {
-  const lines = maskTokens(output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]/g, "")).split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n");
+const tailOf = (output: string, scrub: (t: string) => string): string => {
+  const plain = output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  const lines = maskTokens(scrub(plain)).split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n");
   if (lines.length <= TAIL_CHARS) return lines;
   const cut = lines.slice(-TAIL_CHARS);
   const whole = cut.indexOf("\n");
   return whole === -1 ? cut : cut.slice(whole + 1);
 };
+
+/**
+ * The end of a container's output on one line, at most `max` characters: an install's error comes last, after the
+ * directory it failed in (`== dir`) and the packages before it, so the end is kept, from the last directory named on.
+ */
+export function lastWords(text: string, max: number): string {
+  const from = text.lastIndexOf("== ");
+  const one = (from === -1 ? text : text.slice(from)).replace(/\s+/g, " ").trim();
+  return one.length > max ? `…${one.slice(-(max - 1))}` : one;
+}
 
 /**
  * Whether a container's exit is its `timeout` ending it at its limit: once the limit has passed, whatever the exit.
@@ -240,7 +237,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     const started = now().getTime();
     let out: ContainerOutcome;
     try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, input.installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
-    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${oneLine(tailOf(scrub(out.output)), 200) || "it printed nothing"}` };
+    if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${lastWords(tailOf(out.output, scrub), 240) || "it printed nothing"}` };
   }
   const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${words(sw.stderr, 160)}` };
@@ -265,7 +262,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
         : out.code === null ? "no exit code"
         : PODMAN_EXITS.has(out.code) ? `podman couldn't run the suite (exit ${out.code})`
         : null;
-      results[i] = { suite: suitePath(suite), ok: note !== null ? null : out.code === 0, ms, note, tail: tailOf(scrub(out.output)) };
+      results[i] = { suite: suitePath(suite), ok: note !== null ? null : out.code === 0, ms, note, tail: tailOf(out.output, scrub) };
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, input.suites.length) }, lane));
@@ -315,7 +312,9 @@ export function podmanRunner(podman: string, home: string, rmTimeoutMs: number =
       await reading;
       clearTimeout(grace);
       await removed;
-      return { code: child.signalCode ? null : code, timedOut, output: tail.text };
+      // A rolling tail that has cut starts mid-line, perhaps mid-path or mid-token: that first line is dropped.
+      const output = tail.text.length >= OUTPUT_KEEP && tail.text.includes("\n") ? tail.text.slice(tail.text.indexOf("\n") + 1) : tail.text;
+      return { code: child.signalCode ? null : code, timedOut, output };
     } finally {
       clearTimeout(timer);
       release();
@@ -361,7 +360,7 @@ async function probe(): Promise<number> {
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     await Bun.write(join(dir, "probe.ts"), PROBE_SCRIPT(host.port ?? 0));
-    const out = await podmanRunner(podman, home)(suiteArgs(`obr-suites-probe-${process.pid}`, dir, { file: "probe.ts", dir: ".", watch: [], needs: [] }, 60), 90_000);
+    const out = await podmanRunner(podman, home)(suiteArgs(`obr-suites-probe-${process.pid}`, dir, { file: "probe.ts", dir: ".", needs: [] }, 60), 90_000);
     const why = probeVerdict(out.output);
     console.log(out.output.trim());
     console.log(why === null ? "✓ the container's own loopback answers; the host's 127.0.0.1 and the internet don't" : `✗ ${why}`);

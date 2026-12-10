@@ -27,7 +27,7 @@ import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief,
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
-import { installsFor, scrubPaths, suitesFor, type Suite, type SuitesOutcome } from "./suites.ts";
+import { SUITES, installsFor, scrubPaths, type Suite, type SuitesOutcome } from "./suites.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
@@ -171,21 +171,15 @@ export type Publishable = {
 export type SuitesRequest = { checkout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number };
 
 /**
- * The runner's container suites for a gated commit (SMD-4998): those its changes over the base select (suites.ts
- * `suitesFor`), run through the seam within `suitesMs`. The gate has refused any change to a package file, so the
- * install is the base's. A diff that can't be taken, or a seam that throws, is said as not run: the step never stops a
- * publish.
+ * The runner's container suites for a gated commit (SMD-4998): every listed suite (suites.ts SUITES), whatever the
+ * branch changed, run through the seam within `suitesMs`. The gate has refused any change to a package file, so the
+ * install is the base's. A seam that throws is said as not run: the step never stops a publish.
  */
 async function containerSuites(dir: string, base: string, head: string, branch: string, input: RunInput, deps: RunDeps): Promise<SuitesOutcome> {
   // The reason goes into the public PR body: the host's paths in git's words or an error's are placeholders.
   const scrub = (t: string): string => scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]);
-  const diff = deps.git(["-C", input.bareRepo, "diff", "--name-only", "-z", "--no-renames", base, head]);
-  if (diff.code !== 0) return { kind: "not-run", why: `the branch's changed paths couldn't be read (${trunc(scrub(diff.stderr))})` };
-  const changed = diff.stdout.split("\0").filter((p) => p !== "");
-  const chosen = suitesFor(changed);
-  if (chosen.length === 0) return { kind: "none" };
   try {
-    return await deps.suites({ checkout: suitesCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: chosen, installs: installsFor(chosen), deadline: deps.now().getTime() + input.limits.suitesMs });
+    return await deps.suites({ checkout: suitesCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs });
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
   }
