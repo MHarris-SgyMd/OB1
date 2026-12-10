@@ -3,7 +3,7 @@
 // A settled part (151) is a statement of one thought that the other thought of a pair shows no longer holds, or is
 // done. A reviewer's accept makes it stand: the accept supersedes and demotes nothing, and a read of the thought says
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
-// PR 3). One rule for every read, migration 162's: an accepted part stands on its thought while the thought's text
+// PR 3). One rule for every read, migration 163's: an accepted part stands on its thought while the thought's text
 // says the statement. The rule whole, with what an edit does to a part, is that file's header (item 2) and the
 // function's COMMENT, and is not written out here (review pass 4: it was, one of a dozen copies to keep alike). The
 // parts of a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
@@ -50,7 +50,7 @@ const shown = (p: PartOn, superseded: Record<string, string>): SettledShown => (
 /**
  * The settled label: per result, the accepted parts standing on it, the first `per` in its text's order and how many
  * more. One read for the page, and one for the thoughts superseding the ones that show them. Best-effort, as the
- * relations label is: a brain before 162, a role without settled_parts, or a parts read that fails gives null: not
+ * relations label is: a brain before 163, a role without settled_parts, or a parts read that fails gives null: not
  * read, which the reply says, and the log says why; a result with none is absent. SqlStore tells the first two from
  * the catalog and answers them `unread`: a read it rules out sends no statement to fail (review pass 4) and ends no
  * operation of the store as a fault (review pass 5). Where it still remembers that it could read, it sends the

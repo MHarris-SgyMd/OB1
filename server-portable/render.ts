@@ -1587,7 +1587,7 @@ const PARTS_DENIED = new Map<string, string>([
   ["ob1_agents", ` — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: ${grantGroup("server")}, which holds SELECT on it, as the capture group does`],
 ]);
 /**
- * The hint a parts listing's fault carries in the tool's text: a brain short of 161 fails naming the listing, and the
+ * The hint a parts listing's fault carries in the tool's text: a brain short of 162 fails naming the listing, and the
  * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read one of the four tables
  * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
  * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the
@@ -2905,7 +2905,7 @@ const CLAIMED_KEY = "How to read a `⚠ Claimed` line: a claim whose id is in yo
  * arguments in its place (review pass 7: the note said "the two lasting causes").
  */
 const SETTLED_UNREAD_TITLE = "[settled parts not read] ";
-const SETTLED_UNREAD_COMPAT = "Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration 162 and a server role without SELECT on settled_parts are the two usual lasting causes).";
+const SETTLED_UNREAD_COMPAT = "Whether a statement of this thought is settled could not be read: it may hold one. The server's log says why (a brain before migration 163 and a server role without SELECT on settled_parts are the two usual lasting causes).";
 /** Another thought's title marked where it is outside text: a related thought's (SMD-2726) and the thought that shows a settled part alike (review pass 3: one mark, where each had its own). */
 const otherMarked = <O extends { trust: string | null; title?: string }>(o: O): O => (o.trust === "ingested" && o.title !== undefined ? { ...o, title: `[ingested] ${o.title}` } : o);
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */
