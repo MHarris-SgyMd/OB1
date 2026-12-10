@@ -284,8 +284,11 @@ excuse with its reason (SMD-2903).
 when it ends, however it ends. A second session's run waits, naming the run
 it waits on (its pid, worktree and start), and says so again once a minute;
 waiting counts toward no row's limit, and a Ctrl-C while waiting leaves no
-lock behind. A holder that was killed leaves no lock either (it is the
-kernel's), and the next run says it took the lock over. `OB1_PARITY_LOCK=off`
+lock behind. A holder killed with `kill -9` leaves no lock either (it is the
+kernel's), but its run goes on: the next run waits for that run to end, then
+says it took the lock over. A TERM, INT, QUIT or HUP sent to the holder alone
+is passed on to its run's main process, which stops as a Ctrl-C stops it.
+`OB1_PARITY_LOCK=off`
 runs at once, as before, and its summary says it ran unlocked. The summary
 gives the load average at the start and the end: quote it in a flake report.
 Overlapping runs had pushed the load past 25 on 18 cores, and every such run

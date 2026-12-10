@@ -9,15 +9,21 @@
  *       again on its interval, and runs once the first ends, with its command's
  *       status.
  *   [2] A holder killed with kill -9: the kernel frees the lock, and the next
- *       run takes it over, saying the holder ended without giving it back.
+ *       run takes it, but waits while the killed holder's command (its run)
+ *       still goes; then it says it took the lock over. With the command
+ *       killed too, it takes it over at once.
  *   [3] A Ctrl-C while waiting leaves no lock behind; one while running gives
- *       the lock back.
+ *       the lock back, and so does a TERM to the holder alone, passed on to
+ *       its command; a TERM or an INT to the holder alone reaches the run's
+ *       main process beneath a with-postgres.sh stand-in that holds it.
  *   [4] What the command starts does not hold the lock after it.
  *   [5] OB1_PARITY_LOCK=off runs at once; bad settings are refused.
  *   [6] parity_lock_held: the holder's token, and no other, says the caller
  *       holds the lock.
  *   [7] ci-parity.sh itself: a run of its own waits before it starts its
  *       Postgres, whether or not a DATABASE_URL is given; a lane does not wait.
+ *   [8] A holder file that cannot be written: the run refuses, and gives the
+ *       lock back, rather than leave its command to wait on it.
  *
  * A Ctrl-C is SIGINT to the run's process group, as a terminal sends it: each
  * run here is started in a group of its own. Every wait here polls for what it
@@ -28,7 +34,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,10 +44,23 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
 const LIB = join(HERE, "parity-lock.sh");
 const PARITY = join(HERE, "ci-parity.sh");
-const { assert, report } = createAssert();
+const { assert, skip, report } = createAssert();
 
 const SCRATCH = mkdtempSync(join(tmpdir(), "test-parity-lock."));
 const LOCK_DIR = join(SCRATCH, "lock");
+// [3]'s stand-ins: one for with-postgres.sh, which ignores INT and TERM while
+// its command runs, and one for ci-parity.sh's main beneath it, which names
+// itself to the holder, marks a signal it gets, and waits for NAME.go.
+writeFileSync(join(SCRATCH, "stand-in-with-postgres.sh"), `#!/bin/sh\ntrap ':' INT TERM\n"$@"\n`, { mode: 0o755 });
+writeFileSync(join(SCRATCH, "stand-in-main.sh"), [
+  "#!/bin/bash",
+  '. "$LIB"',
+  "parity_lock_note_main",
+  `trap 'touch "$SCRATCH/$1.sig"; exit 0' INT TERM`,
+  'touch "$SCRATCH/$1.ran"',
+  'n=0; while [ ! -e "$SCRATCH/$1.go" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done',
+  "",
+].join("\n"), { mode: 0o755 });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const read = (f: string) => (existsSync(f) ? readFileSync(f, "utf8") : "");
 
@@ -75,13 +94,32 @@ async function until(cond: () => boolean): Promise<boolean> {
 async function ended(r: Run) {
   return Promise.race([r.done, sleep(30_000).then(() => null)]);
 }
+/**
+ * A command's wait for NAME.go, or 120 s at most, so a suite stopped mid-case
+ * (ci-parity's row limit, a Ctrl-C) leaves no loop running for ever in the
+ * process groups of their own its runs have.
+ */
+const waitFor = (name: string) => `n=0; while [ ! -e "$SCRATCH/${name}.go" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done`;
 /** A holder whose command marks NAME.ran, then waits for NAME.go: a lock held until the case lets it go. */
 function holder(name: string, extra: Record<string, string> = {}): Run {
-  return bash(`parity_locked sh -c 'touch "$SCRATCH/${name}.ran"; while [ ! -e "$SCRATCH/${name}.go" ]; do sleep 0.1; done'`, extra);
+  return bash(`parity_locked sh -c 'touch "$SCRATCH/${name}.ran"; ${waitFor(name)}'`, extra);
 }
 const ran = (name: string) => existsSync(join(SCRATCH, `${name}.ran`));
 const go = (name: string) => Bun.write(join(SCRATCH, `${name}.go`), "");
 const holderFile = () => read(join(LOCK_DIR, "holder"));
+/** The holder file whole: its command's pid and start time written too. */
+const holderWhole = () => holderFile().split("\n").length >= 8;
+
+/** Every run still going killed, by its group; the lock's directory writable again; the scratch removed. */
+function cleanUp() {
+  for (const r of started) if (r.child.exitCode === null && r.child.signalCode === null) try { process.kill(-r.child.pid!, "SIGKILL"); } catch { /* gone */ }
+  try { chmodSync(LOCK_DIR, 0o700); } catch { /* not made */ }
+  rmSync(SCRATCH, { recursive: true, force: true });
+}
+// A suite stopped by a signal runs no finally: clean up here instead.
+for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
+  process.on(sig, () => { cleanUp(); process.exit(code); });
+}
 const WAITING = "waiting for another ci-parity run to end";
 const TOOK_OVER = "ended without giving it back";
 
@@ -89,13 +127,13 @@ try {
   console.log("[1] One run at a time");
   {
     const a = holder("a1");
-    assert(await until(() => ran("a1")), "the first run takes the free lock and runs its command");
+    assert(await until(() => ran("a1") && holderWhole()), "the first run takes the free lock and runs its command");
     assert(!read(a.out).includes(WAITING), "the first run did not wait");
     const pidA = String(a.child.pid);
     const b = bash(`parity_locked sh -c 'touch "$SCRATCH/b1.ran"; exit 7'`);
     assert(await until(() => read(b.out).includes(WAITING)), "a second run, started while the first holds the lock, says it waits");
     const said = read(b.out);
-    assert(said.includes(`pid ${pidA} from ${ROOT}`), `it names the run it waits on, its pid and its worktree (${said.trim().split("\n")[0]})`);
+    assert(said.includes(`pid ${pidA} (its run pid `) && said.includes(` from ${ROOT}, `), `it names the run it waits on, its pid, its command's and its worktree (${said.trim().split("\n")[0]})`);
     assert(await until(() => read(b.out).includes("still waiting")), "it says so again on its interval while it waits");
     assert(!ran("b1"), "its command has not run while the first holds the lock");
     await go("a1");
@@ -111,18 +149,38 @@ try {
 
   console.log("\n[2] A holder killed with kill -9");
   {
+    // The holder alone killed: its command, and the run with it, goes on.
     const a = holder("a2");
-    assert(await until(() => ran("a2")), "a holder takes the lock");
+    assert(await until(() => ran("a2") && holderWhole()), "a holder takes the lock and names its command's pid");
     const pidA = String(a.child.pid);
+    const runA = holderFile().split("\n")[5];
     a.child.kill("SIGKILL");
     await ended(a);
     assert(holderFile().includes(`\n${pidA}\n`), "its holder file is left naming it");
+    let alive = false;
+    try { process.kill(Number(runA), 0); alive = true; } catch { /* gone */ }
+    assert(alive, `its command (pid ${runA}) still runs after the holder is killed`);
     const c = bash(`parity_locked sh -c 'touch "$SCRATCH/c2.ran"'`);
+    assert(await until(() => read(c.out).includes("whose run still goes")), "the next run takes the lock but waits while the killed holder's command runs");
+    assert(read(c.out).includes(`(its run pid ${runA})`), "it names that command's pid");
+    assert(!ran("c2"), "and has not run its own command meanwhile");
+    await go("a2");
     const ec = await ended(c);
-    assert(ec?.code === 0 && ran("c2"), `the next run takes the lock and runs its command (${JSON.stringify(ec)})`);
-    assert(!read(c.out).includes(WAITING), "it does not wait on the killed holder");
+    assert(ec?.code === 0 && ran("c2"), `once that command ends, the next run runs its own (${JSON.stringify(ec)})`);
     assert(read(c.out).includes(TOOK_OVER) && read(c.out).includes(`pid ${pidA} `), "it says it took the lock over from the killed holder, by its pid");
     assert(holderFile() === "", "and gives the lock back at its end");
+
+    // The holder and its command killed together: nothing runs on, nothing to wait for.
+    const b = holder("b2");
+    assert(await until(() => ran("b2") && holderWhole()), "a holder takes the lock");
+    const pidB = String(b.child.pid);
+    process.kill(-b.child.pid!, "SIGKILL");
+    await ended(b);
+    const d = bash(`parity_locked sh -c 'touch "$SCRATCH/d2.ran"'`);
+    const ed = await ended(d);
+    assert(ed?.code === 0 && ran("d2"), `with its command killed too, the next run runs at once (${JSON.stringify(ed)})`);
+    assert(!read(d.out).includes(WAITING) && !read(d.out).includes("whose run still goes"), "without waiting");
+    assert(read(d.out).includes(TOOK_OVER) && read(d.out).includes(`pid ${pidB} `), "and says it took the lock over");
   }
 
   console.log("\n[3] Ctrl-C while waiting, and while running");
@@ -154,6 +212,29 @@ try {
     const ee = await ended(e);
     assert(ee?.code === 0 && !read(e.out).includes(WAITING) && !read(e.out).includes(TOOK_OVER),
       "it gave the lock back: the next run takes it at once, taking nothing over");
+
+    // A TERM to the holder alone, as `kill <pid>` sends it: passed on to the
+    // command, which cleans up and ends; then the holder ends, giving the lock back.
+    const f = bash(`parity_locked sh -c 'trap "touch \\"$SCRATCH/f3.term\\"; exit 0" TERM; touch "$SCRATCH/f3.ran"; ${waitFor("f3")}'`);
+    assert(await until(() => ran("f3") && holderWhole()), "a holder runs its command");
+    process.kill(f.child.pid!, "SIGTERM");
+    const ef = await ended(f);
+    assert(existsSync(join(SCRATCH, "f3.term")), "a TERM to the holder alone reaches its command");
+    assert(ef?.code === 143, `the holder ends with 143 once its command has (${JSON.stringify(ef)})`);
+    assert(holderFile() === "", "and gives the lock back");
+
+    // As ci-parity.sh run with no DATABASE_URL: the command is a stand-in for
+    // with-postgres.sh, which holds a signal until its own command ends, and
+    // beneath it the run's main process, which names itself.
+    for (const [sig, code, name] of [["SIGTERM", 143, "g3"], ["SIGINT", 130, "h3"]] as const) {
+      const g = bash(`parity_locked "$SCRATCH/stand-in-with-postgres.sh" "$SCRATCH/stand-in-main.sh" ${name}`);
+      assert(await until(() => ran(name) && holderWhole() && existsSync(join(LOCK_DIR, "main"))), `a holder runs a stand-in for with-postgres.sh, and the main process beneath it names itself (${sig})`);
+      process.kill(g.child.pid!, sig);
+      const eg = await ended(g);
+      assert(existsSync(join(SCRATCH, `${name}.sig`)), `a ${sig} to the holder alone reaches the run's main process through it`);
+      assert(eg?.code === code, `the holder ends with ${code} once the command has (${JSON.stringify(eg)})`);
+      assert(holderFile() === "" && !existsSync(join(LOCK_DIR, "main")), "and gives the lock back, its main file gone");
+    }
   }
 
   console.log("\n[4] What the command starts does not hold the lock");
@@ -223,8 +304,27 @@ try {
     await go("a7");
     await ended(a);
   }
+
+  console.log("\n[8] A holder file that cannot be written");
+  if (process.getuid?.() === 0) {
+    skip("a holder file that cannot be written", "run as root, a directory's mode does not refuse its writes");
+  } else {
+    // The lock's directory read-only, its lock file already there: the lock is
+    // taken, its holder file is not written. Unwritten, it would hand the
+    // command no token, and ci-parity.sh run again under it would wait on its
+    // own caller for ever.
+    const a = bash(`parity_locked true`);
+    await ended(a);
+    chmodSync(LOCK_DIR, 0o500);
+    const b = bash(`parity_locked sh -c 'touch "$SCRATCH/b8.ran"'`);
+    const eb = await ended(b);
+    chmodSync(LOCK_DIR, 0o700);
+    assert(eb?.code === 2 && !ran("b8") && read(b.out).includes("could not write its lock's holder file"), `the run refuses, exit 2, its command not run (${JSON.stringify(eb)})`);
+    const c = bash(`parity_locked true`);
+    const ec = await ended(c);
+    assert(ec?.code === 0 && !read(c.out).includes(WAITING), "and gives the lock back: the next run takes it at once");
+  }
 } finally {
-  for (const r of started) if (r.child.exitCode === null && r.child.signalCode === null) try { process.kill(-r.child.pid!, "SIGKILL"); } catch { /* gone */ }
-  rmSync(SCRATCH, { recursive: true, force: true });
+  cleanUp();
 }
 report();
