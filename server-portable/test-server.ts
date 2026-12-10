@@ -10490,7 +10490,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const { visibleIn } = await import("./one-line.ts");
   const { oneLine: cleanedLine } = await import("./consolidate.ts");
   const O = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", N = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", P = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", W = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-  // A row as migration 161's listing gives it: a pending part whose older thought holds the statement, each context
+  // A row as migration 162's listing gives it: a pending part whose older thought holds the statement, each context
   // reaching its text's edge.
   const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     id: P, status: "pending", holder: "older", statement: "We ship the exporter by Friday", shown_by: "the exporter shipped on Thursday", word: "implements", word_group: "done_or_settled",
@@ -11158,7 +11158,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && filters.content[0].text === "Refused: that cursor was made with `status: all`, `judge_key: consolidate:a+b@p4d6` — pass the same filters with it, or leave out `after` to start the list again."
       && plainFilters.content[0].text === "Refused: that cursor was made with `status: pending` and no other filter — pass the same filters with it, or leave out `after` to start the list again."
       && (filters.structuredContent as { code?: unknown; made?: { list?: unknown; judgeKey?: unknown } }).code === "REFUSED_CURSOR" && (filters.structuredContent as { made?: { list?: unknown; judgeKey?: unknown } }).made?.judgeKey === "consolidate:a+b@p4d6"
-      // The hint names the listing's file by the number and the name the tree gives it (review pass 2: its own "161" was pinned).
+      // The hint names the listing's file by the number and the name the tree gives it (review pass 2: its own "162" was pinned).
       && partsHint("function list_settled_parts(text, integer, text, timestamp with time zone, uuid, integer) does not exist") === ` — ${PARTS_LISTING_HINT}` && PARTS_LISTING_HINT.includes(` needs migration ${listingFile.slice(0, 3)} (db/migrations/${listingFile})`) && /^\d{3}_parts_listing\.sql$/.test(listingFile)
       && partsHint('relation "supersession_proposals" does not exist') === "" && partsHint("boom") === ""
       // A role that may not read one of the four tables the listing reads: a group that grants it, the server's for

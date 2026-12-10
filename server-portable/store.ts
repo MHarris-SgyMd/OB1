@@ -3689,8 +3689,8 @@ export interface ThoughtStore {
 
   /**
    * The settled parts in one status (null: every status), oldest judged first, each with its two quotes as its
-   * thoughts hold them now: migration 161's listing, through the one read db/consolidate.ts --parts makes too
-   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 161, and
+   * thoughts hold them now: migration 162's listing, through the one read db/consolidate.ts --parts makes too
+   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 162, and
    * ListCursorRefused for a cursor whose time Postgres cannot read; the tool names the migration.
    */
   listSettledParts(opts: PartsQuery): Promise<PartPage>;

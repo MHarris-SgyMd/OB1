@@ -1587,7 +1587,7 @@ const PARTS_DENIED = new Map<string, string>([
   ["ob1_agents", ` — this server's database role may not read ob1_agents, where the listing reads the kind of the agent that decided a part: ${grantGroup("server")}, which holds SELECT on it, as the capture group does`],
 ]);
 /**
- * The hint a parts listing's fault carries in the tool's text: a brain short of 161 fails naming the listing, and the
+ * The hint a parts listing's fault carries in the tool's text: a brain short of 162 fails naming the listing, and the
  * hint names the file in the words the CLI gives (PARTS_LISTING_HINT); a role that may not read one of the four tables
  * the listing reads fails with Postgres's "permission denied", and the hint names a group that grants it, as
  * reviewHint and changesHint do (review pass 1: it had neither, and its own wording of the first). Review pass 2: the
