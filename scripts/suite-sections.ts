@@ -65,7 +65,7 @@ export function parseArgs(argv: string[]): Opts {
  * an array printed raw).
  */
 const HEADER = /^\[[^\]\s][^\]]*\](?=\s|$)/;
-/** The suites' tally line ("480 assertions: 480 passed, 0 failed", or "test-cli: 452 passed, 0 failed"). */
+/** The suites' tally line ("480 assertions: 480 passed, 0 failed", or, from a suite that keeps counters of its own, "test-tier-sh: 73 passed, 0 failed"). */
 const TALLY = /\d+ assertions:|\d+ passed, \d+ failed/;
 
 /**
@@ -131,7 +131,7 @@ function selfCheck(): number {
   ok(HEADER.test("[13d] a lettered section") && HEADER.test("[8e2] two levels") && HEADER.test("[where the key may travel]"), "a bracketed number, a lettered one or a name heads a section");
   ok(HEADER.test(`[${"a Host the URL parser refuses, ".repeat(5)}(SMD-2595)]`), "a name of any length (test-auth's run past 120 characters)");
   ok(!HEADER.test("  [12] indented") && !HEADER.test("[12 unclosed") && !HEADER.test("[] empty") && !HEADER.test("[ spaced]") && !HEADER.test("[1,2]x"), "not an indented, unclosed, empty or space-led bracket, nor one run into the next word");
-  ok(TALLY.test("480 assertions: 480 passed, 0 failed") && TALLY.test("test-cli: 452 passed, 0 failed"), "both tally forms read");
+  ok(TALLY.test("480 assertions: 480 passed, 0 failed") && TALLY.test("test-tier-sh: 73 passed, 0 failed"), "both tally forms read");
   const joined = toLines([{ at: 0, text: "[1] a\n[2" }, { at: 800, text: "] b\n" }, { at: 1_600, text: "[3] c" }]);
   ok(joined.map((l) => `${l.text}@${l.at}`).join(" ") === "[1] a@0 [2] b@0 [3] c@1600", "a line split across chunks takes the time it began; a last line with no newline, its own");
   console.log(failed ? `${failed} failed` : "all passed");
