@@ -271,12 +271,13 @@ dimension mismatch. Every suite now drops `thought_chunks` first, and
 ```
 
 runs them in CI's order on one shared database, test-live's shards and
-test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717). Beside
-them it runs the suites and self-checks of CI's jobs with no database
-(`DATABASE_URL` unset, as in CI) and every typecheck (SMD-3638), shared between
-two workers (`OB1_PARITY_FREE_WORKERS` sets 1 to 9, SMD-4440). Check 35 holds
-it to the workflow, both ways: a script a step runs, from the same directory,
-with the same flags and environment, or an excuse with its reason (SMD-2903).
+test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717).
+Beside them it runs the suites and self-checks of CI's jobs
+with no database (`DATABASE_URL` unset, as in CI) and every typecheck
+(SMD-3638), shared between two workers (`OB1_PARITY_FREE_WORKERS` sets 1 to 9,
+SMD-4440). Check 35 holds it to the workflow, both ways: a script a step
+runs, from the same directory, with the same flags and environment, or an
+excuse with its reason (SMD-2903).
 
 **Let a draft pull request's Brain Checks run the suites; run ci-parity to
 reproduce a failure, not before every push (SMD-5058).** A push with no pull
@@ -294,10 +295,11 @@ load other sessions' timing rows can fail (SMD-4712). So:
   draft, and read Brain Checks for that commit.
 - **Run `./db/ci-parity.sh` locally** to reproduce or debug a CI failure,
   where a failing row can be rerun without a CI round trip, or before review
-  when you would rather not open a draft pull request yet.
+  instead of a draft pull request, when you would rather not open one yet.
 - **Before a local run,** read the load (`uptime`) and look for another
-  session's run (`pgrep -fl ci-parity.sh` lists any), and wait until the load
-  is low and no other run is going. Until SMD-4712's lock lands, nothing else
+  session's run (`pgrep -fl ci-parity.sh` prints a run's many processes, so
+  any line at all means one is going), and wait until the load is low and no
+  other run is going. Until SMD-4712's lock lands, nothing else
   makes two runs wait for each other.
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
