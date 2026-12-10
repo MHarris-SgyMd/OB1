@@ -4,7 +4,7 @@
 // A settled part (151) is a statement of one thought that the other thought of a pair shows no longer holds, or is
 // done. A reviewer's accept makes it stand: the accept supersedes and demotes nothing, and a read of the thought says
 // which of its statements a later record settled, what settled it, and the thought that did (the ticket's words for
-// PR 3). One rule for every read, migration 162's: an accepted part stands on its thought while the thought's text
+// PR 3). One rule for every read, migration 163's: an accepted part stands on its thought while the thought's text
 // says the statement. The rule whole, with what an edit does to a part, is that file's header (item 2) and the
 // function's COMMENT, and is not written out here (PR 3c-1's review pass 4: it was, one of a dozen copies). The
 // parts of a thought come in the order its text says them, and are counted as parts: one for each pair's judgement.
@@ -87,7 +87,7 @@ const WHOLE: Reading<SettledShown> = { per: PARTS_ON_FETCH, words: true, shape: 
 const MARKED: Reading<SettledMark> = { per: PARTS_ON_PAGE, words: false, shape: mark };
 /**
  * This label's name where the log's said-once rule keeps its reasons (store.ts's labelUnreadOnce): a failed read is
- * said once a reason until a read succeeds. Every page read makes this read, so a brain before 162 or a role without
+ * said once a reason until a read succeeds. Every page read makes this read, so a brain before 163 or a role without
  * the table would otherwise write a line a search (review pass 2: before the pages only fetch asked).
  */
 export const SETTLED_LABEL = "settled";
@@ -97,7 +97,7 @@ export const SETTLED_LABEL = "settled";
  * pages' read threw and for the validity read's mark, which is the same read made in the database (SMD-4446 PR 3c-3,
  * review pass 5: each typed it, so nothing held that a failure one of them said is not said again by the other).
  * A read the catalog rules out is no thrown failure: the pages' store answers a word for it, and that word is its
- * key (`standing`, below), which the validity read, asking no catalog, never keeps. So where 162's function itself
+ * key (`standing`, below), which the validity read, asking no catalog, never keeps. So where 163's function itself
  * is away the pages say it under `no_function` and a validity call under what Postgres said, 42883, a line each for
  * the one cause; a role without the table is the pages' `ungranted` alone, the validity read naming the role in its
  * value and writing no line (review pass 6: pass 5 wrote "the same key" of every failure, and no row made a page
@@ -108,7 +108,7 @@ export const settledReason = (code: string, message: string): string => `${code}
 /**
  * The read both labels make: per thought asked for, the accepted parts standing on it, the first of them in its text's
  * order and how many more. One read for the thoughts, and one for the thoughts superseding the ones that show a part.
- * Best-effort, as the relations label is: a brain before 162, a role without settled_parts, or a parts read that
+ * Best-effort, as the relations label is: a brain before 163, a role without settled_parts, or a parts read that
  * fails gives null: not read, which the reply says, and the log says why, once a reason until a read succeeds; a
  * thought with none is absent. SqlStore tells the first two from the catalog and answers them `unread`: a read it
  * rules out sends no statement to fail (PR 3c-1's review pass 4) and ends no operation of the store as a fault

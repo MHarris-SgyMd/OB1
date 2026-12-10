@@ -667,25 +667,25 @@ const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
  * them, naming no removal of a part, and that file amends them.
  *
  * That file also defines thought_validity, and the partly settled file
- * defines it last (SMD-4446 PR 3c-3). So where 162's read of the parts
+ * defines it last (SMD-4446 PR 3c-3). So where 163's read of the parts
  * standing on a thought is there, the chain ends at the partly settled file
  * (APPLY_067_MARK; review pass 1 of PR 3c-3: the chain ended at the stale
  * parts' file, and following it left a validity read without the mark, which
  * preflight's own validity row, reading the function's presence, called ok).
- * Between 151 and 162 it ends where it did: the partly settled file's guard
- * would refuse a hand apply ahead of 162, and the migrator applies it in turn.
+ * Between 151 and 163 it ends where it did: the partly settled file's guard
+ * would refuse a hand apply ahead of 163, and the migrator applies it in turn.
  */
 // The two chains from their pieces (review pass 3 of PR 3c-3: the second retyped the first but for a file and a clause).
 const APPLY_067_CHAIN = "Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/154_stale_parts.sql";
 const APPLY_067_WHY = " — 151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused; ";
 const APPLY_067_COMMENTS = "154 amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part";
 const APPLY_067_RERUN = " (bun migrate.ts --reapply runs every file in order).";
-// Between 151 and 162 the chain ends at 154. So it does on a brain past 162 whose read of the parts was dropped, which
-// the schema alone cannot tell from it: there the ledger records 163, and 154 by hand would put back a validity read
+// Between 151 and 163 the chain ends at 154. So it does on a brain past 163 whose read of the parts was dropped, which
+// the schema alone cannot tell from it: there the ledger records 164, and 154 by hand would put back a validity read
 // without the mark (review pass 3 of PR 3c-3). The last sentence says which remedy is that brain's.
-const APPLY_067_PARTS = `${APPLY_067_CHAIN}${APPLY_067_WHY}and ${APPLY_067_COMMENTS}${APPLY_067_RERUN} Where the ledger records 163, 154 by hand leaves a validity read without the partly settled mark: take that re-run.`;
-const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/163_partly_settled.sql${APPLY_067_WHY}${APPLY_067_COMMENTS}; and 163 last defines thought_validity, which 154 also defines, so 154 applied by hand leaves a validity read without the partly settled mark until 163 follows it${APPLY_067_RERUN}`;
-/** 067's by-hand remedy, by what the schema holds: the parts' table (151), and 162's read of the parts standing on a thought. */
+const APPLY_067_PARTS = `${APPLY_067_CHAIN}${APPLY_067_WHY}and ${APPLY_067_COMMENTS}${APPLY_067_RERUN} Where the ledger records 164, 154 by hand leaves a validity read without the partly settled mark: take that re-run.`;
+const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/164_partly_settled.sql${APPLY_067_WHY}${APPLY_067_COMMENTS}; and 164 last defines thought_validity, which 154 also defines, so 154 applied by hand leaves a validity read without the partly settled mark until 164 follows it${APPLY_067_RERUN}`;
+/** 067's by-hand remedy, by what the schema holds: the parts' table (151), and 163's read of the parts standing on a thought. */
 const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_067 : hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS);
 /**
  * 149's thought_validity has two later definers, each carrying the read
@@ -698,16 +698,16 @@ const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts 
  *
  * So the by-hand remedy names one file, the last definer the brain can take
  * (review pass 2 of PR 3c-3: it named every definer in turn, 149, 154 and
- * 163, a chain that passes through two states where an older read is there
+ * 164, a chain that passes through two states where an older read is there
  * and the validity row says ok, and grows a file, a clause and a literal with
- * each new carrier). Where 162's read of the parts on a thought stands, that
+ * each new carrier). Where 163's read of the parts on a thought stands, that
  * is the partly settled file. Where the parts' table stands and that read
- * does not (a brain between 151 and 162), it is the stale parts' file, and
+ * does not (a brain between 151 and 163), it is the stale parts' file, and
  * the migrator applies the rest: the partly settled file's guard would refuse
- * a hand apply ahead of 162. On a brain from before the parts' table it is
+ * a hand apply ahead of 163. On a brain from before the parts' table it is
  * 149's own, and the migrator applies the later files in their turn.
  *
- * "That read does not stand" is also a brain past 162 whose read was dropped
+ * "That read does not stand" is also a brain past 163 whose read was dropped
  * by hand, and the schema alone cannot tell the two apart. There the ledger
  * records the partly settled file, a plain run skips it, and the stale
  * parts' file by hand leaves a read without the mark: the remedy says which
@@ -716,24 +716,24 @@ const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts 
  * does not record them).
  */
 const APPLY_149 = "Apply db/migrations/149_thought_validity.sql.";
-const APPLY_149_PARTS = "Apply db/migrations/154_stale_parts.sql — it carries thought_validity whole (149's read, with an arm for a settled part's lineage row), so the file alone restores it, where 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator then applies the files after it that the ledger does not record, 163 among them, the read's last definer. Where the ledger records 163, this file by hand leaves a read without the partly settled mark: take the re-run.";
-const APPLY_149_MARK = "Apply db/migrations/163_partly_settled.sql — it last defines thought_validity and carries the read whole (149's, with 154's arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or 154 applied after it puts back a read without the mark, which the validity tool then says it did not read.";
+const APPLY_149_PARTS = "Apply db/migrations/154_stale_parts.sql — it carries thought_validity whole (149's read, with an arm for a settled part's lineage row), so the file alone restores it, where 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator then applies the files after it that the ledger does not record, 164 among them, the read's last definer. Where the ledger records 164, this file by hand leaves a read without the partly settled mark: take the re-run.";
+const APPLY_149_MARK = "Apply db/migrations/164_partly_settled.sql — it last defines thought_validity and carries the read whole (149's, with 154's arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or 154 applied after it puts back a read without the mark, which the validity tool then says it did not read.";
 /**
- * The read under the partly settled mark (SMD-4446 PR 3c-3, review pass 3): 162's settled_parts_on and the two
- * helpers of 161's it asks where a text says a quote. The two files by the names the tree gives them, the ledger
+ * The read under the partly settled mark (SMD-4446 PR 3c-3, review pass 3): 163's settled_parts_on and the two
+ * helpers of 162's it asks where a text says a quote. The two files by the names the tree gives them, the ledger
  * asked by the second's number: test-preflight reads both names from the tree, so a renumber fails its row until
  * these follow.
- * content_fingerprint_of(text), which 162's read also calls, is not among them (review pass 5 asked): closed to the
+ * content_fingerprint_of(text), which 163's read also calls, is not among them (review pass 5 asked): closed to the
  * role it faults the tool whole, in the read's own loop and outside the mark's handler, so "the validity tool
  * answers partly settled not read" would be false of it. EXECUTE on the functions the tool itself calls is asked
  * by no row, as it was before the mark: SMD-4675.
  */
 const MARK_READ_FUNCTIONS = ["settled_parts_on(uuid[], int)", "ob1_part_quote_place(text, text, boolean)", "ob1_quote_place(text, text)"] as const;
-const MARK_READ_HELPERS_FILE = "161_parts_listing.sql";
-const MARK_READ_FILE = "162_parts_on_thoughts.sql";
+const MARK_READ_HELPERS_FILE = "162_parts_listing.sql";
+const MARK_READ_FILE = "163_parts_on_thoughts.sql";
 const APPLY_MARK_READ = `Apply db/migrations/${MARK_READ_HELPERS_FILE}, then db/migrations/${MARK_READ_FILE} — the first holds the two helpers the read asks where a text says a quote, and the second the read.`;
 const GRANT_MARK_READ = "Grant the server's role EXECUTE on what is closed to it (GRANT EXECUTE ON FUNCTION <name> TO <role>): a function is PUBLIC's to run unless a REVOKE took that away.";
-/** 149's by-hand remedy, by what the schema holds: the parts' table (151), and 162's read of the parts standing on a thought. */
+/** 149's by-hand remedy, by what the schema holds: the parts' table (151), and 163's read of the parts standing on a thought. */
 const apply149 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_149 : hasPartsOn ? APPLY_149_MARK : APPLY_149_PARTS);
 /** The parts' table, where no ledger says whether its file is recorded: the migrator applies it and the files after it that the ledger does not record. */
 const APPLY_151 = "Apply db/migrations/151_settled_parts.sql and the migrations after it: cd db && bun migrate.ts --url <the owner's connection string> applies each the ledger does not record.";
@@ -2790,7 +2790,7 @@ if (configFailed) {
                      (SELECT w.prosrc LIKE '%ob1:pass-settled-is-the-pass-to-reopen%' FROM pg_proc w WHERE w.oid = to_regprocedure('public.rebuild_derived(uuid, text, boolean, text[], boolean, boolean)')) AS reopens_settled,
                      -- The settled parts' table (SMD-4446), where its file is applied: that file last defines rebuild_derived, so 067's remedy names it there.
                      to_regclass('public.settled_parts') IS NOT NULL AS has_parts,
-                     -- …and 162's read of the parts standing on a thought: where it stands, the partly settled file last
+                     -- …and 163's read of the parts standing on a thought: where it stands, the partly settled file last
                      -- defines thought_validity, and 067's remedy ends at it (SMD-4446 PR 3c-3, review pass 1).
                      to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
                      -- …and whether this role may read the parts' table: the server group's and the worker group's since 151. The census
@@ -2872,7 +2872,7 @@ if (configFailed) {
                    -- (partsStanding, the pass's own read): the stale ones, the pending ones at a text that has moved
                    -- with no rebuild since, which no lineage row marks, and how many of them a decide-mode run does
                    -- not take up as things are. Not bounded as this census is: it can read every part's row once
-                   -- (SMD-4560; 161's listing index leads with the status since, and this read's OR of the stale status
+                   -- (SMD-4560; 162's listing index leads with the status since, and this read's OR of the stale status
                    -- and a sub-select does not go through it: waitingPartsSql, measured), and bounds the pending parts it tests for a moved text and
                    -- the waiting parts it places; its cut column says whether either bound was reached. Where the store
                    -- stands and this role may read it.
@@ -3602,10 +3602,10 @@ if (configFailed) {
          * the function missing where the ledger records 149, a failure, and where the role cannot read the ledger, a warning.
          * Since the stale parts' file (SMD-4446) the read reads a settled part's row by its part, so settled_parts is
          * among the tables, where it stands; and a by-hand remedy for 149 names the read's last definer the brain can
-         * take, alone: that file (APPLY_149_PARTS), or the partly settled file where 162's read stands
+         * take, alone: that file (APPLY_149_PARTS), or the partly settled file where 163's read stands
          * (APPLY_149_MARK, PR 3c-3).
          * Since that pull request's review pass 3 the row also asks whether the read under the partly settled mark
-         * can run, where thought_validity is the body that carries the mark (its sentinel): 162's function and the
+         * can run, where thought_validity is the body that carries the mark (its sentinel): 163's function and the
          * two helpers under it, each there and open to this role. With one away or closed the validity call still
          * answers, with no mark, and fetch and the pages answer `settled: null`: pass 2 made that state quiet for
          * the callers, and this row called it ok.

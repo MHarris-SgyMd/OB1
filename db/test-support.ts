@@ -634,12 +634,12 @@ const FUNCTIONS = [
   "ob1_listen_order_least_seconds()",
   "ob1_listen_stream_orders_guard()",
   "order_listen_streams_end(text, text, jsonb)",
-  // 161 (SMD-4446): the settled parts' listing, where a text says a quote as whole words, and where a part's quote
+  // 162 (SMD-4446): the settled parts' listing, where a text says a quote as whole words, and where a part's quote
   // stands in its thought's text.
   "list_settled_parts(text, int, text, timestamptz, uuid, int)",
   "ob1_quote_place(text, text)",
   "ob1_part_quote_place(text, text, boolean)",
-  // 162 (SMD-4446): the accepted parts that stand on a thought.
+  // 163 (SMD-4446): the accepted parts that stand on a thought.
   "settled_parts_on(uuid[], int)",
 ];
 
