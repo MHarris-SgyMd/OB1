@@ -800,7 +800,7 @@ function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
     if (podman === null) return { kind: "not-run", why: `there is no podman at ${PODMAN_PATHS.join(", ")}` };
     const problem = podmanProblem(podman, ctx.home);
     if (problem) return { kind: "not-run", why: problem };
-    return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}` });
+    return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}`, home: ctx.home });
   };
 }
 

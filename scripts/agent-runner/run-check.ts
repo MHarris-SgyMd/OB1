@@ -21,13 +21,14 @@
  */
 
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, RM_TIMEOUT_MS, SUITES, SUITE_IMAGE, installArgs, installsFor, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, suitesFor, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITES, SUITE_IMAGE, atLimit, installArgs, installsFor, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, suitesFor, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -224,7 +225,7 @@ export async function selfCheck(): Promise<number> {
       const suitesSeam: RunDeps["suites"] = async (req) => {
         suitesCalls.push(req);
         mkdirSync(join(req.checkout, "server-portable"), { recursive: true });
-        return opts.suites ? opts.suites(req) : { kind: "ran", results: req.suites.map((x) => ({ suite: suitePath(x), ok: true, ms: 1, tail: "PASS" })) };
+        return opts.suites ? opts.suites(req) : { kind: "ran", results: req.suites.map((x) => ({ suite: suitePath(x), ok: true, ms: 1, note: null, tail: "PASS" })) };
       };
       const deps: RunDeps = {
         git: opts.wrapGit ? opts.wrapGit(git) : git,
@@ -1464,9 +1465,18 @@ export async function selfCheck(): Promise<number> {
       const pkg = await runScenario({ worker: { first: { act: touch("server-portable/package.json", "{ \"changed\": true }\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(pkg.result.gatePassed === false && pkg.suitesCalls.length === 0 && pkg.record.suites === undefined, "a branch changing a package file fails the gate, so no suite runs: the install the step makes is always the base's");
 
-      const failing = await runScenario({ suites: async (r) => ({ kind: "ran", results: r.suites.map((x, i) => ({ suite: suitePath(x), ok: i === 0 ? false : true, ms: 5, tail: "boom" })) }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      const failing = await runScenario({ suites: async (r) => ({ kind: "ran", results: r.suites.map((x, i) => ({ suite: suitePath(x), ok: i === 0 ? false : true, ms: 5, note: null, tail: "boom" })) }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(failing.result.gatePassed === true && failing.result.outcome === null && failing.result.publishable?.suites.kind === "ran" && failing.result.publishable.suites.results[0]?.ok === false, "a suite that fails leaves the run passing, to publish: CI is the gate");
 
+      // A suite that leaves a directory the runner can't write in, a file inside: the gated branch is still published.
+      const stuck = await runScenario({ suites: async (r) => {
+        const d = join(r.checkout, "server-portable", "locked");
+        mkdirSync(d, { recursive: true });
+        writeFileSync(join(d, "f"), "x");
+        chmodSync(d, 0o555);
+        return { kind: "ran", results: [] };
+      }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(stuck.result.gatePassed === true && stuck.result.publishable !== null && !existsSync(join(stuck.dir, "suites")), "a suite's directory the runner can't write in is cleared and deleted: the run stands, to publish");
       const thrown = await runScenario({ suites: async () => { throw new Error("podman went away"); }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(thrown.result.gatePassed === true && thrown.record.suites?.kind === "not-run" && thrown.record.suites.why.includes("podman went away"), "a seam that throws is said as not run, and the run still passes");
 
@@ -1493,16 +1503,44 @@ export async function selfCheck(): Promise<number> {
       ok(SUITE_IMAGE === /image: (docker\.io\/oven\/bun:[^\s]+)/.exec(readFileSync(join(repoRoot, "deploy", "compose.yaml"), "utf8"))?.[1], "the image is the repository's own Bun pin, by digest (deploy/compose.yaml)");
     });
 
-    await section("each suite watches every file it imports, so a change to what it tests selects it (SMD-4998)", () => {
+    await section("each suite watches every file it reaches through its imports, and needs each directory whose files there import a package (SMD-4998)", () => {
       const repoRoot = join(import.meta.dir, "..", "..");
+      const installs = installDirs(readFileSync(join(repoRoot, WORKFLOW), "utf8"));
+      const dirs = installs.ok ? installs.dirs : [];
+      // Bun's own scanner: imports, re-exports, require() and import() of a literal, comments skipped.
+      const scan = (file: string, text: string) => new Bun.Transpiler({ loader: file.endsWith(".ts") ? "ts" : "js" }).scanImports(text.replace(/^#!.*/, ""));
+      const own = (name: string) => name === "bun" || name.startsWith("bun:") || name.startsWith("node:") || builtinModules.includes(name);
+      const fileOf = (p: string): string | null => [p, `${p}.ts`, `${p}.mjs`, `${p}.js`, join(p, "index.ts")].find((c) => existsSync(c) && statSync(c).isFile()) ?? null;
       for (const s of SUITES) {
-        const abs = join(repoRoot, suitePath(s));
-        const text = readFileSync(abs, "utf8");
-        const imported = [...text.matchAll(/(?:from\s+|import\s*\(\s*|import\s+)["'](\.\.?\/[^"']+)["']/g)]
-          .map((m) => relative(repoRoot, resolve(dirname(abs), m[1])))
-          .filter((p) => !p.includes("node_modules/") && existsSync(join(repoRoot, p)));
-        const unwatched = imported.filter((p) => !s.watch.some((w) => p.startsWith(w)));
-        ok(imported.length > 0 && unwatched.length === 0, `${suitePath(s)}: its ${imported.length} imports are watched${unwatched.length ? ` (not: ${unwatched.join(", ")})` : ""}`);
+        const seen = new Set<string>();
+        const todo = [join(repoRoot, suitePath(s))];
+        const homes = new Map<string, string>();
+        const unresolved: string[] = [];
+        while (todo.length > 0) {
+          const file = todo.pop() as string;
+          if (seen.has(file)) continue;
+          seen.add(file);
+          const text = readFileSync(file, "utf8");
+          const rel = relative(repoRoot, file);
+          for (const { path } of scan(file, text)) {
+            if (path.startsWith(".")) {
+              const next = fileOf(resolve(dirname(file), path));
+              if (next === null) unresolved.push(`${path} in ${rel}`);
+              if (next !== null && !next.includes("/node_modules/")) todo.push(next);
+              continue;
+            }
+            const name = path.startsWith("@") ? path.split("/").slice(0, 2).join("/") : path.split("/")[0];
+            if (own(name)) continue;
+            const home = dirs.filter((d) => rel.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0] ?? "(no install directory)";
+            if (!homes.has(home)) homes.set(home, `${name} in ${rel}`);
+          }
+        }
+        ok(unresolved.length === 0, `${suitePath(s)}: each relative import it reaches is a file${unresolved.length ? ` (not: ${unresolved.join(", ")})` : ""}`);
+        const files = [...seen].map((f) => relative(repoRoot, f));
+        const unwatched = files.filter((p) => !s.watch.some((w) => p.startsWith(w)));
+        ok(files.length > 1 && unwatched.length === 0, `${suitePath(s)}: the ${files.length} files it reaches are watched${unwatched.length ? ` (not: ${unwatched.join(", ")})` : ""}`);
+        const unmet = [...homes].filter(([d]) => !s.needs.includes(d)).map(([d, why]) => `${d} (${why})`);
+        ok(unmet.length === 0, `${suitePath(s)}: needs every directory whose files it reaches import a package${unmet.length ? ` (not: ${unmet.join("; ")})` : ""}`);
       }
     });
 
@@ -1511,6 +1549,7 @@ export async function selfCheck(): Promise<number> {
       ok(pick(["jev/serve.ts"]) === "jev/test-jev.ts", "a change selects the suites watching its directory");
       ok(pick(["rest-client/index.ts"]) === "rest-client/test-client.ts,mcp-server/test-mcp.ts" && pick(["server-portable/a.ts"]).split(",").length === 6, "a client's suite watches its own directory and the REST core's; the MCP server's watches the REST client it imports");
       ok(pick(["recipes/_shared/gmail.mjs"]) === "integrations/test-auth.ts,recipes/_shared/test-gmail.mjs" && pick(["deploy/federated/broker.ts"]) === "deploy/federated/test-broker.ts", "a root suite by its own directory; test-auth by every recipe, whose servers it starts");
+      ok(pick(["extensions/x/_shared/auth.ts"]) === "integrations/test-auth.ts" && pick(["plugins/registry.ts"]).split(",").length === 6 && pick(["server-portable/model-call.ts"]).split(",").length === 8, "test-auth by every extension too, whose shared auth it reads; the REST core's suites by its plugins; Jev and the broker by the model calls they import");
       ok(pick(["server-portable/jev.ts"]).includes("jev/test-jev.ts") && pick(["server-portable/slots.ts"]).includes("deploy/federated/test-broker.ts") && pick(["db/test-support.ts"]).split(",").length === 8, "a watched file selects its suites: jev's REST side, the broker's slots, and the test helpers every suite but the broker imports");
       ok(pick(["docs/x.md", "jevx/a.ts", "server-portable"]) === "", "nothing for other paths, a look-alike prefix, or a bare directory name");
       ok(installsFor(suitesFor(["server-portable/a.ts"])).join() === "server-portable,rest-client,mcp-server,integrations" && installsFor(suitesFor(["deploy/federated/x"])).length === 0, "the directories to install, each once, in order; none for a root suite");
@@ -1522,8 +1561,9 @@ export async function selfCheck(): Promise<number> {
       ok(HARDENING.every((h) => s.includes(h)) && ["--rm", "--init", "--cap-drop=ALL", "no-new-privileges"].every((h) => s.includes(h)), "with the hardening: removed at its end, an init as PID 1, no capability, no new privileges, bounded processes and memory");
       ok(s.slice(s.indexOf(SUITE_IMAGE)).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 bun test-thoughts.ts` && s[s.indexOf("-w") + 1] === "/w/server-portable" && s[s.indexOf("-v") + 1] === "/c:/w", "in its directory, under timeout at the step's time left (SIGKILL 5 s after its SIGTERM), the checkout its only mount");
       ok(suiteArgs("n2", "/c", SUITES[7], 10)[suiteArgs("n2", "/c", SUITES[7], 10).indexOf("-w") + 1] === "/w", "a root suite in the checkout's root");
-      const i = installArgs("n3", "/c", "/cache", ["a", "b/c"]);
+      const i = installArgs("n3", "/c", "/cache", ["a", "b/c"], 42.7);
       ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === "cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress && cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress" && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
+      ok(i.slice(i.indexOf(SUITE_IMAGE), -1).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 sh -c`, "under timeout at its limit, as a suite is");
     });
 
     await section("runSuites on a stand-in container: the checkout, the install, three at a time, the deadline, and each ending (SMD-4998)", async () => {
@@ -1544,9 +1584,11 @@ export async function selfCheck(): Promise<number> {
       });
       let live = 0, most = 0;
       const calls: string[][] = [];
+      const limits: { inner: number; host: number }[] = [];
       const seen: { install?: boolean; suite?: boolean } = {};
-      const container: ContainerRun = async (args) => {
+      const container: ContainerRun = async (args, timeoutMs) => {
         calls.push(args);
+        limits.push({ inner: Number(args[args.indexOf("timeout") + 3]) * 1000, host: timeoutMs });
         const mount = args[args.indexOf("-v") + 1].split(":")[0];
         const branchFile = existsSync(join(mount, "server-portable", ".npmrc"));
         if (args.includes("sh")) { seen.install = branchFile; return { code: 0, timedOut: false, output: "installed" }; }
@@ -1563,21 +1605,60 @@ export async function selfCheck(): Promise<number> {
       ok(seen.install === false && seen.suite === true, "the install ran on the base, where the branch's .npmrc isn't, and the suites on the gated commit, where it is");
       ok(calls[0]?.includes("sh") && calls.length === 6, "the install first, then each suite");
       ok(most === CONCURRENCY, `at most ${CONCURRENCY} suites at once, and as many as that (${most})`);
-      ok(out.kind === "ran" && out.results.map((r) => `${r.suite}:${r.ok}`).join() === "server-portable/test-thoughts.ts:true,server-portable/test-rest.ts:false,server-portable/test-server.ts:null,rest-client/test-client.ts:true,mcp-server/test-mcp.ts:true", "each ending in SUITES' order: passed, not passed, and no result for one timeout ended (143)");
-      ok(out.kind === "ran" && out.results[1].tail === "✗ boom\nline two" && out.results[2].tail.endsWith("(stopped at the step's time limit)"), "a tail without terminal escapes; a time-out says so");
+      ok(out.kind === "ran" && out.results.map((r) => `${r.suite}:${r.ok}`).join() === "server-portable/test-thoughts.ts:true,server-portable/test-rest.ts:false,server-portable/test-server.ts:false,rest-client/test-client.ts:true,mcp-server/test-mcp.ts:true", "each ending in SUITES' order: passed, and not passed, a 143 before the limit among them (the suite's own exit)");
+      ok(out.kind === "ran" && out.results[1].tail === "✗ boom\nline two" && out.results.every((r) => r.note === null), "a tail without terminal escapes; no runner's note on an exit");
+      ok(limits.length === 6 && limits.every((l) => l.inner + 5000 < l.host && l.host <= 60_000 && l.host - l.inner >= STOP_MARGIN_MS), "each container's own timeout, its SIGKILL included, ends before the runner's limit, which is the step's deadline");
+      for (const code of [143, 137]) {
+        let clock = Date.now();
+        const stopped = await runSuites(base({ installs: [], suites: [SUITES[2]], deadline: clock + 60_000, now: () => new Date(clock), container: async () => { clock += 55_000; return { code, timedOut: false, output: "slow" }; } }));
+        ok(stopped.kind === "ran" && stopped.results[0].ok === null && stopped.results[0].note === "stopped at the step's time limit" && stopped.results[0].tail === "slow", `a ${code} once the limit has passed is the timeout's: no result, the runner's note apart from the output`);
+      }
+      ok(atLimit(143, 52_000, 52_000) && atLimit(137, 60_000, 52_000) && atLimit(0, 60_000, 52_000) && !atLimit(137, 51_999, 52_000) && !atLimit(143, 1000, 52_000) && !atLimit(null, 60_000, 52_000), "atLimit: any exit from the limit on (a suite that traps SIGTERM may exit 0 then); a 137 or 143 sooner is the suite's own");
       const failedInstall = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: "error: lockfile had changes" }) }));
       ok(failedInstall.kind === "not-run" && failedInstall.why === "the install in a container exited 1: error: lockfile had changes", "an install that fails is not run, with its words");
       const late = await runSuites(base({ deadline: Date.now() - 1 }));
       ok(late.kind === "not-run" && late.why.includes("time ran out before the install"), "no time for the install: not run");
+      const short = await runSuites(base({ deadline: Date.now() + STOP_MARGIN_MS }));
+      ok(short.kind === "not-run" && short.why.includes("time ran out before the install"), "too little time for the install to end inside the step: not run");
       const noInstall = base({ installs: [], suites: [SUITES[7]], deadline: Date.now() + 500, container });
       const tooLate = await runSuites(noInstall);
-      ok(tooLate.kind === "ran" && tooLate.results[0].ok === null && tooLate.results[0].tail.includes("time ran out first"), "a suite whose turn comes with too little time left isn't started, said so");
+      ok(tooLate.kind === "ran" && tooLate.results[0].ok === null && tooLate.results[0].note === "not run: the step's time ran out first" && tooLate.results[0].tail === "", "a suite whose turn comes with too little time left isn't started, said so in the runner's note");
       const badBase = await runSuites(base({ base: "0".repeat(40) }));
       ok(badBase.kind === "not-run" && badBase.why.includes("couldn't be put at the base"), "a base the branch doesn't hold: not run, before any install");
       const badHead = await runSuites(base({ head: "0".repeat(40) }));
-      ok(badHead.kind === "not-run" && badHead.why.includes("couldn't be put at"), "a head the branch doesn't hold: not run");
+      ok(badHead.kind === "not-run" && badHead.why.includes("couldn't be listed"), "a head the branch doesn't hold: not run");
+      // A gated commit that tracks a file under node_modules: git would replace the installed package with it, unseen.
+      const vendor = join(fixture, `sw-${seq++}`);
+      git(["clone", "-q", "--branch", br, repo.bare, vendor]);
+      mkdirSync(join(vendor, "server-portable", "node_modules", "zod"), { recursive: true });
+      writeFileSync(join(vendor, "server-portable", "node_modules", "zod", "index.js"), "export default 'FROM-BRANCH';\n");
+      git(["-C", vendor, "add", "-A", "-f"]);
+      git(["-C", vendor, "commit", "-q", "-m", "[core] vendored (SMD-9)"]);
+      git(["-C", vendor, "push", "-q", "origin", `HEAD:refs/heads/${br}`]);
+      const vendoredCalls: string[][] = [];
+      const vendored = await runSuites(base({ head: git(["-C", vendor, "rev-parse", "HEAD"]).stdout.trim(), container: async (args) => { vendoredCalls.push(args); return { code: 0, timedOut: false, output: "" }; } }));
+      ok(vendored.kind === "not-run" && vendored.why === "the branch changes a path under node_modules, which would replace what the install put there" && vendoredCalls.every((a) => a.includes("sh")), "a branch adding a path under node_modules: not run, no suite started");
+      // One the base already tracks (main's recipes/node_modules link) is the install's own view: the suites run.
+      const vendoredBase = git(["-C", vendor, "rev-parse", "HEAD"]).stdout.trim();
+      writeFileSync(join(vendor, "later.txt"), "later\n");
+      git(["-C", vendor, "add", "-A"]);
+      git(["-C", vendor, "commit", "-q", "-m", "[core] later (SMD-9)"]);
+      git(["-C", vendor, "push", "-q", "origin", `HEAD:refs/heads/${br}`]);
+      const onBase = await runSuites(base({ base: vendoredBase, head: git(["-C", vendor, "rev-parse", "HEAD"]).stdout.trim(), suites: [SUITES[0]] }));
+      ok(onBase.kind === "ran" && onBase.results[0].ok === true, "a path under node_modules the base already tracks: the suites run");
+      // git's words naming the host's paths reach the PR body as placeholders.
+      const taken = base();
+      mkdirSync(taken.checkout, { recursive: true });
+      writeFileSync(join(taken.checkout, "x"), "x");
+      const clash = await runSuites({ ...taken, home: fixture });
+      ok(clash.kind === "not-run" && clash.why.includes("'<checkout>'") && !clash.why.includes(fixture), `the host's paths in git's words are placeholders (${clash.kind === "not-run" ? clash.why : clash.kind})`);
+      let oscPath = "";
+      const oscIn = base({ installs: [], suites: [SUITES[0]], home: fixture, container: async () => ({ code: 1, timedOut: false, output: `\x1b]8;;https://evil.example\x07link\x1b]8;;\x07 and ${oscPath}/x in ${fixture}/y` }) });
+      oscPath = oscIn.checkout;
+      const osc = await runSuites(oscIn);
+      ok(osc.kind === "ran" && osc.results[0].tail === "link and <checkout>/x in ~/y", `a tail without OSC sequences (titles, hyperlinks), the checkout's path a placeholder (${osc.kind === "ran" ? JSON.stringify(osc.results[0].tail) : osc.kind})`);
       const threw = await runSuites(base({ container: async (args) => { if (args.includes("sh")) return { code: 0, timedOut: false, output: "" }; throw new Error("spawn failed"); } }));
-      ok(threw.kind === "ran" && threw.results.every((r) => r.ok === null && r.tail === "spawn failed"), "a container that can't start is no result, with why");
+      ok(threw.kind === "ran" && threw.results.every((r) => r.ok === null && r.note === "the container didn't start" && r.tail === "spawn failed"), "a container that can't start is no result, with why");
       ok((await runSuites(base({ suites: [] }))).kind === "none", "no suites: none");
     });
 
@@ -1612,7 +1693,17 @@ export async function selfCheck(): Promise<number> {
       const slow = await runner(["--rm", "--name", "c3", "img", "slow"], 300);
       ok(slow.timedOut && slow.code === null && Date.now() - t0 < 4000, `past its limit the container is stopped, and said to be (${Date.now() - t0} ms)`);
       ok(readFileSync(log, "utf8").split("\n").includes("rm -f -t 0 c3"), "by `podman rm -f` of its name");
-      ok(RM_TIMEOUT_MS === 30_000, "that rm is bounded, so a wedged machine can't hold the run");
+      // A podman whose rm hangs: the rm is killed at its bound, and the other lanes' timers keep running meanwhile.
+      const wedged = join(root, "podman-wedged");
+      writeFileSync(wedged, ["#!/bin/sh", "case \"$1\" in rm) exec sleep 30 ;; esac", "exec sleep 5", ""].join("\n"));
+      chmodSync(wedged, 0o755);
+      let last = Date.now(), gap = 0;
+      const ticker = setInterval(() => { const t = Date.now(); gap = Math.max(gap, t - last); last = t; }, 20);
+      const t1 = Date.now();
+      const stuck = await podmanRunner(wedged, "/home/x", 1500)(["--rm", "--name", "c4", "img", "slow"], 200);
+      clearInterval(ticker);
+      ok(stuck.timedOut && Date.now() - t1 < 4000 && Date.now() - t1 >= 1500, `an rm that hangs is killed at its bound (${Date.now() - t1} ms)`);
+      ok(gap < 1000, `and blocks nothing meanwhile: the longest pause between another timer's ticks ${gap} ms`);
     });
 
     await section("probeVerdict: the container's own loopback answers, nothing outside it does (SMD-4998)", () => {

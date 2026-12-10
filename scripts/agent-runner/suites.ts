@@ -36,6 +36,12 @@ export const SUITES_MS = 5 * 60_000;
 export const CONCURRENCY = 3;
 /** The most of a suite's output kept, from its end. */
 export const TAIL_CHARS = 2000;
+/**
+ * How long before the step's deadline a container's own `timeout` ends its command: SIGTERM then, SIGKILL 5 s after,
+ * so the container is done before the runner's own limit (the deadline) is reached, and that limit, with its
+ * `podman rm`, is a backstop for a podman that doesn't answer.
+ */
+export const STOP_MARGIN_MS = 8000;
 /** Where the containers' Linux package cache is kept, under the state directory. */
 export const LINUX_CACHE_DIR = "bun-cache-linux";
 
@@ -45,27 +51,31 @@ export const LINUX_CACHE_DIR = "bun-cache-linux";
  */
 export type Suite = { file: string; dir: string; watch: string[]; needs: string[] };
 
-/** What every suite imports: the shared test helpers. */
-const TEST_SUPPORT = "db/test-support.ts";
+/** The db/ files the suites reach: the shared test helpers and what they and the REST core import. */
+const DB_FILES = ["db/test-support.ts", "db/config.mjs", "db/connect.ts", "db/lease.ts", "db/sensitivity.ts", "db/version.mjs", "db/worker-bootstrap.ts"];
+/** The REST core and everything it imports: its plugins, the auth layout, the db/ files. */
+const CORE = ["server-portable/", "plugins/", "deploy/auth/layout.ts", ...DB_FILES];
+/** The REST core's files Jev and the broker import. */
+const MODEL_CALL = ["server-portable/model-call.ts", "server-portable/spans.ts"];
 
 /**
  * The suites: each CI runs (brain-checks.yml, `bun <file>` in `dir`), each starts a stub server of its own on
  * 127.0.0.1, and none needs a database server. Measured passing in a container with no network on main at 5f993955
- * (SMD-4998). Each watches its own directory and every file or directory its file imports (run-check.ts holds that):
- * the REST core's clients watch server-portable, and test-auth, which starts every server that imports the shared
- * auth, watches recipes. test-broker's own directory is one the gate refuses a change to, so the broker's slots select
- * it.
+ * (SMD-4998). Each watches its own directory and every file its file imports, directly or through another, and
+ * needs every directory whose files it reaches import a package (run-check.ts holds both, over the imports Bun's own
+ * scanner reads): the REST core's clients watch it, and test-auth, which reads every `_shared/{auth,sse}.ts` under
+ * extensions, recipes and integrations and starts the servers that import them, watches those directories. test-broker's own directory is one the gate refuses a change to, so the broker's slots select it.
  */
 export const SUITES: Suite[] = [
-  { file: "test-thoughts.ts", dir: "server-portable", watch: ["server-portable/", TEST_SUPPORT, "db/config.mjs", "db/worker-bootstrap.ts"], needs: ["server-portable"] },
-  { file: "test-rest.ts", dir: "server-portable", watch: ["server-portable/", TEST_SUPPORT, "deploy/auth/layout.ts"], needs: ["server-portable"] },
-  { file: "test-server.ts", dir: "server-portable", watch: ["server-portable/", TEST_SUPPORT, "db/config.mjs", "db/version.mjs", "deploy/auth/layout.ts"], needs: ["server-portable"] },
-  { file: "test-client.ts", dir: "rest-client", watch: ["rest-client/", "server-portable/", TEST_SUPPORT], needs: ["rest-client", "server-portable"] },
-  { file: "test-mcp.ts", dir: "mcp-server", watch: ["mcp-server/", "server-portable/", "rest-client/", TEST_SUPPORT, "deploy/auth/layout.ts"], needs: ["mcp-server", "server-portable"] },
-  { file: "test-jev.ts", dir: "jev", watch: ["jev/", "server-portable/jev.ts", "server-portable/jev-contract.ts", "server-portable/embed.ts", TEST_SUPPORT], needs: ["jev"] },
-  { file: "test-auth.ts", dir: "integrations", watch: ["integrations/", "server-portable/", "recipes/", TEST_SUPPORT], needs: ["integrations", "server-portable"] },
-  { file: "recipes/_shared/test-gmail.mjs", dir: ".", watch: ["recipes/_shared/", "recipes/gmail-smart-pull/", "recipes/email-history-import/", TEST_SUPPORT], needs: [] },
-  { file: "deploy/federated/test-broker.ts", dir: ".", watch: ["deploy/federated/", "server-portable/slots.ts"], needs: [] },
+  { file: "test-thoughts.ts", dir: "server-portable", watch: CORE, needs: ["server-portable"] },
+  { file: "test-rest.ts", dir: "server-portable", watch: CORE, needs: ["server-portable"] },
+  { file: "test-server.ts", dir: "server-portable", watch: CORE, needs: ["server-portable"] },
+  { file: "test-client.ts", dir: "rest-client", watch: ["rest-client/", ...CORE], needs: ["rest-client", "server-portable"] },
+  { file: "test-mcp.ts", dir: "mcp-server", watch: ["mcp-server/", "rest-client/", ...CORE], needs: ["mcp-server", "rest-client", "server-portable"] },
+  { file: "test-jev.ts", dir: "jev", watch: ["jev/", "server-portable/jev.ts", "server-portable/jev-contract.ts", "server-portable/embed.ts", "server-portable/chunk.ts", "server-portable/egress.ts", ...MODEL_CALL, ...DB_FILES], needs: ["jev"] },
+  { file: "test-auth.ts", dir: "integrations", watch: ["integrations/", "recipes/", "extensions/", ...CORE], needs: ["integrations", "server-portable"] },
+  { file: "recipes/_shared/test-gmail.mjs", dir: ".", watch: ["recipes/_shared/", "recipes/gmail-smart-pull/", "recipes/email-history-import/", ...DB_FILES], needs: [] },
+  { file: "deploy/federated/test-broker.ts", dir: ".", watch: ["deploy/federated/", "server-portable/slots.ts", ...MODEL_CALL], needs: [] },
 ];
 
 /** A suite's path from the repository's root, as the PR body names it. */
@@ -93,11 +103,12 @@ export const HARDENING = ["--rm", "--init", "--cap-drop=ALL", "--security-opt", 
 
 /**
  * The install's container: the checkout and the Linux cache mounted, the network on (podman's default), and in each
- * directory `bun install --frozen-lockfile --ignore-scripts`, so it only writes files. Stops at the first failure.
+ * directory `bun install --frozen-lockfile --ignore-scripts`, so it only writes files, under `timeout` as a suite is.
+ * Stops at the first failure.
  */
-export function installArgs(name: string, checkout: string, cacheDir: string, dirs: string[]): string[] {
+export function installArgs(name: string, checkout: string, cacheDir: string, dirs: string[], limitS: number): string[] {
   const script = dirs.map((d) => `cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress`).join(" && ");
-  return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "sh", "-c", script];
+  return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
 }
 
 /**
@@ -110,8 +121,12 @@ export function suiteArgs(name: string, checkout: string, suite: Suite, limitS: 
   return [...HARDENING, "--network", "none", "--name", name, "-v", `${checkout}:/w`, "-w", workdir, SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "bun", suite.file];
 }
 
-/** How one suite went: its path, passed (exit 0), not (another exit), or null (no exit: its time ran out, or it didn't start); its time; its output's tail. */
-export type SuiteResult = { suite: string; ok: boolean | null; ms: number; tail: string };
+/**
+ * How one suite went: its path; passed (exit 0), not (another exit), or null (no exit: its time ran out, or it didn't
+ * start); its time; the runner's own note on an ending that isn't an exit (fixed text), or null; and its output's tail,
+ * as the container (or podman) printed it.
+ */
+export type SuiteResult = { suite: string; ok: boolean | null; ms: number; note: string | null; tail: string };
 /** The step's outcome: the suites it ran; or none selected; or why it didn't run. */
 export type SuitesOutcome = { kind: "ran"; results: SuiteResult[] } | { kind: "none" } | { kind: "not-run"; why: string };
 
@@ -133,10 +148,20 @@ export type SuitesInput = {
   container: ContainerRun;
   /** A prefix for the containers' names, unique to the run. */
   name: string;
+  /** The runner's home, shown as `~` where git's or podman's words name it. */
+  home?: string;
 };
 
 /** The last lines of a container's output, plain and capped, for the PR body. */
-const tailOf = (output: string): string => output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n").slice(-TAIL_CHARS);
+const tailOf = (output: string): string => output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n").slice(-TAIL_CHARS);
+
+/**
+ * Whether a container's exit is its `timeout` ending it at its limit: once the limit has passed, whatever the exit.
+ * busybox's `timeout` exits with its command's status, 143 for the SIGTERM, 137 for the SIGKILL 5 s on, and a suite
+ * that traps SIGTERM may exit 0 then: none of those is a run to its end. A 137 or 143 sooner is the suite's own exit
+ * (an out-of-memory kill among them): did not pass.
+ */
+export const atLimit = (code: number | null, ms: number, limitMs: number): boolean => code !== null && ms >= limitMs;
 
 /**
  * Checks the branch out (alone, from the bare repository) at the base, installs `installs` there in a container, then
@@ -145,6 +170,16 @@ const tailOf = (output: string): string => output.replace(/\x1b\[[0-?]*[ -/]*[@-
  * A checkout, install or switch that fails is `not-run`, with why.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
+  const out = await runSuitesRaw(input);
+  // git's and podman's words can carry the host's paths (the user's name among them): the PR body gets placeholders.
+  const scrub = (t: string): string => [[input.checkout, "<checkout>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.home ?? "", "~"]]
+    .filter(([p]) => p.length > 1).reduce((s, [p, w]) => s.split(p).join(w), t);
+  if (out.kind === "not-run") return { kind: "not-run", why: scrub(out.why) };
+  if (out.kind === "ran") return { kind: "ran", results: out.results.map((r) => ({ ...r, tail: scrub(r.tail) })) };
+  return out;
+}
+
+async function runSuitesRaw(input: SuitesInput): Promise<SuitesOutcome> {
   const { checkout, bareRepo, branch, base, head, git, container, now, deadline } = input;
   if (input.suites.length === 0) return { kind: "none" };
   const clone = git(["clone", "--no-local", "--single-branch", "--branch", branch, "--no-tags", "--quiet", bareRepo, checkout]);
@@ -154,11 +189,20 @@ export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
   if (input.installs.length > 0) {
     mkdirSync(input.cacheDir, { recursive: true, mode: 0o700 });
     const left = deadline - now().getTime();
-    if (left <= 0) return { kind: "not-run", why: "the step's time ran out before the install" };
+    if (left <= STOP_MARGIN_MS + 1000) return { kind: "not-run", why: "the step's time ran out before the install" };
+    const limitMs = Math.floor((left - STOP_MARGIN_MS) / 1000) * 1000;
+    const started = now().getTime();
     let out: ContainerOutcome;
-    try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, input.installs), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
-    if (out.code !== 0) return { kind: "not-run", why: `the install in a container ${out.timedOut ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${oneLine(tailOf(out.output), 200) || "it printed nothing"}` };
+    try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, input.installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
+    if (out.code !== 0) return { kind: "not-run", why: `the install in a container ${out.timedOut || atLimit(out.code, now().getTime() - started, limitMs) ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}: ${oneLine(tailOf(out.output), 200) || "it printed nothing"}` };
   }
+  // git counts ignored files as disposable: a branch that adds or changes a path under node_modules would replace what
+  // the install put there, unseen. The gate doesn't refuse such a path, so the step does. (One the base tracks, as
+  // main's recipes/node_modules link, is the install's own view.)
+  const changed = git(["-C", checkout, "diff", "--name-only", "-z", "--no-renames", base, head]);
+  if (changed.code !== 0) return { kind: "not-run", why: `the gated commit's changes couldn't be listed: ${oneLine(changed.stderr, 160)}` };
+  const vendored = changed.stdout.split("\0").find((p) => p.split("/").includes("node_modules"));
+  if (vendored !== undefined) return { kind: "not-run", why: "the branch changes a path under node_modules, which would replace what the install put there" };
   const sw = git(["-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${oneLine(sw.stderr, 160)}` };
   const results: SuiteResult[] = new Array(input.suites.length);
@@ -168,13 +212,16 @@ export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
       const i = next++;
       const suite = input.suites[i];
       const left = deadline - now().getTime();
-      if (left <= 1000) { results[i] = { suite: suitePath(suite), ok: null, ms: 0, tail: "not run: the step's time ran out first" }; continue; }
+      if (left <= STOP_MARGIN_MS + 1000) { results[i] = { suite: suitePath(suite), ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }; continue; }
+      const limitMs = Math.floor((left - STOP_MARGIN_MS) / 1000) * 1000;
       const started = now().getTime();
       let out: ContainerOutcome;
-      try { out = await container(suiteArgs(`${input.name}-${i}`, checkout, suite, left / 1000), left + 5000); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
-      // busybox `timeout` ends the suite with 143 at its limit; the host's own limit is a backstop.
-      const timedOut = out.timedOut || out.code === 143;
-      results[i] = { suite: suitePath(suite), ok: timedOut || out.code === null ? null : out.code === 0, ms: now().getTime() - started, tail: timedOut ? `${tailOf(out.output)}\n(stopped at the step's time limit)`.trim() : tailOf(out.output) };
+      let threw = false;
+      try { out = await container(suiteArgs(`${input.name}-${i}`, checkout, suite, limitMs / 1000), left); } catch (e) { threw = true; out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
+      const ms = now().getTime() - started;
+      const timedOut = out.timedOut || atLimit(out.code, ms, limitMs);
+      const note = timedOut ? "stopped at the step's time limit" : threw ? "the container didn't start" : out.code === null ? "no exit code" : null;
+      results[i] = { suite: suitePath(suite), ok: note !== null ? null : out.code === 0, ms, note, tail: tailOf(out.output) };
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, input.suites.length) }, lane));
@@ -192,19 +239,25 @@ const OUTPUT_KEEP = 16_000;
 /**
  * The real container runner: `podman run` with the arguments, its environment the runner's making (podman's and the
  * system's directories on the PATH, the home, for podman's machine connection), stopped at the time limit with
- * `podman rm -f` of the container's name (itself bounded, so a wedged machine can't hold the run) and the CLI killed.
+ * `podman rm -f` of the container's name and the CLI killed. The rm runs beside the other lanes, not blocking them, and
+ * is itself killed after `rmTimeoutMs`, so a wedged machine can't hold the run.
  * The output is read as a rolling tail of OUTPUT_KEEP characters (packages.ts `readTail`), so a suite that logs
  * without end can't fill the runner's memory, and read for at most PIPE_GRACE_MS once the CLI has exited.
  */
-export function podmanRunner(podman: string, home: string): ContainerRun {
+export function podmanRunner(podman: string, home: string, rmTimeoutMs: number = RM_TIMEOUT_MS): ContainerRun {
   const env = { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home };
   return async (args, timeoutMs) => {
     const name = args[args.indexOf("--name") + 1];
     const child = Bun.spawn([podman, "run", ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     let timedOut = false;
+    let removed: Promise<unknown> = Promise.resolve();
     const timer = setTimeout(() => {
       timedOut = true;
-      try { Bun.spawnSync([podman, "rm", "-f", "-t", "0", name], { env, stdout: "ignore", stderr: "ignore", timeout: RM_TIMEOUT_MS }); } catch { /* gone */ }
+      try {
+        const rm = Bun.spawn([podman, "rm", "-f", "-t", "0", name], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+        const bound = setTimeout(() => { try { rm.kill("SIGKILL"); } catch { /* gone */ } }, rmTimeoutMs);
+        removed = rm.exited.finally(() => clearTimeout(bound));
+      } catch { /* podman gone */ }
       try { child.kill("SIGKILL"); } catch { /* gone */ }
     }, Math.max(1, Math.floor(timeoutMs)));
     const tail = { text: "" };
@@ -217,6 +270,7 @@ export function podmanRunner(podman: string, home: string): ContainerRun {
       const grace = setTimeout(release, PIPE_GRACE_MS);
       await reading;
       clearTimeout(grace);
+      await removed;
       return { code: child.signalCode ? null : code, timedOut, output: tail.text };
     } finally {
       clearTimeout(timer);
@@ -230,7 +284,7 @@ export const RM_TIMEOUT_MS = 30_000;
 
 /** Whether podman answers: its machine up (on macOS) and its engine reachable. The reason it doesn't, or null. */
 export function podmanProblem(podman: string, home: string): string | null {
-  const r = Bun.spawnSync([podman, "info", "--format", "{{.Host.Arch}}"], { env: { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home }, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  const r = Bun.spawnSync([podman, "info", "--format", "{{.Host.Arch}}"], { env: { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home }, stdout: "pipe", stderr: "pipe", timeout: 30_000, killSignal: "SIGKILL" });
   return r.exitCode === 0 ? null : `podman doesn't answer (${oneLine(r.stderr.toString(), 160) || `exit ${r.exitCode}`}): is its machine up?`;
 }
 

@@ -216,15 +216,20 @@ function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string
       : `${heading}\n\nNot run (CI runs these suites on this PR):\n\n${fenced(why)}`;
   }
   const ending = (ok: boolean | null) => (ok === true ? "passed" : ok === false ? "did not pass" : "no result");
-  const lines = outcome.results.map((r) => `${ending(r.ok).padEnd(12)} ${r.suite} (${Math.round(r.ms / 1000)} s)`).join("\n");
+  // The note is the runner's own fixed text; the tails below are what the containers printed.
+  const lines = outcome.results.map((r) => `${ending(r.ok).padEnd(12)} ${r.suite} (${Math.round(r.ms / 1000)} s)${r.note !== null ? `: ${r.note}` : ""}`).join("\n");
   const intro = "_The runner ran these itself after the gate, each in a container with no network, where a suite's own stub servers work and nothing outside it is reachable: the suites the worker's sandbox can't run. A failure doesn't stop this PR; CI runs every suite again._";
-  const failed = outcome.results.filter((r) => r.ok !== true);
+  const failed = outcome.results.filter((r) => r.ok !== true && r.tail.trim() !== "");
   if (failed.length === 0) return `${heading}\n\n${intro}\n\n${fenced(lines)}`;
-  const tails = cap(maskTokens(failed.map((r) => `== ${r.suite}\n${r.tail.split("\n").map((l) => shownText(l, 300)).join("\n")}`).join("\n\n")), SUITE_TAILS_CAP);
-  const flagged = scanSecrets(tails);
+  // A tail is the container's output (the branch's code's words) or podman's: never the runner's.
+  // Masked whole before each line is cut, and the scanner reads the uncut text too, so a token the cut splits is caught.
+  const whole = failed.map((r) => `== ${r.suite}\n${maskTokens(r.tail)}`).join("\n\n");
+  const tails = cap(whole.split("\n").map((l) => shownText(l, 300)).join("\n"), SUITE_TAILS_CAP);
+  const found = scanSecrets(whole);
+  const flagged = found.length > 0 ? found : scanSecrets(tails);
   const tailPart = flagged.length > 0
     ? `_The output of those that didn't pass is withheld: the secret scanner flagged it (${flagged.length} finding(s)). CI's run of the same suites shows it._`
-    : `The output's tail of each that didn't pass (the branch's code's text, not the runner's):\n\n${fenced(tails)}`;
+    : `The output's tail of each that didn't pass, as its container or podman printed it (not the runner's words):\n\n${fenced(tails)}`;
   return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\n${tailPart}`;
 }
 

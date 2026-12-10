@@ -20,7 +20,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { lstatSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, renameSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
@@ -31,7 +31,7 @@ import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts"
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { oneLine } from "./text.ts";
+import { maskTokens, oneLine } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
@@ -472,6 +472,37 @@ export function cleanup(dir: string): void {
 }
 
 /**
+ * Delete a run's clone, review checkout and suites' checkout (cleanup): at a run's end, and for a dead run in step 0's
+ * reconcile. The agent, or a suite in its container, may have set a user flag (`uchg`, `uappnd`) on a file there, or
+ * left a directory it can't be written in, which `rm` can't pass: then the flags are cleared
+ * (macOS's `chflags -R`) and write access given back (`chmod -R u+w`), neither following a link, and the delete tried
+ * once more. A problem, not a throw, if it still can't: the run is settled all the same, its clone left and said so.
+ */
+export function removeWorkTrees(dir: string): string | null {
+  try {
+    cleanup(dir);
+    return null;
+  } catch (first) {
+    for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir)]) {
+      if (!existsSync(p)) continue;
+      for (const cmd of [["/usr/bin/chflags", "-R", "nouchg,nouappnd", p], ["/bin/chmod", "-R", "u+w", p]]) {
+        try {
+          Bun.spawnSync(cmd, { stdout: "ignore", stderr: "ignore" });
+        } catch {
+          // Not there (chflags is macOS's): the retry below says what's left.
+        }
+      }
+    }
+    try {
+      cleanup(dir);
+      return null;
+    } catch {
+      return `its clone couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;
+    }
+  }
+}
+
+/**
  * Writes a session of `role` as started (record.ts `SESSION_UNENDED`) before it starts, so a run that stops during it
  * leaves a record saying so: the day's spend then counts its role at no less than its ceiling (gates.ts `runSpend`).
  * Throws as updateRecord does, and then the session never starts.
@@ -663,8 +694,9 @@ export async function run(input: RunInput): Promise<RunResult> {
       if (outcome !== null) r.endedAt = deps.now().toISOString();
       if (note) r.notes.push(note);
     });
-    cleanup(dir);
-    return { outcome, gatePassed, record, dir, publishable: null };
+    // A tree left behind (a suite's directory it can't be written in) is said, not thrown: the run's outcome stands.
+    const left = removeWorkTrees(dir);
+    return { outcome, gatePassed, record: left === null ? record : updateRecord(dir, (r) => { r.notes.push(left); }), dir, publishable: null };
   };
 
   // The ticket must be briefable: a malformed id or a character that doesn't show is a work failure before any session (brief.ts).
@@ -881,7 +913,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
   // with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
   const suites = await containerSuites(dir, base, gated, branch, input, deps);
-  updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms }) => ({ suite, ok, ms })) } : suites; });
+  updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms, note }) => ({ suite, ok, ms, note })) } : suites; });
 
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
