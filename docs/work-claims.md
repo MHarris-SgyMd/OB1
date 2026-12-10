@@ -1,6 +1,6 @@
 # Work claims: the reference
 
-CLAUDE.md and AGENTS.md carry the short core of the claim rule, under "Claim your work". It covers the routine path: check, claim, keep the token, renew, stamp, release. This page holds the rest, sorted by what a session meets (SMD-5061). The core's steps keep their numbers here, and so do the citations of them. A citation of "CLAUDE.md step 4" for a lapse or a refusal means this page's step 4 and the sections it sends to: "A lapse and its revival", "Reply codes" and "Marker files".
+CLAUDE.md and AGENTS.md carry the short core of the claim rule, under "Claim your work". It covers the routine path: check, claim, keep the token, renew, stamp, release. This page holds the rest, sorted by what a session meets (SMD-5061). The core's steps keep their numbers here, so a citation of a step still holds. A citation of "CLAUDE.md step 4" for a lapse or a refusal means this page's step 4 and the sections it sends to: "A lapse and its revival", "Reply codes" and "Marker files".
 
 - **A reply code** has a section named by the code: `WORK_CLAIMED`, `CLAIM_UNATTRIBUTED`, `CLAIM_RELEASED` and the rest, under "Reply codes". `scripts/check-consistency.ts` check 62 fails when a claim tool's code has no section here.
 - **A marker file** beside a token file has its own section: `<claim id>.ended.json`, `<claim id>.blocked.json`.
@@ -70,7 +70,7 @@ The directory's own `.gitignore` keeps it out of git on any branch. Never write 
 
 ## Step 4: renewing
 
-Renew with `renew_claim`: the id, the token, and `lease_seconds` from the token file, every time. A renewal without it shortens the lease to four hours. A `claim_work` with your token on the same ticket and piece renews too, so pass the file's lease there as well. Pass no token when claiming other work. Such a call that answers "Claimed", not "Renewed", means your claim had ended (a brain from before SMD-3654; or the agent registry away, on a brain from before SMD-3705 or one that could not tell the claim was yours): release the new claim, and handle it as the release refusal under `CLAIM_RELEASED`.
+Renew with `renew_claim`: the id, the token, and `lease_seconds` from the token file, every time. A renewal without it shortens the lease to four hours. A `claim_work` with your token on the same ticket and piece renews too, so pass the file's lease there as well. Pass no token when claiming other work. Such a call that answers "Claimed", not "Renewed", means your claim had ended (a brain from before SMD-3654; or the agent registry away, on a brain from before SMD-3705 or one that could not tell the claim was yours): release the new claim, and handle it as a refusal saying the claim was released (`CLAIM_RELEASED`).
 
 Renew at each commit, before each push, after each long test run, and on each resume. Claude Code's session hook also renews from the token file once it has the key (`recipes/session-capture-hook/`, "Renewing work claims"). It is a backstop, and only for a session whose working directory is inside the worktree.
 - **Before any renewal,** look beside the token file. A `<claim id>.ended.json` or `<claim id>.blocked.json` there means don't renew: handle it under "Marker files".
@@ -87,13 +87,13 @@ When you open the PR, or hand over the command that opens it, set `"lease_second
 - **`work` is stamped at each prompt** by Claude Code's session hook, where the claims hook is pasted (`recipes/session-capture-hook/`, "Renewing work claims") and the worktree holds one live claim. With several claims in one worktree (a stack of PRs), the hook stamps none, since a prompt does not say which claim it is about: stamp each yourself, `work` on the one you take up, and `maintainer` on each that waits when you hand back. With no such hook, stamp `work` yourself when you resume.
 - **Where the connector has no `set_claim_waiting`** (the brain's release predates it), skip the stamp and carry on. Nothing else in this rule changes.
 - **A subagent doesn't stamp,** as it doesn't renew or release. `parked` and `lifted` are the operator's.
-- **A stamp refused never blocks the work.** `CLAIM_RELEASED` says the claim ended: handle it as a renewal refused that way (`CLAIM_RELEASED`). `CLAIM_NOT_YOURS` says the key or the token is not the claim's: renew, and handle what the renewal answers. On any other refusal, skip the stamp and carry on.
+- **A stamp refused never blocks the work.** `CLAIM_RELEASED` says the claim ended: handle it under `CLAIM_RELEASED`. `CLAIM_NOT_YOURS` says the key or the token is not the claim's: renew, and handle what the renewal answers. On any other refusal, skip the stamp and carry on.
 
-## Step 6: release
+## Step 6: releasing
 
 Release at merge or abandon, before removing the worktree:
 - **Before you ask for the merge,** renew. A refusal saying the claim was taken over means someone else may have built the work: tell the user instead of merging.
-- **After the merge, or the abandon,** call `release_claim` with the id, the token and a `reason` (the merged PR, or why the work was dropped). Once it lands, delete the token file and any marker beside it, with `rm -f`; on `CLAIM_UNATTRIBUTED`, keep both (`CLAIM_UNATTRIBUTED`).
+- **After the merge, or the abandon,** call `release_claim` with the id, the token and a `reason` (the merged PR, or why the work was dropped). Once it lands, delete the token file and any marker beside it, with `rm -f`; on `CLAIM_UNATTRIBUTED`, keep both.
 - **If the merge happened after your session ended,** the next session in the worktree releases first (step 4).
 - **Board-sync releases** every claim on a ticket once it is Done, Canceled or a Duplicate, at its next pass (SMD-3600). `release_claim` then answers `already_released`, naming board-sync and the reason, and the hook's next renewal leaves an `.ended.json`. Either way, once your work has merged, the release is done: delete the token file and any marker beside it. Before it merged, the ticket closed under you: `CLAIM_RELEASED`. Board-sync sees tickets, not PRs: a piece's claim on a ticket still open is yours to release. If the board closes a multi-PR ticket at its first PR's merge, the other pieces' claims go too: tell the user, who reopens the ticket or files the rest as a ticket of its own.
 
@@ -112,7 +112,7 @@ If you lose the token, wait for the lease to lapse and claim the work again: you
 
 **On a renewal,** yours or the hook's, it means your claim lapsed and another claim now covers its work. It shows as a `<claim id>.blocked.json` (its section is under "Marker files"); with no marker, treat your own refusal the same. Another agent may have built part of the work since. Stop: finish a local commit in progress, but don't push, open a PR or ask for a merge. Tell the user, and renew again only on their decision:
 - **carry on:** each other claim must end first, if it is still live: its holder releases it, the user releases it with the operator key and a reason, or it lapses. A release, forced or by its holder, can be refused `CLAIM_UNATTRIBUTED` too: one saying an operator must act leaves only a lapse. List the ticket's claims with `include_ended: true` at each renewal point to see whether it has ended. Then delete the marker and renew with the file's lease. Once yours is renewed, a lapsed claim on its work can't be revived while yours stays live. What follows is under "After the user's carry on".
-- **drop it:** call `release_claim` on your claim (a lapsed claim can be released). Once the release lands, delete the token file and the marker; on `CLAIM_UNATTRIBUTED`, keep both (`CLAIM_UNATTRIBUTED`).
+- **drop it:** call `release_claim` on your claim (a lapsed claim can be released). Once the release lands, delete the token file and the marker; on `CLAIM_UNATTRIBUTED`, keep both.
 - **split around it:** follow "Splitting a ticket into pieces".
 
 If the claim in the way has its id in your `.work-claims/`, it is your own piece: release the older claim and, once the release lands, delete its files; on `CLAIM_UNATTRIBUTED`, keep them.
@@ -138,7 +138,7 @@ Not a refusal but a fact on a reply. A ticket that is Done, Canceled or a Duplic
 
 ### `already_released`
 
-`release_claim`'s answer for a claim that had already ended, naming who ended it and why. When board-sync ended it because its ticket closed after your work merged, the release is done (step 6): delete the token file and any marker beside it. Before your work merged, the ticket closed under you, and when it was taken over, or released by someone else, handle it as `CLAIM_RELEASED`.
+`release_claim`'s answer for a claim that had already ended, naming who ended it and why. When board-sync ended it because its ticket closed after your work merged, the release is done (step 6): delete the token file and any marker beside it. When board-sync ended it before your work merged (the ticket closed under you), or it was taken over or released by someone else, handle it as `CLAIM_RELEASED`.
 
 ### `CLAIM_NOT_YOURS`
 
@@ -190,11 +190,11 @@ Since SMD-3654 a renewal that revived a lapsed claim says when it had lapsed, an
 
 ## Marker files
 
-Claude Code's session hook writes a marker beside a token file when one of its renewals finds something to stop for. It never renews a claim that has one.
+Claude Code's session hook writes a marker beside a token file when it finds something to stop for. It never renews a claim that has one.
 
 ### `<claim id>.ended.json`
 
-The hook leaves it when it finds the claim ended, the token dropped. Handle it as `CLAIM_RELEASED`: stop work on it and tell the user, unless board-sync released it because the ticket closed after your work merged (`ticketClosed`). Then the release is done: delete the token file and the marker.
+The hook leaves it, without the token, when it finds the claim ended. Handle it as `CLAIM_RELEASED`: stop work on it and tell the user, unless board-sync released it because the ticket closed after your work merged (`ticketClosed`). Then the release is done: delete the token file and the marker.
 
 ### `<claim id>.blocked.json`
 

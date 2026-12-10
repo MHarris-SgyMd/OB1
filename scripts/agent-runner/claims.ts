@@ -41,8 +41,9 @@ export type ClaimRow = {
 
 /**
  * A claim named in a WORK_CLAIMED refusal, or made on the work while a claim had lapsed. The REST core sends the fields
- * the claim rule's `WORK_CLAIMED` (docs/work-claims.md) acts on and no token: `ownKey` (the holder is the caller's own key — another session of it, or this
- * one without its token) and `expiresAt` (the lease end). It sends no label or piece.
+ * the claim rule's `WORK_CLAIMED` (docs/work-claims.md) acts on and no token: `ownKey` (the holder is the caller's own
+ * key — another session of it, or this one without its token) and `expiresAt` (the lease end). It sends no label or
+ * piece.
  */
 export type HeldBy = { id: string; holder: string; holderKind: string | null; ownKey: boolean; expiresAt: string | null };
 
@@ -59,7 +60,8 @@ export type Revived = { lapsedAt: string | null; others: HeldBy[]; unreadable: b
 
 /**
  * One reply from a claim operation, mapped from the REST core's status and body to the cases the claim rule's
- * reference acts on (docs/work-claims.md, "Reply codes"). The orchestrator (cut 2c-3) turns each into an action; this cut only names them.
+ * reference acts on (docs/work-claims.md, "Reply codes"). The orchestrator (cut 2c-3) turns each into an action; this
+ * cut only names them.
  */
 export type ClaimReply =
   /** A new claim: keep the token. `ticketClosed` is set when the ticket was already closed — the brain still minted the token, so the runner keeps it and releases the claim at once (docs step 3). */

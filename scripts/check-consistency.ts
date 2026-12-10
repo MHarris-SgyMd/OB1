@@ -734,12 +734,12 @@
  *  62. the claim rule's core is one text, and its reference covers every
  *      code (SMD-5061): CLAUDE.md's and AGENTS.md's "Claim your work"
  *      sections are the same, and docs/work-claims.md has a heading for
- *      each reply code a claim tool can give, read from the code types and
- *      list_claims' outcome in server-portable/core/claims.ts. Not held: a
- *      code the server's words give that no exported `…Code` type or
- *      `Outcome<…>` in that file names (a type left unexported, or imported
- *      from another file), the hook's own marker codes, and whether a
- *      section's handling is right
+ *      each reply code a claim tool can give, read from the exported
+ *      `…Code` types and every `Outcome<…>` (list_claims' has no type of
+ *      its own) in server-portable/core/claims.ts. Not held: a code the
+ *      server's words give that neither names (a type left unexported, or
+ *      imported from another file), the hook's own marker codes, and
+ *      whether a section's handling is right
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -14557,7 +14557,7 @@ function checkRetiredBaseline() {
 }
 checkRetiredBaseline();
 
-// ---- Check 62: the claim rule's core is one text, its reference covers every code (SMD-5061)
+// ── 62: the claim rule's core is one text, its reference covers every code (SMD-5061) ──
 //
 // The claim rule (SMD-3596) lived in full in CLAUDE.md and AGENTS.md, about
 // 3,800 words each, kept in step by hand. Each now carries the same short
@@ -14586,18 +14586,19 @@ function claimCore(text: string): string | null {
   }
   return CLAIM_CORE_HEADING + lines.slice(0, end).join("\n");
 }
-/** A reply code: capitals, digits and underscores, as the core's codes are. */
+/** A reply code: capitals, digits and underscores, as claims.ts's codes are. */
 const CLAIM_CODE = /"([A-Z][A-Z0-9_]+)"/g;
 /**
- * The reply codes a claim tool can give: every code a `…Code` type in claims.ts names, on one line or several, and
- * every code an `Outcome<…, "…">` there names, its first argument a name or a generic one (list_claims' has no type of
- * its own) (review pass 1: a union over several lines, a digit, or a generic first argument went unread).
+ * The reply codes a claim tool can give: every code an exported `…Code` type in claims.ts names, on one line or
+ * several, and every code anywhere inside an `Outcome<…>` there (list_claims' has no type of its own) (review pass 1:
+ * a union over several lines, a digit, or a generic first argument went unread).
  */
 function claimCodes(ts: string): string[] {
   const codes = new Set<string>();
   for (const m of ts.matchAll(/^export type \w+Code\s*=\s*([^;]+);/gm)) for (const c of m[1].matchAll(CLAIM_CODE)) codes.add(c[1]);
-  // Every code anywhere inside an `Outcome<…>`, its brackets balanced (review pass 3: a pattern for its arguments missed
-  // a code beside a type name, `Outcome<R, ClaimWorkCode | "NEW">`, and a first argument nested two deep).
+  // Every code anywhere inside an `Outcome<…>`, its brackets balanced and an arrow's `=>` no close (review pass 3: a
+  // pattern for its arguments missed a code beside a type name, `Outcome<R, ClaimWorkCode | "NEW">`, and a first
+  // argument nested two deep).
   for (const m of ts.matchAll(/\bOutcome</g)) {
     let depth = 0;
     let end = m.index + "Outcome".length;
