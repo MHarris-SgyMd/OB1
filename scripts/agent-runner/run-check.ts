@@ -36,7 +36,7 @@ import { fixtureGit } from "./fixture-git.ts";
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
 
 /** A full SessionOutcome from a few fields; the rest are the empty defaults runSession would return. */
-function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turns?: number | null; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[] }): SessionOutcome {
+function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turns?: number | null; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[]; refused?: string[] }): SessionOutcome {
   const ended = p.ended ?? "result";
   const init: InitSummary | null = p.sessionId === null
     ? null
@@ -51,6 +51,7 @@ function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turn
     signal: null,
     calls: [...Array.from({ length: p.calls ?? 0 }, (_, i) => ({ id: `t${i}`, name: "Bash", input: {} })), ...(p.bash ?? []).map((b, i) => ({ id: `b${i}`, name: "Bash", input: { command: b.command, description: "x" } }))],
     results: (p.bash ?? []).flatMap((b, i) => (b.noResult ? [] : [{ id: `b${i}`, isError: b.isError === true, text: b.isError ? "Exit code 1" : "ok" }])),
+    refused: (p.refused ?? []).map((name, i) => ({ id: `r${i}`, name, input: {} })),
     stderr: "",
   };
 }
@@ -115,7 +116,7 @@ export async function selfCheck(): Promise<number> {
     };
 
     type ActCtx = { root: string; branch: string; bundlePath: string };
-    type Phase = { act?: (ctx: ActCtx) => void; report?: string; cost?: number | null; turns?: number | null; ended?: Ended; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[] };
+    type Phase = { act?: (ctx: ActCtx) => void; report?: string; cost?: number | null; turns?: number | null; ended?: Ended; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[]; refused?: string[] };
 
     // Act factories: what a stub worker does to the real clone before it returns.
     const commitAndBundle = (content: string, msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
@@ -196,7 +197,7 @@ export async function selfCheck(): Promise<number> {
         opts.onSession?.(state);
         phase.act?.({ root: req.root, branch, bundlePath });
         workerPrompts.push(req.prompt);
-        return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls, bash: phase.bash });
+        return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls, bash: phase.bash, refused: phase.refused });
       };
       // The clock runs, as the real one does, but the review's first read moves it on by its elapsedMs.
       let skewMs = 0;
@@ -233,6 +234,14 @@ export async function selfCheck(): Promise<number> {
     const note = (r: { notes: string[] }, s: string) => r.notes.some((n) => n.includes(s));
     const workerSessions = (r: { sessions: { role: string }[] }) => r.sessions.filter((s) => s.role === "worker").length;
 
+    await section("Edits Claude Code refused before its hooks ran are counted in the run's record (SMD-5017)", async () => {
+      const { result, record } = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, refused: ["Edit", "Edit", "Edit"] } }, review: { report: "No issues found." } });
+      ok(result.gatePassed === true && record.sessions[0]?.refusedEdits === 3, `the worker's entry counts three refused Edits, and the run goes on to the gate (${record.sessions[0]?.refusedEdits})`);
+      ok(!("refusedEdits" in (record.sessions[1] ?? {})), "the review's entry, with none, has no count");
+      const one = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, refused: ["Edit"] } }, review: { report: "No issues found." } });
+      ok(one.record.sessions[0]?.refusedEdits === 1, `a single refused Edit is counted too (${one.record.sessions[0]?.refusedEdits})`);
+    });
+
     await section("a clean run passes the gate, and the clone and review checkout are removed", async () => {
       const { result, record, dir } = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
       ok(result.gatePassed === true, `the gate passed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
@@ -242,6 +251,7 @@ export async function selfCheck(): Promise<number> {
       ok(record.endedAt === null, "endedAt is null: a gate pass leaves the run open for publishing");
       ok(record.sessions.length === 2 && workerSessions(record) === 1, "two sessions recorded: one worker, one review");
       ok(record.sessions[0]?.costUsd === 2, "the worker's reported cost is recorded");
+      ok(!("refusedEdits" in (record.sessions[0] ?? {})), "a worker with no Edit Claude Code refused before its hooks records no count (SMD-5017)");
       ok(!existsSync(clonePath(dir)) && !existsSync(reviewCheckout(dir)), "the clone and the review checkout are deleted");
       ok(existsSync(bundleFile(dir)) && existsSync(diffFile(dir)), "the bundle and the diff are kept beside the record");
       ok(note(record, "no findings"), "a note records that the review found nothing");
