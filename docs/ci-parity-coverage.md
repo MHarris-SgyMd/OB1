@@ -73,7 +73,7 @@ Each finding was then tested with a scratch edit, in a scratch worktree outside 
   | no fingerprint lock | taken out | 10: the 5, and 5 on the lock |
   | no metadata derivation | taken out | 10: the 5, and 5 on the tags' lineage |
 
-  So each broken body fails rows beyond the pins' five, and an unchanged one fails only pins. For the fingerprint lock those rows read the function's installed text (its lock calls and their order), not a run of it; for the review lock, two of the six run it.
+  So each broken body fails rows beyond those five, and an unchanged one fails only rows that name 148 as the last definer. For the fingerprint lock those rows read the function's installed text (its lock calls and their order), not a run of it; for the review lock, two of the six run it.
 - **test-mcp's order.** `tools/list` sorted by name fails one row, the order row; with that row taken out the suite passes. The row is the only one holding the order. What costs is its hand-written list, not the row.
 - **test-jev's skips.** Run with `JEV_TEST_MODEL_DIR` set to the pinned model, [9] to [11] pass.
 
@@ -286,14 +286,14 @@ From runs 1, 2 and 4. A lane's rows run one after another, except the database-f
 |---|---:|---|
 | `OB1_LIVE_SHARD=rest db/test-live.ts` | 540 | 540, 540, 554 |
 
-### pair: 2 rows, 512 s of rows (median)
+### pair: 2 rows side by side, the lane as long as the longer, 321 s (median)
 
 | Row | Median s | Runs (s) |
 |---|---:|---|
 | `db/test-upgrade.ts` | 321 | 321, 309, 322 |
 | `OB1_PREFLIGHT_SHARD=first server-portable/test-preflight.ts` | 191 | 184, 191, 228 |
 
-### schema: 2 rows, 468 s of rows (median)
+### schema: 2 rows one after the other, 473 s a run (the median of each run's sum)
 
 | Row | Median s | Runs (s) |
 |---|---:|---|
