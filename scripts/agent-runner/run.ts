@@ -30,7 +30,7 @@ import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
 import { SUITES, installsFor, scrubPaths, type Suite, type SuitesOutcome } from "./suites.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
-import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
+import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { maskTokens, oneLine } from "./text.ts";
@@ -169,7 +169,7 @@ export type Publishable = {
 };
 
 /** What a run asks of the container suites' seam (RunDeps `suites`). */
-export type SuitesRequest = { checkout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number };
+export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number };
 
 /**
  * The runner's container suites for a gated commit (SMD-4998): every listed suite (suites.ts SUITES), whatever the
@@ -180,7 +180,7 @@ async function containerSuites(dir: string, base: string, head: string, branch: 
   // The reason goes into the public PR body: the host's paths in git's words or an error's are placeholders.
   const scrub = (t: string): string => scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]);
   try {
-    return await deps.suites({ checkout: suitesCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs });
+    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs });
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
   }
@@ -467,6 +467,7 @@ export function cleanup(dir: string): void {
   rmSync(clonePath(dir), { recursive: true, force: true });
   rmSync(reviewCheckout(dir), { recursive: true, force: true });
   rmSync(suitesCheckout(dir), { recursive: true, force: true });
+  rmSync(suitesInstallCheckout(dir), { recursive: true, force: true });
 }
 
 /**
@@ -481,7 +482,7 @@ export function removeWorkTrees(dir: string): string | null {
     cleanup(dir);
     return null;
   } catch (first) {
-    for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir)]) {
+    for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) {
       if (!existsSync(p)) continue;
       for (const cmd of [["/usr/bin/chflags", "-R", "nouchg,nouappnd", p], ["/bin/chmod", "-R", "u+rwX", p]]) {
         try {

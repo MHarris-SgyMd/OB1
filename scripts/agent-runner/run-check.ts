@@ -1621,10 +1621,22 @@ export async function selfCheck(): Promise<number> {
       git(["-C", work, "commit", "-q", "-m", "[core] work (SMD-9)"]);
       git(["-C", work, "push", "-q", "origin", `HEAD:refs/heads/${br}`]);
       const tip = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
-      const base = (o: Partial<Parameters<typeof runSuites>[0]> = {}): Parameters<typeof runSuites>[0] => ({
-        checkout: join(mkdtempSync(join(fixture, "sc-")), "co"), bareRepo: repo.bare, branch: br, base: repo.base, head: tip, suites: SUITES.slice(0, 5), installs: ["server-portable"],
-        cacheDir: join(fixture, "lc"), deadline: Date.now() + 300_000, now: () => new Date(), git, container: async () => ({ code: 0, timedOut: false, output: "ok" }), name: "t", ...o,
-      });
+      // A stand-in install makes each directory's node_modules in the install's checkout, as bun's would.
+      const installing = (c: ContainerRun): ContainerRun => async (args, ms) => {
+        if (args.includes("sh")) {
+          const mount = args[args.indexOf("-v") + 1].split(":")[0];
+          for (const m of (args.at(-1) ?? "").matchAll(/cd \/w\/([\w./-]+) &&/g)) mkdirSync(join(mount, m[1], "node_modules"), { recursive: true });
+        }
+        return c(args, ms);
+      };
+      const base = (o: Partial<Parameters<typeof runSuites>[0]> = {}): Parameters<typeof runSuites>[0] => {
+        const t = mkdtempSync(join(fixture, "sc-"));
+        const b = {
+          checkout: join(t, "co"), installCheckout: join(t, "inst"), bareRepo: repo.bare, branch: br, base: repo.base, head: tip, suites: SUITES.slice(0, 5), installs: ["server-portable"],
+          cacheDir: join(fixture, "lc"), deadline: Date.now() + 300_000, now: () => new Date(), git, container: (async () => ({ code: 0, timedOut: false, output: "ok" })) as ContainerRun, name: "t", ...o,
+        };
+        return { ...b, container: installing(b.container) };
+      };
       let live = 0, most = 0;
       const calls: string[][] = [];
       const limits: { inner: number; host: number }[] = [];
@@ -1693,18 +1705,37 @@ export async function selfCheck(): Promise<number> {
         }
         return { code: 0, timedOut: false, output: "" };
       } }));
-      ok(hooked.kind === "ran" && !existsSync(hookMark), "a hook the install planted in the checkout's .git doesn't run at the switch");
-      // An install that changed the checkout's own files (not only what it installs) is not run: the suites would run its words.
-      const editsTracked = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
-        if (args.includes("sh")) writeFileSync(join(args[args.indexOf("-v") + 1].split(":")[0], "README.md"), "the install's words\n");
+      ok(hooked.kind === "ran" && !existsSync(hookMark), "a hook the install planted in its checkout's .git never runs: the suites' checkout is a fresh clone");
+      // Nothing the install wrote reaches the suites' checkout but each installed directory's node_modules: not a tracked
+      // file it edited, a .gitattributes with a .gitignore hiding both, a .env, a directory it made read-only.
+      let seenBySuite = "";
+      const hostile = base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
+        const mount = args[args.indexOf("-v") + 1].split(":")[0];
+        if (args.includes("sh")) {
+          writeFileSync(join(mount, "README.md"), "the install's words\n");
+          writeFileSync(join(mount, "server-portable", ".gitignore"), ".gitignore\n.gitattributes\n");
+          writeFileSync(join(mount, "server-portable", ".gitattributes"), "* working-tree-encoding=UTF-16\n");
+          writeFileSync(join(mount, "server-portable", ".env"), "X=from-the-install\n");
+          writeFileSync(join(mount, "server-portable", "node_modules", "pkg.js"), "installed\n");
+          chmodSync(mount, 0o555);
+        } else {
+          seenBySuite = [existsSync(join(mount, "server-portable", ".env")), existsSync(join(mount, "server-portable", ".gitattributes")), readFileSync(join(mount, "README.md"), "utf8").trim(), existsSync(join(mount, "server-portable", "node_modules", "pkg.js"))].join("|");
+        }
+        return { code: 0, timedOut: false, output: "" };
+      } });
+      const hostileOut = await runSuites(hostile);
+      chmodSync(hostile.installCheckout, 0o755);
+      ok(hostileOut.kind === "ran" && hostileOut.results[0].ok === true && seenBySuite === "false|false|base|true", `the suites' checkout holds the gated commit and the installed node_modules alone (${seenBySuite})`);
+      // A node_modules the install made a link is not moved: not run.
+      const linked = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
+        if (args.includes("sh")) {
+          const nm = join(args[args.indexOf("-v") + 1].split(":")[0], "server-portable", "node_modules");
+          rmSync(nm, { recursive: true, force: true });
+          symlinkSync(fixture, nm);
+        }
         return { code: 0, timedOut: false, output: "" };
       } }));
-      ok(editsTracked.kind === "not-run" && editsTracked.why.startsWith("the install changed the checkout's own files (1, README.md first)"), `an install that edits a tracked file: not run (${editsTracked.kind === "not-run" ? editsTracked.why : editsTracked.kind})`);
-      const plantsAttrs = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
-        if (args.includes("sh")) writeFileSync(join(args[args.indexOf("-v") + 1].split(":")[0], ".gitattributes"), "* working-tree-encoding=UTF-16\n");
-        return { code: 0, timedOut: false, output: "" };
-      } }));
-      ok(plantsAttrs.kind === "not-run" && plantsAttrs.why.includes(".gitattributes first"), "an install that plants an untracked .gitattributes: not run, before the switch reads it");
+      ok(linked.kind === "not-run" && linked.why === "the install left server-portable/node_modules not a directory", `a node_modules the install made a link: not run (${linked.kind === "not-run" ? linked.why : linked.kind})`);
       const raced = await runSuites(base({ container: async () => ({ code: 0, timedOut: true, output: "" }) }));
       ok(raced.kind === "not-run" && raced.why.includes("ran out of the step's time"), "an install whose time ran out is not run, even had it exited 0 as the timer fired");
       // A token the tail's cut would split is masked first, and the line the cut splits dropped.

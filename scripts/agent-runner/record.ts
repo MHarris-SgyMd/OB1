@@ -235,6 +235,8 @@ export const clonePath = (dir: string): string => join(dir, "clone");
 export const reviewCheckout = (dir: string): string => join(dir, "review");
 /** The checkout of the gated commit the runner's container suites run in (SMD-4998, suites.ts): deleted with the clone. */
 export const suitesCheckout = (dir: string): string => join(dir, "suites");
+/** The install's own checkout, at the base (SMD-4998, suites.ts): only its node_modules leave it; deleted with the clone. */
+export const suitesInstallCheckout = (dir: string): string => join(dir, "suites-install");
 export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
 /** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */

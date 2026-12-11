@@ -13,9 +13,9 @@
  *     reliably (review passes 2 to 5), and all nine take 131 to 192 seconds with a warm install (measured).
  *   - runSuites checks the branch out at the base, installs every directory a listed suite needs there in a container
  *     (the network on, lifecycle scripts off: Linux's own packages, since the host's are macOS's), so the install reads no
- *     file of the branch's (a `.npmrc` or `.env` of its own would set the registry), then switches the checkout to the
- *     gated commit, its untracked `node_modules` kept, and runs the suites in containers with no network, CONCURRENCY at
- *     a time, within the step's deadline, each its exit, time and output's tail.
+ *     file of the branch's (a `.npmrc` or `.env` of its own would set the registry), then clones the gated commit afresh,
+ *     moves only each installed `node_modules` into it, and runs the suites there in containers with no network,
+ *     CONCURRENCY at a time, within the step's deadline, each its exit, time and output's tail.
  *   - podmanRunner is the real container runner; `--probe` checks from inside such a container that the host's loopback
  *     and the internet are out of reach.
  *
@@ -23,7 +23,7 @@
  * Pure over an injected git and container runner, so it runs on fixtures.
  */
 
-import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { PIPE_GRACE_MS, dirProblem, readTail } from "./packages.ts";
@@ -150,7 +150,10 @@ export type SuitesOutcome = { kind: "ran"; results: SuiteResult[] } | { kind: "n
 
 /** What runSuites takes: the checkout to make and the commit and branch to make it from, the suites, the directories to install, the cache, the deadline, and the seams. */
 export type SuitesInput = {
+  /** The suites' checkout, a fresh clone at the gated commit. */
   checkout: string;
+  /** The install's own checkout, at the base: only its directories' node_modules leave it. */
+  installCheckout: string;
   bareRepo: string;
   branch: string;
   /** The base the branch builds on: the install runs on its files, so nothing of the branch's is read while the network is on. */
@@ -236,15 +239,19 @@ export function scrubPaths(text: string, paths: [string, string][]): string {
 const PODMAN_EXITS = new Set([125, 126, 127]);
 
 /**
- * Checks the branch out (alone, from the bare repository) at the base; refuses a branch that changes a path under
- * node_modules; installs those of `installs` the base has there in a container; then switches the checkout to `head`,
- * its untracked `node_modules` kept, and runs each suite in a container with no network, CONCURRENCY at a time, the
- * longest first, while the deadline leaves a suite its floor (floorMs): a suite whose turn comes after, whose needs the base lacks,
- * or whose file the gated commit lacks is said not to have run. A checkout, install or switch that fails is `not-run`,
- * with why. The host's paths in git's or podman's words are placeholders, put in before any cut.
+ * Runs the suites on two checkouts of the branch, each alone from the bare repository: the install's, put at the base,
+ * where the install runs in a container (the directories the base can install); and the suites', a fresh clone at the
+ * gated commit, into which only each installed directory's `node_modules` is moved. Nothing else the install wrote,
+ * with the network on, reaches the suites or a git command of the host's: no file it changed or planted (a
+ * `.gitattributes`, a `.gitignore` hiding it, a `.env`, a directory made read-only so a switch keeps the base's file).
+ * A branch that changes a path under node_modules is refused first. The suites run in containers with no network,
+ * CONCURRENCY at a time, the longest first, while the deadline leaves a suite its floor (floorMs): a suite whose turn
+ * comes after, whose needs the base can't install, or whose file the gated commit lacks is said not to have run. A
+ * checkout, install or move that fails is `not-run`, with why. The host's paths in git's or podman's words are
+ * placeholders, put in before any cut.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
-  const scrub = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.home ?? "", "~"]]);
+  const scrub = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.home ?? "", "~"]]);
   try {
     return await runSuitesRaw(input, scrub);
   } catch (e) {
@@ -253,25 +260,26 @@ export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
 }
 
 async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): Promise<SuitesOutcome> {
-  const { checkout, bareRepo, branch, base, head, git, container, now, deadline } = input;
+  const { checkout, installCheckout, bareRepo, branch, base, head, git, container, now, deadline } = input;
   const words = (t: string, n: number): string => oneLine(scrub(t), n);
-  const clone = git(["clone", "--no-local", "--single-branch", "--branch", branch, "--no-tags", "--quiet", bareRepo, checkout]);
-  if (clone.code !== 0) return { kind: "not-run", why: `the checkout failed: ${words(clone.stderr, 160)}` };
+  const cloneTo = (dest: string) => git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "clone", "--no-local", "--single-branch", "--branch", branch, "--no-tags", "--quiet", bareRepo, dest]);
+  const clone = cloneTo(installCheckout);
+  if (clone.code !== 0) return { kind: "not-run", why: `the install's checkout failed: ${words(clone.stderr, 160)}` };
   // git counts ignored files as disposable: a branch that adds or changes a path under node_modules would replace what
   // the install put there, unseen. The gate doesn't refuse such a path, so the step does, before the install, in any
   // case or compatibility form (the checkout's file system may fold it: APFS folds `Node_Modules`, and `ſ` to `s`).
   // One the base tracks, as main's recipes/node_modules link, is the install's own view.
-  const changed = git(["-C", checkout, "diff", "--name-only", "-z", "--no-renames", base, head]);
+  const changed = git(["-C", installCheckout, "diff", "--name-only", "-z", "--no-renames", base, head]);
   if (changed.code !== 0) return { kind: "not-run", why: `the gated commit's changes couldn't be listed: ${words(changed.stderr, 160)}` };
   const vendored = changed.stdout.split("\0").find((p) => p.normalize("NFKC").toLowerCase().split("/").includes("node_modules"));
   if (vendored !== undefined) return { kind: "not-run", why: "the branch changes a path under node_modules, which would replace what the install put there" };
-  const atBase = git(["-C", checkout, "switch", "--quiet", "--detach", base]);
-  if (atBase.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at the base ${base}: ${words(atBase.stderr, 160)}` };
+  const atBase = git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", installCheckout, "switch", "--quiet", "--detach", base]);
+  if (atBase.code !== 0) return { kind: "not-run", why: `the install's checkout couldn't be put at the base ${base}: ${words(atBase.stderr, 160)}` };
   // The runner's list can drift from the base it runs on (its install is pinned, the base is main's head): a directory
   // the base can't install, as the prepare install judges one (packages.ts dirProblem: a package.json and a bun.lock,
   // no link, no node_modules of its own), is not installed, and the suites that need it are said not to have run, with
   // why; the others run.
-  const problems = new Map(input.installs.concat(input.suites.flatMap((s) => s.needs)).map((d) => [d, dirProblem(checkout, d)]));
+  const problems = new Map(input.installs.concat(input.suites.flatMap((s) => s.needs)).map((d) => [d, dirProblem(installCheckout, d)]));
   const installs = input.installs.filter((d) => problems.get(d) === null);
   const skipped = new Map<number, string>();
   input.suites.forEach((s, i) => {
@@ -285,7 +293,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     const limitMs = Math.floor((left - STOP_MARGIN_MS) / 1000) * 1000;
     const started = now().getTime();
     let out: ContainerOutcome;
-    try { out = await container(installArgs(`${input.name}-install`, checkout, input.cacheDir, installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
+    try { out = await container(installArgs(`${input.name}-install`, installCheckout, input.cacheDir, installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
     const failure = installFailure(out.output, scrub);
     // Stopped by its time, the runner's own timer or the container's `timeout`: the script wrote no line of its own,
     // and one that looks like it is the packages' words.
@@ -293,16 +301,20 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     const where = failure.dir === null || stopped || out.code === null ? ":" : ` in ${failure.dir}:`;
     if (out.code !== 0 || out.timedOut) return { kind: "not-run", why: `the install in a container ${stopped ? "ran out of the step's time" : out.code === null ? "didn't run to an exit" : `exited ${out.code}`}${where} ${failure.end}` };
   }
-  // The install wrote into the checkout with the network on: it may only have added ignored files (node_modules). A
-  // tracked file it changed, or an untracked one (a .gitattributes would govern how the switch writes the branch's
-  // files), would change what the suites run: not run, so the PR body's results can't be the install's.
-  const status = git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", checkout, "status", "--porcelain", "-z", "--untracked-files=all"]);
-  if (status.code !== 0) return { kind: "not-run", why: `the checkout's state after the install couldn't be read: ${words(status.stderr, 160)}` };
-  const touched = status.stdout.split("\0").filter((l) => l !== "");
-  if (touched.length > 0) return { kind: "not-run", why: `the install changed the checkout's own files (${touched.length}, ${words(touched[0].slice(3), 80)} first), not only what it installs` };
-  // The install had the checkout's .git hidden; no hook or fsmonitor of the checkout's config runs here either.
+  // The suites' checkout: a fresh clone at the gated commit, which nothing the install did has touched.
+  const fresh = cloneTo(checkout);
+  if (fresh.code !== 0) return { kind: "not-run", why: `the checkout failed: ${words(fresh.stderr, 160)}` };
   const sw = git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", checkout, "switch", "--quiet", "--detach", head]);
   if (sw.code !== 0) return { kind: "not-run", why: `the checkout couldn't be put at ${head}: ${words(sw.stderr, 160)}` };
+  // Only each installed directory's node_modules crosses, and only as a directory (not a link the install made).
+  for (const d of installs) {
+    const from = join(installCheckout, d, "node_modules");
+    const st = lstatSync(from, { throwIfNoEntry: false });
+    if (st === undefined || !st.isDirectory()) return { kind: "not-run", why: `the install left ${d}/node_modules ${st === undefined ? "absent" : "not a directory"}` };
+    if (!existsSync(join(checkout, d)) || lstatSync(join(checkout, d)).isSymbolicLink()) return { kind: "not-run", why: `the gated commit has no directory ${d} to install into` };
+    if (lstatSync(join(checkout, d, "node_modules"), { throwIfNoEntry: false }) !== undefined) return { kind: "not-run", why: `the gated commit already holds ${d}/node_modules` };
+    try { renameSync(from, join(checkout, d, "node_modules")); } catch (e) { return { kind: "not-run", why: `${d}/node_modules couldn't be moved to the suites' checkout: ${words(String((e as Error)?.message ?? e), 160)}` }; }
+  }
   // A suite whose file the gated commit doesn't have (the branch moved it, or the list drifted from main) is said not to
   // have run, not to have failed.
   input.suites.forEach((s, i) => {
