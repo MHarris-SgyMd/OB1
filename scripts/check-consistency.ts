@@ -10647,16 +10647,18 @@ checkBunPins();
 // SUITES_NOT_RUN with why, and an entry there that a workflow does run is
 // stale. A suite run in the background fails nothing unless a step after it
 // reads its code: three jobs kept a harness each for that, and portable-server's
-// started its two as raw `( … ) &` subshells, so a third added that way would
-// have run with nobody reading its code (SMD-4722). So a background suite is
-// run only as a leg of .github/ci/legs.sh (`legs.sh start GROUP … -- bun
-// test-x.ts`, the suite on the call) whose GROUP a step of its job collects
-// after it, where that step's failure fails the job and the collect is not
-// itself sent to the background; a suite the step's text sends to the
-// background otherwise (backgrounded() has which shapes), or a leg nothing
-// collects, is reported. A suite passed to a function that backgrounds it is
-// not seen: the text shows a call, not a `&` (review pass 2). A script that is
-// no suite (a server a step starts with `&`) is not held to it.
+// started its two as raw `( … ) &` subshells, so a third suite added that way
+// would have run with nobody reading its code (SMD-4722). So a background
+// suite counts as run only as a leg of .github/ci/legs.sh (`legs.sh start GROUP
+// … -- bun test-x.ts`, the suite on the call) whose GROUP a step of its job
+// collects after it. That collect's failure must fail the job: it is not
+// swallowed, not itself sent to the background, and in a step whose `if:`
+// skips it only on a run that already fails (collectsAlways). A suite the
+// step's text sends to the background otherwise (backgrounded() has which
+// shapes), or a leg no such collect reads, is reported. A suite passed to a
+// function that backgrounds it is not seen: the text shows a call, not a `&`
+// (review pass 2). A script that is no suite (a server a step starts with
+// `&`) is not held to it.
 const SUITE_WORKFLOW = ".github/workflows/brain-checks.yml";
 const SUITES_NOT_RUN: Record<string, string> = {
   "db/test-support.ts": "the db/ suites' shared helpers, imported by them; it runs nothing itself",
@@ -10679,15 +10681,15 @@ const SHELL_ASSIGNS = /^\s*((?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|()<>'"`]*\s+)*)/;
 type SuiteRun = { path: string; where: string };
 /**
  * A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the
- * environment the step and the command give it, and where; and, where its failure fails nothing though the step's
- * would (a suite in the background, SMD-4722), why, which check 34 reports; checks 35 and 44 read every run, held or
- * not (review pass 2).
+ * environment the step and the command give it, and where. Where its failure fails nothing though the step's would
+ * (a suite in the background, SMD-4722), `unheld` says why, and check 34 reports it. Checks 35 and 44 read every
+ * run, held or not (review pass 2).
  */
 type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string; unheld?: string };
 /**
- * A call of .github/ci/legs.sh in a run text whose quoted strings are blanked, a quoted string naming legs.sh kept
- * as `"legs.sh"` (so `bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start …` is read too, review pass 1). A call
- * through a variable that holds the path is not seen.
+ * A `legs.sh start` call in a run text whose quoted strings are blanked, a quoted string naming legs.sh kept as
+ * `"legs.sh"` (so `bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start …` is read too, review pass 1). A call through
+ * a variable that holds the path is not seen.
  */
 const LEGS_START_CALL = /\blegs\.sh"?\s+start\b/;
 /** A leg's start, and what stands where its group goes: a name, or `""` or `$G`, which check 34 cannot read. */
@@ -10702,12 +10704,13 @@ const LEGS_COLLECT = /\blegs\.sh"?\s+collect\s+([A-Za-z0-9][\w.-]*)(?![\w.-])/g;
  * `!cancelled()`, `always()`, or a matrix comparison check 34 decides for the cell (`matrix.<key> == '<value>'`, in
  * a job whose matrix it reads; a cell where it is false runs no step to ask about). A step under `failure()`, an
  * event's name or a step's outcome is skipped on some runs that pass (review pass 3), and so is one whose matrix
- * part check 34 cannot decide (review pass 4).
+ * part check 34 cannot decide (review pass 4): a comparison with a boolean or number value too, which GitHub
+ * compares as numbers, so `true == 'true'` is false (boyscout).
  */
 function collectsAlways(step: unknown, cell: Record<string, unknown>): boolean {
   const cond = isMapping(step) ? step.if : undefined;
   if (cond === undefined) return true;
-  if (typeof cond !== "string") return false;
+  if (typeof cond !== "string" || matrixIfHolds(cond, cell) === "unread") return false;
   const expr = cond.replace(/^\s*\$\{\{([^]*)\}\}\s*$/, "$1");
   const decided = (part: string) => Object.keys(cell).length > 0 && MATRIX_IF.test(part);
   return topLevelParts(expr, "||").length === 1 && topLevelParts(expr, "&&").every((part) => decided(part) || /^\s*(?:success\(\)|!\s*cancelled\(\)|always\(\))\s*$/.test(part));
@@ -10736,8 +10739,9 @@ function backgrounded(text: string, at: number): boolean {
   // or a case's state: "case:head" before its `in`, "case:pat" in a pattern, "case:body" in an item's list.
   const stack: string[] = [];
   const top = () => stack[stack.length - 1];
-  // The depth of the and-or list holding the command, once the scan is past it; skipping, the rest of a compound
-  // command whose list it ended, whose own end decides.
+  // target: the depth of the and-or list holding the command, once the scan is past the command (-1 before).
+  // skipping: the scan is in the rest of a compound command whose inner list ended in the foreground; the compound
+  // command's own end decides.
   let target = -1;
   let skipping = false;
   let commandStart = true;
@@ -10954,7 +10958,7 @@ function matrixIfHolds(cond: unknown, cell: Record<string, unknown>): boolean | 
   });
   return decided.includes(false) ? false : decided.includes("unread") ? "unread" : true;
 }
-/** Every script a parsed workflow's steps run by bun or node whose failure fails the job (checks 34 and 35); each step running one whose matrix `if:` it cannot decide goes in `unread`, its where, and is read as run. */
+/** Every script a parsed workflow's steps run by bun or node, in a step whose failure fails the job (checks 34 and 35); a run whose own failure fails nothing (a suite in the background) says why in `unheld`. Each step running one whose matrix `if:` it cannot decide goes in `unread`, its where, and is read as run. */
 function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()): ScriptRun[] {
   const out: ScriptRun[] = [];
   const wdOf = (v: unknown): string | undefined => {
@@ -10976,9 +10980,10 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
       const fill = (env: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, fillText(v)]));
       const cellName = inCell ? ` (${Object.values(cell).map(matrixText).join(", ")})` : "";
       const jobEnv = fill({ ...topEnv, ...envOf(def) });
-      // Each step's run text as the shell reads it, where the step runs in this cell and its failure fails the job:
-      // GitHub fills it before the shell sees it; continued lines joined, comment lines dropped, quoted strings blanked
-      // (one naming legs.sh kept as its name), then a comment after a command dropped (review pass 3).
+      // Each step's run text as the shell reads it, or undefined where the step does not run in this cell or its
+      // failure is ignored. GitHub fills it in before the shell sees it. Then continued lines are joined, comment
+      // lines dropped and quoted strings blanked (one naming legs.sh kept as its name), and last a comment after a
+      // command dropped (review pass 3).
       const texts = steps.map((step) =>
         !isMapping(step) || typeof step.run !== "string" || failureIgnored(step) || matrixIfHolds(step.if, cell) === false
           ? undefined
@@ -10986,7 +10991,8 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
       // Whether a step from the i-th on, after `from` in the i-th, collects a group's legs (.github/ci/legs.sh,
       // SMD-4722), in a collect whose failure is not swallowed (`|| true`, review pass 1) nor sent to the background
       // (review pass 2), in a step skipped only on a run that already fails (collectsAlways, review passes 3 and 4);
-      // with anyIf, whatever the step's `if:`, to tell a collect its `if:` alone refuses (review pass 4).
+      // with anyIf, whatever the step's `if:`, so a leg whose only collect is in a step its `if:` may skip is told so
+      // (review pass 4).
       const collected = (group: string, i: number, from: number, anyIf = false): boolean =>
         texts.some((t, j) => t !== undefined && j >= i && (anyIf || collectsAlways(steps[j], cell)) && [...t.matchAll(LEGS_COLLECT)].some((c) =>
           c[1] === group && (j > i || c.index! > from) && !SHELL_SWALLOWED.test(t.slice(c.index! + c[0].length)) && !backgrounded(t, c.index! + c[0].length)));
@@ -11030,7 +11036,7 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
 /**
  * Every script a parsed workflow's steps run whose failure fails the job, at every path it can resolve to (check 34);
  * each suite run in the background whose failure fails nothing goes in `unheld`, its where and why, and is not read
- * as run. A script that is no suite (a server a step starts with `&`, as deploy-stack's forwarder) is not held to it.
+ * as run. A script that is no suite (deploy-stack's forwarder self-check, started with `&`) is not held to it.
  */
 function suitesRunIn(rel: string, doc: unknown, unread?: Set<string>, unheld: [where: string, detail: string][] = []): SuiteRun[] {
   return scriptRunsIn(rel, doc, unread).flatMap((r) => {
@@ -11074,7 +11080,7 @@ const SUITE_RUN_PROBES: [string, string, string[]][] = [
 const SUITE_UNHELD_PROBES: [string, string, string[], string[]][] = [
   ["a raw ( … ) & leg, as portable-server's were, beside suites in the foreground piped and redirected, and a server in the background, which is no suite", `jobs:\n  a:\n    steps:\n      - working-directory: s\n        run: |\n          (\n            rc=0\n            timeout 5s bun test-a.ts > "$RUNNER_TEMP/test-a.log" 2>&1 || rc=$?\n            echo "$rc" > "$RUNNER_TEMP/test-a.rc"\n          ) < /dev/null > /dev/null 2>&1 &\n          bun test-b.ts 2>&1 |& tee b.log; bun test-c.ts &> c.log && bun test-d.ts\n          bun /srv.ts > srv.log 2>&1 &\n`, ["s/srv.ts", "s/test-b.ts", "s/test-c.ts", "s/test-d.ts"], ["probe.yml: job a, step 1|test-a.ts"]],
   ["a run in the background waited on by its pid, as db-schema's were, and one in a group in the background", `jobs:\n  a:\n    steps:\n      - run: |\n          timeout 5s bun x/test-e.ts > e.log 2>&1 &\n          pid=$!\n          wait "$pid"\n          { (cd y && bun test-f.ts; echo done) > f.log; } &\n          case $x in a) bun x/test-g.ts ;; esac\n`, ["x/test-g.ts", "y/x/test-g.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job a, step 1|x/test-e.ts"]],
-  ["legs.sh: legs collected in a later step or after them in theirs, from a cd and stamped; one no step collects, one collected before it starts, one whose collect cannot fail the job (under continue-on-error, after || true, or itself in the background, review passes 1 and 2), one collected only in an earlier step, one whose collect runs on failure() alone and one whose runs on !cancelled() (review pass 3), one whose collect's if: is a boolean matrix value, a matrix comparison in a cell it is false in or in a job with no matrix, or a step's outcome, and one whose is success() (review pass 4), one by a quoted path, one whose group is a variable", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          bash ../.github/ci/legs.sh start g 300 test-d -- bun test-d.ts\n          (cd ../s && X=1 bash ../.github/ci/legs.sh start --stamp g 300 test-e -- bun test-e.ts)\n          bash ../.github/ci/legs.sh start --stamp h 300 test-f -- bun test-f.ts\n          bash ../.github/ci/legs.sh collect hh "T"\n      - run: bash .github/ci/legs.sh collect g "T"\n  b:\n    steps:\n      - run: |\n          bash .github/ci/legs.sh collect m "T"\n          bash .github/ci/legs.sh start m 9 test-h -- bun x/test-h.ts\n          bash .github/ci/legs.sh start n 9 test-i -- bun x/test-i.ts\n          bash .github/ci/legs.sh collect n "T"\n  c:\n    steps:\n      - run: bash .github/ci/legs.sh start p 9 test-j -- bun x/test-j.ts\n      - run: bash .github/ci/legs.sh collect p "T"\n        continue-on-error: true\n  d:\n    steps:\n      - run: |\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start q 9 test-k -- bun x/test-k.ts\n          bash .github/ci/legs.sh start "$G" 9 test-l -- bun x/test-l.ts\n          bash .github/ci/legs.sh start r 9 test-m -- bun x/test-m.ts\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start --stamp s 9 test-n -- bun x/test-n.ts\n      - run: bash .github/ci/legs.sh collect r "T" || true\n      - run: bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" collect s "T"\n  e:\n    steps:\n      - run: bash .github/ci/legs.sh start t 9 test-o -- bun x/test-o.ts\n      - run: bash .github/ci/legs.sh collect t "T" &\n  f:\n    steps:\n      - run: echo padding the collect past the start's place in its own step; bash .github/ci/legs.sh collect u T\n      - run: bash .github/ci/legs.sh start u 9 test-p -- bun x/test-p.ts\n  g:\n    steps:\n      - run: bash .github/ci/legs.sh start v 9 test-q -- bun x/test-q.ts\n      - if: \${{ failure() }}\n        run: bash .github/ci/legs.sh collect v "T"\n  h:\n    steps:\n      - run: bash .github/ci/legs.sh start w 9 test-r -- bun x/test-r.ts\n      - if: \${{ !cancelled() }}\n        run: bash .github/ci/legs.sh collect w "T"\n  i:\n    strategy:\n      matrix:\n        s: [a, b]\n        c: [true]\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-s -- bun x/test-s.ts\n      - if: \${{ matrix.c }}\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-t -- bun x/test-t.ts\n      - if: \${{ !cancelled() && matrix.s == 'a' }}\n        run: bash .github/ci/legs.sh collect z "T"\n  j:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-u -- bun x/test-u.ts\n      - if: matrix.s == 'a'\n        run: bash .github/ci/legs.sh collect y "T"\n  k:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-v -- bun x/test-v.ts\n      - if: success()\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-w -- bun x/test-w.ts\n      - if: \${{ !cancelled() && steps.install.outcome == 'success' }}\n        run: bash .github/ci/legs.sh collect z "T"\n`, ["db/test-d.ts", "db/test-e.ts", "s/test-d.ts", "s/test-e.ts", "x/test-i.ts", "x/test-n.ts", "x/test-r.ts", "x/test-t.ts", "x/test-v.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job b, step 1|x/test-h.ts", "probe.yml: job c, step 1|x/test-j.ts", "probe.yml: job d, step 1|x/test-k.ts", "probe.yml: job d, step 1|x/test-l.ts", "probe.yml: job d, step 1|x/test-m.ts", "probe.yml: job e, step 1|x/test-o.ts", "probe.yml: job f, step 2|x/test-p.ts", "probe.yml: job g, step 1|x/test-q.ts", "probe.yml: job i (a, true), step 1|x/test-s.ts", "probe.yml: job i (b, true), step 1|x/test-s.ts", "probe.yml: job i (b, true), step 3|x/test-t.ts", "probe.yml: job j, step 1|x/test-u.ts", "probe.yml: job k, step 3|x/test-w.ts"]],
+  ["legs.sh: legs collected in a later step or after them in theirs, from a cd and stamped; one no step collects, one collected before it starts, one whose collect cannot fail the job (under continue-on-error, after || true, or itself in the background, review passes 1 and 2), one collected only in an earlier step, one whose collect runs on failure() alone and one whose runs on !cancelled() (review pass 3), one whose collect's if: is a boolean matrix value, a matrix comparison in a cell it is false in or in a job with no matrix, or a step's outcome, and one whose is success() (review pass 4), one by a quoted path, one whose group is a variable", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          bash ../.github/ci/legs.sh start g 300 test-d -- bun test-d.ts\n          (cd ../s && X=1 bash ../.github/ci/legs.sh start --stamp g 300 test-e -- bun test-e.ts)\n          bash ../.github/ci/legs.sh start --stamp h 300 test-f -- bun test-f.ts\n          bash ../.github/ci/legs.sh collect hh "T"\n      - run: bash .github/ci/legs.sh collect g "T"\n  b:\n    steps:\n      - run: |\n          bash .github/ci/legs.sh collect m "T"\n          bash .github/ci/legs.sh start m 9 test-h -- bun x/test-h.ts\n          bash .github/ci/legs.sh start n 9 test-i -- bun x/test-i.ts\n          bash .github/ci/legs.sh collect n "T"\n  c:\n    steps:\n      - run: bash .github/ci/legs.sh start p 9 test-j -- bun x/test-j.ts\n      - run: bash .github/ci/legs.sh collect p "T"\n        continue-on-error: true\n  d:\n    steps:\n      - run: |\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start q 9 test-k -- bun x/test-k.ts\n          bash .github/ci/legs.sh start "$G" 9 test-l -- bun x/test-l.ts\n          bash .github/ci/legs.sh start r 9 test-m -- bun x/test-m.ts\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start --stamp s 9 test-n -- bun x/test-n.ts\n      - run: bash .github/ci/legs.sh collect r "T" || true\n      - run: bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" collect s "T"\n  e:\n    steps:\n      - run: bash .github/ci/legs.sh start t 9 test-o -- bun x/test-o.ts\n      - run: bash .github/ci/legs.sh collect t "T" &\n  f:\n    steps:\n      - run: echo padding the collect past the start's place in its own step; bash .github/ci/legs.sh collect u T\n      - run: bash .github/ci/legs.sh start u 9 test-p -- bun x/test-p.ts\n  g:\n    steps:\n      - run: bash .github/ci/legs.sh start v 9 test-q -- bun x/test-q.ts\n      - if: \${{ failure() }}\n        run: bash .github/ci/legs.sh collect v "T"\n  h:\n    steps:\n      - run: bash .github/ci/legs.sh start w 9 test-r -- bun x/test-r.ts\n      - if: \${{ !cancelled() }}\n        run: bash .github/ci/legs.sh collect w "T"\n  i:\n    strategy:\n      matrix:\n        s: [a, b]\n        c: [true]\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-s -- bun x/test-s.ts\n      - if: \${{ matrix.c }}\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-t -- bun x/test-t.ts\n      - if: \${{ !cancelled() && matrix.s == 'a' }}\n        run: bash .github/ci/legs.sh collect z "T"\n      - run: bash .github/ci/legs.sh start q 9 test-x -- bun x/test-x.ts\n      - if: matrix.c == 'true'\n        run: bash .github/ci/legs.sh collect q "T"\n  j:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-u -- bun x/test-u.ts\n      - if: matrix.s == 'a'\n        run: bash .github/ci/legs.sh collect y "T"\n  k:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-v -- bun x/test-v.ts\n      - if: success()\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-w -- bun x/test-w.ts\n      - if: \${{ !cancelled() && steps.install.outcome == 'success' }}\n        run: bash .github/ci/legs.sh collect z "T"\n`, ["db/test-d.ts", "db/test-e.ts", "s/test-d.ts", "s/test-e.ts", "x/test-i.ts", "x/test-n.ts", "x/test-r.ts", "x/test-t.ts", "x/test-v.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job b, step 1|x/test-h.ts", "probe.yml: job c, step 1|x/test-j.ts", "probe.yml: job d, step 1|x/test-k.ts", "probe.yml: job d, step 1|x/test-l.ts", "probe.yml: job d, step 1|x/test-m.ts", "probe.yml: job e, step 1|x/test-o.ts", "probe.yml: job f, step 2|x/test-p.ts", "probe.yml: job g, step 1|x/test-q.ts", "probe.yml: job i (a, true), step 1|x/test-s.ts", "probe.yml: job i (a, true), step 5|x/test-x.ts", "probe.yml: job i (b, true), step 1|x/test-s.ts", "probe.yml: job i (b, true), step 3|x/test-t.ts", "probe.yml: job i (b, true), step 5|x/test-x.ts", "probe.yml: job j, step 1|x/test-u.ts", "probe.yml: job k, step 3|x/test-w.ts"]],
   ["compound commands sent to the background — a loop, an if, a case, and an if whose body echoes done (review pass 1); a coproc's command, bare or a group, and one in a process substitution (review pass 2); a group after time or !, a subshell in a process substitution, a named coproc's group or loop, and a case whose patterns are keywords (review pass 3); and in the foreground a loop, an echo naming for beside ${x}, a case item's ;&, an if around a subshell, a suite after two process substitutions have closed, one whose comment holds an & (review pass 3), and — what check 34 does not see — a suite passed to a function that backgrounds it, as data-layer's leg() did", `jobs:\n  a:\n    steps:\n      - run: |\n          for i in 1; do bun x/test-k.ts > k.log 2>&1; done &\n          if true; then bun x/test-l.ts; fi &\n          case $x in a) bun x/test-m.ts ;; esac &\n          while false; do bun x/test-n.ts; done\n          echo waiting for \${x}; bun x/test-o.ts\n          case $x in a) bun x/test-p.ts ;& b) true ;; esac\n          if true; then (bun x/test-q.ts); fi > q.log 2>&1\n          if true; then echo done; bun x/test-r.ts; fi &\n          coproc bun x/test-s.ts\n          tee >(bun x/test-t.ts) < /dev/null\n          coproc { true; bun x/test-u.ts; }\n          diff <(echo a) <(echo b); bun x/test-w.ts\n          leg() { ( "$@" ) < /dev/null > /dev/null 2>&1 & }\n          leg bun x/test-v.ts\n          time { bun x/test-x.ts; } &\n          ! { bun x/test-y.ts; } &\n          diff <( (bun x/test-z.ts) ) f\n          coproc NAME { true; bun x/test-aa.ts; }\n          coproc NAME while true; do bun x/test-ad.ts; done\n          case $s in\n            done) bun x/test-ab.ts ;;\n            fi | then) true ;;\n          esac &\n          bun x/test-ac.ts # stdout & stderr together\n`, ["x/test-ac.ts", "x/test-n.ts", "x/test-o.ts", "x/test-p.ts", "x/test-q.ts", "x/test-v.ts", "x/test-w.ts"], ["probe.yml: job a, step 1|x/test-aa.ts", "probe.yml: job a, step 1|x/test-ab.ts", "probe.yml: job a, step 1|x/test-ad.ts", "probe.yml: job a, step 1|x/test-k.ts", "probe.yml: job a, step 1|x/test-l.ts", "probe.yml: job a, step 1|x/test-m.ts", "probe.yml: job a, step 1|x/test-r.ts", "probe.yml: job a, step 1|x/test-s.ts", "probe.yml: job a, step 1|x/test-t.ts", "probe.yml: job a, step 1|x/test-u.ts", "probe.yml: job a, step 1|x/test-x.ts", "probe.yml: job a, step 1|x/test-y.ts", "probe.yml: job a, step 1|x/test-z.ts"]],
 ];
 /** [what, suites, runs, not-run list, the wheres reported]. */
@@ -11127,7 +11133,7 @@ function checkSuitesRun() {
     const got = [...new Set(suitesRunIn("probe.yml", Bun.YAML.parse(yaml), undefined, unheldProbe).map((r) => r.path))].sort();
     const gotUnheld = unheldProbe.map(([where, detail]) => `${where}|${detail.split(" ")[1]}`).sort();
     if (JSON.stringify([got, gotUnheld]) !== JSON.stringify([expectedRun, expectedUnheld])) fail(SELF, `check 34 no longer reads exactly ${JSON.stringify(expectedRun)} as run and ${JSON.stringify(expectedUnheld)} as in the background unheld for its probe "${what}" (read ${JSON.stringify(got)} and ${JSON.stringify(gotUnheld)})`);
-    // A leg whose only collect its step's if: refuses is told so, not told that nothing collects it (review pass 4).
+    // A leg whose only collect its step's `if:` may skip is told so, not that nothing collects it (review pass 4).
     const byIf = unheldProbe.find(([where]) => where === "probe.yml: job k, step 3");
     if (what.startsWith("legs.sh:") && !byIf?.[1].includes("whose collect after it is in a step whose `if:` skips it")) fail(SELF, `check 34 no longer tells its probe's job k that the collect's \`if:\` is why its leg is unheld (said ${JSON.stringify(byIf?.[1] ?? null)})`);
   }

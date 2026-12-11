@@ -521,11 +521,12 @@ jobs:
       # - test-thoughts.ts, pure logic: the alias table, title truncation,
       #   citation URLs. No database and no provider; [16]'s provider-state
       #   probes, on real timers, are most of its time.
-      # Each is a leg of .github/ci/legs.sh (SMD-4722), which has how a leg
-      # runs and is refused, under a 300 s limit. They share the runner's
-      # cores with the steps below, so a timing assertion that fails here and
-      # passes alone is load. A later step, "The real server's suite and the
-      # vocabulary rules (started at the job's start)", collects them.
+      # Each is a leg of .github/ci/legs.sh (SMD-4722) with a 300 s limit;
+      # that script's header says how a leg runs and when one is refused.
+      # They share the runner's cores with the steps below, so a timing
+      # assertion that fails here and passes alone is load. A later step,
+      # "The real server's suite and the vocabulary rules (started at the
+      # job's start)", collects them.
       - name: Start the real server's suite and the vocabulary rules, in the background
         working-directory: server-portable
         run: |
@@ -1027,9 +1028,9 @@ jobs:
       # time limit: a hung run ends as a failure (exit 124, or 137 when it
       # ignores TERM and is killed 10 s later) with its log printed, whereas
       # without it a hang would run to the job's limit and print nothing (a
-      # cancel still prints nothing). The limit, 480 s, is under the job's 10
-      # minutes with the install before it and the steps after; the 15
-      # minutes it was before SMD-4722 never came before the job's own.
+      # cancel still prints nothing). The limit, 480 s, leaves room in the
+      # job's 10 minutes for the install before it and the steps after. Before
+      # SMD-4722 it was 15 minutes, so the job's own limit always came first.
       - name: Apply migrations and assert the schema, at the default width and at 768
         working-directory: db
         run: |
@@ -1550,13 +1551,14 @@ jobs:
       # connect as one role to one cluster, so what the cluster shares — a role
       # and its settings, pg_locks, pg_stat_activity — is scoped in each to its
       # own database, or named for the suite; both headers say so, and a fixture
-      # added to either keeps to it. Each is a leg of .github/ci/legs.sh,
-      # which has how a leg runs and is refused (SMD-4722; this step's
-      # harness, review passes 1–4 of SMD-3195 and SMD-3468, is the one it
-      # keeps), under a 600 s limit, each line of its log stamped with the
-      # seconds since the leg started, so its sections can be timed from its
-      # log (SMD-3468). A later step, "Incremental upgrade and preflight
-      # (started at the job's start)", collects them.
+      # added to either keeps to it. Each is a leg of .github/ci/legs.sh
+      # (SMD-4722) with a 600 s limit; that script's header says how a leg
+      # runs and when one is refused. Its harness is the one this step had
+      # (review passes 1–4 of SMD-3195 and SMD-3468). Each line of a leg's
+      # log is stamped with the seconds since the leg started, so its
+      # sections can be timed from its log (SMD-3468). A later step,
+      # "Incremental upgrade and preflight (started at the job's start)",
+      # collects them.
       - name: Start the incremental upgrade and preflight, in the background
         working-directory: db
         run: |

@@ -17,27 +17,28 @@
 # never reads half of one. The subshell turns -e off, so a failing suite does
 # not end it before it writes the code. The leg is a line of
 # $RUNNER_TEMP/GROUP.legs: its name, the epoch second it started and its
-# limit. A leg is one call, its name, its registration and its command on one
-# line, so no edit to one line can part a leg from its name; a name is a file
-# name in $RUNNER_TEMP, so one shaped as a path is refused, and so is a name
+# limit. A leg is one call: its name, its registration and its command are on
+# one line, so no edit to one line can part a leg from its name. A name is a
+# file name in $RUNNER_TEMP, so one shaped as a path is refused. So is a name
 # any group has used, since two legs under one name would share a log and a
 # code. --stamp opens each line of the log with +<seconds>s since the leg
 # started, to a tenth, so a leg's sections can be timed from its log
 # (SMD-3468); the code is then the suite's, not the stamp's (PIPESTATUS).
 # Assignments before the call reach COMMAND, as any child's environment does.
 # Each suite is written out on its call (`-- bun test-x.ts`), which is how
-# checks 34 and 35 read what a step runs; check 34 counts a suite started
-# here as run only where a step of its job collects GROUP after it, and a
-# suite its step's text sends to the background any other way as not run at
-# all; a suite passed to a function that backgrounds it is not seen.
+# checks 34 and 35 read what a step runs. Check 34 counts a suite started
+# here as run only where a step of its job collects GROUP after it. It
+# reports a suite that its step sends to the background any other way, and
+# it does not see a suite passed to a function that backgrounds it.
 #
 # collect waits on each of GROUP's legs up to its limit, the kill after it
 # and 20 s for its subshell to write the code; prints each leg's log, folded
 # when it passed and open when it failed; then one summary line a leg, read
 # from the line db/test-support.ts's report() prints (`N assertions: …`,
-# behind a stamp or not). It fails when a leg failed, wrote no code, or wrote
-# a code and no log; and when a test-*.log in $RUNNER_TEMP is no leg's, a
-# background suite started outside this script, whose code nobody reads.
+# behind a stamp or not). It fails when GROUP has no leg; when a leg failed,
+# wrote no code, or wrote a code and no log; and when a test-*.log in
+# $RUNNER_TEMP is no leg's: a background suite started outside this script,
+# whose code nobody reads.
 # TITLE names the job in its ::error lines.
 set -euo pipefail
 
@@ -56,7 +57,7 @@ refuse() {
   exit 1
 }
 
-# temp_dir TITLE: $RUNNER_TEMP, which must be a directory.
+# temp_dir TITLE: refuse, under TITLE, unless $RUNNER_TEMP is a directory.
 temp_dir() {
   if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "$RUNNER_TEMP" ]; then
     refuse "$1" "RUNNER_TEMP is ${RUNNER_TEMP:+not a directory: }${RUNNER_TEMP:-unset}, where the legs keep their logs and codes"
@@ -101,7 +102,7 @@ start() {
   ) < /dev/null > /dev/null 2>&1 &
 }
 
-# stamp_lines STARTED_US: each line of stdin behind +<seconds>s since
+# stamp_lines STARTED_US: prints each line of stdin behind +<seconds>s since
 # STARTED_US, to a tenth (bash's own clock, in microseconds).
 stamp_lines() {
   local line t
@@ -120,8 +121,8 @@ collect() {
     while read -r n s l; do names+=("$n"); starts+=("$s"); limits+=("$l"); done < "$RUNNER_TEMP/$group.legs"
   fi
   [ "${#names[@]}" -gt 0 ] || refuse "$title" "no leg of $group was started: its start step did not run, or failed before its first leg"
-  # Until each leg has written its code, or is past its limit, the 10 s kill
-  # and 20 s for its subshell to write the code.
+  # Wait until each leg has written its code or is past its deadline: its
+  # limit, the 10 s kill after it and 20 s for its subshell to write the code.
   local i
   while :; do
     for i in "${!names[@]}"; do
@@ -167,20 +168,19 @@ collect() {
   [ "$failed" = 0 ]
 }
 
-# The cases, each in a scratch $RUNNER_TEMP of its own: a leg that passes, a
-# stamped one, one that fails, stamped or not, one over its limit and one
-# killed 10 s after it, an environment reaching its command; and each refusal
-# — a name used twice (in another group too), a name or a group shaped as a
-# path, a limit that is no number, a start with no `--`, a name whose log is
-# already there, a suite's log no leg wrote, a code with no log, a leg that
-# wrote no code by its deadline, a collect with no legs — a refused start
-# recording no leg.
+# The cases, in scratch $RUNNER_TEMPs: a leg that passes, a stamped one, one
+# that fails, stamped or not, one over its limit and one killed 10 s after
+# it, and an assignment reaching its command. Then each refusal: a name used
+# twice (in another group too), a name or a group shaped as a path, a limit
+# that is no number, a start with no `--`, a name whose log is already there,
+# a suite's log no leg wrote, a code with no log, a leg that wrote no code by
+# its deadline, and a collect with no legs. A refused start records no leg.
 self_check() {
   local self=$0 fails=0 out code
   # A global, as the EXIT trap runs after this function has returned.
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
-  # verdict NAME WANT_CODE WANT_TEXT GOT_CODE GOT_TEXT: one case, held.
+  # verdict NAME WANT_CODE WANT_TEXT GOT_CODE GOT_TEXT: ok when GOT_CODE is WANT_CODE and GOT_TEXT holds WANT_TEXT, else FAIL, counted in $fails.
   verdict() {
     if [ "$4" = "$2" ] && [[ $5 == *"$3"* ]]; then
       echo "ok   $1"
@@ -197,7 +197,7 @@ self_check() {
     code=0
     out=$(RUNNER_TEMP=$t bash "$self" "$@" 2>&1) || code=$?
   }
-  # legs_held WHAT FILE N: after a refused start, FILE still holds N legs (none: no file).
+  # legs_held WHAT FILE N: after a refused start, FILE still holds N legs (no file counts as none).
   legs_held() {
     local n=0
     if [ -f "$2" ]; then n=$(wc -l < "$2"); n=$((n)); fi
