@@ -236,7 +236,7 @@ Safe to run anytime and idempotent: Step 1 only clears rows where `thoughts.supe
 
 **Recommendation (TBD, pending review).** The classifier **should** mirror into migration 025's column, because:
 
-- Downstream features like `trace_provenance(thought_id)` are likely to hit `thoughts.supersedes` directly rather than joining through `thought_edges`.
+- Search labels a superseded hit from `thoughts.supersedes`, not from `thought_edges`. (`trace_provenance` walks `derived_from` alone.)
 - Keeping the denormalized column in sync at classification time is cheaper than a separate periodic reconciliation job.
 - If the mirror fails (column doesn't exist), the classifier logs a warning and continues — the edge is still the source of truth.
 

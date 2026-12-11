@@ -113,7 +113,7 @@ const { assert, report } = createAssert();
 
 console.log("\n[the files say what this test assumes]");
 const spells = (rel: string, re: RegExp, what: string) => assert(re.test(readFileSync(join(ROOT, rel), "utf8")), `${rel} ${what}`);
-// The paste-in snippet these lines read, provenance-chains' mcp-tools.ts, retired with its recipe (SMD-2142).
+// provenance-chains' mcp-tools.ts, a paste-in snippet, was read here until SMD-2142 retired it.
 // The two capture samples are clients of the REST core since SMD-3216 PR 2 (the SQL shim retired): the edit goes
 // through its update_thought, by the key the message was captured under, and the brain re-embeds the text.
 spells("integrations/telegram-capture/README.md", /brain\.call\("update_thought", \{\s*id: key,\s*content: messageText,\s*metadata_patch: \{ edited: true, trust: "ingested" \},?\s*\}/s, "'s sample edits through the REST core's update_thought, by the message's key, declaring its trust again");
