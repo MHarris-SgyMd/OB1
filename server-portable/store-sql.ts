@@ -633,7 +633,7 @@ export class SqlStore implements ThoughtStore {
     };
   }
 
-  async listLoggedSearches(opts: { since: string | null; limit: number }): Promise<LoggedSearchPage> {
+  async listLoggedSearches(opts: { since: string | null; limit: number; caller: string | null }): Promise<LoggedSearchPage> {
     // The search rows of query_log (migration 034), most recent first, windowed by
     // `since`. One extra row over the limit tells the caller more matched without a
     // count query. query_log is opt-in (OB1_QUERY_LOG); when it was never on this
@@ -641,12 +641,19 @@ export class SqlStore implements ThoughtStore {
     // "" is not a time: normalise it to null (no window) rather than cast it and
     // fail.
     const since = opts.since || null;
+    // Whose searches (SMD-5056): every key's for a key the registry classifies
+    // operator, by its agent id alone as the operator-only writes ask (a name lends
+    // no kind); only the rows logged under the caller's agent id for any other. A
+    // null caller is no operator and owns no row, so it reads none.
+    const [k] = await this.sql`SELECT COALESCE(ob1_registry_kind(${opts.caller}::uuid, NULL) = 'operator', false) AS every` as { every: boolean }[];
+    const every = k?.every === true;
     const rows = await this.sql`
       SELECT query, arm, tier, logged_at, match_count, threshold, recency_weight, filter
       FROM query_log
       WHERE kind = 'search'
         AND query IS NOT NULL
         AND (${since}::timestamptz IS NULL OR logged_at > ${since}::timestamptz)
+        AND (${every}::boolean OR agent_id = ${opts.caller}::uuid)
       ORDER BY logged_at DESC, id DESC
       LIMIT ${opts.limit + 1}::int`;
     const truncated = rows.length > opts.limit;
@@ -660,7 +667,7 @@ export class SqlStore implements ThoughtStore {
       recencyWeight: (r.recency_weight as number | null) ?? null,
       filter: (r.filter as Record<string, unknown> | null) ?? {},
     }));
-    return { searches, truncated };
+    return { searches, truncated, keys: every ? "every" : "own" };
   }
 
   async heartbeats(): Promise<HeartbeatRead> {

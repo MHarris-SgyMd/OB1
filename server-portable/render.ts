@@ -1460,9 +1460,13 @@ export const changesHint = (msg: string): string =>
 export const renderThoughtIds = (o: Outcome<ThoughtIdPage>): Reply =>
   render(o, (v) => JSON.stringify(v), (r) => (r.code === "REFUSED_CURSOR" ? "Error: `after` must be a thought id (a uuid) — pass the previous page's `cursor`." : unknownRefusal(r)), AS_JSON);
 
-/** list_logged_searches: the page itself is the text. */
+/** list_logged_searches: the page itself is the text, its `keys` saying whose searches it holds (SMD-5056). */
 export const renderLoggedSearches = (o: Outcome<LoggedSearchPage>): Reply =>
-  render(o, (v) => JSON.stringify(v), (r) => (r.code === "REFUSED_SINCE" ? "Error: `since` must be an ISO-8601 time with its zone (e.g. 2026-09-24T00:00:00Z) or a date (2026-09-24); a clock with no Z or offset is refused." : unknownRefusal(r)), AS_JSON);
+  render(o, (v) => JSON.stringify(v), (r) =>
+    r.code === "REFUSED_SINCE" ? "Error: `since` must be an ISO-8601 time with its zone (e.g. 2026-09-24T00:00:00Z) or a date (2026-09-24); a clock with no Z or offset is refused."
+    : r.code === "LOGGED_SEARCHES_UNATTRIBUTED"
+      ? `Refused: whose logged searches a key reads is told by its agent id (an operator's key every key's, any other its own), which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
+    : unknownRefusal(r), AS_JSON);
 
 export const loggedSearchesHint = (msg: string): string =>
   /query_log/.test(msg) && /does not exist|could not find/i.test(msg)
