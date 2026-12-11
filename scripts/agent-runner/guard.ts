@@ -295,8 +295,15 @@ export function joined(arg: unknown, cwd: string): string | null {
  * directory at any depth; `.github/`, `deploy/`, `scripts/agent-runner/` and `db/migrations/` at the top; the key
  * code of server-portable (`keygen.ts`, `pass-key.ts`, `oauth-*.ts`, `core/caller.ts`); and any `auth.ts`,
  * `.mcp.json`, CLAUDE.md, AGENTS.md, `bunfig.toml`, `package.json` or lockfile.
+ *
+ * Any path outside plain ASCII is refused whole (SMD-5020). APFS's name comparison folds more than ASCII case: it
+ * reads the long s (U+017F) as `s` and the Kelvin sign (U+212A) as `k`, so a Write of `AGENT<U+017F>.md` lands on `AGENTS.md`
+ * when that name doesn't exist yet. Lower-casing can't see the long s: JavaScript's `toLowerCase` leaves it as it is,
+ * though it does map the Kelvin sign to `k`. A fold table would have to match APFS's. The gate refuses such a path in a commit for the
+ * same reason (`gate.ts` `pathProblem`), and this repository holds none, so refusing every one costs nothing.
  */
 export function refusedPart(rel: string): string | null {
+  if (/[^\x20-\x7e]/.test(rel)) return "a name outside plain ASCII, which APFS may read as a refused one";
   const parts = rel.toLowerCase().split("/");
   const name = parts[parts.length - 1];
   const dir = parts.find((p) => p === ".git" || p === ".claude" || p === "auth");
@@ -378,6 +385,10 @@ export function pathProblem(given: unknown, cwd: string, mode: "read" | "write",
   const plain = joined(given, cwd);
   if (plain === null) return `a path that isn't plain (${shownText(given)}): no empty, . or .. part, and no character that doesn't show`;
   if (underAutomount(plain)) return `a path under an automount point or /.vol (${shownText(given)}), which the guard refuses before looking it up: looking one up can reach the network`;
+  // A write's refused name as written is judged by name alone, before the walk, so its reason is the refused name's
+  // (SMD-5020's look-alikes among them) rather than the walk's ASCII rule, which would deny it too.
+  const asWritten = mode === "write" && within(plain, cfg.root) && plain !== cfg.root ? refusedPart(plain.slice(cfg.root.length + 1)) : null;
+  if (asWritten) return `a write into a refused path (${asWritten}), which the runner's sessions never change`;
   const { real, walk } = resolved(plain, cfg, fs);
   if (walk === "automount") return `a path through a link to an automount point or /.vol (${shownText(given)}), which the guard refuses before looking it up: looking one up can reach the network`;
   if (walk === "outside") return `a path outside the session's root and temp directory, as written or through a link (${shownText(given)}), which the guard refuses before looking it up`;
@@ -386,10 +397,8 @@ export function pathProblem(given: unknown, cwd: string, mode: "read" | "write",
   if (!reachable(real, cfg)) return `a path outside the session's root and temp directory (${shownText(given)}${real === plain ? "" : `, really ${shownText(real)}`})`;
   if (mode === "write") {
     if (!within(real, cfg.root)) return `a write to the temp directory (${shownText(given)}), which only the shell writes (its scratch, the bundle, and Claude Code's staging); the Edit and Write tools write the clone`;
-    const asWritten = within(plain, cfg.root) && plain !== cfg.root ? refusedPart(plain.slice(cfg.root.length + 1)) : null;
     const really = real !== cfg.root ? refusedPart(real.slice(cfg.root.length + 1)) : null;
-    const hit = asWritten ?? really;
-    if (hit) return `a write into a refused path (${hit}), which the runner's sessions never change`;
+    if (really) return `a write into a refused path (${really}), which the runner's sessions never change`;
     if (real === cfg.root) return "a write to the root directory itself";
   }
   return null;
