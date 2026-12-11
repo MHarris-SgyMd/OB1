@@ -7414,6 +7414,7 @@ console.log("\n[32] review_supersession_proposal's reply, branch by branch: what
 // the words fails.
 const CLAIM_RULES = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
 const unruled = (t: string, section: string) => (t.endsWith(CLAIM_RULES(section)) ? t.slice(0, -CLAIM_RULES(section).length) : `${t} [no pointer to ${section}]`);
+
 console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's token in its `claimed` reply, text and value, and in no other reply or refusal; each refusal said with its holder, its rule or its end; another key's piece kept to one line");
 {
   const say = await import("./render.ts");

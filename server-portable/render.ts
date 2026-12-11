@@ -2144,9 +2144,9 @@ export function renderSetPriorityWeights(o: Outcome<WeightsSet, WeightsSetCode>)
 
 // ── The claim rule's reference (SMD-5061) ────────────────────────────────────
 // The claim rule's full text is docs/work-claims.md, a section for each reply code and for each case a reply calls
-// for. A claim tool's refusal, and a reply that calls for one of those cases, names its section last, after its own
-// words: a session meets the handling where it meets the case. Last, so the session hook's patterns, which read a
-// reply from its start, read it as before.
+// for. A claim tool's refusal, and a reply that calls for one of those cases, names its section last, after all its
+// own words, a reply that calls for two naming both together (okPointers): a session meets the handling where it meets
+// the case. Last, so the session hook's patterns, which read a reply from its start, read it as before.
 
 /** The pointer to the reference's section `section`: a reply code, or a case's heading. */
 export const claimRulesPointer = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
@@ -2584,8 +2584,8 @@ const sinceLine = (c: NonNullable<ClaimLapse["claimedSince"]>[number]) =>
   `${heldWho(c)}, claimed at ${c.claimedAt}${c.renewedAt ? `, renewed at ${c.renewedAt}` : ""} (${c.state}, claim ${c.id})`;
 const lapseCheck = (after: string, id: string) =>
   `list the ticket's claims with list_claims and include_ended: a claim other than this one (claim ${id}) on its work, claimed or renewed after ${after}, means another agent may have built part of it, so stop, and tell the user; with none, carry on.`;
-const lapseText = (l: ClaimLapse | undefined, claim: WorkClaim) => (l ? lapseWords(l, claim) : "");
-const lapseWords = (l: ClaimLapse, claim: WorkClaim) => {
+const lapseText = (l: ClaimLapse | undefined, claim: WorkClaim) => {
+  if (!l) return "";
   if (l.at === null) return ` Whether it had lapsed could not be read: ${lapseCheck(`${claim.claimedAt}, when this claim was made`, claim.id)}`;
   if (l.claimedSince === null) return ` It had lapsed at ${l.at}, and the claims made or renewed on its work since could not be read: ${lapseCheck(l.at, claim.id)}`;
   if (!l.claimedSince.length) return ` It had lapsed at ${l.at}; no other claim was made or renewed on its work meanwhile.`;
@@ -2699,7 +2699,8 @@ export const renderSetClaimWaiting = (o: Outcome<SetClaimWaitingResult, SetClaim
         ? `Refused: parking claim ${r.id} or lifting its park needs this key's agent id, which classifies an operator, and which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
         : unattributedText(r))
     // Board-sync's release because the ticket closed is said as a renewal says it, done if the work merged: the stamp a
-    // merged PR's hand-back makes meets it most (SMD-5061 review: the bare "ended" hid what the reference branches on).
+    // merged PR's hand-back makes meets it most (SMD-5061 review pass 1: the bare "ended" hid what the reference
+    // branches on).
     : r.code === "CLAIM_RELEASED" && r.ticketClosed ? `${endedText(r)} An ended claim takes no stamp.`
     : r.code === "CLAIM_RELEASED" ? `Refused: claim ${r.id} ended${r.releasedAt ? ` at ${r.releasedAt}` : ""}${r.takenOver ? " (it lapsed and was taken over)" : ""}${r.releasedBy ? `, by ${oneLine(snipText(r.releasedBy, 80))}` : ""}; an ended claim takes no stamp.`
     : r.code === "REFUSED_NOT_OPERATOR" && r.unidentified

@@ -330,7 +330,7 @@ export async function stampClaim(cfg, claim, timeoutMs = STAMP_BUDGET_MS) {
   const code = typeof result?.structuredContent?.code === "string" && /^[A-Z_]{1,40}$/.test(result.structuredContent.code) ? result.structuredContent.code : undefined;
   const said = scrubTokens(oneLine(text));
   // A refusal is the brain's answer about this claim; anything else (its store away, an SDK's error) may mend, so it is asked again sooner.
-  // A refusal's words at 600, as a marker holds: a closed ticket's runs past 300 before its pointer (SMD-5061 review
+  // A refusal's own words up to 600, a marker's limit: a closed ticket's runs past 300 before its pointer (SMD-5061 review
   // pass 2). Anything else carries no pointer and keeps its 300 (review pass 3).
   if (code?.startsWith("CLAIM_") || code?.startsWith("REFUSED") || /^\s*Refused\b/.test(text)) return { done: true, refused: code ?? "refused", line: `stamp refused: ${what} — ${code ? `${code}: ` : ""}${cutSaid(said, 600)} (no marker is written for a stamp: the renewal says where the claim stands)` };
   return { dropped: true, line: `stamp dropped: ${what} — ${said.slice(0, 300)}; the next prompt stamps again` };

@@ -735,16 +735,20 @@
  *      as written. Not held: a plugin's migrations, numbered from 001 again
  *      and carrying no guard, and the flag written in parts
  *  62. the claim rule's core is one text, and its reference covers every
- *      code (SMD-5061): CLAUDE.md's and AGENTS.md's "Claim your work"
- *      sections are the same, and docs/work-claims.md has a heading for
- *      each reply code a claim tool can give, read from the exported
- *      `…Code` types and every `Outcome<…>` (list_claims' has no type of
- *      its own) in server-portable/core/claims.ts, and for each section
+ *      code and named section (SMD-5061): CLAUDE.md's and AGENTS.md's
+ *      "Claim your work" sections are the same, and docs/work-claims.md
+ *      has a heading, outside a fenced block, for each reply code a claim
+ *      tool can give, read from the exported `…Code` types and every
+ *      `Outcome<…>` (list_claims' has no type of its own) in
+ *      server-portable/core/claims.ts, and for each section
  *      server-portable/render.ts's replies name by a literal, its
- *      claimRulesPointer("…") calls. Not held: a code the
- *      server's words give that neither names (a type left unexported, or
- *      imported from another file), the hook's own marker codes, and
- *      whether a section's handling is right
+ *      claimRulesPointer("…") calls. Each call passes a literal or r.code,
+ *      each literal 1 to 80 characters with no quote, the shape the
+ *      session hook's CLAIM_RULES_TAIL_RE keeps whole, whose text this
+ *      check holds too. Not held: a code the server's words give that
+ *      neither names (a type left unexported, or imported from another
+ *      file), the hook's own marker codes, and whether a section's
+ *      handling is right
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -14840,7 +14844,7 @@ function claimPointersUnread(ts: string): string[] {
 }
 /** The session hook keeps a pointer whole only for a section of 1 to 80 characters with no quote (its CLAIM_RULES_TAIL_RE). */
 const CLAIM_SECTION_SHAPE = /^[^"\n]{1,80}$/;
-/** The hook that measures a marker's words without a reply's pointers, and the text of its pattern's section class and bound, which CLAIM_SECTION_SHAPE copies. */
+/** The hook that measures a marker's words, and a refused stamp's, without a reply's pointers; and the text of its pattern's section class and bound, which CLAIM_SECTION_SHAPE copies, and of its two pointers at most. */
 const CLAIMS_HOOK_MJS = "recipes/session-capture-hook/lib/claims.mjs";
 const HOOK_TAIL_SHAPE = '"[^"\\n]{1,80}"\\)){1,2}$/';
 /** The sections with no heading of their own: a heading line holding the section alone, in backticks or plain. */
@@ -14862,12 +14866,12 @@ function checkClaimRule() {
   if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
   const sections = JSON.stringify(claimPointerSections('a claimRulesPointer("A b") b claimRulesPointer(r.code) c claimRulesPointer( "x_y" ) d claimRulesPointer("A b")'));
   if (sections !== JSON.stringify(["A b", "x_y"])) fail(SELF, `check 62 no longer reads the sections render.ts names by a literal, once each, a code's argument passed over (read ${sections}) (SMD-5061)`);
-  const unheaded = JSON.stringify(claimSectionsUncovered(["A b", "x_y", "C d", "e"], "## A b\n### `x_y`\n#### C d and more\ntext naming e\n"));
   const unread = JSON.stringify(claimPointersUnread('claimRulesPointer("A b") claimRulesPointer(r.code) claimRulesPointer(LAPSE) claimRulesPointer(\'x\') claimRulesPointer(`y`)'));
   if (unread !== JSON.stringify(["LAPSE", "'x'", "`y`"])) fail(SELF, `check 62 no longer finds a pointer whose section it can't read (read ${unread}) (SMD-5061)`);
   if (CLAIM_SECTION_SHAPE.test("x".repeat(81)) || !CLAIM_SECTION_SHAPE.test("A lapse and its revival")) fail(SELF, `check 62's section shape no longer matches the hook's: 1 to 80 characters, no quote (SMD-5061)`);
   if (JSON.stringify(claimSectionsUncovered(["F g"], "```markdown\n## F g\n```\n")) !== JSON.stringify(["F g"])) fail(SELF, `check 62 counts a heading inside a fenced block as a section's (SMD-5061)`);
   if (!readFileSync(join(ROOT, CLAIMS_HOOK_MJS), "utf8").includes(HOOK_TAIL_SHAPE)) fail(CLAIMS_HOOK_MJS, `its CLAIM_RULES_TAIL_RE no longer reads a section of 1 to 80 characters with no quote, two pointers at most, as check 62's CLAIM_SECTION_SHAPE holds render.ts's sections to; change both (check 62, SMD-5061)`);
+  const unheaded = JSON.stringify(claimSectionsUncovered(["A b", "x_y", "C d", "e"], "## A b\n### `x_y`\n#### C d and more\ntext naming e\n"));
   if (unheaded !== JSON.stringify(["C d", "e"])) fail(SELF, `check 62 no longer finds a section a pointer names with no heading of its own, plain or in backticks (read ${unheaded}) (SMD-5061)`);
   const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
   for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
