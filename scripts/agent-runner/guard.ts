@@ -57,7 +57,8 @@ export const START_FLAGS = ["--no-env-file", "--config=/dev/null"];
  * Each role's tools. The worker has no Grep or Glob (SMD-5114): the guard checks a path once, and a Grep given a name
  * the worker swaps between a real file and a link out of its clone was passed while the name was real, then read the
  * canary's file through the link (measured on 2.1.329; changes/smd-5019.md). The worker searches with `git grep` and
- * `git ls-files`, which run in the sandbox. The review keeps them: its checkout is one no worker process can write.
+ * `git ls-files` in Bash, in the sandbox, where the canary and the maintainer's home can't be read: no more reach than a
+ * `bun` script has. The review keeps them: its checkout is one no worker process can write.
  */
 export const TOOLS: Record<Role, readonly string[]> = {
   worker: ["Read", "Edit", "Write", "Bash"],

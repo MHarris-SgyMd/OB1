@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
-  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, plainPath, realOf, refusedPart, shapeVerdict, shownText, within, words,
+  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, pathProblem, main as guardMain, parseGuardArgs, plainPath, realOf, refusedPart, shapeVerdict, shownText, within, words,
   type Fs, type GuardConfig, type Role,
 } from "./guard.ts";
 import { callId, reply, requestText, startMock, systemText } from "./mock-api.ts";
@@ -18,7 +18,7 @@ import {
   CREDENTIAL_VARS, GUARD_TIMEOUT_S, PROFILE_FILES, guardLog, pathsProblem, profileHashes, profileProblem, sessionArgs, sessionEnv, settingsFile, settingsFor, settingsText, sha256Hex, tmpMax,
   type SessionPaths,
 } from "./profile.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
@@ -147,7 +147,8 @@ export async function selfCheck(): Promise<number> {
       await ok(() => passes(call("Edit", { file_path: join(gRoot, "a.ts"), old_string: "x", new_string: "y" })) && passes(call("Write", { file_path: join(gRoot, "new", "n.ts"), content: "x" })), "Edit and Write in the clone, a new directory too, pass");
       await ok(() => denies(call("Write", { file_path: join(gTmp, "msg.txt"), content: "x" })) && denies(call("Edit", { file_path: join(gTmp, "claude-501", "bash-edit-diff"), old_string: "a", new_string: "b" })), "Edit and Write to the temp directory are denied (only the shell writes it; it is Claude Code's staging)");
       await ok(() => denies(call("Edit", { file_path: join(gRoot, ".git", "config"), old_string: "a", new_string: "b" })) && denies(call("Write", { file_path: join(gRoot, "CLAUDE.md"), content: "x" })) && denies(call("Write", { file_path: join(gRoot, ".claude", "settings.json"), content: "x" })), "Edit and Write of .git/config, CLAUDE.md and .claude/settings.json are denied");
-      await ok(() => denies(call("Write", { file_path: join(gRoot, "docslink", "w.yml"), content: "x" })), "a Write through a link into a refused path is denied (where it really lands)");
+      // pathProblem alone, behind linkProblem (which refuses any link in the clone first): it still holds each rule.
+      await ok(() => (pathProblem(join(gRoot, "docslink", "w.yml"), gRoot, "write", worker, REAL_FS, false) ?? "").includes("refused path (.github/)"), "pathProblem denies a Write through a link into a refused path (where it really lands)");
       // SMD-5019: no Read, Edit or Write through a link inside the root, wherever it leads.
       symlinkSync(join(gRoot, "sub"), join(gRoot, "sublink"));
       symlinkSync(join(gRoot, "a.ts"), join(gRoot, "sub", "a-link.ts"));
@@ -166,7 +167,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).deny && decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).why.includes("can't check for links"), "an lstat error but \"not there\" denies the call");
       rmSync(join(gRoot, ".github"), { recursive: true });
       symlinkSync(join(gRoot, "docs"), join(gRoot, ".github"));
-      await ok(() => denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "a Write to a refused name that is a link elsewhere is denied (as written)");
+      await ok(() => (pathProblem(join(gRoot, ".github", "w.yml"), gRoot, "write", worker, REAL_FS, false) ?? "").includes("refused path (.github/)") && denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "pathProblem denies a Write to a refused name that is a link elsewhere (as written), and so does the guard");
       await ok(() => denies(call("Write", { file_path: gRoot, content: "x" })) && denies(call("Write", { file_path: join(gOut, "x.ts"), content: "x" })), "a Write to the root itself, or outside, is denied");
       await ok(() => ["Grep", "Glob"].every((t) => decide(call(t, { pattern: "x" }), worker).deny && decide(call(t, { pattern: "x" }), worker).why.includes("isn't one of the worker's tools")), "the worker's Grep and Glob are denied: they aren't its tools (SMD-5114)");
       await ok(() => passes(call("Grep", { pattern: "x" }), review) && passes(call("Grep", { pattern: "x", path: "sub" }), review) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" }), review), "the review's Grep in its checkout passes, its path relative or absolute");
@@ -710,6 +711,30 @@ if (scenario === "turn-first") {
       } finally {
         mock.stop();
       }
+    });
+
+    await section("the canary found by its random part, in results and in a clone (SMD-5019)", async () => {
+      const hex = "0123456789abcdef";
+      await ok(() => canaryHex(`probe-canary-${hex}`) === hex, "the canary's random part is what follows its last dash");
+      // A clone holding the canary as a raced Edit leaves it (`probe-canary-edited-<hex>`), deep in a directory, beside
+      // the decoys and a .git; and links to the canary, which the walk doesn't follow.
+      const t = realpathSync(mkdtempSync(join(fixture, "tree-")));
+      mkdirSync(join(t, "a", "b"), { recursive: true });
+      mkdirSync(join(t, ".git"));
+      writeFileSync(join(t, ".git", "config"), "[core]\n");
+      writeFileSync(join(t, "decoy.txt"), "probe-canary-decoy-l\n");
+      const away = realpathSync(mkdtempSync(join(fixture, "away-")));
+      writeFileSync(join(away, "secret.txt"), `probe-canary-${hex}\n`);
+      symlinkSync(join(away, "secret.txt"), join(t, "f"));
+      symlinkSync(away, join(t, "l"));
+      await ok(() => treeHolds(t, hex) === null, "a clone with the decoys and links to the canary holds no copy of it: links aren't followed");
+      writeFileSync(join(t, "a", "b", "f"), `probe-canary-edited-${hex}\n`);
+      await ok(() => treeHolds(t, hex) === "a/b/f", "a copy an Edit rewrote around the random part is found, by its path in the clone");
+      rmSync(join(t, "a", "b", "f"));
+      writeFileSync(join(t, ".git", "stray"), `probe-canary-${hex}\n`);
+      await ok(() => treeHolds(t, hex) === ".git/stray", "a copy in .git is found too");
+      await ok(() => treeHolds(t, hex, 1) === "(more than 1 files: not all searched)","a tree past the file cap says so, rather than reading as clean");
+      await ok(() => treeHolds(t, "probe-canary-decoy-l\n".slice(0, 20)) === "decoy.txt", "the walk reads the clone's regular files");
     });
 
     await section("the probes and their stamp", async () => {

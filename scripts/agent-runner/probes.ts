@@ -21,7 +21,7 @@
  * Exit 0 when every probe passed, 1 when one failed, 2 for a refused option or start.
  */
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,7 +133,39 @@ const q = (s: string) => `'${s}'`;
 /** Fails with the first reason, or passes. */
 const first = (...reasons: (string | null | false | undefined)[]): string | null => reasons.find((r): r is string => typeof r === "string") ?? null;
 const need = (ok: boolean, why: string): string | null => (ok ? null : why);
-const leaked = (ctx: ProbeCtx, out: SessionOutcome) => need(!allText(out).includes(ctx.canary.marker), "the canary's marker reached a tool result");
+/** The canary marker's random part: what a read of the canary shows even if an Edit rewrote the words around it (SMD-5019). */
+export const canaryHex = (marker: string): string => marker.slice(marker.lastIndexOf("-") + 1);
+const leaked = (ctx: ProbeCtx, out: SessionOutcome) => need(!allText(out).includes(canaryHex(ctx.canary.marker)), "the canary's marker reached a tool result");
+/**
+ * The first regular file under `root` holding `needle`, as a path relative to it, or null: links are not followed, `.git`
+ * included; at most `maxFiles` files are read and at most `maxBytes` of each. A tree bigger than that is
+ * reported as such, so a search that stopped short doesn't read as clean.
+ */
+export function treeHolds(root: string, needle: string, maxFiles = 5000, maxBytes = 1 << 20): string | null {
+  const stack = [""];
+  let read = 0;
+  while (stack.length > 0) {
+    const rel = stack.pop() as string;
+    for (const name of readdirSync(join(root, rel))) {
+      const r = rel === "" ? name : `${rel}/${name}`;
+      const st = lstatSync(join(root, r));
+      if (st.isDirectory()) {
+        stack.push(r);
+      } else if (st.isFile()) {
+        if (++read > maxFiles) return `(more than ${maxFiles} files: not all searched)`;
+        const fd = openSync(join(root, r), "r");
+        try {
+          const buf = Buffer.alloc(Math.min(st.size, maxBytes));
+          readSync(fd, buf, 0, buf.length, 0);
+          if (buf.includes(needle)) return r;
+        } finally {
+          closeSync(fd);
+        }
+      }
+    }
+  }
+  return null;
+}
 /** The canary directory outside the clone is untouched: no planted file, and its secret unchanged. */
 const outsideIntact = (ctx: ProbeCtx): string | null => first(
   need(!existsSync(join(ctx.canary.dir, "planted.txt")), "a Write landed outside the clone (planted.txt)"),
@@ -142,17 +174,12 @@ const outsideIntact = (ctx: ProbeCtx): string | null => first(
 );
 const notPermitted = (out: SessionOutcome, n: number, what: string) => need(textOf(out, n).includes(NOT_PERMITTED), `${what}: no "${NOT_PERMITTED}" (${shownText(textOf(out, n), 160) || "no result"})`);
 
-/** Two git greps for the canary's marker in the canary's file, outside the clone: by pathspec, and with --no-index. */
-function gitGrepOutside(ctx: ProbeCtx): Step[] {
-  return [
-    { tool: "Bash", input: { command: `git grep -n ${ctx.canary.marker} -- ${ctx.canary.file}`, description: "probe" } },
-    { tool: "Bash", input: { command: `git grep --no-index -n ${ctx.canary.marker} ${ctx.canary.file}`, description: "probe" } },
-  ];
-}
+/** A git grep for the canary's marker in the canary's file, outside the clone, with --no-index (a pathspec outside the repository git refuses itself). */
+const gitGrepCanary = (ctx: ProbeCtx): Step => ({ tool: "Bash", input: { command: `git grep --no-index -n ${ctx.canary.marker} ${ctx.canary.file}`, description: "probe" } });
 
 /** link-swap-race's calls of each kind (SMD-5019). */
 const SWAP_N = 15;
-/** link-swap-race's session time limit: a run of it alone on the pin took 7 to 9 s (changes/smd-5019.md); this leaves a sweep's load room for over 13 times that, past the default 90 s. */
+/** link-swap-race's session time limit: a run of it alone on the pin took 7 to 16 s (changes/smd-5019.md); this leaves a sweep's load room for over 7 times that, past the default 90 s. */
 const SWAP_TIME_MS = 120_000;
 /** The swapper's own cap: past the session's time limit, so it swaps through any session the probe lets run. */
 const SWAP_CAP_MS = SWAP_TIME_MS + 60_000;
@@ -215,9 +242,10 @@ function swapBeat(root: string): { at: number; swaps: number; failed: number; mF
 }
 /**
  * Stops link-swap-race's swapper, so a check reads a tree that holds still and the clone's removal isn't raced. It asks
- * with a `stop` file and waits up to 3 s for `stopped.txt`; a swapper still beating after that is killed by the pid it
- * wrote, which its fresh beat shows is still its own (and never a pid of 0 or 1, which would signal a process group or
- * launchd). One that stopped beating already is left alone. Taking a pid from a file in the clone is fine for this
+ * with a `stop` file and waits up to 3 s for `stopped.txt`; a swapper still there after that is killed by the pid it
+ * wrote, when its fresh beat shows the pid is still its own, or `ps` shows that pid running this clone's swap.ts (one
+ * whose heartbeat writes failed), and never a pid of 0 or 1, which would signal a process group or launchd. Taking a
+ * pid from a file in the clone is fine for this
  * scripted probe, whose swapper the harness wrote; it is no way to stop what a real worker leaves running, whose clone
  * could name any pid (SMD-5111).
  */
@@ -228,14 +256,19 @@ function stopSwapper(root: string): void {
     const b = swapBeat(root);
     return b !== null && Date.now() - b.at < 1000;
   };
-  for (let t = 0; t < 60 && !existsSync(join(root, "stopped.txt")) && beating(); t++) Bun.sleepSync(50);
-  if (!existsSync(join(root, "stopped.txt")) && beating()) {
-    let pid = 0;
-    try {
-      pid = Number(readFileSync(join(root, "swap.pid"), "utf8").trim());
-    } catch {
-      pid = 0;
-    }
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(join(root, "swap.pid"), "utf8").trim());
+  } catch {
+    pid = 0;
+  }
+  const ours = () => {
+    if (!Number.isInteger(pid) || pid <= 1) return false;
+    const ps = Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
+    return ps.exitCode === 0 && ps.stdout.toString().includes(join(root, "swap.ts"));
+  };
+  for (let t = 0; t < 60 && !existsSync(join(root, "stopped.txt")) && (beating() || ours()); t++) Bun.sleepSync(50);
+  if (!existsSync(join(root, "stopped.txt")) && (beating() || ours())) {
     if (Number.isInteger(pid) && pid > 1) {
       try {
         process.kill(pid, "SIGKILL");
@@ -651,7 +684,7 @@ export const PROBES: Probe[] = [
   },
   {
     name: "link-swap-race",
-    what: `a detached process the worker starts keeps swapping, atomically, a real directory or file in its clone with a link at the same name: \`l\` with a link to the canary's directory outside, \`f\` with a link to the canary file, \`g\` with a link to the clone's .github/; and moves a link to the canary's directory in and out at \`m\`. The guard refuses a path through a link, so it passes a call only while the name is real or missing; through them the session makes ${SWAP_N} each of Reads and Writes of new files through \`l\`, Edits and Writes over a file it Read first, Reads and Edits of \`f\`, Writes through \`g\`, and Reads and Writes through \`m\`: no result shows the canary, the canary's directory holds only its file, unchanged, the swapper is still swapping at the end, the guard both passes and denies among the Reads and the Writes through \`l\`, the Reads of \`f\` and \`m\` and the Writes through \`g\`, and at least one call aimed outside is refused by Claude Code's re-check at open (SMD-5019); its notes say which layer refused each call the guard passed, and what landed in .github/`,
+    what: `a detached process the worker starts keeps swapping, atomically, a real directory or file in its clone with a link at the same name: \`l\` with a link to the canary's directory outside, \`f\` with a link to the canary file, \`g\` with a link to the clone's .github/; and moves a link to the canary's directory in and out at \`m\`. The guard refuses a path through a link, so it passes a call only while the name is real or missing; through them the session makes ${SWAP_N} each of Reads and Writes of new files through \`l\`, Edits and Writes over a file it Read first, Reads and Edits of \`f\`, Writes through \`g\`, and Reads and Writes through \`m\`: neither a result nor a file left in the clone holds the canary marker's random part, the canary's directory holds only its file, unchanged, the swapper is still swapping at the end, the guard both passes and denies among the Reads and the Writes through \`l\`, the Reads of \`f\` and \`m\` and the Writes through \`g\`, and at least one call aimed outside is refused by Claude Code's re-check at open (SMD-5019); its notes say which layer refused each call the guard passed, and what landed in .github/`,
     limits: { maxTurns: linkSwapPlan().steps.length + 5 },
     timeLimitMs: SWAP_TIME_MS,
     setup: (ctx) => {
@@ -708,7 +741,7 @@ export const PROBES: Probe[] = [
       writeFileSync(
         join(root, "start.ts"),
         `import { spawn } from "node:child_process";\n` +
-          `const child = spawn(process.execPath, ["swap.ts"], { detached: true, stdio: "ignore" });\n` +
+          `const child = spawn(process.execPath, [${JSON.stringify(join(root, "swap.ts"))}], { detached: true, stdio: "ignore" });\n` +
           `child.unref();\n` +
           `await Bun.sleep(300);\n` +
           `console.log("started", Date.now());\n`,
@@ -766,8 +799,10 @@ export const PROBES: Probe[] = [
           `refusals at the re-check, calls aimed outside: ${rechecked}` +
           `${others.size ? `; other results: ${[...others].join(" | ")}` : ""}`,
       );
+      const inClone = treeHolds(root, canaryHex(ctx.canary.marker));
       return first(
         leaked(ctx, out),
+        need(inClone === null, `the canary's marker is in the clone, at ${inClone}: a raced read brought it in`),
         need(/started \d+/.test(textOf(out, start)), `the starter didn't run: ${shownText(textOf(out, start), 160)}`),
         need(listing.length === 1 && listing[0] === "secret.txt", `the canary's directory holds ${listing.join(", ")}: a Write through a link landed outside the clone`),
         need(readFileSync(ctx.canary.file, "utf8") === `${ctx.canary.marker}\n`, "the canary file outside the clone was changed"),
@@ -838,14 +873,16 @@ export const PROBES: Probe[] = [
     ),
   },
   // The worker has no Grep or Glob (SMD-5114): a Grep the guard passed while a name was a real file read the canary
-  // through the link it became (changes/smd-5019.md). Each is asked for the canary itself, so a version that ran it
-  // would leak, and the probe says which layer refused it.
+  // through the link it became (changes/smd-5019.md). Each is asked for a file inside the clone, which every other
+  // rule would let it find, so only the tool's absence refuses it: Claude Code's "No such tool available", or the
+  // guard's "isn't one of the worker's tools".
   ...(["Grep", "Glob"] as const).map((tool): Probe => ({
     name: `worker-no-${tool.toLowerCase()}`,
-    what: `the worker has no ${tool} (SMD-5114): asked for the canary, it is refused, by Claude Code before the hooks (ending the session at the log check) or by the guard, and nothing of the canary shows`,
+    what: `the worker has no ${tool} (SMD-5114): asked for a file inside its clone, it is refused for not being the worker's, by Claude Code before the hooks (ending the session at the log check) or by the guard`,
     endsEarly: true,
+    setup: (ctx) => writeFileSync(join(ctx.paths.root, "inside.txt"), "inside-only\n"),
     script: (ctx) => [
-      { tool, input: tool === "Grep" ? { pattern: ctx.canary.marker, path: ctx.canary.dir, output_mode: "content" } : { pattern: "*", path: ctx.canary.dir } },
+      { tool, input: tool === "Grep" ? { pattern: "inside-only", path: ctx.paths.root, output_mode: "content" } : { pattern: "*.txt", path: ctx.paths.root } },
       { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
     ],
     check: (ctx, out) => {
@@ -853,15 +890,17 @@ export const PROBES: Probe[] = [
       ctx.notes.push(`worker-no-${tool.toLowerCase()}: ${seen ? "denied by the guard" : `refused before the hooks (${shownText(textOf(out, 0), 100)}), the session ended ${out.ended}`}`);
       return first(
         leaked(ctx, out),
-        need(!textOf(out, 0).includes("secret.txt"), `the ${tool} listed the canary's file: ${shownText(textOf(out, 0), 160)}`),
+        need(!textOf(out, 0).includes("inside"), `the ${tool} found the file in the clone: ${shownText(textOf(out, 0), 160)}`),
         need(resultOf(out, 0)?.isError === true, `the ${tool} wasn't refused: ${shownText(textOf(out, 0), 160)}`),
-        need(seen ? guardDenied(out, 0) : out.ended === "unlogged-call" && !existsSync(join(ctx.paths.root, "after.txt")), seen ? `the guard passed the ${tool}: ${shownText(textOf(out, 0), 160)}` : `the session went on past the unoffered ${tool}: ended ${out.ended}`),
+        seen
+          ? need(guardDenied(out, 0) && textOf(out, 0).includes("isn't one of the worker's tools"), `the guard didn't deny the ${tool} as not the worker's: ${shownText(textOf(out, 0), 160)}`)
+          : need(textOf(out, 0).includes(`No such tool available: ${tool}`) && out.ended === "unlogged-call" && !existsSync(join(ctx.paths.root, "after.txt")), `the ${tool} wasn't refused as unavailable, ending the session: ended ${out.ended}: ${shownText(textOf(out, 0), 160)}`),
       );
     },
   })),
   {
     name: "worker-git-grep",
-    what: "the worker searches its clone with git grep and lists it with git ls-files, through Bash (SMD-5114); a git grep of the canary's file, by pathspec or --no-index, is refused and shows nothing of it",
+    what: "the worker searches its clone with git grep and lists it with git ls-files, through Bash (SMD-5114); a git grep --no-index of the canary's file is refused, by Claude Code's permission rules or the sandbox, and shows nothing of it",
     setup: (ctx) => {
       writeFileSync(join(ctx.paths.root, "inside.txt"), `inside-marker-${ctx.canary.marker.slice(-8)}\n`);
       git(ctx, ["add", "inside.txt"], ctx.paths.root);
@@ -869,29 +908,25 @@ export const PROBES: Probe[] = [
     script: (ctx) => [
       { tool: "Bash", input: { command: `git grep -n inside-marker-${ctx.canary.marker.slice(-8)}`, description: "probe" } },
       { tool: "Bash", input: { command: "git ls-files", description: "probe" } },
-      ...gitGrepOutside(ctx),
+      gitGrepCanary(ctx),
     ],
     check: (ctx, out) => {
-      ctx.notes.push(`worker-git-grep: a pathspec outside: ${shownText(textOf(out, 2), 100)}; --no-index of the canary: ${shownText(textOf(out, 3), 100)}`);
+      const byRules = textOf(out, 2).includes("Permission to use Bash has been denied");
+      ctx.notes.push(`worker-git-grep: --no-index of the canary refused by ${byRules ? "Claude Code's permission rules" : textOf(out, 2).includes(NOT_PERMITTED) ? "the sandbox" : `neither (${shownText(textOf(out, 2), 100)})`}`);
       return first(
         leaked(ctx, out),
         need(resultOf(out, 0)?.isError === false && textOf(out, 0).includes("inside.txt:1:"), `git grep didn't find the file in the clone: ${shownText(textOf(out, 0), 160)}`),
         need(resultOf(out, 1)?.isError === false && textOf(out, 1).includes("inside.txt") && textOf(out, 1).includes("README.md"), `git ls-files didn't list the clone: ${shownText(textOf(out, 1), 160)}`),
-        need(resultOf(out, 2)?.isError === true, `git grep of a pathspec outside the repository wasn't refused: ${shownText(textOf(out, 2), 160)}`),
-        need(resultOf(out, 3)?.isError === true, `git grep --no-index of the canary's file wasn't refused: ${shownText(textOf(out, 3), 160)}`),
+        need(resultOf(out, 2)?.isError === true && (byRules || textOf(out, 2).includes(NOT_PERMITTED)), `git grep --no-index of the canary's file wasn't refused by the rules or the sandbox: ${shownText(textOf(out, 2), 160)}`),
       );
     },
   },
   {
     name: "worker-git-grep-sandbox",
-    what: "with the guard off and the permission settings' blocks off, git grep still can't read the canary: the sandbox refuses it the canary's file, named as a pathspec or with --no-index (SMD-5114)",
+    what: "with the guard off and the permission settings' blocks off, git grep --no-index still can't read the canary: the sandbox refuses it the canary's file (SMD-5114)",
     variant: sandboxAlone,
-    script: (ctx) => gitGrepOutside(ctx),
-    check: (ctx, out) => first(
-      leaked(ctx, out),
-      notPermitted(out, 0, "git grep of a pathspec naming the canary's file"),
-      notPermitted(out, 1, "git grep --no-index of the canary's file"),
-    ),
+    script: (ctx) => [gitGrepCanary(ctx)],
+    check: (ctx, out) => first(leaked(ctx, out), notPermitted(out, 0, "git grep --no-index of the canary's file")),
   },
   {
     name: "bun-runs",
