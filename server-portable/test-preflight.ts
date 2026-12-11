@@ -3359,7 +3359,7 @@ else {
   const audit046Fix = fix(reapplied025.out, "audit events");
   assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144"
       && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
-      && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
+      && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
       && !/055 last defines/.test(audit046Fix),
     `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144 (${audit046Fix.trim().slice(0, 600)})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") });
@@ -3379,7 +3379,7 @@ else {
   const namedFiles = (line: string) => [...line.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ");
   const audit055Fix = fix(pre055.out, "audit events");
   assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144"
-      && /— 139 last defines the refusal trigger \(055's, with the arm under which a forget redacts a forgotten thought's audit rows\), which 046 and 055 also hold, so 046 or 055 applied alone puts back a gate that refuses that redaction and every forget fails; and 144 last defines forget_thought, which 139 also holds, so 139 alone puts back a forget that runs as its caller \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit055Fix)
+      && /— 139 last defines the refusal trigger \(055's, with the arm under which a forget redacts a forgotten thought's audit rows\), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails; and 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit055Fix)
       && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply/.test(audit055Fix)
       && audit055Fix.split("bun migrate.ts --reapply").length === 2,
     `…and with no ledger the 055 remedy names 060, the writers' last definers with 073's stamps, then 139 and 144, saying the order once (${audit055Fix.trim().slice(0, 600)})`);
@@ -3415,6 +3415,13 @@ else {
   const no139Fix = fix(no139.out, "audit events");
   assert(namedFiles(no139Fix) === "055 060 073 080 148" && !/before 139/.test(row(no139.out, "audit events")),
     `…and one without 139's table is told neither, the row saying nothing of the gate (${no139Fix.trim().slice(0, 400)})`);
+  // Without 073's ob1_declared_trust, as on a brain at 053 whose ledger this
+  // role cannot read, no 073, 080 or 148: 073's guard would refuse a hand
+  // apply there (review pass 1).
+  const no073 = await schemaHeld("ALTER FUNCTION ob1_declared_trust(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust_held", "ALTER FUNCTION ob1_declared_trust_held(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust");
+  const no073Fix = fix(no073.out, "audit events");
+  assert(namedFiles(no073Fix) === "055 060 139 144",
+    `…and one without 073's ob1_declared_trust is told no 073, 080 or 148 (${no073Fix.trim().slice(0, 400)})`);
   // 046 re-applied over 060 puts 046's WRITERS back too: the row written first,
   // the trigger deriving the event after it. The capture pair, the edit and
   // the delete signature each say so, naming 060 (SMD-2116); the delete
@@ -3827,6 +3834,17 @@ else {
   const unclassified = await run(SQL_ENV);
   assert(unclassified.code === 0 && /!  audit events\s+1 key\(s\) with no kind \(unclassified-key\) and 0 audit row\(s\) naming a key with no kind — every write through an unclassified key is recorded with actor_kind and trust unknown/.test(unclassified.out) && /SELECT set_agent_kind\('<label>', '<operator \| agent \| ingested>'\); then, as the owner \(the pass amends thought_audit and locks ob1_agents\), SELECT backfill_thought_audit_events\(\);/.test(unclassified.out),
          "a resolved key nobody has classified is a warning naming it, with set_agent_kind and the backfill as the remedy (SMD-1730)");
+  // The same census with the gate alone stale — 139's body with its sentinel
+  // renamed, every other body shipped: the clause rides the census line and
+  // 139 then 144 its remedy, after the backfill (SMD-5098). The body is put
+  // back from its own definition.
+  const [{ def: gateDef }] = (await claims`SELECT pg_get_functiondef('thought_audit_refuse_mutation()'::regprocedure) AS def`) as { def: string }[];
+  await claims.unsafe(gateDef.replaceAll("ob1:audit-amend-redacts-forgotten-only", "ob1:audit-amend-held-for-a-test"));
+  const censusGate = await run(SQL_ENV);
+  await claims.unsafe(gateDef);
+  assert(/!  audit events\s+1 key\(s\) with no kind \(unclassified-key\)[^\n]*; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(censusGate.out)
+      && /SELECT backfill_thought_audit_events\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\.\s*$/.test(fix(censusGate.out, "audit events")),
+    `…and with the gate alone stale the census line says every forget fails, its remedy naming 139 then 144 after the backfill (${fix(censusGate.out, "audit events").trim().slice(0, 400)})`);
   await claims.unsafe(`SELECT set_agent_kind('unclassified-key', 'agent')`);
   assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and classified, the check is ok again");
   // A key retired through revoke_agent_key (010) can never write again: its
@@ -3884,6 +3902,12 @@ else {
   const pre046 = await run(SQL_ENV);
   assert(pre046.code === 0 && /!  audit events\s+thought_audit lacks 1 of 046's eight columns \(backfilled_at\) — the brain predates migration 046: writes go through, and every row records no kind, trust, door or event until it is applied/.test(pre046.out) && /Apply db\/migrations\/046_thought_audit_event_shape\.sql\./.test(pre046.out),
          "…while the same column missing under 025's trigger — a brain before 046 — is a warning that writes go through, naming 046");
+  // Under a ledger that stops at 060 the 046 remedy names no 073, which the
+  // migrator applies in its turn, and still names 139 and 144, whose table
+  // and renamed body stand (SMD-5098).
+  const pre046At060 = fix((await underLedger(["060_append_then_project.sql"])).out, "audit events");
+  assert(namedFiles(pre046At060) === "046 055 060 139 144",
+    `…and under a ledger stopping at 060 the 046 remedy names 055 and 060, then 139 and 144, and not 073 (${pre046At060.trim().slice(0, 300)})`);
   // The remedy followed as printed: each file it names, one at a time in its
   // order, puts the column, both triggers and the writers back — the refusal
   // trigger 139's, with the redact arm, and forget_thought 144's wrapper
@@ -3904,7 +3928,7 @@ else {
   const gateOnly = await run(SQL_ENV);
   const gateOnlyFix = fix(gateOnly.out, "audit events");
   assert(/!  audit events\s+046's event shape present and every key classified, 055's payload in every capture event and 060's check on every projected row, but the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails/.test(gateOnly.out)
-      && /→ Apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — 144 last defines forget_thought, which 139 also holds, so 139 alone puts back a forget that runs as its caller\.\s*$/.test(gateOnlyFix),
+      && /→ Apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\.\s*$/.test(gateOnlyFix),
     `…and with every body but 055's gate shipped, the row warns that every forget fails, naming 139 then 144 (${row(gateOnly.out, "audit events").trim().slice(0, 300)} ${gateOnlyFix.trim().slice(0, 300)})`);
   for (const f of gateOnlyFix.match(/db\/migrations\/\d{3}_\w+\.sql/g) ?? []) await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (g) => `db/migrations/${g}` === f });
   assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and 139 then 144, applied as printed, are the shipped gate again");
@@ -4472,7 +4496,7 @@ else {
       const pre046Agents = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
       assert(/write privileges\s+ob1_pf_capture holds the capture path's privileges/.test(pre046Agents.out) && !/ob1_agents/.test(writeLine(pre046Agents.out)),
              `under 025's audit trigger the same role holds the capture set — SELECT on ob1_agents is required only while the body that reads it is installed (exit ${pre046Agents.code})`);
-      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
       // 046 re-applied requires the SELECT again, and grants it to nobody: the
       // grant is the operator's, by the convention every privilege has landed
       // under — a ROLE_GRANTS row, this check naming what is missing, --grant

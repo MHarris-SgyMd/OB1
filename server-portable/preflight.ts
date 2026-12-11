@@ -636,8 +636,9 @@ const IN_ORDER = " (bun migrate.ts --reapply runs every file in order).";
  * names 046 names 055 and 060 after it (cold read, SMD-2115's first review
  * pass). 060 last defines the audit trigger; the refusal trigger's last
  * definer is 139 (THEN_139), and 046's upsert_thought and update_thought
- * are 080's and 148's (THEN_073), each named after these where the ledger
- * lets a hand apply pass its guard (SMD-5098: this sentence said 055 last
+ * are 080's and 148's (THEN_073), each named after these — 073's files
+ * where the ledger lets a hand apply pass its guard, 139's where the schema
+ * holds what 139 made (ledgerRemedy) — (SMD-5098: this sentence said 055 last
  * defined the refusal trigger and named nothing after 060, so a remedy
  * followed by hand put back a gate that refuses every forget).
  */
@@ -668,18 +669,21 @@ const THEN_073_AFTER_055 = `${THEN_073}; and 073 last defines the three stamp fu
 /**
  * 139 last defines the refusal trigger (SMD-1723): 055's body with a third
  * named amendment, the redact arm, under which forget_thought redacts a
- * forgotten thought's audit rows. 046 and 055 also hold it, and either
- * applied by hand alone puts back a gate that refuses that UPDATE — so every
- * forget fails, in one transaction, until 139 is applied again. 139 holds
- * forget_thought too, which 144 last defines as a SECURITY DEFINER wrapper
- * over 139's body (SMD-1723 PR 2): 139 alone puts back a forget that runs as
- * its caller, so 144 follows it — written to run again after 139, it renames
- * 139's function to its body and builds the wrapper again. Where the ledger
- * stops before 144 the migrator applies 144 in its turn, and the sentence
- * names 139 alone (SMD-5098).
+ * forgotten thought's audit rows. 008, 046 and 055 also hold it, and any of
+ * them applied by hand alone puts back a gate that refuses that UPDATE — so
+ * every forget fails, in one transaction, until 139 is applied again. 139
+ * holds forget_thought and ob1_forgetting too, which 144 last defines: the
+ * first as a SECURITY DEFINER wrapper over 139's body (SMD-1723 PR 2), the
+ * second with a cast that cannot raise, where 139's raised 22P02 on an empty
+ * setting in every guard that asks (review pass 1). 139 alone puts back a
+ * forget that runs as its caller and that reading, so 144 follows it —
+ * written to run again after 139, it renames 139's function to its body and
+ * builds the wrapper again. Where the schema
+ * holds no body 144 renamed, 144 was never applied, and the migrator applies
+ * it in its turn: the sentence names 139 alone (SMD-5098).
  */
-const FORGET_GATE_WHY = "139 last defines the refusal trigger (055's, with the arm under which a forget redacts a forgotten thought's audit rows), which 046 and 055 also hold, so 046 or 055 applied alone puts back a gate that refuses that redaction and every forget fails";
-const THEN_139 = ` Then apply db/migrations/139_forget_thought.sql and db/migrations/144_forget_thought_definer.sql — ${FORGET_GATE_WHY}; and 144 last defines forget_thought, which 139 also holds, so 139 alone puts back a forget that runs as its caller`;
+const FORGET_GATE_WHY = "139 last defines the refusal trigger (055's, with the arm under which a forget redacts a forgotten thought's audit rows), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails";
+const THEN_139 = ` Then apply db/migrations/139_forget_thought.sql and db/migrations/144_forget_thought_definer.sql — ${FORGET_GATE_WHY}; and 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks`;
 const THEN_139_ALONE = ` Then apply db/migrations/139_forget_thought.sql — ${FORGET_GATE_WHY}`;
 /**
  * The audit events check's finding where 139's table stands and the refusal
@@ -690,7 +694,7 @@ const THEN_139_ALONE = ` Then apply db/migrations/139_forget_thought.sql — ${F
  */
 const PRE139 = "the refusal trigger's body is from before 139 (055, 046 or an earlier file re-applied by hand): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails";
 const APPLY_139 = "Apply db/migrations/139_forget_thought.sql.";
-const APPLY_139_144 = "Apply db/migrations/139_forget_thought.sql, then db/migrations/144_forget_thought_definer.sql — 144 last defines forget_thought, which 139 also holds, so 139 alone puts back a forget that runs as its caller.";
+const APPLY_139_144 = "Apply db/migrations/139_forget_thought.sql, then db/migrations/144_forget_thought_definer.sql — 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks.";
 /**
  * 073 also holds upsert_thought, which 080 last defines (SMD-2539), and
  * update_thought, which 148 last defines (SMD-2744, SMD-3045, SMD-2298): 073 applied by hand
@@ -1941,8 +1945,9 @@ if (configFailed) {
             ? "schema_migrations does not resolve for this role"
             : `schema_migrations could not be read: ${ledgerUnread.message}`;
         /**
-         * What 139 and 144 made, read once for ledgerRemedy and the audit
-         * events check: 139's table of forgotten thoughts; the body 144
+         * What the later files the 046, 055 and 060 remedies name made, read
+         * once for ledgerRemedy and the audit events check: 139's table of
+         * forgotten thoughts (a table, not a view of that name); the body 144
          * renamed 139's forget_thought to when it made the function a wrapper
          * run as its owner; and whether the refusal trigger carries 139's
          * redact arm, by its sentinel — where the table stands and it does
@@ -1950,17 +1955,24 @@ if (configFailed) {
          * every forget (SMD-5098). Read from the catalogs, never through
          * to_regclass or to_regprocedure, which raise for a role with no USAGE
          * on public — a state the checks after this one name, and must reach.
+         * And 073's ob1_declared_trust: the 046 and 055 remedies name 073,
+         * 080 and 148 only where 073 stands, since 073's guard refuses a
+         * hand apply on a brain before 061 and 080's and 148's need 073 —
+         * a brain at 053 whose ledger this role cannot read was told 073
+         * (review pass 1).
          */
-        const [forgetFiles] = (await sql`
-          SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                          WHERE n.nspname = 'public' AND c.relname = 'thought_forgotten') AS has139,
+        const [laterFiles] = (await sql`
+          SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_declared_trust') AS has073,
+                 EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                          WHERE n.nspname = 'public' AND c.relname = 'thought_forgotten' AND c.relkind IN ('r', 'p')) AS has139,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_thought_body') AS has144,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'thought_audit_refuse_mutation'
-                            AND p.prosrc LIKE '%ob1:audit-amend-redacts-forgotten-only%') AS gate139`) as { has139: boolean; has144: boolean; gate139: boolean }[];
+                            AND p.prosrc LIKE '%ob1:audit-amend-redacts-forgotten-only%') AS gate139`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean }[];
         /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
-        const gateBehind = forgetFiles.has139 && !forgetFiles.gate139;
+        const gateBehind = laterFiles.has139 && !laterFiles.gate139;
         /**
          * The remedy for a migration a check finds absent: recorded in the
          * ledger, the migrator's re-run (a plain run skips a recorded file);
@@ -1988,17 +2000,21 @@ if (configFailed) {
           // refusal trigger's after those — before the "or, if the ledger…"
           // clause, which is the whole re-apply and needs no second step
           // (second review pass). 139 and 144 are named where the schema
-          // holds what each made (forgetFiles), as APPLY_067_PARTS names 151:
+          // holds what each made (laterFiles), as APPLY_067_PARTS names 151:
           // on a brain before 139 its guard would refuse a hand apply, and an
           // unread ledger cannot say which brain this is.
-          const forget = forgetFiles.has139 ? [forgetFiles.has144 ? THEN_139 : THEN_139_ALONE] : [];
-          const applied = migration === "046" ? chain(THEN_055, ...(byHand("073") ? [THEN_073] : []), ...forget)
-            : migration === "055" ? chain(THEN_060, ...(byHand("073") ? [THEN_073_AFTER_055] : []), ...forget)
+          const forget = laterFiles.has139 ? [laterFiles.has144 ? THEN_139 : THEN_139_ALONE] : [];
+          // 073's files likewise where 073 stands, and the ledger, read,
+          // records it (review pass 1: by the ledger alone, an unread one
+          // named them on a brain at 053, where 073's guard refuses).
+          const writers = byHand("073") && laterFiles.has073;
+          const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget)
+            : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget)
             // 055 re-applied by hand over 060 reads as a brain before 060, and
             // 060 holds no refusal trigger: where the gate is from before 139,
             // 060's remedy names 139 too, or followed it leaves every forget
             // failing (SMD-5098).
-            : migration === "060" && gateBehind ? chain(...(byHand("073") ? [THEN_073] : []), ...forget)
+            : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073] : []), ...forget)
             : (migration === "060" || migration === "061") && byHand("073") ? chain(THEN_073)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
@@ -2725,7 +2741,7 @@ if (configFailed) {
             // name 139 already (ledgerRemedy), so only the arms whose remedy
             // names neither add 139's.
             const GATE = gateBehind ? `; and ${PRE139}` : "";
-            const apply139 = ledgerRemedy("139", forgetFiles.has144 ? APPLY_139_144 : APPLY_139);
+            const apply139 = ledgerRemedy("139", laterFiles.has144 ? APPLY_139_144 : APPLY_139);
             const THEN_APPLY_139 = gateBehind ? ` Then, ${apply139.charAt(0).toLowerCase()}${apply139.slice(1)}` : "";
             if (unclassified > 0 || awaiting > 0) {
               const needsKinds = unclassified > 0 || Boolean(census.unnamed);
