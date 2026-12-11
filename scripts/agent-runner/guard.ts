@@ -182,7 +182,9 @@ export type Walk = "clear" | "outside" | "automount" | "unplain" | "unresolved";
  * not a link, and macOS's firmlinks, whose `..` differs, sit at the volume's top, above any session's directory. A path
  * or a target past printable ASCII is "unplain". "clear" once a part doesn't exist (no part below it does) or the path
  * ends. "unresolved" for a part that can't be looked up, a link that can't be read, more than `MAX_LINKS` links, and a
- * stand-in with no `readlink` at a link.
+ * stand-in with no `readlink` at a link. A directory swapped for a link between two of the walk's steps, or between the
+ * walk and `realpath`, sends the next lookup through it: SMD-5019's race, which the guard can't close; the host's map
+ * (`setup.ts verify`) is the fix there.
  */
 export function linkWalk(p: string, reach: Reach, fs: Fs = REAL_FS): Walk {
   if (!PLAIN_ASCII.test(p)) return "unplain";
@@ -240,8 +242,8 @@ export function linkWalk(p: string, reach: Reach, fs: Fs = REAL_FS): Walk {
  * below the root or the temp directory. Once `linkWalk` finds the path clear, `realpath` gives the answer, which also
  * takes each name's case from the disk; it is only called on the path and its parents down to the directory it is
  * under, which the walk found inside the reach with no link out. One walk gives both, so a caller's reason and its
- * answer can't disagree. A link swapped between the walk and `realpath` is SMD-5019's race, which the guard can't
- * close; the host's map (`setup.ts verify`) is the fix there.
+ * answer can't disagree. A directory swapped for a link between the walk's steps, or between the walk and `realpath`,
+ * is SMD-5019's race (`linkWalk`), which the guard can't close; the host's map (`setup.ts verify`) is the fix there.
  */
 export function resolved(p: string, reach: Reach, fs: Fs = REAL_FS): { real: string | null; walk: Walk } {
   if (plainPath(p) === null) return { real: null, walk: "unresolved" };

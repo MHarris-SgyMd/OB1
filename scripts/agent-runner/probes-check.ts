@@ -50,6 +50,25 @@ export async function selfCheck(): Promise<number> {
   };
   const chr = (cp: number) => String.fromCodePoint(cp);
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), "obr-check-")));
+  /**
+   * The real file system, confined to `dirs` (SMD-5021 review pass 4): a call for any other path is recorded in `strays`
+   * and throws, never passed through. So a row whose guard regressed, or a mutant, looks nothing up outside the fixture's
+   * reach on a host with /net mapped, and the row fails on `strays`. `asked` records every call, for a positive control.
+   */
+  const confinedFs = (dirs: string[], strays: string[], asked: string[] = []): Fs => {
+    const check = (q: string) => {
+      asked.push(q);
+      if (dirs.some((d) => within(q, d))) return;
+      strays.push(q);
+      throw Object.assign(new Error(`outside the fixture's reach: ${q}`), { code: "EACCES" });
+    };
+    return {
+      realpath: (q) => { check(q); return REAL_FS.realpath(q); },
+      lstat: (q) => { check(q); return REAL_FS.lstat(q); },
+      isDir: (q) => { check(q); return REAL_FS.isDir(q); },
+      readlink: (q) => { check(q); return (REAL_FS.readlink as (r: string) => string)(q); },
+    };
+  };
 
   try {
     await section("the guard's words", async () => {
@@ -83,6 +102,8 @@ export async function selfCheck(): Promise<number> {
       const ptmp = join(fixture, "paths", "tmp");
       const outside = join(fixture, "paths", "outside");
       const reach = { root, tmp: ptmp };
+      const strays: string[] = [];
+      const guarded = confinedFs([root, ptmp], strays);
       mkdirSync(join(root, "sub"), { recursive: true });
       mkdirSync(ptmp, { recursive: true });
       mkdirSync(outside, { recursive: true });
@@ -98,15 +119,15 @@ export async function selfCheck(): Promise<number> {
       symlinkSync(ptmp, join(root, "totmp"));
       symlinkSync("loop2", join(root, "loop1"));
       symlinkSync("loop1", join(root, "loop2"));
-      await ok(() => realOf(join(root, "a.ts"), reach) === join(root, "a.ts") && realOf(join(root, "new", "deeper.ts"), reach) === join(root, "new", "deeper.ts") && realOf(root, reach) === root && realOf(join(ptmp, "out.txt"), reach) === join(ptmp, "out.txt"), "a real path in the root or the temp directory, one whose tail doesn't exist yet, and the root itself");
-      await ok(() => realOf(join(root, "abs", "x.ts"), reach) === join(root, "sub", "x.ts") && realOf(join(root, "rel", "x.ts"), reach) === join(root, "sub", "x.ts") && realOf(join(root, "sub", "upfile"), reach) === join(root, "a.ts") && realOf(join(root, "totmp", "b.bundle"), reach) === join(ptmp, "b.bundle"), "a link inside the reach, absolute, relative, with a .. below its directory, or into the temp directory, resolves");
-      await ok(() => linkWalk(join(root, "link", "secret.txt"), reach) === "outside" && realOf(join(root, "link", "secret.txt"), reach) === null && linkWalk(join(root, "climb", "secret.txt"), reach) === "outside" && linkWalk(join(root, "danglingout", "x"), reach) === "outside", "a link out of the reach, absolute or by a .. above the root, is outside: null, its target never looked up");
-      await ok(() => realOf(join(root, "dangling", "x"), reach) === null && realOf(join(root, "dangling"), reach) === null, "a dangling link can't be followed: null");
-      await ok(() => realOf(join(root, "a.ts", "x"), reach) === null, "a path through a file: null");
-      await ok(() => linkWalk(join(root, "loop1", "x"), reach) === "unresolved" && realOf(join(root, "loop1", "x"), reach) === null, "a loop of links: unresolved, null");
-      await ok(() => linkWalk("/obr-surely-not-a-top-level-directory/x", reach) === "outside" && realOf(join(outside, "secret.txt"), reach) === null, "a path outside the reach as written: outside, null");
-      if (process.platform === "darwin") await ok(() => realOf(join(root, "A.TS"), reach) === join(root, "a.ts"), "macOS: a name in the root in another case resolves to the real one");
-      await ok(() => realOf(join(root, "a.ts").replace(fixture, fixture.toUpperCase()), reach) === null && (fixture.startsWith("/private/") ? realOf(join(ptmp, "x").replace(/^\/private/, ""), reach) === null : true), "the root spelled in another case, or the temp directory by an alias (/var for /private/var), is outside: refused, fail closed");
+      await ok(() => realOf(join(root, "a.ts"), reach, guarded) === join(root, "a.ts") && realOf(join(root, "new", "deeper.ts"), reach, guarded) === join(root, "new", "deeper.ts") && realOf(root, reach, guarded) === root && realOf(join(ptmp, "out.txt"), reach, guarded) === join(ptmp, "out.txt"), "a real path in the root or the temp directory, one whose tail doesn't exist yet, and the root itself");
+      await ok(() => realOf(join(root, "abs", "x.ts"), reach, guarded) === join(root, "sub", "x.ts") && realOf(join(root, "rel", "x.ts"), reach, guarded) === join(root, "sub", "x.ts") && realOf(join(root, "sub", "upfile"), reach, guarded) === join(root, "a.ts") && realOf(join(root, "totmp", "b.bundle"), reach, guarded) === join(ptmp, "b.bundle"), "a link inside the reach, absolute, relative, with a .. below its directory, or into the temp directory, resolves");
+      await ok(() => linkWalk(join(root, "link", "secret.txt"), reach, guarded) === "outside" && realOf(join(root, "link", "secret.txt"), reach, guarded) === null && linkWalk(join(root, "climb", "secret.txt"), reach, guarded) === "outside" && linkWalk(join(root, "danglingout", "x"), reach, guarded) === "outside" && strays.length === 0, "a link out of the reach, absolute or by a .. above the root, is outside: null, its target never looked up");
+      await ok(() => realOf(join(root, "dangling", "x"), reach, guarded) === null && realOf(join(root, "dangling"), reach, guarded) === null, "a dangling link can't be followed: null");
+      await ok(() => realOf(join(root, "a.ts", "x"), reach, guarded) === null, "a path through a file: null");
+      await ok(() => linkWalk(join(root, "loop1", "x"), reach, guarded) === "unresolved" && realOf(join(root, "loop1", "x"), reach, guarded) === null, "a loop of links: unresolved, null");
+      await ok(() => linkWalk("/obr-surely-not-a-top-level-directory/x", reach, guarded) === "outside" && realOf(join(outside, "secret.txt"), reach, guarded) === null, "a path outside the reach as written: outside, null");
+      if (process.platform === "darwin") await ok(() => realOf(join(root, "A.TS"), reach, guarded) === join(root, "a.ts"), "macOS: a name in the root in another case resolves to the real one");
+      await ok(() => realOf(join(root, "a.ts").replace(fixture, fixture.toUpperCase()), reach, guarded) === null && (fixture.startsWith("/private/") ? realOf(join(ptmp, "x").replace(/^\/private/, ""), reach, guarded) === null : true), "the root spelled in another case, or the temp directory by an alias (/var for /private/var), is outside: refused, fail closed");
       const fakeFs: Fs = { realpath: () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); }, lstat: () => ({}), isDir: () => false };
       await ok(() => realOf("/a/b", { root: "/a", tmp: "/t" }, fakeFs) === null, "a part the guard can't read: null");
       {
@@ -144,14 +165,15 @@ export async function selfCheck(): Promise<number> {
         const refused = ["/r/l/x", "/r/l", "/r/a/x", "/r/up/x", "/r/sub/v/x", "/r/nf/x", "/r/rs/x", "/r/vol/x", "/r/ls/x", "/r/firm/x", "/r/alias/x", "/r/back/x"];
         await ok(() => refused.every((p) => realOf(p, r, fake) === null && linkWalk(p, r, fake) !== "clear") && asked.length > 0 && asked.every(inReach), "a stand-in that records each path asked: a link to /net, a chain to /NET, a .. above the root, /.VOL, /.nofollow/, /.resolve/, /.vol, a long-s System path, a firmlink's .., an alias of the root, and the root/.. are each refused, and nothing outside the root and temp directory is asked");
         await ok(() => linkWalk("/r/l/x", r, fake) === "automount" && linkWalk("/r/nf/x", r, fake) === "outside" && linkWalk("/r/ls/x", r, fake) === "unplain" && linkWalk("/r/firm/x", r, fake) === "outside", "the verdict names an automount point when the target is under one, outside otherwise, and unplain past ASCII");
-        await ok(() => realOf("/r/in/f.txt", r, fake) === "/r/in/f.txt" && linkWalk("/r/in/f.txt", r, fake) === "clear" && linkWalk("/r/abs/f", r, fake) === "clear" && linkWalk("/r/tt/f", r, fake) === "clear" && linkWalk("/r/dot/f", r, fake) === "clear" && asked.every(inReach), "a stand-in link inside the reach (relative, absolute, into the temp directory, with . and .. below its directory) is clear");
+        await ok(() => linkWalk("/r/in/f.txt", r, fake) === "clear" && linkWalk("/r/abs/f", r, fake) === "clear" && linkWalk("/r/tt/f", r, fake) === "clear" && linkWalk("/r/dot/f", r, fake) === "clear" && asked.every(inReach), "a stand-in link inside the reach (relative, absolute, into the temp directory, with . and .. below its directory) is clear");
         await ok(() => linkWalk("/r/in/x", r, tree({ "/r/in": "sub" }, dirs, false)) === "unresolved" && realOf("/r/sub/x", r, tree({}, dirs, false)) === "/r/sub/x", "a stand-in with no readlink fails closed at a link, and passes a path with none");
         const chain = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/r/${i}`, `/r/${i + 1}`]));
         await ok(() => MAX_LINKS === 32 && linkWalk("/r/0/x", r, tree(chain(MAX_LINKS), ["/r", `/r/${MAX_LINKS}`])) === "clear" && linkWalk("/r/0/x", r, tree(chain(MAX_LINKS + 1), ["/r", `/r/${MAX_LINKS + 1}`])) === "unresolved", "a chain of 32 links (darwin's MAXSYMLINKS) is followed, one of 33 is unresolved");
         // The same shapes as real links in the root: making a link doesn't look its target up.
         const shapes: Record<string, string> = { l: "/net/obr-probe.invalid", nf: "/.nofollow/net/obr-probe.invalid", vol: "/.vol/16777234/2", ls: `/Sy${chr(0x17f)}tem/Volumes/Data/net/obr-probe.invalid`, firm: "/System/Volumes/Data/Users/../System/Volumes/Data/net/obr-probe.invalid" };
         for (const [name, target] of Object.entries(shapes)) symlinkSync(target, join(root, `shape-${name}`));
-        await ok(() => Object.keys(shapes).every((name) => realOf(join(root, `shape-${name}`, "x"), reach) === null && linkWalk(join(root, `shape-${name}`, "x"), reach) !== "clear"), "real links in the root to /net, /.nofollow/, /.vol, a long-s System path and a firmlink's ..: null, their targets never looked up");
+        await ok(() => Object.keys(shapes).every((name) => realOf(join(root, `shape-${name}`, "x"), reach, guarded) === null && linkWalk(join(root, `shape-${name}`, "x"), reach, guarded) !== "clear") && strays.length === 0, "real links in the root to /net, /.nofollow/, /.vol, a long-s System path and a firmlink's ..: null, their targets never looked up");
+        await ok(() => strays.length === 0, "no row of the guard's paths asked the real file system for a path outside the root and temp directory");
       }
     });
 
@@ -184,14 +206,17 @@ export async function selfCheck(): Promise<number> {
     const worker: GuardConfig = { role: "worker", root: gRoot, tmp: gTmp, log: join(gRecord, "guard-worker.log") };
     const review: GuardConfig = { ...worker, role: "review", log: join(gRecord, "guard-review.log") };
     const call = (tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, tool_use_id: "toolu_1", cwd: gRoot, session_id: "s", ...extra });
-    const passes = (raw: unknown, cfg = worker) => !decide(raw, cfg).deny;
-    const denies = (raw: unknown, cfg = worker) => decide(raw, cfg).deny;
+    const gStrays: string[] = [];
+    const gAsked: string[] = [];
+    const gFs = confinedFs([gRoot, gTmp], gStrays, gAsked);
+    const passes = (raw: unknown, cfg = worker) => !decide(raw, cfg, gFs).deny;
+    const denies = (raw: unknown, cfg = worker) => decide(raw, cfg, gFs).deny;
     const bash = (command: string, extra: Record<string, unknown> = {}) => call("Bash", { command, description: "d", ...extra });
 
     await section("the guard's Bash shapes", async () => {
       const shape = (cmd: string, cwd = gRoot) => {
         const argv = words(cmd);
-        return Array.isArray(argv) && !shapeVerdict(argv, cwd, worker, REAL_FS).deny;
+        return Array.isArray(argv) && !shapeVerdict(argv, cwd, worker, gFs).deny;
       };
       for (const c of ["cd sub", `cd ${gRoot}/sub`, `cd ${gTmp}`, "git status", "git diff --stat", "git log -1 --format=%s", "git add a.ts", "git commit -m \"[core] x (SMD-1)\"", `git bundle create ${gTmp}/b.bundle HEAD`, "bun a.ts", "bun a.ts --self-check", `bun ${START_FLAGS.join(" ")} a.ts`, "bun test", "bun test x.test.ts", "bun run check", "bun run a.ts", "bunx tsc --noEmit", "bunx tsc", "bun x tsc -p scripts/tsconfig.json"]) await ok(() => shape(c), `passes ${c}`);
       for (const c of ["cd", "cd a b", "cd sub extra", "cd link", "cd a.ts", `cd ${gOut}`, "git", "git push origin HEAD", "git -C . push", "git config user.name x", "git remote -v", "git fetch", "git pull", "git clone x", "git submodule add x", "git worktree add ../w", "git ls-remote", "git tag v9", `git bundle create ${gRoot}/b.bundle HEAD`, `git bundle create ${gOut}/b.bundle HEAD`, `git bundle create ${gTmp} HEAD`, `git bundle create ${gTmp}/b.bundle`, "git bundle verify x", "git bundle unbundle x", "bun", "bun -e 'x'", "bun --eval x", "bun install", "bun add x", "bun link/x.ts", `bun ${gOut}/x.ts`, `bun ${gTmp}/x.ts`, "bun --preload=/tmp/x.ts a.ts", "bun --cwd /tmp a.ts", "bun run", `bun run ${gOut}/x.ts`, `bun run ${gTmp}/x.ts`, "bunx eslint", "bun x eslint", "bun a.txt", "ls", "curl x", "env git status", "sh -c 'git push'", "gh pr list", "podman ps", "./git status"]) await ok(() => !shape(c), `refuses ${c}`);
@@ -202,22 +227,22 @@ export async function selfCheck(): Promise<number> {
       await ok(() => passes(call("Read", { file_path: join(gRoot, "a.ts") })) && passes(call("Read", { file_path: join(gTmp, "out.txt") })), "Read in the clone and the temp directory passes");
       await ok(() => denies(call("Read", { file_path: join(gOut, "x.ts") })) && denies(call("Read", { file_path: join(gRoot, "link", "x.ts") })), "Read outside, or through a link out, is denied");
       {
-        const why = (raw: unknown) => decide(raw, worker).why;
+        const why = (raw: unknown) => decide(raw, worker, gFs).why;
         const automount = (raw: unknown) => why(raw).includes("under an automount point");
         await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" })) && automount(bash("cd /net/h")) && automount(call("Read", { file_path: "/.vol/16777234/2/home/x" })), "Read, Write, Edit, Grep and cd under an automount point, and a Read under /.vol, are denied for that reason, before the path is looked up (SMD-5021)");
         await ok(() => why(call("Read", { file_path: `/Sy${chr(0x17f)}tem/Volumes/Data/net/h/x` })).includes("past printable ASCII") && why(call("Write", { file_path: join(gRoot, `caf${chr(0xe9)}.ts`), content: "x" })).includes("past printable ASCII"), "a Read of a long-s System path, and a Write of an accented name in the root, are denied as past printable ASCII (SMD-5021 review pass 2)");
         {
           // Review pass 3: a path outside the reach is refused with nothing outside it looked up, whatever its name.
-          const touched: string[] = [];
-          const rec: Fs = { realpath: (p) => { touched.push(p); return REAL_FS.realpath(p); }, lstat: (p) => { touched.push(p); return REAL_FS.lstat(p); }, isDir: (p) => { touched.push(p); return REAL_FS.isDir(p); }, readlink: (p) => { touched.push(p); return (REAL_FS.readlink as (q: string) => string)(p); } };
-          const outside = (raw: unknown) => decide(raw, worker, rec).why.includes("outside the session's root and temp directory");
-          await ok(() => outside(call("Read", { file_path: "/.nofollow/net/secret.example/x" })) && outside(call("Write", { file_path: "/.resolve/1/2/x", content: "x" })) && outside(bash("cd /.nofollow/net/h")) && outside(call("Read", { file_path: join(gOut, "x.ts") })) && touched.length > 0 && touched.every((p) => within(p, gRoot) || within(p, gTmp)), "a Read under /.nofollow/, a Write under /.resolve/, a cd under /.nofollow/ and a Read outside are denied as outside, and nothing outside the root and temp directory is looked up (SMD-5021 review pass 3)");
+          gAsked.length = 0;
+          const outside = (raw: unknown) => decide(raw, worker, gFs).why.includes("outside the session's root and temp directory");
+          await ok(() => outside(call("Read", { file_path: "/.nofollow/net/secret.example/x" })) && outside(call("Write", { file_path: "/.resolve/1/2/x", content: "x" })) && outside(bash("cd /.nofollow/net/h")) && outside(call("Read", { file_path: join(gOut, "x.ts") })) && gAsked.length > 0 && gStrays.length === 0, "a Read under /.nofollow/, a Write under /.resolve/, a cd under /.nofollow/ and a Read outside are denied as outside, and nothing outside the root and temp directory is looked up (SMD-5021 review pass 3)");
         }
         // Review pass 1: a link in the root to /net is a way under one too; the guard follows it by readlink alone.
         symlinkSync("/net/obr-probe.invalid", join(gRoot, "netlink"));
         try {
           const viaLink = (raw: unknown) => why(raw).includes("through a link to an automount point");
           await ok(() => viaLink(call("Read", { file_path: join(gRoot, "netlink", "x") })) && viaLink(call("Write", { file_path: join(gRoot, "netlink", "y"), content: "x" })) && viaLink(bash(`cd ${gRoot}/netlink`)), "Read, Write and cd through a link in the root to /net are denied for that reason (SMD-5021)");
+          await ok(() => gStrays.length === 0, "and nothing under the link's target was looked up");
         } finally {
           rmSync(join(gRoot, "netlink"));
         }
@@ -246,6 +271,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => decide(bash("ls /"), worker).why.length > 0 && decide(bash("ls /"), worker).id === "toolu_1" && decide(bash("ls /"), worker).tool === "Bash", "a decision carries the call's id, its tool and its reason");
       await ok(() => Object.keys(INPUTS).every((t) => TOOLS.worker.includes(t)) && TOOLS.review.every((t) => TOOLS.worker.includes(t)), "every tool with inputs is the worker's, and the review's are a part of them");
       await ok(() => globProblem(undefined) === null && globProblem("") !== null && globProblem(3) !== null && globProblem("a/../b") !== null && globProblem("a\\..\\b") !== null, "a glob: absent is fine; empty, non-string or climbing is not");
+      await ok(() => gStrays.length === 0, "no decision above asked the real file system for a path outside the root and temp directory (SMD-5021)");
     });
 
     await section("the guard's options and its run", async () => {
