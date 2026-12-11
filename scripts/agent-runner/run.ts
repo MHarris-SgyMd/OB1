@@ -462,40 +462,59 @@ const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 /** A clean one-line fragment of git's or an error's output, for a note. */
 const trunc = (s: string, n = 200): string => oneLine(s ?? "", n);
 
-/** Delete the clone, the review checkout and the suites' two checkouts (docs step 10); the bundle, the diff, the transcripts, the logs and the record stay. Step 0's reconcile calls it for a run that died before it could (reconcile.ts). */
-export function cleanup(dir: string): void {
-  // Each tried, one that can't be deleted doesn't keep the others; the first failure is thrown after.
-  let first: unknown = null;
-  for (const tree of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) {
-    try { rmSync(tree, { recursive: true, force: true }); } catch (e) { first ??= e; }
+/**
+ * How long one pass at deleting a run's work trees may take. A tree planted deep (2,046 levels, the most a container's
+ * paths allow) took Bun's rmSync 283 s on this Mac (measured, SMD-4998): a run's end, or step 0's tick, would stall
+ * that long, the bare repository's lock held. `/bin/rm` is quicker but no better bounded, so the bound is the fix.
+ */
+export const CLEANUP_MS = 120_000;
+
+/** A command a cleanup runs, killed at its bound; whether it exited 0, else its words. */
+function bounded(cmd: string[], timeoutMs: number): string | null {
+  try {
+    const r = Bun.spawnSync(cmd, { stdout: "ignore", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
+    if (r.exitCode === 0) return null;
+    return r.exitCode === null ? `didn't finish within ${Math.round(timeoutMs / 1000)} s` : oneLine(r.stderr?.toString() ?? "", 200) || `exited ${r.exitCode}`;
+  } catch (e) {
+    return oneLine(String((e as Error)?.message ?? e), 200);
   }
-  if (first !== null) throw first;
 }
 
 /**
- * Delete a run's clone, review checkout and suites' checkout (cleanup): at a run's end, and for a dead run in step 0's
- * reconcile. The agent, or a suite in its container, may have set a user flag (`uchg`, `uappnd`) on a file there, or
- * left a directory it can't be written in, which `rm` can't pass: then the flags are cleared
- * (macOS's `chflags -R`) and access given back (`chmod -R u+rwX`: read, write, and a directory's search), neither following a link, and the delete tried
- * once more. A problem, not a throw, if it still can't: the run is settled all the same, its clone left and said so.
+ * Delete the clone, the review checkout and the suites' two checkouts (docs step 10), each tried (`rm -rf` goes on past
+ * one it can't delete), within `timeoutMs`; the bundle, the diff, the transcripts, the logs and the record stay. Throws
+ * when any is left. Step 0's reconcile calls it for a run that died before it could (reconcile.ts).
  */
-export function removeWorkTrees(dir: string): string | null {
+export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
+  const left = bounded(["/bin/rm", "-rf", "--", clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)], timeoutMs);
+  if (left !== null) throw new Error(`the delete ${left}`);
+}
+
+/**
+ * Delete a run's clone, review checkout and suites' checkouts (cleanup): at a run's end, and for a dead run in step 0's
+ * reconcile. The agent, or the install's container, may have set a user flag (`uchg`, `uappnd`) or left a directory
+ * it can't be written in or searched, which `rm` can't pass: then access is given back to the directories alone
+ * (`find -type d … chmod u+rwx`, a directory before its contents), and the flags cleared on directories and on files
+ * with one link alone, so neither reaches a file outside through a hard link; no walk follows a link. The delete is
+ * tried once more. Every pass shares the one bound, `timeoutMs`, so the whole takes no longer. A problem, not a throw,
+ * if it still can't: the run is settled all the same, the tree left and said so.
+ */
+export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): string | null {
+  const end = Date.now() + timeoutMs;
+  const rest = (): number => Math.max(1, end - Date.now());
   try {
-    cleanup(dir);
+    cleanup(dir, rest());
     return null;
   } catch (first) {
     for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) {
       if (!existsSync(p)) continue;
-      for (const cmd of [["/usr/bin/chflags", "-R", "nouchg,nouappnd", p], ["/bin/chmod", "-R", "u+rwX", p]]) {
-        try {
-          Bun.spawnSync(cmd, { stdout: "ignore", stderr: "ignore" });
-        } catch {
-          // Not there (chflags is macOS's): the retry below says what's left.
-        }
-      }
+      const opened = ["/usr/bin/find", p, "-type", "d", "-exec", "/bin/chmod", "u+rwx", "{}", ";"];
+      // chflags is macOS's: on Linux the find runs and its -exec fails, which the retry below says.
+      const unflagged = ["/usr/bin/find", p, "(", "-type", "d", "-o", "-links", "1", ")", "-exec", "/usr/bin/chflags", "nouchg,nouappnd", "{}", "+"];
+      for (const cmd of [unflagged, opened, unflagged]) bounded(cmd, rest());
     }
     try {
-      cleanup(dir);
+      cleanup(dir, rest());
       return null;
     } catch {
       return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;

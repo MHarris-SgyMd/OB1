@@ -123,7 +123,9 @@ export function installArgs(name: string, checkout: string, cacheDir: string, di
   // The checkout's .git is hidden under an empty read-only tmpfs: with the network on, nothing the install runs can plant
   // a filter driver, a hook or a worktree for the host's switch to the gated commit to act on (measured: the write is
   // refused, the host's .git untouched). `notmpcopyup`, or podman copies the .git's 200 MB into it and the start fails.
-  return [...HARDENING, "--name", name, "-v", `${checkout}:/w`, "--tmpfs", "/w/.git:ro,size=4k,notmpcopyup", "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
+  // Its root read-only and its /tmp a bounded tmpfs, as a suite's: nothing it runs writes the podman machine's disk,
+  // which the brains' Postgres shares; it writes only the checkout and the cache (measured: bun installs so).
+  return [...HARDENING, "--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=1777", "--name", name, "-v", `${checkout}:/w`, "--tmpfs", "/w/.git:ro,size=4k,notmpcopyup", "-v", `${cacheDir}:/cache`, "-e", "BUN_INSTALL_CACHE_DIR=/cache", SUITE_IMAGE, "timeout", "-k", "5", String(Math.max(1, Math.floor(limitS))), "sh", "-c", script];
 }
 
 /** The line an install's script prints last when a directory's install fails: this, the directory, its exit. */

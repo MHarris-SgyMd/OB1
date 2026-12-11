@@ -20,14 +20,14 @@
  *   bun scripts/agent-runner/run-check.ts --self-check
  */
 
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
-import { CHECKS_CAP, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
@@ -1591,6 +1591,43 @@ export async function selfCheck(): Promise<number> {
       }
     });
 
+    await section("removeWorkTrees: bounded, and nothing outside reached through a hard link (SMD-4998)", () => {
+      const runDirOf = () => { const d = join(fixture, `wt-${seq++}`); mkdirSync(d, { recursive: true }); return d; };
+      // A deep chain (as a container can plant, 2,046 levels; Bun's rmSync took 283 s on one): the delete is bounded.
+      const deep = runDirOf();
+      mkdirSync(join(deep, "suites-install"), { recursive: true });
+      Bun.spawnSync(["/bin/sh", "-c", 'cd "$1" && i=0 && while [ $i -lt 400 ]; do mkdir a && cd a || exit 1; i=$((i+1)); done', "sh", join(deep, "suites-install")]);
+      let threw = "";
+      try { cleanup(deep, 1); } catch (e) { threw = String((e as Error).message); }
+      ok(threw.startsWith("the delete didn't finish within"), `a delete past its bound throws, not stalls (${threw})`);
+      ok(removeWorkTrees(deep, CLEANUP_MS) === null && !existsSync(join(deep, "suites-install")), "within its bound it finishes the job");
+      // A hard link to a file outside, in a directory rm can't pass (mode 000): the fallback opens directories alone, so
+      // the outside file keeps its mode.
+      const linked = runDirOf();
+      const outsideFile = join(fixture, `hl-outside-${seq++}`);
+      writeFileSync(outsideFile, "keep\n");
+      chmodSync(outsideFile, 0o400);
+      mkdirSync(join(linked, "suites", "sealed"), { recursive: true });
+      linkSync(outsideFile, join(linked, "suites", "sealed", "f"));
+      chmodSync(join(linked, "suites", "sealed"), 0o000);
+      const note = removeWorkTrees(linked, CLEANUP_MS);
+      if (process.getuid?.() !== 0) ok(note === null && !existsSync(join(linked, "suites")) && (statSync(outsideFile).mode & 0o777) === 0o400 && readFileSync(outsideFile, "utf8") === "keep\n", `a hard-linked outside file keeps its mode through the fallback (${(statSync(outsideFile).mode & 0o777).toString(8)})`);
+      if (process.platform === "darwin") {
+        // A flag on an outside file with a second link inside: not cleared, the tree left and said so.
+        const flagged = runDirOf();
+        const outsideFlagged = join(fixture, `hl-flagged-${seq++}`);
+        writeFileSync(outsideFlagged, "keep\n");
+        mkdirSync(join(flagged, "suites"), { recursive: true });
+        linkSync(outsideFlagged, join(flagged, "suites", "f"));
+        Bun.spawnSync(["/usr/bin/chflags", "uchg", outsideFlagged]);
+        const left = removeWorkTrees(flagged, CLEANUP_MS);
+        const stillFlagged = (Bun.spawnSync(["/bin/ls", "-lO", outsideFlagged]).stdout.toString()).includes("uchg");
+        Bun.spawnSync(["/usr/bin/chflags", "nouchg", outsideFlagged]);
+        ok(left !== null && left.includes("couldn't be deleted") && stillFlagged, "an outside file's flag, reached by a hard link, is not cleared: the tree is left and said so");
+        removeWorkTrees(flagged, CLEANUP_MS);
+      }
+    });
+
     await section("installsFor (SMD-4998)", () => {
       ok(installsFor(SUITES).join() === "server-portable,mcp-server,rest-client,jev,integrations", "every directory the suites need, each once, in SUITES' order");
       ok(installsFor([SUITES[7], SUITES[8]]).length === 0 && installsFor([]).length === 0, "none for suites that need none");
@@ -1606,7 +1643,8 @@ export async function selfCheck(): Promise<number> {
       const i = installArgs("n3", "/c", "/cache", ["a", "b/c"], 42.7);
       ok(!i.includes("--network") && HARDENING.every((h) => i.includes(h)) && i.at(-1) === `exec 2>&1; { cd /w/a && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}a (exit $rc)"; exit $rc; } && { cd /w/b/c && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}b/c (exit $rc)"; exit $rc; }` && i.includes("/cache:/cache") && i.includes("BUN_INSTALL_CACHE_DIR=/cache"), "the install: the network on, the hardening, scripts off, frozen, stopping at the first failure, with the Linux cache");
       ok(i.slice(i.indexOf(SUITE_IMAGE), -1).join(" ") === `${SUITE_IMAGE} timeout -k 5 42 sh -c`, "under timeout at its limit, as a suite is");
-      ok(i[i.indexOf("--tmpfs") + 1] === "/w/.git:ro,size=4k,notmpcopyup" && i.indexOf("--tmpfs") > i.indexOf("/c:/w"), "the checkout's .git hidden from the install under an empty read-only tmpfs, mounted over the checkout, nothing copied into it");
+      ok(i.includes("--read-only") && i[i.indexOf("--tmpfs") + 1] === "/tmp:rw,size=512m,mode=1777", "the install's root read-only, its /tmp a bounded tmpfs, as a suite's: the podman machine's disk out of its reach");
+      ok(i[i.lastIndexOf("--tmpfs") + 1] === "/w/.git:ro,size=4k,notmpcopyup" && i.lastIndexOf("--tmpfs") > i.indexOf("/c:/w"), "the checkout's .git hidden from the install under an empty read-only tmpfs, mounted over the checkout, nothing copied into it");
     });
 
     await section("runSuites on a stand-in container: the checkout, the install, three at a time, the deadline, and each ending (SMD-4998)", async () => {
