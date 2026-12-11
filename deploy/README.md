@@ -2958,10 +2958,14 @@ caller whose grant you revoked, or the authorization server ended, leaves a
 `grant_ended` end for each stream opened under that grant; then, if its
 client asks again under a token of it, listen lines whose `outcome` is
 `refused` and whose `code` is `LISTEN_GRANT_ENDED`; and its other requests
-served until that token lapses. Refused a listen at a bound, in the same
-shape, Claude Code asked three times and no more (measured once,
-`../docs/mcp-client-refresh.md`): by that, the way back to a stream is a
-sign-in again and then a new session. A caller whose client signed out
+served until that token lapses. So refused, Claude Code asked three times
+and no more, and its calls were served while its token was good (measured
+at 2.1.345, `../docs/mcp-client-refresh.md`): the way back to a stream is
+a sign-in again and then a new session. The new session is for the calls
+too. Once its token had lapsed and a call of its had been refused, such a
+session answered its later calls itself, "needs authentication", and
+asked the server nothing in the 21 minutes it was watched after another
+process had signed in again. A caller whose client signed out
 leaves its `grant_ended` ends ten minutes on, and no refusal for the grant:
 its last token has lapsed by then, and a listen under it is refused as any
 lapsed token is, a 401. A client signed in again opens its stream under the
