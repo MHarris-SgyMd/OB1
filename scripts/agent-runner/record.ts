@@ -59,7 +59,18 @@ export type CommentAbout = "pr-link" | "merged" | "closed" | "taken" | "ci";
 export type GateSummary = { pass: boolean; failed: string[]; ciCheckFiles: string[] };
 
 /** A session's reported cost and turns, by role, as the run counts them (docs, "Limits"). */
-export type SessionCost = { role: "worker" | "review"; turns: number | null; costUsd: number | null; ended: string };
+export type SessionCost = {
+  role: "worker" | "review";
+  turns: number | null;
+  costUsd: number | null;
+  ended: string;
+  /**
+   * Edits Claude Code refused before its hooks ran that the session tolerated (session.ts refusedBeforeHooks, at most
+   * MAX_REFUSED), for a reader of the record (SMD-5017). An entry with none, or written before this field, has no
+   * count.
+   */
+  refusedEdits?: number;
+};
 
 /**
  * The `ended` of a session the run started but whose end it never recorded: run.ts writes the session so, with no cost
@@ -191,6 +202,13 @@ export type RunRecord = {
   owed: OwedStep[];
   startedAt: string;
   endedAt: string | null;
+  /**
+   * The install of the base's packages before the worker started (SMD-4973, packages.ts): whether it finished, the
+   * directories installed, in order, and the one it failed in (null when it finished, or failed before any install:
+   * the workflow unread, or a directory refused). The hand-back comment says it. A record without the field never
+   * reached the install, or was made before it was built.
+   */
+  packages?: { ok: boolean; installed: string[]; failed: string | null };
   /** Each session's turns and cost. */
   sessions: SessionCost[];
   /** The gate's verdict, once it has run. */

@@ -145,6 +145,11 @@ jobs:
     name: Repo consistency
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Where report() appends each suite run's counts (db/test-support.ts's
+    # recordCount): publish-test-counts has why (SMD-3614). The suites here
+    # that count through createAssert record theirs (SMD-4719).
+    env:
+      OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -440,6 +445,18 @@ jobs:
       # would be empty.
       - name: The record of what a job reads
         run: bash .github/ci/reads.sh --self-check
+
+      # This job's suite counts, for publish-test-counts (SMD-3614): on a push
+      # to main alone, the one run that publishes them, and after a failed
+      # step too, so the page shows what ran.
+      - name: Keep the suites' counts
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-counts-repo-consistency
+          path: /tmp/ob1-test-counts/
+          if-no-files-found: warn
+          retention-days: 7
 
   portable-server:
     name: Portable server
@@ -1261,6 +1278,14 @@ jobs:
       - name: The coordinator's slot relay (no database)
         working-directory: db
         run: bun test-slot-relay.ts
+
+      # SMD-4712: db/ci-parity.sh's lock, one per user, db/parity-lock.sh — one
+      # run at a time, a waiter naming its holder, a holder killed with kill -9
+      # taken over, a Ctrl-C leaving no lock, OB1_PARITY_LOCK=off, and
+      # ci-parity.sh waiting before its Postgres. bash and perl, no database.
+      - name: ci-parity's lock (no database)
+        working-directory: db
+        run: bun test-parity-lock.ts
 
       # This job's suite counts, for publish-test-counts (SMD-3614): on a push
       # to main alone, the one run that publishes them, and after a failed
@@ -2293,8 +2318,10 @@ jobs:
           # read another's /proc/<pid>/environ, which it reads with the users
           # dropped. The suite is no file of the image's: mounted for this run alone,
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
-          # of the federated project's, self-contained.
-          docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
+          # of the federated project's, self-contained, and with db/test-support.ts,
+          # whose createAssert it counts by (SMD-4719); the files that one
+          # imports, config.mjs, version.mjs and connect.ts, the image has.
+          docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,
       # the same way. Its supervisor holds the scheduler without a worker key
@@ -4040,7 +4067,9 @@ jobs:
           [ "$(cq "SELECT count(*) FROM thoughts WHERE content LIKE '%quokka ledger%'")" = 1 ] || { echo "the canary did not get the tier step's thought" >&2; exit 1; }
           # SMD-2875: the diff over HTTP. Stable's logged searches (the tier
           # step's keyword search and smoke.sh's, both keyword: the hybrid and
-          # current arms are held by test-brain-compare.ts) replayed on stable
+          # current arms are held by test-brain-compare.ts; both the smoke key's
+          # own, which is all stable lists to a key it does not classify
+          # operator, SMD-5056) replayed on stable
           # at /mcp and on the canary at its own port's /mcp, each with its own key
           # (SMD-2874 PR 2): a canary just refreshed from stable answers
           # as stable does. A window after every search compared nothing, exit 3.
@@ -4061,6 +4090,18 @@ jobs:
           derived() { OB1_SECRET="$1" OB1_CONFIG="$GITHUB_WORKSPACE/db/config.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_CONFIG); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
           cq "CREATE ROLE ob1_plugins_example LOGIN PASSWORD '$(derived ci-dummy-plugin-password-0123456789)'" > /dev/null
           touch /tmp/provider-stub-wrong
+          # SMD-4738: a `compose run` of the coordinator writes as the
+          # service's own does, so the refresh stops it too. Here the one-off
+          # alone runs (a sleep, which writes nothing), the service's own
+          # stopped first: the refresh says it stopped the coordinator only if
+          # it found the one-off. lib.sh's lookup of a service's own container
+          # leaves the one-off out, and finds it when asked for one-offs.
+          docker compose -p open-brain-canary --env-file .env.canary.local -f compose.yaml stop coordinator
+          docker compose -p open-brain-canary --env-file .env.canary.local -f compose.yaml run -d --no-deps --name ci-coordinator-oneoff --entrypoint sleep coordinator 3600 > /dev/null
+          [ "$(docker inspect -f '{{.State.Running}} {{index .Config.Labels "com.docker.compose.oneoff"}}' ci-coordinator-oneoff)" = "true True" ] || { echo "the coordinator's one-off did not start as a running one-off" >&2; exit 1; }
+          lookup() { bash -c 'set -euo pipefail; RUNTIME=docker; HERE=.; . ./lib.sh; containers_of "$@"' lookup "$@"; }
+          if ! { own_ids="$(lookup open-brain-canary coordinator)" && with_oneoffs="$(lookup open-brain-canary coordinator --oneoffs)" && oneoff_id="$(docker ps -q --filter name=^ci-coordinator-oneoff$)"; }; then echo "a lookup of the canary's coordinators failed" >&2; exit 1; fi
+          { [ -z "$own_ids" ] && [ -n "$oneoff_id" ] && [ "$with_oneoffs" = "$oneoff_id" ]; } || { echo "lib.sh's containers_of did not leave the coordinator's one-off out, and find it when asked for one-offs" >&2; exit 1; }
           # SMD-3155: --refresh, since a plain up now keeps the canary's database
           # and this one is to bring stable's new thought.
           rc=0; SERVER_BIND=0.0.0.0 ./canary.sh up --refresh > /tmp/canary-wrong.out 2>&1 || rc=$?
@@ -4074,6 +4115,8 @@ jobs:
           grep -F "differs from stable's on OB1_QUERY_LOG_RETENTION_DAYS" /tmp/canary-wrong.out
           grep -F 'returned none of' /tmp/canary-wrong.out
           grep -F 'canary REST core stopped for the refresh' /tmp/canary-wrong.out
+          grep -F 'canary coordinator stopped for the refresh' /tmp/canary-wrong.out
+          [ "$(docker inspect -f '{{.State.Running}}' ci-coordinator-oneoff)" = false ] || { echo "the refresh left the coordinator's one-off running" >&2; exit 1; }
           grep -F 'canary at http://127.0.0.1:8011/mcp' /tmp/canary-wrong.out
           [ "$(docker compose -p open-brain-canary -f compose.yaml port forwarder 8000)" = 127.0.0.1:8011 ] || { echo "the canary's own forwarder is not on loopback only" >&2; exit 1; }
           if grep -F "to the canary's env file" /tmp/canary-wrong.out; then echo "an up with no --port wrote to the canary's env file" >&2; exit 1; fi
@@ -4101,6 +4144,10 @@ jobs:
           if grep -qE '^(LINEAR_COMMENT_API_KEY|linear_other_key)=.' .env.canary.local || grep -qF ci-pasted- .env.canary.local; then echo "the canary's env file still holds a pasted Linear key" >&2; exit 1; fi
           grep -qxF 'LINEAR_API_KEY=ci-canary-own-linear-key' .env.canary.local || { echo "the canary's env file lost its own read key" >&2; exit 1; }
           grep -F 'canary board-sync, on the new build' /tmp/canary-root.out
+          # SMD-4738: the up that passes removes every coordinator container
+          # before it recreates the service's, the one-off the refresh stopped
+          # among them.
+          if docker inspect ci-coordinator-oneoff > /dev/null 2>&1; then echo "the up left the coordinator's stopped one-off" >&2; exit 1; fi
           board_env | grep -x 'OB1_PASSES=board-sync' > /dev/null || { echo "the canary's coordinator does not run its file's passes alone (the shell's beat the file's?): $(board_env | grep '^OB1_PASSES=')" >&2; exit 1; }
           board_env | grep -x 'LINEAR_API_KEY=ci-canary-own-linear-key' > /dev/null || { echo "the canary's board-sync does not run on the canary's own read key (the shell's beat the file's?)" >&2; exit 1; }
           board_env | grep -x 'LINEAR_COMMENT_API_KEY=' > /dev/null || { echo "the canary's board-sync holds a comment key (the shell's?)" >&2; exit 1; }
@@ -5842,7 +5889,7 @@ jobs:
     name: Publish the suites' counts to the wiki
     runs-on: ubuntu-24.04
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
+    needs: [repo-consistency, portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
     permissions:
       contents: write
     timeout-minutes: 5

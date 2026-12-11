@@ -8,7 +8,7 @@
  *   bun db/backup.ts --url … --out … --statement-timeout 600       # a longer per-statement bound; 0 for none
  *
  * This is the `db/` home for what `recipes/brain-backup/backup-brain.mjs` did
- * through compat/supabase-sql (SMD-2144), which retires (SMD-3216). The files
+ * through the SQL shim (SMD-2144), retired with SMD-3216. The files
  * keep that recipe's shape — a JSON array of rows per table, named
  * `<table>-<UTC date>.json` — and its tables:
  *

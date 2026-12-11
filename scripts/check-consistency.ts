@@ -145,7 +145,10 @@
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
  *      fragmentProblems, which the release step runs too; the file's name,
- *      title and line cap are check 15's
+ *      title and line cap are check 15's. A record's review table is headed
+ *      `| Pass | Finding | Caught | Fix |`, and its Caught cells take the
+ *      words of a commit's `(caught: …)` tag, but in the 87 tables that said
+ *      otherwise before that was held, which fragments.ts names (SMD-5025)
  *  17. CHANGELOG.md follows Keep a Changelog 1.1.0 (Unreleased first, versions
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
@@ -158,7 +161,7 @@
  *      db/migrations/ (17e, SMD-2041)
  *  18. the type-checked directories — server-portable/, db/, evals/,
  *      scripts/, jev/, deploy/auth/, rest-client/ (SMD-2287) and mcp-server/
- *      (compat/supabase-sql/ left with the SQL shim, SMD-3216 PR 1) — share
+ *      (the SQL shim's directory left with SMD-3216 PR 1) — share
  *      one type surface and CI checks each: every one pins @types/bun, typescript and @types/node in devDependencies at the
  *      value server-portable pins (TypeScript dedupes a package by name and
  *      version, so one directory bumping alone loads two bun-types into the
@@ -710,18 +713,36 @@
  *      non-probes what it passes, its file probes which files it reads and
  *      as what, a two-line probe the line it reports, and a long line of
  *      prefixes that the shell reader stays linear
- *  60. a container's Bun does not auto-install (SMD-4872): each tracked
- *      Dockerfile that names oven/bun has `ENV BUN_OPTIONS=--no-install`, as
- *      written, as the first line under its last FROM, and names the
- *      variable on no other line; each service of a tracked compose file
- *      whose image names oven/bun has `BUN_OPTIONS: --no-install` in its
- *      environment, and no compose file writes the variable another way.
- *      Bun reads it as arguments ahead of its own, in every process that
- *      gets the container's environment. One written form for each kind of
- *      file, and no Dockerfile parsed. Not held: a process a program starts
- *      with an environment of its own making, an image that gets Bun with
- *      no line naming oven/bun, and a `run` of the stock image from a
- *      script or a workflow
+ *  60. a container's Bun does not auto-install (SMD-4872): each Dockerfile
+ *      git tracks or would track that names oven/bun has
+ *      `ENV BUN_OPTIONS=--no-install`, as written, as the first line under
+ *      its last FROM, which ends in no backslash, and names the variable on
+ *      no other line; each service of such a compose file whose image
+ *      names oven/bun has `BUN_OPTIONS: --no-install` in its environment,
+ *      and no compose file writes the variable another way. Bun reads it
+ *      as arguments ahead of its own, in every process that gets the
+ *      container's environment. One written form for each kind of file,
+ *      and no Dockerfile parsed. Not held: a process a program starts with
+ *      an environment of its own making, an image that gets Bun with no
+ *      line naming oven/bun, and a `run` of the stock image from a script
+ *      or a workflow; its comment lists what else it leaves, each item
+ *      weighed (SMD-4887)
+ *  61. a migration numbered after 161 names `--baseline` nowhere, a comment
+ *      included (SMD-4737): the migrator has refused the flag since SMD-3325,
+ *      yet the hint of the prerequisite guard, pasted from file to file,
+ *      asked "adopted with --baseline?" through 161. The guard stays; its
+ *      hint names --reapply alone. The files through 161 are hashed and stay
+ *      as written. Not held: a plugin's migrations, numbered from 001 again
+ *      and carrying no guard, and the flag written in parts
+ *  62. the claim rule's core is one text, and its reference covers every
+ *      code (SMD-5061): CLAUDE.md's and AGENTS.md's "Claim your work"
+ *      sections are the same, and docs/work-claims.md has a heading for
+ *      each reply code a claim tool can give, read from the exported
+ *      `…Code` types and every `Outcome<…>` (list_claims' has no type of
+ *      its own) in server-portable/core/claims.ts. Not held: a code the
+ *      server's words give that neither names (a type left unexported, or
+ *      imported from another file), the hook's own marker codes, and
+ *      whether a section's handling is right
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -729,15 +750,16 @@
  * Exits non-zero on any violation.
  */
 
-import { readFileSync, existsSync, readdirSync, statSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
-import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
+import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
-import { RECORD_HEADINGS, fragmentProblems, fragmentRecord, parseFragment, recordTitle } from "./fragments.ts";
+import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
+import { MECHANISMS } from "./commit-grammar.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -2388,9 +2410,9 @@ function checkThoughtWritesAround() {
 //     (none today: the seven Edge Function files it counted, the
 //     local-brain-no-mcp recipe's five and the cost recipe's two, left the
 //     tree with SMD-1800).
-// Its second half held a file that imported the SQL shim (compat/supabase-sql)
-// to specifiers Bun resolves, through the files it imported; it retired with
-// the shim, which no file imports now (SMD-3216 PR 1).
+// Its second half held a file that imported the SQL shim to specifiers Bun
+// resolves, through the files it imported; it retired with the shim
+// (SMD-3216 PR 1).
 // Comments, string contents and regex literals are not code, and a template
 // literal's `${…}` expressions are: members are read with the former blanked
 // (line numbers kept). Scanned: every .ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs
@@ -2975,9 +2997,19 @@ function checkPublishedPorts() {
         "tier.sh": [/\bopen-brain-tier(-env)?\b/g],
       };
       const composeName: string = name;
-      // lib.sh's functions, read from its own definitions: the five the scripts call must be there, and no script may
-      // define one of them over lib.sh's (SMD-4335).
-      const LIB_CALLED = ["pick_runtime", "read_project", "project_where", "is_project_name", "config_quiet"];
+      // lib.sh's functions, read from its own definitions: the ones the scripts call must be there, and no script may
+      // define one of them over lib.sh's (SMD-4335). Each called one, with the scripts that call it.
+      const LIB_CALLED: Record<string, string> = {
+        pick_runtime: "canary.sh, tier.sh and canary-upgrade.sh call",
+        read_project: "canary.sh and tier.sh call",
+        project_where: "canary.sh and tier.sh call",
+        is_project_name: "canary.sh and tier.sh call",
+        config_quiet: "canary.sh and tier.sh call",
+        containers_of: "canary.sh and canary-upgrade.sh call",
+        services_of: "canary.sh calls",
+        status_of: "canary.sh and canary-upgrade.sh call",
+        running: "canary-upgrade.sh calls",
+      };
       const libPath = join(ROOT, "deploy", "lib.sh");
       const LIB_FUNCTIONS = existsSync(libPath) ? [...readFileSync(libPath, "utf8").matchAll(/^[ \t]*(?:function[ \t]+([A-Za-z_][\w-]*)|([A-Za-z_][\w-]*)[ \t]*\([ \t]*\))/gm)].map((m) => m[1] ?? m[2]) : [];
       // The lib.sh function a line defines, if any: `f()`, `f ()` or `function f`, after a line's start, `;`, `&`, `|`,
@@ -2988,13 +3020,29 @@ function checkPublishedPorts() {
         const bare = raw.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/(^|\s)#.*$/, "$1");
         return LIB_FUNCTIONS.find((f) => new RegExp(`(^|[;&|{()]|(?:^|[\\s;])(?:then|do|else)(?=\\s))\\s*(function\\s+${f}(?=[\\s({]|$)|${f}\\s*\\(\\s*\\))`).test(bare));
       };
-      if (existsSync(libPath)) for (const f of LIB_CALLED) if (!LIB_FUNCTIONS.includes(f)) fail("deploy/lib.sh", `defines no ${f}, which ${f === "pick_runtime" ? "canary.sh, tier.sh and canary-upgrade.sh call" : "canary.sh and tier.sh call"}: the project read and the runtime pick are lib.sh's (SMD-2873, SMD-4335)`);
+      if (existsSync(libPath)) for (const [f, callers] of Object.entries(LIB_CALLED)) if (!LIB_FUNCTIONS.includes(f)) fail("deploy/lib.sh", `defines no ${f}, which ${callers}: the project read, the runtime pick and the container lookup are lib.sh's (SMD-2873, SMD-4335, SMD-4738)`);
       // A file's code lines, each with its number: a trailing ` # …` comment cut, comment and blank lines dropped.
       const codeLines = (raw: string[]) => raw.map((l, i) => [i + 1, l.replace(/\s#.*$/, "")] as const).filter(([, l]) => !/^\s*(#|$)/.test(l));
+      // The same, with a command a `\` continues onto the next line read as one, numbered by its first line: a call
+      // split over lines is read whole by the rules that read a call's words (SMD-4738).
+      const commandLines = (raw: string[]): (readonly [number, string])[] => {
+        const out: (readonly [number, string])[] = [];
+        let at = 0, acc = "";
+        for (const [n, l] of codeLines(raw)) {
+          if (acc === "") at = n;
+          if (l.endsWith("\\")) { acc +=`${l.slice(0, -1)} `; continue; }
+          out.push([at, acc + l]);
+          acc = "";
+        }
+        if (acc !== "") out.push([at, acc]);
+        return out;
+      };
       // lib.sh's use in a script (canary.sh, tier.sh, canary-upgrade.sh), RAW its lines: it sources lib.sh on exactly
       // one code line, calls pick_runtime as a statement of its own, sets RUNTIME to no runtime of its own (docker or
-      // podman, on any code line, in any quotes: a pick of its own), and defines none of lib.sh's functions over
-      // lib.sh's.
+      // podman, on any code line, in any quotes: a pick of its own), finds no service's containers by compose's
+      // service label, nor through compose's own `ps`, itself (lib.sh's containers_of is the lookup, and its
+      // caller's choice on stopped and one-off containers is said there: SMD-4738), and defines none of lib.sh's
+      // functions over lib.sh's.
       const LIB_SOURCED = /^(?:\.|source)[ \t]+"\$(?:HERE|\{HERE\})\/lib\.sh"$/;
       const usesLib = (script: string, raw: string[]): void => {
         const lines = codeLines(raw);
@@ -3002,6 +3050,10 @@ function checkPublishedPorts() {
         if (!lines.some(([, l]) => l.trim() === "pick_runtime")) fail(`deploy/${script}`, `picks its runtime with lib.sh's pick_runtime, a statement of its own, on no code line (SMD-4335)`);
         for (const [n, l] of lines) {
           if (/\bRUNTIME=["']?(?:docker|podman)\b/.test(l)) fail(`deploy/${script}:${n}`, `picks its runtime itself (sets RUNTIME to ${/podman/.test(l) ? "podman" : "docker"}), where lib.sh's pick_runtime is the one pick (SMD-4335)`);
+        }
+        for (const [n, l] of commandLines(raw)) {
+          if (/label=com\.docker\.compose\.service=/.test(l)) fail(`deploy/${script}:${n}`, `finds a service's containers by compose's labels itself, where lib.sh's containers_of is the lookup and says whether it takes stopped and one-off (\`compose run\`) containers (SMD-4738)`);
+          if (/\b(?:canary_)?compose\b[^;&|]*?\sps\b/.test(l)) fail(`deploy/${script}:${n}`, `lists a service's containers through compose's own \`ps\`, which makes its own choice on one-offs (it takes them with -a), where lib.sh's containers_of is the lookup and says whether it takes stopped and one-off (\`compose run\`) containers (SMD-4738)`);
         }
         for (const [i, l] of raw.entries()) {
           const f = definesLib(l);
@@ -3023,6 +3075,14 @@ function checkPublishedPorts() {
           usesLib(script, raw);
           // …and calls read_project on a code line: a read of the script's own, with no stub, would pass the rest.
           if (!lines.some(([, l]) => /\$\(read_project "\$/.test(l))) fail(`deploy/${script}`, `reads the stack's project with lib.sh's read_project (\`$(read_project "$FILE")\`) on no code line, so its project read is not the compose stub's (SMD-2873, SMD-4335)`);
+          // canary.sh asks for no project's containers by label itself at all: a service's through containers_of, the
+          // services running through services_of; and it takes one-offs only where it stops or removes every
+          // coordinator: container_of, published_id and down's Postgres check want the service's own container, which
+          // a `compose run` is not (SMD-4738).
+          if (script === "canary.sh") for (const [n, l] of commandLines(raw)) {
+            if (/label=com\.docker\.compose\.project=/.test(l)) fail(`deploy/${script}:${n}`, `asks for a project's containers by compose's label itself, where lib.sh's containers_of and services_of are the lookups (SMD-4738)`);
+            if (/\bcontainers_of\b.*--oneoffs\b/.test(l) && !/\bcontainers_of "\$(?:CANARY|\{CANARY\})" coordinator\b/.test(l)) fail(`deploy/${script}:${n}`, `takes \`compose run\` one-offs (--oneoffs) for a lookup other than the coordinator's stop and removal, where the service's own container is the one meant (SMD-4738)`);
+          }
         }
         // Each allowed text, and the stub, is taken out of the code; the name must then be gone.
         for (const [n, l] of lines) if (ok.reduce((s, r) => s.replace(r, ""), l.split(stub).join("")).includes(name)) fail(`deploy/${script}:${n}`, `names ${name} outside the project read (${JSON.stringify(l.trim().slice(0, 80))}): the project follows the env file, and compose.yaml's name is the read's fallback alone (SMD-2873)`);
@@ -4572,6 +4632,17 @@ const KAC_HEADINGS = new Set(["Added", "Changed", "Deprecated", "Removed", "Fixe
  * to a file (SMD-1917). A path to another fragment is not: the cut numbers every
  * fragment and rewrites no mention, so a fragment names a change by its ticket, or
  * pins the path to a commit (SMD-2047).
+ *
+ * A record's review table (SMD-5025): changes/README.md gives its header and the
+ * words of its Caught column since SMD-4874, and review alone held them. Of the
+ * 18 tables written with that page in their tree when this was built (main at
+ * 5f993955), 17 were in its words; the other, smd-4867's, passed a second
+ * review pass and a tidy read. fragmentProblems
+ * reads the tables too now (reviewTables), but for those REVIEW_TABLE_ENTRIES
+ * names, by their fragment and their own mark: the 87 that said otherwise when
+ * it began to, which keep their own words. The rule's probes are below, and the
+ * list's (reviewTableListProblems, below): an entry whose file is in changes/
+ * without its table, or with it as the page gives it, comes off.
  */
 
 function checkFragments() {
@@ -4641,10 +4712,197 @@ function checkFragments() {
   if (!fragmentProblems(longRun).some((p) => p.includes("changes/smd-2-pr-3.md"))) fail(SELF, "check 16 no longer finds a path to a fragment after 200,000 digits that only open as one (its own probe)");
   if (performance.now() - began > 2_000) fail(SELF, `check 16 took ${Math.round(performance.now() - began)} ms to read past 200,000 digits that only open as a fragment's path: the path rule repeats within a repeat (its own probe)`);
 
+  // The review table's rule (SMD-5025). T is a record with one table under the lead. Each text's why says the one
+  // thing about it. A text to refuse gives words of each problem it must get, in order, and gets no other.
+  const H = "| Pass | Finding | Caught | Fix |", OLD = "| Pass | Finding | Caught by | Fix |", FOUND = "| Pass | Found | Caught by | Fixed |", D = "| --- | --- | --- | --- |";
+  const table = (header: string, ...rows: string[]) => `${header}\n${D}\n${rows.join("\n")}\n`;
+  const T = (header: string, ...rows: string[]) => `A title (SMD-1)\n\n**Review passes.**\n\n${table(header, ...rows)}`;
+  const row = (caught: string) => `| 1 | a finding | ${caught} | a fix |`, oldRow = "| 1 | a finding | cold read | a fix |";
+  const headed = (h: string) => `its review table is headed \`${h}\`, where`, ledTo = (h: string) => `its review table, the first table under its \`**Review passes\` lead, is headed \`${h}\`, where`;
+  const says = (...cells: string[]) => `its review table says ${cells.join(", ")} under Caught, where`;
+  const FENCE = "```", OTHER = "| Mutant | Row |\n| --- | --- |\n| a | cold read |\n";
+  for (const [body, why] of [
+    [T(H, row("cold-read")), "a table as the page gives it"],
+    [T(H, ...MECHANISMS.map(row), row("cold-read, run-it"), row("run-it, mutant, walkthrough")), "each of the five words, and two and three with a comma and a space between"],
+    [T("|Pass|Finding|Caught|Fix|", row("mutant")).replace(D, "|:--|---|--:|:-:|"), "the header by its cells, whatever its spacing"],
+    [T(H, "| tidy | a sentence | cold-read | reworded |", "| 2 | `a \\| b` read as two | run-it | 0123abc |", "| 3 | a backslash, `a\\\\` | mutant | |"), "a pass that is no number, a pipe written `\\|` in a cell, a commit for a fix, and a Fix left empty"],
+    ["A title (SMD-1)\n\n**Why.** No pass found anything.\n", "no table at all"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes, and neither changed the mechanism.\n\n**Not taken.**\n\n${OTHER}`, "the lead with prose under it, and a table of another kind under the next lead"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n### Measured\n\n${OTHER}\n**Review passes.** Again.\n\n###### Measured\n\n${OTHER}`, "a heading between the lead and a table of another kind, of the third level and of the sixth"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n- **Measured after:**\n\n  ${OTHER.replace(/\n(?=.)/g, "\n  ")}`, "a bold lead in a bullet between the lead and a table of another kind"],
+    [`A title (SMD-1)\n\n**Review pass 1.** A reader.\n\n${OTHER}\n**Review.** Another.\n\n${OTHER}\n**Review passing is not the point.**\n\n${OTHER}\nSee **Review passes** below.\n\n${OTHER}\n**Review passesby.**\n\n${OTHER}`, "leads worded otherwise than `**Review passes`, the words in a line's middle and the words run on, each over a table of another kind"],
+    [`A title (SMD-1)\n\n**Why.**\n\n| Item | Passes | Finding it |\n| --- | --- | --- |\n| a | 2 | b |\n\n**Review passes.**\n\n${table(H, row("automated"))}\n| File | Read as |\n| --- | --- |\n| a | cold read |\n`, "tables that are no review table before the lead and after its own"],
+    ["A title (SMD-1)\n\n**Measured after.**\n\n| Pass | Seconds |\n| --- | --- |\n| 1 | 12 |\n\n| Finding | Rows |\n| --- | --- |\n| a | cold read |\n", "a table with a Pass cell and no Finding cell, and one with a Finding cell and no Pass cell, under no Review passes lead"],
+    [`A title (SMD-1)\n\nThe old shape, quoted:\n\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n`, "a table of the old shape quoted in a fence"],
+    [`A title (SMD-1)\n\n- The old shape, quoted under a bullet:\n\n  ${FENCE}\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n~~~\n${table(OLD, oldRow)}~~~\n`, "the old shape in a fence set in under a bullet, and in a fence of tildes"],
+    [`A title (SMD-1)\n\n${FENCE}${FENCE[0]}\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n${table(OLD, oldRow)}${FENCE}${FENCE[0]}\n`, "the old shape in a fence of four backticks, around lines of three"],
+    [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}js\n${table(OLD, oldRow)}`, "the old shape in a fence that is never closed: a line with backticks in its middle, and one of three with a word after them, close none"],
+    [`A title (SMD-1)\n\n${FENCE}\n~~~\n${table(OLD, oldRow)}`, "the old shape in a fence of backticks that is never closed: a line of tildes closes none"],
+    [`A title (SMD-1)\n\n~~~ a \`code\` word\n${table(OLD, oldRow)}~~~\n\n- ${FENCE}sh\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n${table(H, row("mutant"))}`, "the old shape in a fence of tildes whose opener holds a backtick, and in one opened on a list item's own line; the page's table after them is read and passes"],
+    [T(H, row("run-it")) + "### Measured\n> a quotation\n", "a heading right under the table's last row, which ends it"],
+    [T(H, row("run-it")) + "> a quotation | of two cells\n", "a quotation right under the table's last row, which ends it"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n- **Not taken.** A list item right under the table's last row ends it.\n\n${table(H, row("mutant"))}1. so does a numbered one\n\n${table(H, row("run-it"))}---\n\n${table(H, row("automated"))}* * *\n`, "a list item or a rule right under a table's last row, which ends it as GitHub does"],
+    [`A title (SMD-1)\n\n${["***", "___", "_ _ _", "-- -", "1) an item numbered with a bracket", "-", "1.", "10. a tenth item", "-\ta bullet with a tab after its marker", "+ a bullet under a plus", "#\ta heading with a tab after its mark", "123456789. an item numbered with nine digits", "_\t_\t_", "#", "###### a heading of the sixth level"].map((end) => `${table(H, row("mutant"))}${end}\n\n`).join("")}`, "each other line that ends a table right under its last row: a rule of asterisks, of underscores, of underscores apart and of hyphens unevenly apart; an item numbered with a bracket, a marker alone of either kind, an item numbered ten, a bullet with a tab after its marker or under a plus; a heading with a tab after its mark; an item numbered with nine digits, a rule of underscores with tabs between, a heading's mark alone, and a heading of the sixth level"],
+    [`A title (SMD-1)\n\n${FENCE}\n- ${FENCE}\n${table(OLD, oldRow)}${FENCE}\n\n~~~\n1. ~~~\n${table(OLD, oldRow)}~~~\n\n-\t${FENCE}sh\n\t${OLD}\n\t${D}\n\t${oldRow}\n\t${FENCE}\n`, "the old shape in a fence that holds a line of a list marker and the fence's own characters, which closes none, of backticks and of tildes; and in a fence opened on the line of a bullet with a tab after its marker"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n#\tMeasured\n\n${OTHER}\n**Review passes.** Again.\n\n###\n\n${OTHER}`, "a heading with a tab after its mark, and a heading's mark alone on its line, between the lead and a table of another kind"],
+    [T(H, "| 1 | the pattern `a\\\\|b`, and a \\\\| b | cold-read | a fix |"), "a pipe after two backslashes, in a code span and out of one: GitHub ends no cell at a pipe with a backslash right before it"],
+    ["A title (SMD-1)\n\n| a | b |\n" + FENCE + "\nquoted\n" + FENCE + "\n\nThe last line has a pipe and nothing under it:\n\n| a | b |", "a line with pipes right above a fence, and one that is the text's last"],
+    [T(H, row("run-it")) + `${FENCE}\nquoted\n${FENCE}\n${oldRow}\n`, "a fence right under the table's last row, which ends it: a line with pipes after the fence is no row"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n`, "a table set in under a bullet"],
+    [`A title (SMD-1)\n\nIt was headed so, a line of prose with no delimiter row under it:\n\n${OLD}\n\nand is not now.\n`, "a line with pipes and no delimiter row under it"],
+    [`A title (SMD-1)\n\n**Review passes.**\n\n${OLD}\n| --- | --- | --- |\n${oldRow}\n\n${OLD}\n| | | | |\n${oldRow}\n\n${OLD}\n|:|:|:|:|\n${oldRow}\n\n${OLD}\n| x- | - | - | - |\n${oldRow}\n\n${OLD}\n| - | - | - | -x |\n${oldRow}\n\nPass and Finding\n---\n\n**Review passes.**\n\n| Pass and Finding |\n---\n`, "lines GitHub shows as no table: a delimiter row of another count of cells, one of empty cells, one of colons alone, one with a letter in its first cell or its last, and a line with no pipe, or one cell between pipes, over a bare rule"],
+  ] as const) if (reviewTableProblems(body).length) fail(SELF, `check 16 refuses ${why}: ${reviewTableProblems(body).join("; ")} (its own non-probe, SMD-5025)`);
+  for (const [body, why, want] of [
+    [T(OLD, oldRow), "a column headed `Caught by`: told so once, its rows not read", [headed(OLD)]],
+    [T("| pass | finding | caught | fix |", row("cold-read")), "a header in lower case", [headed("| pass | finding | caught | fix |")]],
+    [`A title (SMD-1)\n\n${table("| PASS | finding | caught | fix |", row("cold-read"))}`, "a header in capitals and in lower case under no lead: its Pass and Finding cells make it a review table in any case", [headed("| PASS | finding | caught | fix |")]],
+    [`A title (SMD-1)\n\n${table("| **Pass** | **Finding** | **Caught** | **Fix** |", row("cold-read"))}`, "a header in bold under no lead", [headed("| **Pass** | **Finding** | **Caught** | **Fix** |")]],
+    [`A title (SMD-1)\n\n${table("| _Pass_ | \`Finding\` | Caught by | Fix |", row("cold-read"))}`, "a header with a cell in italics and one in a code span under no lead", [headed("| _Pass_ | `Finding` | Caught by | Fix |")]],
+    [`A title (SMD-1)\n\n${table(OLD, row("cold-read"))}`, "a table under no lead whose header has Pass and Finding: the header alone makes it one", [headed(OLD)]],
+    [T("| Pass | Finding | Caught | Fix commit |", row("cold-read")), "a column headed `Fix commit`", [headed("| Pass | Finding | Caught | Fix commit |")]],
+    [T("| Pass | Finding | Fix | Caught |", "| 1 | a finding | a fix | cold-read |"), "the last two columns the other way round", [headed("| Pass | Finding | Fix | Caught |")]],
+    [T("| PR | Pass | Finding | Caught | Fix |", "| 2 | 1 | a finding | cold-read | a fix |").replace(D, D + " --- |"), "a fifth column before the four", [headed("| PR | Pass | Finding | Caught | Fix |")]],
+    [T("| Pass | Finding | Caught | Fix | Commit |", "| 1 | a finding | cold-read | a fix | 0123abc |").replace(D, D + " --- |"), "a fifth column after the four", [headed("| Pass | Finding | Caught | Fix | Commit |")]],
+    [T("| Pass | Finding | Caught |").replace(D, "| --- | --- | --- |"), "three columns and no row", [headed("| Pass | Finding | Caught |")]],
+    [T("| Round | Finding | Caught | Fix |", row("cold-read")), "a first column headed otherwise, which the lead alone makes a review table", [ledTo("| Round | Finding | Caught | Fix |")]],
+    [T(FOUND, row("cold-read")), "a table under the lead whose header has no Finding cell: the lead alone makes it a review table", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${FOUND}\n  ${D}\n  ${row("cold-read")}\n`, "the same under the lead in a bullet", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n*   **Review passes.**\n\n    ${FOUND}\n    ${D}\n    ${row("cold-read")}\n\n1. + **Review passes.**\n\n     ${FOUND}\n     ${D}\n     ${row("cold-read")}\n`, "the same under the lead in a bullet of another marker with spaces after it, and in a bullet in a numbered item: each told, and which of the two", ["its review table 1 of 2, the first table under its `**Review passes` lead, is headed", "its review table 2 of 2, the first table under its `**Review passes` lead, is headed"]],
+    [`A title (SMD-1)\n\n- ${OLD}\n  ${D}\n  ${oldRow}\n`, "the old shape with its header on a list item's own line", [headed(OLD)]],
+    [`A title (SMD-1)\n\n**REVIEW PASSES**, three:\n\n${table(FOUND, row("cold-read"))}`, "the same under the lead in capitals, with words after it", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n**Review passes.** Two.\n#x is no heading\n\n${table(FOUND, row("cold-read"))}`, "the same with a line between that begins `#x`, which is no heading and ends no lead", [ledTo(FOUND)]],
+    [T(H, row("cold-read")) + `\n**Review passes of the second pull request.**\n\n${table(OLD, row("mutant"))}`, "a second review table, headed otherwise than the first: told which of the two", [`its review table 2 of 2 is headed \`${OLD}\`, where`]],
+    [T(H, row("cold read")) + `\n**Review passes of the second pull request.**\n\n${table(H, row("mutant"), "| 2 | a finding |")}\n**Review passes of the third.**\n\n${table(H, row("CI"))}`, "three review tables, the first and the third with a wrong word and the second with a short row: each told, and which of the three", ["its review table 1 of 3 says `cold read` (row 1) under Caught, where", "row 2 of its review table 2 of 3 has fewer cells than the header's four", "its review table 3 of 3 says `CI` (row 1) under Caught, where"]],
+    [T(OLD, oldRow).replace(D, "| :-- | :-: | --: | --- |"), "the old shape over a delimiter row with colons, which is a table all the same", [headed(OLD)]],
+    [`A title (SMD-1)\n\nPass | Finding | Caught by | Fix\n--- | --- | --- | ---\n1 | a finding | cold read | a fix\n`, "the old shape with no pipe at its lines' ends, which GitHub shows as a table", [headed("Pass | Finding | Caught by | Fix")]],
+    [T(OLD, oldRow).replace(D, "| --- | --- | --- | ---"), "the old shape over a delimiter row with no closing pipe", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}\nquoted\n${FENCE}\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape between two fences", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~~\nquoted\n~~~ \n\n${FENCE}\nquoted\n${FENCE}${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence of tildes closed by tildes with a space after them, and one of backticks closed by a longer run", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~struck~~ and \`\`code\`\` open no fence:\n\n~~x~~ y\n\n\`\`x\`\` y\n\n${table(OLD, oldRow)}`, "the old shape after lines that begin with two tildes and with two backticks, which open no fence", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}--flag${FENCE} is the switch.\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape after a line that begins with a code span of three backticks, which opens no fence", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence whose inside has a line with backticks in its middle, which closes none", [headed(OLD)]],
+    [T(H, row("cold read")), "`cold read`, as the page had it until SMD-4874", [says("`cold read` (row 1)")]],
+    [T(H, row("cold read, run-it")), "one wrong word beside a right one", [says("`cold read, run-it` (row 1)")]],
+    [T(H, row("CI")), "`CI`, which is `automated`", [says("`CI` (row 1)")]],
+    [T(H, row("cold-read; run-it")), "two words with a semicolon between", [says("`cold-read; run-it` (row 1)")]],
+    [T(H, row("cold-read,run-it")), "two words with a comma and no space", [says("`cold-read,run-it` (row 1)")]],
+    [T(H, row("cold-read,\trun-it")), "two words with a comma and a tab", [says("`cold-read,\trun-it` (row 1)")]],
+    [T(H, row("cold-read, cold-read")), "a word twice", [says("`cold-read, cold-read` (row 1)")]],
+    [T(H, row("Cold-read")), "a word with a capital", [says("`Cold-read` (row 1)")]],
+    [T(H, row("`cold-read`")), "a word in a code span", [says("``cold-read`` (row 1)")]],
+    [T(H, row("cold-read (second reviewer)")), "a word with a note after it", [says("`cold-read (second reviewer)` (row 1)")]],
+    [T(H, row("cold\\-read")), "a word with an escaped hyphen, which keeps its backslash", [says("`cold\\-read` (row 1)")]],
+    [T(H, row("")), "an empty Caught cell", [says("`` (row 1)")]],
+    [T(H, row("mutant"), row("mutants"), row("run-it"), row("mutants"), row("cold read")), "two wrong words in five rows, each with its rows", [says("`mutants` (row 2, 4)", "`cold read` (row 5)")]],
+    [T(H, row("cold-read"), "| 2 | `a | b` read as two | run-it | a fix |"), "a row that a pipe in a code span splits into five cells", ["row 2 of its review table has more cells than the header's four: a `|` inside a cell splits it"]],
+    [T(H, row("cold-read"), "| 2 | a finding | run-it | a fix ||"), "a row with a cell after its fourth", ["row 2 of its review table has more cells than the header's four"]],
+    [T(H, "| 1 | a finding | cold-read |"), "a row of three cells", ["row 1 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "**Not taken.** A line of prose right under the table is a row of it.\n", "a line of prose with no blank line between it and the table, which GitHub shows as a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "#x | y\n", "a line that begins `#x` right under the table, which is no heading and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, "| 1 | a cell that ends in a backslash \\\\| cold-read | a fix |"), "a cell that ends in two backslashes before its pipe, which GitHub does not end there: the row is of three cells", ["row 1 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "1234567890. a number of ten digits\n", "a line that begins with a number of ten digits right under the table, which opens no list item and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "--\n", "two hyphens right under the table, which are no rule and are a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "--- and words\n", "three hyphens and then words right under the table, which are no rule and are a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "####### seven marks\n", "a line that begins with seven `#` right under the table, which is no heading and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [`A title (SMD-1)\n\n${FENCE}\n* ${FENCE}\n${table(H, row("mutant"))}${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence that holds a line of a list marker and three backticks, which closes none: the page's table in the fence is not read, and the one after the fence is", [headed(OLD)]],
+    [`${T(H, row("cold-read"))}- **Review passes of the second pull request.**\n\n  ${FOUND}\n  ${D}\n  ${row("cold-read")}\n`, "a lead in a list item right under a table's last row, which ends the table and is read as a lead: the table under it told, and which of the two", ["its review table 2 of 2, the first table under its `**Review passes` lead, is headed"]],
+    [`A title (SMD-1)\n\n-\t**Review passes.**\n\n\t${FOUND}\n\t${D}\n\t${row("cold-read")}\n`, "a table under the lead in a bullet with a tab after its marker", [ledTo(FOUND)]],
+    [T(H, "| 1 | a finding |", "| 2 | `a | b` | run-it | a fix |", row("cold read")), "a short row, a split row and a wrong word in one table, each told", ["row 1 of its review table has fewer cells", "row 2 of its review table has more cells", says("`cold read` (row 3)")]],
+  ] as [string, string, string[]][]) {
+    const got = reviewTableProblems(body);
+    if (got.length !== want.length || want.some((w, k) => !got[k].includes(w))) fail(SELF, `check 16 no longer reads ${why}, in a review table, as written: it said ${JSON.stringify(got)}, where each of ${JSON.stringify(want)} is to be in one problem, in that order, and no other problem given (its own probe, SMD-5025)`);
+  }
+  // …and each problem's words whole, so that what it tells its reader to do is held too.
+  const GIVEN = '`| Pass | Finding | Caught | Fix |`', WORDS = "where changes/README.md gives the words a commit's `(caught: …)` tag takes — cold-read, run-it, mutant, walkthrough, automated — one or more of them, each once, with a comma and a space between; CI is `automated`";
+  for (const [body, want] of [
+    [T(OLD, oldRow), `its review table is headed \`${OLD}\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so; its rows are not read until it is`],
+    [T(FOUND, oldRow), `its review table, the first table under its \`**Review passes\` lead, is headed \`${FOUND}\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so, or put the review table first under that lead; its rows are not read until it is`],
+    [T(H, "| 1 | a finding | cold-read |"), "row 1 of its review table has fewer cells than the header's four: a line right under a table's last row is a row of it, as GitHub shows it — leave a blank line above what is none; and a `|` with a backslash right before it ends no cell"],
+    [T(H, "| 1 | `a | b` | run-it | a fix |"), "row 1 of its review table has more cells than the header's four: a `|` inside a cell splits it, in a code span too — write it `\\|`"],
+    [T(H, row("cold read")), `its review table says \`cold read\` (row 1) under Caught, ${WORDS}`],
+    [T(`| Pass | Finding | Caught by | ${"x".repeat(200)} |`, oldRow), `its review table is headed \`${`| Pass | Finding | Caught by | ${"x".repeat(200)} |`.slice(0, 120)}…\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so; its rows are not read until it is`],
+    [T(H, row("y".repeat(200))), `its review table says \`${"y".repeat(120)}…\` (row 1) under Caught, ${WORDS}`],
+  ] as const) if (JSON.stringify(reviewTableProblems(body)) !== JSON.stringify([want])) fail(SELF, `check 16 no longer words a review table's problem as written: it said ${JSON.stringify(reviewTableProblems(body))}, not ${JSON.stringify([want])} (its own probe, SMD-5025)`);
+  // …and the tables that are not read (REVIEW_TABLES_BEFORE), here a list of the probe's own: a table it names
+  // under its fragment's name keeps its words, in a row added later too, and no other table does — the same
+  // table under another name or none, another table in the named fragment, a later fragment under the name.
+  const FM = (n: number) => `---\ntype: added\nbump: minor\ntickets: [SMD-${n}]\n---\n\n## Changelog\nx (SMD-${n})\n\n## Record\n`;
+  const frag = (n: number, record: string) => ({ name: `smd-${n}.md`, text: FM(n) + record.replace("(SMD-1)", `(SMD-${n})`) });
+  const oldTable = T(OLD, oldRow), newTable = T(H, row("cold-read")), markOf = (record: string) => reviewTables(record)[0].print;
+  const before = new Map([["smd-1.md", [markOf(oldTable)]]]);
+  const tableProblems = (text: string, name?: string) => fragmentProblems(text, name, before).filter((p) => p.includes("review table"));
+  for (const [text, name, n, why] of [
+    [frag(1, oldTable).text, "smd-1.md", 0, "a table the list names under its fragment's name"],
+    [frag(1, oldTable + row("cold read") + "\n").text, "smd-1.md", 0, "that table with a row added under it in its own words"],
+    [frag(1, oldTable).text, "smd-2.md", 1, "the same table under a name the list does not give it"],
+    [frag(1, oldTable).text, undefined, 1, "the same table in a fragment given with no name"],
+    [frag(1, T(OLD, "| 1 | another finding | cold read | a fix |")).text, "smd-1.md", 1, "another table of the old shape under the named fragment's name, as a later fragment that takes the name has"],
+    [frag(1, oldTable + `\n**Review passes of the second pull request.**\n\n${table(OLD, "| 1 | a later finding | cold read | a fix |")}`).text, "smd-1.md", 1, "a second table of the old shape added to the named fragment: the named one kept, the other told"],
+    [frag(3, oldTable + `\n**Review passes of the second pull request.**\n\n${table("| pass | finding | caught | fix |", oldRow)}`).text, "smd-3.md", 2, "two tables of old shapes in a fragment the list does not name: each told"],
+  ] as [string, string | undefined, number, string][]) if (tableProblems(text, name).length !== n) fail(SELF, `check 16 no longer reads ${why} as written: ${n} problem(s) of its review tables, where it said ${JSON.stringify(tableProblems(text, name))} (its own probe, SMD-5025)`);
+  // …a table's mark: of its header line and its first row, whatever stands under them, by its code points.
+  for (const [got, want, why] of [
+    [tablePrint(OLD, "| 1 | x | cold read | y |"), "55a5d687", "the mark of a header and a first row"],
+    [markOf(T(OLD, "| 1 | x | cold read | y |", row("mutant"))), "55a5d687", "the mark of a table with a second row, which is its header's and its first row's"],
+    [tablePrint("| Pass | Fix \u{1F642} |", ""), "a97c54bd", "the mark of a header with a character past the basic plane and no row"],
+  ] as const) if (got !== want) fail(SELF, `check 16 no longer marks a review table as written: ${why} is ${got}, not ${want} — every entry of REVIEW_TABLE_ENTRIES is such a mark (its own probe, SMD-5025)`);
+  // …and the list itself: no entry that exempts nothing, or that need exempt nothing.
+  const M = markOf(oldTable), OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+  const listSays = (x: { name: string; problem: string; onDisk: boolean }) => [x.onDisk ? `changes/${x.name}` : "scripts/fragments.ts", `${x.onDisk ? "" : `\`${x.name}\`: `}${x.problem}`] as const; // where a problem of the list is filed, and its words
+  const listed = reviewTableListProblems(
+    [frag(1, oldTable), frag(2, newTable), frag(3, T(OLD, "| 1 | another finding | cold read | a fix |")), frag(5, oldTable), frag(6, oldTable), frag(7, newTable), frag(8, oldTable)],
+    [["smd-1.md", [M]], ["smd-2.md", [markOf(newTable)]], ["smd-3.md", [M]], ["smd-4.md", [M]], ["notes.md", []], ["smd-5.md", []], ["smd-6.md", ["0123abcg", M, M.toUpperCase(), M.slice(1), `${M}0`, M]], ["smd-1.md", [M]], ["smd-9.md", ["xyz"]], ["smd-10.md", []]],
+  ).map((x) => listSays(x).join(": "));
+  const wantListed = [
+    `changes/smd-2.md: its review table marked ${markOf(newTable)} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`,
+    `changes/smd-3.md: no review table of it has the mark ${M}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`,
+    "scripts/fragments.ts: `notes.md`: is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named",
+    "changes/smd-5.md: is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off",
+    `changes/smd-6.md: \`0123abcg\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M.toUpperCase()}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M.slice(1)}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M}0\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: the mark ${M} is given twice — ${OFF}`,
+    "changes/smd-1.md: is named twice in REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the later entry alone is read — give the fragment one entry with all its marks",
+    `scripts/fragments.ts: \`smd-9.md\`: \`xyz\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    "scripts/fragments.ts: `smd-10.md`: is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off",
+  ];
+  if (JSON.stringify(listed) !== JSON.stringify(wantListed)) fail(SELF, `check 16 no longer holds its list of the tables it does not read as written: it said ${JSON.stringify(listed)}, not ${JSON.stringify(wantListed)} — of ten entries, the first's table is there and differs (kept), the second's is as the page gives, the third's is not in its file, the fourth has no file (passed over), the fifth is no fragment's name and is told that alone, the sixth has no mark, the seventh has four marks of no mark's shape and one twice beside a good one, the eighth is the first's name again, the ninth has no file and a mark of no mark's shape, and the tenth has no file and no mark; two more fragments are not the list's, whatever their tables say (SMD-5025)`);
+
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
-  for (const f of changesOnDisk().fragments) for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} (SMD-1804)`);
+  for (const f of changesOnDisk().fragments) {
+    const ofTables = new Set(reviewTableProblems(parseFragment(f.text)?.body ?? "", new Set(REVIEW_TABLES_BEFORE.get(f.name))));
+    for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} ${ofTables.has(p) ? "(check 16, SMD-5025)" : "(SMD-1804)"}`);
+  }
+  for (const x of reviewTableListProblems(changesOnDisk().fragments, REVIEW_TABLE_ENTRIES)) fail(listSays(x)[0], `${listSays(x)[1]} (check 16, SMD-5025)`);
 }
 checkFragments();
+
+/** What is wrong with the list of the review tables that are not read (REVIEW_TABLE_ENTRIES), given the fragments on disk, in the list's order: a name that is no fragment's, which would be passed over as a file not there; a name given twice, of which a Map keeps the later alone; a name with no table's mark, with one that is not eight hex digits in lower case, or with one twice; and, where the name's file is there, a mark that no review table of it has (the table's header or first row has changed, or a later fragment has taken the name) or a mark whose table is as the page gives it. Each is an entry that exempts nothing, or need exempt nothing. A name with no file is passed over, once its shape is read: not merged yet, or numbered by a release. `onDisk` says whether the problem is of the fragment's file or of the list alone. */
+function reviewTableListProblems(fragments: { name: string; text: string }[], entries: readonly (readonly [string, readonly string[]])[]): { name: string; problem: string; onDisk: boolean }[] {
+  const out: { name: string; problem: string; onDisk: boolean }[] = [], OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+  const seen = new Set<string>();
+  for (const [name, marks] of entries) {
+    const f = fragments.find((x) => x.name === name), say = (problem: string) => out.push({ name, problem, onDisk: f !== undefined });
+    if (!FRAGMENT_NAME.test(name)) { say("is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named"); continue; }
+    if (seen.has(name)) say("is named twice in REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the later entry alone is read — give the fragment one entry with all its marks");
+    seen.add(name);
+    if (marks.length === 0) say("is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off");
+    const good = marks.filter((m, k) => {
+      if (!/^[0-9a-f]{8}$/.test(m)) { say(`\`${m}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`); return false; }
+      if (marks.indexOf(m) !== k) { say(`the mark ${m} is given twice — ${OFF}`); return false; }
+      return true;
+    });
+    if (f === undefined) continue;
+    const tables = reviewTables(parseFragment(f.text)?.body ?? f.text);
+    for (const m of good) {
+      const t = tables.find((x) => x.print === m);
+      if (t === undefined) say(`no review table of it has the mark ${m}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`);
+      else if (t.problems.length === 0) say(`its review table marked ${m} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`);
+    }
+  }
+  return out;
+}
 
 /**
  * 17a: CHANGELOG.md is Keep a Changelog 1.1.0 — Unreleased first, released
@@ -6165,7 +6423,7 @@ checkDestructiveSql();
 // SMD-1798 (the third of SMD-1795's seven). No vendored MCP server, API,
 // worker or script loads supabase-js, so running any of them needs no
 // Supabase project, PostgREST or service key. They reached the brain through
-// compat/supabase-sql, Bun's Postgres client in supabase-js's shape, until
+// the SQL shim, Bun's Postgres client in supabase-js's shape, until
 // that shim retired (SMD-3216 PR 1): a vendored file is now a client of the
 // brain's REST core (rest-client/), and one that adds operations to the brain
 // is a plugin (SMD-2310). supabase-js left the server with its PostgREST store
@@ -6886,7 +7144,7 @@ checkWorkflowPins();
 // decision is docs/vendored-disposition.md's "PostgREST-speaking scripts"
 // section: an import emits ingestion-contract items for db/ingest-records.ts
 // (SMD-1867, SMD-2136), a maintenance script was to reach Postgres through
-// compat/supabase-sql under bun and, since that shim retired (SMD-3216 PR 1),
+// the SQL shim under bun and, since that shim retired (SMD-3216 PR 1),
 // becomes a client of the REST core through rest-client/, three whose
 // capability the core already owns retire — one ticket each, filed under
 // SMD-2126. This holds the class where it stands and stops it growing back:
@@ -10886,7 +11144,7 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, and by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's)" },
+  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
@@ -11727,7 +11985,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "server-portable/test-rest-sql.ts": names("has(\"changes\") reads a reply's key"),
   },
   "scripts/check-consistency.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; no CI job runs it"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
@@ -11742,7 +12000,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   ".github/ci/held-cases.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs it; no CI job runs ci-parity.sh"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
   },
   ".github/workflows/release.yml": {
     ".github/workflows/release-steps.yml": names("the release's steps, naming the workflow that calls them"),
@@ -11753,7 +12011,10 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release.yml": reads("the release calls its steps; the aggregate's rules refuse a gated job calling a reusable workflow"),
   },
   ".github/workflows/ci-shift.yml": {},
-  "db/ci-parity.sh": {},
+  "db/ci-parity.sh": {
+    "db/parity-lock.sh": names("its header and messages name the script that sources it; it opens no file of it"),
+    "db/test-parity-lock.ts": reads("runs the script to its lock's wait, in replay-gate (SMD-4712)"),
+  },
 };
 /**
  * Not listed as namers: the map's own home, which names every pattern in
@@ -12948,18 +13209,21 @@ checkIgnoreExceptions();
 // words, and review pass 1 built files it read otherwise than Docker or Bun
 // does: an ENV line in a heredoc's body, one a continued RUN swallows past a
 // blank line, a `FROM 0`, a quoted word after the flag that Bun glues to it.
-//  - A tracked Dockerfile (a file named as one that begins with ARG or FROM)
-//    with a line that names oven/bun and is no comment:
+//  - A Dockerfile git tracks or would track (a file named as one that begins
+//    with ARG or FROM) with a line that names oven/bun and is no comment:
 //    the first line under its last FROM that is neither blank nor a comment
 //    is `ENV BUN_OPTIONS=--no-install`, as written, and no other line but a
 //    comment names the variable. So no instruction between the FROM and the
 //    line can swallow it, and no later line that names the variable replaces
 //    it. The last FROM is the last line that begins so, which is Docker's
 //    unless a heredoc's body or a continued instruction holds such a line;
-//    the failure says which line was taken. A file whose last stage is
-//    another image's, an earlier one Bun's, is asked for the line too; it
-//    costs nothing there.
-//  - A tracked compose file: each service whose image names oven/bun has
+//    the failure says which line was taken. That line ends in no
+//    backslash: the line under one that does is no instruction of its own,
+//    whatever it says (SMD-4887). A file whose last stage is another
+//    image's, an earlier one Bun's, is asked for the line too; it costs
+//    nothing there.
+//  - A compose file git tracks or would track, an overlay
+//    (compose.<name>.yaml) too: each service whose image names oven/bun has
 //    `BUN_OPTIONS: --no-install` in its environment; every line that names
 //    the variable and is no comment is that entry, as written, so no service
 //    replaces what its image sets; and a file with such a service has no
@@ -12968,26 +13232,67 @@ checkIgnoreExceptions();
 // A process a program starts with an environment of its own making is that
 // program's to hold: the import runner's emitters get the variable from
 // EMITTER_ENV. A second flag for one image goes on its command, and one for
-// every image into NO_INSTALL_ENV here. Not read:
+// every image into NO_INSTALL_ENV here.
+//
+// What this leaves was weighed item by item (SMD-4887). Three items were
+// closed. The files read were the tracked ones, and are those git tracks or
+// would track: a new Dockerfile is read before its `git add`, as checks 42
+// and 54 read their files. No probe held the listing or which names are a
+// compose file's, so a reading of compose.yaml alone passed: a probe now
+// reads a scratch repository through the function the tree is read through
+// (bunContainersRead), an overlay, an ignored file and an untracked one
+// among its files. And a file in which no FROM line is read was told to put
+// the line under a FROM it lacks: it is told what is read as one, and one
+// whose last FROM ends in a backslash to write a FROM on one line and to
+// word another instruction's line otherwise, where it was told to put the
+// line between the FROM and its image. That last is a rule and not a
+// message alone: such a file fails with the line under it too. One that
+// SMD-4872's review built passed so, a `FROM x \` in a continued RUN with
+// the line under it, whose image had no setting. The rest is left as it is,
+// each item accepted: the check is held to a mistake, not to a file written
+// against it. Not read:
 //  - an image that gets Bun with no line naming oven/bun, a Dockerfile under
 //    a name that holds neither Dockerfile nor Containerfile, or inline in a
 //    compose file, one that begins with neither ARG nor FROM (a template),
-//    and a stage a build names as its target other than the last;
+//    and a stage a build names as its target other than the last (no
+//    tracked build names one, as this is written);
 //  - a file written to be read otherwise than it looks: a line that begins
-//    FROM in a body with the line under it, a first FROM or ARG parted from
+//    FROM in a body with the line under it, where the FROM-like line ends in
+//    no backslash (in a heredoc's; in an instruction continued under another
+//    escape character), a first FROM or ARG parted from
 //    its words by a continued line, the variable's name split across a
 //    continued line or made from an ARG, a tag on an environment spelled
-//    another way (a quoted key, an anchor before it, the tag on its own line);
+//    another way (a quoted key, an anchor before it, the tag on its own
+//    line, the tag reached through an anchor);
 //  - a command that clears its own environment (`env -i bun`);
 //  - an image a compose file names by a variable with no default that names
 //    oven/bun, a compose `extends`, `include` or env_file, and an overlay
 //    that resets the environment of a service another file defines;
-//  - a `run` of the stock image written in a script or a workflow.
+//  - a `run` of the stock image written in a script or a workflow. Three
+//    eval scripts' headers showed one from /repo, where no bunfig.toml is,
+//    and now give it the variable; nothing holds that they do, which is
+//    accepted with the rest.
+// Held by less than it may look:
+//  - that Bun reads the variable so is held by one CI step, on the server's
+//    image (brain-checks.yml); the other images are held by the line alone;
+//  - a file that is no Dockerfile, named as one, that begins `from …` or
+//    `arg …` and names oven/bun (a script, a note) fails, and each of the
+//    three messages that take a line of it for a FROM, or find none, says
+//    to rename it.
+// Two remedies were weighed and not taken. The line under every FROM, not
+// the last alone: a line that begins FROM in a body would then add a demand
+// where it now moves the one, which closes that shape and neither a
+// continued FROM nor a made name, for one more line in each of seven
+// install stages. A wider pattern for a tagged environment: it closes the
+// spellings it lists and no others. A new reading here is to be taken from a
+// measured table of how the builder, compose or Bun reads the file: of the
+// rules SMD-4872 added by reasoning, two (a trim of a line's ends, a rule
+// for a Dockerfile's name) were each refuted by the review pass after it.
 const NO_INSTALL_ENV = "ENV BUN_OPTIONS=--no-install";
 const NO_INSTALL_ENTRY = "BUN_OPTIONS: --no-install";
 /** A line or an image reference that names oven/bun, and no longer name that begins so. */
 const NAMES_BUN = /oven\/bun(?![\w-])/;
-/** Whether check 60 takes a tracked path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read only if it begins as a Dockerfile does (bunDockerfileProblem): a script named for Dockerfiles is none. */
+/** Whether check 60 takes a path for a Dockerfile by its name: one whose base name holds Dockerfile or Containerfile, anywhere in it and in any case (Dockerfile, x.Dockerfile, Dockerfile-dev), but an ignore file's or a doc's. Wider than check 57's, which reads the names the tree has. A file so named is read as a Dockerfile only if it begins as one does (bunDockerfileProblem): a script named for Dockerfiles is none, and is read as nothing unless its name is a compose file's too (bunContainersRead). */
 const isBunDockerfileName = (rel: string): boolean => /(?:dockerfile|containerfile)/i.test(posix.basename(rel)) && !/\.(?:md|dockerignore)$/i.test(rel);
 /** Whether the builder trims a character off a line's ends: the white space Go counts as such, which is JavaScript's and U+0085 but no U+FEFF, so one after a value stays in it. */
 const isBuilderSpace = (c: string): boolean => c !== "\uFEFF" && /[\s\u0085]/.test(c);
@@ -13005,15 +13310,19 @@ const shownLine = (l: string): string => l.replace(/[^\x20-\x7e]/g, (c) => `\\u$
 const isNoComment = (line: string): boolean => !line.startsWith("#");
 /** What the setting keeps from happening, for the messages that ask for it. */
 const BUN_FETCHES = "without it Bun fetches from npm, as a container starts, a package that a module with no node_modules directory above it imports and no install holds, at whatever version npm serves";
+/** Whether a file's lines, trimmed as dockerfileLines trims them, begin as a Dockerfile's do: with ARG or FROM, past the blank lines and the comments. */
+const beginsAsDockerfile = (lines: string[]): boolean => /^(?:ARG|FROM)\s/i.test(lines.find((l) => l !== "" && isNoComment(l)) ?? "");
 /** Whether a file named as a Dockerfile is one that names oven/bun outside a comment, and what is wrong with its BUN_OPTIONS line if so (null: nothing). One that does not begin with ARG or FROM, past its comments, is no Dockerfile. */
 function bunDockerfileProblem(text: string): { namesBun: boolean; problem: string | null } {
   const lines = dockerfileLines(text);
-  const begins = lines.find((l) => l !== "" && isNoComment(l));
-  if (begins === undefined || !/^(?:ARG|FROM)\s/i.test(begins) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
+  if (!beginsAsDockerfile(lines) || !lines.some((l) => isNoComment(l) && NAMES_BUN.test(l))) return { namesBun: false, problem: null };
   const from = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
   const under = lines.slice(from + 1).find((l) => l !== "" && isNoComment(l));
-  if (from < 0 || under !== NO_INSTALL_ENV)
-    return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is ${from < 0 ? "none" : `line ${from + 1} (\`${shownLine(lines[from])}\`)`}, under which the first line is ${under === undefined || from < 0 ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  // A FROM continued onto the next line is joined by the builder and not here (the rule's bullet, above: the last FROM's line ends in no backslash), and it comes in two spellings, both built in review of SMD-4887 with the line under the image: each image held the setting. `FROM\` is no line this reads as a FROM, so in a file that begins with ARG none may be read at all, as in one that has none and builds nothing. `FROM \` is read as one, and "put that line there" would part it from its image. So a last line that begins FROM and ends in a backslash fails whatever stands under it, the line too: under such a line it is no instruction of its own. That fails the FROM-like line of a continued RUN or a heredoc's body as well, which failed before unless the line stood under it, and then passed with no setting in the image (SMD-4872's built file, a `FROM x \` in a RUN). The message cannot tell which it has, and says both remedies.
+  if (from < 0) return { namesBun: true, problem: `names oven/bun and begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it, so nothing is read as its last FROM for \`${NO_INSTALL_ENV}\` to stand under — write each FROM on one line with its image, not continued onto the next, and that line as the first under the last: ${BUN_FETCHES}. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  if (lines[from].endsWith("\\")) return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM, line ${from + 1} (\`${shownLine(lines[from])}\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own. If that line is a FROM, write it on one line with its image, not continued onto the next, and \`${NO_INSTALL_ENV}\` as the first line under it: ${BUN_FETCHES}. If it is a line of another instruction (a heredoc's body, a continued RUN), it is taken for a FROM: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
+  if (under !== NO_INSTALL_ENV)
+    return { namesBun: true, problem: `names oven/bun, and its last line that begins FROM is line ${from + 1} (\`${shownLine(lines[from])}\`), under which the first line is ${under === undefined ? "none" : `\`${shownLine(under)}\``}, not \`${NO_INSTALL_ENV}\` — put that line there, as written and alone on its line, as server-portable/Dockerfile has it: ${BUN_FETCHES}. A line that begins FROM in a heredoc's body or a continued instruction is taken for one: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it` };
   const named = lines.filter((l) => isNoComment(l) && l.includes("BUN_OPTIONS")).length;
   if (named !== 1) return { namesBun: true, problem: `names BUN_OPTIONS on ${named} lines that are not comments, where the one under its last FROM is all that is read and a later one could replace it — leave that one line; a second flag for one image goes on its command, and one for every image into NO_INSTALL_ENV in ${SELF}` };
   return { namesBun: true, problem: null };
@@ -13032,6 +13341,30 @@ function bunComposeProblems(text: string, doc: unknown): { stock: string[]; prob
   }
   if (stock.length && lines.some((l) => /^environment:\s*!/.test(l))) problems.push("has a line `environment: !…`, a YAML tag, beside a service on the oven/bun image: compose obeys the tag (`!reset` empties the mapping under it) and the parser here drops it, so what is left of that environment cannot be read — set the entries without a tag");
   return { stock, problems };
+}
+/** What check 60 reads under a root, and what is wrong there. The files, in name order, are those git tracks there or would track (an untracked file it does not ignore), so a new one is read before its `git add` (SMD-4887). Each is taken by its name, for a compose file where COMPOSE_FILE takes it (an overlay, compose.<name>.yaml, too) and for a Dockerfile where isBunDockerfileName does. A name that is both (compose.Dockerfile.yaml) is a Dockerfile's where the file begins as one and a compose file's otherwise: taken for a Dockerfile alone, as it was, a compose file so named began as none and was read as nothing; taken for a compose file alone, a Dockerfile so named that holds the setting would fail as YAML. A name that is no regular file on disk, or a link that leads to none, is passed over: a tracked file deleted, a directory, a nested repository. (A link that loops, and a file that cannot be read, stop the checker, here as in the checks before this one.) The tree and the probe's scratch repository are both read through here, so what the probe holds is what the tree gets. */
+function bunContainersRead(root: string, env: Record<string, string | undefined> = process.env): { read: [rel: string, kind: "dockerfile" | "compose"][]; onBun: string[]; stock: string[]; problems: [rel: string, problem: string][] } {
+  const names = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, env, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean).sort();
+  const read: [string, "dockerfile" | "compose"][] = [], onBun: string[] = [], stock: string[] = [], problems: [string, string][] = [];
+  for (const rel of names) {
+    const asCompose = COMPOSE_FILE.test(posix.basename(rel)), asDockerfile = isBunDockerfileName(rel);
+    if ((!asCompose && !asDockerfile) || !statSync(join(root, rel), { throwIfNoEntry: false })?.isFile()) continue;
+    const t = readFileSync(join(root, rel), "utf8");
+    const kind = asDockerfile && (!asCompose || beginsAsDockerfile(dockerfileLines(t))) ? "dockerfile" : "compose";
+    read.push([rel, kind]);
+    if (kind === "dockerfile") {
+      const got = bunDockerfileProblem(t);
+      if (got.namesBun) onBun.push(rel);
+      if (got.problem) problems.push([rel, `${got.problem} (check 60, SMD-4872)`]);
+      continue;
+    }
+    let doc: unknown;
+    try { doc = Bun.YAML.parse(t); } catch (e) { problems.push([rel, `does not parse, so check 60 cannot read its services' images and environments: ${(e as Error).message.split("\n")[0]} (SMD-4872)`]); continue; }
+    const got = bunComposeProblems(t, doc);
+    stock.push(...got.stock.map((name) => `${rel}: ${name}`));
+    for (const said of got.problems) problems.push([rel, `${said} (check 60, SMD-4872)`]);
+  }
+  return { read, onBun, stock, problems };
 }
 function checkContainerBunInstall() {
   if (typeof Bun === "undefined" || typeof Bun.YAML?.parse !== "function") {
@@ -13055,7 +13388,11 @@ function checkContainerBunInstall() {
     ["Bun's in an earlier stage, the last built on it by its number: asked too", "FROM oven/bun:1\nRUN true\nFROM 0\nCMD [\"bun\"]\n", true, `${FIRST} \`CMD ["bun"]\``],
     ["Bun's named by an ARG's default alone, the ARG in lower case", `arg BASE=oven/bun:1\nFROM \${BASE}\nCMD ["bun"]\n`, true, FIRST],
     ["the line with a U+FEFF after it, which Docker keeps in the value: a character outside printable ASCII is shown by its number, in the FROM line too", `FROM oven/bun:1 AS caf\u00E9\n${NO_INSTALL_ENV}\uFEFF\n`, true, `line 1 (\`FROM oven/bun:1 AS caf\\u00e9\`), ${FIRST} \`${NO_INSTALL_ENV}\\ufeff\``],
-    ["…in a file with no FROM at all", "ARG BASE=oven/bun:1\n", true, `${FIRST} none`],
+    ["…in a file with no FROM at all, which is told that none is read", "ARG BASE=oven/bun:1\n", true, "begins with ARG, as a Dockerfile does, and has no line that is a FROM with its image beside it"],
+    ["…and in one whose FROM is continued onto the next line, which builds and holds the setting: told the same, where it is told to write the FROM on one line", `ARG V=1\nFROM\\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "write each FROM on one line with its image, not continued onto the next"],
+    ["…continued with a space before the backslash, which builds too and is read as the last FROM: told that the FROM's line ends in a backslash, not to put the ENV line between it and its image", `ARG V=1\nFROM \\\n  oven/bun:\${V}\n${NO_INSTALL_ENV}\n`, true, "line 2 (`FROM \\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own"],
+    ["…and so where the continued FROM carries a flag, is the file's first line, and has its backslash hard against the image", `FROM --platform=$BUILDPLATFORM oven/bun:1\\\n  AS x\n${NO_INSTALL_ENV}\n`, true, "If that line is a FROM, write it on one line with its image, not continued onto the next"],
+    ["…and where the line that ends in a backslash is a continued RUN's, the line right under it and swallowed with it (SMD-4872's built file, whose image had no setting): it fails with the line there, and is told to word the line otherwise", `FROM oven/bun:1\nRUN echo \\\nFROM x \\\n${NO_INSTALL_ENV}\nCMD ["bun"]\n`, true, "line 3 (`FROM x \\`), ends in a backslash, and the line under such a line is not taken for an instruction of its own. If that line is a FROM, write it on one line with its image, not continued onto the next, and `ENV BUN_OPTIONS=--no-install` as the first line under it: " + BUN_FETCHES + ". If it is a line of another instruction (a heredoc's body, a continued RUN), it is taken for a FROM: word it otherwise. A file that is no Dockerfile is taken for one by its name where it begins with ARG or FROM: rename it"],
     ["a script named for Dockerfiles that quotes an image begins as none, and is none", `#!/usr/bin/env bun\n// reads each FROM\nconst image = "oven/bun:1";\nFROM x\n`, false, null],
     ["an image that is not Bun's, a longer name that begins as Bun's, and Bun's in a comment alone", "# once FROM oven/bun:1\nFROM docker.io/library/alpine:3 AS a\nFROM example/oven/bunny:1 AS b\nFROM example/oven/bun-x:1\n", false, null],
   ];
@@ -13084,29 +13421,48 @@ function checkContainerBunInstall() {
   const wrongComposes = composes.map(([why, yaml, stock, says]) => { let doc: unknown; try { doc = Bun.YAML.parse(yaml); } catch (e) { doc = `unparsed: ${(e as Error).message}`; } return { why, stock, says, got: bunComposeProblems(yaml, doc) }; })
     .filter((c) => JSON.stringify(c.got.stock) !== JSON.stringify(c.stock) || c.got.problems.length !== c.says.length || c.says.some((s, i) => !c.got.problems[i].includes(s))).map((c) => `${c.why} (read ${JSON.stringify(c.got)})`);
   if (wrongComposes.length) fail(SELF, `check 60 no longer reads its compose probes as written: ${JSON.stringify(wrongComposes)} — each case's why says what it holds (SMD-4872)`);
-  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean);
-  const text = (rel: string) => (statSync(join(ROOT, rel), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(ROOT, rel), "utf8") : null);
-  const onBun: string[] = [], stock: string[] = [];
-  for (const rel of tracked) {
-    const isDockerfile = isBunDockerfileName(rel);
-    if (!isDockerfile && !COMPOSE_FILE.test(posix.basename(rel))) continue;
-    const t = text(rel);
-    if (t === null) continue;
-    if (isDockerfile) {
-      const read = bunDockerfileProblem(t);
-      if (read.namesBun) onBun.push(rel);
-      if (read.problem) fail(rel, `${read.problem} (check 60, SMD-4872)`);
-      continue;
+  // A scratch repository, read through the function the tree is read through (SMD-4887). In it: files git tracks (kept/, and out/forced.Dockerfile though it is ignored) and files it would track (new/) are read, an ignored one (the rest of out/) is not; an overlay's name is a compose file's; of two names that are both a compose file's and a Dockerfile's, the compose file is read as one and the Dockerfile as the other; a compose file that does not parse is reported; a name with a quote in it is read whole; a tracked file deleted and a link to a directory are passed over, and a link to a file is read. Every file but three lacks the setting or does not parse, so "fails" beside a name says the file was read and judged, not listed alone.
+  // The repository gets no variable of git's from this process: GIT_DIR and GIT_INDEX_FILE, which a hook sets, would turn its `add` on the caller's index. In their place it is given a configuration of its own, empty, and an ignore file of its own (by GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT, which git reads from 2.32 and 2.31 on; an older git reads the caller's ~/.gitconfig here), and a template directory of its own, so that no hooks and no ignore file come to it from the caller's; and it is kept from the system's configuration (GIT_CONFIG_NOSYSTEM). HOME and XDG_CONFIG_HOME stay the caller's, since a `git` on the path may be a shim that finds the real one through them. That three variables are kept out is held in any environment: a GIT_DIR, a GIT_INDEX_FILE and a GIT_QUARANTINE_PATH (one that `git rev-parse --local-env-vars` does not name) are planted in this process's own environment for as long as the probe runs, each pointing inside the scratch directory, so a command that got them, by a filter that lets one through or by not being given the filtered environment at all, fails there and reaches no index but a planted one. That any other variable of git's is kept out is held only where the caller has set it. After the probe the three are as the caller had them; what the checker's later commands need of that, the tree's own listing here, is that the planted GIT_DIR is gone.
+  const PLANTED = ["GIT_DIR", "GIT_INDEX_FILE", "GIT_QUARANTINE_PATH"];
+  const callers = PLANTED.map((k) => process.env[k]);
+  let scratch: string | null = null;
+  try {
+    scratch = mkdtempSync(join(tmpdir(), "ob1-check60-"));
+    const repo = join(scratch, "repo"), config = join(scratch, "gitconfig"), ignore = join(scratch, "ignore"), template = join(scratch, "template");
+    const GOOD_D = `FROM oven/bun:1\n${NO_INSTALL_ENV}\n`, BAD_D = `FROM oven/bun:1\nCMD ["bun"]\n`, GOOD_C = `services:\n  a:\n    ${STOCK}\n    ${ENTRY}`, BAD_C = `services:\n  a:\n    ${STOCK}\n`;
+    const files: [string, string][] = [[".gitignore", "out/\n"], ["kept/Dockerfile", GOOD_D], ["kept/compose.yaml", GOOD_C], ["kept/compose.extra.yaml", BAD_C], ["kept/docker-compose.yml", BAD_C], ["kept/compose.Dockerfile.yaml", BAD_C], ["kept/docker-compose.Dockerfile.yml", GOOD_D], ["kept/notes.yaml", BAD_C], ["kept/gone.Dockerfile", BAD_D],
+      ["new/x.Dockerfile", BAD_D], ['new/say "x".Dockerfile', BAD_D], ["new/compose.late.yaml", BAD_C], ["new/compose.broken.yaml", "services: [\n"], ["out/Dockerfile", BAD_D], ["out/compose.yaml", BAD_C], ["out/forced.Dockerfile", BAD_D]];
+    for (const [rel, body] of files) {
+      mkdirSync(dirname(join(repo, rel)), { recursive: true });
+      writeFileSync(join(repo, rel), body);
     }
-    let doc: unknown;
-    try { doc = Bun.YAML.parse(t); } catch (e) { fail(rel, `does not parse, so check 60 cannot read its services' images and environments: ${(e as Error).message.split("\n")[0]} (SMD-4872)`); continue; }
-    const read = bunComposeProblems(t, doc);
-    stock.push(...read.stock.map((s) => `${rel}: ${s}`));
-    for (const p of read.problems) fail(rel, `${p} (check 60, SMD-4872)`);
+    symlinkSync("../kept", join(repo, "new/dir.Dockerfile"));
+    symlinkSync("../out/Dockerfile", join(repo, "new/link.Dockerfile"));
+    mkdirSync(template);
+    writeFileSync(config, "");
+    writeFileSync(ignore, "");
+    for (const k of PLANTED) process.env[k] = join(scratch, `planted-${k}`);
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: ignore };
+    for (const args of [["init", "-q", `--template=${template}`], ["add", "--", ".gitignore", "kept"], ["add", "-f", "--", "out/forced.Dockerfile"]]) execFileSync("git", args, { cwd: repo, env, stdio: ["ignore", "ignore", "pipe"] });
+    if (!existsSync(join(repo, ".git/index"))) throw new Error("the scratch repository's index is not where it was made: its `git add` wrote none there, as it would with a GIT_INDEX_FILE that reached it, or with a `git` on the path that is not git");
+    rmSync(join(repo, "kept/gone.Dockerfile"));
+    const got = bunContainersRead(repo, env);
+    const failing = new Set(got.problems.map(([rel]) => rel));
+    const read = got.read.map(([rel, kind]) => `${rel}: ${kind}${failing.has(rel) ? ", fails" : ""}`);
+    const want = ["kept/Dockerfile: dockerfile", "kept/compose.Dockerfile.yaml: compose, fails", "kept/compose.extra.yaml: compose, fails", "kept/compose.yaml: compose", "kept/docker-compose.Dockerfile.yml: dockerfile", "kept/docker-compose.yml: compose, fails", "new/compose.broken.yaml: compose, fails", "new/compose.late.yaml: compose, fails", "new/link.Dockerfile: dockerfile, fails", 'new/say "x".Dockerfile: dockerfile, fails', "new/x.Dockerfile: dockerfile, fails", "out/forced.Dockerfile: dockerfile, fails"];
+    if (JSON.stringify(read) !== JSON.stringify(want)) fail(SELF, `check 60 no longer reads a scratch repository's files as written: it read ${JSON.stringify(read)}, not ${JSON.stringify(want)} — there kept/ is tracked, and out/forced.Dockerfile though ignored; new/ is not tracked yet; the rest of out/ is ignored; kept/gone.Dockerfile is deleted; new/dir.Dockerfile links to a directory and new/link.Dockerfile to a file; kept/compose.Dockerfile.yaml is a compose file, and kept/docker-compose.Dockerfile.yml a Dockerfile that holds the setting; new/compose.broken.yaml does not parse; kept/notes.yaml is no compose file by its name; and each other file but kept/Dockerfile and kept/compose.yaml lacks the setting (SMD-4887)`);
+  } catch (e) {
+    const said = String((e as { stderr?: unknown }).stderr ?? "").trim().split("\n")[0];
+    fail(SELF, `check 60 could not read a scratch repository's files — ${(e as Error).message.split("\n")[0]}${said ? ` (${said})` : ""} — so nothing holds which files it reads (SMD-4887)`);
+  } finally {
+    PLANTED.forEach((k, i) => { if (callers[i] === undefined) delete process.env[k]; else process.env[k] = callers[i]; });
+    if (scratch !== null) rmSync(scratch, { recursive: true, force: true });
   }
+  const tree = bunContainersRead(ROOT);
+  for (const [rel, problem] of tree.problems) fail(rel, problem);
   // The server's and the migrator's images and the stack's forwarder: were one not read as Bun's, the reading is broken, not the tree clean.
-  for (const known of ["server-portable/Dockerfile", "db/Dockerfile"]) if (!onBun.includes(known)) fail(SELF, `check 60 does not read ${known} as naming oven/bun — the reading is broken, not the tree clean`);
-  if (!stock.includes("deploy/compose.yaml: forwarder")) fail(SELF, "check 60 does not read deploy/compose.yaml's forwarder as running the oven/bun image — the reading is broken, not the tree clean");
+  for (const known of ["server-portable/Dockerfile", "db/Dockerfile"]) if (!tree.onBun.includes(known)) fail(SELF, `check 60 does not read ${known} as naming oven/bun — the reading is broken, not the tree clean`);
+  if (!tree.stock.includes("deploy/compose.yaml: forwarder")) fail(SELF, "check 60 does not read deploy/compose.yaml's forwarder as running the oven/bun image — the reading is broken, not the tree clean");
 }
 checkContainerBunInstall();
 
@@ -14353,6 +14709,145 @@ function checkSetChanges() {
   for (const [, name, detail] of setChangeProblems(files)) fail(`db/migrations/${name}`, `${detail} (check 39, SMD-3160)`);
 }
 checkSetChanges();
+
+// ── 61: a migration after 161 names no retired --baseline (SMD-4737) ──
+//
+// SMD-3325 retired `migrate.ts --baseline`, which recorded every migration as
+// applied without running one; the migrator refuses it by name. Most
+// migrations open with a guard that refuses where the ledger records a file
+// whose objects the schema lacks, naming what the file needs, and
+// test-upgrade holds that refusal for each guarded one from 110 on, so the
+// guard stays. Its hint, pasted from file to file, asked "adopted with
+// --baseline?" through 161; a new one names --reapply alone. So a migration
+// numbered after 161 names the flag nowhere, a comment included: no new file
+// has a reason to. The files through 161 are hashed and stay as they are.
+const BASELINE_LAST = 161;
+const RETIRED_BASELINE = "--baseline";
+/** Each migration numbered after `after` (BASELINE_LAST unless a self-check asks) that names the retired flag, with the first line that does. */
+function retiredBaselineProblems(files: { name: string; text: string }[], after = BASELINE_LAST): [string, number][] {
+  const out: [string, number][] = [];
+  for (const { name, text } of files) {
+    const num = /^(\d+)_/.exec(name);
+    if (!num || Number(num[1]) <= after) continue;
+    const at = text.split("\n").findIndex((l) => l.includes(RETIRED_BASELINE));
+    if (at >= 0) out.push([name, at + 1]);
+  }
+  return out;
+}
+function checkRetiredBaseline() {
+  const OLD_HINT = "HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',\n";
+  const NEW_HINT = OLD_HINT.replace(" (adopted with --baseline?)", "");
+  // [why, name, text, the line reported, or none]
+  const probes: [string, string, string, number[]][] = [
+    ["the old hint, after the last file that may carry it", "162_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the old hint deep in the file, as a guard's sits", "162_x.sql", `${"SELECT 1;\n".repeat(200)}${OLD_HINT}`, [201]],
+    ["the hint naming --reapply alone", "162_x.sql", `-- x\n${NEW_HINT}`, []],
+    ["the word baseline in its plain sense", "162_x.sql", "-- against the baseline count\nSELECT 1;\n", []],
+    ["the flag in a comment only", "162_x.sql", "-- unlike `migrate.ts --baseline`, this\nSELECT 1;\n", [1]],
+    ["the old hint well after the last file that may carry it", "200_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the flag on two lines, the first reported", "162_x.sql", `-- --baseline, once\n${OLD_HINT}`, [1]],
+    ["the old hint in the last file that may carry it", "161_x.sql", OLD_HINT, []],
+  ];
+  const wrong = probes.filter(([, name, text, lines]) => JSON.stringify(retiredBaselineProblems([{ name, text }]).map(([, l]) => l)) !== JSON.stringify(lines)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 61 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4737)`);
+  // Every file is read, not just the first that names the flag.
+  const both = retiredBaselineProblems([{ name: "162_a.sql", text: OLD_HINT }, { name: "163_b.sql", text: OLD_HINT }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["162_a.sql", "163_b.sql"])) fail(SELF, `check 61 no longer reports each of two files that name the flag (reported ${JSON.stringify(both)}) (SMD-4737)`);
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
+  // The last file that may carry the hint does, read through the check's own reader one number lower: were it not found, the reading is broken, not the tree clean.
+  if (!retiredBaselineProblems(files, BASELINE_LAST - 1).some(([name]) => name.startsWith(`${BASELINE_LAST}_`))) fail(SELF, `check 61 does not find ${RETIRED_BASELINE} in migration ${BASELINE_LAST}, the last file whose guard's hint names it — the reading is broken, not the tree clean (SMD-4737)`);
+  for (const [name, line] of retiredBaselineProblems(files)) {
+    fail(`db/migrations/${name}:${line}`, `names ${RETIRED_BASELINE}, which migrate.ts refuses since SMD-3325; a migration after ${BASELINE_LAST} names it nowhere — a guard's hint names --reapply alone (db/README.md §4; check 61, SMD-4737)`);
+  }
+}
+checkRetiredBaseline();
+
+// ── 62: the claim rule's core is one text, its reference covers every code (SMD-5061) ──
+//
+// The claim rule (SMD-3596) lived in full in CLAUDE.md and AGENTS.md, about
+// 3,800 words each, kept in step by hand. Each now carries the same short
+// core, and docs/work-claims.md the rest, a section for each reply code a
+// session can meet. So the two cores are one text, and a code a claim tool
+// gains has a section before it ships.
+const CLAIM_CORE_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
+const CLAIM_CORE_HEADING = "### Claim your work\n";
+const CLAIMS_REFERENCE = "docs/work-claims.md";
+const CLAIMS_CORE_TS = "server-portable/core/claims.ts";
+/**
+ * The "Claim your work" section of an agent file: its heading to the next heading of its level or above, or null when
+ * it has none. A `#` line inside a fenced block is no heading (review pass 1: a shell comment there ended the section,
+ * and the text after it went uncompared).
+ */
+function claimCore(text: string): string | null {
+  // The heading on a line of its own (review pass 2: an index search found it inside a `####` heading too).
+  const found = /^### Claim your work\n/m.exec(text);
+  if (!found) return null;
+  const lines = text.slice(found.index + CLAIM_CORE_HEADING.length).split("\n");
+  let fenced = false;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*(```|~~~)/.test(lines[i])) fenced = !fenced;
+    else if (!fenced && /^#{1,3} /.test(lines[i])) { end = i; break; }
+  }
+  return CLAIM_CORE_HEADING + lines.slice(0, end).join("\n");
+}
+/** A reply code: capitals, digits and underscores, as claims.ts's codes are. */
+const CLAIM_CODE = /"([A-Z][A-Z0-9_]+)"/g;
+/**
+ * The reply codes a claim tool can give: every code an exported `…Code` type in claims.ts names, on one line or
+ * several, and every code anywhere inside an `Outcome<…>` there (list_claims' has no type of its own) (review pass 1:
+ * a union over several lines, a digit, or a generic first argument went unread).
+ */
+function claimCodes(ts: string): string[] {
+  const codes = new Set<string>();
+  for (const m of ts.matchAll(/^export type \w+Code\s*=\s*([^;]+);/gm)) for (const c of m[1].matchAll(CLAIM_CODE)) codes.add(c[1]);
+  // Every code anywhere inside an `Outcome<…>`, its brackets balanced and an arrow's `=>` no close (review pass 3: a
+  // pattern for its arguments missed a code beside a type name, `Outcome<R, ClaimWorkCode | "NEW">`, and a first
+  // argument nested two deep).
+  for (const m of ts.matchAll(/\bOutcome</g)) {
+    let depth = 0;
+    let end = m.index + "Outcome".length;
+    for (; end < ts.length; end++) {
+      if (ts[end] === "<") depth++;
+      else if (ts[end] === ">" && ts[end - 1] !== "=" && --depth === 0) break;
+    }
+    for (const c of ts.slice(m.index, end).matchAll(CLAIM_CODE)) codes.add(c[1]);
+  }
+  return [...codes].sort();
+}
+/** The codes with no heading of their own in the reference: a heading line holding the code alone, in backticks. */
+function claimCodesUncovered(codes: string[], reference: string): string[] {
+  const headed = new Set([...reference.matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
+  return codes.filter((c) => !headed.has(c));
+}
+function checkClaimRule() {
+  // The readers, against probes: were one blind, the tree would pass for clean.
+  const ts = 'export type ACode = "X_ONE" | "X_TWO";\nexport type BCode = "X_TWO";\nexport async function f(): Promise<Outcome<R, "X_THREE">> {}\ntype NotACode = "X_FOUR";\n'
+    + 'export type CCode =\n  | "X_FIVE"\n  | "X_6";\nexport async function g(): Promise<Outcome<Page<Row>, "X_SEVEN">> {}\n'
+    + 'export async function h(): Promise<Outcome<Page<Row<X>>, BCode | "X_EIGHT">> { const k = "X_NINE"; }\n';
+  const read = JSON.stringify(claimCodes(ts));
+  if (read !== JSON.stringify(["X_6", "X_EIGHT", "X_FIVE", "X_ONE", "X_SEVEN", "X_THREE", "X_TWO"])) fail(SELF, `check 62 no longer reads a claim tool's codes as written — one line or several, a digit, a generic first argument at any depth, a code beside a type name, and nothing past the Outcome's close (read ${read}) (SMD-5061)`);
+  const ref = "## Reply codes\n### `X_ONE`\ntext naming `X_TWO`\n### `X_THREE` and more\n### `X_6`\n";
+  if (JSON.stringify(claimCodesUncovered(["X_ONE", "X_TWO", "X_THREE", "X_6"], ref)) !== JSON.stringify(["X_TWO", "X_THREE"])) fail(SELF, `check 62 no longer finds a code with no heading of its own (SMD-5061)`);
+  const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
+  if (claimCore(doc) !== `${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore`) fail(SELF, `check 62 no longer cuts a "Claim your work" section at the next heading of its level, past a fenced block's # line (SMD-5061)`);
+  if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
+  const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
+  for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
+    if (!codes.includes(known)) fail(SELF, `check 62 does not read ${known} from ${CLAIMS_CORE_TS} — the reading is broken, not the tree clean (SMD-5061)`);
+  }
+  const cores = CLAIM_CORE_FILES.map((f) => [f, claimCore(readFileSync(join(ROOT, f), "utf8"))] as const);
+  for (const [f, core] of cores) if (core === null) fail(f, `has no "Claim your work" section (${CLAIM_CORE_HEADING.trim()}); the claim rule's core lives here (check 62, SMD-5061)`);
+  const [[firstFile, first], ...rest] = cores;
+  for (const [f, core] of rest) {
+    if (first !== null && core !== null && core !== first) fail(f, `its "Claim your work" section differs from ${firstFile}'s; the two carry the same core, word for word — change both (check 62, SMD-5061)`);
+  }
+  if (!existsSync(join(ROOT, CLAIMS_REFERENCE))) { fail(CLAIMS_REFERENCE, `is missing; the claim rule's core points every code and marker here (check 62, SMD-5061)`); return; }
+  for (const code of claimCodesUncovered(codes, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section for ${code}, a code ${CLAIMS_CORE_TS} gives a claim tool: add a heading "### \`${code}\`" under "Reply codes" saying what a session does on it (check 62, SMD-5061)`);
+  }
+}
+checkClaimRule();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

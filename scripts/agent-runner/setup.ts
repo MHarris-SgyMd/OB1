@@ -2,11 +2,11 @@
  * setup.ts — place and check the runner's identities (SMD-4089): the agent-kind brain key, the Linear key, the
  * Anthropic API key, the GitHub App's private key, and an optional GitHub read token for the dry run's lookups, each in
  * its own 0600 file under the runner's directory. Creating the accounts and minting the keys is the maintainer's, on
- * the brain host (CLAUDE.md, "Keys"); this tool only writes a minted secret into the right file, by the key's own
- * shape, without ever printing it, and verifies it through the runner's own owner-only read (dry-run.ts) — so a value
- * it accepts is one the runner will read. Rotation is the same two steps: install the new value, then verify. The
- * secret is read from the clipboard (pbpaste) or, with --stdin, from stdin; it never passes on the command line, and
- * no command here echoes it.
+ * the brain host (docs/work-claims.md, "Keys"); this tool only writes a minted secret into the right file, by the key's
+ * own shape, without ever printing it, and verifies it through the runner's own owner-only read (dry-run.ts) — so a
+ * value it accepts is one the runner will read. Rotation is the same two steps: install the new value, then verify.
+ * The secret is read from the clipboard (pbpaste) or, with --stdin, from stdin; it never passes on the command line,
+ * and no command here echoes it.
  *
  *   bun scripts/agent-runner/setup.ts dirs                       # make the directory (0700), idempotent
  *   bun scripts/agent-runner/setup.ts install linear            # copy the key to the clipboard first; this reads it

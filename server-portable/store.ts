@@ -128,10 +128,11 @@ export type ThoughtHybridMatch = {
  * form the store's types promise. They disagree: Bun.sql (the SQL store)
  * returns a Date, or the number ±Infinity for an infinite timestamp; JSON
  * carries a string in Postgres's own spelling —
- * `2026-09-14T16:27:09.123456+00:00`, or `infinity`; and `compat/supabase-sql`,
- * which hands back a finite Date as its `toISOString` string since FORK.md
- * change 73 (SMD-1544), gives the string form in JS's spelling. (PostgREST, the
- * JSON source this was first written for, left with its store in SMD-3152.)
+ * `2026-09-14T16:27:09.123456+00:00`, or `infinity`; and the SQL shim, which
+ * handed back a finite Date as its `toISOString` string from FORK.md change 73
+ * (SMD-1544) until it retired with SMD-3216, gave the string form in JS's
+ * spelling. (PostgREST, the JSON source this was first written for, left with
+ * its store in SMD-3152.)
  * Nothing else may format a timestamp: a `String()` on the Date
  * gave a locale string once, and a bare cast gave each caller its client's
  * shape (SMD-1040; FORK.md §52 has the history).
@@ -541,8 +542,13 @@ export const TEXT_PAGE = 1000;
  * `truncated` is whether more searches matched the window than were returned —
  * a log-sourced replay is bounded (two search calls per row), so the whole log
  * is never streamed; a window is the unit.
+ *
+ * `keys` says whose searches the page holds (SMD-5056): `every` key's for a key
+ * the registry classifies `operator`, by its agent id, or only the caller's
+ * `own` (the rows logged under its agent id) for any other. A brain before
+ * SMD-5056 sends no `keys`, and its page holds every key's.
  */
-export type LoggedSearchPage = { searches: LoggedSearchRow[]; truncated: boolean };
+export type LoggedSearchPage = { searches: LoggedSearchRow[]; truncated: boolean; keys: "every" | "own" };
 
 /**
  * One background-work pool's state (SMD-2131) — the counts the workers compute over
@@ -3032,8 +3038,11 @@ export interface ThoughtStore {
    * log-sourced cross-brain replay (SMD-2245). `since` bounds the window; `limit`
    * caps it (one extra row is read to set `truncated`). Empty when the log is off
    * or the window holds none. Telemetry only — no thought content, no keys.
+   * `caller` is the asking key's agent id: a key the registry classifies
+   * `operator` by it reads every key's searches, any other only those logged
+   * under it, and null reads none (SMD-5056).
    */
-  listLoggedSearches(opts: { since: string | null; limit: number }): Promise<LoggedSearchPage>;
+  listLoggedSearches(opts: { since: string | null; limit: number; caller: string | null }): Promise<LoggedSearchPage>;
 
   /**
    * The background-work pools' state (SMD-2131), one row per `work_type` over
@@ -3750,14 +3759,7 @@ export interface ThoughtStore {
 export type PluginSql = <R = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<R[]>;
 
 export type StoreEnv = {
-  /**
-   * Holding a postgres:// URL, the SQL store's connection string (see
-   * databaseUrl): compat/supabase-sql reads a Postgres URL from this name for
-   * every vendored server migrated onto it, so a box running one of those
-   * beside this server sets one variable, not two.
-   */
-  SUPABASE_URL?: string;
-  /** The SQL store's connection string. Read before SUPABASE_URL. */
+  /** The SQL store's connection string. */
   DATABASE_URL?: string;
   /** "sql", the only store, or unset. `postgrest` is refused by name (SMD-3152). */
   OB1_STORE?: string;
@@ -3773,37 +3775,24 @@ export function storeKind(env: StoreEnv): string {
   return (env.OB1_STORE ?? DEFAULT_STORE).toLowerCase();
 }
 
-/** A libpq-style connection string — what the SQL store dials. */
-export function isPostgresUrl(value: string | undefined): boolean {
-  return typeof value === "string" && /^postgres(ql)?:\/\//i.test(value.trim());
-}
-
 /**
- * The SQL store's connection string and which variable supplied it:
- * DATABASE_URL first; else SUPABASE_URL when it holds a postgres:// URL — the
- * spelling compat/supabase-sql takes, so a deployment of a shim-migrated
- * vendored server beside this one sets that name once and both read it. An
- * https:// SUPABASE_URL is never dialled as Postgres (missingDatabaseUrl says
- * so).
+ * The SQL store's connection string, DATABASE_URL; null when it is unset. A
+ * postgres:// SUPABASE_URL was read after it, the SQL shim's spelling, until
+ * the alias went with the shim (SMD-4739 part 2).
  */
-export function databaseUrl(env: StoreEnv): { url: string; from: "DATABASE_URL" | "SUPABASE_URL" } | null {
-  if (env.DATABASE_URL) return { url: env.DATABASE_URL, from: "DATABASE_URL" };
-  if (isPostgresUrl(env.SUPABASE_URL)) return { url: env.SUPABASE_URL!.trim(), from: "SUPABASE_URL" };
-  return null;
+export function databaseUrl(env: StoreEnv): string | null {
+  return env.DATABASE_URL || null;
 }
 
 /**
  * Why the SQL store with no connection string is refused — one message for
  * createStore's throw and preflight's DATABASE_URL check, so the two cannot
- * disagree about what to set. Says so when SUPABASE_URL holds a URL that is
- * not a connection string (an https:// one, the retired PostgREST store's
- * base URL), so the alias is not taken for set.
+ * disagree about what to set.
  */
 export function missingDatabaseUrl(env: StoreEnv): { problem: string; fix: string } {
   const selected = env.OB1_STORE === undefined ? "OB1_STORE is unset, which selects the SQL store" : `OB1_STORE=${env.OB1_STORE} selects the SQL store`;
-  const otherUrl = Boolean(env.SUPABASE_URL) && !isPostgresUrl(env.SUPABASE_URL);
   return {
-    problem: `${selected}, and DATABASE_URL is not set${otherUrl ? " — SUPABASE_URL holds a non-postgres:// URL, not a connection string" : ""}`,
+    problem: `${selected}, and DATABASE_URL is not set`,
     fix: "Set DATABASE_URL to the brain's postgres:// connection string.",
   };
 }
@@ -3889,7 +3878,7 @@ export async function createStore(env: StoreEnv): Promise<ThoughtStore> {
     }
     const { SqlStore } = await import("./store-sql.ts");
     // Plugins' SQL logs in as the plugin login role (SMD-2310), never as this connection's role.
-    return tracedStore(new SqlStore(conn.url, { pluginPassword: env.OB1_PLUGIN_DB_PASSWORD }));
+    return tracedStore(new SqlStore(conn, { pluginPassword: env.OB1_PLUGIN_DB_PASSWORD }));
   }
 
   if (kind === "postgrest") throw new Error(POSTGREST_RETIRED);

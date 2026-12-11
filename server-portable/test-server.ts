@@ -43,7 +43,6 @@ const { assert, report } = createAssert();
 // own "DATABASE_URL is not set" refusal inside a tool error.
 delete process.env.OB1_STORE;
 delete process.env.DATABASE_URL;
-delete process.env.SUPABASE_URL;
 process.env.OPENROUTER_API_KEY = "stub-openrouter";
 process.env.MCP_ACCESS_KEY = "test-key-xyz";
 
@@ -2979,7 +2978,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
 
 console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgrest is refused by name (SMD-1797, SMD-3152)");
 {
-  const { createStore, databaseUrl, DEFAULT_STORE, isPostgresUrl, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind } = await import("./store.ts");
+  const { createStore, databaseUrl, DEFAULT_STORE, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind } = await import("./store.ts");
   assert(DEFAULT_STORE === "sql" && storeKind({}) === "sql", "an empty env selects sql");
   assert(storeKind({ OB1_STORE: "PostgREST" }) === "postgrest", "the name is read case-insensitively");
 
@@ -2990,19 +2989,11 @@ console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgre
   assert(/OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(msg) && /Set DATABASE_URL to the brain's postgres:\/\/ connection string/.test(msg),
          `…and without DATABASE_URL is refused as the SQL store, with the fix (${msg.slice(0, 48)}…)`);
 
-  // An https:// SUPABASE_URL (the retired PostgREST store's base URL) is said
-  // not to be a connection string, and no other store is offered.
-  msg = await refusal({ SUPABASE_URL: "https://x.supabase.co" });
-  assert(/SUPABASE_URL holds a non-postgres:\/\/ URL, not a connection string/.test(msg) && !/OB1_STORE=postgrest/.test(msg),
-         "an https:// SUPABASE_URL is named as no connection string, and postgrest is not offered as the way out");
-  msg = await refusal({ SUPABASE_URL: "http://localhost:3000" });
-  assert(/non-postgres:\/\/ URL/.test(msg) && !/https:\/\/ URL/.test(msg), "…and a self-hosted http:// one is not called https");
-
-  // The PostgREST selection: refused by name, whatever SUPABASE_URL holds.
-  for (const url of ["https://x.supabase.co", "postgres://u:p@127.0.0.1:1/x"]) {
-    msg = await refusal({ OB1_STORE: "postgrest", SUPABASE_URL: url });
+  // The PostgREST selection: refused by name, a connection string set or not.
+  for (const env of [{}, { DATABASE_URL: "postgres://u:p@127.0.0.1:1/x" }]) {
+    msg = await refusal({ OB1_STORE: "postgrest", ...env });
     assert(msg === POSTGREST_RETIRED && /retired/.test(msg) && /SMD-3152/.test(msg) && /Unset OB1_STORE and set DATABASE_URL/.test(msg),
-           `OB1_STORE=postgrest is refused as retired, naming the fix, with SUPABASE_URL ${url.split(":")[0]}:// (${msg.slice(0, 60)}…)`);
+           `OB1_STORE=postgrest is refused as retired, naming the fix, ${"DATABASE_URL" in env ? "with" : "without"} DATABASE_URL (${msg.slice(0, 60)}…)`);
   }
   assert(maskUrl("postgres://u:hunter2@h:5432/x") === "postgres://***@h:5432/x" && maskUrl("https://x.supabase.co") === "https://x.supabase.co", "maskUrl blanks the credentials of a URL that has them and leaves one without alone");
   assert(maskUrl("postgres://u:p@ss@h/x") === "postgres://***@h/x" && maskUrl("postgres://u:p@[::1]:5432/x") === "postgres://***@[::1]:5432/x" && maskUrl("postgres://u:p@h") === "postgres://***@h",
@@ -3010,16 +3001,16 @@ console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgre
   assert(maskUrl("postgres://h/db?application_name=a@b") === "postgres://h/db?application_name=a@b" && maskUrl("postgres://u:p%40w@h/db?x=a@b") === "postgres://***@h/db?x=a@b",
          "…and an @ past the first slash is not taken for credentials, while real credentials before it still are");
 
-  // SUPABASE_URL holding a postgres:// URL IS the connection string — the SQL
-  // shim's spelling — read after DATABASE_URL.
-  assert(isPostgresUrl("postgres://u:p@h/db") && isPostgresUrl(" postgresql://h/db") && !isPostgresUrl("https://x.supabase.co") && !isPostgresUrl(undefined),
-         "isPostgresUrl: both schemes, trimmed; neither https nor unset");
-  assert(databaseUrl({ SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" })?.from === "SUPABASE_URL", "a postgres:// SUPABASE_URL is read as the connection string…");
-  assert(databaseUrl({ DATABASE_URL: "postgres://a/1", SUPABASE_URL: "postgres://b/2" })?.url === "postgres://a/1", "…after DATABASE_URL");
-  assert(databaseUrl({ SUPABASE_URL: "https://x.supabase.co" }) === null, "…and an https:// one is not a connection string");
-  const viaAlias = await createStore({ SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" });
-  assert(viaAlias.kind === "sql", "createStore builds the SQL store from it (Bun's client connects on first use; nothing is dialled here)");
-  await viaAlias.close();
+  // DATABASE_URL alone is the connection string. A postgres:// SUPABASE_URL, the SQL shim's spelling, is read no
+  // more (SMD-4739 part 2): alone, the SQL store is refused for want of DATABASE_URL.
+  assert(databaseUrl({ DATABASE_URL: "postgres://a/1" }) === "postgres://a/1" && databaseUrl({}) === null, "databaseUrl is DATABASE_URL, null when it is unset");
+  const alias: Record<string, string> = { SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" };
+  msg = await refusal(alias as Parameters<typeof createStore>[0]);
+  assert(/^OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set\. Set DATABASE_URL/.test(msg),
+         `a postgres:// SUPABASE_URL alone is no connection string: the SQL store is refused for want of DATABASE_URL (${msg.slice(0, 60)}…)`);
+  const viaUrl = await createStore({ DATABASE_URL: "postgres://u:p@127.0.0.1:1/x" });
+  assert(viaUrl.kind === "sql", "createStore builds the SQL store from DATABASE_URL (Bun's client connects on first use; nothing is dialled here)");
+  await viaUrl.close();
 
   // An unknown name is refused naming sql as the only store; an explicit sql selection is named as such.
   msg = await refusal({ OB1_STORE: "typo" });
@@ -3039,7 +3030,6 @@ console.log("\n[15] A server with OB1_STORE=postgrest refuses at its store's bui
   // (Until SMD-3152 this row held the "retired on Bun" notice the PostgREST
   // store earned here; the store is gone and the selection is a refusal.)
   process.env.OB1_STORE = "postgrest";
-  process.env.SUPABASE_URL = "https://stub.invalid";
   const freshSpecifier = "./root.ts?postgrest-refused"; // a variable, so tsc does not try to resolve the query string as a module
   const fresh = (await import(freshSpecifier)) as { initEnv: () => void; db: () => Promise<unknown> };
   const reasons: string[] = [];
@@ -3048,7 +3038,6 @@ console.log("\n[15] A server with OB1_STORE=postgrest refuses at its store's bui
     for (let i = 0; i < 2; i++) await fresh.db().then(() => reasons.push("built"), (e: Error) => reasons.push(e.message));
   } finally {
     delete process.env.OB1_STORE;
-    delete process.env.SUPABASE_URL;
   }
   const { POSTGREST_RETIRED } = await import("./store.ts");
   assert(reasons.length === 2 && reasons.every((r) => r === POSTGREST_RETIRED),
@@ -10228,6 +10217,39 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
     "permission denied for table subject_repo_settings", "connection refused"].map(say.setSubjectRepoHint);
   assert(/migrations 153 and 155/.test(hints[0]) && hints[1] === " — apply db/migrations/155_subject_key_links.sql" && /the structure group's grants/.test(hints[2]) && hints[3] === "",
     `set_subject_repo's hint names a brain before 153, one without 155, and a role without the grant (${hints.join(" | ")})`);
+}
+
+console.log("\n[36l] Whose logged searches a key reads, in the core and the words (SMD-5056): list_logged_searches passing the caller's agent id to the store, the page's keys as the store says; the registry away LOGGED_SEARCHES_UNATTRIBUTED (retryable, or not when an operator must act), reaching no store; a principal with none by design asking as no one; a since refused before the registry is asked; the status and the words");
+{
+  const { listLoggedSearches } = await import("./core/reads.ts");
+  const { SPECS } = await import("./core/schemas.ts");
+  const { REFUSAL_STATUS } = await import("./rest/routes.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const asked: Record<string, unknown>[] = [];
+  const core = (keys: "every" | "own") => ({ door: "test", store: async () => ({ listLoggedSearches: async (o: Record<string, unknown>) => { asked.push(o); return { searches: [], truncated: false, keys }; } }) });
+  const got = await listLoggedSearches(core("own") as never, { name: "agent-key", scope: "read", agentId: "a1" } as never, { since: "2026-12-01", limit: 5 } as never);
+  const op = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentId: "o1" } as never, { limit: 5 } as never);
+  assert(asked.length === 2 && asked[0].caller === "a1" && asked[0].limit === 5 && asked[0].since === "2026-12-01T00:00:00.000Z" && asked[1].caller === "o1" && asked[1].since === null
+      && got.ok && got.value.keys === "own" && op.ok && op.value.keys === "every" && JSON.parse(text(say.renderLoggedSearches(op))).keys === "every",
+    `the caller's agent id reaches the store as caller, and the page's keys come back as the store said (${JSON.stringify(asked)})`);
+  const before = asked.length;
+  const away = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "unreachable" } as never, { limit: 5 } as never);
+  const stuck = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "misconfigured" } as never, { limit: 5 } as never);
+  const badSince = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "unreachable" } as never, { since: "never", limit: 5 } as never);
+  assert(asked.length === before && !away.ok && away.refusal.code === "LOGGED_SEARCHES_UNATTRIBUTED" && away.refusal.retryable === true && away.refusal.cause === "registry_away"
+      && !stuck.ok && stuck.refusal.code === "LOGGED_SEARCHES_UNATTRIBUTED" && stuck.refusal.retryable === false && stuck.refusal.cause === "registry_misconfigured"
+      && !badSince.ok && badSince.refusal.code === "REFUSED_SINCE"
+      && /^Refused: whose logged searches a key reads is told by its agent id \(an operator's key every key's, any other its own\), which the agent registry did not give just now; retry shortly\.$/.test(text(say.renderLoggedSearches(away)))
+      && /until an operator acts \(the server's log says why\)\.$/.test(text(say.renderLoggedSearches(stuck)))
+      && REFUSAL_STATUS.LOGGED_SEARCHES_UNATTRIBUTED === 503,
+    `with the registry away nothing reaches the store: LOGGED_SEARCHES_UNATTRIBUTED, retryable or not, a 503, said; a since that is no time refused first (${!away.ok ? away.refusal.code : "?"}/${!stuck.ok ? String(stuck.refusal.retryable) : "?"}/${!badSince.ok ? badSince.refusal.code : "?"})`);
+  // A principal with none by design (a plugin hook's) asks as no one: the store reads it none of the others' searches.
+  const hook = await listLoggedSearches(core("own") as never, { name: "hook:x", scope: "read" } as never, { limit: 5 } as never);
+  assert(hook.ok && asked.length === before + 1 && asked[before].caller === null, `a principal with no agent id by design asks the store with a null caller (${JSON.stringify(asked[before])})`);
+  assert(/A key the operator classified `operator` lists every key's searches; any other key lists only its own\./.test(SPECS.list_logged_searches.description)
+      && /\{searches, truncated, keys\}/.test(SPECS.list_logged_searches.description) && /`keys` is `every` or `own`/.test(SPECS.list_logged_searches.description),
+    "the tool's description says whose searches a key lists, and names keys");
 }
 
 console.log("\n[37] plan_context in the core and the words (SMD-2684): the tickets its hits name, as the agenda takes keys, the first 100 and the rest counted; the knowledge gaps; the board in one agenda call, every flag on, under what is left of the deadline, and each way it is not read a gap, never a failure; the tools a key's scope may call; the reply's sections, a hit fenced and the value holding no thought's or board's words");

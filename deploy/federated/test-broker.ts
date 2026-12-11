@@ -11,13 +11,10 @@ import { spawn } from "node:child_process";
 import * as net from "node:net";
 import { normalisedBase as slotsBase } from "../../server-portable/slots.ts";
 import { hashKey, normalisedBase, parseRegistry, startBroker, type Broker, type Registry, type Snapshot } from "./broker.ts";
+import { createAssert, type BooleanAssert } from "../../db/test-support.ts";
 
-let pass = 0;
-let fail = 0;
-const ok = (cond: boolean, msg: string, detail?: unknown): void => {
-  if (cond) pass++;
-  else { fail++; console.error(`  ✗ ${msg}${detail === undefined ? "" : ` — ${JSON.stringify(detail)}`}`); }
-};
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 const section = (name: string) => console.log(`\n${name}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -2298,5 +2295,4 @@ await withBroker(registry(), async (b) => {
   await c.close();
 });
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+report();

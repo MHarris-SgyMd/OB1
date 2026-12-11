@@ -25,7 +25,7 @@ This is a first-class path, not a workaround. Some of the best contributions com
 | Category | What belongs here | Examples | Open or Curated? |
 | -------- | ----------------- | -------- | ---------------- |
 | `extensions/` | Progressive builds that replace SaaS tools with agent-powered infrastructure | Household Knowledge Base, Meal Planning, Professional CRM | **Curated** — discuss with maintainers first |
-| `primitives/` | Reusable concept guides referenced by multiple extensions | Row Level Security, Shared MCP Server | **Curated** — must be used by 2+ extensions |
+| `primitives/` | Reusable concept guides referenced by multiple extensions | Row Level Security, Remote MCP Connection | **Curated** — must be used by 2+ extensions |
 | `recipes/` | Step-by-step builds that add a new capability | Email import, ChatGPT import, daily digest, new capture workflows | Open |
 | `schemas/` | Database table extensions and metadata schemas | CRM contacts table, taste tracker, reading list schema | Open |
 | `integrations/` | Webhooks, capture sources and clients of the brain (a new surface on the brain is a plugin) | Discord bot, email handler, browser extension, calendar sync | Open |
@@ -125,7 +125,7 @@ psql "$DATABASE_URL" -f recipes/my-recipe/schema.sql
 
 **2. Run the server:**
 \```bash
-PORT=8787 SUPABASE_URL='postgres://…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
+PORT=8787 BRAIN_URL='https://<brain-host>/api' BRAIN_KEY='…' MCP_ACCESS_KEYS='…' bun --no-install recipes/my-recipe/index.ts
 \```
 ```
 
@@ -207,7 +207,7 @@ Every contribution needs a `metadata.json` file. Here's the template:
 
 **Additional structured dependency fields:**
 - `requires_skills` — array of skill slugs this contribution depends on (e.g., `["auto-capture"]`). Use this when the reusable behavior lives in `skills/<slug>/`
-- `requires_primitives` — array of primitive slugs this contribution depends on (e.g., `["rls", "shared-mcp"]`)
+- `requires_primitives` — array of primitive slugs this contribution depends on (e.g., `["rls", "remote-mcp"]`)
 - `connectors` — array of the external systems this contribution reads from or delivers to, as the vendor keys of [`docs/connector-registry.json`](docs/connector-registry.json) (e.g., `["gmail"]`, `["telegram", "google-calendar"]`). Leave it empty (as the templates ship it) or omit it for a contribution that touches no external system; a non-empty list means the contribution is classified in the registry (see "Connectors" below)
 
 **Extension-specific fields:**
@@ -218,7 +218,7 @@ Example for an extension:
 ```json
 {
   "name": "Meal Planning",
-  "description": "Recipes, weekly meal plans, and shared shopping lists with a dedicated shared MCP server.",
+  "description": "Recipes, weekly meal plans, and the shopping lists made from them.",
   "category": "extensions",
   "author": {
     "name": "Nate B. Jones",
@@ -230,9 +230,9 @@ Example for an extension:
     "services": [],
     "tools": ["Node.js 18+"]
   },
-  "requires_primitives": ["rls", "shared-mcp"],
+  "requires_primitives": ["rls", "remote-mcp"],
   "learning_order": 4,
-  "tags": ["meal-planning", "recipes", "shopping", "sharing", "rls"],
+  "tags": ["meal-planning", "recipes", "shopping", "rls"],
   "difficulty": "intermediate",
   "estimated_time": "1 hour",
   "created": "2026-03-12",
@@ -417,6 +417,6 @@ Every PR is checked against these rules. All must pass before human review.
 11. **LLM clarity review** — *(Planned for v2)* Automated check that instructions are clear and complete
 12. **Scope check** — All changes are within the contribution folder(s)
 13. **Internal links** — All relative links in READMEs resolve to existing files
-14. **Plugins and the vendored-server pattern** — New operations are a plugin (`plugins/<name>/`): its SQL runs as roles that hold nothing on the core, and check 31 guards its code (no core table or other schema in its SQL, no role or transaction change, no import past the SDK and its own files). Every vendored recipe and integration server still to port is one HTTP process that runs under `bun <file>` and is reached by URL; its tests import it (an entry in `integrations/test-auth.ts`'s `SERVERS` list — the suite refuses a shim-importing server it does not start). No `claude_desktop_config.json`, no stdio servers, no `Deno` (check 11). See [plugins/README.md](plugins/README.md) and [Run a Vendored Server](primitives/deploy-remote-mcp/)
+14. **Plugins and the vendored-server pattern** — New operations are a plugin (`plugins/<name>/`): its SQL runs as roles that hold nothing on the core, and check 31 guards its code (no core table or other schema in its SQL, no role or transaction change, no import past the SDK and its own files). Every vendored recipe and integration server still to port is one HTTP process that runs under `bun <file>` and is reached by URL; its tests import it (an entry in `integrations/test-auth.ts`'s `SERVERS` list — the suite refuses a server that authenticates through `_shared/auth.ts` and that it does not start). No `claude_desktop_config.json`, no stdio servers, no `Deno` (check 11). See [plugins/README.md](plugins/README.md) and [Run a Vendored Server](primitives/deploy-remote-mcp/)
 15. **Tool audit link** — Extensions and integrations must link to the [MCP Tool Audit & Optimization Guide](docs/05-tool-audit.md) in their README. This ensures users are aware of tool surface area management as they add capabilities
 16. **MCP tool annotations** — Read-only tools include `readOnlyHint: true`; write tools include `readOnlyHint: false`, `openWorldHint`, and `destructiveHint`

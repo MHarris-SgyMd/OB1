@@ -85,7 +85,7 @@ console.log("[1] The factory selects and validates");
 
   threw = "";
   try {
-    await createStore({ OB1_STORE: "postgrest", SUPABASE_URL: "https://x.invalid" });
+    await createStore({ OB1_STORE: "postgrest" });
   } catch (e) {
     threw = (e as Error).message;
   }
@@ -484,28 +484,51 @@ console.log("\n[5c] listThoughtIds — the id set, its digest and keyset paging 
   assert(zero.ids.length === 0 && zero.cursor === null, "limit 0 yields no ids and a null cursor (not undefined)");
 }
 
-console.log("\n[5d] listLoggedSearches — the search rows of query_log, windowed and bounded (SMD-2245)");
+console.log("\n[5d] listLoggedSearches — the search rows of query_log, windowed and bounded (SMD-2245); an operator's key reads every key's, any other only its own (SMD-5056)");
 {
   const raw = new SQL({ url: URL_, max: 1 });
   try {
     await raw`DELETE FROM query_log`; // isolate this section
-    await raw`INSERT INTO query_log (kind, tool, query, arm, match_count, threshold, recency_weight, filter, tier, logged_at) VALUES
-      ('search','search_thoughts_keyword','older query','keyword',25,NULL,NULL,'{}'::jsonb,'stable', now() - interval '2 hours'),
-      ('search','search_thoughts','newer query','hybrid',10,0.5,0.25,'{"type":"note"}'::jsonb,NULL, now() - interval '1 hour')`;
-    await raw`INSERT INTO query_log (kind, tool, target_id) VALUES ('action','fetch', gen_random_uuid())`; // an action row — excluded by kind='search'
-    const all = await store.listLoggedSearches({ since: null, limit: 100 });
-    assert(all.searches.length === 2 && !all.truncated, `two search rows — the action row is excluded (${all.searches.length})`);
+    // Three keys by their agent ids: one the registry classifies operator, two agents.
+    const idOf = async (label: string, kind: string) => String((await raw`SELECT (set_agent_kind(${label}, ${kind}))->>'agent_id' AS id`)[0].id);
+    const op = await idOf("op-5d", "operator");
+    const mine = await idOf("agent-5d-a", "agent");
+    const theirs = await idOf("agent-5d-b", "agent");
+    await raw`INSERT INTO query_log (kind, tool, agent_id, query, arm, match_count, threshold, recency_weight, filter, tier, logged_at) VALUES
+      ('search','search_thoughts_keyword',${mine}::uuid,'older query','keyword',25,NULL,NULL,'{}'::jsonb,'stable', now() - interval '2 hours'),
+      ('search','search_thoughts',${mine}::uuid,'newer query','hybrid',10,0.5,0.25,'{"type":"note"}'::jsonb,NULL, now() - interval '1 hour'),
+      ('search','search',${theirs}::uuid,'their query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '30 minutes'),
+      ('search','search',${op}::uuid,'the operator query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '20 minutes'),
+      ('search','search',NULL,'an unattributed query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '10 minutes')`;
+    await raw`INSERT INTO query_log (kind, tool, agent_id, target_id) VALUES ('action','fetch', ${mine}::uuid, gen_random_uuid())`; // an action row — excluded by kind='search'
+    const all = await store.listLoggedSearches({ since: null, limit: 100, caller: mine });
+    assert(all.searches.length === 2 && !all.truncated && all.keys === "own", `an agent's key reads its own two search rows, keys own — the action row and the other keys' searches excluded (${all.searches.length}, ${all.keys})`);
     assert(all.searches[0].query === "newer query" && all.searches[0].arm === "hybrid", "most recent first");
     assert(all.searches[0].matchCount === 10 && all.searches[0].threshold === 0.5 && all.searches[0].recencyWeight === 0.25, "the search's arguments come back");
     assert(JSON.stringify(all.searches[0].filter) === JSON.stringify({ type: "note" }), "the filter is an object, not a string");
     assert(all.searches[1].query === "older query" && all.searches[1].tier === "stable", "the older row, with its tier");
     assert(all.searches.every((s) => s.loggedAt !== null && ISO_RE.test(s.loggedAt)), "loggedAt is ISO on each");
-    const one = await store.listLoggedSearches({ since: null, limit: 1 });
+    const one = await store.listLoggedSearches({ since: null, limit: 1, caller: mine });
     assert(one.searches.length === 1 && one.truncated === true && one.searches[0].query === "newer query", "limit 1 returns the newest and flags truncated");
-    const recent = await store.listLoggedSearches({ since: new Date(Date.now() - 90 * 60 * 1000).toISOString(), limit: 100 });
+    const recent = await store.listLoggedSearches({ since: new Date(Date.now() - 90 * 60 * 1000).toISOString(), limit: 100, caller: mine });
     assert(recent.searches.length === 1 && recent.searches[0].query === "newer query", "since excludes the two-hour-old row");
-    const emptySince = await store.listLoggedSearches({ since: "", limit: 100 });
+    const emptySince = await store.listLoggedSearches({ since: "", limit: 100, caller: mine });
     assert(emptySince.searches.length === 2, "an empty since is no window, not a ''::timestamptz cast error (review pass 2)");
+    // Whose (SMD-5056): the operator's key every key's, the unattributed row among them; the other agent its own; an
+    // agent id the registry does not hold and a null caller read none of the others'.
+    const every = await store.listLoggedSearches({ since: null, limit: 100, caller: op });
+    assert(every.keys === "every" && every.searches.map((s) => s.query).join("|") === "an unattributed query|the operator query|their query|newer query|older query",
+      `an operator's key reads every key's searches, the unattributed one included, keys every (${every.keys}: ${every.searches.map((s) => s.query).join("|")})`);
+    const other = await store.listLoggedSearches({ since: null, limit: 100, caller: theirs });
+    assert(other.keys === "own" && other.searches.map((s) => s.query).join("|") === "their query", `the other agent's key reads its one search (${other.searches.map((s) => s.query).join("|")})`);
+    const stranger = await store.listLoggedSearches({ since: null, limit: 100, caller: "00000000-0000-4000-8000-0000000005d0" });
+    const nobody = await store.listLoggedSearches({ since: null, limit: 100, caller: null });
+    assert(stranger.keys === "own" && stranger.searches.length === 0 && nobody.keys === "own" && nobody.searches.length === 0,
+      `an agent id the registry does not hold, and no caller, read none (${stranger.searches.length}, ${nobody.searches.length})`);
+    // The kind is read at the call: the operator's key reclassified agent reads only its own.
+    await raw`SELECT set_agent_kind('op-5d', 'agent')`;
+    const demoted = await store.listLoggedSearches({ since: null, limit: 100, caller: op });
+    assert(demoted.keys === "own" && demoted.searches.map((s) => s.query).join("|") === "the operator query", `a key reclassified agent reads only its own (${demoted.keys}: ${demoted.searches.length})`);
     await raw`DELETE FROM query_log`;
   } finally {
     await raw.close();

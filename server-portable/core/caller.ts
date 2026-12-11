@@ -30,7 +30,7 @@ export async function asked<T, E extends Error>(Refused: abstract new (...args: 
   }
 }
 
-type UnattributedCode = "CLAIM_UNATTRIBUTED" | "PRIORITY_UNATTRIBUTED" | "ITEM_UNATTRIBUTED" | "CLAIM_CAP_UNATTRIBUTED" | "RELEASE_HOLDER_UNATTRIBUTED" | "SUBJECT_REPO_UNATTRIBUTED" | "LISTEN_ORDER_UNATTRIBUTED";
+type UnattributedCode = "CLAIM_UNATTRIBUTED" | "PRIORITY_UNATTRIBUTED" | "ITEM_UNATTRIBUTED" | "CLAIM_CAP_UNATTRIBUTED" | "RELEASE_HOLDER_UNATTRIBUTED" | "SUBJECT_REPO_UNATTRIBUTED" | "LISTEN_ORDER_UNATTRIBUTED" | "LOGGED_SEARCHES_UNATTRIBUTED";
 /**
  * What a claim's refusal names beyond its cause: its id, whether a force was asked, and when the caller's own claim
  * had lapsed, if it had (SMD-3705). The other two name nothing more.
@@ -52,6 +52,7 @@ export function unattributedAs(code: "CLAIM_CAP_UNATTRIBUTED", principal: Princi
 export function unattributedAs(code: "RELEASE_HOLDER_UNATTRIBUTED", principal: Principal): Outcome<never, "RELEASE_HOLDER_UNATTRIBUTED"> | null;
 export function unattributedAs(code: "SUBJECT_REPO_UNATTRIBUTED", principal: Principal): Outcome<never, "SUBJECT_REPO_UNATTRIBUTED"> | null;
 export function unattributedAs(code: "LISTEN_ORDER_UNATTRIBUTED", principal: Principal): Outcome<never, "LISTEN_ORDER_UNATTRIBUTED"> | null;
+export function unattributedAs(code: "LOGGED_SEARCHES_UNATTRIBUTED", principal: Principal): Outcome<never, "LOGGED_SEARCHES_UNATTRIBUTED"> | null;
 export function unattributedAs<C extends Exclude<UnattributedCode, "CLAIM_UNATTRIBUTED">>(code: C, principal: Principal): Outcome<never, C> | null;
 export function unattributedAs(code: UnattributedCode, principal: Principal, facts?: ClaimFacts): Outcome<never, UnattributedCode> | null {
   if (principal.agentId !== undefined || principal.agentUnresolved === undefined) return null;

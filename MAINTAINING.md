@@ -271,13 +271,59 @@ dimension mismatch. Every suite now drops `thought_chunks` first, and
 ```
 
 runs them in CI's order on one shared database, test-live's shards and
-test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717). Use it
-before pushing. Beside them it runs the suites and self-checks of CI's jobs
+test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717).
+Beside them it runs the suites and self-checks of CI's jobs
 with no database (`DATABASE_URL` unset, as in CI) and every typecheck
 (SMD-3638), shared between two workers (`OB1_PARITY_FREE_WORKERS` sets 1 to 9,
 SMD-4440). Check 35 holds it to the workflow, both ways: a script a step
 runs, from the same directory, with the same flags and environment, or an
 excuse with its reason (SMD-2903).
+
+**Let a draft pull request's Brain Checks run the suites; run ci-parity to
+reproduce a failure, not before every push (SMD-5058).** A push with no pull
+request runs no CI: `brain-checks.yml` runs on a push to `main`, on a pull
+request and by hand. On a pull request, Brain Checks runs each row of
+ci-parity's unless the change cannot affect it (SMD-2435, below). Each job has
+a runner of its own with no other load, and the repo is public, so its minutes
+cost nothing. A local run holds a load average of about 14 on the
+maintainer's 18 cores, and under that load other sessions' timing rows can
+fail (SMD-4712). So:
+
+- **Before a work-in-progress push,** run the suites for the folders the change
+  touches, or nothing.
+- **Before asking for review or a merge,** push, open the pull request as a
+  draft, and read Brain Checks for the commit you pushed.
+- **Run `./db/ci-parity.sh` locally** to reproduce or debug a CI failure,
+  where a failing row can be rerun without a CI round trip, or before review
+  instead of a draft pull request, when you would rather not open one yet.
+- **Before a local run,** read the load (`uptime`) and wait until it is low:
+  other load slows the timing rows too. A run from a tree that has SMD-4712's
+  lock waits for another such run by itself (below), but one from a tree
+  older than the lock takes no lock and is waited for by nothing: look for it
+  with `pgrep -fl ci-parity.sh` (a waiting run shows there too, and a run as
+  many processes).
+
+**One run at a time on a machine (SMD-4712).** A run takes a lock, one per
+user, `~/.cache/ob1-ci-parity/lock`, before it starts anything, and gives it
+back when it ends, however it ends: a run under another account, or another
+`HOME`, has a lock of its own. `OB1_PARITY_LOCK_DIR` puts it elsewhere, as on
+a file system with no `flock` (a network home), where the run refuses rather
+than wait. A second session's run waits, naming the run
+it waits on (its pid, worktree and start), and says so again once a minute;
+waiting counts toward no row's limit, and a Ctrl-C while waiting leaves no
+lock behind. A holder killed with `kill -9` leaves no lock either (it is the
+kernel's), but its run goes on: the next run waits for that run to end, then
+says it took the lock over (bar an instant at the run's start, before the
+holder has written its run's pid). To stop such a run, `kill` its main pid,
+which the waiting line names. A TERM, INT, QUIT or HUP sent to the holder
+alone is passed on as a TERM to its run's main process, which stops its lanes
+as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
+and its summary says it ran unlocked. A lane run by hand
+(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest` or `--live`)
+takes no lock: run one on a quiet machine. The summary gives the load
+average at the start and the end: quote it in a flake report.
+Overlapping runs had pushed the load past 25 on 18 cores, and every such run
+failed a timing row that then passed alone.
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
@@ -584,22 +630,21 @@ Deliberate. Recorded so nobody assumes they were missed.
   machine (measured in change 99's fourth review pass; `OLLAMA_HOST=0.0.0.0`,
   which this bullet used to prescribe, put an unauthenticated model API on the
   LAN for nothing).
-- **The codemod-migrated files are not individually tested.** Most need live
-  credentials (Gmail, Slack). The shim itself is tested against
-  real Postgres, and CI checks every banner-carrying file still parses and that
-  the codemod round-trips byte-for-byte — but exercise the ones you actually run
-  before trusting them. The hand ports — `recipes/thought-enrichment`'s three
-  scripts (SMD-2139), `recipes/brain-backup`'s and `recipes/lint-sweep`'s
-  (SMD-2144) — carried no banner and were driven as deployed by
-  `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
+- **No vendored file runs on the SQL shim any more.** The shim, its codemod
+  and its CI job retired with SMD-3216, once the last file it served, the
+  editorial-policy auditor, became a REST client (SMD-3320). The hand ports —
+  `recipes/thought-enrichment`'s three scripts (SMD-2139),
+  `recipes/brain-backup`'s and `recipes/lint-sweep`'s (SMD-2144) — were driven
+  as deployed by `db/test-live.ts`, until they moved to `db/`: `db/backup.ts`,
   `db/lint-sweep.ts` and `db/backfill-metadata.ts` (SMD-3318, [50], [26] and
   [51]), and the enrichment retired for the core's re-tag worker,
   `db/retag.ts` (SMD-2298, [29]).
 - **No file imports supabase-js at runtime any more.** The six servers that
   used resource embedding and nested `.or()` moved with SMD-1798; the
   dashboard's type-only import went with its Supabase sign-in (SMD-1801). Check
-  22 holds the tree there; `bun scripts/migrate-to-sql-shim.ts` triages a
-  file that imports it again.
+  22 holds the tree there. A file that imports it again becomes a client of
+  the brain's REST core through `rest-client/`, or a plugin (SMD-2310); the
+  SQL shim and its codemod retired with SMD-3216.
 - **`CLAUDE.md` and `AGENTS.md` disagree** — a duplicated worktrees block, then
   divergent content, and `AGENTS.md` mandates updating a private tracker.
   [PR #274](https://github.com/NateBJones-Projects/OB1/pull/274) proposed the
