@@ -29,7 +29,7 @@ import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-revie
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, assembleNeighbours, normaliseNeighbourHop, NEIGHBOUR_RELATIONS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type NeighbourHop, type NeighbourRelation, type TicketNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -232,8 +232,6 @@ export function poolSizeFrom(raw: string | undefined, fallback = DEFAULT_PG_POOL
 /** Connections in each plugin's own pool (SMD-2310): its handlers' transactions queue past two. */
 const PLUGIN_POOL_SIZE = 2;
 
-/** The most links one hop of ticketNeighbours reads (SMD-4517): a page of 100 tickets at twenty links each, a cut said as `truncated`. */
-export const NEIGHBOUR_HOPS_READ = 2_000;
 
 /** The longest the read of an operator's orders may run (SMD-4493 PR 3a): a second, in an answer the MCP server's pass waits ten for. */
 export const LISTEN_ORDERS_READ_TIMEOUT_MS = 1_000;
@@ -1255,54 +1253,68 @@ export class SqlStore implements ThoughtStore {
     return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
   }
 
-  async ticketNeighbours(keys: string[], opts: { limit: number; timeoutMs?: number }): Promise<TicketNeighbours> {
-    // SMD-4517: two reads of one hop each, the second only from the settled tickets the first reaches over relates_to
-    // or blocks, so the two-hop step costs nothing where no such ticket is linked. Under a deadline both run in one
-    // transaction, each statement held to it.
-    const asked = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
-    if (!asked.length || opts.limit < 1) return { neighbours: [], truncated: false };
-    const read = async (q: typeof this.sql): Promise<TicketNeighbours> => {
-      const first = await this.neighbourHops(q, asked, NEIGHBOUR_RELATIONS);
-      const middles = [...new Set(first.hops.filter((h) => h.settled && (NEIGHBOUR_TWO_HOP as readonly NeighbourRelation[]).includes(h.relation)).map((h) => h.other))];
-      const second = middles.length ? await this.neighbourHops(q, middles, NEIGHBOUR_TWO_HOP) : { hops: [], cut: false };
-      return assembleNeighbours(asked, first.hops, second.hops, opts.limit, first.cut || second.cut);
-    };
-    return opts.timeoutMs === undefined ? read(this.sql) : this.underCeiling(opts.timeoutMs, read);
-  }
-
-  /**
-   * One hop of ticketNeighbours (SMD-4517), threadPage's linked tickets for many tickets at once, duplicate_of
-   * included. A link 053 keeps on one of `keys`' own rows is turned to how its target stands to that ticket. Another
-   * ticket's row naming one of them is that ticket's relation as it stands, its child_of a child. Each row says whether
-   * the linked ticket is settled (122's ob1_node_settled), and only `relations` are kept. At most NEIGHBOUR_HOPS_READ
-   * rows; `cut` when more were found.
-   */
-  private async neighbourHops(q: typeof this.sql, keys: string[], relations: readonly NeighbourRelation[]): Promise<{ hops: NeighbourHop[]; cut: boolean }> {
-    const rows = await q`
-      WITH k AS (SELECT DISTINCT x AS key FROM unnest(${this.sql.array(keys, "TEXT")}::text[]) x),
-      own AS (
-        SELECT t.id, k.key AS src
-          FROM k JOIN thoughts t ON t.metadata ? 'issue' AND md5(t.metadata->>'issue')::uuid = md5(k.key)::uuid AND t.metadata->>'issue' = k.key),
-      l AS (
-        SELECT own.src, f.payload->>'target' AS other,
-               CASE f.payload->>'relation' WHEN 'child_of' THEN 'parent' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks'
-                                           WHEN 'duplicate_of' THEN 'duplicate' ELSE 'relates_to' END AS relation
-          FROM own JOIN thought_facets f ON f.thought_id = own.id
-         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear'
+  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number } = {}): Promise<ClaimedNeighbours> {
+    // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
+    // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in about 130 ms.
+    const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
+    if (!page.length) return { neighbours: [], claims: [] };
+    // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
+    // child_of makes its target the parent, duplicate_of the original), and how `a` stands to `b`.
+    const read = (q: typeof this.sql) => {
+      const fromRow = q`CASE r WHEN 'child_of' THEN 'parent' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' WHEN 'duplicate_of' THEN 'original' ELSE 'relates_to' END`;
+      const toRow = q`CASE r WHEN 'child_of' THEN 'child' WHEN 'duplicate_of' THEN 'duplicate' ELSE r END`;
+      return q`
+      WITH claimed AS MATERIALIZED (
+        SELECT DISTINCT issue AS key FROM work_claims WHERE released_at IS NULL AND issue ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
+      -- 053's live linear links touching a claimed ticket, at either end: a row's ticket \`a\`, its target \`b\`, the relation \`r\`.
+      raw1 AS MATERIALIZED (
+        SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
+          FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
            AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
-        UNION
-        SELECT k.key, t.metadata->>'issue',
-               CASE f.payload->>'relation' WHEN 'child_of' THEN 'child' WHEN 'duplicate_of' THEN 'duplicate' ELSE f.payload->>'relation' END
-          FROM k JOIN thought_facets f ON f.payload->>'target' = k.key JOIN thoughts t ON t.id = f.thought_id
-         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear'
-           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of') AND t.metadata ? 'issue')
-      SELECT src, other, relation, ob1_node_settled('linear', other) AS settled
-        FROM l
-       WHERE other ~ '^[A-Z][A-Z0-9]*-[0-9]+$' AND other <> src AND relation = ANY (${this.sql.array([...relations], "TEXT")}::text[])
-       ORDER BY src, other, relation
-       LIMIT ${NEIGHBOUR_HOPS_READ + 1}::int` as Record<string, unknown>[];
-    const hops = rows.slice(0, NEIGHBOUR_HOPS_READ).map(normaliseNeighbourHop).filter((h): h is NeighbourHop => h !== null);
-    return { hops, cut: rows.length > NEIGHBOUR_HOPS_READ };
+           AND (t.metadata->>'issue' = ANY (ARRAY(SELECT key FROM claimed)) OR f.payload->>'target' = ANY (ARRAY(SELECT key FROM claimed)))),
+      -- Each link both ways: \`y\` stands to \`x\` as \`rel\` says.
+      e1 AS (
+        SELECT a AS x, b AS y, ${fromRow} AS rel FROM raw1
+        UNION SELECT b, a, ${toRow} FROM raw1),
+      -- One hop: a claimed ticket \`c\` and how it stands to \`x\`.
+      h1 AS (SELECT e1.x, e1.y AS c, e1.rel FROM e1 JOIN claimed ON claimed.key = e1.y
+              WHERE e1.x <> e1.y AND e1.x ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
+      -- A ticket between: settled, reached over relates_to or blocks, linked to at most NEIGHBOUR_HUB_LINKS tickets.
+      cand AS (SELECT DISTINCT x AS m FROM h1 WHERE rel IN ('relates_to', 'blocks', 'blocked_by') AND ob1_node_settled('linear', x)),
+      raw2 AS MATERIALIZED (
+        SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
+          FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
+           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+           AND (t.metadata->>'issue' = ANY (ARRAY(SELECT m FROM cand)) OR f.payload->>'target' = ANY (ARRAY(SELECT m FROM cand)))),
+      e2 AS MATERIALIZED (
+        SELECT a AS x, b AS y, ${fromRow} AS rel FROM raw2
+        UNION SELECT b, a, ${toRow} FROM raw2),
+      mid AS (
+        SELECT cand.m FROM cand
+         WHERE (SELECT count(DISTINCT e2.y) FROM e2 WHERE e2.x = cand.m AND e2.y <> cand.m) <= ${NEIGHBOUR_HUB_LINKS}::int),
+      paths AS (
+        SELECT h1.x AS of, h1.c AS key, h1.rel AS relation, NULL::text AS via, NULL::text AS via_relation
+          FROM h1 WHERE h1.x = ANY (${this.sql.array(page, "TEXT")}::text[])
+        UNION ALL
+        -- Two hops: \`k\` on the page stands to the ticket between over relates_to or blocks, and the claimed one too.
+        SELECT mk.y, h1.c, h1.rel, mid.m, km.rel
+          FROM mid JOIN h1 ON h1.x = mid.m AND h1.rel IN ('relates_to', 'blocks', 'blocked_by')
+          JOIN e2 mk ON mk.x = mid.m AND mk.rel IN ('relates_to', 'blocks', 'blocked_by') AND mk.y = ANY (${this.sql.array(page, "TEXT")}::text[])
+          JOIN e2 km ON km.x = mk.y AND km.y = mid.m
+         WHERE mk.y <> h1.c)
+      SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p)) FROM paths p WHERE p.of <> p.key), '[]'::jsonb) AS paths,
+             COALESCE((SELECT jsonb_agg(ob1_work_claim_json(w, now()) ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
+                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
+    };
+    const [row] = opts.timeoutMs === undefined ? await read(this.sql) : await this.underCeiling(opts.timeoutMs, read);
+    const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === "string" ? JSON.parse(v) : []);
+    const paths = list(row?.paths).map((p) => normaliseClaimedNeighbour(p as Record<string, unknown>)).filter((p): p is ClaimedNeighbour => p !== null);
+    const neighbours = pickClaimedNeighbours(paths);
+    const named = new Set(neighbours.map((n) => n.key));
+    const claims = list(row?.claims).map((c) => normaliseWorkClaim(c, "ob1_work_claim_json")).filter((c) => named.has(c.issue));
+    return { neighbours, claims };
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {

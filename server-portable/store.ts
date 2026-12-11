@@ -999,62 +999,62 @@ export function normaliseThreadLink(r: Record<string, unknown>): ThreadLink | nu
   return relation === null || typeof r.other !== "string" ? null : { key: `ticket:${r.other}`, relation, total: Number(r.total) };
 }
 
-/** How a linked ticket stands to a ticket it neighbours (SMD-4517): a thread link's relations, and a duplicate's other end. */
-export type NeighbourRelation = ThreadLinkRelation | "duplicate";
-export const NEIGHBOUR_RELATIONS = [...THREAD_LINK_RELATIONS, "duplicate"] as const satisfies readonly NeighbourRelation[];
-/** The relations a two-hop neighbour is reached over, at each hop (SMD-4517, the maintainer's call): relates_to and blocks, either way. */
+/**
+ * How a linked ticket stands to another (SMD-4517): a thread link's relations, and a duplicate link's two ends — the
+ * `duplicate` (the ticket marked a duplicate) and the `original` it duplicates.
+ */
+export type NeighbourRelation = ThreadLinkRelation | "duplicate" | "original";
+export const NEIGHBOUR_RELATIONS = [...THREAD_LINK_RELATIONS, "duplicate", "original"] as const satisfies readonly NeighbourRelation[];
+/** The relations a two-hop path is made of, at each hop (SMD-4517, the maintainer's call): relates_to and blocks, either way. */
 export const NEIGHBOUR_TWO_HOP = ["relates_to", "blocks", "blocked_by"] as const satisfies readonly NeighbourRelation[];
 /**
- * A ticket linked to one asked (SMD-4517). At one hop `key` stands to `of` as `relation` says, and `via` is null. At
- * two, `via` is the settled ticket between: `via.relation` is how it stands to `of`, `relation` how `key` stands to it.
+ * The most tickets a settled ticket may link to and still join two others (SMD-4517, the maintainer's call, 2026-12-11):
+ * on the canary's board two hops through any settled ticket noted 55 of the agenda's top 100, every extra one through a
+ * hub (a Done epic of 65 or 91 links); at 20, 23, the measured case (a middle of 14) among them.
  */
-export type TicketNeighbour = { of: string; key: string; relation: NeighbourRelation; via: { key: string; relation: NeighbourRelation } | null };
-/** ticketNeighbours' answer: the neighbours, and whether more were found than it holds. */
-export type TicketNeighbours = { neighbours: TicketNeighbour[]; truncated: boolean };
-/** One link a ticketNeighbours read finds: `other` stands to `src` as `relation` says, and `settled` says whether `other` is Done, Canceled or a Duplicate. */
-export type NeighbourHop = { src: string; other: string; relation: NeighbourRelation; settled: boolean };
+export const NEIGHBOUR_HUB_LINKS = 20;
 /** A Linear ticket's key, as board-sync writes one. */
 export const TICKET_KEY_RE = /^[A-Z][A-Z0-9]*-[0-9]+$/;
+/**
+ * A claimed ticket near one asked (SMD-4517): `key` holds an unreleased claim. At one hop `key` stands to `of` as
+ * `relation` says, and `via` is null. At two, `via` is the settled ticket between: `via.relation` is how it stands to
+ * `of`, `relation` how `key` stands to it.
+ */
+export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRelation; via: { key: string; relation: NeighbourRelation } | null };
+/** claimedNeighbours' answer: the claimed tickets near the ones asked, and the unreleased claims they hold. */
+export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[] };
 
-/** A link row of ticketNeighbours' read → NeighbourHop, or null for a key or a relation the read does not make. */
-export function normaliseNeighbourHop(r: Record<string, unknown>): NeighbourHop | null {
-  const relation = (NEIGHBOUR_RELATIONS as readonly unknown[]).includes(r.relation) ? r.relation as NeighbourRelation : null;
-  const src = textOrNull(r.src), other = textOrNull(r.other);
-  if (relation === null || src === null || other === null || !TICKET_KEY_RE.test(src) || !TICKET_KEY_RE.test(other)) return null;
-  return { src, other, relation, settled: r.settled === true };
+/** A path row of claimedNeighbours' read → ClaimedNeighbour, or null for a key or a relation the read does not make. */
+export function normaliseClaimedNeighbour(r: Record<string, unknown>): ClaimedNeighbour | null {
+  const rel = (v: unknown) => ((NEIGHBOUR_RELATIONS as readonly unknown[]).includes(v) ? v as NeighbourRelation : null);
+  const key = (v: unknown) => (typeof v === "string" && TICKET_KEY_RE.test(v) ? v : null);
+  const of = key(r.of), claimed = key(r.key), relation = rel(r.relation);
+  if (of === null || claimed === null || relation === null || of === claimed) return null;
+  if (r.via == null && r.via_relation == null) return { of, key: claimed, relation, via: null };
+  const via = key(r.via), viaRelation = rel(r.via_relation);
+  if (via === null || viaRelation === null || via === of || via === claimed) return null;
+  return { of, key: claimed, relation, via: { key: via, relation: viaRelation } };
 }
 
 /**
- * ticketNeighbours' answer from its reads' rows (SMD-4517). `first` holds the asked tickets' links. `second` holds
- * the links of the settled tickets `first` reaches over NEIGHBOUR_TWO_HOP, which give two-hop neighbours over
- * NEIGHBOUR_TWO_HOP again. One row per asked ticket and neighbour: one hop ahead of two, then the first relation in
- * NEIGHBOUR_RELATIONS' order, then the ticket between that sorts first. Never the asked ticket itself. Ordered by the
- * asked ticket, the hops and the neighbour; at most `limit`, `truncated` when more were found or a read was `cut`.
+ * The claimed neighbours to say, from every path the read found (SMD-4517): one per asked ticket and claimed ticket —
+ * one hop ahead of two, then the first relation in NEIGHBOUR_RELATIONS' order, then the ticket between that sorts
+ * first — ordered by the asked ticket, the hops and the claimed ticket.
  */
-export function assembleNeighbours(asked: readonly string[], first: readonly NeighbourHop[], second: readonly NeighbourHop[], limit: number, cut: boolean): TicketNeighbours {
-  const askedSet = new Set(asked);
-  const twoHop = new Set<NeighbourRelation>(NEIGHBOUR_TWO_HOP);
+export function pickClaimedNeighbours(paths: readonly ClaimedNeighbour[]): ClaimedNeighbour[] {
   const rank = (r: NeighbourRelation) => NEIGHBOUR_RELATIONS.indexOf(r);
-  const better = (a: TicketNeighbour, b: TicketNeighbour) =>
+  const better = (a: ClaimedNeighbour, b: ClaimedNeighbour) =>
     (a.via === null) !== (b.via === null) ? a.via === null
       : rank(a.relation) !== rank(b.relation) ? rank(a.relation) < rank(b.relation)
         : (a.via?.key ?? "") < (b.via?.key ?? "");
-  const best = new Map<string, TicketNeighbour>();
-  const consider = (n: TicketNeighbour) => {
-    if (n.key === n.of) return;
-    const at = `${n.of}\u0000${n.key}`, had = best.get(at);
-    if (had === undefined || better(n, had)) best.set(at, n);
-  };
-  for (const h of first) if (askedSet.has(h.src)) consider({ of: h.src, key: h.other, relation: h.relation, via: null });
-  const from = new Map<string, NeighbourHop[]>();
-  for (const s of second) if (twoHop.has(s.relation)) from.set(s.src, [...(from.get(s.src) ?? []), s]);
-  for (const h of first) {
-    if (!askedSet.has(h.src) || !h.settled || !twoHop.has(h.relation)) continue;
-    for (const s of from.get(h.other) ?? []) consider({ of: h.src, key: s.other, relation: s.relation, via: { key: h.other, relation: h.relation } });
+  const best = new Map<string, ClaimedNeighbour>();
+  for (const p of paths) {
+    if (p.key === p.of) continue;
+    const at = `${p.of}\u0000${p.key}`, had = best.get(at);
+    if (had === undefined || better(p, had)) best.set(at, p);
   }
-  const all = [...best.values()].sort((a, b) =>
+  return [...best.values()].sort((a, b) =>
     a.of !== b.of ? (a.of < b.of ? -1 : 1) : (a.via === null) !== (b.via === null) ? (a.via === null ? -1 : 1) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  return { neighbours: all.slice(0, Math.max(0, limit)), truncated: cut || all.length > limit };
 }
 
 /** threadPlaces' row → ThreadPlace: a neighbour only where the row names one. */
@@ -3374,13 +3374,14 @@ export interface ThoughtStore {
    */
   unreleasedClaimsOn(issues: string[], limit: number): Promise<WorkClaim[]>;
   /**
-   * The tickets linked to each ticket `keys` names (SMD-4517), as Linear's links reach them: 053's link facets on the
-   * tickets' own rows, and other tickets' rows naming them. Every linked ticket at one hop. At two, through a settled
-   * one (Done, Canceled or a Duplicate) at one hop over relates_to, blocks or blocked_by, that ticket's own links of
-   * those three kinds. A ticket is never its own neighbour, and one at one hop is not listed again at two. At most
-   * `limit` rows, `truncated` when more were found. `timeoutMs` sets a statement-timeout ceiling, as the agenda's.
+   * The claimed tickets near each ticket `keys` names (SMD-4517): a ticket holding an unreleased claim (live, or
+   * lapsed and never released) that Linear's links put at one hop, or at two through a settled ticket (Done, Canceled
+   * or a Duplicate) linked to at most NEIGHBOUR_HUB_LINKS tickets, over relates_to or blocks at each hop. The links are
+   * 053's link facets, read at both ends. Read from the claimed tickets inward, so its cost follows the claims, not
+   * the board; one statement, `timeoutMs` its statement-timeout ceiling, as the agenda's. With the paths picked
+   * (pickClaimedNeighbours), the unreleased claims those tickets hold. Never a token.
    */
-  ticketNeighbours(keys: string[], opts: { limit: number; timeoutMs?: number }): Promise<TicketNeighbours>;
+  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
   closedTicket(issue: string): Promise<ClosedTicket | null>;
   /**
@@ -3895,7 +3896,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, ticketNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
