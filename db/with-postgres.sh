@@ -118,8 +118,23 @@ STOP_TIMEOUT=120
 CID=""
 STARTED=0
 # Remove a container and its anonymous volumes, by ID or by name; a failure
-# (already gone) is not an error anywhere this is called.
-discard() { "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 || true; }
+# (already gone) is not an error anywhere this is called. A removal whose
+# client a signal killed (a status above 128) is tried again, up to three
+# tries: the shell ignores INT and TERM in cleanup, and podman, a Go program,
+# keeps an inherited ignore of INT but not of TERM, so a TERM sent to this
+# script's children, as ci-parity.sh's stop_lanes sends one to each lane's,
+# killed the `rm` mid-removal and left the container running, in 6 of 12
+# tries on the maintainer's Mac. A second `rm` by the same ID removed it every
+# time (SMD-4774). A sender TERMs a process once, and each try is a new one.
+discard() {
+  local status
+  for _ in 1 2 3; do
+    status=0
+    "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 || status=$?
+    [ "$status" -gt 128 ] || return 0
+  done
+  return 0
+}
 cleanup() {
   # A Ctrl-C during the stop below must not abort the removal and the hint:
   # ignored, not reset — the default disposition would let a second Ctrl-C
