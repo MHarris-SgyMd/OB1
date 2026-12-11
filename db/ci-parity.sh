@@ -72,11 +72,31 @@ export OB1_BACKGROUND_SLOTS=off
 
 # One row per suite or typecheck: ✓ or ✗, the name, the verdict and its seconds.
 # The lane keeps the last one in LAST_ROW, which at_row writes for wait_lane.
+# A row that passed in nine tenths of ROW_LIMIT or more ("· N s" ending its
+# verdict) is also written to the file PARITY_NEAR names, which main() makes
+# and every lane writes to, so the run's last lines name it (near_limit,
+# SMD-4788). Only while that file is there: a lane left running after main
+# has gone (a hangup) writes nothing and leaves nothing.
 row() {
-  local name="$2" verdict="$3" colour=32 mark=✓
+  local name="$2" verdict="$3" colour=32 mark=✓ secs
   [ "$1" = ok ] || colour=31 mark=✗
   printf "  \033[%sm%s\033[0m %-48s %s\n" "$colour" "$mark" "$name" "$verdict"
   LAST_ROW="$name $mark"
+  secs=${verdict##* · }
+  secs=${secs% s}
+  if [ "$1" = ok ] && [ -n "${PARITY_NEAR:-}" ] && [ -f "$PARITY_NEAR" ] \
+    && [[ "$secs" =~ ^[0-9]+$ ]] && [ $((secs * 10)) -ge $((ROW_LIMIT * 9)) ]; then
+    printf '%s, %s s\n' "$name" "$secs" >> "$PARITY_NEAR"
+  fi
+  return 0
+}
+# near_limit: the rows that passed within a tenth of ROW_LIMIT, one line each,
+# so the shard or suite to cut next is seen before the limit stops it, which
+# would fail the run with no failed assertion (SMD-4788).
+near_limit() {
+  [ -s "${PARITY_NEAR:-}" ] || return 0
+  echo "  … passed, but within a tenth of the $ROW_LIMIT s limit, so the next to cut or move (test-live.ts's SHARDS for a shard):"
+  sed 's/^/      /' "$PARITY_NEAR"
 }
 
 # Every row has a time limit (SMD-3647): ROW_LIMIT seconds, CI's 600 for its
@@ -86,7 +106,9 @@ row() {
 # it is cut or its sections moved, in test-live.ts's SHARDS, rather than the
 # limit raised, which would hide the next growth: the rest ran 515-578 s and
 # was stopped in seven runs of twenty before claims took [10] from it
-# (SMD-4366).
+# (SMD-4366). A row that passes within a tenth of the limit is named in the
+# run's last lines (near_limit), so the next to outgrow it is seen first
+# (SMD-4788).
 # Scratch files go in PARITY_TMP, macOS's TMPDIR without its closing slash.
 ROW_LIMIT=${OB1_PARITY_ROW_LIMIT:-600}
 case "$ROW_LIMIT" in
@@ -767,6 +789,11 @@ stop_tree() {
 # its next claim or is inside a row, writing no new file (SMD-4440 review
 # pass 3).
 drop_lanes() {
+  # The near-limit rows' file too (row), by the name main() keeps it under and
+  # does not export: a suite a row runs inherits PARITY_NEAR, and
+  # test-parity-lanes.ts's stop_lanes cases, which run this, removed the run's
+  # file mid-run, so no row after them was named (SMD-4788, a real run).
+  [ -z "${NEAR_MADE:-}" ] || rm -f "$NEAR_MADE"
   [ -n "$LANES" ] || return 0
   mv "$LANES/free-claims" "$LANES/free-claims.gone" 2>/dev/null
   rm -rf "$LANES" 2>/dev/null || { sleep 1; rm -rf "$LANES"; }
@@ -868,6 +895,11 @@ main() {
   echo "  … load average (1, 5, 15 min) at the start: ${LOAD_AT_START:-not read}"
   FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
   FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
+  # The rows near their limit, from every lane (row, near_limit): exported
+  # before BASE_ENV is read, so no row's name carries it as a setting.
+  PARITY_NEAR=$(mktemp "$PARITY_TMP/ci-parity-near.XXXXXX") || PARITY_NEAR=''
+  NEAR_MADE=$PARITY_NEAR
+  export PARITY_NEAR
   BASE_ENV=$(env | LC_ALL=C sort)
   # A closed terminal's hangup reaches every process of this script's group,
   # the lanes and their with-postgres.sh runs among them, and limit's trap
@@ -950,6 +982,7 @@ main() {
   free_count
   echo
   [ "$FAILED" -eq 0 ] && echo "  all suites passed in $SECONDS s" || echo "  FAILURES above ($SECONDS s), a failing row's full output in the file named under it"
+  near_limit
   # The load the run ran under, and whether other runs were held off it
   # (SMD-4712).
   LOAD_AT_END=$(load_now)

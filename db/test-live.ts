@@ -185,15 +185,30 @@ if (!URL_) {
  * SMD-2298 PR 4b-3's [38t], re-tag under the scheduler, 75 s run alone
  * on this laptop with the migrations' apply after its seven review passes,
  * is the rest's.
+ * SMD-4882 and SMD-4788: by the medians of main's runs 48854444836,
+ * 48857443455 and 48872192110 sweep was the longest cell, ~517 s of
+ * sections ([38p] 349 of them), and 506-529 s on this laptop with nothing
+ * else running; the rest, ~427 s, grew most under ci-parity's load, to 588 s
+ * at a load of 34. So [38s] (128 s), the scheduler's sweep, most of it its
+ * clock, runs in the rest again; [38t] (64 s) in extract, [29] (59 s) in
+ * long, and four short sections that ran on the rest's CPU, [8], [37], [41]
+ * and [48] (~25 s), in sweep. On those runs' section times sweep ~413 s, the
+ * rest ~408, claims ~422, sleep ~420, long ~411 and extract ~390; on this
+ * laptop at a load of 5 every shard ended in 405-434 s.
+ * A new section goes to the shard with the most room by main's CI section
+ * times (each header's timestamp in a cell's log to the next one's), the
+ * rest keeping some over the others since it grows most here under load.
+ * ci-parity.sh names a row that passes within a tenth of its limit in the
+ * run's last lines, so the next shard to outgrow it is seen first.
  * Each shard's count is published to the wiki's Test-counts page on a push to
  * main (SMD-3614). An assertion outside every section would count in each
  * shard; [doc] fails a run that makes one (trackSections).
  */
 const SHARDS: Readonly<Record<string, readonly string[]>> = {
   sleep: ["5d", "10g", "26", "37b", "38", "38c"],
-  long: ["9", "9f", "10e", "17", "38r", "39"],
-  extract: ["10f", "10h", "53"],
-  sweep: ["38s", "50", "51", "52", "38p"],
+  long: ["9", "9f", "10e", "17", "29", "38r", "39"],
+  extract: ["10f", "10h", "38t", "53"],
+  sweep: ["8", "37", "41", "48", "50", "51", "52", "38p"],
   claims: ["10", "38b", "38y"],
 };
 /** Every shard's name: SHARDS' and the rest. */
