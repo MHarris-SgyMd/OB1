@@ -241,6 +241,30 @@ export function excludeMayReach(pattern: string, fence: keyof typeof COVERS): bo
   return /^refs\/tags\/v[0-9]/.test(literal);
 }
 
+/** Where macOS keeps the automounter's master map. */
+export const AUTO_MASTER = "/etc/auto_master";
+
+/**
+ * The automounter's map, judged for the runner's host (SMD-5021). A `-hosts` map (macOS's default `/net` line) makes
+ * automountd look up any name under its mount point as a host. Claude Code checks a file tool's path before any hook
+ * runs, outside the sandbox, so a worker's Read of `/net/<data>.example/x` would carry `<data>` out by DNS whatever the
+ * guard decides. The host keeps no such line: comment it out in /etc/auto_master, then `sudo automount -vc`. A line
+ * mounting `/net` with another map is refused too, as is a map that couldn't be read. Pure: given the file's text, or
+ * null when it couldn't be read.
+ */
+export function automountFinding(text: string | null): { ok: boolean; text: string } {
+  if (text === null) return { ok: false, text: `automount: ${AUTO_MASTER} couldn't be read, so whether a host map (/net) is active is unknown (SMD-5021)` };
+  const active = text
+    .split("\n")
+    .map((l) => l.replace(/#.*$/, "").trim())
+    .filter((l) => l !== "")
+    .map((l) => l.split(/\s+/));
+  const hostLines = active.filter((f) => f[1] === "-hosts" || f[0]?.toLowerCase() === "/net");
+  if (hostLines.length === 0) return { ok: true, text: `automount: ${AUTO_MASTER} has no host map and doesn't mount /net, so no name a path holds is looked up as a host (SMD-5021)` };
+  const lines = hostLines.map((f) => `${said(f[0] ?? "", 60)} ${said(f[1] ?? "", 30)}`).join(", ");
+  return { ok: false, text: `automount: ${AUTO_MASTER} maps ${lines}, so a worker's file tool could send a name out by DNS: comment the line out, then run \`sudo automount -vc\` (SMD-5021)` };
+}
+
 /**
  * Judge the App and the repo's rulesets against decision 13 as amended: the lines `check-github-app` prints, each
  * ✓ or ✗, and whether all the required ones hold. Pure, so the self-check covers every verdict offline.
@@ -1069,6 +1093,17 @@ export function selfCheck(): number {
       ok(texts(stampReport(state, install, host)).includes("its bytes changed"), "a binary whose bytes are not the probed ones is said");
     });
 
+    section("the automounter's map: no host map on the runner's host (automountFinding, SMD-5021)", () => {
+      const macDefault = "#\n# Automounter master map\n#\n+auto_master\t\t# Use directory service\n/net\t\t\t-hosts\t\t-nobrowse,hidefromfinder,nosuid\n/home\t\t\tauto_home\t-nobrowse,hidefromfinder\n/Network/Servers\t-fstab\n/-\t\t\t-static\n";
+      const commented = macDefault.replace("\n/net", "\n#/net");
+      const d = automountFinding(macDefault);
+      ok(!d.ok && d.text.includes("/net -hosts") && d.text.includes("sudo automount -vc"), "macOS's default map, /net on -hosts, is ✗, naming the line and the remedy");
+      ok(automountFinding(commented).ok, "the same map with the /net line commented out is ✓ (/home's auto_home, /Network/Servers' -fstab and -static are no host map)");
+      ok(!automountFinding("/Volumes/hosts -hosts\n").ok && !automountFinding("  /NET   auto_net\n").ok, "a -hosts map at another mount point, or /net mounted with another map, is ✗");
+      ok(!automountFinding(null).ok && automountFinding(null).text.includes("couldn't be read"), "a map that couldn't be read is ✗, saying so");
+      ok(automountFinding("/home auto_home # /net -hosts\n").ok, "a /net line after a # on another line's end is a comment");
+    });
+
     section("install rewrites the mode of an existing world-readable file to 0600", () => {
       const dir = join(root, "fix-mode");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -1142,6 +1177,16 @@ if (import.meta.main) {
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
     failed += report.lines.filter((l) => !l.ok).length;
+    // The host's automounter: no host map, so a file tool's path can't send a name out by DNS (SMD-5021).
+    let autoMaster: string | null = null;
+    try {
+      autoMaster = readFileSync(AUTO_MASTER, "utf8");
+    } catch {
+      autoMaster = null;
+    }
+    const mount = automountFinding(autoMaster);
+    console.log(`${mount.ok ? "✓" : "✗"} ${mount.text}`);
+    if (!mount.ok) failed++;
     // The schedule's job (cut 3c-3), optional: one that would be refused, wouldn't start, or runs something else fails.
     const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
     console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);

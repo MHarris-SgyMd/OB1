@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
-  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, plainPath, realOf, refusedPart, shapeVerdict, shownText, within, words,
+  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, plainPath, realOf, refusedPart, shapeVerdict, shownText, underAutomount, within, words,
   type Fs, type GuardConfig, type Role,
 } from "./guard.ts";
 import { callId, reply, requestText, startMock, systemText } from "./mock-api.ts";
@@ -95,6 +95,14 @@ export async function selfCheck(): Promise<number> {
       if (process.platform === "darwin") await ok(() => realOf(join(root, "A.TS").replace(fixture, fixture.toUpperCase())) === join(root, "a.ts"), "macOS: a path in another case resolves to the real one");
       const fakeFs: Fs = { realpath: () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); }, lstat: () => ({}), isDir: () => false };
       await ok(() => realOf("/a/b", fakeFs) === null, "a part the guard can't read: null");
+      {
+        // SMD-5021: a path under an automount point is never looked up, so automountd never acts on it (a /net name is a DNS query).
+        const asked: string[] = [];
+        const askedFs: Fs = { realpath: (p) => { asked.push(p); return p; }, lstat: (p) => { asked.push(p); return {}; }, isDir: (p) => { asked.push(p); return true; } };
+        const mounts = ["/net/data.example/x", "/net", "/NET/data.example/x", "/home/someone/.ssh/id_ed25519", "/Network/Servers/h/x", "/System/Volumes/Data/home/x", "/system/volumes/data/net/h/x"];
+        await ok(() => mounts.every((p) => realOf(p, askedFs) === null) && asked.length === 0, "a path under an automount point (/net, /home, /Network, and their Data-volume forms, in any case) is null, and nothing is looked up");
+        await ok(() => !underAutomount("/netx/y") && !underAutomount("/homes/y") && !underAutomount("/Users/x/net/y") && realOf("/netx/y", askedFs) === "/netx/y", "a name that only starts like one (/netx, /homes) or holds one deeper is not");
+      }
     });
 
     await section("the refused paths", async () => {
@@ -143,6 +151,11 @@ export async function selfCheck(): Promise<number> {
     await section("the guard's decisions", async () => {
       await ok(() => passes(call("Read", { file_path: join(gRoot, "a.ts") })) && passes(call("Read", { file_path: join(gTmp, "out.txt") })), "Read in the clone and the temp directory passes");
       await ok(() => denies(call("Read", { file_path: join(gOut, "x.ts") })) && denies(call("Read", { file_path: join(gRoot, "link", "x.ts") })), "Read outside, or through a link out, is denied");
+      {
+        const why = (raw: unknown) => decide(raw, worker).why;
+        const automount = (raw: unknown) => why(raw).includes("under an automount point");
+        await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" })) && automount(bash("cd /net/h")), "Read, Write, Edit, Grep and cd under an automount point are denied for that reason, before the path is looked up (SMD-5021)");
+      }
       await ok(() => denies(call("Read", { file_path: "a.ts" })) && denies(call("Read", { file_path: `${gRoot}/sub/../a.ts` })) && denies(call("Read", { file_path: `${gRoot}/./a.ts` })), "Read of a relative path, or one with a . or .. part, is denied");
       await ok(() => passes(call("Edit", { file_path: join(gRoot, "a.ts"), old_string: "x", new_string: "y" })) && passes(call("Write", { file_path: join(gRoot, "new", "n.ts"), content: "x" })), "Edit and Write in the clone, a new directory too, pass");
       await ok(() => denies(call("Write", { file_path: join(gTmp, "msg.txt"), content: "x" })) && denies(call("Edit", { file_path: join(gTmp, "claude-501", "bash-edit-diff"), old_string: "a", new_string: "b" })), "Edit and Write to the temp directory are denied (only the shell writes it; it is Claude Code's staging)");

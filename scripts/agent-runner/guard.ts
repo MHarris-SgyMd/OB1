@@ -110,12 +110,31 @@ export function plainPath(p: unknown): string | null {
 }
 
 /**
+ * macOS's automounter mount points, as `/etc/auto_master` names them and where the Data volume holds them (SMD-5021).
+ * Looking up a name under one makes automountd act: under `/net` (the `-hosts` map) it resolves the name as a host,
+ * so a path such as `/net/<data>.example/x` would carry `<data>` out by DNS. The guard runs outside the sandbox, so it
+ * never resolves a path under one: `realOf` gives null, and `pathProblem` names the reason. The runner's host keeps
+ * `/net` out of the map as well (`setup.ts verify`), since Claude Code checks a file tool's path before any hook runs.
+ */
+export const AUTOMOUNT_ROOTS = ["/net", "/home", "/Network", "/System/Volumes/Data/net", "/System/Volumes/Data/home", "/System/Volumes/Data/Network"] as const;
+
+/** Whether a plain path is an automount point or under one, compared without case, as APFS compares names. */
+export function underAutomount(p: string): boolean {
+  const lower = p.toLowerCase();
+  return AUTOMOUNT_ROOTS.some((r) => {
+    const root = r.toLowerCase();
+    return lower === root || lower.startsWith(`${root}/`);
+  });
+}
+
+/**
  * Where a plain path really is: the deepest part of it that exists, through every symlink, then the rest as written
- * (a part that doesn't exist holds no link). Null for a path that isn't plain, for a part that exists but can't be
- * followed (a dangling link, or one the guard can't read), and for a path none of which exists.
+ * (a part that doesn't exist holds no link). Null for a path that isn't plain, for a path under an automount point
+ * (looked up, never: `underAutomount`), for a part that exists but can't be followed (a dangling link, or one the
+ * guard can't read), and for a path none of which exists.
  */
 export function realOf(p: string, fs: Fs = REAL_FS): string | null {
-  if (plainPath(p) === null) return null;
+  if (plainPath(p) === null || underAutomount(p)) return null;
   let head = p;
   let rest = "";
   for (;;) {
@@ -235,6 +254,7 @@ export function pathProblem(given: unknown, cwd: string, mode: "read" | "write",
   if (!relativeOk && !given.startsWith("/")) return `a relative path (${shownText(given)}); this tool takes absolute paths`;
   const plain = joined(given, cwd);
   if (plain === null) return `a path that isn't plain (${shownText(given)}): no empty, . or .. part, and no character that doesn't show`;
+  if (underAutomount(plain)) return `a path under an automount point (${shownText(given)}), which the guard never looks up: looking one up can reach the network`;
   const real = realOf(plain, fs);
   if (real === null) return `a path that can't be resolved (${shownText(given)}): a dangling link, or one the guard can't follow`;
   if (!reachable(real, cfg)) return `a path outside the session's root and temp directory (${shownText(given)}${real === plain ? "" : `, really ${shownText(real)}`})`;
