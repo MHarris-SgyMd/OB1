@@ -11992,7 +11992,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "server-portable/test-rest-sql.ts": names("has(\"changes\") reads a reply's key"),
   },
   "scripts/check-consistency.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; no CI job runs it"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
@@ -12007,7 +12007,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   ".github/ci/held-cases.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs it; no CI job runs ci-parity.sh"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
   },
   ".github/workflows/release.yml": {
     ".github/workflows/release-steps.yml": names("the release's steps, naming the workflow that calls them"),
@@ -12018,7 +12018,10 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release.yml": reads("the release calls its steps; the aggregate's rules refuse a gated job calling a reusable workflow"),
   },
   ".github/workflows/ci-shift.yml": {},
-  "db/ci-parity.sh": {},
+  "db/ci-parity.sh": {
+    "db/parity-lock.sh": names("its header and messages name the script that sources it; it opens no file of it"),
+    "db/test-parity-lock.ts": reads("runs the script to its lock's wait, in replay-gate (SMD-4712)"),
+  },
 };
 /**
  * Not listed as namers: the map's own home, which names every pattern in

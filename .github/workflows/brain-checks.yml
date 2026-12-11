@@ -1279,6 +1279,14 @@ jobs:
         working-directory: db
         run: bun test-slot-relay.ts
 
+      # SMD-4712: db/ci-parity.sh's lock, one per user, db/parity-lock.sh — one
+      # run at a time, a waiter naming its holder, a holder killed with kill -9
+      # taken over, a Ctrl-C leaving no lock, OB1_PARITY_LOCK=off, and
+      # ci-parity.sh waiting before its Postgres. bash and perl, no database.
+      - name: ci-parity's lock (no database)
+        working-directory: db
+        run: bun test-parity-lock.ts
+
       # This job's suite counts, for publish-test-counts (SMD-3614): on a push
       # to main alone, the one run that publishes them, and after a failed
       # step too, so the page shows what ran.
