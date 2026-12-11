@@ -248,12 +248,12 @@ export function parseLimits(given: unknown): { limits: Limits } | { error: strin
     }
     out[key] = v;
   }
-  if (out.workerUsd + out.reviewUsd > out.usdPerDay) return { error: `limits.usdPerDay ($${out.usdPerDay}) is less than a run's two ceilings ($${out.workerUsd} + $${out.reviewUsd}), so no run could ever start` };
+  if (out.workerUsd + out.reviewUsd > out.usdPerDay) return { error: `limits.usdPerDay (${usd(out.usdPerDay)}) is less than a run's two ceilings (${usd(out.workerUsd)} + ${usd(out.reviewUsd)}), so no run could ever start` };
   return { limits: out };
 }
 
-/** Dollars as the runner says them: whole ones bare, others to the cent. */
-const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+/** Dollars as the runner says them: whole ones bare, others to the cent (so $1.10 + $2.20 reads $3.30). */
+export const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
 /** The limits in words, for --plan, `setup.ts verify` and the day gate's refusal. */
 export const limitsText = (l: Limits): string =>
@@ -273,13 +273,23 @@ export type Ceilings = { workerUsd: number; reviewUsd: number };
 /** A run's ceilings under `l`. */
 export const ceilingsOf = (l: Limits): Ceilings => ({ workerUsd: l.workerUsd, reviewUsd: l.reviewUsd });
 
-/** The ceilings a record says its run ran under (record.ts `ceilings`), when they are amounts; else null. */
+/**
+ * The ceilings a run whose record keeps none ran under: the defaults, since every such record was written before
+ * SMD-4963 made the limits settings, when they were fixed at these (review pass 1: the limits now would count a run
+ * from before a lowered limit at less than it may have spent).
+ */
+export const UNRECORDED_CEILINGS: Readonly<Ceilings> = Object.freeze(ceilingsOf(DEFAULT_LIMITS));
+
+/**
+ * The ceilings a record says its run ran under (record.ts `ceilings`), when each is an amount a config could have
+ * given (`parseLimits`: at least SESSION_MIN_USD); else null. A record is JSON from disk, so its ceilings may be
+ * anything, a hand-edited $0 among them (review pass 1).
+ */
 const recordCeilings = (r: RunRecord): Ceilings | null => {
-  // Read as unknown: a record is JSON from disk, so its ceilings may be anything.
   const c: unknown = r.ceilings;
   if (typeof c !== "object" || c === null) return null;
   const { workerUsd, reviewUsd } = c as Record<string, unknown>;
-  const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= SESSION_MIN_USD;
   return amount(workerUsd) && amount(reviewUsd) ? { workerUsd, reviewUsd } : null;
 };
 
@@ -293,11 +303,11 @@ const recordCeilings = (r: RunRecord): Ceilings | null => {
  * unvouched role spent unless it overshot, which a reported cost shows and counts whole. A session killed after it
  * overshot, before its end was recorded, counts at the ceiling: short by that one overshoot (review passes 1 to 4).
  * The ceiling is the one the run ran under, as its record keeps it (SMD-4963), so limits changed since count it by its
- * own sessions' budgets; `c`, the limits now, stands in for a record from before it kept them, or one whose ceilings
- * aren't amounts.
+ * own sessions' budgets. A record from before it kept them ran under the defaults (UNRECORDED_CEILINGS), and one whose
+ * ceilings aren't amounts a config could give is read the same way.
  */
-export function runSpend(r: RunRecord, now: Ceilings): number {
-  const c = recordCeilings(r) ?? now;
+export function runSpend(r: RunRecord): number {
+  const c = recordCeilings(r) ?? UNRECORDED_CEILINGS;
   let usd = 0;
   for (const role of ["worker", "review"] as const) {
     let reported = 0;
@@ -328,7 +338,7 @@ export type DayUse = { day: string; runs: string[]; usd: number };
  * a record's, is a problem, not a run left out, and so is a runs directory that is there but can't be read: the caps
  * can't be checked without them. No runs directory yet is a day with no runs.
  */
-export function dayUse(state: string, now: Date, c: Ceilings): { ok: true; use: DayUse } | { ok: false; problem: string } {
+export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { ok: false; problem: string } {
   const day = central(now).day;
   if (markerAt(runsDir(state)) === "none") return { ok: true, use: { day, runs: [], usd: 0 } };
   const listed = listRuns(state);
@@ -352,7 +362,7 @@ export function dayUse(state: string, now: Date, c: Ceilings): { ok: true; use: 
     if (started > now.getTime() + FUTURE_SLACK_MS) return { ok: false, problem: `the run record ${shownText(name, 60)} started at ${r.startedAt}, more than a day after now: the clock was wrong when it was written, so mend its start or remove it before the day's runs can be counted` };
     if (started <= now.getTime() && central(new Date(started)).day !== day) continue;
     runs.push(name);
-    usd += runSpend(r, c);
+    usd += runSpend(r);
   }
   return { ok: true, use: { day, runs, usd } };
 }
@@ -387,7 +397,8 @@ export function checkGates(a: { runnerDir: string; state: string; now: Date; lim
   if (sw.on) return { open: false, gate: "kill switch", why: `the kill switch is on: ${sw.reason}` };
   const hours = inHours(a.now);
   if (!hours.ok) return { open: false, gate: "hours", why: hours.why };
-  const use = dayUse(a.state, a.now, ceilingsOf(a.limits));
+  // Each run counted by its own ceilings, not the limits now: a.limits judge only the run to come (dayAdmits).
+  const use = dayUse(a.state, a.now);
   if (!use.ok) return { open: false, gate: "day", why: use.problem };
   const admits = dayAdmits(use.use, a.limits);
   if (!admits.ok) return { open: false, gate: "day", why: admits.why };

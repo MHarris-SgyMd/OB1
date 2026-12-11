@@ -45,7 +45,7 @@ import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-a
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
 import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
-import { DEFAULT_LIMITS, SESSION_MIN_USD, isDefaultLimits, limitsText, type Limits } from "./gates.ts";
+import { DEFAULT_LIMITS, SESSION_MIN_USD, isDefaultLimits, limitsText, usd, type Limits } from "./gates.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
@@ -958,7 +958,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         ...publishLines,
         ...openRunLines(state, io.runnerDir),
         "",
-        `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$${cfg.limits.workerUsd + cfg.limits.reviewUsd}) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
+        `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
       ].join("\n")));
       return 0;
     }
@@ -1230,7 +1230,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });
   const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
 
-  io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$${cfg.limits.workerUsd + cfg.limits.reviewUsd}). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
+  io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
   let result: LiveResult;
   try {
     result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });

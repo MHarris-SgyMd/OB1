@@ -215,7 +215,7 @@ export type RunRecord = {
    * The ceilings the run's sessions were given (SMD-4963): the worker's and the review's `--max-budget-usd`, over both
    * their sessions, as config.json's `limits` set them when it started. The day's count reads a role the record can't
    * vouch for at these (gates.ts `runSpend`), and a report reads the run against its own limits after they change. A
-   * record written before has none: the limits now stand in.
+   * record written before has none: it ran under the defaults, which stand in (gates.ts `UNRECORDED_CEILINGS`).
    */
   ceilings?: { workerUsd: number; reviewUsd: number };
   /** The gate's verdict, once it has run. */
