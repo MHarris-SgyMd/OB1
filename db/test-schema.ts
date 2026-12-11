@@ -3594,8 +3594,8 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
   // "then 028 and 031 again", does not count). A new definer that preflight
   // names nowhere fails here; one it names anywhere else passes, though an
   // older remedy may still name the file before it (SMD-5096). The refusal
-  // trigger, thought_audit_refuse_mutation, joined with SMD-5098, whose
-  // remedies after 046 and 055 name 139, its last definer.
+  // trigger, thought_audit_refuse_mutation, joined REMEDIED with SMD-5098,
+  // whose remedies after 046 and 055 name 139, its last definer.
   const owned = ownedFunctionsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   // 37 at migration 032; the set can only grow, so a smaller one means the
   // reader lost definitions (a comment or body it failed to strip), not that

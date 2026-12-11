@@ -3836,9 +3836,9 @@ else {
   assert(unclassified.code === 0 && /!  audit events\s+1 key\(s\) with no kind \(unclassified-key\) and 0 audit row\(s\) naming a key with no kind — every write through an unclassified key is recorded with actor_kind and trust unknown/.test(unclassified.out) && /SELECT set_agent_kind\('<label>', '<operator \| agent \| ingested>'\); then, as the owner \(the pass amends thought_audit and locks ob1_agents\), SELECT backfill_thought_audit_events\(\);/.test(unclassified.out),
          "a resolved key nobody has classified is a warning naming it, with set_agent_kind and the backfill as the remedy (SMD-1730)");
   // The same census with the gate alone stale — 139's body with its sentinel
-  // renamed, every other body shipped: the clause rides the census line and
-  // 139 then 144 its remedy, after the backfill (SMD-5098). The body is put
-  // back from its own definition.
+  // renamed, every other body shipped: the clause rides the census line, and
+  // its remedy names 139 then 144 after the backfill (SMD-5098). The body
+  // is put back from its own definition.
   const [{ def: gateDef }] = (await claims`SELECT pg_get_functiondef('thought_audit_refuse_mutation()'::regprocedure) AS def`) as { def: string }[];
   await claims.unsafe(gateDef.replaceAll("ob1:audit-amend-redacts-forgotten-only", "ob1:audit-amend-held-for-a-test"));
   const censusGate = await run(SQL_ENV);
