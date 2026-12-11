@@ -2479,7 +2479,8 @@ on port 3001 of the mesh, as the `mcp` client (`OB1_AUTH_SECRET_MCP`), of the
 grants its streams name: one request, the server holding 256 streams at most
 and the route taking 256 grants. The route takes a tier's credentials too
 (`mcp-canary`, `mcp-working`), and no MCP server asks under them. While no
-stream names a grant nothing is asked. So against an `auth` built before
+stream names a grant nothing is asked, but for a time with no answer
+(below). So against an `auth` built before
 SMD-4493, whose tokens name no grant, it is never asked, and the line to look
 for is the one for streams whose token named no grant (below).
 
@@ -2493,62 +2494,8 @@ pass: each is sent a closing frame, its place comes back, and its end is
 | The authorization server ended it, for a refresh token or an authorization code used twice | The same |
 | Its client signed out of it | At the first pass 600 s or more after the sign-out, when the grant is listed and its last token has lapsed |
 
-At each pass that is told a grant is listed, the MCP server writes one line
-for that grant (`1 listen stream` where N is 1):
-
-```
-listen pass: the authorization server lists grant <digest> as ended: N listen streams ended for it
-```
-
-The digest is the one in the authorization server's own line for the grant's
-end ("Authorization server", below: `(digest <digest>)`), and it is what joins
-the two logs: from this line, the digest leads to the grant's id, its client
-and how it ended. N is how many streams were ended for that grant at that
-pass. It is 0 where none was left to end for it: its caller was revoked too,
-and the stream ended `revoked` at that pass; or its client closed it while
-the pass waited for its answers. No other line of the MCP server's names a
-grant. This one puts a grant's digest in the MCP server's log, and in the log
-records sent to the collector, for whoever reads either.
-
-**Where the line is.** On `mcp`'s stderr, straight after the end lines of
-its pass, which are on `mcp`'s stdout. It carries no time of its own:
-`docker logs -t open-brain-mcp-1` gives it the container's, beside the
-ends', and its log record has one, found by `"state":"grant_listed"` or by
-the digest.
-
-**What it joins.** A grant to a count, and not each end to its grant. The
-line names no caller and no stream, and a `grant_ended` end's line names no
-grant:
-
-- **One grant listed at a pass:** the `grant_ended` ends of that pass are its
-  streams, those of the last case here aside.
-- **Grants of different clients listed at one pass:** each line's digest
-  leads to its client, in the authorization server's line, and each end
-  names its caller by that client.
-- **Two grants of one client listed at one pass:** the lines say how many
-  streams each grant lost, and not which stream was whose. The ends name the
-  one caller for both.
-- **A `grant_ended` end with no such line at its pass:** a stream found under
-  a grant the server was told of at an earlier pass and still remembers
-  (below). The line is at that earlier pass. The server refuses a listen
-  under a remembered grant, so no such stream should come to be held.
-
-**No line for a grant you ended** means that no pass was told of it. The
-pass asks only of the grants its held streams name, so the usual reason is
-that no stream was held under the grant. The others:
-
-- the authorization server gave no answer: the pass says so in a line of its
-  own ("With no answer from the authorization server", below);
-- the stream's token named no grant (below);
-- the grant ended by its client's sign-out, and its ten minutes are not up;
-- `mcp` was restarted or recreated before its next pass. Its streams ended
-  with it, and a recreated container's log is gone. A client
-  whose token is still good can open a stream again: the first pass ends it,
-  and its line counts that stream alone.
-
-After a restart of `mcp`, or once a grant is forgotten (below), the server
-is told of the grant again where a stream names it, and writes the line
-again.
+The pass writes a line for each grant it is told is listed, by the grant's
+digest ("The line for a listed grant", below).
 
 The two questions are sent side by side, and the pass ends streams once both
 have their answers or their ten seconds. Neither depends on the other's
@@ -2595,7 +2542,9 @@ may be open without the other. It lasts until the question is answered
 whole. Its cause is the first one met, and is not said again if it changes.
 While it is open the server goes on asking once a minute, of no grant where
 no stream names one, so that it ends when the authorization server answers
-again; `mcp` restarted holds no outage. The two lines and their records are
+again; `mcp` restarted holds no outage. A grant that ends meanwhile is listed
+all the same: its streams are ended at the first pass that is answered, and
+until then `end_listen_streams` ends them, by their caller's name. The two lines and their records are
 all that say it: the gauge above, `listen`'s `pass` on keyed `/health` and
 the alert read the REST core's question alone; the second question is to
 have its own (SMD-5037). With `auth` stopped for four
@@ -2624,6 +2573,61 @@ A restore has one case the other way. A grant it brings back live, whose end
 this server had been told of, is refused its listens for what is left of the
 11 minutes, each a `LISTEN_GRANT_ENDED` line; its client, refused three
 times, may ask no more until its session restarts.
+
+**The line for a listed grant.** At each pass that is told a grant is listed,
+the MCP server writes one line for that grant (`1 listen stream` where N is
+1):
+
+```
+listen pass: the authorization server lists grant <digest> as ended: N listen streams ended for it
+```
+
+The digest is the one in the authorization server's own line for the grant's
+end ("Authorization server", below: `(digest <digest>)`), and it is what joins
+the two logs: from this line, the digest leads to the grant's id, its client
+and how it ended. N is how many streams were ended for that grant at that
+pass. It is 0 where none was left to end for it: its caller was revoked too,
+and the stream ended `revoked` at that pass; or its client closed it while
+the pass waited for its answers. No other line of the MCP server's names a
+grant. This one puts a grant's digest in the MCP server's log, and in the log
+records sent to the collector, for whoever reads either.
+
+The line is on `mcp`'s stderr, straight after the end lines of its pass,
+which are on `mcp`'s stdout. It carries no time of its own:
+`docker logs -t open-brain-mcp-1` gives it the container's, beside the
+ends', and its log record has one, found by `"state":"grant_listed"` or by
+the digest.
+
+It joins a grant to a count, and not each end to its grant. The line names no
+caller and no stream, and a `grant_ended` end's line names no grant:
+
+- **One grant listed at a pass:** the `grant_ended` ends of that pass are its
+  streams, those of the last case here aside.
+- **Grants of different clients listed at one pass:** each line's digest
+  leads to its client, in the authorization server's line, and each end
+  names its caller by that client.
+- **Two grants of one client listed at one pass:** the lines say how many
+  streams each grant lost, and not which stream was whose. The ends name the
+  one caller for both.
+- **A `grant_ended` end with no such line at its pass:** a stream found under
+  a grant the server still remembers. The line is at the earlier pass that
+  was told of the grant. The server refuses a listen under a remembered
+  grant, so no such stream should come to be held.
+
+No line for a grant that ended means that no pass was told of it. The pass
+asks only of the grants its held streams name, so the usual reason is that no
+stream was held under the grant. The others:
+
+- the authorization server gave no answer, which has its own line (above);
+- the grant is one that no listing reaches (above);
+- the stream's token named no grant (below);
+- its client signed out, and the ten minutes are not up;
+- `mcp` was restarted or recreated before its next pass: its streams ended
+  with it, and a recreated container's log is gone.
+
+The line is written again where the server is told of a grant again: a
+stream names it after the server has forgotten it. Its count is then of the
+streams opened since.
 
 **A stream whose token named no grant.** An `auth` built before SMD-4493
 issues tokens that name no grant. A stream opened under one has no grant to
@@ -2955,7 +2959,7 @@ sign-in again and then a new session. A caller whose client signed out
 leaves its `grant_ended` ends ten minutes on, and no refusal for the grant:
 its last token has lapsed by then, and a listen under it is refused as any
 lapsed token is, a 401. A client signed in again opens its stream under the
-new grant, an `ok` line. Neither line names the grant. The pass's line for
+new grant, an `ok` line. None of these lines names the grant. The pass's line for
 the listing does, by its digest. It is written at the pass that was told of
 the grant, which is the pass of those ends unless the server already
 remembered the grant ("The
