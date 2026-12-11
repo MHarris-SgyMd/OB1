@@ -1393,7 +1393,7 @@ function renderChange(c: AuditChange, n: number): string {
   // unmoved, so the head is the thought's current text, and the lists the
   // event holds say what moved (the entities themselves are in its diff).
   if (c.action === "mentions") {
-    const moved = ([["added", "added"], ["changed", "re-roled"], ["removed", "removed"]] as const).filter(([k]) => c.changed.includes(k)).map(([, w]) => w);
+    const moved = ([["added", "added"], ["changed", "changed"], ["removed", "removed"]] as const).filter(([k]) => c.changed.includes(k)).map(([, w]) => w);
     lines.push(`   entity mentions ${moved.length ? moved.join(", ") : "stated"}${text === null ? "" : ` on: "${text}"`}`);
   }
   if (reset) {

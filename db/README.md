@@ -2820,14 +2820,16 @@ under `source:api:<source>`: a structured pass, so an extraction never replaces 
 and naming fewer removes the rest under that source, but its names go through
 056's gate as an extraction's do. It locks the thought's row as `update_thought`
 does, and when the set moved appends one `thought_audit` event, action `mentions`,
-under the caller: the entities added, removed and re-roled. The row is not
+under the caller: the entities added, removed and re-stated with another role
+or confidence. The row is not
 touched. The log learns the fourth action: the CHECK admits it,
 `ob1_thought_events_in_order` (095's body) leaves it out of the fold,
-`ob1_audit_redacted_diff` (139's) turns its entity names into the marker on a
-forget, and `thought_changes` (052's) lists it. This amends the event-log decision
+`ob1_audit_redacted_diff` (139's) turns its entity names into the marker and
+nulls their ids on a forget, and `thought_changes` (052's) lists it. This amends the event-log decision
 (`docs/event-log-as-truth.md`), at the maintainer's word of 2026-12-11. Needs 016,
 052, 055, 056, 060, 061, 095, 139 and 141, refusing by name without them; a
-re-apply keeps the column and the CHECK and replaces each function as it was.
+re-apply keeps the column, drops and adds the CHECK again the same, and
+replaces each function as it was.
 test-schema [147].
 
 Migration 161 tightens two points in 158's `set_work_claim_waiting` (SMD-4716).

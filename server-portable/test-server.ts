@@ -3293,7 +3293,7 @@ console.log("\n[16f] A prose value holds each string to the shape its field prom
     assert(m.action === "mentions" && m.changed.join() === "changed,removed" && /unknown action "mention"/.test(fifth),
       `normaliseChange reads a mentions row and refuses a fifth word (${m.action}; ${fifth})`);
     const text = rc({ ok: true, value: { changes: [m, normaliseChange(raw("mentions", ["added"]))], more: false, bounded: true, since: null, after: null, agent: null, notAgent: null, actions: ["mentions"], cursor: null } } as never).content[0].text;
-    assert(/— mentions stated by gmail-repair \(agent\) — ID: 00000000-0000-4000-8000-000000000162\n   entity mentions re-roled, removed on: "Email from Ana to Ben"/.test(text) && /entity mentions added on: "Email from Ana to Ben"/.test(text) && !/edited|deleted|restated/.test(text),
+    assert(/— mentions stated by gmail-repair \(agent\) — ID: 00000000-0000-4000-8000-000000000162\n   entity mentions changed, removed on: "Email from Ana to Ben"/.test(text) && /entity mentions added on: "Email from Ana to Ben"/.test(text) && !/edited|deleted|restated/.test(text),
       `the tool says who stated the mentions and which lists moved, never an edit or a delete (${text.replace(/\n/g, " ⏎ ").slice(0, 300)})`);
   }
 }

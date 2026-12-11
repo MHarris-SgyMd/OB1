@@ -7,7 +7,7 @@
 	let { data }: { data: PageData } = $props();
 	const VERB = { capture: 'captured', update: 'edited', delete: 'deleted', mentions: 'mentions stated' } as const;
 	/** What a mentions event moved (SMD-3339), as the tool words it. */
-	const MENTIONS_MOVED = { added: 'added', changed: 're-roled', removed: 'removed' } as const;
+	const MENTIONS_MOVED = { added: 'added', changed: 'changed', removed: 'removed' } as const;
 	/** What an edit moved, as the core names its fields; the keys of metadata beside it. */
 	const moved = (c: PageData['changes'][number]) =>
 		c.changed

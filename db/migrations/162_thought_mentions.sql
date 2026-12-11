@@ -26,7 +26,8 @@
 --      four before anything is written, keeps the higher confidence and then
 --      the first role in that order for an entity named twice, and lets a
 --      structured pass that states another role for its own standing row
---      rewrite it. The same set twice still writes nothing.
+--      rewrite it, as it does for another confidence. The same set twice
+--      still writes nothing.
 --   2. A REST CALLER'S PASS IS `source:api:<source>`. A structured pass (053)
 --      keeps its rows as a set, an extraction never replaces them, and an
 --      identical repeat writes nothing — what a caller re-running a repair
@@ -39,7 +40,8 @@
 --      source, mentions, actor) locks the thought's row as the write
 --      functions do, records the set under `source:api:<source>`, and when
 --      the set moved appends one thought_audit event, action `mentions`,
---      under the caller's actor: the entities added, removed, and re-roled.
+--      under the caller's actor: the entities added, removed, and re-stated
+--      with another role or confidence.
 --      An identical repeat appends nothing. The maintainer chose the log over
 --      the lineage row alone, amending the event-log decision
 --      (docs/event-log-as-truth.md, "Comprehended, off the row"): the log
@@ -52,7 +54,9 @@
 --        raises on an action it does not know, is unchanged.
 --      * ob1_audit_redacted_diff, 139's body carried, turns each entity name
 --        a mentions event holds into the marker when its thought is
---        forgotten; the ids, types and roles stay.
+--        forgotten, and nulls its entity id: an entity another thought still
+--        mentions outlives the forget, and its id would name it again. The
+--        type, role and confidence stay.
 --      * thought_changes, 052's body carried, accepts `mentions` in
 --        p_actions; its head is the thought's current text and its changed
 --        keys say which of added, changed and removed the event holds.
@@ -71,7 +75,10 @@
 --
 -- SAFETY
 --   One column added (NULL, no rewrite), one CHECK replaced on thought_audit
---   (validated over the rows standing, which hold the three old actions),
+--   (validated over the rows standing, which hold the three old actions: one
+--   scan under the ACCESS EXCLUSIVE lock the DROP takes, held to the
+--   migration's commit — NOT VALID and a VALIDATE in the same transaction
+--   would scan under the same lock),
 --   four functions redefined with their signatures unchanged and one added;
 --   no row written or rewritten. A server from before this file never calls
 --   record_thought_mentions, and reads thought_changes as before until a
@@ -85,8 +92,9 @@
 --   (entity_type_gate), 060 and 095 (ob1_thought_events_in_order), 061
 --   (ob1_actor_agent_id, derivations), 139 (ob1_audit_redacted_diff) and 141
 --   (record_thought_entities' last body, ob1_entity_has_open_priority).
---   Applied by `bun db/migrate.ts`. Re-applied: the column and the CHECK are
---   kept, and every function replaced as it was.
+--   Applied by `bun db/migrate.ts`. Re-applied: the column is kept, the
+--   CHECK dropped and added again the same (one scan), and every function
+--   replaced as it was.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not hold
@@ -171,7 +179,7 @@ BEGIN
 END
 $act$;
 COMMENT ON COLUMN thought_audit.action IS
-  'What the event did to the thought: capture, update or delete (008) — the three a fold projects onto the row — or mentions (162 / SMD-3339): a caller stated the thought''s entity mentions through record_thought_mentions, the row unmoved; its diff {key, added, removed, changed} names the entities by id, type, name and role.';
+  'What the event did to the thought: capture, update or delete (008) — the three a fold projects onto the row — or mentions (162 / SMD-3339): a caller stated the thought''s entity mentions through record_thought_mentions, the row unmoved; its diff {key, added, removed, changed} names the entities by id, type, name, role and confidence.';
 
 -- ---------------------------------------------------------------------------
 -- 3. record_thought_entities — 141's body, carried, with the role (each
@@ -374,9 +382,10 @@ BEGIN
   -- On the same (thought, entity) the structured row stands: an extracted
   -- insert onto it does nothing, a structured insert onto an extracted row
   -- takes it over, and a structured insert onto its own standing row is no
-  -- write at all — unless it states another role for it (162), which is a
-  -- new statement of the mention: the row takes the role, the confidence
-  -- and the clock. Another source's standing row is left as it is.
+  -- write at all — unless it states another role or confidence for it
+  -- (162), which is a new statement of the mention: the row takes the role,
+  -- the confidence and the clock. Another source's standing row is left as
+  -- it is.
   CREATE TEMP TABLE IF NOT EXISTS _rte_new (id uuid) ON COMMIT DROP;
   DELETE FROM _rte_new WHERE true;
   WITH w AS (
@@ -390,7 +399,8 @@ BEGIN
           mention_role = EXCLUDED.mention_role
       WHERE thought_entities.extraction_key NOT LIKE 'source:%'
          OR (thought_entities.extraction_key = EXCLUDED.extraction_key
-             AND thought_entities.mention_role IS DISTINCT FROM EXCLUDED.mention_role)
+             AND (thought_entities.mention_role IS DISTINCT FROM EXCLUDED.mention_role
+                  OR thought_entities.confidence IS DISTINCT FROM EXCLUDED.confidence))
     RETURNING entity_id)
   INSERT INTO _rte_new SELECT entity_id FROM w;
   SELECT count(*) INTO v_mentions FROM _rte_new;
@@ -498,7 +508,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb) IS
-  'Writes one thought''s entities and relations atomically (016), with 053''s resolution rule and 056''s name gate. An extraction''s entities are written under entity_type_gate()''s type: a number or a type-vocabulary word is refused (not written, and a relation naming it dropped and counted), an identifier-shaped person or place retyped to project or tool; a structured pass is not gated. An extraction_key `source:<system>` is a structured pass (the source''s own project, labels, members — no model call) that keeps its own rows as a set — the same set twice writes nothing, and moves no last_seen_at; an `extract:*` pass replaces only extracted rows; and where both name one (thought, entity) or (thought, from, to, relation) the structured row stands — an extracted insert onto it does nothing, a structured insert onto an extracted row takes it over. Entities upserted by (type, normalised name); a relation naming an unlisted entity is dropped and counted; entities left unreferenced are pruned. p_content_fingerprint NULL skips the stale check. Since 061 the pass''s lineage row is written with its rows in `derivations` (artifact_kind entities, the thought''s id, produced_by the key): the input''s fingerprint as checked, p_recipe (the model, prompt version and hash, the windows — or the key alone, marked undeclared, when NULL), replaced under the pass''s own rule; no rows standing under the key, no lineage row. Returns {ok, stale, entities, new_entities, mentions, edges, dropped_relations, ambiguous_relations, pruned_entities, refused_entities, retyped_entities}. Migrations 016, 053, 056, 061 / SMD-947, SMD-1867, SMD-1935, SMD-1731. Since 141 an entity with an open priority statement, or one an open statement takes its due time from, is not pruned (ob1_entity_has_open_priority). Migration 141 / SMD-4241. Since 162 an entity may carry a `role` (author, recipient, cc, participant; absent or null a plain mention; any other value refused before anything is written), stored as thought_entities.mention_role: one role per (thought, entity), an entity named twice keeping the higher confidence and then the role first in that list; a structured pass that states another role for its own standing row rewrites the row (and that counts as a mention written), the same set twice still writing nothing. A `source:api:<source>` key — a REST caller''s, through record_thought_mentions — is a structured pass whose names go through the gate as an extraction''s do. Migration 162 / SMD-3339.';
+  'Writes one thought''s entities and relations atomically (016), with 053''s resolution rule and 056''s name gate. An extraction''s entities are written under entity_type_gate()''s type: a number or a type-vocabulary word is refused (not written, and a relation naming it dropped and counted), an identifier-shaped person or place retyped to project or tool; a structured pass is not gated. An extraction_key `source:<system>` is a structured pass (the source''s own project, labels, members — no model call) that keeps its own rows as a set — the same set twice writes nothing, and moves no last_seen_at; an `extract:*` pass replaces only extracted rows; and where both name one (thought, entity) or (thought, from, to, relation) the structured row stands — an extracted insert onto it does nothing, a structured insert onto an extracted row takes it over. Entities upserted by (type, normalised name); a relation naming an unlisted entity is dropped and counted; entities left unreferenced are pruned. p_content_fingerprint NULL skips the stale check. Since 061 the pass''s lineage row is written with its rows in `derivations` (artifact_kind entities, the thought''s id, produced_by the key): the input''s fingerprint as checked, p_recipe (the model, prompt version and hash, the windows — or the key alone, marked undeclared, when NULL), replaced under the pass''s own rule; no rows standing under the key, no lineage row. Returns {ok, stale, entities, new_entities, mentions, edges, dropped_relations, ambiguous_relations, pruned_entities, refused_entities, retyped_entities}. Migrations 016, 053, 056, 061 / SMD-947, SMD-1867, SMD-1935, SMD-1731. Since 141 an entity with an open priority statement, or one an open statement takes its due time from, is not pruned (ob1_entity_has_open_priority). Migration 141 / SMD-4241. Since 162 an entity may carry a `role` (author, recipient, cc, participant; absent or null a plain mention; any other value refused before anything is written), stored as thought_entities.mention_role: one role per (thought, entity), an entity named twice keeping the higher confidence and then the role first in that list; a structured pass that states another role or confidence for its own standing row rewrites the row (and that counts as a mention written), the same set twice still writing nothing. A `source:api:<source>` key — a REST caller''s, through record_thought_mentions — is a structured pass whose names go through the gate as an extraction''s do. Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 4. record_thought_mentions — a caller's mentions, and the event naming them
@@ -543,7 +553,10 @@ BEGIN
       'message', format('at most 200 mentions in one call, got %s', jsonb_array_length(p_mentions)));
   END IF;
   -- Each mention whole, the first fault named with its place: a caller's set
-  -- is its statement, and none of it is written when part is malformed.
+  -- is its statement, and none of it is written when part is malformed. A
+  -- test that casts or walks a value sits behind a CASE on its type: CASE
+  -- evaluates in order, where AND and OR promise no order, and a string
+  -- confidence cast to numeric would raise rather than be refused.
   SELECT b.i, b.why INTO v_bad
     FROM (SELECT x.o - 1 AS i, CASE
            WHEN jsonb_typeof(x.e) <> 'object' THEN 'is not an object'
@@ -555,16 +568,22 @@ BEGIN
            WHEN jsonb_typeof(x.e->'type') IS DISTINCT FROM 'string'
              OR lower(btrim(x.e->>'type')) NOT IN ('person', 'organization', 'project', 'tool', 'topic', 'place')
              THEN 'needs a type: person, organization, project, tool, topic or place'
-           WHEN x.e ? 'confidence' AND jsonb_typeof(x.e->'confidence') <> 'null'
-             AND (jsonb_typeof(x.e->'confidence') <> 'number' OR (x.e->>'confidence')::numeric NOT BETWEEN 0 AND 1)
+           WHEN CASE COALESCE(jsonb_typeof(x.e->'confidence'), 'null')
+                  WHEN 'null' THEN false
+                  WHEN 'number' THEN (x.e->>'confidence')::numeric NOT BETWEEN 0 AND 1
+                  ELSE true END
              THEN 'has a confidence that is not a number from 0 to 1'
-           WHEN x.e ? 'aliases' AND jsonb_typeof(x.e->'aliases') <> 'null'
-             AND (jsonb_typeof(x.e->'aliases') <> 'array' OR jsonb_array_length(x.e->'aliases') > 50
-                  OR EXISTS (SELECT 1 FROM jsonb_array_elements(x.e->'aliases') a
-                              WHERE jsonb_typeof(a) <> 'string' OR length(a #>> '{}') > 200))
+           WHEN CASE COALESCE(jsonb_typeof(x.e->'aliases'), 'null')
+                  WHEN 'null' THEN false
+                  WHEN 'array' THEN jsonb_array_length(x.e->'aliases') > 50
+                                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(x.e->'aliases') a
+                                                WHERE CASE WHEN jsonb_typeof(a) = 'string' THEN length(a #>> '{}') > 200 ELSE true END)
+                  ELSE true END
              THEN 'has aliases that are not a list of at most 50 names of at most 200 characters'
-           WHEN x.e ? 'role' AND jsonb_typeof(x.e->'role') <> 'null'
-             AND (jsonb_typeof(x.e->'role') <> 'string' OR lower(btrim(x.e->>'role')) NOT IN ('author', 'recipient', 'cc', 'participant'))
+           WHEN CASE COALESCE(jsonb_typeof(x.e->'role'), 'null')
+                  WHEN 'null' THEN false
+                  WHEN 'string' THEN lower(btrim(x.e->>'role')) NOT IN ('author', 'recipient', 'cc', 'participant')
+                  ELSE true END
              THEN 'has a role other than author, recipient, cc and participant'
          END AS why
           FROM jsonb_array_elements(p_mentions) WITH ORDINALITY AS x(e, o)) b
@@ -588,10 +607,10 @@ BEGIN
   -- (060's latest-event rule, OB002), and the set below is read as it stands.
   SELECT metadata INTO v_meta FROM thoughts WHERE id = p_thought FOR NO KEY UPDATE;
   IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'NOT_FOUND', 'id', p_thought);
+    RETURN jsonb_build_object('ok', false, 'error', 'NOT_FOUND', 'id', p_thought, 'message', format('no thought %s', p_thought));
   END IF;
 
-  v_before := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role)
+  v_before := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role, 'confidence', m.confidence)
                                          ORDER BY en.entity_type, en.normalized_name), '[]'::jsonb)
                  FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id
                 WHERE m.thought_id = p_thought AND m.extraction_key = v_key);
@@ -600,7 +619,7 @@ BEGIN
   IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN
     RETURN v_res;
   END IF;
-  v_after := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role)
+  v_after := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role, 'confidence', m.confidence)
                                         ORDER BY en.entity_type, en.normalized_name), '[]'::jsonb)
                 FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id
                WHERE m.thought_id = p_thought AND m.extraction_key = v_key);
@@ -611,11 +630,15 @@ BEGIN
   SELECT COALESCE(jsonb_agg(b.e ORDER BY b.o), '[]'::jsonb) INTO v_removed
     FROM jsonb_array_elements(v_before) WITH ORDINALITY AS b(e, o)
    WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_after) a(e) WHERE a.e->'entity_id' = b.e->'entity_id');
-  SELECT COALESCE(jsonb_agg((a.e - 'role') || jsonb_build_object('role', jsonb_build_object('before', b.e->'role', 'after', a.e->'role')) ORDER BY a.o), '[]'::jsonb)
+  -- A change: the same entity under this key, re-stated with another role or
+  -- confidence (record_thought_entities rewrites its own row for either).
+  SELECT COALESCE(jsonb_agg((a.e - 'role' - 'confidence')
+                            || jsonb_build_object('role', jsonb_build_object('before', b.e->'role', 'after', a.e->'role'),
+                                                  'confidence', jsonb_build_object('before', b.e->'confidence', 'after', a.e->'confidence')) ORDER BY a.o), '[]'::jsonb)
     INTO v_changed
     FROM jsonb_array_elements(v_after) WITH ORDINALITY AS a(e, o)
     JOIN jsonb_array_elements(v_before) b(e) ON b.e->'entity_id' = a.e->'entity_id'
-   WHERE b.e->'role' IS DISTINCT FROM a.e->'role';
+   WHERE b.e->'role' IS DISTINCT FROM a.e->'role' OR b.e->'confidence' IS DISTINCT FROM a.e->'confidence';
 
   -- The event, when the set moved: the caller's statement on the thought's
   -- log (the maintainer, 2026-12-11), its lists only where they hold one.
@@ -643,7 +666,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) IS
-  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, aliases?, role?} as record_thought_entities reads it, at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The thought''s row is locked FOR NO KEY UPDATE first, as update_thought locks it. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role} (a change''s role {before, after}), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND, message}. SECURITY INVOKER: the caller needs the extraction group and the capture group''s INSERT on thought_audit. Migration 162 / SMD-3339.';
+  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, aliases?, role?} as record_thought_entities reads it, at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The thought''s row is locked FOR NO KEY UPDATE first, as update_thought locks it. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role, confidence} (a change''s role and confidence each {before, after}: another role or confidence for an entity already stated is a change), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND (with id), message}. SECURITY INVOKER: the caller needs the extraction group and the capture group''s INSERT on thought_audit. Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 5. ob1_thought_events_in_order — 095's body, the mentions events left out
@@ -696,12 +719,13 @@ AS $$
            || CASE WHEN (d.d->'metadata') ? 'before' AND d.d->'metadata'->'before' <> 'null'::jsonb THEN jsonb_build_object('before', m.o) ELSE '{}'::jsonb END
            || CASE WHEN (d.d->'metadata') ? 'after'  AND d.d->'metadata'->'after'  <> 'null'::jsonb THEN jsonb_build_object('after',  m.o) ELSE '{}'::jsonb END)
          WHEN d.d ? 'metadata' AND d.d->'metadata' <> 'null'::jsonb THEN jsonb_build_object('metadata', m.o) ELSE '{}'::jsonb END
-    -- 162: a mentions event's entity names, each the marker; the ids, types
-    -- and roles stay, as a capture's ids do.
+    -- 162: a mentions event's entity names, each the marker, and its entity
+    -- ids null: an entity another thought still mentions outlives the forget,
+    -- and its id would name it again. The types, roles and confidences stay.
     WHEN 'mentions' THEN
       d.d || COALESCE((SELECT jsonb_object_agg(k.k, (
                  SELECT COALESCE(jsonb_agg(CASE WHEN jsonb_typeof(x.e) = 'object' AND x.e ? 'name' AND x.e->'name' <> 'null'::jsonb
-                                                THEN x.e || jsonb_build_object('name', m.t) ELSE x.e END ORDER BY x.o), '[]'::jsonb)
+                                                THEN x.e || jsonb_build_object('name', m.t, 'entity_id', NULL) ELSE x.e END ORDER BY x.o), '[]'::jsonb)
                    FROM jsonb_array_elements(d.d->k.k) WITH ORDINALITY AS x(e, o)))
                FROM unnest(ARRAY['added', 'removed', 'changed']) AS k(k)
               WHERE jsonb_typeof(d.d->k.k) = 'array'), '{}'::jsonb)
@@ -713,7 +737,7 @@ AS $$
   FROM d, m
 $$;
 COMMENT ON FUNCTION ob1_audit_redacted_diff(jsonb, text) IS
-  'What forget_thought''s redaction leaves of a thought_audit diff (migration 139 / SMD-1723): a capture''s content the marker ''[forgotten]'' (always, so the payload amendment can never fill it) and its metadata {"forgotten": true}; an update''s content and metadata before and after, each that held a value, the same; a tombstone''s previous_content and previous_metadata the same. Ids (derived_from, supersedes), fingerprints, the vector''s presence and times are kept. Since 162 a mentions event''s entity names (in added, removed and changed) the marker too, the entity ids, types and roles kept (migration 162 / SMD-3339). The redact amendment of thought_audit_refuse_mutation holds an UPDATE to exactly this.';
+  'What forget_thought''s redaction leaves of a thought_audit diff (migration 139 / SMD-1723): a capture''s content the marker ''[forgotten]'' (always, so the payload amendment can never fill it) and its metadata {"forgotten": true}; an update''s content and metadata before and after, each that held a value, the same; a tombstone''s previous_content and previous_metadata the same. Ids (derived_from, supersedes), fingerprints, the vector''s presence and times are kept. Since 162 a mentions event''s entity names (in added, removed and changed) the marker too and their entity ids null — an entity another thought still mentions outlives the forget, and its id would name it — the types, roles and confidences kept (migration 162 / SMD-3339). The redact amendment of thought_audit_refuse_mutation holds an UPDATE to exactly this.';
 
 -- ---------------------------------------------------------------------------
 -- 7. thought_changes — 052's body, mentions among its actions

@@ -655,6 +655,14 @@ const THEN_073 = " Then apply db/migrations/073_thought_trust_on_the_row.sql, db
  * every remedy that names 073 names 080 and 148 after it.
  */
 const THEN_080 = " Then apply db/migrations/080_recapture_keep.sql and db/migrations/148_update_thought_settles_tags.sql — they last define upsert_thought and update_thought, which 073 also holds, so 073 alone puts its 073 bodies back, which merge a capture-only key's re-capture into the row it lands on, answer an edit with no stamp, take no review lock for an unlink and settle no re-tag's tags row (bun migrate.ts --reapply runs every file in order).";
+/**
+ * 061 also holds record_thought_entities, which 162 last defines on 141's body
+ * (SMD-4241, SMD-3339): 061 applied by hand alone puts its body back, which
+ * prunes an entity someone stated a priority on, reads no mention role and
+ * gates no REST caller's names — so a remedy that names 061 names 162 after
+ * it, on a brain whose ledger reaches 162 (or cannot be read).
+ */
+const THEN_162 = " Then apply db/migrations/162_thought_mentions.sql — it last defines record_thought_entities (on 141's body), which 061 also holds, so 061 alone puts back a body that prunes an entity with an open priority statement, reads no mention role and gates no REST caller's names (bun migrate.ts --reapply runs every file in order).";
 const APPLY_046 = "Apply db/migrations/046_thought_audit_event_shape.sql.";
 const APPLY_055 = "Apply db/migrations/055_capture_event_payload.sql.";
 const APPLY_060 = "Apply db/migrations/060_append_then_project.sql.";
@@ -1920,9 +1928,12 @@ if (configFailed) {
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
             : migration === "073" && !(ledgerRead && !ledger.has("080")) ? `${apply}${THEN_080}` : apply;
+          // 162 after 061 (SMD-3339): it last defines record_thought_entities. Not
+          // on a brain whose ledger stops before 162, where the migrator applies it.
+          const named = migration === "061" && !(ledgerRead && !ledger.has("162")) ? `${applied}${THEN_162}` : applied;
           return ledgerRead || !ledgerPresent
-            ? applied
-            : `${applied} — or, if the ledger already records ${migration} (${whyUnread}): ${REAPPLY.charAt(0).toLowerCase()}${REAPPLY.slice(1)}${reapplied ? ` ${reapplied}` : ""}`;
+            ? named
+            : `${named} — or, if the ledger already records ${migration} (${whyUnread}): ${REAPPLY.charAt(0).toLowerCase()}${REAPPLY.slice(1)}${reapplied ? ` ${reapplied}` : ""}`;
         };
         /**
          * The write functions' remedy: 073, their last definer — except on a

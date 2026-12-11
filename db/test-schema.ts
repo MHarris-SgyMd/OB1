@@ -25950,9 +25950,9 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     assert(r0.ok === true && rows.map((r) => `${r.name}:${r.role}`).join() === "[147] Ana:author,[147] Ben:null",
       `an entity named twice keeps the higher confidence, then the first role (author before cc), a role trimmed and folded (${JSON.stringify(rows.map((r) => [r.name, r.role]))})`);
     const xmin0 = rows.map((r) => r.xmin).join();
-    await rte(t0, "source:linear", [{ name: "[147] Ana", type: "person", role: "author" }, { name: "[147] Ben", type: "person" }]);
+    await rte(t0, "source:linear", [{ name: "[147] Ana", type: "person", role: "author", confidence: 0.5 }, { name: "[147] Ben", type: "person", confidence: 0.9 }]);
     assert((await mentionRows(t0)).map((r) => r.xmin).join() === xmin0, "the same set again writes no row");
-    const r0b = await rte(t0, "source:linear", [{ name: "[147] Ana", type: "person", role: "recipient" }, { name: "[147] Ben", type: "person" }]);
+    const r0b = await rte(t0, "source:linear", [{ name: "[147] Ana", type: "person", role: "recipient", confidence: 0.5 }, { name: "[147] Ben", type: "person", confidence: 0.9 }]);
     rows = await mentionRows(t0);
     assert(r0b.mentions === 1 && rows.find((r) => r.name === "[147] Ana")?.role === "recipient" && rows.find((r) => r.name === "[147] Ben")?.xmin === xmin0.split(",")[1],
       `another role for its own standing row rewrites that row alone, counted as a mention written (${JSON.stringify(r0b)})`);
@@ -25988,6 +25988,12 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     assert(a3.added === 0 && a3.removed === 1 && a3.changed === 1 && a3.mentions === 2 && evs.length === 2 && !("added" in last)
         && last.changed[0].name === "[147] Ben" && last.changed[0].role.before === "recipient" && last.changed[0].role.after === "cc" && last.removed[0].name === "[147] Cy",
       `a re-role and a drop: one event saying which (${JSON.stringify(last)})`);
+    const a3c = await rtm(t1, "gmail-header", [{ ...SET[0], confidence: 0.7 }, { ...SET[1], role: "cc" }]);
+    const lastc = (await events(t1)).filter((e) => e.action === "mentions").at(-1)!.diff;
+    const anaConf = (await db.query<{ c: string }>(`SELECT m.confidence::text AS c FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id WHERE m.thought_id = $1::uuid AND en.name = '[147] Ana'`, [t1])).rows[0]?.c;
+    assert(a3c.changed === 1 && a3c.added === 0 && a3c.removed === 0 && anaConf === "0.70" && lastc.changed?.length === 1 && lastc.changed[0].name === "[147] Ana"
+        && lastc.changed[0].confidence.before === 1 && lastc.changed[0].confidence.after === 0.7 && lastc.changed[0].role.before === "author" && lastc.changed[0].role.after === "author",
+      `another confidence for a stated mention is a change: the row takes it and the event says it, the role unmoved (review pass 1: it was dropped) (${JSON.stringify(lastc)})`);
     assert((await upd(t1)) === upd0, "the thought's row is unmoved by every call: updated_at as captured");
     const a4 = await rtm(t1, "gmail-header", []);
     assert(a4.removed === 2 && a4.mentions === 0 && (await mentionRows(t1)).length === 0, `an empty set clears the source's mentions (${JSON.stringify(a4)})`);
@@ -26082,10 +26088,10 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
                      changed: [{ entity_id: "e3", type: "person", name: "Ben", role: { before: "recipient", after: "cc" } }] };
     const redact = async () => (await db.query<{ d: J }>(`SELECT ob1_audit_redacted_diff($1::jsonb, 'mentions') AS d`, [JSON.stringify(sample)])).rows[0].d;
     const red = await redact();
-    assert(JSON.stringify(red) === JSON.stringify({ key: "source:api:x", added: [{ name: "[forgotten]", role: "author", type: "person", entity_id: "e1" }],
-                                                    changed: [{ name: "[forgotten]", role: { after: "cc", before: "recipient" }, type: "person", entity_id: "e3" }],
-                                                    removed: [{ name: "[forgotten]", role: null, type: "tool", entity_id: "e2" }] }),
-      `the redaction turns every entity name in added, removed and changed into the marker, the key, ids, types and roles kept (${JSON.stringify(red)})`);
+    assert(JSON.stringify(red) === JSON.stringify({ key: "source:api:x", added: [{ name: "[forgotten]", role: "author", type: "person", entity_id: null }],
+                                                    changed: [{ name: "[forgotten]", role: { after: "cc", before: "recipient" }, type: "person", entity_id: null }],
+                                                    removed: [{ name: "[forgotten]", role: null, type: "tool", entity_id: null }] }),
+      `the redaction turns every entity name in added, removed and changed into the marker and nulls its entity id — an entity another thought mentions outlives the forget (review pass 1) — the key, types and roles kept (${JSON.stringify(red)})`);
     await reapply("139");
     const red139 = await redact();
     assert(JSON.stringify(red139).includes('"Ana"'), "mutant: 139's body re-applied leaves the names (its tombstone arm reads no lists)");
@@ -26093,8 +26099,10 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     assert(JSON.stringify(await redact()) === JSON.stringify(red), "the restore puts 162's redaction back");
     const fg = await refusedMsg(`SELECT forget_thought($1::uuid, '{"name": "[147] op"}'::jsonb, false)`, [t1]);
     const left = (await events(t1)).filter((e) => e.action === "mentions");
-    assert(fg === "" && left.length >= 4 && !JSON.stringify(left.map((e) => e.diff)).match(/"\[147\] (Ana|Ben|Cy|Atlas)"/) && JSON.stringify(left.map((e) => e.diff)).includes("[forgotten]"),
-      `forgetting the thought redacts its mentions events' names in the log (${fg.slice(0, 120) || `${left.length} events redacted`})`);
+    const leftText = JSON.stringify(left.map((e) => e.diff));
+    const anaLives = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ob1_entities WHERE name = '[147] Ana'`)).rows[0].n;
+    assert(fg === "" && left.length >= 4 && !leftText.match(/"\[147\] (Ana|Ben|Cy|Atlas)"/) && leftText.includes("[forgotten]") && !/"entity_id":"[0-9a-f-]{36}"/.test(leftText) && anaLives === 1,
+      `forgetting the thought redacts its mentions events' names and entity ids in the log, though Ana, mentioned by another thought, outlives it (${fg.slice(0, 120) || `${left.length} events redacted`})`);
 
     // The carried writer matters: 141's body re-applied reads no role.
     const t3 = await thought("[147] a third thought");

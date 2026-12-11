@@ -191,7 +191,7 @@ did not apply it; SMD-1697's bench decides when, and SMD-1947 benches
 | --- | --- | --- |
 | **Ingested** | an external observation handed in through an adapter (SMD-1867's contract; `db/ingest-records.ts`, `db/sync-linear.ts`) — source-faithful, with its observed-at and its trust | first in precedence: `trust = 'ingested'` (an operator's key handing in a page is `actor_kind = 'operator'`, `trust = 'ingested'` — the case that settled two columns in 046). The trust comes from the key's registered kind or a declared lowering, never from the door: the ingester and the board sync declare none, so their rows read as Ingested only once the operator has classified their keys (`set_agent_kind`), which 046 makes the operator's act |
 | **Comprehended, on the row** | the brain's own cognition landing on the thought row: a supersession or derivation pointer (025, 029's accept), a kind label (SMD-1951); a re-embed's vector flip is one until step 2 and a projection refresh with no event after it | second: `action = 'update'` from a worker's door — `origin` names it and the sub-type is the door. Not executable today: no column says which door is a worker's, and each writer passes its own string — `consolidate`, `db/reembed.ts`, `db/sync-linear.ts`, `ingest-records`, the servers' names, and `backfill_thought_actors`, a SQL function's own name set as its `via` by 050 — while the labelling pass left none. A normalised door vocabulary is the gap this read needs closed (below, "Not decided here") |
-| **Expressed** | a direct capture or edit by a person or an agent: "I assert this" | otherwise: `action in ('capture', 'update')` from a server's door, `trust in ('operator', 'agent')`; the `stance`, when declared, says how it was asserted (`stated`, `retrieved`, `inferred`) and moves the verb not at all |
+| **Expressed** | a direct capture or edit by a person or an agent: "I assert this" | otherwise: `action in ('capture', 'update')` — and since 162 `mentions`, a caller's statement of a thought's entity mentions — from a server's door, `trust in ('operator', 'agent')`; the `stance`, when declared, says how it was asserted (`stated`, `retrieved`, `inferred`) and moves the verb not at all |
 | **Comprehended, off the row** | extraction (entities, edges), chunking, proposals, calibration, a page's generated sections (064), the judge's relations (084) | not rows of this log — projections with their own lineage row in `derivations` (migration 061, SMD-1731: `input_ids` and `input_fingerprints`, `recipe` with its `deterministic` flag, `artifact_kind`, `produced_by`), written in the transaction that writes the artifact; `rebuild_derived` (migration 063, SMD-1732) walks them forward from an input — re-deriving what the database can, handing the rest to the leased workers with the reason marked on the row, deleting a row whose artifact is gone, and listing the derived prose it cannot reproduce |
 
 A tombstone carries no verb of its own: the delete is the end of the
@@ -212,14 +212,16 @@ named on the log.** A caller who states a thought's entity mentions through
 the REST core (`record_thought_mentions`; the vendored repair and authorship
 scripts, SMD-2140 and SMD-2141) appends one event, action `mentions`, under
 its key, when the set it states moved: the entities added, removed and
-re-roled, by id, type, name and role. The maintainer chose the log over the
+re-stated with another role or confidence, by id, type, name, role and
+confidence. The maintainer chose the log over the
 lineage row alone, which still records the pass (`derivations`, produced_by
 `source:api:<source>`). The rule above stands for everything a worker derives
 — an extraction, a chunking, a proposal stays off the log — and the log stays
 the log of the thought: a `mentions` event moves nothing on the row, the fold
 leaves it out (`ob1_thought_events_in_order`), the projector would refuse it
-as an action it does not know, and a forget redacts its entity names
-(`ob1_audit_redacted_diff`). What it changes is what reads "the newest event
+as an action it does not know, and a forget redacts its entity names and
+nulls their ids (`ob1_audit_redacted_diff`): an entity another thought still
+mentions outlives the forget, and its id would name it again. What it changes is what reads "the newest event
 of any kind": a thought's version seq (claim-validity row 7 already reads it
 so), the sleep passes' newest live write, and the priority review's activity
 on a thought all count it, as a caller's statement about that thought. The
@@ -427,7 +429,9 @@ leaving the log to fight it:
   redacted thought has no row, as a deleted one has none. The marker the
   fold reads is keyed by `thought_id` and lives beside the log, not in it — a
   small table SMD-1723 owns — because 008's CHECK admits three actions on a
-  core append-only table and a fourth would alter it.
+  core append-only table and a fourth would alter it. (Migration 162 has
+  since altered it for `mentions`, SMD-3339; the forget's marker stays
+  beside the log.)
 - **Forgetting exists before the log is the truth.** The log holds text today
   in every content-moving update's before/after and every tombstone (217 of
   440 live thoughts at gate 1's census) with no path to remove it; step 1
