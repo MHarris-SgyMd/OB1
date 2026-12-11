@@ -4,7 +4,7 @@
 //
 // It asks `POST /v1/callers/standing` under its own forwarder key, by each caller's name and the digest `whoami` gave
 // for it. A caller answered `revoked` (the registry's word) or `unknown` (a key whose line has gone from the key
-// list, or that was rotated) has its streams ended, each with a closing frame (the app's `end`). `stands` ends
+// list, or that was rotated) has its streams ended, each with a closing frame (the streams' `end`). `stands` ends
 // nothing, and so does no answer: any answer but a 200 that gives each pair asked back with its standing, a call
 // that throws, or one past the pass's own deadline. No stream is then ended as a revoked caller's, and the next
 // pass asks again; what the pass's second question ends, below, it ends all the same.
@@ -35,7 +35,7 @@
 //
 // The pass has a second question (decision 5), where this server trades OAuth tokens: it asks the authorization
 // server which of the grants that held streams name are on its list of ended grants (ended-grants.ts), and ends a
-// listed grant's streams, each with a closing frame (the app's `endGrants`). The two questions stand apart, asked
+// listed grant's streams, each with a closing frame (the streams' `endGrants`). The two questions stand apart, asked
 // side by side: no answer to one ends none of the streams it asked about, leaves the other's answer standing, and
 // is said in a line of its own as it begins and as it ends. A grant it is told is listed it remembers, for a
 // token's lifetime and a minute, by the clock that tells the time of day: a listen under a token of that grant is
@@ -230,8 +230,8 @@ function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number):
  * The pass over one app's streams. `rest` is the REST client; `stopped` says whether the stop's drain has ended,
  * after which no pass is made, and one whose answer comes after ends nothing and says nothing (the streams are
  * then the stop's); `warn` takes its lines, each with what it says as fields, for a log record. The pass sets the
- * streams' `passed`, which keyed /health reads. `now` is the clock, `Date.now` as it comes: an order is placed by it
- * against a stream's opening, which the app keeps by `Date.now`; a listed grant is remembered by it, and a token's
+ * streams' `passed`, which keyed /health reads, through `setPass`. `now` is the clock, `Date.now` as it comes: an order is placed by it
+ * against a stream's opening, which the streams keep by `Date.now`; a listed grant is remembered by it, and a token's
  * lapse is read against it.
  */
 export function createListenPass(deps: {
@@ -260,7 +260,6 @@ export function createListenPass(deps: {
   let running: Promise<PassResult> | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
-  streams.passed = () => ({ answered: iso(answeredAt), unanswered_since: iso(unansweredSince) });
 
   // The second question (decision 5). The grants told as listed, each with the time until which it is remembered,
   // the grant told last coming last; since when the question has had no answer; and whether the line for streams
@@ -274,9 +273,10 @@ export function createListenPass(deps: {
     const until = listedUntil.get(grant);
     return until !== undefined && now() < until;
   };
-  // What refuses a listen under a listed grant: the app asks it at each such listen. Set only where the pass has
-  // the question to ask: without it no grant is listed, as the streams come.
-  if (askGrants) streams.listed = listedNow;
+  // What keyed /health says of the pass; and what refuses a listen under a listed grant, which the app asks at each
+  // such listen. That is given only where the pass has the question to ask: without it no grant is listed, as the
+  // streams come.
+  streams.setPass({ passed: () => ({ answered: iso(answeredAt), unanswered_since: iso(unansweredSince) }), ...(askGrants ? { listed: listedNow } : {}) });
 
   /** The second question, asked of the grants held streams name that are not yet known as listed: what it was told, and how it went. */
   const grantsQuestion = async (): Promise<{ requests: number; answered: number; why: string; listed: string[]; known: string[] }> => {
