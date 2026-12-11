@@ -3037,9 +3037,7 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "crm_person_mentions", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "schemas/crm-person-tiers" }),
     // schemas/readwise-books (upstream granted the table nothing — its integration wrote it through Supabase's default privileges)
     Object.freeze({ table: "readwise_books", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "schemas/readwise-books" }),
-    // schemas/provenance-chains (two SECURITY DEFINER merges, REVOKEd FROM PUBLIC)
-    Object.freeze({ function: "merge_thought_provenance_metadata(uuid, jsonb)", privileges: Object.freeze(["EXECUTE"]), since: "schemas/provenance-chains" }),
-    Object.freeze({ function: "merge_thought_eval_metadata(uuid, jsonb)",       privileges: Object.freeze(["EXECUTE"]), since: "schemas/provenance-chains" }),
+    // schemas/provenance-chains and its two merges retired with their recipe: migration 025 owns derivation (SMD-2142).
   ]),
   // The recipe SQL files a brain applies as a schema — five files creating
   // tables or views, applied by hand as each README says (SMD-1810; the list

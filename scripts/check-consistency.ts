@@ -304,8 +304,9 @@
  *      maintenance script becomes a client of the REST core through
  *      rest-client/ since the SQL shim retired (SMD-3216 PR 1), three
  *      retire), and
- *      POSTGREST_EXCEPTIONS counts the eighteen files with a call site
- *      (two more reach the gateway through a lib; twenty-eight until
+ *      POSTGREST_EXCEPTIONS counts the sixteen files with a call site
+ *      (two more reach the gateway through a lib; eighteen until
+ *      provenance-chains retired with its schema (SMD-2142); twenty-eight until
  *      obsidian-vault-import and local-ollama-embeddings retired (SMD-2137,
  *      SMD-2138), brain-backup, lint-sweep and thought-enrichment's three
  *      moved onto the SQL shim (SMD-2144, SMD-2139; brain-backup's,
@@ -7197,8 +7198,9 @@ checkWorkflowPins();
 // that says it posts to `/rest/v1/rpc/…` is making a claim about itself), a
 // `rest/v1` path in any string, a supabase-py import or `create_client(`
 // (Python and shell alone), or a `@supabase/postgrest-js` specifier is a hit.
-// POSTGREST_EXCEPTIONS counts the eighteen files with a call site (two
-// more reach the gateway through a lib; twenty-eight until the two retirements,
+// POSTGREST_EXCEPTIONS counts the sixteen files with a call site (two
+// more reach the gateway through a lib; eighteen until provenance-chains'
+// two retired with its schema — SMD-2142; twenty-eight until the two retirements,
 // obsidian-vault-import and local-ollama-embeddings — SMD-2137 and SMD-2138 —
 // the first five ports: brain-backup and lint-sweep — SMD-2144 — and
 // thought-enrichment's three — SMD-2139; its two backfills since one db/ script,
@@ -7339,8 +7341,6 @@ const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/atomizer/re-atomize-gmail-thought.mjs", POSTGREST(`${REST_CLIENT}, its thought writes through upsert_thought and delete_thought`, "SMD-2140", 2)],
   ["recipes/authorship-edges/lib/author-edges.mjs", POSTGREST(`${REST_CLIENT} (backfill-authorship.mjs reaches the gateway through it)`, "SMD-2141", 2)],
   ["recipes/typed-edge-classifier/classify-edges.mjs", POSTGREST(REST_CLIENT, "SMD-2141", 1)],
-  ["recipes/provenance-chains/backfill.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
-  ["recipes/provenance-chains/eval.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
   ["recipes/wiki-synthesis/scripts/synthesize-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
   ["recipes/wiki-synthesis/scripts/backfill-gmail-wikis.mjs", POSTGREST(`${REST_CLIENT}, its page deletes through delete_thought`, "SMD-2143", 1)],
   ["recipes/entity-wiki/generate-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
@@ -12433,8 +12433,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/infographic-generator/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/life-engine/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["recipes/life-engine/life-engine-skill.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/provenance-chains/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["recipes/provenance-chains/backfill.mjs", { fork: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
   ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
@@ -12457,8 +12455,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 5 } }],
   ["schemas/per-agent-identity/metadata.json", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/per-agent-identity/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/provenance-chains/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/provenance-chains/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/readwise-books/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["schemas/thought-audit/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],

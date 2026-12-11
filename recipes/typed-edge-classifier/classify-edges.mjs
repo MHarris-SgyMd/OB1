@@ -246,8 +246,8 @@ function printHelp() {
       "Provenance overlap:",
       "  --mirror-supersedes      Also set thoughts.supersedes on the newer thought",
       "                           (pointing at the older one) when a supersedes edge",
-      "                           is classified. OFF by default (requires the",
-      "                           provenance-chains schema).",
+      "                           is classified. OFF by default (the column is",
+      "                           migration 025's).",
       "",
     ].join("\n"),
   );
@@ -714,9 +714,9 @@ async function insertTypedEdge(sb, args, pair, thoughtA, thoughtB, cls, modelUse
 
     // Optional: mirror supersedes onto public.thoughts.supersedes (see
     // the README "Design Tensions" section). This is off by default and
-    // requires the provenance-chains schema to be installed.
+    // writes migration 025's column.
     //
-    // Direction per provenance-chains contract: the NEWER thought
+    // Direction per migration 025's contract: the NEWER thought
     // carries the pointer to the PRIOR (older) thought it replaces.
     // Edge (from=A, to=B, relation='supersedes') means "A supersedes B",
     // so the mirror PATCH targets A (the FROM thought) with
@@ -724,18 +724,17 @@ async function insertTypedEdge(sb, args, pair, thoughtA, thoughtB, cls, modelUse
     if (args.mirrorSupersedes && cls.relation === "supersedes") {
       try {
         // Edge direction: (from=A, to=B, relation='supersedes') means
-        // "A supersedes B" — A is newer, B is older. Per the
-        // provenance-chains contract (see
-        // schemas/provenance-chains/schema.sql), thoughts.supersedes is
-        // a pointer from the NEWER thought to the PRIOR thought it
-        // replaces. So the mirror write is:
+        // "A supersedes B" — A is newer, B is older. Per migration 025's
+        // contract (see db/migrations/025_thought_provenance.sql),
+        // thoughts.supersedes is a pointer from the NEWER thought to the
+        // PRIOR thought it replaces. So the mirror write is:
         //   A supersedes B  →  A.supersedes = B
         // i.e. PATCH the FROM thought with supersedes = TO.
         //
         // BEST-EFFORT, NOT ATOMIC: this PATCH is a second HTTP round-trip
         // after the edge INSERT. If the PATCH fails for any reason
-        // (column missing because schemas/provenance-chains/ is not
-        // applied, RLS, network, 5xx), we log a warning and continue —
+        // (column missing on a brain short of migration 025, RLS,
+        // network, 5xx), we log a warning and continue —
         // the edge is the source of truth. Do NOT preflight via
         // information_schema: PostgREST does not expose that schema over
         // REST (https://docs.postgrest.org/en/latest/references/api/schemas.html).

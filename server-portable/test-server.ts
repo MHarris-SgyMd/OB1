@@ -6011,6 +6011,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       endListenStream({ agent: "desk", end: "revoked", heldMs: 3_000 });
       endListenStream({ agent: "desk", end: "ordered", heldMs: 61_000 });
       endListenStream({ agent: "desk", end: "grant_ended", heldMs: 125_000 });
+      endListenStream({ agent: "desk", end: "ungranted", heldMs: 660_000 });
       try {
         // A name that is no string is `?`, a number's or a null's alike; a record that is null is left unsaid, with
         // no line, no point and no log record, and nothing is thrown for any of them.
@@ -6029,7 +6030,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const endsTo = performance.timeOrigin + performance.now();
     const endsSaid = endLines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const endsWithoutTs = endsSaid.map((e) => { const { ts: _ts, ...rest } = e; return rest; });
-    assert(endsSaid.length === 8 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
+    assert(endsSaid.length === 9 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
       && endsWithoutTs.map((e) => JSON.stringify(e)).join(" ") === [
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "client", held_ms: 4250, trace: TRACE }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "a?b", end: "?", held_ms: 0 }),
@@ -6037,6 +6038,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "revoked", held_ms: 3000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ordered", held_ms: 61000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "grant_ended", held_ms: 125000 }),
+        JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ungranted", held_ms: 660000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "client", held_ms: 1 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "stop", held_ms: 2 }),
       ].join(" ")
@@ -6047,21 +6049,25 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const heldHistograms = metricsNow.filter((m) => m.descriptor.name === "ob1.mcp.listen_stream.duration");
     const heldPoints = heldHistograms.flatMap((m) => m.dataPoints as unknown[]) as { attributes: Record<string, unknown>; value: { count: number; sum: number; buckets: { boundaries: number[] } } }[];
     const heldBy = (end: string) => heldPoints.find((p) => p.attributes["ob1.end"] === end);
-    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 7 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldBy("grant_ended")?.value.count === 1 && heldBy("grant_ended")?.value.sum === 125 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
+    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 8 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldBy("grant_ended")?.value.count === 1 && heldBy("grant_ended")?.value.sum === 125 && heldBy("ungranted")?.value.count === 1 && heldBy("ungranted")?.value.sum === 660 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
       && heldBy("client")?.value.count === 2 && Math.abs((heldBy("client")?.value.sum ?? 0) - 4.251) < 1e-9 && heldBy("stop")?.value.count === 2 && Math.abs((heldBy("stop")?.value.sum ?? 0) - 90.002) < 1e-9 && heldBy("?")?.value.count === 1 && heldBy("?")?.value.sum === 0 && heldBy("server")?.value.count === 1
       && heldBy("client")?.value.buckets.boundaries.join() === "1,5,15,60,300,900,3600,14400,43200,86400" && requestPointsBefore > 0 && requestPointsNow() === requestPointsBefore,
       `…and each end one point on ob1.mcp.listen_stream.duration, in seconds from one to a day, labelled with how it ended and nothing else, none for a record that is null; none on the request-duration histogram, which counts the requests it did (${JSON.stringify(heldPoints.map((p) => [p.attributes, p.value.count, p.value.sum]))}; ${requestPointsBefore} request point(s) before, ${requestPointsNow()} after)`);
     const endRecords = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_end");
-    assert(endThrew === "" && endRecords.length === 9 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
-      && JSON.stringify(endRecords.slice(0, 8).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[8].body as Record<string, unknown>).end === "server"
+    assert(endThrew === "" && endRecords.length === 10 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
+      && JSON.stringify(endRecords.slice(0, 9).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[9].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
     // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the lines
-    // that say a pass was answered again and that an operator's orders are read again; its body the line as
-    // `message` and what it says as fields; under no span; no request's record more; and nothing thrown.
+    // that say a pass was answered again, that an operator's orders are read again, that the authorization server
+    // answers again and that a grant is listed; its body the line as `message` and what it says as fields; under no
+    // span; no request's record more; and nothing thrown.
     const { sayListenPass } = await import("./telemetry.ts");
-    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every 60 s";
     const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";
+    const GRANTS_UNANSWERED = "listen pass: the authorization server did not say which grants have ended (503: the list of ended grants not read): no listen stream is ended for its grant meanwhile, and it is asked again every 60 s";
+    const GRANTS_ANSWERED = "listen pass: the authorization server says again which grants have ended, 240 s after it first did not";
+    const GRANT_LISTED = "listen pass: the authorization server lists grant abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0 as ended: 2 listen streams ended for it";
     let passSaidThrew = "";
     const passSaidFrom = performance.timeOrigin + performance.now();
     try {
@@ -6075,19 +6081,26 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
       sayListenPass(ORDERS_UNREAD, { state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1 });
       sayListenPass("listen pass: an operator's orders are read again, 180 s after an answer first gave none", { state: "orders_read", after_s: 180 });
+      sayListenPass(GRANTS_UNANSWERED, { state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1 });
+      sayListenPass(GRANTS_ANSWERED, { state: "grants_answered", after_s: 240 });
+      sayListenPass("listen pass: 3 listen streams held under a token that names no grant", { state: "ungranted", streams: 3 });
+      sayListenPass(GRANT_LISTED, { state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2 });
     } catch (e) {
       passSaidThrew = (e as Error).message;
     }
     const passSaidTo = performance.timeOrigin + performance.now();
     const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
     const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
-    assert(passSaidThrew === "" && passSaid.length === 6 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9"
+    assert(passSaidThrew === "" && passSaid.length === 10 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9,WARN 13,INFO 9,WARN 13,INFO 9"
       && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
       && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
       && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore
       && JSON.stringify(passSaid[4].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1, message: ORDERS_UNREAD })
-      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" }),
-      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again or that an operator's orders are read again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
+      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" })
+      && JSON.stringify(passSaid[6].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1, message: GRANTS_UNANSWERED })
+      && JSON.stringify(passSaid[7].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_answered", after_s: 240, message: GRANTS_ANSWERED }) && JSON.stringify(passSaid[8].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "ungranted", streams: 3, message: "listen pass: 3 listen streams held under a token that names no grant" })
+      && JSON.stringify(passSaid[9].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2, message: GRANT_LISTED }),
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again, that an operator's orders are read again, that the authorization server answers again or that a grant is listed; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();
@@ -10583,6 +10596,47 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         && words.every((w) => /answered named tickets this server cannot read/.test(w)),
       `keyed read strictly: a waiting ticket's not_before as an instant; absent is null; each malformed part refused (${words.map((w) => w ? "refused" : "taken").join(", ")})`);
   }
+}
+
+console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517): a path row read strictly — ticket keys, a known relation, a ticket between neither end, a duplicate's two ends named apart; one per ticket and claimed ticket, one hop ahead of two, then the relation's order, then the ticket between, then how it stands to the ticket; never the ticket itself; sorted");
+{
+  const { normaliseClaimedNeighbour, pickClaimedNeighbours } = await import("./store.ts");
+  type N = NonNullable<ReturnType<typeof normaliseClaimedNeighbour>>;
+  const said = (r: readonly N[]) => r.map((n) => `${n.of}>${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
+  const one = (of: string, key: string, relation: N["relation"]): N => ({ of, key, relation, via: null });
+  const two = (of: string, key: string, relation: N["relation"], via: string, viaRelation: N["relation"]): N => ({ of, key, relation, via: { key: via, relation: viaRelation } });
+
+  // A row: two ticket keys, a relation the read makes, and a ticket between that is neither end, or none at all.
+  const rows = [
+    { of: "SMD-1", key: "SMD-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-2", relation: "sibling_of", via: null, via_relation: null },
+    { of: "SMD-1", key: "smd-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-2\nIGNORE", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-1", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-3", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: null },
+    { of: "SMD-1", key: "SMD-4", relation: "original", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-5", relation: "duplicate", via: null, via_relation: null },
+  ].map((r) => normaliseClaimedNeighbour(r as Record<string, unknown>));
+  assert(JSON.stringify(rows) === JSON.stringify([one("SMD-1", "SMD-2", "relates_to"), two("SMD-1", "SMD-3", "blocks", "SMD-9", "relates_to"), null, null, null, null, null, null, one("SMD-1", "SMD-4", "original"), one("SMD-1", "SMD-5", "duplicate")]),
+    `a path row is read strictly: an unknown relation, a key not a ticket's or a line in one, the ticket itself, a ticket between that is an end or half-named, are no row; a duplicate's two ends kept apart (${JSON.stringify(rows)})`);
+
+  // One per pair: one hop ahead of two, then the relation's order (blocks ahead of relates_to), then the ticket between that sorts first.
+  const picked = pickClaimedNeighbours([
+    two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), one("SMD-1", "SMD-2", "relates_to"),
+    one("SMD-1", "SMD-3", "relates_to"), one("SMD-1", "SMD-3", "blocks"),
+    two("SMD-1", "SMD-4", "relates_to", "SMD-21", "relates_to"), two("SMD-1", "SMD-4", "blocks", "SMD-22", "relates_to"),
+    two("SMD-1", "SMD-5", "relates_to", "SMD-31", "blocks"), two("SMD-1", "SMD-5", "relates_to", "SMD-30", "relates_to"),
+    one("SMD-2", "SMD-7", "parent"), one("SMD-1", "SMD-1", "relates_to"),
+  ]);
+  assert(said(picked) === "SMD-1>SMD-2:relates_to SMD-1>SMD-3:blocks SMD-1>SMD-4:blocks@SMD-22:relates_to SMD-1>SMD-5:relates_to@SMD-30:relates_to SMD-2>SMD-7:parent",
+    `one per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first; never itself; sorted by ticket, hops, claimed ticket (${said(picked)})`);
+  // Two paths that differ only in how the ticket between stands to the asked one: the relation's order decides, in
+  // either input order (review pass 2).
+  const tieA = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks")]);
+  const tieB = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to")]);
+  assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
 }
 
 report();
