@@ -10585,7 +10585,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   }
 }
 
-console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517): a path row read strictly — ticket keys, a known relation, a ticket between neither end, a duplicate's two ends named apart; one per ticket and claimed ticket, one hop ahead of two, then the relation's order, then the ticket between; never the ticket itself; sorted");
+console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517): a path row read strictly — ticket keys, a known relation, a ticket between neither end, a duplicate's two ends named apart; one per ticket and claimed ticket, one hop ahead of two, then the relation's order, then the ticket between, then how it stands to the ticket; never the ticket itself; sorted");
 {
   const { normaliseClaimedNeighbour, pickClaimedNeighbours } = await import("./store.ts");
   type N = NonNullable<ReturnType<typeof normaliseClaimedNeighbour>>;
@@ -10617,13 +10617,13 @@ console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517
     two("SMD-1", "SMD-5", "relates_to", "SMD-31", "blocks"), two("SMD-1", "SMD-5", "relates_to", "SMD-30", "relates_to"),
     one("SMD-2", "SMD-7", "parent"), one("SMD-1", "SMD-1", "relates_to"),
   ]);
+  assert(said(picked) === "SMD-1>SMD-2:relates_to SMD-1>SMD-3:blocks SMD-1>SMD-4:blocks@SMD-22:relates_to SMD-1>SMD-5:relates_to@SMD-30:relates_to SMD-2>SMD-7:parent",
+    `one per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first; never itself; sorted by ticket, hops, claimed ticket (${said(picked)})`);
   // Two paths that differ only in how the ticket between stands to the asked one: the relation's order decides, in
   // either input order (review pass 2).
   const tieA = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks")]);
   const tieB = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to")]);
   assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
-  assert(said(picked) === "SMD-1>SMD-2:relates_to SMD-1>SMD-3:blocks SMD-1>SMD-4:blocks@SMD-22:relates_to SMD-1>SMD-5:relates_to@SMD-30:relates_to SMD-2>SMD-7:parent",
-    `one per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first; never itself; sorted by ticket, hops, claimed ticket (${said(picked)})`);
 }
 
 report();

@@ -2334,7 +2334,7 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
   }
 }
 
-console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's tickets (SMD-4517): a ticket holding an unreleased claim at one hop, each as it stands to the page's ticket, read from either end; at two only through a settled ticket of at most 20 links over relates_to or blocks; never an open middle, a hub of 21, siblings through a parent, a removed link, a released claim or the ticket itself; a lapsed claim counts; duplicates from both ends; the claims those tickets hold; a deadline");
+console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's tickets (SMD-4517): a ticket holding an unreleased claim at one hop, each as it stands to the page's ticket, read from either end; at two only through a settled ticket of at most 20 linked keys over relates_to or blocks; never an open middle, a hub of 21, siblings through a parent, a removed link, a released claim or the ticket itself; a lapsed claim counts; duplicates from both ends; the claims those tickets hold; a deadline");
 {
   const admin = new SQL({ url: URL_, max: 1 });
   const actor = { name: "smd-4517-store", via: "test" } as never;

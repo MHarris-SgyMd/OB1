@@ -1010,8 +1010,8 @@ export const NEIGHBOUR_TWO_HOP = ["relates_to", "blocks", "blocked_by"] as const
 /**
  * The most Linear keys a settled ticket may link to and still join two others (SMD-4517, the maintainer's call,
  * 2026-12-11): every key its followed links name, either way, whether or not the board holds a ticket for it. On the
- * canary's board on 2026-12-11, two hops through any settled ticket noted 55 of the agenda's top 100, every extra one
- * through a hub (a Done epic of 65 or 91 links that day); at 20, 23, the measured case (a middle of 14) among them.
+ * canary's board that day, two hops through any settled ticket noted 55 of the agenda's top 100, every extra one
+ * through a hub (a Done epic of 65 or 91 links); at 20, 23, the measured case (a middle of 14) among them.
  */
 export const NEIGHBOUR_HUB_LINKS = 20;
 /** A Linear ticket's key, as board-sync writes one. */
@@ -1043,7 +1043,8 @@ export function normaliseClaimedNeighbour(r: Record<string, unknown>): ClaimedNe
 /**
  * The claimed neighbours to say, from every path the read found (SMD-4517): one per asked ticket and claimed ticket —
  * one hop ahead of two, then the first relation in NEIGHBOUR_RELATIONS' order, then the ticket between that sorts
- * first — ordered by the asked ticket, the hops and the claimed ticket.
+ * first, then the first relation that ticket stands in to the asked one — ordered by the asked ticket, the hops and
+ * the claimed ticket.
  */
 export function pickClaimedNeighbours(paths: readonly ClaimedNeighbour[]): ClaimedNeighbour[] {
   const rank = (r: NeighbourRelation) => NEIGHBOUR_RELATIONS.indexOf(r);
@@ -3388,7 +3389,8 @@ export interface ThoughtStore {
    * description's mention (`references`) is not one. Read from the claimed tickets inward, so its cost follows the
    * claims, not the board; one statement, `timeoutMs` its statement-timeout ceiling, as the agenda's. It runs a second
    * time, without 158's waiting state, where that state was remembered readable and has gone since (a grant revoked,
-   * withWaiting), so the read can take up to twice `timeoutMs` once. With the paths picked (pickClaimedNeighbours), the unreleased claims those tickets hold. Never a token.
+   * withWaiting), so the read can take up to twice `timeoutMs` once. With the paths picked (pickClaimedNeighbours),
+   * the unreleased claims those tickets hold. Never a token.
    */
   claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
