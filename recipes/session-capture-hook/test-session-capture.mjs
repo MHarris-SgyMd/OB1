@@ -5491,6 +5491,17 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
       && over.endsWith(`… (cut here: list_claims with include_ended shows every claim)${RULES_PTR}`) && over.length === 540 + "… (cut here: list_claims with include_ended shows every claim)".length + RULES_PTR.length,
     `a reply's own words under the cut stay whole with its pointer; over it, they are cut and the pointer kept after the cut (${fits.length} | ${over.slice(-110)})`);
   clearClaims();
+  // Review pass 3: a renewal both lapsed and on a closed ticket ends with two pointers in a row; past the cut, both are
+  // kept after the cut note (the tail match takes two, render.ts's most).
+  const TWO_PTRS = ` (claim rules: docs/work-claims.md, "A lapse and its revival") (claim rules: docs/work-claims.md, "ticketClosed")`;
+  const manySince = Array.from({ length: 6 }, (_, i) => `SMD-9001 piece "PR ${i}" by codex, claimed at ${was} (released, claim ${uuid(8960 + i)})`).join("; ");
+  putClaim(118);
+  age(118, 0);
+  await agentCall("renew_claim", { id: C(118), token: tok(118) }, `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(118)}). It had lapsed at ${was}, and since then 6 claims were made or renewed on its work: ${manySince}. Another agent may have built part of the work: stop, and tell the user before carrying on. SMD-9001 is closed (Done): board-sync releases every claim on a closed ticket at its next pass, this one included.${TWO_PTRS}`);
+  const twoCut = revivedMarker(118)?.blocked?.message ?? "";
+  assert(revivedMarker(118)?.blocked?.code === "CLAIMED_WHILE_LAPSED" && twoCut.endsWith(`… (cut here: list_claims with include_ended shows every claim)${TWO_PTRS}`),
+    `a lapsed and closed renewal's marker past the cut keeps both its pointers after the cut note (${twoCut.slice(-200)})`);
+  clearClaims();
   // Ten claims named: the marker, cut at 600 characters, says it was cut (review pass 2: four of ten read as the list).
   putClaim(79);
   age(79, 0);
@@ -5801,6 +5812,8 @@ console.log("\n[13b] Stamps: with the claims hook pasted, a prompt stamps a work
     answeredAt = Date.now();
     const h = how.get(args.id) ?? "stamps";
     if (h === "released") return err(`Refused: claim ${args.id} ended at 2026-11-01T00:00:00Z, by claude-code; an ended claim takes no stamp.`, { code: "CLAIM_RELEASED", id: args.id, takenOver: false });
+    // SMD-5061 review pass 3: a refusal whose own words run past the stamp line's 600, its pointer last.
+    if (h === "long") return err(`Refused: claim ${args.id} was made under this key's agent id, which the agent registry did not give just now; retry shortly. ${"The token given is this claim's: keep it. ".repeat(16)}Last words.${` (claim rules: docs/work-claims.md, "CLAIM_UNATTRIBUTED")`}`, { code: "CLAIM_UNATTRIBUTED", id: args.id, cause: "registry_away", forced: false });
     // SMD-5061: board-sync's release of a closed ticket, as render.ts says it to a stamp, its pointer last.
     if (h === "closed") return err(`Refused: claim ${args.id} was released by board-sync at 2026-11-01T00:00:00Z ("SMD-9001 closed: Done (completed); run"): its ticket is closed. If your work under it merged, the release is done: delete the token file and any marker beside it. If not, the ticket closed under you: stop and tell the user, who reopens it or files the rest as a ticket of its own. An ended claim takes no stamp. (claim rules: docs/work-claims.md, "CLAIM_RELEASED")`, { code: "CLAIM_RELEASED", id: args.id, takenOver: false, ticketClosed: true });
     if (h === "not-yours") return err(`Refused: claim ${args.id} is held by claude-code, not by this key with this token. Only a claim's holder says it is in work or waiting on the maintainer.`, { code: "CLAIM_NOT_YOURS", id: args.id, holder: "claude-code", forced: false, ownKey: false });
@@ -6141,6 +6154,15 @@ console.log("\n[13b] Stamps: with the claims hook pasted, a prompt stamps a work
   assert(/claims: stamp refused: .* — CLAIM_RELEASED: Refused: claim \S+ was released by board-sync /.test(closedSaid)
       && closedSaid.includes(`An ended claim takes no stamp. (claim rules: docs/work-claims.md, "CLAIM_RELEASED")`),
     `a closed ticket's refused stamp is logged with its last sentence and its pointer (${closedSaid.slice(-140)})`);
+  clearClaims();
+  // Review pass 3: past the line's 600, a refusal's words are cut saying so ("…"), and its pointer kept.
+  calls.length = 0;
+  putClaim(119);
+  how.set(C(119), "long");
+  await prompt();
+  const longSaid = logSince();
+  assert(/claims: stamp refused: .* — CLAIM_UNATTRIBUTED: Refused: claim /.test(longSaid) && longSaid.includes(`… (claim rules: docs/work-claims.md, "CLAIM_UNATTRIBUTED")`) && !longSaid.includes("Last words."),
+    `a refused stamp past the line's cut says it was cut and keeps its pointer (${longSaid.slice(-140)})`);
   clearClaims();
   // A refusal turned into a landed stamp clears what was remembered, so the same refusal later is said again.
   calls.length = 0;

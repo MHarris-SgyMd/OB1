@@ -14815,9 +14815,17 @@ function claimCodes(ts: string): string[] {
   }
   return [...codes].sort();
 }
+/** A Markdown text with its fenced blocks' lines dropped: a `#` line in a fence is no heading (review pass 3). */
+function unfencedLines(text: string): string {
+  let fenced = false;
+  return text.split("\n").filter((l) => {
+    if (/^\s*(```|~~~)/.test(l)) { fenced = !fenced; return false; }
+    return !fenced;
+  }).join("\n");
+}
 /** The codes with no heading of their own in the reference: a heading line holding the code alone, in backticks. */
 function claimCodesUncovered(codes: string[], reference: string): string[] {
-  const headed = new Set([...reference.matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
   return codes.filter((c) => !headed.has(c));
 }
 /** The render file whose replies point at the reference (SMD-5061 PR 2). */
@@ -14832,9 +14840,12 @@ function claimPointersUnread(ts: string): string[] {
 }
 /** The session hook keeps a pointer whole only for a section of 1 to 80 characters with no quote (its CLAIM_RULES_TAIL_RE). */
 const CLAIM_SECTION_SHAPE = /^[^"\n]{1,80}$/;
+/** The hook that measures a marker's words without a reply's pointers, and the text of its pattern's section class and bound, which CLAIM_SECTION_SHAPE copies. */
+const CLAIMS_HOOK_MJS = "recipes/session-capture-hook/lib/claims.mjs";
+const HOOK_TAIL_SHAPE = '"[^"\\n]{1,80}"\\)){1,2}$/';
 /** The sections with no heading of their own: a heading line holding the section alone, in backticks or plain. */
 function claimSectionsUncovered(sections: string[], reference: string): string[] {
-  const headed = new Set([...reference.matchAll(/^#{2,4} (.+?)[ \t]*$/gm)].map((m) => m[1].replace(/^`([^`]+)`$/, "$1")));
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} (.+?)[ \t]*$/gm)].map((m) => m[1].replace(/^`([^`]+)`$/, "$1")));
   return sections.filter((s) => !headed.has(s));
 }
 function checkClaimRule() {
@@ -14855,6 +14866,8 @@ function checkClaimRule() {
   const unread = JSON.stringify(claimPointersUnread('claimRulesPointer("A b") claimRulesPointer(r.code) claimRulesPointer(LAPSE) claimRulesPointer(\'x\') claimRulesPointer(`y`)'));
   if (unread !== JSON.stringify(["LAPSE", "'x'", "`y`"])) fail(SELF, `check 62 no longer finds a pointer whose section it can't read (read ${unread}) (SMD-5061)`);
   if (CLAIM_SECTION_SHAPE.test("x".repeat(81)) || !CLAIM_SECTION_SHAPE.test("A lapse and its revival")) fail(SELF, `check 62's section shape no longer matches the hook's: 1 to 80 characters, no quote (SMD-5061)`);
+  if (JSON.stringify(claimSectionsUncovered(["F g"], "```markdown\n## F g\n```\n")) !== JSON.stringify(["F g"])) fail(SELF, `check 62 counts a heading inside a fenced block as a section's (SMD-5061)`);
+  if (!readFileSync(join(ROOT, CLAIMS_HOOK_MJS), "utf8").includes(HOOK_TAIL_SHAPE)) fail(CLAIMS_HOOK_MJS, `its CLAIM_RULES_TAIL_RE no longer reads a section of 1 to 80 characters with no quote, two pointers at most, as check 62's CLAIM_SECTION_SHAPE holds render.ts's sections to; change both (check 62, SMD-5061)`);
   if (unheaded !== JSON.stringify(["C d", "e"])) fail(SELF, `check 62 no longer finds a section a pointer names with no heading of its own, plain or in backticks (read ${unheaded}) (SMD-5061)`);
   const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
   for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
