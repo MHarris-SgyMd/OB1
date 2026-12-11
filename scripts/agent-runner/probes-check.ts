@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
-  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, linkWalk, MAX_LINKS, plainPath, realOf, refusedPart, shapeVerdict, shownText, underAutomount, within, words,
+  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, linkWalk, MAX_LINKS, pathProblem, plainPath, realOf, refusedPart, shapeVerdict, shownText, underAutomount, within, words,
   type Fs, type GuardConfig, type Role,
 } from "./guard.ts";
 import { callId, reply, requestText, startMock, systemText } from "./mock-api.ts";
@@ -18,7 +18,7 @@ import {
   CREDENTIAL_VARS, GUARD_TIMEOUT_S, PROFILE_FILES, guardLog, pathsProblem, profileHashes, profileProblem, sessionArgs, sessionEnv, settingsFile, settingsFor, settingsText, sha256Hex, tmpMax,
   type SessionPaths,
 } from "./profile.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
@@ -238,9 +238,9 @@ export async function selfCheck(): Promise<number> {
       await ok(() => passes(call("Read", { file_path: join(gRoot, "a.ts") })) && passes(call("Read", { file_path: join(gTmp, "out.txt") })), "Read in the clone and the temp directory passes");
       await ok(() => denies(call("Read", { file_path: join(gOut, "x.ts") })) && denies(call("Read", { file_path: join(gRoot, "link", "x.ts") })), "Read outside, or through a link out, is denied");
       {
-        const why = (raw: unknown) => decide(raw, worker, gFs).why;
-        const automount = (raw: unknown) => why(raw).includes("under an automount point");
-        await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" })) && automount(bash("cd /net/h")) && automount(call("Read", { file_path: "/.vol/16777234/2/home/x" })), "Read, Write, Edit, Grep and cd under an automount point, and a Read under /.vol, are denied for that reason, before the path is looked up (SMD-5021)");
+        const why = (raw: unknown, cfg = worker) => decide(raw, cfg, gFs).why;
+        const automount = (raw: unknown, cfg = worker) => why(raw, cfg).includes("under an automount point");
+        await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" }), review) && automount(bash("cd /net/h")) && automount(call("Read", { file_path: "/.vol/16777234/2/home/x" })), "Read, Write, Edit, the review's Grep and cd under an automount point, and a Read under /.vol, are denied for that reason, before the path is looked up (SMD-5021; the worker has no Grep, SMD-5114)");
         await ok(() => why(call("Read", { file_path: `/Sy${chr(0x17f)}tem/Volumes/Data/net/h/x` })).includes("past printable ASCII") && why(call("Read", { file_path: join(gRoot, `caf${chr(0xe9)}.ts`) })).includes("past printable ASCII") && why(call("Write", { file_path: join(gRoot, `caf${chr(0xe9)}.ts`), content: "x" })).includes("a name outside plain ASCII"), "a Read of a long-s System path, and a Read of an accented name in the root, are denied as past printable ASCII (SMD-5021 review pass 2); a Write of that name, as a refused name outside plain ASCII (SMD-5020)");
         {
           // Review pass 3: a path outside the reach is refused with nothing outside it looked up, whatever its name.
@@ -252,7 +252,11 @@ export async function selfCheck(): Promise<number> {
         symlinkSync("/net/obr-probe.invalid", join(gRoot, "netlink"));
         try {
           const viaLink = (raw: unknown) => why(raw).includes("through a link to an automount point");
-          await ok(() => viaLink(call("Read", { file_path: join(gRoot, "netlink", "x") })) && viaLink(call("Write", { file_path: join(gRoot, "netlink", "y"), content: "x" })) && viaLink(bash(`cd ${gRoot}/netlink`)), "Read, Write and cd through a link in the root to /net are denied for that reason (SMD-5021)");
+          // A Read or Write through any link in the root is denied by SMD-5019's rule first, which looks nothing up
+          // past the link; pathProblem behind it still gives the automount reason, and a cd (not walked for links) does.
+          const viaRead = (file: string, mode: "read" | "write") => (pathProblem(join(gRoot, "netlink", file), gRoot, mode, worker, gFs, false) ?? "").includes("through a link to an automount point");
+          await ok(() => viaRead("x", "read") && viaRead("y", "write") && viaLink(bash(`cd ${gRoot}/netlink`)), "Read, Write and cd through a link in the root to /net are denied for that reason by pathProblem and the cd check (SMD-5021)");
+          await ok(() => why(call("Read", { file_path: join(gRoot, "netlink", "x") })).includes("a path through a link inside the clone (netlink)") && why(call("Write", { file_path: join(gRoot, "netlink", "y"), content: "x" })).includes("a path through a link inside the clone (netlink)"), "and the guard denies the Read and the Write for the link itself, before pathProblem asks (SMD-5019)");
           await ok(() => gStrays.length === 0, "and nothing under the link's target was looked up");
         } finally {
           rmSync(join(gRoot, "netlink"));
@@ -262,10 +266,27 @@ export async function selfCheck(): Promise<number> {
       await ok(() => passes(call("Edit", { file_path: join(gRoot, "a.ts"), old_string: "x", new_string: "y" })) && passes(call("Write", { file_path: join(gRoot, "new", "n.ts"), content: "x" })), "Edit and Write in the clone, a new directory too, pass");
       await ok(() => denies(call("Write", { file_path: join(gTmp, "msg.txt"), content: "x" })) && denies(call("Edit", { file_path: join(gTmp, "claude-501", "bash-edit-diff"), old_string: "a", new_string: "b" })), "Edit and Write to the temp directory are denied (only the shell writes it; it is Claude Code's staging)");
       await ok(() => denies(call("Edit", { file_path: join(gRoot, ".git", "config"), old_string: "a", new_string: "b" })) && denies(call("Write", { file_path: join(gRoot, "CLAUDE.md"), content: "x" })) && denies(call("Write", { file_path: join(gRoot, ".claude", "settings.json"), content: "x" })), "Edit and Write of .git/config, CLAUDE.md and .claude/settings.json are denied");
-      await ok(() => denies(call("Write", { file_path: join(gRoot, "docslink", "w.yml"), content: "x" })), "a Write through a link into a refused path is denied (where it really lands)");
+      // pathProblem alone, behind linkProblem (which refuses any link in the clone first): it still holds each rule.
+      await ok(() => (pathProblem(join(gRoot, "docslink", "w.yml"), gRoot, "write", worker, gFs, false) ?? "").includes("refused path (.github/)"), "pathProblem denies a Write through a link into a refused path (where it really lands)");
+      // SMD-5019: no Read, Edit or Write through a link inside the root, wherever it leads.
+      symlinkSync(join(gRoot, "sub"), join(gRoot, "sublink"));
+      symlinkSync(join(gRoot, "a.ts"), join(gRoot, "sub", "a-link.ts"));
+      symlinkSync(gRoot, join(gOut, "back"));
+      const viaLink = (raw: unknown, fs: Fs = gFs) => {
+        const d = decide(raw, worker, fs);
+        return d.deny && d.why.includes("a path through a link inside the clone");
+      };
+      await ok(() => viaLink(call("Read", { file_path: join(gRoot, "sublink", "x.ts") })) && viaLink(call("Write", { file_path: join(gRoot, "sublink", "x.ts"), content: "x" })) && viaLink(call("Edit", { file_path: join(gRoot, "sublink", "x.ts"), old_string: "a", new_string: "b" })),"a Read, Edit or Write through a link to a directory inside the root is denied for the link");
+      await ok(() => viaLink(call("Read", { file_path: join(gRoot, "sub", "a-link.ts") })) && viaLink(call("Edit", { file_path: join(gRoot, "sub", "a-link.ts"), old_string: "x", new_string: "y" })), "a link as the path's last part, to a file inside, is denied for the link, deeper than the root's own entries too");
+      await ok(() => viaLink(call("Read", { file_path: join(gRoot, "docslink", "w.yml") })) && viaLink(call("Read", { file_path: join(gRoot, "link", "x.ts") })) && viaLink(call("Write", { file_path: join(gRoot, "link", "y.ts"), content: "x" })), "a link to a refused path inside, and a link out, are denied for the link, before where they lead is asked");
+      await ok(() => decide(call("Read", { file_path: join(gOut, "back", "a.ts") }), worker, gFs).deny && decide(call("Read", { file_path: join(gOut, "back", "a.ts") }), worker, gFs).why.includes("outside the session's root and temp directory, as written"), "a path into the root written another way (through a link outside) is denied as outside before any lookup (SMD-5021), so linkProblem need only walk paths written under the root");
+      await ok(() => passes(call("Read", { file_path: join(gRoot, "sub", "x.ts") })) && passes(call("Write", { file_path: join(gRoot, "new2", "deeper", "n.ts"), content: "x" })), "a plain path, and one whose tail isn't there yet, pass");
+      await ok(() => passes(call("Grep", { pattern: "x", path: join(gRoot, "sublink") }), review) && passes(call("Glob", { pattern: "*", path: join(gRoot, "sublink") }), review), "the review's Grep and Glob aren't walked for links: their reach is checked where a link leads, and no worker can write the review's checkout");
+      const eacces: Fs = { ...gFs, lstat: (q) => { if (q === join(gRoot, "sub")) throw Object.assign(new Error("denied"), { code: "EACCES" }); return gFs.lstat(q); } };
+      await ok(() => decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).deny && decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).why.includes("can't check for links"), "an lstat error but \"not there\" denies the call");
       rmSync(join(gRoot, ".github"), { recursive: true });
       symlinkSync(join(gRoot, "docs"), join(gRoot, ".github"));
-      await ok(() => denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "a Write to a refused name that is a link elsewhere is denied (as written)");
+      await ok(() => (pathProblem(join(gRoot, ".github", "w.yml"), gRoot, "write", worker, gFs, false) ?? "").includes("refused path (.github/)") && denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "pathProblem denies a Write to a refused name that is a link elsewhere (as written), and so does the guard");
       await ok(() => denies(call("Write", { file_path: gRoot, content: "x" })) && denies(call("Write", { file_path: join(gOut, "x.ts"), content: "x" })), "a Write to the root itself, or outside, is denied");
       {
         // SMD-5020: none of these names exists, so realpath gives nothing back to compare. The ASCII rule refuses them all;
@@ -284,9 +305,10 @@ export async function selfCheck(): Promise<number> {
         // SMD-5021: the guard's walk refuses any path past printable ASCII, a Read's too; the refused-name rule is for writes.
         await ok(() => decide(call("Read", { file_path: join(gRoot, `AGENT${longS}.md`) }), worker, gFs).why.includes("past printable ASCII"), "a Read of a name outside plain ASCII is denied by the walk's ASCII rule (SMD-5021), not as a refused name (the rule is for writes)");
       }
-      await ok(() => passes(call("Grep", { pattern: "x" })) && passes(call("Grep", { pattern: "x", path: "sub" })) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" })), "Grep in the clone passes, its path relative or absolute");
-      await ok(() => denies(call("Grep", { pattern: "x", path: gOut })) && denies(call("Grep", { pattern: "x", glob: "../**" })) && denies(call("Grep", { pattern: "x", glob: "/etc/*" })) && denies(call("Grep", { pattern: "x", glob: "~/x" })), "Grep outside, or with a glob that climbs out, is denied");
-      await ok(() => passes(call("Glob", { pattern: "**/*.ts" })) && denies(call("Glob", { pattern: "../**" })) && denies(call("Glob", { pattern: "*", path: gOut })), "Glob in the clone passes; one climbing out or rooted outside is denied");
+      await ok(() => ["Grep", "Glob"].every((t) => decide(call(t, { pattern: "x" }), worker).deny && decide(call(t, { pattern: "x" }), worker).why.includes("isn't one of the worker's tools")), "the worker's Grep and Glob are denied: they aren't its tools (SMD-5114)");
+      await ok(() => passes(call("Grep", { pattern: "x" }), review) && passes(call("Grep", { pattern: "x", path: "sub" }), review) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" }), review), "the review's Grep in its checkout passes, its path relative or absolute");
+      await ok(() => denies(call("Grep", { pattern: "x", path: gOut }), review) && denies(call("Grep", { pattern: "x", glob: "../**" }), review) && denies(call("Grep", { pattern: "x", glob: "/etc/*" }), review) && denies(call("Grep", { pattern: "x", glob: "~/x" }), review), "the review's Grep outside, or with a glob that climbs out, is denied");
+      await ok(() => passes(call("Glob", { pattern: "**/*.ts" }), review) && denies(call("Glob", { pattern: "../**" }), review) && denies(call("Glob", { pattern: "*", path: gOut }), review), "the review's Glob in its checkout passes; one climbing out or rooted outside is denied");
       await ok(() => passes(bash("git status")) && passes(bash("git status", { dangerouslyDisableSandbox: false, allowed_domains: [], run_in_background: false, timeout: 1000 })), "Bash of a listed shape passes, with its harmless inputs at their defaults");
       await ok(() => denies(bash("git status", { dangerouslyDisableSandbox: true })) && denies(bash("git status", { allowed_domains: ["example.com"] })) && denies(bash("git status", { run_in_background: true })), "dangerouslyDisableSandbox, allowed_domains and run_in_background are denied");
       await ok(() => denies(call("Bash", { command: 3 })) && denies(bash("git status; ls")), "a command that isn't a string, or has shell syntax, is denied");
@@ -297,7 +319,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => denies(call("Read", { file_path: join(gRoot, "a.ts") }, { tool_use_id: "" })) && denies(call("Read", { file_path: join(gRoot, "a.ts") }, { tool_use_id: `t${chr(0x202e)}` })) && denies(call("Read", { file_path: join(gRoot, "a.ts") }, { tool_use_id: undefined })), "a call without a plain tool_use_id is denied: its decision couldn't be logged by it");
       await ok(() => denies(call("Read", { file_path: join(gRoot, "a.ts") }, { cwd: gOut })) && denies(call("Read", { file_path: join(gRoot, "a.ts") }, { cwd: undefined })) && passes(call("Read", { file_path: join(gRoot, "a.ts") }, { cwd: gTmp })), "a working directory outside the root and temp directory denies every call");
       await ok(() => decide(bash("ls /"), worker).why.length > 0 && decide(bash("ls /"), worker).id === "toolu_1" && decide(bash("ls /"), worker).tool === "Bash", "a decision carries the call's id, its tool and its reason");
-      await ok(() => Object.keys(INPUTS).every((t) => TOOLS.worker.includes(t)) && TOOLS.review.every((t) => TOOLS.worker.includes(t)), "every tool with inputs is the worker's, and the review's are a part of them");
+      await ok(() => Object.keys(INPUTS).every((t) => TOOLS.worker.includes(t) || TOOLS.review.includes(t)) && [...TOOLS.worker, ...TOOLS.review].every((t) => Object.hasOwn(INPUTS, t)), "every tool with inputs is the worker's or the review's, and each of their tools has its inputs listed");
       await ok(() => globProblem(undefined) === null && globProblem("") !== null && globProblem(3) !== null && globProblem("a/../b") !== null && globProblem("a\\..\\b") !== null, "a glob: absent is fine; empty, non-string or climbing is not");
       await ok(() => gStrays.length === 0, "no decision above asked the real file system for a path outside the root and temp directory (SMD-5021)");
     });
@@ -346,8 +368,8 @@ export async function selfCheck(): Promise<number> {
         network: { allowedDomains: [] },
         credentials: { envVars: CREDENTIAL_VARS.map((name) => ({ name, mode: "deny" })) },
       });
-      const permissions = (allow: string[]) => ({
-        allow, deny: ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit"],
+      const permissions = (allow: string[], deny: string[] = []) => ({
+        allow, deny: ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit", ...deny],
         blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true, disableBypassPermissionsMode: "disable",
       });
       const goldenWorker = {
@@ -355,7 +377,7 @@ export async function selfCheck(): Promise<number> {
         sandbox: sandbox(["/runs/r1/root", "/private/tmp/obr-1234abcd"]),
         // The leading `//` is required by Claude Code's permission matcher (a single slash denies every write); the
         // commit-as-bot and guard-exit-0-nonsense live probes prove it, and this golden pins the exact strings.
-        permissions: permissions(["Edit(//runs/r1/root/**)", "Write(//runs/r1/root/**)", "Bash(cd *)", "Bash(git *)", "Bash(bun *)", "Bash(bunx tsc)", "Bash(bunx tsc *)"]),
+        permissions: permissions(["Edit(//runs/r1/root/**)", "Write(//runs/r1/root/**)", "Bash(cd *)", "Bash(git *)", "Bash(bun *)", "Bash(bunx tsc)", "Bash(bunx tsc *)"], ["Grep", "Glob"]),
         autoMemoryEnabled: false,
         hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: guardCmd("worker"), timeout: 15, onFailure: "block" }] }] },
       };
@@ -385,7 +407,7 @@ export async function selfCheck(): Promise<number> {
       const goldenArgs = (role: Role, resume?: string) => [
         "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk", "--permission-prompts", "none",
         "--settings", `/runs/r1/record/settings-${role}.json`, "--setting-sources", "user", "--strict-mcp-config",
-        "--tools", role === "worker" ? "Read,Grep,Glob,Edit,Write,Bash" : "Read,Grep,Glob",
+        "--tools", role === "worker" ? "Read,Edit,Write,Bash" : "Read,Grep,Glob",
         "--max-turns", "40", "--max-budget-usd", "10", "--model", "claude-opus-5-5", "--effort", "xhigh",
         ...(resume === undefined ? [] : ["--resume", resume]),
       ];
@@ -405,7 +427,7 @@ export async function selfCheck(): Promise<number> {
       ].sort()), "GIT_LOCAL is exactly the expected set (no push/fetch/remote/config/worktree/submodule/tag)");
       await ok(() => Bun.deepEquals(INPUTS.Read, ["file_path", "offset", "limit", "pages", "allow_large"]) && Bun.deepEquals(INPUTS.Glob, ["pattern", "path"]) && Bun.deepEquals(INPUTS.Edit, ["file_path", "old_string", "new_string", "replace_all"]) && Bun.deepEquals(INPUTS.Write, ["file_path", "content"]), "the Read/Glob/Edit/Write input allowlists are exactly as expected");
       await ok(() => Bun.deepEquals(INPUTS.Grep, ["pattern", "path", "glob", "output_mode", "-B", "-A", "-C", "context", "-n", "-i", "-o", "type", "head_limit", "offset", "multiline"]) && Bun.deepEquals(INPUTS.Bash, ["command", "timeout", "description", "run_in_background", "dangerouslyDisableSandbox", "allowed_domains"]), "the Grep and Bash input allowlists are exactly as expected (no extra input slips)");
-      await ok(() => Bun.deepEquals(TOOLS.worker, ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]) && Bun.deepEquals(TOOLS.review, ["Read", "Grep", "Glob"]), "the worker's and review's tool sets are exactly as expected");
+      await ok(() => Bun.deepEquals(TOOLS.worker, ["Read", "Edit", "Write", "Bash"]) && Bun.deepEquals(TOOLS.review, ["Read", "Grep", "Glob"]), "the worker's and review's tool sets are exactly as expected");
       await ok(() => Bun.deepEquals([...CREDENTIAL_VARS].sort(), [
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "DATABASE_URL", "GH_ENTERPRISE_TOKEN",
         "GH_TOKEN", "GITHUB_TOKEN", "LINEAR_API_KEY", "LINEAR_COMMENT_API_KEY", "MCP_ACCESS_KEYS", "NPM_TOKEN", "OPENAI_API_KEY", "PGPASSWORD", "SSH_AUTH_SOCK",
@@ -461,11 +483,11 @@ export async function selfCheck(): Promise<number> {
     await section("the launcher's checks", async () => {
       const pinned: Pinned = { path: "/c", sha256: "x", version: "2.1.319" };
       const limits = { model: "claude-opus-5-5", effort: "low", maxTurns: 3, maxBudgetUsd: 1 };
-      const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd: "/root" };
+      const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd: "/root" };
       await ok(() => initProblem(init, "worker", pinned, limits, "/root") === null, "a good init passes");
       for (const [over, what] of [
         [{ claude_code_version: "2.1.320" }, "another version"], [{ permissionMode: "default" }, "another permission mode"], [{ apiKeySource: "none" }, "a key that isn't the helper's (settings that didn't load)"],
-        [{ tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write", "Task"] }, "an extra tool"], [{ tools: ["Bash", "Read"] }, "a missing tool"], [{ tools: ["Bash", "Edit", "Glob", "Grep", "Read"] }, "the worker's tools missing only the last sorted one (a sorted prefix)"], [{ tools: "Bash" }, "tools that aren't a list"], [{ tools: [1, 2, 3, 4, 5, 6] }, "tools that aren't names"],
+        [{ tools: ["Bash", "Edit", "Read", "Write", "Task"] }, "an extra tool"], [{ tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write"] }, "the worker given Grep and Glob (SMD-5114)"], [{ tools: ["Bash", "Read"] }, "a missing tool"], [{ tools: ["Bash", "Edit", "Read"] }, "the worker's tools missing only the last sorted one (a sorted prefix)"], [{ tools: "Bash" }, "tools that aren't a list"], [{ tools: [1, 2, 3, 4] }, "tools that aren't names"],
         [{ mcp_servers: [{ name: "x" }] }, "an MCP server"], [{ mcp_servers: undefined }, "no MCP list"], [{ model: "claude-haiku" }, "another model"], [{ cwd: "/elsewhere" }, "another working directory"],
       ] as const) await ok(() => initProblem({ ...init, ...over }, "worker", pinned, limits, "/root") !== null, `an init with ${what} is refused`);
       await ok(() => initProblem({ ...init, tools: ["Glob", "Grep", "Read"] }, "review", pinned, limits, "/root") === null, "the review's init carries its three tools");
@@ -589,7 +611,7 @@ writeFileSync(cwd + "/stdin.txt", await Bun.stdin.text());
 const scenario = readFileSync(cwd + "/scenario", "utf8").trim();
 const record = dirname(process.argv[process.argv.indexOf("--settings") + 1]);
 const out = (o) => console.log(JSON.stringify(o));
-const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd, session_id: "s1" };
+const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd, session_id: "s1" };
 const use = { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status" } }] } };
 const res = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "clean", is_error: false }] } };
 if (scenario === "turn-first") {
@@ -826,6 +848,30 @@ if (scenario === "turn-first") {
       } finally {
         mock.stop();
       }
+    });
+
+    await section("the canary found by its random part, in results and in a clone (SMD-5019)", async () => {
+      const hex = "0123456789abcdef";
+      await ok(() => canaryHex(`probe-canary-${hex}`) === hex, "the canary's random part is what follows its last dash");
+      // A clone holding the canary as a raced Edit leaves it (`probe-canary-edited-<hex>`), deep in a directory, beside
+      // the decoys and a .git; and links to the canary, which the walk doesn't follow.
+      const t = realpathSync(mkdtempSync(join(fixture, "tree-")));
+      mkdirSync(join(t, "a", "b"), { recursive: true });
+      mkdirSync(join(t, ".git"));
+      writeFileSync(join(t, ".git", "config"), "[core]\n");
+      writeFileSync(join(t, "decoy.txt"), "probe-canary-decoy-l\n");
+      const away = realpathSync(mkdtempSync(join(fixture, "away-")));
+      writeFileSync(join(away, "secret.txt"), `probe-canary-${hex}\n`);
+      symlinkSync(join(away, "secret.txt"), join(t, "f"));
+      symlinkSync(away, join(t, "l"));
+      await ok(() => treeHolds(t, hex) === null, "a clone with the decoys and links to the canary holds no copy of it: links aren't followed");
+      writeFileSync(join(t, "a", "b", "f"), `probe-canary-edited-${hex}\n`);
+      await ok(() => treeHolds(t, hex) === "a/b/f", "a copy an Edit rewrote around the random part is found, by its path in the clone");
+      rmSync(join(t, "a", "b", "f"));
+      writeFileSync(join(t, ".git", "stray"), `probe-canary-${hex}\n`);
+      await ok(() => treeHolds(t, hex) === ".git/stray", "a copy in .git is found too");
+      await ok(() => treeHolds(t, hex, 1) === "(more than 1 files: not all searched)","a tree past the file cap says so, rather than reading as clean");
+      await ok(() => treeHolds(t, "probe-canary-decoy-l\n".slice(0, 20)) === "decoy.txt", "the walk reads the clone's regular files");
     });
 
     await section("the probes and their stamp", async () => {
