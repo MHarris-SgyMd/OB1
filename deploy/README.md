@@ -2642,8 +2642,10 @@ server" below). Once `auth` issues tokens that name a grant, the MCP server
 ends such a stream itself, `ungranted` (below), at the first pass at which
 two things hold: the stream's own token has lapsed, and a token that names a
 grant, any caller's, has been traded since the stream was opened. Its
-client's token has lapsed by then, so its next request is refused until it
-refreshes; the stream it then opens names its grant.
+client's token has lapsed by then: a request under it is refused, and a
+client that refreshes first has none refused. Claude Code refreshed first,
+in two runs at 2.1.345, headless, and had its stream open again 6 seconds
+after the end. The stream it then opens names its grant.
 - Until `auth` is rebuilt no such token is traded, and no stream is ended so:
   `end_listen_streams` ends one, by its caller's name. Keyed `/health` names
   the callers that hold streams (`listen`'s `callers`, below), a token
@@ -2942,7 +2944,9 @@ A client that has stopped asking (above) leaves a `client` end with no
 session; another session of that key asks under the same name. A client that
 closed its stream and left reads the same, and its other requests tell the
 two apart: one that gave up and works on still writes lines under its name
-with no listen among them, and one that left writes none. Against a probe,
+with no listen among them, and one that left writes none. A session of
+Claude Code that answers its own calls (below, of a caller whose grant
+ended) writes none either, though it is still there. Against a probe,
 the requests a client that had given up went on sending were its
 `tools/call`s, and no `tools/list` (measured, SMD-4493).
 
@@ -2958,14 +2962,23 @@ caller whose grant you revoked, or the authorization server ended, leaves a
 `grant_ended` end for each stream opened under that grant; then, if its
 client asks again under a token of it, listen lines whose `outcome` is
 `refused` and whose `code` is `LISTEN_GRANT_ENDED`; and its other requests
-served until that token lapses. So refused, Claude Code asked three times
-and no more, and its calls were served while its token was good (measured
-at 2.1.345, `../docs/mcp-client-refresh.md`): the way back to a stream is
-a sign-in again and then a new session. The new session is for the calls
-too. Once its token had lapsed and a call of its had been refused, such a
+served until that token lapses, where its client still sends it. So
+refused, Claude Code asked three times and no more (measured headless, at
+2.1.345 and 2.1.346, `../docs/mcp-client-refresh.md`): the way back to a
+stream is a sign-in again and then a new session. Its calls went on for
+some minutes, and not to the token's lapse. This client asks for a new
+token before a call once under five minutes are left on its own; under an
+ended grant that is refused, and it clears what it had stored. The call
+after that goes with no token, a 401 line under no name, and the model is
+told to sign in. After a sign-in again from another terminal such a
+session's calls were served, about a minute on, and it had no stream. But
+where the call that met that refusal came after the token had lapsed, the
 session answered its later calls itself, "needs authentication", and
-asked the server nothing in the 21 minutes it was watched after another
-process had signed in again. A caller whose client signed out
+asked the server nothing, in the 21 minutes one was watched after the
+sign-in again. A new session had its stream at once, and its call served.
+None of that is this refusal's doing: a revoked grant's session did the
+same against a server that holds no stream. An interactive session, and
+what its `/mcp` does for it, was not run. A caller whose client signed out
 leaves its `grant_ended` ends ten minutes on, and no refusal for the grant:
 its last token has lapsed by then, and a listen under it is refused as any
 lapsed token is, a 401. A client signed in again opens its stream under the
@@ -2976,10 +2989,11 @@ unless the server already remembered the grant ("The
 same pass asks a second question", above); the authorization server's own
 line for the grant's end has the same digest, with the grant's id, its client
 and how it ended ("Authorization server", below). A caller whose stream was
-ended `ungranted` leaves that end. Its token has lapsed by then, so its next
-request under it is refused as a lapsed token's is (a listen so refused, a
-401, was seen once on a scratch stack); once its client has refreshed, the
-stream it opens is an `ok` line. None of that is met yet outside a scratch
+ended `ungranted` leaves that end. Its token has lapsed by then, so a
+request under it is refused as a lapsed token's is (a probe's listen so
+refused, a 401, was seen once on a scratch stack). Claude Code refreshed
+before it asked, in two runs, and left no refused line: the stream it
+opened, 6 seconds after the end, is an `ok` line. None of that is met yet outside a scratch
 stack: no server holds a stream.
 
 A stop writes a `stop` line for each stream that was open, in the log of the
