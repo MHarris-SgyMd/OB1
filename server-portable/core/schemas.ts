@@ -383,7 +383,7 @@ export const SPECS = {
   thought_changes: {
     title: "What Changed",
     description:
-      "List what changed in the brain — every capture, edit and deletion, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. " +
+      "List what changed in the brain — every capture, edit and deletion, and each statement of a thought's entity mentions, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. " +
       "Start from `since`: an ISO-8601 time with Z or an offset (2026-09-22T08:00:00Z), a date (read as UTC midnight), or the cursor a previous call ended with (its last line) to continue where you left off with no repeats; leave it out for the most recent changes. " +
       "`others_only` leaves out this key's own writes — what everyone else did while you were away.",
     annotations: {
@@ -393,7 +393,7 @@ export const SPECS = {
       since: z.string().optional().describe("An ISO-8601 time with its zone (changes at or after it; a clock with no Z or offset is refused), a date (UTC midnight), or the cursor the previous page ended with (changes after that row). Omit for the most recent changes."),
       others_only: z.boolean().optional().default(false).describe("Leave out this key's own writes"),
       agent: z.string().optional().describe("Only this writer's changes, by access-key name"),
-      actions: z.array(z.enum(["capture", "update", "delete"])).optional().describe("Only these kinds of change"),
+      actions: z.array(z.enum(["capture", "update", "delete", "mentions"])).optional().describe("Only these kinds of change: mentions is a caller stating a thought's entity mentions"),
       limit: z.number().int().min(1).max(200).optional().default(50).describe("Changes per page, 1–200 (default 50); the reply's last line says whether more follow"),
     },
   },

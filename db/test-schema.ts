@@ -254,7 +254,7 @@ function definedIn(file: string): string[] {
  * and carries 158: a restore of the writer re-runs 158, putting back its reader,
  * its lease helper and its guard, then 161.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -7078,8 +7078,8 @@ console.log("\n[47] Migration 052: thought_changes — one page of the log, olde
   assert((await changes(`NULL, $1::uuid, NULL, 'bob'`, [cursor0])).length === 5, "p_not_agent bob: alice's four and the actorless one");
   assert((await changes(`NULL, $1::uuid, NULL, NULL, ARRAY['delete']`, [cursor0])).length === 1 && (await changes(`NULL, $1::uuid, NULL, NULL, ARRAY['capture', 'delete']`, [cursor0])).length === 4,
     "p_actions keeps a subset");
-  assert(/unknown action nope; the actions are capture, update and delete/.test(await refused(`SELECT * FROM thought_changes(NULL, NULL, NULL, NULL, ARRAY['nope'])`)) && /unknown action NULL/.test(await refused(`SELECT * FROM thought_changes(NULL, NULL, NULL, NULL, ARRAY[NULL]::text[])`)),
-    "…and refuses a fourth word or a null element by name");
+  assert(/unknown action nope; the actions are capture, update, delete and mentions/.test(await refused(`SELECT * FROM thought_changes(NULL, NULL, NULL, NULL, ARRAY['nope'])`)) && /unknown action NULL/.test(await refused(`SELECT * FROM thought_changes(NULL, NULL, NULL, NULL, ARRAY[NULL]::text[])`)),
+    "…and refuses a word outside the four (162: capture, update, delete, mentions) or a null element by name");
   assert(/pass a time \(p_since\) or a cursor \(p_after\), not both/.test(await refused(`SELECT * FROM thought_changes(now(), $1::uuid)`, [cursor0])), "a time beside a cursor is refused");
   assert(/no audit row 00000000-0000-4000-8000-0000000000ff; a cursor is the id the previous page ended with/.test(await refused(`SELECT * FROM thought_changes(NULL, '00000000-0000-4000-8000-0000000000ff'::uuid)`)), "a cursor naming no row is refused by name");
 
@@ -14694,8 +14694,8 @@ console.log("\n[85] Migration 095: what the stated-status label reads, in one ca
     `ticket_status_inputs(uuid[], text[]): one tagged row set, STABLE, LANGUAGE sql, invoker, no parallel workers, EXECUTE for everyone; 095 defines it and 098 bounds it — no JIT, a 200 ms lock timeout (${JSON.stringify(fn)})`);
   const [order] = await q<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE oid = to_regprocedure('ob1_thought_events_in_order(uuid[])')`);
   assert((await functionsNamed("ob1_thought_events_in_order")) === 1
-      && /UNION ALL/.test(order.src) && /p_thoughts IS NOT NULL AND thought_id = ANY\(p_thoughts\)/.test(order.src) && /WHERE p_thoughts IS NULL\)/.test(order.src),
-    "095 redefines 060's ob1_thought_events_in_order over its one signature, and the body live here is 095's two arms — not 060's, which an earlier re-apply puts back");
+      && /UNION ALL/.test(order.src) && /p_thoughts IS NOT NULL AND thought_id = ANY\(p_thoughts\) AND action <> 'mentions'/.test(order.src) && /WHERE p_thoughts IS NULL AND action <> 'mentions'\)/.test(order.src),
+    "095 redefines 060's ob1_thought_events_in_order over its one signature, and the body live here is 095's two arms as 162 carries them (the mentions events left out, SMD-3339) — not 060's, which an earlier re-apply puts back");
 
   // Ticket rows moved as board-sync moves them: in place, each status an audit event.
   const put = async (content: string, metadata: Record<string, unknown>) =>
@@ -25903,6 +25903,226 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
     await restoreShipped("set_work_claim_waiting");
     await db.exec(`DELETE FROM work_claims WHERE issue LIKE 'SMD-88%'`).catch(() => {});
     await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[146]%'`).catch(() => {});
+  }
+}
+
+console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
+{
+  type J = Record<string, any>;
+  const file = files.find((f) => /^\d{3}_thought_mentions\.sql$/.test(f)) ?? "no NNN_thought_mentions.sql";
+  // The file itself first, as [1] applied it: the section runs on its bodies whatever an earlier section left.
+  await reapply(file.slice(0, 4));
+  const AG = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+  await db.query(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ($1::uuid, '[147] caller', 'agent')`, [AG]);
+  const CALLER = { name: "[147] caller", via: "rest", agent_id: AG };
+  // Captured through upsert_thought, as a server captures: its capture event carries what a fold projects.
+  const thought = async (content: string) =>
+    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1, $2::jsonb) AS r`, [content, JSON.stringify({ metadata: { source: "mcp" }, actor: { name: "[147] capturer" } })])).rows[0].r.id;
+  const rtm = async (id: string, source: string, mentions: unknown, actor: unknown = CALLER) =>
+    (await db.query<{ r: J }>(`SELECT record_thought_mentions($1::uuid, $2, $3::jsonb, $4::jsonb) AS r`, [id, source, JSON.stringify(mentions), JSON.stringify(actor)])).rows[0].r;
+  const rte = async (id: string, key: string, ents: unknown[]) =>
+    (await db.query<{ r: J }>(`SELECT record_thought_entities($1::uuid, $2, $3::jsonb, '[]'::jsonb, NULL, NULL) AS r`, [id, key, JSON.stringify(ents)])).rows[0].r;
+  const mentionRows = async (id: string) => (await db.query<{ name: string; type: string; role: string | null; key: string; agent: string | null; xmin: string }>(
+    `SELECT en.name, en.entity_type AS type, m.mention_role AS role, m.extraction_key AS key, m.canonical_agent_id::text AS agent, m.xmin::text AS xmin
+       FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id WHERE m.thought_id = $1::uuid ORDER BY en.name`, [id])).rows;
+  const events = async (id: string) => (await db.query<{ action: string; actor_name: string | null; agent: string | null; origin: string | null; diff: J }>(
+    `SELECT action, actor_name, canonical_agent_id::text AS agent, origin, diff FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq`, [id])).rows;
+  const audits = async () => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit`)).rows[0].n;
+  const refusedMsg = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
+  const ids: string[] = [];
+  try {
+    // The shape: the column and its CHECK, the action CHECK, five functions naming 162.
+    const col = (await db.query<{ t: string; n: string }>(`SELECT data_type AS t, is_nullable AS n FROM information_schema.columns WHERE table_name = 'thought_entities' AND column_name = 'mention_role'`)).rows[0];
+    const checks = (await db.query<{ n: string; d: string }>(`SELECT conname AS n, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid IN ('thought_entities'::regclass, 'thought_audit'::regclass) AND contype = 'c' AND (conname LIKE '%mention_role%' OR pg_get_constraintdef(oid) ~ 'capture') ORDER BY 1`)).rows;
+    assert(col?.t === "text" && col.n === "YES" && checks.length === 2 && checks[0].n === "thought_audit_action_check" && /'mentions'/.test(checks[0].d) && /'author'.*'recipient'.*'cc'.*'participant'/.test(checks[1].d),
+      `mention_role is a nullable text column held to the four roles, and thought_audit has one action CHECK admitting mentions (${JSON.stringify(checks)})`);
+    const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+      WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ~ '162 / SMD-3339' ORDER BY 1`)).rows.map((r) => r.n);
+    assert(JSON.stringify(named) === JSON.stringify(["ob1_audit_redacted_diff", "ob1_thought_events_in_order", "record_thought_entities", "record_thought_mentions", "thought_changes"]),
+      `five functions name 162: one new, four carried (${named.join(", ")})`);
+
+    // The role through record_thought_entities, under a source system's key.
+    const t0 = await thought("[147] a ticket naming its people");
+    ids.push(t0);
+    const r0 = await rte(t0, "source:linear", [{ name: "[147] Ana", type: "person", role: "Author ", confidence: 0.5 }, { name: "[147] Ana", type: "person", role: "cc", confidence: 0.5 },
+                                                { name: "[147] Ben", type: "person", role: "participant", confidence: 0.4 }, { name: "[147] Ben", type: "person", confidence: 0.9 }]);
+    let rows = await mentionRows(t0);
+    assert(r0.ok === true && rows.map((r) => `${r.name}:${r.role}`).join() === "[147] Ana:author,[147] Ben:null",
+      `an entity named twice keeps the higher confidence, then the first role (author before cc), a role trimmed and folded (${JSON.stringify(rows.map((r) => [r.name, r.role]))})`);
+    const xmin0 = rows.map((r) => r.xmin).join();
+    await rte(t0, "source:linear", [{ name: "[147] Ana", type: "person", role: "author" }, { name: "[147] Ben", type: "person" }]);
+    assert((await mentionRows(t0)).map((r) => r.xmin).join() === xmin0, "the same set again writes no row");
+    const r0b = await rte(t0, "source:linear", [{ name: "[147] Ana", type: "person", role: "recipient" }, { name: "[147] Ben", type: "person" }]);
+    rows = await mentionRows(t0);
+    assert(r0b.mentions === 1 && rows.find((r) => r.name === "[147] Ana")?.role === "recipient" && rows.find((r) => r.name === "[147] Ben")?.xmin === xmin0.split(",")[1],
+      `another role for its own standing row rewrites that row alone, counted as a mention written (${JSON.stringify(r0b)})`);
+    const msg0 = await refusedMsg(`SELECT record_thought_entities($1::uuid, 'source:linear', '[{"name":"[147] Cy","type":"person","role":"boss"}]'::jsonb)`, [t0]);
+    assert(/an entity's role is one of author, recipient, cc, participant, or null; got boss/.test(msg0) && (await mentionRows(t0)).length === 2,
+      `an unknown role is refused before anything is written (${msg0.slice(0, 120)})`);
+    await rte(t0, "extract:m@p147", [{ name: "[147] Ana", type: "person", role: "author" }, { name: "[147] Dot", type: "tool" }]);
+    rows = await mentionRows(t0);
+    assert(rows.find((r) => r.name === "[147] Ana")?.role === "recipient" && rows.find((r) => r.name === "[147] Ana")?.key === "source:linear" && rows.find((r) => r.name === "[147] Dot")?.key === "extract:m@p147",
+      `an extraction naming the source's entity leaves its row and its role (${JSON.stringify(rows.map((r) => [r.name, r.key, r.role]))})`);
+
+    // record_thought_mentions: the caller's set, the event under its key.
+    const t1 = await thought("[147] Email from Ana to Ben, cc Cy, about Atlas");
+    ids.push(t1);
+    const SET = [{ name: "[147] Ana", type: "person", role: "author", confidence: 1 }, { name: "[147] Ben", type: "person", role: "recipient", confidence: 1 }, { name: "[147] Cy", type: "person", role: "cc" }];
+    const upd = async (id: string) => (await db.query<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [id])).rows[0].u;
+    const upd0 = await upd(t1);
+    const a1 = await rtm(t1, "gmail-header", SET);
+    let evs = (await events(t1)).filter((e) => e.action === "mentions");
+    rows = await mentionRows(t1);
+    assert(a1.ok === true && a1.added === 3 && a1.removed === 0 && a1.changed === 0 && a1.mentions === 3 && typeof a1.event === "string" && a1.key === "source:api:gmail-header"
+        && evs.length === 1 && evs[0].actor_name === "[147] caller" && evs[0].agent === AG && evs[0].origin === "rest"
+        && evs[0].diff.key === "source:api:gmail-header" && evs[0].diff.added.map((e: J) => `${e.name}:${e.role}`).join() === "[147] Ana:author,[147] Ben:recipient,[147] Cy:cc" && !("removed" in evs[0].diff) && !("changed" in evs[0].diff)
+        && rows.every((r) => r.key === "source:api:gmail-header" && r.agent === AG),
+      `the first call adds three under source:api:gmail-header, each row carrying the caller's agent id, and appends one mentions event naming the caller, its door and the three (${JSON.stringify(a1)})`);
+    const n1 = await audits(), x1 = rows.map((r) => r.xmin).join();
+    const a2 = await rtm(t1, "gmail-header", SET);
+    assert(a2.ok === true && a2.added === 0 && a2.removed === 0 && a2.changed === 0 && a2.event === null && (await audits()) === n1 && (await mentionRows(t1)).map((r) => r.xmin).join() === x1,
+      `the same set again writes no row and appends no event (${JSON.stringify(a2)})`);
+    const a3 = await rtm(t1, "gmail-header", [SET[0], { ...SET[1], role: "cc" }]);
+    evs = (await events(t1)).filter((e) => e.action === "mentions");
+    const last = evs[evs.length - 1].diff;
+    assert(a3.added === 0 && a3.removed === 1 && a3.changed === 1 && a3.mentions === 2 && evs.length === 2 && !("added" in last)
+        && last.changed[0].name === "[147] Ben" && last.changed[0].role.before === "recipient" && last.changed[0].role.after === "cc" && last.removed[0].name === "[147] Cy",
+      `a re-role and a drop: one event saying which (${JSON.stringify(last)})`);
+    assert((await upd(t1)) === upd0, "the thought's row is unmoved by every call: updated_at as captured");
+    const a4 = await rtm(t1, "gmail-header", []);
+    assert(a4.removed === 2 && a4.mentions === 0 && (await mentionRows(t1)).length === 0, `an empty set clears the source's mentions (${JSON.stringify(a4)})`);
+    await rtm(t1, "gmail-header", SET);
+
+    // Other passes beside it: an extraction never replaces it, another source's row stands, the caller takes over an extracted row.
+    await rte(t1, "extract:m@p147", [{ name: "[147] Ana", type: "person" }, { name: "[147] Atlas", type: "project" }]);
+    rows = await mentionRows(t1);
+    assert(rows.find((r) => r.name === "[147] Ana")?.key === "source:api:gmail-header" && rows.find((r) => r.name === "[147] Ana")?.role === "author" && rows.some((r) => r.name === "[147] Atlas" && r.key === "extract:m@p147"),
+      "an extraction adds its own mentions and leaves the caller's");
+    await rte(t1, "source:linear", [{ name: "[147] Dot", type: "tool" }]);
+    const a5 = await rtm(t1, "gmail-header", [...SET, { name: "[147] Atlas", type: "project", role: "participant" }, { name: "[147] Dot", type: "tool" }]);
+    rows = await mentionRows(t1);
+    assert(a5.added === 1 && a5.held_elsewhere === 1 && rows.find((r) => r.name === "[147] Atlas")?.key === "source:api:gmail-header" && rows.find((r) => r.name === "[147] Dot")?.key === "source:linear",
+      `the caller naming an extracted entity takes its row over; another source's row stands, counted held_elsewhere (${JSON.stringify(a5)})`);
+    const other = await rtm(t1, "authorship", [{ name: "[147] Ana", type: "person", role: "author" }]);
+    assert(other.added === 0 && other.held_elsewhere === 1, `another of the caller's sources on the same entity is held elsewhere too: one row per (thought, entity) (${JSON.stringify(other)})`);
+
+    // The gate: a caller's names are an extraction's, not a source system's.
+    const t2 = await thought("[147] a second thought");
+    ids.push(t2);
+    const g = await rtm(t2, "gmail-header", [{ name: "SMD-147", type: "person" }, { name: "2026", type: "topic" }, { name: "[147] Ana", type: "person", role: "author" }]);
+    rows = await mentionRows(t2);
+    const sameAna = (await db.query<{ n: number }>(`SELECT count(DISTINCT entity_id)::int AS n FROM thought_entities WHERE thought_id = ANY($1::uuid[]) AND entity_id IN (SELECT id FROM ob1_entities WHERE name = '[147] Ana')`, [[t0, t1, t2]])).rows[0].n;
+    assert(g.refused === 1 && g.retyped === 1 && rows.some((r) => r.name === "SMD-147" && r.type === "project") && !rows.some((r) => r.name === "2026") && sameAna === 1,
+      `a caller's names go through the gate (a number refused, a ticket id retyped to project) and one name and type resolve to one entity across the source's, the caller's and the extraction's thoughts (${JSON.stringify(g)})`);
+
+    // Refusals: nothing written, no event.
+    const n2 = await audits(), rows2 = JSON.stringify(await mentionRows(t1));
+    const bad: [J, string, number | undefined][] = [
+      [await rtm(t1, "Gmail", SET), "BAD_SOURCE", undefined],
+      [await rtm(t1, "api:gmail", SET), "BAD_SOURCE", undefined],
+      [await rtm(t1, "x".repeat(64), SET), "BAD_SOURCE", undefined],
+      [await rtm(t1, "gmail-header", { a: 1 }), "BAD_MENTIONS", undefined],
+      [await rtm(t1, "gmail-header", [SET[0], { name: "X", type: "person", mention_role: "author" }]), "BAD_MENTIONS", 1],
+      [await rtm(t1, "gmail-header", [{ name: "X", type: "person", role: "boss" }]), "BAD_MENTIONS", 0],
+      [await rtm(t1, "gmail-header", [{ name: " ", type: "person" }]), "BAD_MENTIONS", 0],
+      [await rtm(t1, "gmail-header", [{ name: "X", type: "animal" }]), "BAD_MENTIONS", 0],
+      [await rtm(t1, "gmail-header", [{ name: "X", type: "person", confidence: "high" }]), "BAD_MENTIONS", 0],
+      [await rtm(t1, "gmail-header", [{ name: "X", type: "person", aliases: [1] }]), "BAD_MENTIONS", 0],
+      [await rtm(t1, "gmail-header", ["X"]), "BAD_MENTIONS", 0],
+      [await rtm(t1, "gmail-header", Array.from({ length: 201 }, (_, i) => ({ name: `P${i}`, type: "person" }))), "BAD_MENTIONS", undefined],
+      [await rtm("00000000-0000-4000-8000-000000000147", "gmail-header", SET), "NOT_FOUND", undefined],
+    ];
+    const wrong = bad.filter(([r, code, index]) => r.ok !== false || r.error !== code || r.index !== index);
+    assert(wrong.length === 0 && (await audits()) === n2 && JSON.stringify(await mentionRows(t1)) === rows2,
+      `each malformed call is refused by its code, BAD_MENTIONS naming the first faulty mention's place, and none writes a row or an event (${wrong.map(([r]) => JSON.stringify(r)).join("; ") || `${bad.length} refused`})`);
+    const scalar = await refusedMsg(`SELECT record_thought_mentions($1::uuid, 'gmail-header', '[]'::jsonb, '"[147] caller"'::jsonb)`, [t1]);
+    assert(/p_actor must be a JSON object, got string/.test(scalar), `a scalar actor is refused by name (${scalar.slice(0, 80)})`);
+    const fourth = await refusedMsg(`SELECT ob1_append_thought_event($1::uuid, 'mention', NULL, '{}'::jsonb, NULL)`, [t1]);
+    assert(/thought_audit_action_check/.test(fourth), `an action outside the four is refused by the CHECK (${fourth.slice(0, 100)})`);
+
+    // thought_changes lists them, filters by them, and names its lists.
+    const ch = (await db.query<{ action: string; head: string; changed: string[] | null; present: boolean }>(
+      `SELECT action, head, changed, present FROM thought_changes(NULL, NULL, '[147] caller', NULL, ARRAY['mentions'], 201)`)).rows;
+    assert(ch.length >= 6 && ch.every((c) => c.action === "mentions" && c.present && /^\[147\] (Email from Ana|a second thought)/.test(c.head))
+        && ch.some((c) => JSON.stringify(c.changed) === '["changed","removed"]') && ch.some((c) => JSON.stringify(c.changed) === '["added"]'),
+      `thought_changes filters by mentions: each with the thought's current text and the lists it holds (${JSON.stringify(ch.map((c) => c.changed))})`);
+    const unfiltered = (await db.query<{ n: number }>(`SELECT count(*) FILTER (WHERE action = 'mentions')::int AS n FROM thought_changes(NULL, NULL, '[147] caller', NULL, NULL, 201)`)).rows[0].n;
+    assert(unfiltered === ch.length, `…and lists them unfiltered (${unfiltered})`);
+    const tcMsg = await refusedMsg(`SELECT * FROM thought_changes(NULL, NULL, NULL, NULL, ARRAY['mention'])`);
+    assert(/unknown action mention; the actions are capture, update, delete and mentions/.test(tcMsg), `a misspelt action is refused, the four named (${tcMsg.slice(0, 100)})`);
+
+    // The fold: the order leaves the events out, and a replay rebuilds the row; 095's body lets them in and the replay raises.
+    const order = async () => (await db.query<{ id: string; action: string }>(`SELECT id, action FROM ob1_thought_events_in_order($1::uuid[])`, [[t1]])).rows;
+    const whole = (await db.query<{ n: number }>(`SELECT count(*) FILTER (WHERE action = 'mentions')::int AS n FROM ob1_thought_events_in_order(NULL)`)).rows[0].n;
+    const ord = await order();
+    assert(ord.length >= 1 && ord.every((e) => e.action !== "mentions") && whole === 0, `the fold's order leaves the mentions events out, a list and the whole log alike (${ord.length} events)`);
+    const image = async () => JSON.stringify((await db.query(`SELECT id, content, content_fingerprint, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [t1])).rows);
+    const replay = async (evs: { id: string }[]) => {
+      await db.exec(`ALTER TABLE thoughts DISABLE TRIGGER USER`);
+      await db.query(`DELETE FROM thoughts WHERE id = $1::uuid`, [t1]);
+      await db.exec(`ALTER TABLE thoughts ENABLE TRIGGER USER`);
+      for (const e of evs) await db.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [e.id]);
+    };
+    const before = await image();
+    let replayMsg = "";
+    const differing = (a: string, b: string) => { const x = JSON.parse(a)[0] ?? {}, y = JSON.parse(b)[0] ?? {}; return Object.keys({ ...x, ...y }).filter((k) => JSON.stringify(x[k]) !== JSON.stringify(y[k])).map((k) => `${k}: ${JSON.stringify(y[k])} → ${JSON.stringify(x[k])}`).join("; "); };
+    try { await db.exec("BEGIN"); await replay(ord); const after = await image(); replayMsg = after === before ? "same" : `differs: ${differing(after, before)}`; } catch (e) { replayMsg = (e as Error).message; } finally { await db.exec("ROLLBACK"); }
+    assert(replayMsg === "same" && (await image()) === before, `a replay of the thought's events in the fold's order rebuilds its row, updated_at included (${replayMsg.slice(0, 400)})`);
+    await reapply("095");
+    const ord095 = await order();
+    let raised = "";
+    try { await db.exec("BEGIN"); await replay(ord095); } catch (e) { raised = (e as Error).message; } finally { await db.exec("ROLLBACK"); }
+    assert(ord095.some((e) => e.action === "mentions") && /unknown action mentions/.test(raised),
+      `mutant: 095's order re-applied lets the mentions events in, and the replay raises on the first (${raised.slice(0, 100)})`);
+    await restoreShipped("ob1_thought_events_in_order");
+    assert((await order()).every((e) => e.action !== "mentions"), "the restore puts 162's order back");
+
+    // The redaction: a mentions event's names become the marker, ids, types and roles kept; 139's body leaves them.
+    const sample = { key: "source:api:x", added: [{ entity_id: "e1", type: "person", name: "Ana", role: "author" }], removed: [{ entity_id: "e2", type: "tool", name: "Dot", role: null }],
+                     changed: [{ entity_id: "e3", type: "person", name: "Ben", role: { before: "recipient", after: "cc" } }] };
+    const redact = async () => (await db.query<{ d: J }>(`SELECT ob1_audit_redacted_diff($1::jsonb, 'mentions') AS d`, [JSON.stringify(sample)])).rows[0].d;
+    const red = await redact();
+    assert(JSON.stringify(red) === JSON.stringify({ key: "source:api:x", added: [{ name: "[forgotten]", role: "author", type: "person", entity_id: "e1" }],
+                                                    changed: [{ name: "[forgotten]", role: { after: "cc", before: "recipient" }, type: "person", entity_id: "e3" }],
+                                                    removed: [{ name: "[forgotten]", role: null, type: "tool", entity_id: "e2" }] }),
+      `the redaction turns every entity name in added, removed and changed into the marker, the key, ids, types and roles kept (${JSON.stringify(red)})`);
+    await reapply("139");
+    const red139 = await redact();
+    assert(JSON.stringify(red139).includes('"Ana"'), "mutant: 139's body re-applied leaves the names (its tombstone arm reads no lists)");
+    await restoreShipped("ob1_audit_redacted_diff");
+    assert(JSON.stringify(await redact()) === JSON.stringify(red), "the restore puts 162's redaction back");
+    const fg = await refusedMsg(`SELECT forget_thought($1::uuid, '{"name": "[147] op"}'::jsonb, false)`, [t1]);
+    const left = (await events(t1)).filter((e) => e.action === "mentions");
+    assert(fg === "" && left.length >= 4 && !JSON.stringify(left.map((e) => e.diff)).match(/"\[147\] (Ana|Ben|Cy|Atlas)"/) && JSON.stringify(left.map((e) => e.diff)).includes("[forgotten]"),
+      `forgetting the thought redacts its mentions events' names in the log (${fg.slice(0, 120) || `${left.length} events redacted`})`);
+
+    // The carried writer matters: 141's body re-applied reads no role.
+    const t3 = await thought("[147] a third thought");
+    ids.push(t3);
+    await reapply("141");
+    const r141 = await rtm(t3, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
+    const rows141 = await mentionRows(t3);
+    const role141 = rows141.length === 0 ? "no row" : rows141[0].role;
+    await restoreShipped("record_thought_entities");
+    assert(r141.added === 1 && role141 === null, `mutant: 141's body re-applied writes the mention with no role (${role141})`);
+    await rtm(t3, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
+    assert((await mentionRows(t3))[0]?.role === "author", "the restore puts 162's writer back: the same set now takes its role, a change of role");
+
+    // A re-apply is a no-op: the column, one action CHECK, the functions, every row and event as they were.
+    const state = async () => JSON.stringify([(await db.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'thought_audit'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ 'capture'`)).rows,
+      await functionsNamed("record_thought_mentions"), await functionsNamed("record_thought_entities"), await mentionRows(t3), await audits()]);
+    const kept = await state();
+    await reapply(file.slice(0, 4));
+    assert((await state()) === kept, `a re-apply is a no-op: one action CHECK, one writer of each name, every row and event as it was (${kept.slice(0, 120)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await restoreShipped("record_thought_entities", "ob1_thought_events_in_order", "ob1_audit_redacted_diff", "thought_changes").catch(() => {});
+    await db.exec(`ALTER TABLE thoughts DISABLE TRIGGER USER`).catch(() => {});
+    await db.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [ids]).catch(() => {});
+    await db.exec(`ALTER TABLE thoughts ENABLE TRIGGER USER`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_entities e WHERE (e.name LIKE '[147]%' OR e.name = 'SMD-147') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id)`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[147]%'`).catch(() => {});
   }
 }
 

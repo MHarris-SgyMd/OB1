@@ -890,12 +890,15 @@ function proposalSide(r: Record<string, unknown>, side: "older" | "newer"): Prop
 
 /**
  * One row of the change feed — migration 052's thought_changes over
- * thought_audit (SMD-1296): what one capture, update or delete did, bounded
- * for a reply. `head` is at most 240 characters of the text the row is about
+ * thought_audit (SMD-1296): what one capture, update or delete did, or a
+ * caller's statement of the thought's entity mentions (migration 162,
+ * SMD-3339: `mentions`, the row unmoved), bounded for a reply. `head` is at most 240 characters of the text the row is about
  * (a capture's current content — null once the thought is deleted — an
- * update's new content when it moved, a delete's previous content).
- * `changed` is an update's diff keys and `metadataKeys` the metadata keys
- * whose value moved; both empty on a capture or a delete. The supersedes
+ * update's new content when it moved, a delete's previous content, the
+ * current text of a thought whose mentions were stated).
+ * `changed` is an update's diff keys, or which of added, changed and removed
+ * a mentions event holds, and `metadataKeys` the metadata keys whose value
+ * moved; both empty on a capture or a delete. The supersedes
  * pointer before and after is read from the diff for every action, so a
  * capture that superseded, an update that set or cleared the pointer and a
  * delete's prior pointer all say so. `present` is whether the thought still
@@ -904,7 +907,7 @@ function proposalSide(r: Record<string, unknown>, side: "older" | "newer"): Prop
 export type AuditChange = {
   id: string;
   createdAt: string;
-  action: "capture" | "update" | "delete";
+  action: "capture" | "update" | "delete" | "mentions";
   thoughtId: string;
   actorName: string | null;
   actorKind: string | null;
@@ -1118,12 +1121,12 @@ export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   return out;
 }
 
-const CHANGE_ACTIONS = new Set(["capture", "update", "delete"]);
+const CHANGE_ACTIONS = new Set(["capture", "update", "delete", "mentions"]);
 
 /** thought_changes's row → AuditChange. */
 export function normaliseChange(r: Record<string, unknown>): AuditChange {
   const action = String(r.action);
-  // 008's CHECK admits only the three; a fourth word here is a changed function.
+  // 162's CHECK admits the four (008's the first three); a fifth word here is a changed function.
   if (!CHANGE_ACTIONS.has(action)) throw new Error(`thought_changes returned an unknown action ${JSON.stringify(action)}`);
   const strOrNull = (v: unknown) => (v == null ? null : String(v));
   // A text[] arrives as an array from both drivers; NULL (no keys) as null.

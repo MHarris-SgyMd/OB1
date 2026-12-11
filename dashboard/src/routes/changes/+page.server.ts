@@ -7,7 +7,7 @@ import type { ChangesResult } from '$lib/types';
 import { SAID_BY } from '../../../../server-portable/core/filter.ts';
 
 /** The kinds of change thought_changes takes. */
-const ACTIONS = ['capture', 'update', 'delete'] as const;
+const ACTIONS = ['capture', 'update', 'delete', 'mentions'] as const;
 type Action = (typeof ACTIONS)[number];
 const DEFAULT_LIMIT = 50;
 /** How many of one edit's metadata keys the page names: any write key writes metadata, and one edit can move thousands. */
@@ -18,7 +18,8 @@ const UNNAMED = new Set(['content_fingerprint']);
 const CURSOR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // The change feed (SMD-2280 PR 2b): thought_changes, every capture, edit and
-// deletion oldest first, with who made it. With no start it is the most recent
+// deletion, and each statement of a thought's entity mentions (SMD-3339),
+// oldest first, with who made it. With no start it is the most recent
 // changes; from a time or a date it pages forward with no repeats. The address
 // holds the filters, the start (`since`, a time the visitor typed) and the
 // place (`after`, the cursor Next carries, kept out of the form so a new filter

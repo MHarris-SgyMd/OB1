@@ -5,7 +5,9 @@
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
-	const VERB = { capture: 'captured', update: 'edited', delete: 'deleted' } as const;
+	const VERB = { capture: 'captured', update: 'edited', delete: 'deleted', mentions: 'mentions stated' } as const;
+	/** What a mentions event moved (SMD-3339), as the tool words it. */
+	const MENTIONS_MOVED = { added: 'added', changed: 're-roled', removed: 'removed' } as const;
 	/** What an edit moved, as the core names its fields; the keys of metadata beside it. */
 	const moved = (c: PageData['changes'][number]) =>
 		c.changed
@@ -29,7 +31,7 @@
 		<label class="flex flex-col gap-1">Written by key<input name="agent" value={data.q.agent ?? ''} class="field" autocomplete="off" /></label>
 		<fieldset class="flex flex-wrap gap-x-4 gap-y-1 items-center">
 			<legend class="mb-1">Kinds</legend>
-			{#each ['capture', 'update', 'delete'] as a (a)}
+			{#each ['capture', 'update', 'delete', 'mentions'] as a (a)}
 				<label class="flex items-center gap-1"><input type="checkbox" name="action" value={a} checked={data.q.actions.includes(a as 'capture')} />{a}</label>
 			{/each}
 		</fieldset>
@@ -60,6 +62,7 @@
 						{#if c.text !== null}<div class="text-text-muted [overflow-wrap:anywhere]">{c.action === 'delete' ? 'was' : c.action === 'capture' ? 'now' : 'text'}: “{c.text}”</div>{/if}
 						{#if c.action === 'update' && c.changed.some((f) => f !== 'supersedes' && f !== 'derived_from')}<div class="text-text-muted [overflow-wrap:anywhere]">changed: {moved(c)}</div>{/if}
 						{#if restated(c)}<div class="text-text-muted">restated — no field changed</div>{/if}
+						{#if c.action === 'mentions'}<div class="text-text-muted">entity mentions {c.changed.flatMap((f) => (f in MENTIONS_MOVED ? [MENTIONS_MOVED[f as keyof typeof MENTIONS_MOVED]] : [])).join(', ') || 'stated'}</div>{/if}
 						{#if c.supersedesAfter}<div class="text-text-muted font-mono [overflow-wrap:anywhere]">supersedes {c.supersedesAfter}{c.supersedesBefore && c.supersedesBefore !== c.supersedesAfter ? ` (was ${c.supersedesBefore})` : ''}</div>
 						{:else if c.supersedesBefore}<div class="text-text-muted font-mono [overflow-wrap:anywhere]">{c.action === 'delete' ? 'it superseded' : 'no longer supersedes'} {c.supersedesBefore}</div>{/if}
 						{#if c.derivation}<div class="text-text-muted">{c.action === 'capture' ? 'captured with sources (derived_from)' : 'sources (derived_from) changed'}</div>{/if}

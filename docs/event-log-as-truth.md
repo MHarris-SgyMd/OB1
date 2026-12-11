@@ -20,7 +20,10 @@ key's move, the rules are functions, and the backfill filled every capture
 row on the dogfood log — the option of seeding a replay from the row store
 is declined on that measurement. Amended 2026-10-13 (SMD-2928): the default
 read over valid time labels a closed window rather than hiding the row, and
-a valid-now read is opt-in ("Time").
+a valid-now read is opt-in ("Time"). Amended 2026-12-11 (SMD-3339): a
+caller's statement of a thought's entity mentions is a fourth action on the
+log, `mentions`, which the fold does not project ("The three verbs, as a
+read").
 
 The thesis the ticket filed under is **understanding is a fold, not a
 column**: what the brain believes is the projection of every event to date,
@@ -203,6 +206,24 @@ needs is the lineage row that names its input's fingerprint and its recipe,
 so that a rebuild is a walk from the changed input, not a fold of a second
 log. `thought_sources` (053) is the ingested payload itself with its
 `canonical_hash` beside it — the shape every projection's key should copy.
+
+**Amended 2026-12-11 (SMD-3339, migration 162): one off-the-row write is
+named on the log.** A caller who states a thought's entity mentions through
+the REST core (`record_thought_mentions`; the vendored repair and authorship
+scripts, SMD-2140 and SMD-2141) appends one event, action `mentions`, under
+its key, when the set it states moved: the entities added, removed and
+re-roled, by id, type, name and role. The maintainer chose the log over the
+lineage row alone, which still records the pass (`derivations`, produced_by
+`source:api:<source>`). The rule above stands for everything a worker derives
+— an extraction, a chunking, a proposal stays off the log — and the log stays
+the log of the thought: a `mentions` event moves nothing on the row, the fold
+leaves it out (`ob1_thought_events_in_order`), the projector would refuse it
+as an action it does not know, and a forget redacts its entity names
+(`ob1_audit_redacted_diff`). What it changes is what reads "the newest event
+of any kind": a thought's version seq (claim-validity row 7 already reads it
+so), the sleep passes' newest live write, and the priority review's activity
+on a thought all count it, as a caller's statement about that thought. The
+verb is Expressed: a key stated it, at the trust its kind gives.
 
 ## The write path
 

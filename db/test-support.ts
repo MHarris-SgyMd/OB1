@@ -196,6 +196,8 @@ const FUNCTIONS = [
   // re-creates the six-argument form beside it.
   "record_thought_entities(uuid, text, jsonb, jsonb, text, uuid)",
   "record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)",
+  // 162 (SMD-3339): a caller's mentions, and the event naming them.
+  "record_thought_mentions(uuid, text, jsonb, jsonb)",
   "merge_entities(uuid, uuid)",
   "prune_orphan_entities()",
   "requeue_thought_work(text, uuid)",
