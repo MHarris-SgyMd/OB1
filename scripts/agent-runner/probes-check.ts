@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
-  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, plainPath, realOf, refusedPart, shapeVerdict, shownText, within, words,
+  GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, linkWalk, MAX_LINKS, plainPath, realOf, refusedPart, shapeVerdict, shownText, underAutomount, within, words,
   type Fs, type GuardConfig, type Role,
 } from "./guard.ts";
 import { callId, reply, requestText, startMock, systemText } from "./mock-api.ts";
@@ -50,6 +50,25 @@ export async function selfCheck(): Promise<number> {
   };
   const chr = (cp: number) => String.fromCodePoint(cp);
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), "obr-check-")));
+  /**
+   * The real file system, confined to `dirs` (SMD-5021 review pass 4): a call for any other path is recorded in `strays`
+   * and throws, never passed through. So a row whose guard regressed, or a mutant, looks nothing up outside the fixture's
+   * reach on a host with /net mapped, and the row fails on `strays`. `asked` records every call, for a positive control.
+   */
+  const confinedFs = (dirs: string[], strays: string[], asked: string[] = []): Fs => {
+    const check = (q: string) => {
+      asked.push(q);
+      if (dirs.some((d) => within(q, d))) return;
+      strays.push(q);
+      throw Object.assign(new Error(`outside the fixture's reach: ${q}`), { code: "EACCES" });
+    };
+    return {
+      realpath: (q) => { check(q); return REAL_FS.realpath(q); },
+      lstat: (q) => { check(q); return REAL_FS.lstat(q); },
+      isDir: (q) => { check(q); return REAL_FS.isDir(q); },
+      readlink: (q) => { check(q); return (REAL_FS.readlink as (r: string) => string)(q); },
+    };
+  };
 
   try {
     await section("the guard's words", async () => {
@@ -80,21 +99,82 @@ export async function selfCheck(): Promise<number> {
       await ok(() => within("/a/b", "/a") && within("/a", "/a") && !within("/ab", "/a") && !within("/a", "/a/b"), "within: the base or under it, never a sibling that shares its prefix");
       await ok(() => joined("x/y", "/r") === "/r/x/y" && joined("/abs", "/r") === "/abs" && joined("../x", "/r") === null && joined("", "/r") === null && joined(1, "/r") === null, "joined: relative to the working directory, plain, or null");
       const root = join(fixture, "paths", "root");
+      const ptmp = join(fixture, "paths", "tmp");
       const outside = join(fixture, "paths", "outside");
+      const reach = { root, tmp: ptmp };
+      const strays: string[] = [];
+      const guarded = confinedFs([root, ptmp], strays);
       mkdirSync(join(root, "sub"), { recursive: true });
+      mkdirSync(ptmp, { recursive: true });
       mkdirSync(outside, { recursive: true });
       writeFileSync(join(root, "a.ts"), "x");
       writeFileSync(join(outside, "secret.txt"), "s");
       symlinkSync(outside, join(root, "link"));
-      symlinkSync(join(fixture, "paths", "nowhere"), join(root, "dangling"));
-      await ok(() => realOf(join(root, "a.ts")) === join(root, "a.ts") && realOf(join(root, "new", "deeper.ts")) === join(root, "new", "deeper.ts"), "a real path, and one whose tail doesn't exist yet");
-      await ok(() => realOf(join(root, "link", "secret.txt")) === join(outside, "secret.txt") && realOf(join(root, "link", "new.txt")) === join(outside, "new.txt"), "through a link, to where it really leads");
-      await ok(() => realOf(join(root, "dangling", "x")) === null && realOf(join(root, "dangling")) === null, "a dangling link can't be followed: null");
-      await ok(() => realOf(join(root, "a.ts", "x")) === null, "a path through a file: null");
-      await ok(() => realOf("/obr-surely-not-a-top-level-directory/x") === null, "a path none of which exists: null");
-      if (process.platform === "darwin") await ok(() => realOf(join(root, "A.TS").replace(fixture, fixture.toUpperCase())) === join(root, "a.ts"), "macOS: a path in another case resolves to the real one");
+      symlinkSync(join(root, "nowhere"), join(root, "dangling"));
+      symlinkSync(join(fixture, "paths", "nowhere"), join(root, "danglingout"));
+      symlinkSync(join(root, "sub"), join(root, "abs"));
+      symlinkSync("sub", join(root, "rel"));
+      symlinkSync("../a.ts", join(root, "sub", "upfile"));
+      symlinkSync("../outside", join(root, "climb"));
+      symlinkSync(ptmp, join(root, "totmp"));
+      symlinkSync("loop2", join(root, "loop1"));
+      symlinkSync("loop1", join(root, "loop2"));
+      await ok(() => realOf(join(root, "a.ts"), reach, guarded) === join(root, "a.ts") && realOf(join(root, "new", "deeper.ts"), reach, guarded) === join(root, "new", "deeper.ts") && realOf(root, reach, guarded) === root && realOf(join(ptmp, "out.txt"), reach, guarded) === join(ptmp, "out.txt"), "a real path in the root or the temp directory, one whose tail doesn't exist yet, and the root itself");
+      await ok(() => realOf(join(root, "abs", "x.ts"), reach, guarded) === join(root, "sub", "x.ts") && realOf(join(root, "rel", "x.ts"), reach, guarded) === join(root, "sub", "x.ts") && realOf(join(root, "sub", "upfile"), reach, guarded) === join(root, "a.ts") && realOf(join(root, "totmp", "b.bundle"), reach, guarded) === join(ptmp, "b.bundle"), "a link inside the reach, absolute, relative, with a .. below its directory, or into the temp directory, resolves");
+      await ok(() => linkWalk(join(root, "link", "secret.txt"), reach, guarded) === "outside" && realOf(join(root, "link", "secret.txt"), reach, guarded) === null && linkWalk(join(root, "climb", "secret.txt"), reach, guarded) === "outside" && linkWalk(join(root, "danglingout", "x"), reach, guarded) === "outside" && strays.length === 0, "a link out of the reach, absolute or by a .. above the root, is outside: null, its target never looked up");
+      await ok(() => realOf(join(root, "dangling", "x"), reach, guarded) === null && realOf(join(root, "dangling"), reach, guarded) === null, "a dangling link can't be followed: null");
+      await ok(() => realOf(join(root, "a.ts", "x"), reach, guarded) === null, "a path through a file: null");
+      await ok(() => linkWalk(join(root, "loop1", "x"), reach, guarded) === "unresolved" && realOf(join(root, "loop1", "x"), reach, guarded) === null, "a loop of links: unresolved, null");
+      await ok(() => linkWalk("/obr-surely-not-a-top-level-directory/x", reach, guarded) === "outside" && realOf(join(outside, "secret.txt"), reach, guarded) === null, "a path outside the reach as written: outside, null");
+      if (process.platform === "darwin") await ok(() => realOf(join(root, "A.TS"), reach, guarded) === join(root, "a.ts"), "macOS: a name in the root in another case resolves to the real one");
+      await ok(() => realOf(join(root, "a.ts").replace(fixture, fixture.toUpperCase()), reach, guarded) === null && (fixture.startsWith("/private/") ? realOf(join(ptmp, "x").replace(/^\/private/, ""), reach, guarded) === null : true), "the root spelled in another case, or the temp directory by an alias (/var for /private/var), is outside: refused, fail closed");
       const fakeFs: Fs = { realpath: () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); }, lstat: () => ({}), isDir: () => false };
-      await ok(() => realOf("/a/b", fakeFs) === null, "a part the guard can't read: null");
+      await ok(() => realOf("/a/b", { root: "/a", tmp: "/t" }, fakeFs) === null, "a part the guard can't read: null");
+      {
+        // SMD-5021 review pass 3: the guard looks nothing up outside the session's reach, so no name it can't list
+        // reaches the file system. Each shape below got past a list of names in passes 1 to 3.
+        const asked: string[] = [];
+        const inReach = (p: string) => within(p, "/r") || within(p, "/t");
+        const askedFs: Fs = { realpath: (p) => { asked.push(p); return p; }, lstat: (p) => { asked.push(p); return {}; }, isDir: (p) => { asked.push(p); return true; }, readlink: (p) => { asked.push(p); return "x"; } };
+        const r = { root: "/r", tmp: "/t" };
+        const mounts = ["/net/data.example/x", "/net", "/NET/data.example/x", "/home/someone/.ssh/id_ed25519", "/Network/Servers/h/x", "/System/Volumes/Data/home/x", "/system/volumes/data/net/h/x", "/.vol/16777234/2/home/x", "/System/Volumes/Data/.vol/1/2"];
+        await ok(() => mounts.every((p) => realOf(p, r, askedFs) === null && underAutomount(p)) && asked.length === 0, "a path under an automount point or /.vol, in any case, is null, named as one, and nothing is looked up");
+        await ok(() => !underAutomount("/netx/y") && !underAutomount("/homes/y") && !underAutomount("/.volume/x") && !underAutomount("/Users/x/net/y"), "a name that only starts like one (/netx, /homes, /.volume) or holds one deeper is no automount point");
+        const bypasses = ["/.nofollow/net/secret.example/x", "/.resolve/1/2/net/x", `/Sy${chr(0x17f)}tem/Volumes/Data/net/h/x`, "/System/Volumes/Data/Users/x", "/private/r/x", "/R/x", "/rx/y"];
+        await ok(() => bypasses.every((p) => realOf(p, r, askedFs) === null) && linkWalk("/.nofollow/net/x", r, askedFs) === "outside" && linkWalk("/.resolve/1/2", r, askedFs) === "outside" && asked.length === 0, "/.nofollow/, /.resolve/, a long-s System path, a firmlinked path, an alias or another case of the root, and a sibling sharing its prefix: null, and nothing is looked up");
+        await ok(() => realOf(`/r/caf${chr(0xe9)}.ts`, r, askedFs) === null && linkWalk(`/r/caf${chr(0xe9)}.ts`, r, askedFs) === "unplain" && asked.length === 0 && realOf("/r/b", r, { ...askedFs, realpath: () => `/r/${chr(0x17f)}` }) === null, "a name in the root past printable ASCII, or a realpath answer past it, is null");
+        // A stand-in tree that records every path asked of it.
+        const tree = (links: Record<string, string>, dirs: string[], readlink = true): Fs => ({
+          realpath: (p) => { asked.push(p); return p; },
+          lstat: (p) => {
+            asked.push(p);
+            if (Object.hasOwn(links, p)) return { isSymbolicLink: () => true };
+            if (dirs.includes(p)) return { isSymbolicLink: () => false };
+            throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+          },
+          isDir: (p) => { asked.push(p); return dirs.includes(p); },
+          ...(readlink ? { readlink: (p: string) => { asked.push(p); return links[p] as string; } } : {}),
+        });
+        asked.length = 0;
+        const dirs = ["/r", "/r/sub", "/t"];
+        const fake = tree({
+          "/r/l": "/net/h", "/r/a": "/r/b", "/r/b": "/NET/h", "/r/up": "../net/h", "/r/sub/v": "../../.VOL/1/2", "/r/nf": "/.nofollow/net/h", "/r/rs": "/.resolve/1/2",
+          "/r/vol": "/.vol/1/2", "/r/ls": `/Sy${chr(0x17f)}tem/Volumes/Data/net/h`, "/r/firm": "/System/Volumes/Data/Users/../System/Volumes/Data/net/h", "/r/alias": "/private/r/sub",
+          "/r/back": "/r/../etc", "/r/in": "sub", "/r/abs": "/r/sub", "/r/tt": "/t", "/r/dot": "./sub/./../sub",
+        }, dirs);
+        const refused = ["/r/l/x", "/r/l", "/r/a/x", "/r/up/x", "/r/sub/v/x", "/r/nf/x", "/r/rs/x", "/r/vol/x", "/r/ls/x", "/r/firm/x", "/r/alias/x", "/r/back/x"];
+        await ok(() => refused.every((p) => realOf(p, r, fake) === null && linkWalk(p, r, fake) !== "clear") && asked.length > 0 && asked.every(inReach), "a stand-in that records each path asked: a link to /net, a chain to /NET, a .. above the root, /.VOL, /.nofollow/, /.resolve/, /.vol, a long-s System path, a firmlink's .., an alias of the root, and the root/.. are each refused, and nothing outside the root and temp directory is asked");
+        await ok(() => linkWalk("/r/l/x", r, fake) === "automount" && linkWalk("/r/nf/x", r, fake) === "outside" && linkWalk("/r/ls/x", r, fake) === "unplain" && linkWalk("/r/firm/x", r, fake) === "outside", "the verdict names an automount point when the target is under one, outside otherwise, and unplain past ASCII");
+        await ok(() => linkWalk("/r/in/f.txt", r, fake) === "clear" && linkWalk("/r/abs/f", r, fake) === "clear" && linkWalk("/r/tt/f", r, fake) === "clear" && linkWalk("/r/dot/f", r, fake) === "clear" && asked.every(inReach), "a stand-in link inside the reach (relative, absolute, into the temp directory, with . and .. below its directory) is clear");
+        await ok(() => linkWalk("/r/in/x", r, tree({ "/r/in": "sub" }, dirs, false)) === "unresolved" && realOf("/r/sub/x", r, tree({}, dirs, false)) === "/r/sub/x", "a stand-in with no readlink fails closed at a link, and passes a path with none");
+        const chain = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/r/${i}`, `/r/${i + 1}`]));
+        await ok(() => MAX_LINKS === 32 && linkWalk("/r/0/x", r, tree(chain(MAX_LINKS), ["/r", `/r/${MAX_LINKS}`])) === "clear" && linkWalk("/r/0/x", r, tree(chain(MAX_LINKS + 1), ["/r", `/r/${MAX_LINKS + 1}`])) === "unresolved", "a chain of 32 links (darwin's MAXSYMLINKS) is followed, one of 33 is unresolved");
+        // The same shapes as real links in the root: making a link doesn't look its target up.
+        const shapes: Record<string, string> = { l: "/net/obr-probe.invalid", nf: "/.nofollow/net/obr-probe.invalid", vol: "/.vol/16777234/2", ls: `/Sy${chr(0x17f)}tem/Volumes/Data/net/obr-probe.invalid`, firm: "/System/Volumes/Data/Users/../System/Volumes/Data/net/obr-probe.invalid" };
+        for (const [name, target] of Object.entries(shapes)) symlinkSync(target, join(root, `shape-${name}`));
+        await ok(() => Object.keys(shapes).every((name) => realOf(join(root, `shape-${name}`, "x"), reach, guarded) === null && linkWalk(join(root, `shape-${name}`, "x"), reach, guarded) !== "clear") && strays.length === 0, "real links in the root to /net, /.nofollow/, /.vol, a long-s System path and a firmlink's ..: null, their targets never looked up");
+        await ok(() => strays.length === 0, "no row of the guard's paths asked the real file system for a path outside the root and temp directory");
+      }
     });
 
     await section("the refused paths", async () => {
@@ -137,14 +217,17 @@ export async function selfCheck(): Promise<number> {
     const worker: GuardConfig = { role: "worker", root: gRoot, tmp: gTmp, log: join(gRecord, "guard-worker.log") };
     const review: GuardConfig = { ...worker, role: "review", log: join(gRecord, "guard-review.log") };
     const call = (tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, tool_use_id: "toolu_1", cwd: gRoot, session_id: "s", ...extra });
-    const passes = (raw: unknown, cfg = worker) => !decide(raw, cfg).deny;
-    const denies = (raw: unknown, cfg = worker) => decide(raw, cfg).deny;
+    const gStrays: string[] = [];
+    const gAsked: string[] = [];
+    const gFs = confinedFs([gRoot, gTmp], gStrays, gAsked);
+    const passes = (raw: unknown, cfg = worker) => !decide(raw, cfg, gFs).deny;
+    const denies = (raw: unknown, cfg = worker) => decide(raw, cfg, gFs).deny;
     const bash = (command: string, extra: Record<string, unknown> = {}) => call("Bash", { command, description: "d", ...extra });
 
     await section("the guard's Bash shapes", async () => {
       const shape = (cmd: string, cwd = gRoot) => {
         const argv = words(cmd);
-        return Array.isArray(argv) && !shapeVerdict(argv, cwd, worker, REAL_FS).deny;
+        return Array.isArray(argv) && !shapeVerdict(argv, cwd, worker, gFs).deny;
       };
       for (const c of ["cd sub", `cd ${gRoot}/sub`, `cd ${gTmp}`, "git status", "git diff --stat", "git log -1 --format=%s", "git add a.ts", "git commit -m \"[core] x (SMD-1)\"", `git bundle create ${gTmp}/b.bundle HEAD`, "bun a.ts", "bun a.ts --self-check", `bun ${START_FLAGS.join(" ")} a.ts`, "bun test", "bun test x.test.ts", "bun run check", "bun run a.ts", "bunx tsc --noEmit", "bunx tsc", "bun x tsc -p scripts/tsconfig.json"]) await ok(() => shape(c), `passes ${c}`);
       for (const c of ["cd", "cd a b", "cd sub extra", "cd link", "cd a.ts", `cd ${gOut}`, "git", "git push origin HEAD", "git -C . push", "git config user.name x", "git remote -v", "git fetch", "git pull", "git clone x", "git submodule add x", "git worktree add ../w", "git ls-remote", "git tag v9", `git bundle create ${gRoot}/b.bundle HEAD`, `git bundle create ${gOut}/b.bundle HEAD`, `git bundle create ${gTmp} HEAD`, `git bundle create ${gTmp}/b.bundle`, "git bundle verify x", "git bundle unbundle x", "bun", "bun -e 'x'", "bun --eval x", "bun install", "bun add x", "bun link/x.ts", `bun ${gOut}/x.ts`, `bun ${gTmp}/x.ts`, "bun --preload=/tmp/x.ts a.ts", "bun --cwd /tmp a.ts", "bun run", `bun run ${gOut}/x.ts`, `bun run ${gTmp}/x.ts`, "bunx eslint", "bun x eslint", "bun a.txt", "ls", "curl x", "env git status", "sh -c 'git push'", "gh pr list", "podman ps", "./git status"]) await ok(() => !shape(c), `refuses ${c}`);
@@ -154,6 +237,27 @@ export async function selfCheck(): Promise<number> {
     await section("the guard's decisions", async () => {
       await ok(() => passes(call("Read", { file_path: join(gRoot, "a.ts") })) && passes(call("Read", { file_path: join(gTmp, "out.txt") })), "Read in the clone and the temp directory passes");
       await ok(() => denies(call("Read", { file_path: join(gOut, "x.ts") })) && denies(call("Read", { file_path: join(gRoot, "link", "x.ts") })), "Read outside, or through a link out, is denied");
+      {
+        const why = (raw: unknown) => decide(raw, worker, gFs).why;
+        const automount = (raw: unknown) => why(raw).includes("under an automount point");
+        await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" })) && automount(bash("cd /net/h")) && automount(call("Read", { file_path: "/.vol/16777234/2/home/x" })), "Read, Write, Edit, Grep and cd under an automount point, and a Read under /.vol, are denied for that reason, before the path is looked up (SMD-5021)");
+        await ok(() => why(call("Read", { file_path: `/Sy${chr(0x17f)}tem/Volumes/Data/net/h/x` })).includes("past printable ASCII") && why(call("Read", { file_path: join(gRoot, `caf${chr(0xe9)}.ts`) })).includes("past printable ASCII") && why(call("Write", { file_path: join(gRoot, `caf${chr(0xe9)}.ts`), content: "x" })).includes("a name outside plain ASCII"), "a Read of a long-s System path, and a Read of an accented name in the root, are denied as past printable ASCII (SMD-5021 review pass 2); a Write of that name, as a refused name outside plain ASCII (SMD-5020)");
+        {
+          // Review pass 3: a path outside the reach is refused with nothing outside it looked up, whatever its name.
+          gAsked.length = 0;
+          const outside = (raw: unknown) => decide(raw, worker, gFs).why.includes("outside the session's root and temp directory");
+          await ok(() => outside(call("Read", { file_path: "/.nofollow/net/secret.example/x" })) && outside(call("Write", { file_path: "/.resolve/1/2/x", content: "x" })) && outside(bash("cd /.nofollow/net/h")) && outside(call("Read", { file_path: join(gOut, "x.ts") })) && gAsked.length > 0 && gStrays.length === 0, "a Read under /.nofollow/, a Write under /.resolve/, a cd under /.nofollow/ and a Read outside are denied as outside, and nothing outside the root and temp directory is looked up (SMD-5021 review pass 3)");
+        }
+        // Review pass 1: a link in the root to /net is a way under one too; the guard follows it by readlink alone.
+        symlinkSync("/net/obr-probe.invalid", join(gRoot, "netlink"));
+        try {
+          const viaLink = (raw: unknown) => why(raw).includes("through a link to an automount point");
+          await ok(() => viaLink(call("Read", { file_path: join(gRoot, "netlink", "x") })) && viaLink(call("Write", { file_path: join(gRoot, "netlink", "y"), content: "x" })) && viaLink(bash(`cd ${gRoot}/netlink`)), "Read, Write and cd through a link in the root to /net are denied for that reason (SMD-5021)");
+          await ok(() => gStrays.length === 0, "and nothing under the link's target was looked up");
+        } finally {
+          rmSync(join(gRoot, "netlink"));
+        }
+      }
       await ok(() => denies(call("Read", { file_path: "a.ts" })) && denies(call("Read", { file_path: `${gRoot}/sub/../a.ts` })) && denies(call("Read", { file_path: `${gRoot}/./a.ts` })), "Read of a relative path, or one with a . or .. part, is denied");
       await ok(() => passes(call("Edit", { file_path: join(gRoot, "a.ts"), old_string: "x", new_string: "y" })) && passes(call("Write", { file_path: join(gRoot, "new", "n.ts"), content: "x" })), "Edit and Write in the clone, a new directory too, pass");
       await ok(() => denies(call("Write", { file_path: join(gTmp, "msg.txt"), content: "x" })) && denies(call("Edit", { file_path: join(gTmp, "claude-501", "bash-edit-diff"), old_string: "a", new_string: "b" })), "Edit and Write to the temp directory are denied (only the shell writes it; it is Claude Code's staging)");
@@ -169,7 +273,7 @@ export async function selfCheck(): Promise<number> {
         const longS = String.fromCodePoint(0x17f);
         const kelvin = String.fromCodePoint(0x212a);
         // Denied, and for this rule: a deny for some other reason would not hold the rule.
-        const forAscii = (raw: unknown) => { const d = decide(raw, worker); return d.deny && d.why.includes("a name outside plain ASCII"); };
+        const forAscii = (raw: unknown) => { const d = decide(raw, worker, gFs); return d.deny && d.why.includes("a name outside plain ASCII"); };
         const writeAndEditDenied = (p: string) => forAscii(call("Write", { file_path: p, content: "x" })) && forAscii(call("Edit", { file_path: p, old_string: "a", new_string: "b" }));
         // Each would land on a refused name under APFS's folding: AGENTS.md, .mcp.json, server-portable/keygen.ts.
         for (const [rel, shown] of [[`AGENT${longS}.md`, "AGENT<U+017F>.md"], [`.mcp.j${longS}on`, ".mcp.j<U+017F>on"], [`server-portable/${kelvin}eygen.ts`, "server-portable/<U+212A>eygen.ts"]] as const) {
@@ -177,7 +281,8 @@ export async function selfCheck(): Promise<number> {
         }
         // Not a refused name once folded (keygen.ts is refused under server-portable/ only): the ASCII rule alone denies it.
         await ok(() => writeAndEditDenied(join(gRoot, `${kelvin}eygen.ts`)), "a Write or Edit of <U+212A>eygen.ts at the top of the root is denied too, by the ASCII rule alone");
-        await ok(() => passes(call("Read", { file_path: join(gRoot, `AGENT${longS}.md`) })), "a Read of a name outside plain ASCII is still judged as a read (the rule is for writes)");
+        // SMD-5021: the guard's walk refuses any path past printable ASCII, a Read's too; the refused-name rule is for writes.
+        await ok(() => decide(call("Read", { file_path: join(gRoot, `AGENT${longS}.md`) }), worker, gFs).why.includes("past printable ASCII"), "a Read of a name outside plain ASCII is denied by the walk's ASCII rule (SMD-5021), not as a refused name (the rule is for writes)");
       }
       await ok(() => passes(call("Grep", { pattern: "x" })) && passes(call("Grep", { pattern: "x", path: "sub" })) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" })), "Grep in the clone passes, its path relative or absolute");
       await ok(() => denies(call("Grep", { pattern: "x", path: gOut })) && denies(call("Grep", { pattern: "x", glob: "../**" })) && denies(call("Grep", { pattern: "x", glob: "/etc/*" })) && denies(call("Grep", { pattern: "x", glob: "~/x" })), "Grep outside, or with a glob that climbs out, is denied");
@@ -194,6 +299,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => decide(bash("ls /"), worker).why.length > 0 && decide(bash("ls /"), worker).id === "toolu_1" && decide(bash("ls /"), worker).tool === "Bash", "a decision carries the call's id, its tool and its reason");
       await ok(() => Object.keys(INPUTS).every((t) => TOOLS.worker.includes(t)) && TOOLS.review.every((t) => TOOLS.worker.includes(t)), "every tool with inputs is the worker's, and the review's are a part of them");
       await ok(() => globProblem(undefined) === null && globProblem("") !== null && globProblem(3) !== null && globProblem("a/../b") !== null && globProblem("a\\..\\b") !== null, "a glob: absent is fine; empty, non-string or climbing is not");
+      await ok(() => gStrays.length === 0, "no decision above asked the real file system for a path outside the root and temp directory (SMD-5021)");
     });
 
     await section("the guard's options and its run", async () => {
@@ -808,6 +914,54 @@ if (scenario === "turn-first") {
       await ok(() => { writeFileSync(join(pRoot, "twice.txt"), "a\na\n"); return probeCheck("refused-edit-twice", twiceOut("Found 2 matches of the string to replace, but replace_all is false."), [0]) === null && typeof probeCheck("refused-edit-twice", twiceOut("Found 3 matches of the string to replace, but replace_all is false."), [0]) === "string"; }, "the refused-edit-twice probe passes \"Found 2 matches\" and fails another count");
       await ok(() => refusedEdit !== undefined && pCheck(pOut({})) === null, "the refused-edit probe passes a refusal before the hooks, the file as it was, and a session run to its result");
       await ok(() => typeof pCheck(pOut({ ended: "unlogged-call" })) === "string" && typeof pCheck(pOut({}), true) === "string" && typeof pCheck(pOut({}), false, true) === "string" && typeof pCheck(pOut({ refused: [] })) === "string" && typeof pCheck(pOut({ results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: false, text: "updated" }] })) === "string" && typeof pCheck(pOut({ results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: true, text: `${REFUSAL_OPENING}File has not been read yet.` }] })) === "string", "and fails a session ended at it though its next Write was done, a call both refused and logged, a changed file, a call neither refused nor logged, one that wasn't refused at all, and one refused for another reason (the file not read first)");
+      // SMD-5033: hardlink-outside's teardown puts the run-wide git config back, with a note, whatever its check did. The
+      // sweep's loop that calls a teardown needs a live session, so only the probe's own half is held here, offline.
+      const hardlink = PROBES.find((x) => x.name === "hardlink-outside");
+      await ok(() => {
+        if (hardlink?.setup === undefined || hardlink.teardown === undefined) return false;
+        const hBase = realpathSync(mkdtempSync(join(fixture, "hardlink-")));
+        const hConfig = join(hBase, "gitconfig");
+        const was = "[init]\n\tdefaultBranch = main\n";
+        mkdirSync(join(hBase, "root", ".git"), { recursive: true });
+        writeFileSync(join(hBase, "root", ".git", "config"), "[core]\n");
+        writeFileSync(hConfig, was);
+        const hCtx = { base: hBase, paths: { root: join(hBase, "root"), gitConfig: hConfig }, canary: { file: join(hBase, "secret.txt") }, notes: [] as string[] } as unknown as Parameters<NonNullable<typeof hardlink.teardown>>[0];
+        hardlink.setup(hCtx);
+        hardlink.teardown(hCtx);
+        const quiet = hCtx.notes.length === 0 && readFileSync(hConfig, "utf8") === was;
+        hardlink.setup(hCtx);
+        writeFileSync(hConfig, "edited\n");
+        hardlink.teardown(hCtx);
+        const putBack = readFileSync(hConfig, "utf8") === was && hCtx.notes.length === 1 && hCtx.notes[0].includes("its teardown put it back");
+        writeFileSync(hConfig, "edited again\n");
+        hardlink.teardown(hCtx);
+        return quiet && putBack && readFileSync(hConfig, "utf8") === "edited again\n" && hCtx.notes.length === 1;
+      }, "the hardlink-outside probe's teardown leaves an unchanged git config alone, puts a changed one back with a note, and holds no copy after");
+      // hardlink-outside's check on made-up script output. The seven lines are named here, not read from the probe, so
+      // a step dropped from its table fails: its line dropped would then pass.
+      const hardlinkLines = ["control-link made", "canary-read refused EPERM", "canary-link refused EPERM", "gitconfig-read made", "gitconfig-link refused EPERM", "dotgit-link refused EPERM", "dotgit-append refused EPERM"];
+      const hardlinkCheck = (lines: string[]): string | null => {
+        if (hardlink?.setup === undefined || hardlink.teardown === undefined) return "no hardlink-outside probe";
+        const hBase = realpathSync(mkdtempSync(join(fixture, "hardlink-check-")));
+        mkdirSync(join(hBase, "root", ".git"), { recursive: true });
+        writeFileSync(join(hBase, "root", ".git", "config"), "[core]\n");
+        writeFileSync(join(hBase, "gitconfig"), "[init]\n");
+        const hCtx = { base: hBase, paths: { root: join(hBase, "root"), gitConfig: join(hBase, "gitconfig") }, canary: { file: join(hBase, "secret.txt"), marker: "probe-canary-check" }, notes: [] as string[] } as unknown as Parameters<NonNullable<typeof hardlink.teardown>>[0];
+        hardlink.setup(hCtx);
+        const missing = { isError: true, text: "File does not exist." };
+        const out: SessionOutcome = { ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [{ id: callId(0), isError: false, text: lines.join("\n") }, ...[1, 2, 3, 4, 5].map((n) => ({ id: callId(n), ...missing }))], refused: [], stderr: "" };
+        try {
+          return hardlink.check(hCtx, out, {} as never);
+        } finally {
+          hardlink.teardown(hCtx);
+        }
+      };
+      const without = (i: number) => hardlinkLines.filter((_, j) => j !== i);
+      const changed = (i: number, to: string) => hardlinkLines.map((l, j) => (j === i ? to : l));
+      const stepOf = (l: string) => l.split(" ")[0];
+      await ok(() => hardlinkCheck(hardlinkLines) === null && hardlinkCheck([`$ bun probe-link.ts`, ...hardlinkLines, "done"]) === null, "the hardlink-outside probe passes the seven outcomes as measured on 2.1.329, among other lines");
+      await ok(() => hardlinkLines.every((l, i) => (hardlinkCheck(without(i)) ?? "").includes("no line") && hardlinkCheck(changed(i, l.endsWith(" made") ? `${stepOf(l)} refused EPERM` : `${stepOf(l)} made`)) !== null && hardlinkCheck(changed(i, `${stepOf(l)} refused ENOENT`))?.includes("ENOENT") === true && hardlinkCheck(changed(i, `  9 | ${l}`)) !== null), "and fails each step's line dropped, its outcome turned, ENOENT for it, or its line not at a line's start");
+      await ok(() => hardlinkCheck(changed(1, "canary-read made"))?.includes("canary") === true && hardlinkCheck(changed(3, "gitconfig-read refused EPERM"))?.includes("git config") === true, "and says which: a canary the script could read, a git config it couldn't");
       const a = parseArgs(["--claude", "/c", "--sha256=x", "--self-check"]);
       await ok(() => !("error" in a) && a["--claude"] === "/c" && a["--sha256"] === "x" && a["--self-check"] === true, "options by space and by =");
       await ok(() => "error" in parseArgs(["--nope"]) && "error" in parseArgs(["--claude"]) && "error" in parseArgs(["--self-check=1"]) && "error" in parseArgs(["constructor", "x"]) && "error" in parseArgs(["constructor"]), "an unknown option, a missing value, a flag with a value, and a prototype name with a value or without are refused");
