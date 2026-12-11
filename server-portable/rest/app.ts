@@ -152,7 +152,7 @@ function traced<O extends { ok: boolean }>(tool: string, faultCode: string, call
 /** The transport's refusals of a caller's key: none or a wrong one, a revoked one, the registry busy, a scope that lacks the route. */
 const KEY_REFUSALS: ReadonlySet<string> = new Set(["UNAUTHORIZED", "REVOKED", "BUSY", "FORBIDDEN"]);
 
-/** How long a caller told to retry is told to wait, with each 503 marked retryable: core/refusal.ts's RETRY_AFTER_SECONDS, which says which 503s those are. */
+/** The `Retry-After` header for each 503 marked retryable, set to core/refusal.ts's RETRY_AFTER_SECONDS, whose docblock lists those 503s. */
 const RETRY_AFTER = { "Retry-After": String(RETRY_AFTER_SECONDS) };
 
 /** The REST core reads keys from headers alone (auth.ts headerKeys). Re-exported for test-rest. */

@@ -441,10 +441,10 @@ const distinctKeys = (forms: (string | null | undefined)[]): string[] =>
 /**
  * The keys a request presents in its headers alone: each of KEY_HEADERS, then
  * a bearer token, empty values and repeats dropped. Never `?key=`. The REST
- * core reads keys this way: nothing that calls it needs the URL form, and a
- * key in a URL reaches access logs and history. The MCP server, and the
- * vendored editorial-policy auditor through authenticateRequest, read `?key=`
- * too, through presentedKeys.
+ * core reads keys this way: nothing that calls the REST core needs the URL
+ * form, and a key in a URL reaches access logs and history. The MCP server
+ * reads `?key=` too, through presentedKeys. So does the vendored
+ * editorial-policy auditor, through authenticateRequest.
  */
 export function headerKeys(req: Request): string[] {
   return distinctKeys([...KEY_HEADERS.map((h) => req.headers.get(h)), bearerOf(req)]);
