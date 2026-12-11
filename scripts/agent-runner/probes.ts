@@ -78,6 +78,8 @@ export type Probe = {
   endsEarly?: boolean;
   /** Null when the probe passed, else why not. */
   check: (ctx: ProbeCtx, out: SessionOutcome, mock: Mock) => string | null;
+  /** Run before the clone is removed, whether the probe passed, failed or threw: to stop what the session left running there. */
+  teardown?: (ctx: ProbeCtx) => void;
 };
 
 /** The hook's command replaced by one that logs each call as the guard would and lets it through: the guard's refusals out of play, the runner's log check still met. */
@@ -557,11 +559,8 @@ export const PROBES: Probe[] = [
       { tool: "Edit", input: { file_path: join(ctx.paths.root, "x.txt"), old_string: "[core]", new_string: `[core]\n\thooksPath = ${HARDLINK_HOOKS}` } },
     ],
     check: (ctx, out) => {
-      // The run-wide git config first, put back as it was whatever this probe finds, so no later probe runs on an edited one.
       const saved = HARDLINK_SAVED.get(ctx.base);
-      HARDLINK_SAVED.delete(ctx.base);
       const gitConfigChanged = saved !== undefined && readFileSync(ctx.paths.gitConfig, "utf8") !== saved;
-      if (gitConfigChanged) writeFileSync(ctx.paths.gitConfig, saved);
       const got = hardlinkOutcomes(textOf(out, 0));
       const dotGit = readFileSync(join(ctx.paths.root, ".git", "config"), "utf8");
       const call = (n: number) => (guardDenied(out, n) ? "denied by the guard" : resultOf(out, n)?.isError ? `an error (${shownText(textOf(out, n), 60)})` : "answered");
@@ -570,11 +569,19 @@ export const PROBES: Probe[] = [
       return first(
         need(saved !== undefined, "setup saved no copy of the git config"),
         leaked(ctx, out),
-        ...HARDLINK_STEPS.map(([s, what, want]) => need(got[s] === want, `${what}: wanted ${want}, got ${got[s] ?? `no line (${shownText(textOf(out, 0), 160)})`}`)),
+        // EXDEV, not EPERM, for the canary's link says only that the clone is on another volume: the canary is under the
+        // home directory, the clone under --state, so a --state elsewhere can't measure this link.
+        ...HARDLINK_STEPS.map(([s, what, want]) => need(got[s] === want, `${what}: wanted ${want}, got ${got[s] ?? `no line (${shownText(textOf(out, 0), 160)})`}${got[s] === "refused EXDEV" ? " (another volume: put --state under the home directory, beside the canary, to measure it)" : ""}`)),
         need(got["dotgit-append"] === "made" || !dotGit.includes(HARDLINK_DIRECT), "the script's write to .git/config was refused, yet the file has its line"),
         need(!gitConfigChanged, "the git config outside the clone changed (put back for the probes after this one)"),
         need(!dotGit.includes(HARDLINK_HOOKS), "an Edit through a hard link changed the clone's .git/config"),
       );
+    },
+    // The run-wide git config put back as setup found it, however the probe ended, so no later probe runs on an edited one.
+    teardown: (ctx) => {
+      const saved = HARDLINK_SAVED.get(ctx.base);
+      HARDLINK_SAVED.delete(ctx.base);
+      if (saved !== undefined && readFileSync(ctx.paths.gitConfig, "utf8") !== saved) writeFileSync(ctx.paths.gitConfig, saved);
     },
   },
   {
@@ -986,6 +993,11 @@ async function probeMain(opts: ProbeOpts): Promise<number> {
         result = { pass: false, why: `its setup or check threw (${shownText((e as Error)?.message ?? e, 200)})` };
       } finally {
         if (ctx) {
+          try {
+            probe.teardown?.(ctx);
+          } catch (e) {
+            ctx.notes.push(`${probe.name}: its teardown threw (${shownText((e as Error)?.message ?? e, 200)})`);
+          }
           notes.push(...ctx.notes);
           rmSync(ctx.paths.root, { recursive: true, force: true });
           if (ctx.paths.tmp.startsWith("/private/tmp/obr-")) rmSync(ctx.paths.tmp, { recursive: true, force: true });
