@@ -3581,16 +3581,20 @@ console.log("\n[30] Migration 031: renew_claims moves every lease the worker hol
 console.log("\n[31] A vendored schema applied to a migrated brain replaces no function a migration owns — and what upstream's did (SMD-1250)");
 {
   // The owned set, read from the files as scripts/check-consistency.ts
-  // check 7 reads it. REMEDIED is every function whose last definer
-  // server-portable/preflight.ts states in a remedy: the reader must agree
-  // with lastDefinerOf on each, and preflight must name the file
+  // check 7 reads it. REMEDIED holds the functions whose last definer a
+  // remedy in server-portable/preflight.ts states in so many words ("NNN last
+  // defines …"), and trace_provenance and release_thought, whose remedies
+  // apply their last definer's file. Remedies that only apply a file
+  // (APPLY_079, APPLY_110 and others) are not held (SMD-5096). For each, the
+  // reader must agree with lastDefinerOf, and preflight must name the file
   // lastDefinerOf reads, whole (a remedy naming a file by number alone,
   // "then 028 and 031 again", does not count). A new definer that preflight
-  // names nowhere fails here; one it names in a check of its own passes,
-  // though an older remedy may still name the file before it (SMD-5096).
-  // The refusal trigger, thought_audit_refuse_mutation, is left out: its
-  // remedy (THEN_055) still names 055, where 139 is its last definer
-  // (SMD-5098). It joins the list with that fix.
+  // names nowhere fails here; one it names anywhere else passes, though an
+  // older remedy may still name the file before it (SMD-5096): THEN_055
+  // still says 060 for upsert_thought and update_thought, which 080 and 148
+  // last define. The refusal trigger, thought_audit_refuse_mutation, is left
+  // out: THEN_055 names 055 for it where 139 is its last definer, and 139 is
+  // named nowhere in preflight (SMD-5098, which adds it here).
   const owned = ownedFunctionsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   // 37 at migration 032; the set can only grow, so a smaller one means the
   // reader lost definitions (a comment or body it failed to strip), not that
