@@ -474,9 +474,9 @@ export const CLEANUP_MS = 120_000;
  * A command a cleanup runs, killed at its bound; whether it exited 0, else how it ended. Its output is not read: a tree
  * of unreadable directories makes a line of it per directory, each naming its whole path, without bound.
  */
-function bounded(cmd: string[], timeoutMs: number): string | null {
+function bounded(cmd: string[], timeoutMs: number, cwd?: string): string | null {
   try {
-    const r = Bun.spawnSync(cmd, { stdout: "ignore", stderr: "ignore", timeout: timeoutMs, killSignal: "SIGKILL" });
+    const r = Bun.spawnSync(cmd, { cwd, stdout: "ignore", stderr: "ignore", timeout: timeoutMs, killSignal: "SIGKILL" });
     if (r.exitCode === 0) return null;
     return r.exitCode === null ? `didn't finish within ${Math.round(timeoutMs / 1000)} s` : `exited ${r.exitCode}`;
   } catch (e) {
@@ -502,7 +502,10 @@ export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
 }
 
 /**
- * The entries of `p` each pass of the cleanup's fallback acts on, as `find`'s arguments: only those that need it, so a
+ * The entries of `p` each pass of the cleanup's fallback acts on, as `find`'s arguments, `p` a name in the directory
+ * find runs in (its `-execdir` runs a starting point's command in find's own directory: given an absolute path, a
+ * tree's root was acted on as `./<name>` in the runner's working directory). A starting directory find can't read it
+ * acts on nothing in, so removeWorkTrees opens each root itself first. Only those that need it, so a
  * pass starts a process for those alone. Run in every directory holding an entry, as `-execdir` must, a round took
  * about 260 s over 20,000 directories; selected, about 3 s (measured, SMD-4998). Locks and ACLs only on directories and
  * entries with one link, so a file with a second link (perhaps outside) is left as it is; access given back to
@@ -527,8 +530,9 @@ export const CLEANUP_ROUNDS = 8;
  * ACLs removed on directories and on entries with one link, and access given back to directories alone (`chmod u+rwx`,
  * a directory before its contents), and the delete tried again. A round reaches one level further into directories
  * locked inside locked ones; at most `CLEANUP_ROUNDS`. Nothing reaches outside: no walk follows a link; a file with a
- * second link (perhaps outside) is left as it is; each command runs from the entry's own directory on its bare name
- * (`-execdir`), with `-h` on macOS, so a directory swapped for a symbolic link meanwhile is acted on as the link, not
+ * second link (perhaps outside) is left as it is; each command runs from the entry's own directory on `./name`
+ * (`-execdir`, find run in the run's directory on the tree's name), with `-h` on macOS, so a directory swapped for a
+ * symbolic link meanwhile is acted on as the link, not
  * followed (the runner runs on macOS; GNU chmod before coreutils 9.5 has no `-h`, and the self-check runs on Linux
  * too). Every pass shares the one bound, `timeoutMs`: a first delete that takes it all leaves the tree. A problem, not
  * a throw, if it still can't: the run is settled all the same, the tree left and said so.
@@ -537,30 +541,40 @@ export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): st
   const end = Date.now() + timeoutMs;
   const rest = (): number => Math.max(1, end - Date.now());
   const h = process.platform === "darwin" ? ["-h"] : [];
+  let last: unknown;
   try {
     cleanup(dir, rest());
     return null;
   } catch (first) {
+    last = first;
     for (let round = 0; round < CLEANUP_ROUNDS && Date.now() < end; round++) {
       for (const p of workTrees(dir)) {
-        if (lstatSync(p, { throwIfNoEntry: false }) === undefined) continue;
-        const sel = fallbackSelections(p);
+        const st = lstatSync(p, { throwIfNoEntry: false });
+        if (st === undefined) continue;
+        const name = `./${basename(p)}`;
+        // The tree's root first, by name from the run's directory: find reports a starting directory it can't read as
+        // an error and acts on nothing in it, so a root closed or locked was never opened. Only a directory (no link).
+        if (st.isDirectory()) {
+          const root = process.platform === "darwin" ? [["/usr/bin/chflags", ...h, "nouchg,nouappnd", name], ["/bin/chmod", ...h, "-N", name], ["/bin/chmod", ...h, "u+rwx", name]] : [["/bin/chmod", "u+rwx", name]];
+          for (const cmd of root) bounded(cmd, rest(), dir);
+        }
+        const sel = fallbackSelections(basename(p));
         // Flags and `chmod -N` are macOS's: on Linux, where only the self-check runs this, access is given back alone.
         // Each entry as `./name`, one at a time: a bare name could read as an option, and macOS's chmod takes a `--`
         // after its mode as a file, so an entry named `--` there, perhaps a hard link to a file outside, was changed too.
         const unflagged = [...sel.unflagged, "-execdir", "/usr/bin/chflags", ...h, "nouchg,nouappnd", "./{}", ";"];
         const unacled = [...sel.unacled, "-execdir", "/bin/chmod", ...h, "-N", "./{}", ";"];
         const opened = [...sel.opened, "-execdir", "/bin/chmod", ...h, "u+rwx", "./{}", ";"];
-        for (const cmd of process.platform === "darwin" ? [unflagged, unacled, opened] : [opened]) bounded(cmd, rest());
+        for (const cmd of process.platform === "darwin" ? [unflagged, unacled, opened] : [opened]) bounded(cmd, rest(), dir);
       }
       try {
         cleanup(dir, rest());
         return null;
-      } catch {
-        // Another round, while there's time.
+      } catch (e) {
+        last = e; // Another round, while there's time; the note says what the latest delete left.
       }
     }
-    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;
+    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(String((last as Error)?.message ?? last)).slice(0, 160)}), so it is left in the run's directory`;
   }
 }
 

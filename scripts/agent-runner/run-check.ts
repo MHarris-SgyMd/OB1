@@ -1599,8 +1599,19 @@ export async function selfCheck(): Promise<number> {
       Bun.spawnSync(["/bin/sh", "-c", 'cd "$1" && i=0 && while [ $i -lt 400 ]; do mkdir a && cd a || exit 1; i=$((i+1)); done', "sh", join(deep, "suites-install")]);
       let threw = "";
       try { cleanup(deep, 1); } catch (e) { threw = String((e as Error).message); }
-      ok(threw.startsWith("the delete didn't finish within"), `a delete past its bound throws, not stalls (${threw})`);
+      ok(threw.startsWith("the delete didn't finish within"), `a delete past its bound (1 ms here) is killed and said, not waited on (${threw})`);
       ok(removeWorkTrees(deep, CLEANUP_MS) === null && !existsSync(join(deep, "suites-install")), "within its bound it finishes the job");
+      // A tree's root itself closed (mode 000; on macOS another root locked): find's -execdir runs a starting point's
+      // command in find's own directory, so it is run in the run's directory on the tree's name, and the roots open.
+      const rooted = runDirOf();
+      for (const t of ["review", "suites"]) {
+        mkdirSync(join(rooted, t, "d"), { recursive: true });
+        writeFileSync(join(rooted, t, "d", "f"), "x\n");
+      }
+      chmodSync(join(rooted, "review"), 0o000);
+      if (process.platform === "darwin") Bun.spawnSync(["/usr/bin/chflags", "uchg", join(rooted, "suites")]);
+      const rootNote = removeWorkTrees(rooted, CLEANUP_MS);
+      if (process.getuid?.() !== 0) ok(rootNote === null && !existsSync(join(rooted, "review")) && !existsSync(join(rooted, "suites")), `a tree whose root itself is closed or locked is opened and deleted (${rootNote ?? "deleted"})`);
       // A hard link to a file outside, in a directory rm can't pass (mode 000): the fallback opens directories alone, so
       // the outside file keeps its mode.
       const linked = runDirOf();
@@ -1620,10 +1631,14 @@ export async function selfCheck(): Promise<number> {
         mkdirSync(join(flagged, "suites"), { recursive: true });
         linkSync(outsideFlagged, join(flagged, "suites", "f"));
         Bun.spawnSync(["/usr/bin/chflags", "uchg", outsideFlagged]);
+        // Beside it a closed tree the rounds do open: the note names what the latest delete left, not the first.
+        mkdirSync(join(flagged, "review", "d"), { recursive: true });
+        chmodSync(join(flagged, "review"), 0o000);
         const left = removeWorkTrees(flagged, CLEANUP_MS);
         const stillFlagged = (Bun.spawnSync(["/bin/ls", "-lO", outsideFlagged]).stdout.toString()).includes("uchg");
         Bun.spawnSync(["/usr/bin/chflags", "nouchg", outsideFlagged]);
         ok(left !== null && left.includes("couldn't be deleted") && stillFlagged, "an outside file's flag, reached by a hard link, is not cleared: the tree is left and said so");
+        ok(left !== null && left.includes("exited 1, suites left") && !existsSync(join(flagged, "review")), `the note names what the latest delete left, the tree the rounds opened gone (${left})`);
         removeWorkTrees(flagged, CLEANUP_MS);
         // A symbolic link to a locked outside file, in a locked directory of the tree's own, so the first delete can't
         // take the link and the fallback runs: the directory's flag is cleared and the tree deleted, the outside file's
@@ -1700,7 +1715,8 @@ export async function selfCheck(): Promise<number> {
 
     await section("fallbackSelections: each pass selects only the entries that need it (SMD-4998)", () => {
       // What each pass acts on, printed instead: a pass over every entry starts a process in every directory.
-      const t = join(fixture, `sel-${seq++}`);
+      const selName = `sel-${seq++}`;
+      const t = join(fixture, selName);
       for (const d of ["plain", "locked", "appended", "shut", "readonly"]) mkdirSync(join(t, d), { recursive: true });
       for (const f of ["plainf", "lockedf", "aclf", "twin"]) writeFileSync(join(t, f), "x\n");
       // A file with a second link (perhaps outside), locked and with an ACL: neither pass touches it.
@@ -1714,8 +1730,8 @@ export async function selfCheck(): Promise<number> {
       }
       chmodSync(join(t, "shut"), 0o000);
       chmodSync(join(t, "readonly"), 0o500);
-      const sel = fallbackSelections(t);
-      const picked = (args: string[]): string => Bun.spawnSync([...args, "-print"], { stderr: "ignore" }).stdout.toString().split("\n").filter(Boolean).map((l) => l.slice(t.length + 1)).sort().join(",");
+      const sel = fallbackSelections(selName);
+      const picked = (args: string[]): string => Bun.spawnSync([...args, "-print"], { cwd: fixture, stderr: "ignore" }).stdout.toString().split("\n").filter(Boolean).map((l) => l.slice(selName.length + 1)).sort().join(",");
       const opened = picked(sel.opened);
       const [unflagged, unacled] = mac ? [picked(sel.unflagged), picked(sel.unacled)] : ["", ""];
       if (mac) Bun.spawnSync(["/usr/bin/chflags", "nouchg,nouappnd", join(t, "locked"), join(t, "lockedf"), join(t, "appended"), join(t, "twin")]);
