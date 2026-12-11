@@ -384,9 +384,8 @@ schema_rows() {
 # workers' ends: a new slow row goes near the top, or a worker may start it
 # when the others are nearly done and run it alone. Each worker's FAILED is
 # its own, so it returns its verdict, which its lane records for main() to
-# read (lane, SMD-5095); it writes
-# WALKED and RAN beside its at_row file, and main() holds them to every row
-# run once (free_count).
+# read (lane, SMD-5095); it writes WALKED and RAN beside its at_row file, and
+# main() holds them to every row run once (free_count).
 # free_rows NOWFILE CLAIMS: at_row's file, and the directory the workers claim
 # rows in.
 free_rows() {
@@ -697,7 +696,9 @@ lane() {
   local dir="$1" name="$2"; shift 2
   {
     lane_stopped=''
-    [ "$(type -t "$1")" = function ] || trap 'lane_stopped=1' TERM
+    # A builtin, not a $(type -t …): a substitution is a child a stop could
+    # TERM, its answer then empty, and a function lane trapped.
+    declare -F "$1" > /dev/null || trap 'lane_stopped=1' TERM
     [ -z "$lane_stopped" ] || exit 143
     "$@"
     printf '%s\n' "$?" > "$dir/$name.status"
@@ -771,8 +772,23 @@ drop_lanes() {
   rm -rf "$LANES" 2>/dev/null || { sleep 1; rm -rf "$LANES"; }
 }
 stop_lanes() {
-  local pid
-  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do stop_tree "$pid"; done
+  local pid seen child
+  # A lane holds a TERM while its command runs (lane), so a command it starts
+  # between stop_tree's listing of its children and its own TERM gets none,
+  # and would run its whole lane unreported. So each lane's children are
+  # listed again after its TERM, and one not there before is stopped whole.
+  # Only a new one: one listed before has had its TERM, and a with-postgres.sh
+  # in its cleanup must not have its podman rm signalled (SMD-4774). A new one
+  # has had no TERM, so it is in no cleanup (SMD-5095 review pass 2). This is
+  # stop_tree's own step at the lane, on the one listing it TERMs by.
+  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
+    seen=" $(pgrep -P "$pid" | tr '\n' ' ')"
+    for child in $seen; do stop_tree "$child"; done
+    kill "$pid" 2>/dev/null
+    for child in $(pgrep -P "$pid"); do
+      case "$seen" in *" $child "*) ;; *) stop_tree "$child" ;; esac
+    done
+  done
   # Each with-postgres.sh removes its container as it exits, ignoring signals
   # while it does; all are waited for within one 30 s deadline, so none
   # outlives the script and a stuck removal cannot hold the prompt (SMD-3688).

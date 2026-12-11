@@ -3,8 +3,9 @@
  * test-parity-lanes.ts — db/ci-parity.sh's lanes record their own exit status,
  * and a lane's verdict is that status, not bash's wait's (SMD-5095). No
  * database, no container: ci-parity.sh's lane functions (lane, lane_status,
- * wait_lane, start_lanes, pair_rows) are read from the script by name and run
- * in bash beside stand-ins for what they start.
+ * wait_lane, start_lanes, pair_rows, stop_tree, drop_lanes, stop_lanes) are
+ * read from the script by name and run in bash beside stand-ins for what they
+ * start.
  *
  *   [1] A lane's verdict is the status it recorded: 0 passes, any other fails,
  *       and neither says the lane recorded none.
@@ -19,6 +20,12 @@
  *   [5] A TERM to a function's lane (a database-free worker) ends it at once.
  *   [6] pair_rows: the first shard's verdict is the status it recorded.
  *   [7] start_lanes: every lane records its status.
+ *   [8] stop_lanes: a command a lane starts after its children were listed,
+ *       and before its own TERM, gets a TERM of its own.
+ *   [9] stop_lanes: a child listed before the lane's TERM is not walked
+ *       again, so the rm its cleanup runs gets no TERM (SMD-4774).
+ *
+ * [8] and [9] hold their moment with a pgrep shadowed by a bash function.
  *
  * Every wait here polls for what it waits on, up to 30 s, and asserts no time
  * bound: the suite runs in ci-parity's own loaded lanes.
@@ -93,7 +100,7 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] a
 
 try {
   const text = readFileSync(PARITY, "utf8");
-  const names = ["lane", "lane_status", "wait_lane", "start_lanes", "pair_rows"];
+  const names = ["lane", "lane_status", "wait_lane", "start_lanes", "pair_rows", "stop_tree", "drop_lanes", "stop_lanes"];
   const fns = names.map((n) => fn(text, n));
   names.forEach((n, i) => assert(fns[i] !== "", `ci-parity.sh defines ${n}() as this suite reads it`));
   writeFileSync(join(SCRATCH, "fns.sh"), fns.join("\n") + "\n");
@@ -164,10 +171,11 @@ try {
   console.log("\n[4] A TERM to a command's lane");
   {
     // A stand-in for with-postgres.sh: at a TERM it marks it, waits for
-    // term.go (its container's removal) and exits 0.
+    // term.go (its container's removal) and exits 7, a status no trap of the
+    // lane's would leave in its place.
     writeFileSync(join(SCRATCH, "removes.sh"), [
       "#!/bin/bash",
-      `trap 'touch "$SCRATCH/term.got"; ${waitFor("term")}; exit 0' TERM`,
+      `trap 'touch "$SCRATCH/term.got"; ${waitFor("term")}; exit 7' TERM`,
       'touch "$SCRATCH/term.ran"',
       // Bounded, as waitFor is, so a suite killed mid-case leaves no loop for ever.
       "n=0; while [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done",
@@ -186,7 +194,7 @@ try {
     assert(alive(pid) && !read(r.out).includes("ENDED"), "the lane's process still goes while its command does, so stop_lanes waits for it");
     go("term");
     const e = await ended(r);
-    assert(e?.code === 0 && read(r.out).includes("ENDED") && read(join(LANES, "term.status")).trim() === "0",
+    assert(e?.code === 0 && read(r.out).includes("ENDED") && read(join(LANES, "term.status")).trim() === "7",
       `once the command ends, the lane ends and records the command's status (${read(join(LANES, "term.status")).trim() || "none"})`);
   }
 
@@ -245,6 +253,77 @@ try {
     const got = Object.fromEntries(["live-a", "live-b", "pair", "preflight-rest", "schema", "free-1", "free-2"].map((n) => [n, status(n)]));
     assert(dir !== "" && JSON.stringify(got) === JSON.stringify({ "live-a": "10", "live-b": "10", pair: "11", "preflight-rest": "12", schema: "13", "free-1": "14", "free-2": "14" }),
       "each lane, the live shards, the pair, the rest shard, test-schema and each database-free worker, records its own status", { out, got });
+  }
+
+  // [8] and [9] stop one lane as main's Ctrl-C does (stop_lanes), with pgrep
+  // shadowed by a function that does what pgrep does and, on the lane's
+  // listings, holds the moment a case needs: no sleep could time it.
+  const stopEnv = (dir: string) => `LANES="$SCRATCH/${dir}" FREE_PIDS='' SCHEMA_PID='' REST_PID='' PAIR_PID='' LANE_NAMES=''; mkdir -p "$LANES";`;
+  const listings = (name: string, held: string) => [
+    `pgrep() {`,
+    `  local out; out=$(command pgrep "$@")`,
+    `  if [ "$2" = "$LANE" ]; then`,
+    `    echo x >> "$SCRATCH/${name}.listings"`,
+    `    ${held}`,
+    `  fi`,
+    `  [ -z "$out" ] || printf '%s\\n' "$out"`,
+    `}`,
+  ].join("\n");
+
+  console.log("\n[8] stop_lanes: a command a lane starts after its children were listed");
+  {
+    // The lane, as lane makes one, holds its TERM; its command starts at
+    // late.go, which the lane's first listing gives, then waits for it to run.
+    writeFileSync(join(SCRATCH, "late.sh"), [
+      "#!/bin/bash",
+      `trap 'touch "$SCRATCH/late.term"; exit 0' TERM`,
+      'touch "$SCRATCH/late.ran"',
+      "n=0; while [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const held = `[ "$(wc -l < "$SCRATCH/late.listings")" -eq 1 ] && { touch "$SCRATCH/late.go"; n=0; until [ -e "$SCRATCH/late.ran" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; }`;
+    const r = bash(`${stopEnv("stop-late")} ` +
+      `{ trap 'lane_stopped=1' TERM; n=0; until [ -e "$SCRATCH/late.go" ] || [ $n -ge 1200 ]; do sleep 0.1; n=$((n + 1)); done; "$SCRATCH/late.sh"; } & ` +
+      `LANE=$! LIVE_PIDS=$!\n${listings("late", held)}\nstop_lanes; echo STOPPED`);
+    const e = await ended(r);
+    const out = read(r.out);
+    assert(existsSync(join(SCRATCH, "late.ran")), "the lane's command starts after its children were listed, before its TERM", out);
+    assert(e?.code === 0 && out.includes("STOPPED") && existsSync(join(SCRATCH, "late.term")) && !out.includes("still ending"),
+      "the command gets a TERM of its own, so stop_lanes ends with the lane and no lane runs on", out);
+  }
+
+  console.log("\n[9] stop_lanes: a child listed before the lane's TERM gets no second");
+  {
+    // A stand-in for with-postgres.sh: at its TERM it holds any more, as its
+    // cleanup does, and runs a stand-in for its podman rm, which marks a TERM
+    // it gets. It holds them by a trap, not by ignoring them, so the rm starts
+    // with a TERM's default and can be reached, as a program that sets its own
+    // handling can. The lane's listing after its TERM waits for that rm to
+    // run, so a stop that walked the child again would find it.
+    writeFileSync(join(SCRATCH, "cleans.sh"), [
+      "#!/bin/bash",
+      `trap 'trap : TERM; "$SCRATCH/rm.sh"; exit 0' TERM`,
+      'touch "$SCRATCH/cleans.ran"',
+      // A wait a TERM cuts short at once, looping: stop_tree ends its sleep first.
+      "n=0; while [ $n -lt 1200 ]; do sleep 0.1 & wait $!; n=$((n + 1)); done",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    writeFileSync(join(SCRATCH, "rm.sh"), [
+      "#!/bin/bash",
+      `trap 'touch "$SCRATCH/rm.term"; exit 1' TERM`,
+      'touch "$SCRATCH/rm.ran"',
+      "n=0; while [ $n -lt 10 ]; do sleep 0.1; n=$((n + 1)); done",
+      'touch "$SCRATCH/rm.done"',
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const held = `[ "$(wc -l < "$SCRATCH/rm.listings")" -eq 2 ] && { n=0; until [ -e "$SCRATCH/rm.ran" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; }`;
+    const r = bash(`${stopEnv("stop-clean")} lane "$LANES" clean "$SCRATCH/cleans.sh"; LANE=$! LIVE_PIDS=$!; ` +
+      `n=0; until [ -e "$SCRATCH/cleans.ran" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done\n${listings("rm", held)}\nstop_lanes; echo STOPPED`);
+    const e = await ended(r);
+    const out = read(r.out);
+    assert(existsSync(join(SCRATCH, "rm.ran")), "the lane's command, TERMed once, runs its cleanup", out);
+    assert(e?.code === 0 && out.includes("STOPPED") && existsSync(join(SCRATCH, "rm.done")) && !existsSync(join(SCRATCH, "rm.term")),
+      "its cleanup's rm gets no TERM, and ends its own way", out);
   }
 } finally {
   cleanUp();
