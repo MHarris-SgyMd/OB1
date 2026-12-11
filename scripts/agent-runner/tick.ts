@@ -37,8 +37,8 @@ import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch } from ".
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
 import { linearDown, linearRefused } from "./board.ts";
-import { RUN_LIMITS, STATE_DIR, ensureBareRepo, execEnv, exitOf, gitRunner, loadRunner, lockBareRepo, parseArgs, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
-import { checkGates, clearOutages, holdAwake, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
+import { STATE_DIR, ensureBareRepo, execEnv, exitOf, gitRunner, loadRunner, lockBareRepo, parseArgs, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
+import { checkGates, clearOutages, holdAwake, limitsWarnings, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
 
 /** What the tick takes from its process beyond live-run's `Io`: the clock, its pid, caffeinate's spawn, and `runTaken` (stood in for by the self-check, which never reaches a session). */
 export type TickIo = Io & {
@@ -134,6 +134,9 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   row.state = state;
   say(`started (pid ${pid}${publishing ? ", publishing" : ""})`);
   if (loaded.githubTokenProblem) say(`the read token can't be read, so GitHub is read without it: ${mask(loaded.githubTokenProblem)}`);
+  // A limit ten times its default or more is used, and said in launchd's log at every tick: the tick spends unattended,
+  // and verify and --plan warn only whoever runs them (review pass 2).
+  for (const w of limitsWarnings(cfg.limits)) say(`high limit: ${w}`);
   // A tick that can't hold the Mac awake still reconciles; it starts no run (step 1, below).
   const awake = holdAwake(pid, io.awakeSpawn, io.caffeinateExists);
   if (awake.ok) releases.push(awake.release);
@@ -156,8 +159,9 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   // Step 1's gates are local reads: read now, so the tick knows whether its reads count toward an outage. A tick the
   // gates refuse, or one that can't hold the Mac awake, reconciles all the same and counts no outage: it breaks the row
   // (review passes 2, 3).
-  const ceilings = { workerUsd: RUN_LIMITS.workerBudgetUsd, reviewUsd: RUN_LIMITS.reviewBudgetUsd };
-  const gates = checkGates({ runnerDir: io.runnerDir, state, now: at(), ceilings });
+  // The limits are the config's, read at this tick (SMD-4963): a change to config.json holds from the next tick on.
+  const limits = cfg.limits;
+  const gates = checkGates({ runnerDir: io.runnerDir, state, now: at(), limits });
   const counting = gates.open && awake.ok;
   // An outage (GitHub or Linear not answering, the gates open): counted, three in a row turning the kill switch on.
   const outage = (why: string): number => {
@@ -224,7 +228,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     }
     // The gates again, just before the claim: the kill switch written, or the hours passed, during the reads (review
     // pass 2).
-    const again = checkGates({ runnerDir: io.runnerDir, state, now: at(), ceilings });
+    const again = checkGates({ runnerDir: io.runnerDir, state, now: at(), limits });
     if (!again.open) { say(`no run: ${again.gate}: ${again.why}`); return 0; }
     let ran: Awaited<ReturnType<typeof runTaken>>;
     try {

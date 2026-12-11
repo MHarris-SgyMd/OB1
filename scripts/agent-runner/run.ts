@@ -617,7 +617,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   const { git } = deps;
   const branch = branchFor(ticket.identifier, ticket.title);
   const runName = runId(deps.now());
-  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch });
+  // The ceilings its sessions get, kept so the day's count and a report read the run by its own limits (SMD-4963).
+  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd } });
   const dir = runDir(state, runName);
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
