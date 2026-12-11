@@ -663,6 +663,13 @@ const THEN_080 = " Then apply db/migrations/080_recapture_keep.sql and db/migrat
  * it, on a brain whose ledger reaches 162 (or cannot be read).
  */
 const THEN_162 = " Then apply db/migrations/162_thought_mentions.sql — it last defines record_thought_entities (on 141's body), which 061 also holds, so 061 alone puts back a body that prunes an entity with an open priority statement, reads no mention role and gates no REST caller's names (bun migrate.ts --reapply runs every file in order).";
+/**
+ * 060 also holds ob1_thought_events_in_order, which 162 last defines on 095's
+ * body (SMD-3339, review pass 2): 060 applied by hand alone puts back an order
+ * that hands a fold the mentions events its projector refuses — so a remedy
+ * that names 060 names 162 after it, on the same terms as THEN_162.
+ */
+const THEN_162_ORDER = " Then apply db/migrations/162_thought_mentions.sql — it last defines ob1_thought_events_in_order (on 095's body), which 060 also holds, so 060 alone puts back an order that hands a fold the mentions events its projector refuses (bun migrate.ts --reapply runs every file in order).";
 const APPLY_046 = "Apply db/migrations/046_thought_audit_event_shape.sql.";
 const APPLY_055 = "Apply db/migrations/055_capture_event_payload.sql.";
 const APPLY_060 = "Apply db/migrations/060_append_then_project.sql.";
@@ -1928,9 +1935,13 @@ if (configFailed) {
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
             : migration === "073" && !(ledgerRead && !ledger.has("080")) ? `${apply}${THEN_080}` : apply;
-          // 162 after 061 (SMD-3339): it last defines record_thought_entities. Not
-          // on a brain whose ledger stops before 162, where the migrator applies it.
-          const named = migration === "061" && !(ledgerRead && !ledger.has("162")) ? `${applied}${THEN_162}` : applied;
+          // 162 after 061 and after 060 (SMD-3339): it last defines
+          // record_thought_entities, which 061 holds, and ob1_thought_events_in_order,
+          // which 060 holds. Not on a brain whose ledger stops before 162, where the
+          // migrator applies it.
+          const reaches162 = !(ledgerRead && !ledger.has("162"));
+          const named = migration === "061" && reaches162 ? `${applied}${THEN_162}`
+            : migration === "060" && reaches162 ? `${applied}${THEN_162_ORDER}` : applied;
           return ledgerRead || !ledgerPresent
             ? named
             : `${named} — or, if the ledger already records ${migration} (${whyUnread}): ${REAPPLY.charAt(0).toLowerCase()}${REAPPLY.slice(1)}${reapplied ? ` ${reapplied}` : ""}`;

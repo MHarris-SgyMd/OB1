@@ -19,9 +19,12 @@
 --
 -- WHAT (the maintainer's choices, 2026-12-11)
 --   1. A ROLE ON A MENTION. thought_entities gains `mention_role`, NULL for a
---      plain mention (every row standing, and every extraction's), else one
+--      plain mention (every row standing; the extraction worker states
+--      none), else one
 --      of author, recipient, cc, participant. The key stays (thought,
---      entity): one role per entity per thought. record_thought_entities,
+--      entity): one role per entity per thought. The extraction worker
+--      states no role, so its rows stay NULL; the writer refuses no role by
+--      key. record_thought_entities,
 --      141's body carried, reads an entity's `role`, refuses one outside the
 --      four before anything is written, keeps the higher confidence and then
 --      the first role in that order for an entity named twice, and lets a
@@ -35,7 +38,16 @@
 --      every ingest system (053's system names hold no colon), so no caller
 --      can replace the board sync's mentions on a ticket. Unlike a source
 --      system's labels, a caller's names go through 056's gate as an
---      extraction's do, so they resolve to the entities the worker's would.
+--      extraction's do, so they resolve to the entities the worker's would;
+--      apply_entity_type_gate, 141's body carried, re-gates them as it does
+--      an extraction's (a caller's mention no longer shields an entity).
+--      merge_entities and the gate's merge, 141's bodies carried, keep 053's
+--      rule across a merge: where the loser's row on a thought is a
+--      structured pass's and the survivor's an extraction's, the structured
+--      row moves and the extraction's goes (they dropped the loser's
+--      whatever its key). A merge or a re-gate that moves or drops a
+--      caller's mention appends no event: the event records what the caller
+--      stated, by the entity id it resolved to then.
 --   3. THE CALLER ON THE THOUGHT'S LOG. record_thought_mentions(thought,
 --      source, mentions, actor) locks the thought's row as the write
 --      functions do, records the set under `source:api:<source>`, and when
@@ -79,7 +91,7 @@
 --   scan under the ACCESS EXCLUSIVE lock the DROP takes, held to the
 --   migration's commit — NOT VALID and a VALIDATE in the same transaction
 --   would scan under the same lock),
---   four functions redefined with their signatures unchanged and one added;
+--   six functions redefined with their signatures unchanged and one added;
 --   no row written or rewritten. A server from before this file never calls
 --   record_thought_mentions, and reads thought_changes as before until a
 --   mentions event exists; a reader that knows three actions meets the
@@ -87,11 +99,15 @@
 --   writer. MINOR under MAINTAINING.md's versioning. test-schema [147].
 --
 -- Prerequisites
---   016 (thought_entities, ob1_entities, normalize_entity_name), 052
+--   008 (thought_audit), 016 (thought_entities, ob1_entities,
+--   ob1_entity_edges, normalize_entity_name, content_fingerprint_of), 052
 --   (thought_changes), 055 (ob1_append_thought_event), 056
---   (entity_type_gate), 060 and 095 (ob1_thought_events_in_order), 061
---   (ob1_actor_agent_id, derivations), 139 (ob1_audit_redacted_diff) and 141
---   (record_thought_entities' last body, ob1_entity_has_open_priority).
+--   (entity_type_gate), 060 (ob1_thought_events_in_order, whose 095 body is
+--   carried), 061 (ob1_actor_agent_id, ob1_record_derivation, derivations,
+--   the 7-argument record_thought_entities), 139 (ob1_audit_redacted_diff)
+--   and 141 (ob1_entity_has_open_priority, ob1_priority_merge_entity, and
+--   the bodies of record_thought_entities, merge_entities and
+--   apply_entity_type_gate carried here), each refused by name without it.
 --   Applied by `bun db/migrate.ts`. Re-applied: the column is kept, the
 --   CHECK dropped and added again the same (one scan), and every function
 --   replaced as it was.
@@ -112,6 +128,7 @@ DECLARE
     ARRAY['ob1_record_derivation(text, uuid, uuid[], text[], text, jsonb, uuid)', '061 (ob1_record_derivation)'],
     ARRAY['ob1_audit_redacted_diff(jsonb, text)', '139 (ob1_audit_redacted_diff)'],
     ARRAY['ob1_entity_has_open_priority(uuid)', '141 (ob1_entity_has_open_priority)'],
+    ARRAY['ob1_priority_merge_entity(uuid, uuid)', '141 (ob1_priority_merge_entity)'],
     ARRAY['record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)', '061 (record_thought_entities, 7 arguments)']];
   v_tables text[][] := ARRAY[
     ARRAY['ob1_entities', '016 (ob1_entities)'],
@@ -155,7 +172,7 @@ BEGIN
 END
 $role$;
 COMMENT ON COLUMN thought_entities.mention_role IS
-  'What the entity is to the thought, when the pass that wrote the mention said: author, recipient, cc or participant; NULL for a plain mention (every extraction''s). One role per (thought, entity). Written through record_thought_entities from an entity''s `role`. Migration 162 / SMD-3339.';
+  'What the entity is to the thought, when the pass that wrote the mention said: author, recipient, cc or participant; NULL for a plain mention (the extraction worker states none). One role per (thought, entity). Written through record_thought_entities from an entity''s `role`. Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 2. thought_audit's actions: capture, update, delete, and mentions
@@ -880,3 +897,290 @@ $$;
 
 COMMENT ON FUNCTION thought_changes(timestamptz, uuid, text, text, text[], int) IS
   'One page of thought_audit, oldest first, from a time (p_since, at or after) or a cursor (p_after, the audit id a page ended with; strictly after in (created_at, id)) — neither is the newest p_limit rows; both is refused. p_agent keeps one key''s rows, p_not_agent drops one key''s (rows with no actor stay), p_actions a subset of capture/update/delete/mentions (162). Each row carries a bounded head (240 chars: a capture''s current text, an update''s new text, a delete''s previous), an update''s changed keys and moved metadata keys, the supersedes pointer before and after, whether derived_from moved, and whether the thought still exists. p_limit clamped to 1..201. Since 162 a mentions event (who stated the thought''s entity mentions, through record_thought_mentions) is a fourth action: its head the thought''s current text, its changed keys which of added, changed and removed it holds. Migration 052 / SMD-1296; 162 / SMD-3339.';
+
+-- ---------------------------------------------------------------------------
+-- 8. merge_entities — 141's body, the structured row standing across a merge
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION merge_entities(p_survivor uuid, p_loser uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_s ob1_entities%ROWTYPE;
+  v_l ob1_entities%ROWTYPE;
+  v_mentions int;
+  v_edges int;
+  v_restated uuid[];
+  v_repointed uuid[];
+  -- 162: the extracted rows a structured row displaced, and their keys.
+  v_gone_t uuid[];
+  v_gone_k text[];
+BEGIN
+  -- Both rows locked first, in id order (136's review pass 4): a prune of the
+  -- loser running beside the merge waits for it, rather than closing the
+  -- loser's statements in its trigger while the merge holds them and
+  -- deadlocking on the loser's row.
+  PERFORM 1 FROM ob1_entities WHERE id IN (p_survivor, p_loser) ORDER BY id FOR UPDATE;
+  SELECT * INTO v_s FROM ob1_entities WHERE id = p_survivor;
+  IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'SURVIVOR_NOT_FOUND'); END IF;
+  SELECT * INTO v_l FROM ob1_entities WHERE id = p_loser;
+  IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'LOSER_NOT_FOUND'); END IF;
+  IF p_survivor = p_loser THEN RETURN jsonb_build_object('ok', false, 'error', 'SAME_ENTITY'); END IF;
+  IF v_s.entity_type <> v_l.entity_type THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'TYPE_MISMATCH', 'survivor_type', v_s.entity_type, 'loser_type', v_l.entity_type);
+  END IF;
+
+  -- 162 (SMD-3339): 053's rule across a merge. Where the loser's row on a
+  -- thought is a structured pass's and the survivor's an extraction's, the
+  -- structured row stands: the extraction's row goes, so the loser's moves
+  -- onto the survivor below with its key and role (a caller's statement kept
+  -- whole). A lineage row whose key then holds nothing on that thought goes
+  -- too, as record_thought_entities aligns it.
+  WITH gone AS (
+    DELETE FROM thought_entities s
+     WHERE s.entity_id = p_survivor AND s.extraction_key NOT LIKE 'source:%'
+       AND EXISTS (SELECT 1 FROM thought_entities m
+                    WHERE m.entity_id = p_loser AND m.thought_id = s.thought_id AND m.extraction_key LIKE 'source:%')
+    RETURNING s.thought_id, s.extraction_key)
+  SELECT COALESCE(array_agg(g.thought_id), '{}'), COALESCE(array_agg(g.extraction_key), '{}') INTO v_gone_t, v_gone_k FROM gone g;
+  -- Only when a row was displaced, and by a role that may: a merge by a role
+  -- with no DELETE on derivations runs as before 162, its lineage row left
+  -- for rebuild_derived to find (the statement would be refused at its plan,
+  -- displaced row or none).
+  IF cardinality(v_gone_t) > 0 AND has_table_privilege('derivations', 'DELETE') THEN
+    DELETE FROM derivations d
+     USING unnest(v_gone_t, v_gone_k) AS g(thought_id, k)
+     WHERE d.artifact_kind = 'entities' AND d.artifact_id = g.thought_id AND d.produced_by = g.k
+       AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.thought_id = g.thought_id AND m.extraction_key = g.k)
+       AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges e WHERE e.thought_id = g.thought_id AND e.extraction_key = g.k);
+  END IF;
+  -- Mentions: move those the survivor lacks, drop the rest with the loser.
+  UPDATE thought_entities m SET entity_id = p_survivor
+   WHERE m.entity_id = p_loser
+     AND NOT EXISTS (SELECT 1 FROM thought_entities s WHERE s.thought_id = m.thought_id AND s.entity_id = p_survivor);
+  GET DIAGNOSTICS v_mentions = ROW_COUNT;
+
+  -- Edges: re-point either end, keep symmetric ordering, drop what would
+  -- duplicate or self-join.
+  WITH moved AS (
+    SELECT g.thought_id, g.relation, g.confidence, g.extraction_key, g.canonical_agent_id, g.extracted_at,
+           CASE WHEN g.from_entity_id = p_loser THEN p_survivor ELSE g.from_entity_id END AS f,
+           CASE WHEN g.to_entity_id   = p_loser THEN p_survivor ELSE g.to_entity_id   END AS t
+      FROM ob1_entity_edges g
+     WHERE g.from_entity_id = p_loser OR g.to_entity_id = p_loser
+  ),
+  ordered AS (
+    SELECT thought_id, relation, confidence, extraction_key, canonical_agent_id, extracted_at,
+           CASE WHEN relation IN ('related_to', 'co_occurs_with') THEN LEAST(f, t) ELSE f END AS f,
+           CASE WHEN relation IN ('related_to', 'co_occurs_with') THEN GREATEST(f, t) ELSE t END AS t
+      FROM moved WHERE f <> t
+  ),
+  ins AS (
+    INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key, canonical_agent_id, extracted_at)
+    SELECT DISTINCT ON (thought_id, f, t, relation) thought_id, f, t, relation, confidence, extraction_key, canonical_agent_id, extracted_at
+      FROM ordered ORDER BY thought_id, f, t, relation, confidence DESC
+    ON CONFLICT (thought_id, from_entity_id, to_entity_id, relation) DO NOTHING
+    RETURNING 1
+  )
+  SELECT count(*) INTO v_edges FROM ins;
+  DELETE FROM ob1_entity_edges WHERE from_entity_id = p_loser OR to_entity_id = p_loser;
+  -- The mentions the survivor already had, which did not move. Explicit, since
+  -- the entity key restricts rather than cascades.
+  DELETE FROM thought_entities WHERE entity_id = p_loser;
+
+  UPDATE ob1_entities
+     SET aliases = (SELECT ARRAY(SELECT DISTINCT a FROM unnest(aliases || v_l.aliases || ARRAY[v_l.name]) a WHERE a <> name ORDER BY a)),
+         -- The decision, remembered: future extractions naming the loser land here.
+         merged_from = (SELECT ARRAY(SELECT DISTINCT m FROM unnest(merged_from || v_l.merged_from || ARRAY[v_l.normalized_name]) m ORDER BY m)),
+         first_seen_at = LEAST(first_seen_at, v_l.first_seen_at),
+         last_seen_at  = GREATEST(last_seen_at, v_l.last_seen_at)
+   WHERE id = p_survivor;
+
+  -- The loser's priority statements restated on the survivor (136), and the
+  -- due references naming the loser restated to name it (141): a merge says
+  -- the two were one.
+  SELECT h.restated, h.repointed INTO v_restated, v_repointed FROM ob1_priority_merge_entity(p_survivor, p_loser) h;
+
+  DELETE FROM ob1_entities WHERE id = p_loser;
+
+  RETURN jsonb_build_object('ok', true, 'survivor', p_survivor, 'merged', v_l.name, 'mentions_moved', v_mentions, 'edges_moved', v_edges,
+                            'priorities_moved', (SELECT count(*)::int FROM priority_assertions WHERE id = ANY(v_restated) AND closed_at IS NULL),
+                            'priority_refs_moved', (SELECT count(*)::int FROM priority_assertions WHERE id = ANY(v_repointed) AND closed_at IS NULL));
+END;
+$$;
+
+COMMENT ON FUNCTION merge_entities(uuid, uuid) IS
+  'Merge one entity into another of the same type: mentions and edges move to the survivor (duplicates and self-joins dropped), the loser''s name and aliases become aliases, its normalised name joins merged_from so later extractions resolve to the survivor, and the loser is deleted. Since 136 the loser''s open priority statements are restated on the survivor by the same maker, matched as 116''s is_maker matches one (the loser''s closed as replaced by the restatement; where the maker''s latest word on the survivor is later, a statement replaces the loser''s and a clear clears it), counted as priorities_moved; a restatement is the survivor''s newest within its tier. Since 141 each open statement whose due reference names the loser is restated to name the survivor, counted as priority_refs_moved (ob1_priority_merge_entity does both). A role that could not restate, or a transaction above READ COMMITTED, moves none, and the loser''s close as deleted. Both rows are locked first, in id order. The one resolution step that is a human''s to take. Migration 016; priorities, migration 136 / SMD-3711; due references, migration 141 / SMD-4241. Since 162, where the loser''s row on a thought is a structured pass''s (a `source:` key, a REST caller''s included) and the survivor''s an extraction''s, the structured row stands: the extraction''s row is dropped and the loser''s moves, with its key and mention role, a lineage row left holding nothing removed. Migration 162 / SMD-3339.';
+
+-- ---------------------------------------------------------------------------
+-- 9. apply_entity_type_gate — 141's body, a caller's mention shielding no
+--    entity, and its merge keeping the structured row
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION apply_entity_type_gate()
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_refused  int := 0;
+  v_mentions int := 0;
+  v_edges    int := 0;
+  v_moved    int := 0;
+  v_merged   int := 0;
+  v_restated uuid[] := '{}';
+  v_repointed uuid[] := '{}';
+  v_m        uuid[];
+  v_r        uuid[];
+  v_target   uuid;
+  r          record;
+  -- 162: the extracted rows a structured row displaced, and their keys.
+  v_gone_t   uuid[];
+  v_gone_k   text[];
+BEGIN
+  -- A writer's INSERT waits for this, and this for a writer that has
+  -- written. It does not reach a call already running 053's body when the
+  -- file commits: that call writes by 053's rule, so run this again once the
+  -- workers that were running have finished (it is idempotent).
+  LOCK TABLE ob1_entities IN SHARE ROW EXCLUSIVE MODE;
+
+  -- Each entity's verdict, once: NULL refused, a type retyped. Two kinds of
+  -- entity are left as they stand: one a structured pass names — the
+  -- source's, not the model's guess (a Linear label `2024`) — and one a human
+  -- curated, a name merged into it with merge_entities(): retyped, the
+  -- names merged into it would come back as entities of the old type, split
+  -- from it (third review pass). Judged on the entity's name, its first-seen
+  -- spelling, as the writer judges each answer's.
+  CREATE TEMP TABLE IF NOT EXISTS _aetg (id uuid, to_type text) ON COMMIT DROP;
+  DELETE FROM _aetg WHERE true;
+  WITH v AS MATERIALIZED (
+    SELECT e.id, e.entity_type, entity_type_gate(e.name, e.entity_type) AS to_type
+      FROM ob1_entities e
+     WHERE cardinality(e.merged_from) = 0
+       -- 162: a REST caller's names were gated as an extraction's, so a
+       -- caller's mention (`source:api:`) shields no entity from a re-gate.
+       AND NOT EXISTS (SELECT 1 FROM thought_entities s WHERE s.entity_id = e.id AND s.extraction_key LIKE 'source:%'
+                                                         AND s.extraction_key NOT LIKE 'source:api:%'))
+  INSERT INTO _aetg (id, to_type)
+  SELECT v.id, v.to_type FROM v WHERE v.to_type IS DISTINCT FROM v.entity_type;
+
+  -- Refused: the edges on either end, the mentions, the row.
+  WITH gone AS (
+    DELETE FROM ob1_entity_edges g
+     WHERE g.from_entity_id IN (SELECT id FROM _aetg WHERE to_type IS NULL)
+        OR g.to_entity_id IN (SELECT id FROM _aetg WHERE to_type IS NULL)
+    RETURNING 1)
+  SELECT count(*) INTO v_edges FROM gone;
+  WITH gone AS (
+    DELETE FROM thought_entities m WHERE m.entity_id IN (SELECT id FROM _aetg WHERE to_type IS NULL)
+    RETURNING 1)
+  SELECT count(*) INTO v_mentions FROM gone;
+  WITH gone AS (
+    DELETE FROM ob1_entities e WHERE e.id IN (SELECT id FROM _aetg WHERE to_type IS NULL)
+    RETURNING 1)
+  SELECT count(*) INTO v_refused FROM gone;
+
+  -- Retyped, oldest first: merged into the entity of the new type the writer
+  -- would resolve its name to — the one a human merged the name into, else
+  -- the one of that name — and moved when there is none. Two rows bound for
+  -- one target meet here too: the first moves, the second merges into it.
+  -- A retyped row has no merged_from (a curated one is left above), so none
+  -- crosses into the new type. Two index probes, not one OR: 016's GIN index
+  -- serves `@>` and the unique key serves the name, where `= ANY(...) OR`
+  -- scanned every entity of the type once per retyped row (third review
+  -- pass: ~2 ms a row at 80,000 entities).
+  FOR r IN
+    SELECT e.id, e.name, e.normalized_name, e.aliases, e.first_seen_at, e.last_seen_at, a.to_type
+      FROM _aetg a JOIN ob1_entities e ON e.id = a.id
+     WHERE a.to_type IS NOT NULL
+     ORDER BY e.first_seen_at, e.id
+  LOOP
+    SELECT en.id INTO v_target FROM ob1_entities en
+     WHERE en.entity_type = r.to_type AND en.merged_from @> ARRAY[r.normalized_name]
+     ORDER BY en.first_seen_at, en.id
+     LIMIT 1;
+    IF v_target IS NULL THEN
+      SELECT en.id INTO v_target FROM ob1_entities en
+       WHERE en.entity_type = r.to_type AND en.normalized_name = r.normalized_name;
+    END IF;
+    IF v_target IS NULL THEN
+      UPDATE ob1_entities SET entity_type = r.to_type WHERE id = r.id;
+      v_moved := v_moved + 1;
+      CONTINUE;
+    END IF;
+
+    -- merge_entities' steps (016), which refuses a merge across types: the
+    -- mentions the target lacks move and the rest go with the row; edges are
+    -- re-pointed, a symmetric relation re-ordered as the writer orders it,
+    -- a duplicate or a self-edge dropped.
+    -- 162 (SMD-3339): 053's rule across a merge. Where the loser's row on a
+    -- thought is a structured pass's and the survivor's an extraction's, the
+    -- structured row stands: the extraction's row goes, so the loser's moves
+    -- onto the survivor below with its key and role (a caller's statement kept
+    -- whole). A lineage row whose key then holds nothing on that thought goes
+    -- too, as record_thought_entities aligns it.
+    WITH gone AS (
+      DELETE FROM thought_entities s
+       WHERE s.entity_id = v_target AND s.extraction_key NOT LIKE 'source:%'
+         AND EXISTS (SELECT 1 FROM thought_entities m
+                      WHERE m.entity_id = r.id AND m.thought_id = s.thought_id AND m.extraction_key LIKE 'source:%')
+      RETURNING s.thought_id, s.extraction_key)
+    SELECT COALESCE(array_agg(g.thought_id), '{}'), COALESCE(array_agg(g.extraction_key), '{}') INTO v_gone_t, v_gone_k FROM gone g;
+    -- Only when a row was displaced, and by a role that may: a merge by a role
+    -- with no DELETE on derivations runs as before 162, its lineage row left
+    -- for rebuild_derived to find (the statement would be refused at its plan,
+    -- displaced row or none).
+    IF cardinality(v_gone_t) > 0 AND has_table_privilege('derivations', 'DELETE') THEN
+      DELETE FROM derivations d
+       USING unnest(v_gone_t, v_gone_k) AS g(thought_id, k)
+       WHERE d.artifact_kind = 'entities' AND d.artifact_id = g.thought_id AND d.produced_by = g.k
+         AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.thought_id = g.thought_id AND m.extraction_key = g.k)
+         AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges e WHERE e.thought_id = g.thought_id AND e.extraction_key = g.k);
+    END IF;
+    UPDATE thought_entities m SET entity_id = v_target
+     WHERE m.entity_id = r.id
+       AND NOT EXISTS (SELECT 1 FROM thought_entities s WHERE s.thought_id = m.thought_id AND s.entity_id = v_target);
+    DELETE FROM thought_entities WHERE entity_id = r.id;
+    WITH moved AS (
+      SELECT g.thought_id, g.relation, g.confidence, g.extraction_key, g.canonical_agent_id, g.extracted_at,
+             CASE WHEN g.from_entity_id = r.id THEN v_target ELSE g.from_entity_id END AS f,
+             CASE WHEN g.to_entity_id   = r.id THEN v_target ELSE g.to_entity_id   END AS t
+        FROM ob1_entity_edges g
+       WHERE g.from_entity_id = r.id OR g.to_entity_id = r.id
+    ),
+    ordered AS (
+      SELECT thought_id, relation, confidence, extraction_key, canonical_agent_id, extracted_at,
+             CASE WHEN relation IN ('related_to', 'co_occurs_with') THEN LEAST(f, t) ELSE f END AS f,
+             CASE WHEN relation IN ('related_to', 'co_occurs_with') THEN GREATEST(f, t) ELSE t END AS t
+        FROM moved WHERE f <> t
+    )
+    INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key, canonical_agent_id, extracted_at)
+    SELECT DISTINCT ON (thought_id, f, t, relation) thought_id, f, t, relation, confidence, extraction_key, canonical_agent_id, extracted_at
+      FROM ordered ORDER BY thought_id, f, t, relation, confidence DESC
+    ON CONFLICT (thought_id, from_entity_id, to_entity_id, relation) DO NOTHING;
+    DELETE FROM ob1_entity_edges WHERE from_entity_id = r.id OR to_entity_id = r.id;
+
+    UPDATE ob1_entities en
+       SET aliases       = ARRAY(SELECT DISTINCT a FROM unnest(en.aliases || r.aliases || ARRAY[r.name]) a WHERE a <> en.name ORDER BY a),
+           first_seen_at = LEAST(en.first_seen_at, r.first_seen_at),
+           last_seen_at  = GREATEST(en.last_seen_at, r.last_seen_at)
+     WHERE en.id = v_target;
+    -- 141: its priority statements restated on the target, and the due
+    -- references naming it restated to name the target, as merge_entities
+    -- does (one helper). Without this the delete closed them as deleted.
+    SELECT h.restated, h.repointed INTO v_m, v_r FROM ob1_priority_merge_entity(v_target, r.id) h;
+    v_restated := v_restated || v_m;
+    v_repointed := v_repointed || v_r;
+    DELETE FROM ob1_entities WHERE id = r.id;
+    v_merged := v_merged + 1;
+  END LOOP;
+
+  RETURN jsonb_build_object('ok', true, 'refused_entities', v_refused, 'dropped_mentions', v_mentions, 'dropped_edges', v_edges,
+                            'moved_entities', v_moved, 'merged_entities', v_merged,
+                            -- What still stands: a later merge into one target can replace an
+                            -- earlier one's restatement (141's review pass 2).
+                            'priorities_moved', (SELECT count(*)::int FROM priority_assertions WHERE id = ANY(v_restated) AND closed_at IS NULL),
+                            'priority_refs_moved', (SELECT count(*)::int FROM priority_assertions WHERE id = ANY(v_repointed) AND closed_at IS NULL));
+END;
+$$;
+
+COMMENT ON FUNCTION apply_entity_type_gate() IS
+  'Applies entity_type_gate() to the entities already written (056), each judged on its name; an entity a structured pass names or a human curated (a non-empty merged_from) is left as it stands. A refused entity''s edges, mentions and row are deleted; a retyped one merges into the entity of its new type the writer would resolve its name to (the one a human merged the name into, else the one of that name) by merge_entities'' steps — the mentions it lacks moved, edges re-pointed, aliases and seen-at folded — or moves when there is none. Idempotent. Returns {ok, refused_entities, dropped_mentions, dropped_edges, moved_entities, merged_entities, priorities_moved, priority_refs_moved}; the first run''s is kept in ob1_config under entity_name_gate_056. SMD-1935. Since 141 a merge moves the retyped entity''s priority statements, and the due references naming it, as merge_entities does (ob1_priority_merge_entity), counted as priorities_moved and priority_refs_moved; a refused entity''s close as deleted (136). Migration 141 / SMD-4241. Since 162 a REST caller''s mention (`source:api:`) shields no entity from the gate, its names having been gated as an extraction''s; and a retyped entity''s merge keeps the structured row where the target''s on a thought is an extraction''s, as merge_entities does. Migration 162 / SMD-3339.';

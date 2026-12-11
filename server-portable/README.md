@@ -822,7 +822,8 @@ written: a skipped, renumbered or edited migration is what `migrate.ts --dry-run
 lists, file by file (SMD-2069 compares the two lists). Between release cuts the
 version stays the last cut's; `unreleased` names the migrations this tree adds
 past its range. The audit count is the event log's size — every capture, edit and
-delete, deleted thoughts' included — not a count of thoughts. `Database size` is
+delete, and since migration 162 every statement of a thought's entity mentions
+by a caller (SMD-3339), deleted thoughts' included — not a count of thoughts. `Database size` is
 the whole database's. The server's embedding and the brain's are printed side by
 side without a verdict (preflight's embedding rows judge them; SMD-2071).
 `Board sync` is the board-sync watermark (SMD-2261): the newest Linear

@@ -252,7 +252,14 @@ function definedIn(file: string): string[] {
  * blocked_above beside it (SMD-4594's second PR). 161 is 158's
  * set_work_claim_waiting with the case fold and NOT_OPERATOR's kind (SMD-4716),
  * and carries 158: a restore of the writer re-runs 158, putting back its reader,
- * its lease helper and its guard, then 161.
+ * its lease helper and its guard, then 161. 162 is 141's
+ * record_thought_entities, merge_entities and apply_entity_type_gate, 095's
+ * ob1_thought_events_in_order, 139's ob1_audit_redacted_diff and 052's
+ * thought_changes, each with the mention role or the mentions action
+ * (SMD-3339), and carries 052, 095, 139 and 141: a restore re-runs them,
+ * putting back their other functions (095's ticket_status_inputs, 139's
+ * forget, 141's priority helpers), then 162. Unlike 056's, none of the five
+ * files runs the gate over the rows at its apply.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
@@ -25906,7 +25913,7 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
   }
 }
 
-console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
+console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; the row locked; a merge keeps the caller's row over an extraction's, and a re-gate reaches a caller's names; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
 {
   type J = Record<string, any>;
   const file = files.find((f) => /^\d{3}_thought_mentions\.sql$/.test(f)) ?? "no NNN_thought_mentions.sql";
@@ -25938,8 +25945,8 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       `mention_role is a nullable text column held to the four roles, and thought_audit has one action CHECK admitting mentions (${JSON.stringify(checks)})`);
     const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ~ '162 / SMD-3339' ORDER BY 1`)).rows.map((r) => r.n);
-    assert(JSON.stringify(named) === JSON.stringify(["ob1_audit_redacted_diff", "ob1_thought_events_in_order", "record_thought_entities", "record_thought_mentions", "thought_changes"]),
-      `five functions name 162: one new, four carried (${named.join(", ")})`);
+    assert(JSON.stringify(named) === JSON.stringify(["apply_entity_type_gate", "merge_entities", "ob1_audit_redacted_diff", "ob1_thought_events_in_order", "record_thought_entities", "record_thought_mentions", "thought_changes"]),
+      `seven functions name 162: one new, six carried (${named.join(", ")})`);
 
     // The role through record_thought_entities, under a source system's key.
     const t0 = await thought("[147] a ticket naming its people");
@@ -26115,6 +26122,46 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     assert(r141.added === 1 && role141 === null, `mutant: 141's body re-applied writes the mention with no role (${role141})`);
     await rtm(t3, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
     assert((await mentionRows(t3))[0]?.role === "author", "the restore puts 162's writer back: the same set now takes its role, a change of role");
+
+    // The row lock (review pass 2: nothing held it): an identical repeat writes no row, so only the writer's FOR NO KEY
+    // UPDATE marks the thought's row with this transaction's id.
+    let mine: boolean | string = "unread";
+    try {
+      await db.exec("BEGIN");
+      const again = await rtm(t3, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
+      mine = again.added === 0 && again.changed === 0
+        ? (await db.query<{ m: boolean }>(`SELECT xmax = pg_current_xact_id()::xid AS m FROM thoughts WHERE id = $1::uuid`, [t3])).rows[0].m
+        : `the repeat wrote: ${JSON.stringify(again)}`;
+    } finally { await db.exec("ROLLBACK"); }
+    assert(mine === true, `the writer locks the thought's row before it reads the set, as update_thought does: an identical repeat leaves the row marked by its transaction (${mine})`);
+
+    // A merge keeps 053's rule (review pass 2): the caller's row on a thought stands over the extraction's, with its role.
+    const t4 = await thought("[147] Bobby wrote to Robert");
+    ids.push(t4);
+    await rte(t4, "extract:m@p147", [{ name: "[147] Robert", type: "person", confidence: 0.6 }]);
+    await rtm(t4, "gmail-header", [{ name: "[147] Bobby", type: "person", role: "author" }]);
+    const robert = (await db.query<{ id: string }>(`SELECT id::text FROM ob1_entities WHERE name = '[147] Robert'`)).rows[0].id;
+    const bobby = (await db.query<{ id: string }>(`SELECT id::text FROM ob1_entities WHERE name = '[147] Bobby'`)).rows[0].id;
+    const lineageBefore = (await db.query<{ k: string }>(`SELECT produced_by AS k FROM derivations WHERE artifact_kind = 'entities' AND artifact_id = $1::uuid ORDER BY 1`, [t4])).rows.map((r) => r.k).join();
+    const mg = (await db.query<{ r: J }>(`SELECT merge_entities($1::uuid, $2::uuid) AS r`, [robert, bobby])).rows[0].r;
+    const after = await mentionRows(t4);
+    const lineageAfter = (await db.query<{ k: string }>(`SELECT produced_by AS k FROM derivations WHERE artifact_kind = 'entities' AND artifact_id = $1::uuid ORDER BY 1`, [t4])).rows.map((r) => r.k).join();
+    assert(mg.ok === true && mg.mentions_moved === 1 && after.length === 1 && after[0].name === "[147] Robert" && after[0].key === "source:api:gmail-header" && after[0].role === "author"
+        && lineageBefore === "extract:m@p147,source:api:gmail-header" && lineageAfter === "source:api:gmail-header",
+      `a merge onto an entity the extraction mentions on the thought keeps the caller's row, its key and role, and the extraction's lineage row goes with its last mention (${JSON.stringify(after)}; ${lineageBefore} → ${lineageAfter})`);
+
+    // A re-gate reaches a caller's names (review pass 2): a caller's mention shields no entity, a source system's does.
+    const t5 = await thought("[147] a thought naming a year");
+    ids.push(t5);
+    await db.query(`INSERT INTO ob1_entities (entity_type, name, normalized_name) VALUES ('topic', '2031', normalize_entity_name('2031')), ('topic', '2032', normalize_entity_name('2032'))`);
+    await db.query(`INSERT INTO thought_entities (thought_id, entity_id, confidence, extraction_key)
+                    SELECT $1::uuid, id, 0.5, CASE name WHEN '2031' THEN 'source:api:gmail-header' ELSE 'source:linear' END FROM ob1_entities WHERE name IN ('2031', '2032') AND entity_type = 'topic'`, [t5]);
+    const gated = (await db.query<{ r: J }>(`SELECT apply_entity_type_gate() AS r`)).rows[0].r;
+    const left2 = (await db.query<{ n: string }>(`SELECT name AS n FROM ob1_entities WHERE name IN ('2031', '2032') ORDER BY 1`)).rows.map((r) => r.n).join();
+    assert(gated.ok === true && gated.refused_entities >= 1 && left2 === "2032",
+      `apply_entity_type_gate refuses a name a caller's mention held (2031) and leaves one a source system's holds (2032) (${left2}; ${JSON.stringify(gated)})`);
+    await db.query(`DELETE FROM thought_entities WHERE thought_id = $1::uuid`, [t5]);
+    await db.exec(`DELETE FROM ob1_entities WHERE name = '2032' AND entity_type = 'topic'`);
 
     // A re-apply is a no-op: the column, one action CHECK, the functions, every row and event as they were.
     const state = async () => JSON.stringify([(await db.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'thought_audit'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ 'capture'`)).rows,
