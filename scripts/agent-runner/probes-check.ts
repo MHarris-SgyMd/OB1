@@ -164,7 +164,9 @@ export async function selfCheck(): Promise<number> {
         // server-portable/<U+212A>eygen.ts was refused before it too, since toLowerCase maps the Kelvin sign to k.
         const longS = String.fromCodePoint(0x17f);
         const kelvin = String.fromCodePoint(0x212a);
-        const writeAndEditDenied = (p: string) => denies(call("Write", { file_path: p, content: "x" })) && denies(call("Edit", { file_path: p, old_string: "a", new_string: "b" }));
+        // Denied, and for this rule: a deny for some other reason would not hold the rule.
+        const forAscii = (raw: unknown) => { const d = decide(raw, worker); return d.deny && d.why.includes("a name outside plain ASCII"); };
+        const writeAndEditDenied = (p: string) => forAscii(call("Write", { file_path: p, content: "x" })) && forAscii(call("Edit", { file_path: p, old_string: "a", new_string: "b" }));
         // Each would land on a refused name under APFS's folding: AGENTS.md, .mcp.json, server-portable/keygen.ts.
         for (const [rel, shown] of [[`AGENT${longS}.md`, "AGENT<U+017F>.md"], [`.mcp.j${longS}on`, ".mcp.j<U+017F>on"], [`server-portable/${kelvin}eygen.ts`, "server-portable/<U+212A>eygen.ts"]] as const) {
           await ok(() => writeAndEditDenied(join(gRoot, rel)), `a Write or Edit of ${shown} in the root is denied: APFS would land it on a refused name`);
