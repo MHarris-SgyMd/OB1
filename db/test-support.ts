@@ -1095,11 +1095,10 @@ export function createAssert(): {
       // A suite that names no variant is told apart by its flags (eval-write-path.ts --gate).
       recordCount({ variant: variant ?? (process.argv.slice(2).join(" ") || null), assertions: passed + failed, passed, failed, skipped, docFailed });
       console.log(`\n${"─".repeat(52)}`);
-      // Brain Checks' schema step, its data-layer legs (behind a +<s>s stamp,
-      // SMD-3468) and Portable server's background pair grep this line from
-      // each log for their closing summaries (`^[0-9]+ assertions: `,
-      // SMD-2092, SMD-2219, SMD-3470), as db/ci-parity.sh does for its rows:
-      // reword it there too.
+      // Brain Checks' background legs grep this line from each log for their
+      // closing summaries (`^[0-9]+ assertions: `, behind data-layer's +<s>s
+      // stamp or not; .github/ci/legs.sh's collect, SMD-4722), as
+      // db/ci-parity.sh does for its rows: reword it there too.
       console.log(
         `${passed + failed} assertions: ${passed} passed, ${failed} failed` +
           (skipped ? `, ${skipped} skipped` : "") +

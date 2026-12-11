@@ -453,7 +453,12 @@
  *      there that a workflow runs, that names no suite or that gives no
  *      reason is reported too. db/test-weekly-digest.ts and
  *      server-portable/test-jobs.ts had passed unrun for weeks; `eval-*`
- *      files are measurements, not suites, and are not read
+ *      files are measurements, not suites, and are not read. A suite in the
+ *      background is run only as a leg of .github/ci/legs.sh whose group a
+ *      step of its job collects after it; one the shell runs in the
+ *      background any other way (`&`, after it or after a group around it),
+ *      or a leg nothing collects, is reported, since nothing reads its code
+ *      (SMD-4722)
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -10639,7 +10644,15 @@ checkBunPins();
 // inside `sh -c "…"`, or only through `bun run` and a package script, reads as
 // unrun, which is the loud direction. What no workflow should run is named in
 // SUITES_NOT_RUN with why, and an entry there that a workflow does run is
-// stale.
+// stale. A suite run in the background fails nothing unless a later step reads
+// its code: three jobs kept a harness each for that, and portable-server's
+// started its two as raw `( … ) &` subshells, so a third added that way would
+// have run with nobody reading its code (SMD-4722). So a background suite is
+// run only as a leg of .github/ci/legs.sh (`legs.sh start GROUP … -- bun
+// test-x.ts`, the suite on the call) whose GROUP a step of its job collects
+// after it, where that step's failure fails the job; a suite the shell runs in
+// the background any other way, or a leg nothing collects, is reported. A
+// script that is no suite (a server a step starts with `&`) is not held to it.
 const SUITE_WORKFLOW = ".github/workflows/brain-checks.yml";
 const SUITES_NOT_RUN: Record<string, string> = {
   "db/test-support.ts": "the db/ suites' shared helpers, imported by them; it runs nothing itself",
@@ -10660,8 +10673,50 @@ const SHELL_CD = /\bcd\s+([^\s;&|()<>'"`]+)/g;
 const SHELL_ASSIGNS = /^\s*((?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|()<>'"`]*\s+)*)/;
 /** A script a step runs, at one path it can resolve to, and the step. */
 type SuiteRun = { path: string; where: string };
-/** A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the environment the step and the command give it, and where. */
-type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string };
+/**
+ * A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the
+ * environment the step and the command give it, and where; and, where its failure fails nothing though the step's
+ * would (a suite in the background, SMD-4722), why, which check 34 reports and check 35 does not read.
+ */
+type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string; unheld?: string };
+/** A leg's start by .github/ci/legs.sh in the command before a suite (`legs.sh start [--stamp] GROUP …`), and its group. */
+const LEGS_START = /\blegs\.sh\s+start\s+(?:--stamp\s+)?([A-Za-z0-9][\w.-]*)\s/;
+/** A collect of a group's legs by .github/ci/legs.sh, and the group. */
+const LEGS_COLLECT = /\blegs\.sh\s+collect\s+([A-Za-z0-9][\w.-]*)(?![\w.-])/g;
+/**
+ * Whether the shell runs the command ending at `at` of a run text (quoted strings blanked) in the background: its
+ * and-or list ended by a lone `&` (not `&&`, nor a redirect's `>&`, `<&`, `&>` or `|&`), or a group around it, a
+ * `( … )` or `{ …; }` it sits in, so ended. A closer nothing opened before it — a case pattern's `)` — counts for
+ * nothing; `$( … )`, `$(( … ))` and `${ … }` open and close alike, so they leave the count as it was.
+ */
+function backgrounded(text: string, at: number): boolean {
+  // The groups open around the command: each `(` or `{` before it that no `)` or `}` has closed.
+  let open = 0;
+  for (const c of text.slice(0, at)) {
+    if (c === "(" || c === "{") open++;
+    else if ((c === ")" || c === "}") && open > 0) open--;
+  }
+  // depth counts groups opened after it; skipping, the rest of a group whose list it ended.
+  let depth = 0;
+  let skipping = false;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "{") depth++;
+    else if (c === ")" || c === "}") {
+      if (depth > 0) depth--;
+      else if (open > 0) { open--; skipping = false; }
+    } else if (skipping || depth > 0) continue;
+    else if (c === "\n" || c === ";") {
+      if (open === 0) return false;
+      skipping = true;
+    } else if (c === "&") {
+      if (text[i + 1] === "&") { i++; continue; }
+      if (text[i + 1] === ">" || (i > 0 && ">|<".includes(text[i - 1]))) continue;
+      return true;
+    }
+  }
+  return false;
+}
 /** A quoted string in a run line, read as nothing. */
 const SHELL_QUOTED = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g;
 /** What follows a command that swallows its failure, up to the end of its line or a `;`. */
@@ -10788,15 +10843,23 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
       const fill = (env: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, fillText(v)]));
       const cellName = inCell ? ` (${Object.values(cell).map(matrixText).join(", ")})` : "";
       const jobEnv = fill({ ...topEnv, ...envOf(def) });
+      // Each step's run text as the shell reads it, where the step runs in this cell and its failure fails the job:
+      // GitHub fills it before the shell sees it; continued lines joined, comment lines dropped, quoted strings blanked.
+      const texts = steps.map((step) =>
+        !isMapping(step) || typeof step.run !== "string" || failureIgnored(step) || matrixIfHolds(step.if, cell) === false
+          ? undefined
+          : fillText(step.run).replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(SHELL_QUOTED, '""'));
+      // Whether a step from the i-th on, after `from` in the i-th, collects a group's legs (.github/ci/legs.sh, SMD-4722).
+      const collected = (group: string, i: number, from: number): boolean =>
+        texts.some((t, j) => t !== undefined && j >= i && [...t.matchAll(LEGS_COLLECT)].some((c) => c[1] === group && (j > i || c.index! > from)));
       steps.forEach((step, i) => {
-        if (!isMapping(step) || typeof step.run !== "string" || failureIgnored(step)) return;
+        const text = texts[i];
+        if (!isMapping(step) || text === undefined) return;
         const stepName = typeof step.name === "string" ? JSON.stringify(step.name) : i + 1;
         const runs = matrixIfHolds(step.if, cell);
-        if (runs === false) return;
         const runsBefore = out.length;
-        // GitHub fills the run text and the directory before the shell sees them.
+        // GitHub fills the directory before the shell sees it.
         const wd = posix.normalize(typeof step["working-directory"] === "string" ? fillText(step["working-directory"]) : jobWd);
-        const text = fillText(step.run).replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(SHELL_QUOTED, '""');
         const dirs = [wd, ...[...text.matchAll(SHELL_CD)].map((m) => posix.normalize(posix.join(wd, m[1])))];
         const where = `${rel}: job ${job}${cellName}, step ${stepName}`;
         const stepEnv = { ...jobEnv, ...fill(envOf(step)) };
@@ -10807,7 +10870,13 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
           const before = text.slice(0, m.index!);
           const segment = before.slice(Math.max(...["\n", ";", "&", "|", "("].map((c) => before.lastIndexOf(c))) + 1);
           const inline = Object.fromEntries((SHELL_ASSIGNS.exec(segment)?.[1] ?? "").trim().split(/\s+/).filter(Boolean).map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]));
-          out.push({ dirs, script: m[1], args: m[2].trim().split(/\s+/).filter(Boolean).join(" "), env: { ...stepEnv, ...inline }, job, where });
+          // A leg of legs.sh is held where a step collects its group after it; a suite the shell runs in the
+          // background any other way, nowhere: nothing reads its code (check 34, SMD-4722).
+          const leg = LEGS_START.exec(segment)?.[1];
+          const unheld = leg !== undefined
+            ? (collected(leg, i, m.index!) ? undefined : `starts ${m[1]} as a leg of ${leg}, which no step of job ${job} collects after it (\`.github/ci/legs.sh collect ${leg} TITLE\`), so its failure fails nothing`)
+            : backgrounded(text, m.index! + m[0].length) ? `starts ${m[1]} in the background, where nothing reads its exit code, so its failure fails nothing — start it with \`.github/ci/legs.sh start\` and collect its group in a later step` : undefined;
+          out.push({ dirs, script: m[1], args: m[2].trim().split(/\s+/).filter(Boolean).join(" "), env: { ...stepEnv, ...inline }, job, where, ...(unheld ? { unheld } : {}) });
         }
         if (runs === "unread" && out.length > runsBefore) unread.add(`${rel}: job ${job}, step ${stepName}`);
       });
@@ -10815,9 +10884,16 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
   }
   return out;
 }
-/** Every script a parsed workflow's steps run whose failure fails the job, at every path it can resolve to (check 34). */
-function suitesRunIn(rel: string, doc: unknown, unread?: Set<string>): SuiteRun[] {
-  return scriptRunsIn(rel, doc, unread).flatMap((r) => r.dirs.map((d) => ({ path: posix.normalize(posix.join(d, r.script)), where: r.where })));
+/**
+ * Every script a parsed workflow's steps run whose failure fails the job, at every path it can resolve to (check 34);
+ * each suite run in the background whose failure fails nothing goes in `unheld`, its where and why, and is not read
+ * as run. A script that is no suite (a server a step starts with `&`, as deploy-stack's forwarder) is not held to it.
+ */
+function suitesRunIn(rel: string, doc: unknown, unread?: Set<string>, unheld: [where: string, detail: string][] = []): SuiteRun[] {
+  return scriptRunsIn(rel, doc, unread).flatMap((r) => {
+    if (r.unheld && SUITE_FILE.test(r.script)) { unheld.push([r.where, r.unheld]); return []; }
+    return r.dirs.map((d) => ({ path: posix.normalize(posix.join(d, r.script)), where: r.where }));
+  });
 }
 /** What check 34 reports: a suite nothing runs and nothing excuses, an excused suite a workflow runs, an excuse for no suite. */
 function suiteProblems(suites: string[], run: SuiteRun[], notRun: Record<string, string>): [where: string, detail: string][] {
@@ -10839,7 +10915,7 @@ const SUITE_RUN_PROBES: [string, string, string[]][] = [
   ["a step's working-directory", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: bun test-a.ts\n`, ["db/test-a.ts"]],
   ["a path from the root, and node", `jobs:\n  a:\n    steps:\n      - run: bun recipes/x/test-b.mjs\n      - run: node y/test-c.mjs\n`, ["recipes/x/test-b.mjs", "y/test-c.mjs"]],
   ["the job's default working-directory, and the workflow's", `defaults:\n  run:\n    working-directory: w\njobs:\n  a:\n    defaults:\n      run:\n        working-directory: server-portable\n    steps:\n      - run: bun test-d.ts\n  b:\n    steps:\n      - run: bun test-e.ts\n`, ["server-portable/test-d.ts", "w/test-e.ts"]],
-  ["a cd in a subshell, behind a timeout", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          (cd ../server-portable && exec timeout --kill-after=10s "$limit" bun test-f.ts) > "$RUNNER_TEMP/f.log" 2>&1 &\n`, ["db/test-f.ts", "server-portable/test-f.ts"]],
+  ["a cd in a subshell, behind a timeout", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          (cd ../server-portable && exec timeout --kill-after=10s "$limit" bun test-f.ts) > "$RUNNER_TEMP/f.log" 2>&1\n`, ["db/test-f.ts", "server-portable/test-f.ts"]],
   ["flags, and two runs in one line", `jobs:\n  a:\n    steps:\n      - run: bun --smol x/test-g.ts && bun x/test-h.ts --self-check\n`, ["x/test-g.ts", "x/test-h.ts"]],
   ["a comment line and an echo run nothing", `jobs:\n  a:\n    steps:\n      - run: |\n          # bun x/test-i.ts\n          echo "x/test-j.ts failed"\n          echo "::error::bun x/test-k.tsx"\n`, []],
   ["an echo that names bun on a suite runs nothing (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: |\n          echo "bun x/test-l.ts failed"\n          printf '%s\\n' 'run bun x/test-m.ts by hand'\n`, []],
@@ -10847,6 +10923,15 @@ const SUITE_RUN_PROBES: [string, string, string[]][] = [
   ["a failure swallowed by || true or || : (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: |\n          bun x/test-o.ts > "$RUNNER_TEMP/o.log" 2>&1 || true\n          bun x/test-p.ts && echo ok || :\n          bun x/test-q.ts || { echo "q failed"; exit 1; }\n          bun x/test-r.ts; false || true\n`, ["x/test-q.ts", "x/test-r.ts"]],
   ["a swallow on a continued line, and a package script (review pass 2)", `jobs:\n  a:\n    steps:\n      - run: |\n          bun x/test-y.ts \\\n            --flag || true\n          bun x/test-z.ts \\\n            --flag\n      - working-directory: s\n        run: bun run test:sql\n`, ["x/test-z.ts"]],
   ["continue-on-error or if: false on a step or a job (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: bun x/test-s.ts\n        continue-on-error: true\n      - run: bun x/test-t.ts\n        continue-on-error: \${{ matrix.experimental }}\n      - run: bun x/test-u.ts\n        if: false\n      - run: bun x/test-v.ts\n        if: \${{ !cancelled() }}\n        continue-on-error: false\n  b:\n    continue-on-error: true\n    steps:\n      - run: bun x/test-w.ts\n  c:\n    if: false\n    steps:\n      - run: bun x/test-x.ts\n`, ["x/test-v.ts"]],
+];
+/**
+ * [what, workflow YAML, the paths it runs, deduplicated and sorted, then each run in the background whose failure
+ * fails nothing as `where|script`, sorted] (SMD-4722).
+ */
+const SUITE_UNHELD_PROBES: [string, string, string[], string[]][] = [
+  ["a raw ( … ) & leg, as portable-server's were, beside suites in the foreground piped and redirected, and a server in the background, which is no suite", `jobs:\n  a:\n    steps:\n      - working-directory: s\n        run: |\n          (\n            rc=0\n            timeout 5s bun test-a.ts > "$RUNNER_TEMP/test-a.log" 2>&1 || rc=$?\n            echo "$rc" > "$RUNNER_TEMP/test-a.rc"\n          ) < /dev/null > /dev/null 2>&1 &\n          bun test-b.ts 2>&1 |& tee b.log; bun test-c.ts &> c.log && bun test-d.ts\n          bun /srv.ts > srv.log 2>&1 &\n`, ["s/srv.ts", "s/test-b.ts", "s/test-c.ts", "s/test-d.ts"], ["probe.yml: job a, step 1|test-a.ts"]],
+  ["a run in the background waited on by its pid, as db-schema's were, and one in a group in the background", `jobs:\n  a:\n    steps:\n      - run: |\n          timeout 5s bun x/test-e.ts > e.log 2>&1 &\n          pid=$!\n          wait "$pid"\n          { (cd y && bun test-f.ts; echo done) > f.log; } &\n          case $x in a) bun x/test-g.ts ;; esac\n`, ["x/test-g.ts", "y/x/test-g.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job a, step 1|x/test-e.ts"]],
+  ["legs.sh: legs collected in a later step or after them in theirs, from a cd and stamped; one no step collects, one collected before it starts, one whose collect cannot fail the job", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          bash ../.github/ci/legs.sh start g 300 test-d -- bun test-d.ts\n          (cd ../s && X=1 bash ../.github/ci/legs.sh start --stamp g 300 test-e -- bun test-e.ts)\n          bash ../.github/ci/legs.sh start --stamp h 300 test-f -- bun test-f.ts\n          bash ../.github/ci/legs.sh collect hh "T"\n      - run: bash .github/ci/legs.sh collect g "T"\n  b:\n    steps:\n      - run: |\n          bash .github/ci/legs.sh collect m "T"\n          bash .github/ci/legs.sh start m 9 test-h -- bun x/test-h.ts\n          bash .github/ci/legs.sh start n 9 test-i -- bun x/test-i.ts\n          bash .github/ci/legs.sh collect n "T"\n  c:\n    steps:\n      - run: bash .github/ci/legs.sh start p 9 test-j -- bun x/test-j.ts\n      - run: bash .github/ci/legs.sh collect p "T"\n        continue-on-error: true\n`, ["db/test-d.ts", "db/test-e.ts", "s/test-d.ts", "s/test-e.ts", "x/test-i.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job b, step 1|x/test-h.ts", "probe.yml: job c, step 1|x/test-j.ts"]],
 ];
 /** [what, suites, runs, not-run list, the wheres reported]. */
 const SUITE_PROBLEM_PROBES: [string, string[], string[], Record<string, string>, string[]][] = [
@@ -10893,6 +10978,12 @@ function checkSuitesRun() {
     const got = [...new Set(suitesRunIn("probe.yml", Bun.YAML.parse(yaml)).map((r) => r.path))].sort();
     if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 34 no longer reads exactly ${JSON.stringify(expected)} as run for its probe "${what}" (read ${JSON.stringify(got)})`);
   }
+  for (const [what, yaml, expectedRun, expectedUnheld] of SUITE_UNHELD_PROBES) {
+    const unheldProbe: [string, string][] = [];
+    const got = [...new Set(suitesRunIn("probe.yml", Bun.YAML.parse(yaml), undefined, unheldProbe).map((r) => r.path))].sort();
+    const gotUnheld = unheldProbe.map(([where, detail]) => `${where}|${detail.split(" ")[1]}`).sort();
+    if (JSON.stringify([got, gotUnheld]) !== JSON.stringify([expectedRun, expectedUnheld])) fail(SELF, `check 34 no longer reads exactly ${JSON.stringify(expectedRun)} as run and ${JSON.stringify(expectedUnheld)} as in the background unheld for its probe "${what}" (read ${JSON.stringify(got)} and ${JSON.stringify(gotUnheld)})`);
+  }
   for (const [what, suites, run, notRun, expected] of SUITE_PROBLEM_PROBES) {
     const got = suiteProblems(suites, run.map((path) => ({ path, where: "probe.yml" })), notRun).map(([where]) => where);
     if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 34 no longer reports exactly ${JSON.stringify(expected)} for its probe "${what}" (reported ${JSON.stringify(got)})`);
@@ -10908,8 +10999,10 @@ function checkSuitesRun() {
   if (JSON.stringify([...probeUnread]) !== JSON.stringify(['probe.yml: job a, step "b"'])) fail(SELF, `check 34 no longer reports exactly step "b" of its probe as a matrix if: it cannot decide (reported ${JSON.stringify([...probeUnread])})`);
   const run: SuiteRun[] = [];
   const unread = new Set<string>();
-  try { run.push(...suitesRunIn(SUITE_WORKFLOW, Bun.YAML.parse(readFileSync(join(ROOT, SUITE_WORKFLOW), "utf8")), unread)); } catch (e) { fail(SUITE_WORKFLOW, `does not parse, so check 34 cannot read what its steps run: ${(e as Error).message}`); }
+  const unheld: [string, string][] = [];
+  try { run.push(...suitesRunIn(SUITE_WORKFLOW, Bun.YAML.parse(readFileSync(join(ROOT, SUITE_WORKFLOW), "utf8")), unread, unheld)); } catch (e) { fail(SUITE_WORKFLOW, `does not parse, so check 34 cannot read what its steps run: ${(e as Error).message}`); }
   for (const where of unread) fail(where, "has an `if:` that reads the matrix in a shape check 34 cannot decide, so whether a cell runs the suite this step runs is unknown and it could run in none — write each part that reads the matrix as `matrix.<key> == '<value>'` (or `!=`) on a string value, joined to the rest by `&&` (check 34, SMD-3169)");
+  for (const [where, detail] of unheld) fail(where, `${detail} (check 34, SMD-4722)`);
   // test-schema.ts from a step's working-directory, test-preflight.ts from a cd:
   // were either missed, the reading is broken, not the tree clean.
   for (const known of ["db/test-schema.ts", "server-portable/test-preflight.ts"]) {
@@ -12005,6 +12098,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   ".github/ci/full-stack-up.sh": {},
   ".github/ci/auth-settings.sh": {},
   ".github/ci/held-cases.sh": {},
+  ".github/ci/legs.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
     "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
@@ -13584,6 +13678,7 @@ const SCRIPT_RUN_PROBES: [string, string, string[]][] = [
   ["the step's env, a command's own assignments on a continued line, and not a flag's =", `jobs:\n  a:\n    env:\n      J: "1"\n    steps:\n      - working-directory: db\n        env:\n          DATABASE_URL: postgres://x\n          S: two\n        run: |\n          timeout --kill-after=10s "$limit" bun test-s.ts > "$RUNNER_TEMP/d.log" 2>&1 &\n          OB1_W=768 OB1_M=n \\\n            timeout --kill-after=10s "$limit" bun test-s.ts > "$RUNNER_TEMP/n.log" 2>&1 &\n`, ['db|test-s.ts||{"DATABASE_URL":"postgres://x","J":"1","OB1_M":"n","OB1_W":"768","S":"two"}', 'db|test-s.ts||{"DATABASE_URL":"postgres://x","J":"1","S":"two"}']],
   ["a lowercase assignment opening the command (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: limit=5 bun x/test-l.ts\n`, ['.|x/test-l.ts||{"limit":"5"}']],
   ["a cd's directory last", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: (cd ../server-portable && exec bun test-p.ts) &\n`, ['server-portable|test-p.ts||{}']],
+  ["a leg of legs.sh: its suite on its call, from a cd, and the assignments before the call (SMD-4722)", `jobs:\n  a:\n    env:\n      DATABASE_URL: postgres://x\n    steps:\n      - working-directory: db\n        run: OB1_W=768 bash ../.github/ci/legs.sh start --stamp g 480 test-s-768 -- bun test-s.ts\n      - working-directory: db\n        run: (cd ../server-portable && OB1_P=first bash ../.github/ci/legs.sh start g 600 test-p -- bun test-p.ts)\n      - run: bash .github/ci/legs.sh collect g "T"\n`, ['db|test-s.ts||{"DATABASE_URL":"postgres://x","OB1_W":"768"}', 'server-portable|test-p.ts||{"DATABASE_URL":"postgres://x","OB1_P":"first"}']],
   ["a matrix read once a cell, its value filled into the job's env and the step's, a key it lacks empty (SMD-3169)", `jobs:\n  a:\n    strategy:\n      matrix:\n        shard: [rest, sleep]\n    env:\n      J: j-\${{ matrix.shard }}\n    steps:\n      - run: bun test-m.ts\n        env:\n          S: \${{ matrix.shard }}\n          N: \${{matrix.none}}\n`, ['.|test-m.ts||{"J":"j-rest","N":"","S":"rest"}', '.|test-m.ts||{"J":"j-sleep","N":"","S":"sleep"}']],
   ["a matrix's exclude, an include that extends cells, one that would change an axis value and so is a cell of its own, and numbers (SMD-3169)", `jobs:\n  a:\n    strategy:\n      matrix:\n        os: [l, m]\n        n: [1, 2]\n        exclude:\n          - os: m\n            n: 2\n        include:\n          - os: l\n            extra: e\n          - os: w\n    steps:\n      - run: bun test-x.ts\n        env:\n          V: \${{ matrix.os }}/\${{ matrix.n }}/\${{ matrix.extra }}\n`, ['.|test-x.ts||{"V":"l/1/e"}', '.|test-x.ts||{"V":"l/2/e"}', '.|test-x.ts||{"V":"m/1/"}', '.|test-x.ts||{"V":"w//"}']],
   ["a step's matrix if: read in the cells it runs in, ignoring case, inside ${{ }} or not; one no cell runs; one on a key no cell has (''), none; an && chain decided on its matrix part (SMD-3169, review passes 1-3)", `jobs:\n  a:\n    strategy:\n      matrix:\n        s: [a, b]\n    env:\n      S: \${{ matrix.s }}\n    steps:\n      - run: bun test-a.ts\n        if: matrix.s == 'A'\n      - run: bun test-b.ts\n        if: \${{ matrix.s != 'a' }}\n      - run: bun test-n.ts\n        if: matrix.s == 'rset'\n      - run: bun test-k.ts\n        if: matrix.other == 'x'\n      - run: bun test-c.ts\n        if: matrix.s == 'a' && github.event_name == 'push'\n`, ['.|test-a.ts||{"S":"a"}', '.|test-b.ts||{"S":"b"}', '.|test-c.ts||{"S":"a"}']],

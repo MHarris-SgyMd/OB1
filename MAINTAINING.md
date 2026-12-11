@@ -401,12 +401,15 @@ under either name, so a CI shift's window spans the rename.
 **"Schema migrations" runs `test-schema.ts` twice at once (SMD-2092).** One
 step runs the suite at the default width and at 768 in the background, each to
 its own log, and waits on both; nothing prints until both have exited. A
-passing run's log is folded under its width; a failing one is printed open
-under an error annotation naming the width. The two lines at the end of the
-step, each run's `N assertions: …` line, are the first thing to read. "No
-summary line" means the run died before its report, and its log says where;
-exit 124 means it hung past its 15-minute limit (137, that it ignored the stop
-and was killed, or ran out of memory). The self-checks after it run whether it
+passing run's log is folded under its leg's name (`test-schema-default`,
+`test-schema-768`); a failing one is printed open under an error annotation
+naming it. The two lines at the end of the step, each run's
+`N assertions: …` line, are the first thing to read. "No summary line" means
+the run died before its report, and its log says where; exit 124 means it hung
+past its 480-second limit (137, that it ignored the stop and was killed, or ran
+out of memory). Portable-server and data-layer start their background suites
+and print them the same way, through `.github/ci/legs.sh` (SMD-4722), which
+says how a leg runs and what it refuses. The self-checks after it run whether it
 passes or fails. `db/ci-parity.sh` runs both widths, one after the other; to
 reproduce a 768-only failure on its own:
 
