@@ -19,14 +19,14 @@ import { ok, refuse, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { markItems } from "./reads.ts";
-import { CLAIMS_UNREAD, NEIGHBOURS_CEILING_MS, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours, type NeighboursUnread } from "./neighbours.ts";
+import { claimsUnread, NEIGHBOURS_CEILING_MS, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours, type NeighboursUnread } from "./neighbours.ts";
 
 export type { AgendaResult };
 /**
  * The agenda's answer: the store's, and the weights the call passed (SMD-4193), null for the defaults. With the
  * claimed neighbours' notes (SMD-4517 PR 2): `neighboursUnread`, why no row's note was read, if none was (out of
- * time, failed, or `claims_unread` where `claimsRead` is false); and `neighboursWaitingUnread`, beside a note, why its
- * claims carry no waiting state (a brain before 158, or a role without SELECT on work_claim_waits).
+ * time, failed, or `claims_unread` where `claimsRead` is false); and `neighboursWaitingUnread`, where the notes hold a
+ * live claim, why their claims carry no waiting state (a brain before 158, or a role without SELECT on work_claim_waits).
  */
 export type AgendaAnswer = AgendaResult & {
   weights: Partial<PriorityWeights> | null;
@@ -77,7 +77,7 @@ export async function agenda(ctx: Ctx, principal: Principal, input: Input<"agend
     ctx.logAgenda(principal, { ...scope, ...(input.holder ? { holder: input.holder } : {}), include_blocked: input.include_blocked, include_claimed: input.include_claimed, include_proposed: input.include_proposed, include_started: input.include_started, order: input.order, ...(weights ? { weights } : {}) },
       input.limit, r.items.map((i) => ({ kind: i.kind, key: i.key, effective: i.effective }))),
     markItems(store, r.items),
-    r.claimsRead === false ? CLAIMS_UNREAD : neighboursOf(store, ticketKeys(r.items), { timeoutMs: NEIGHBOURS_CEILING_MS }),
+    r.claimsRead === false ? claimsUnread() : neighboursOf(store, ticketKeys(r.items), { timeoutMs: NEIGHBOURS_CEILING_MS }),
   ]);
   return ok({ ...r, items: withNeighbours(marked.items, near), weights: weights ?? null, neighboursUnread: near.failed,
     // Beside a live claim noted alone, as plan_context's (review passes 1 and 2): a lapsed claim's state is never said,

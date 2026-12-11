@@ -1152,7 +1152,9 @@ export class SqlStore implements ThoughtStore {
    */
   private async waitingUnreadNow(timeoutMs?: number): Promise<WaitingUnread | null> {
     if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
-    // Under the caller's deadline when it has one (SMD-4517 PR 2 review pass 2: claimedNeighbours' question ran unbounded).
+    // Under the caller's deadline when it has one (SMD-4517 PR 2 review pass 2: claimedNeighbours' question ran unbounded),
+    // and not asked once it is spent (review pass 3: underCeiling raises any timeout to 1 ms, so it would still go out).
+    if (timeoutMs !== undefined && timeoutMs < 1) throw Object.assign(new Error("canceling statement due to statement timeout (the caller's deadline spent before the catalog was asked)"), { errno: "57014" });
     const ask = (q: typeof this.sql) => q`
       SELECT to_regproc('ob1_work_claim_waiting') IS NOT NULL AS reader,
              CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as Promise<{ reader: boolean; granted: boolean | null }[]>;

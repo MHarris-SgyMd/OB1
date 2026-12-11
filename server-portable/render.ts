@@ -3179,7 +3179,7 @@ const NEIGHBOUR_CLAIMS_SAID = 2;
 const NEIGHBOURS_SAID = 3;
 /**
  * The lines a list of rows takes when its claimed neighbours' notes were not read (SMD-4517 PR 2): out of time or
- * failed, every row's note is null; or read without their claims' waiting state, said only beside a note.
+ * failed, every row's note is null; or read without their claims' waiting state, said only where a live claim is.
  */
 function neighbourNotes(unread: "deadline" | "failed" | "claims_unread" | null | undefined, waitingUnread: "before_158" | "ungranted" | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
   // Claims not readable: the claims line says it, and that no neighbour is noted.
@@ -3187,18 +3187,24 @@ function neighbourNotes(unread: "deadline" | "failed" | "claims_unread" | null |
   if (unread) {
     return [`Claimed neighbours were not read (${unread === "deadline" ? "out of the read's time" : "the read failed; the server's log says why"}): no row says whether a ticket near it is under a claim.`];
   }
-  // Beside a live claim said alone (review pass 2): a lapsed claim's state is never said, so none was missed.
-  if (waitingUnread && rows.some((r) => r.claimedNeighbours?.some((n) => n.claims.some((c) => c.state === "live")))) {
+  // Beside a live claim said alone (review passes 2 and 3): a lapsed claim's state is never said, nor a claim's past
+  // the first few, so with none said none was missed.
+  if (waitingUnread && rows.some((r) => saidClaims(r.claimedNeighbours).some((c) => c.state === "live"))) {
     return [`The claimed neighbours' waiting states could not be read (${waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer, or parked, is said as any live claim.`];
   }
   return [];
 }
+/** The claims a row's note says: the first NEIGHBOUR_CLAIMS_SAID of each of its first NEIGHBOURS_SAID neighbours. */
+const saidClaims = (ns: readonly AgendaNeighbour[] | null | undefined): NeighbourClaim[] =>
+  (ns ?? []).slice(0, NEIGHBOURS_SAID).flatMap((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID));
 /**
  * A row's claimed neighbours as one note (SMD-4517 PR 2): each neighbour, how it stands to this ticket (at two links,
  * through the settled ticket between), and its claims, the first NEIGHBOURS_SAID said and the rest counted, with
- * `more` the ones a reply's budget already left out. Keys are ticket keys (the read holds them to the shape), not quoted.
+ * `more` the ones a reply's budget already left out and `moreLapsed` how many of those hold a lapsed claim. Those
+ * counted say how many hold a lapsed claim (the maintainer's call, review pass 3), and any lapsed claim, said or
+ * counted, brings the paused-work hint. Keys are ticket keys (the read holds them to the shape), not quoted.
  */
-function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more = 0): string | null {
+function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more = 0, moreLapsed = 0): string | null {
   if (!ns?.length) return null;
   const one = (n: AgendaNeighbour) => {
     const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
@@ -3208,13 +3214,15 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
     return `${n.key}, which ${how}, ${claims}${rest > 0 ? ` and ${rest} more claim${rest === 1 ? "" : "s"}` : ""}`;
   };
   const left = Math.max(0, ns.length - NEIGHBOURS_SAID) + more;
-  // Wherever a lapsed claim is said (review pass 1: only where every claim of a neighbour had lapsed).
-  const lapsed = ns.slice(0, NEIGHBOURS_SAID).some((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID).some((c) => c.state === "lapsed"));
-  return `claimed neighbour${ns.length + more === 1 ? "" : "s"}: ${ns.slice(0, NEIGHBOURS_SAID).map(one).join("; ")}${left > 0 ? `; and ${left} more` : ""}: ${lapsed ? "check before starting, a lapsed claim may be work paused elsewhere" : "check before starting"}`;
+  const leftLapsed = ns.slice(NEIGHBOURS_SAID).filter((n) => n.claims.some((c) => c.state === "lapsed")).length + moreLapsed;
+  const counted = left === 0 ? "" : `; and ${left} more${leftLapsed === 0 ? "" : leftLapsed === left ? `, ${left === 1 ? "with" : "each with"} a lapsed claim` : `, ${leftLapsed} with a lapsed claim`}`;
+  // Wherever a lapsed claim is said, or counted (review passes 1 and 3).
+  const lapsed = leftLapsed > 0 || saidClaims(ns).some((c) => c.state === "lapsed");
+  return `claimed neighbour${ns.length + more === 1 ? "" : "s"}: ${ns.slice(0, NEIGHBOURS_SAID).map(one).join("; ")}${counted}: ${lapsed ? "check before starting, a lapsed claim may be work paused elsewhere" : "check before starting"}`;
 }
 
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */
-function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number; neighbours?: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
+function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number; neighbours?: number; neighboursLapsed?: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
   // `more`: what plan_context's budget left out of this line (SMD-4191), said as "and N more"; the agenda's own lines pass none.
   const and = (n: number) => (n > 0 ? ` and ${n} more` : "");
   // A ticket's status is its board's word (124): quoted and cut, as a title is.
@@ -3236,7 +3244,7 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     markText(i.unreviewed),
     i.unreviewedUnchecked?.length ? uncheckedWords(i.unreviewedUnchecked.length) : null,
     // SMD-4517 PR 2: the claimed tickets near it, a note: its place above is unchanged.
-    neighbourNote(i.claimedNeighbours, more.neighbours ?? 0),
+    neighbourNote(i.claimedNeighbours, more.neighbours ?? 0, more.neighboursLapsed ?? 0),
   ].filter(Boolean);
   // A level's source carries its own mark (SMD-3671 PR 3 review pass 2), said on the term that names it.
   return `${i.rank}. ${what} ${quoted(i.title)} — ${i.effective}: ${i.terms.map((t) => sourcedTerm(i, t, agendaTerm(t))).join("; ")}${notes.length ? ` [${notes.join("; ")}]` : ""}`;

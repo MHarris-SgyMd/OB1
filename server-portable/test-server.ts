@@ -10869,6 +10869,58 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
         && !loFlagged.includes("waiting states could not be read"),
       `a waiting state not read beside lapsed claims alone is no flag and no line, on the agenda or the board, nor in the words for a value that flags one (${loAg.ok ? loAg.value.neighboursWaitingUnread : "refused"} ${JSON.stringify(loBoard.notes)})`);
   }
+  // Review pass 3, the maintainer's call: the nearest first, a neighbour holding a lapsed claim first only among the
+  // equally near; those counted past the ones said say how many hold a lapsed claim; the waiting line and the board's
+  // note judged on the claims said, after the budget.
+  {
+    const { claimsUnread } = await import("./core/neighbours.ts");
+    // A live claim on the ticket's parent, one link away, and a lapsed one two links away: the parent first.
+    const parentLapsedFar = { neighbours: [one("SMD-100", "SMD-70", "parent"), two("SMD-100", "SMD-71", "relates_to", "SMD-72", "relates_to")],
+      claims: [claim("SMD-70"), claim("SMD-71", "lapsed")], waitingUnread: null };
+    const nearRead = await neighboursOf(nStore(parentLapsedFar) as never, ["SMD-100"]);
+    const board4 = await boardOf(boardStore(parentLapsedFar) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    asks.splice(0);
+    const cut4 = budgetPlan({ ...planValue, board: board4.board, notes: board4.notes, gaps: board4.gaps } as never);
+    const line4 = text(say.renderPlanContext({ ok: true, value: cut4 } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
+    assert(said(nearRead.by.get("SMD-100")) === "SMD-70:parent[live] SMD-71:relates_to@SMD-72[lapsed]" && cut4.board.available && cut4.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
+        && line4.endsWith(`[claimed neighbours: SMD-70, which is the parent of this ticket, claimed by "claude-code" until ${UNTIL}; and 1 more, with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `a live claim on the parent one link away comes before a lapsed one two links away; the board keeps the parent and says the one it counts holds a lapsed claim, with the hint (${line4.slice(-190)})`);
+    // The agenda's three said live and near; of the two counted, two links away, one lapsed or both.
+    const counted = (lapsedFar: number) => ({ neighbours: [one("SMD-1", "SMD-80", "relates_to"), one("SMD-1", "SMD-81", "relates_to"), one("SMD-1", "SMD-82", "relates_to"),
+        two("SMD-1", "SMD-83", "relates_to", "SMD-89", "relates_to"), two("SMD-1", "SMD-84", "relates_to", "SMD-89", "relates_to")],
+      claims: [claim("SMD-80"), claim("SMD-81"), claim("SMD-82"), claim("SMD-83", lapsedFar > 0 ? "lapsed" : "live"), claim("SMD-84", lapsedFar > 1 ? "lapsed" : "live")], waitingUnread: null });
+    const lineOf = async (a: ReturnType<typeof counted>) => {
+      const ag = await agendaRead(ctxWith(a) as never, P, I);
+      return ag.ok ? text(say.renderAgenda(ag)).split("\n").find((l) => l.startsWith("1. ")) ?? "" : "";
+    };
+    const [none0, one1, both2] = [await lineOf(counted(0)), await lineOf(counted(1)), await lineOf(counted(2))];
+    asks.splice(0);
+    assert(none0.endsWith("; and 2 more: check before starting]") && one1.endsWith("; and 2 more, 1 with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]")
+        && both2.endsWith("; and 2 more, each with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]"),
+      `those counted past the three said say how many hold a lapsed claim, and bring the hint (${one1.slice(-110)} | ${both2.slice(-110)})`);
+    // The board's waiting note after its budget: a neighbour's live claim cut behind its lapsed one leaves no live claim
+    // said, so no note in the value and no line; a live claim kept keeps both.
+    const mixedOne = { neighbours: [one("SMD-100", "SMD-90", "relates_to")], claims: [claim("SMD-90", "live", { piece: "PR 1" }), claim("SMD-90", "lapsed", { piece: "PR 2" })], waitingUnread: "before_158" };
+    const liveOne = { neighbours: [one("SMD-100", "SMD-91", "relates_to")], claims: [claim("SMD-91")], waitingUnread: "before_158" };
+    const planned = async (a: typeof mixedOne) => {
+      const b = await boardOf(boardStore(a) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+      const c = budgetPlan({ ...planValue, board: b.board, notes: b.notes, gaps: b.gaps } as never);
+      return { before: b.notes, after: c.notes, text: text(say.renderPlanContext({ ok: true, value: c } as never)) };
+    };
+    const [m5, l5] = [await planned(mixedOne), await planned(liveOne)];
+    asks.splice(0);
+    assert(m5.before.length === 1 && JSON.stringify(m5.after) === "[]" && !m5.text.includes("waiting states could not be read")
+        && JSON.stringify(l5.after) === '[{"note":"neighbour_waiting_not_read","section":"board","reason":"before_158"}]' && l5.text.includes("waiting states could not be read"),
+      `the board's waiting note judged after the budget: a live claim cut behind a lapsed one takes the note and the line with it; a live claim kept keeps both (${JSON.stringify(m5.after)} | ${JSON.stringify(l5.after)})`);
+    // The agenda's words: three lapsed neighbours said, the live one counted: the value flags the waiting state (its
+    // claims hold a live one), the words say no line (none said).
+    const lapsedSaid = { neighbours: [one("SMD-1", "SMD-85", "relates_to"), one("SMD-1", "SMD-86", "relates_to"), one("SMD-1", "SMD-87", "relates_to"), two("SMD-1", "SMD-88", "relates_to", "SMD-89", "relates_to")],
+      claims: [claim("SMD-85", "lapsed"), claim("SMD-86", "lapsed"), claim("SMD-87", "lapsed"), claim("SMD-88")], waitingUnread: "before_158" };
+    const lsAg = await agendaRead(ctxWith(lapsedSaid) as never, P, I);
+    asks.splice(0);
+    assert(lsAg.ok && lsAg.value.neighboursWaitingUnread === "before_158" && !text(say.renderAgenda(lsAg)).includes("waiting states could not be read") && claimsUnread().by !== claimsUnread().by,
+      "the agenda's value flags a waiting state its claims hold a live one for; its words say no line when no live claim is said; a role without claims gets a fresh answer each call");
+  }
 }
 
 report();
