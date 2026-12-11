@@ -7445,6 +7445,12 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
       && /since then 5 claims were made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+ \(released, claim \S+\); SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+, renewed at 2026-10-30T14:00:00\.000Z \(released, claim \S+\); and 3 more, which list_claims with include_ended shows\. Another agent/.test(unruled(text(lapsedMany), LAPSE))
       && !/lapsed/.test(text(live)) && (lapsedBusy.structuredContent?.lapsed as { claimedSince: unknown[] })?.claimedSince.length === 1 && !unruled(text(lapsedBusy), LAPSE).includes("\n"),
     `a renewal that revived a lapsed claim says when it lapsed: nothing claimed since, a claim made since (its piece quoted: stop and tell the user), the claims named and a count of the rest, the claims unread, or whether it lapsed unread (one check, and what each answer means); a live claim's renewal says nothing of it (${unruled(text(lapsedBusy), LAPSE).slice(-140)})`);
+  // SMD-5061 review pass 2: a renewal both lapsed and on a closed ticket names both sections together, after all its
+  // words — the lapse's no longer mid-reply, where the session hook's marker cut counted it and cut it away.
+  const lapsedClosed = say.renderRenewClaim({ ok: true, value: { claim: claim(), lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [sinceClaim] }, ticketClosed: { status: "Done", statusType: "completed" } } } as never);
+  assert(text(lapsedClosed).endsWith(`or files the rest as a ticket of its own.${CLAIM_RULES(LAPSE)}${CLAIM_RULES("ticketClosed")}`)
+      && (text(lapsedClosed).match(/\(claim rules: /g) ?? []).length === 2 && text(lapsedClosed).indexOf("stop, and tell the user before carrying on.") < text(lapsedClosed).indexOf(" is closed (Done)"),
+    `a renewal both lapsed and on a closed ticket says the lapse, then the closed ticket, then both pointers together (${text(lapsedClosed).slice(-170)})`);
   // The core, over a store that answers as told: renew_claim reads the lease by id and token; a lease read that fails
   // is said as unknown, not as nothing; a lapse with more than ten claims since names ten and counts the rest (review pass 1).
   {

@@ -14826,6 +14826,12 @@ const CLAIMS_RENDER_TS = "server-portable/render.ts";
 function claimPointerSections(ts: string): string[] {
   return [...new Set([...ts.matchAll(/\bclaimRulesPointer\(\s*"([^"\n]+)"\s*\)/g)].map((m) => m[1]))].sort();
 }
+/** Each claimRulesPointer argument that is neither a double-quoted literal nor `r.code`: a section check 62 can't read. */
+function claimPointersUnread(ts: string): string[] {
+  return [...ts.matchAll(/\bclaimRulesPointer\(([^)]*)\)/g)].map((m) => m[1].trim()).filter((a) => !/^"[^"\n]+"$/.test(a) && a !== "r.code");
+}
+/** The session hook keeps a pointer whole only for a section of 1 to 80 characters with no quote (its CLAIM_RULES_TAIL_RE). */
+const CLAIM_SECTION_SHAPE = /^[^"\n]{1,80}$/;
 /** The sections with no heading of their own: a heading line holding the section alone, in backticks or plain. */
 function claimSectionsUncovered(sections: string[], reference: string): string[] {
   const headed = new Set([...reference.matchAll(/^#{2,4} (.+?)[ \t]*$/gm)].map((m) => m[1].replace(/^`([^`]+)`$/, "$1")));
@@ -14846,6 +14852,9 @@ function checkClaimRule() {
   const sections = JSON.stringify(claimPointerSections('a claimRulesPointer("A b") b claimRulesPointer(r.code) c claimRulesPointer( "x_y" ) d claimRulesPointer("A b")'));
   if (sections !== JSON.stringify(["A b", "x_y"])) fail(SELF, `check 62 no longer reads the sections render.ts names by a literal, once each, a code's argument passed over (read ${sections}) (SMD-5061)`);
   const unheaded = JSON.stringify(claimSectionsUncovered(["A b", "x_y", "C d", "e"], "## A b\n### `x_y`\n#### C d and more\ntext naming e\n"));
+  const unread = JSON.stringify(claimPointersUnread('claimRulesPointer("A b") claimRulesPointer(r.code) claimRulesPointer(LAPSE) claimRulesPointer(\'x\') claimRulesPointer(`y`)'));
+  if (unread !== JSON.stringify(["LAPSE", "'x'", "`y`"])) fail(SELF, `check 62 no longer finds a pointer whose section it can't read (read ${unread}) (SMD-5061)`);
+  if (CLAIM_SECTION_SHAPE.test("x".repeat(81)) || !CLAIM_SECTION_SHAPE.test("A lapse and its revival")) fail(SELF, `check 62's section shape no longer matches the hook's: 1 to 80 characters, no quote (SMD-5061)`);
   if (unheaded !== JSON.stringify(["C d", "e"])) fail(SELF, `check 62 no longer finds a section a pointer names with no heading of its own, plain or in backticks (read ${unheaded}) (SMD-5061)`);
   const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
   for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
@@ -14861,7 +14870,14 @@ function checkClaimRule() {
   for (const code of claimCodesUncovered(codes, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
     fail(CLAIMS_REFERENCE, `has no section for ${code}, a code ${CLAIMS_CORE_TS} gives a claim tool: add a heading "### \`${code}\`" under "Reply codes" saying what a session does on it (check 62, SMD-5061)`);
   }
-  const named = claimPointerSections(readFileSync(join(ROOT, CLAIMS_RENDER_TS), "utf8"));
+  const renderTs = readFileSync(join(ROOT, CLAIMS_RENDER_TS), "utf8");
+  for (const arg of claimPointersUnread(renderTs)) {
+    fail(CLAIMS_RENDER_TS, `passes claimRulesPointer ${arg}, which check 62 can't read: name a section as a double-quoted literal (or r.code for a refusal's own), so its heading is held (check 62, SMD-5061)`);
+  }
+  const named = claimPointerSections(renderTs);
+  for (const section of named.filter((s) => !CLAIM_SECTION_SHAPE.test(s))) {
+    fail(CLAIMS_RENDER_TS, `names the section "${section}", which the session hook's marker cut can't keep whole: 1 to 80 characters, no quote (check 62, SMD-5061)`);
+  }
   if (!named.includes("A lapse and its revival")) fail(SELF, `check 62 does not read "A lapse and its revival" from ${CLAIMS_RENDER_TS}'s pointers — the reading is broken, not the tree clean (SMD-5061)`);
   for (const section of claimSectionsUncovered(named, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
     fail(CLAIMS_REFERENCE, `has no section "${section}", which ${CLAIMS_RENDER_TS}'s replies point at: add its heading, or point those replies at a section that is there (check 62, SMD-5061)`);

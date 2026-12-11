@@ -5801,6 +5801,8 @@ console.log("\n[13b] Stamps: with the claims hook pasted, a prompt stamps a work
     answeredAt = Date.now();
     const h = how.get(args.id) ?? "stamps";
     if (h === "released") return err(`Refused: claim ${args.id} ended at 2026-11-01T00:00:00Z, by claude-code; an ended claim takes no stamp.`, { code: "CLAIM_RELEASED", id: args.id, takenOver: false });
+    // SMD-5061: board-sync's release of a closed ticket, as render.ts says it to a stamp, its pointer last.
+    if (h === "closed") return err(`Refused: claim ${args.id} was released by board-sync at 2026-11-01T00:00:00Z ("SMD-9001 closed: Done (completed); run"): its ticket is closed. If your work under it merged, the release is done: delete the token file and any marker beside it. If not, the ticket closed under you: stop and tell the user, who reopens it or files the rest as a ticket of its own. An ended claim takes no stamp. (claim rules: docs/work-claims.md, "CLAIM_RELEASED")`, { code: "CLAIM_RELEASED", id: args.id, takenOver: false, ticketClosed: true });
     if (h === "not-yours") return err(`Refused: claim ${args.id} is held by claude-code, not by this key with this token. Only a claim's holder says it is in work or waiting on the maintainer.`, { code: "CLAIM_NOT_YOURS", id: args.id, holder: "claude-code", forced: false, ownKey: false });
     if (h === "unattributed") return err(`Refused: claim ${args.id} was made under this key's agent id, which the agent registry did not give just now; retry shortly. The token given is this claim's: keep it.`, { code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: args.id, forced: false });
     if (h === "echo") return err(`Refused: could not stamp ${JSON.stringify(args)}`, { code: "REFUSED_CLAIM_INPUT", problem: "other" }); // a misbehaving server that echoes the call, token and all
@@ -6129,6 +6131,17 @@ console.log("\n[13b] Stamps: with the claims hook pasted, a prompt stamps a work
     assert(stamps().length === 2 && logSince() === "", "…the same refusal at a later prompt is no second line");
     clearClaims();
   }
+  // SMD-5061: a closed ticket's refused stamp runs past 300 characters before its pointer; the line keeps its last
+  // sentence and the pointer (its words cut at 600, the pointer not counted).
+  calls.length = 0;
+  putClaim(117);
+  how.set(C(117), "closed");
+  await prompt();
+  const closedSaid = logSince();
+  assert(/claims: stamp refused: .* — CLAIM_RELEASED: Refused: claim \S+ was released by board-sync /.test(closedSaid)
+      && closedSaid.includes(`An ended claim takes no stamp. (claim rules: docs/work-claims.md, "CLAIM_RELEASED")`),
+    `a closed ticket's refused stamp is logged with its last sentence and its pointer (${closedSaid.slice(-140)})`);
+  clearClaims();
   // A refusal turned into a landed stamp clears what was remembered, so the same refusal later is said again.
   calls.length = 0;
   putClaim(53, { stampSaid: "CLAIM_UNATTRIBUTED" });
