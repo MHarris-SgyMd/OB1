@@ -42,6 +42,8 @@
  *   bun db/consolidate.ts --url … --list <status> [--key <judge key>] --after <cursor>   # the next page: the line a capped page printed, its --list and --key with its cursor (110, SMD-3249)
  *   bun db/consolidate.ts --url … --accept <proposal-id> [--direction newer|older] [--note "…"] [--force]   # --force: a text edited since judged, a stale row, a lineage pair (070), or a WRITER flag (094)
  *   bun db/consolidate.ts --url … --reject <proposal-id> [--note "…"]
+ *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (162, SMD-4446)
+ *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
  *   bun db/consolidate.ts --url … --stale [DAYS]          # entities nothing has mentioned within DAYS (90; at most 2000000, inside Postgres's timestamp range)
  *   await run({ url, dryRun: true })                      # a dry run, in-process: import { run } from "./consolidate.ts" (SMD-2304)
  *   --k N (3)   --min-sim F (0.6)   --min-confidence F (0.5)
@@ -255,7 +257,7 @@ import { appendFileSync } from "node:fs";
 import { ProviderError, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
-import { consolidatePassKey, decidePair, isDecideKey, movedWords, pairHoldsPartSql, partAnswer, partHeldSql, partJudged, PARTS_MAX, PARTS_STORE_SQL, PARTS_UNREAD, partsClaimsFor, partsStanding, partsToPoolSql, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote, type PartsStanding } from "../server-portable/consolidate-decide.ts";
+import { consolidatePassKey, decidePair, isDecideKey, movedWords, pairHoldsPartSql, partAnswer, partHeldSql, partJudged, PARTS_LISTING_HINT, PARTS_MAX, PARTS_STORE_SQL, PARTS_UNREAD, partsClaimsFor, partsStanding, partsToPoolSql, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote, type PartsStanding } from "../server-portable/consolidate-decide.ts";
 import { DecisionRefused, resolveDecideTier, type DecideTier, type JevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, isOut, lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, regateMessage, requestShapeRefused, SUSPECT_WINDOW, throughOutage, timedOut, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import {
@@ -267,8 +269,9 @@ import { actorPayload, isoDay, normaliseProposal, timeCastFailed, withWriters, W
 import { proposalRecipe } from "../server-portable/lineage.ts";
 import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/proposal-review.ts";
 import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
-import { parseProposalCursor, proposalCursor, sameSelection, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
-import { ingestedNotice, lapsesLine, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { isPartSelectionWord, PART_SELECTION_WORDS, parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
+import { listParts, PARTS_LISTING_MISSING } from "../server-portable/part-listing.ts";
+import { ingestedNotice, lapsesLine, nameShown, partBlock, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, reportLost, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
@@ -281,18 +284,26 @@ import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSq
  * is refused — `--K 10` for `--k 10` ran the default and exited 0, so a trial
  * measured something other than what was asked (SMD-2015). A numeric flag
  * present with no value is an error, not the default (extract-entities.ts's
- * rule); --follow, --stale and --list take theirs optionally. run()'s
+ * rule); --follow, --stale, --list and --parts take theirs optionally. run()'s
  * refusals of a number end with the same flag list the CLI's do.
  */
 const FLAGS = {
   url: "one", workers: "one", batch: "one", ttl: "one", heartbeat: "one", timeout: "one",
   k: "one", "min-sim": "one", "min-confidence": "one", limit: "one", follow: "optional", stale: "optional", dump: "one",
-  list: "optional", key: "one", after: "one", accept: "one", reject: "one", direction: "one", note: "one", force: "none",
+  list: "optional", parts: "optional", key: "one", after: "one", accept: "one", reject: "one", direction: "one", note: "one", force: "none",
   status: "none", "dry-run": "none", "retry-failed": "none",
 } as const;
-const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", dump: "<verdicts.jsonl>", list: "[pending|accepted|rejected|stale|lineage|all|relations]", key: "<judge key> (with --list)", after: "<cursor> (with the --list and --key of the page that printed it)", accept: "<proposal id>", reject: "<proposal id>", direction: "<newer|older>", note: "<text>", force: "(with --accept)" };
+const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", dump: "<verdicts.jsonl>", list: "[pending|accepted|rejected|stale|lineage|all|relations]", parts: `[${PART_SELECTION_WORDS.join("|")}]`, key: "<judge key> (with --list or --parts)", after: "<cursor> (with the --list or --parts, and the --key, of the page that printed it)", accept: "<proposal id>", reject: "<proposal id>", direction: "<newer|older>", note: "<text>", force: "(with --accept)" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LIST_STATUSES = ["pending", "accepted", "rejected", "stale", "lineage", "all", "relations"];
+/**
+ * A --parts page's selection: its status word (`all` for --parts all) and its --key. What --parts lists is one status
+ * of 151's four, or all: list-cursor.ts's PART_SELECTION_WORDS, the one list (review pass 3).
+ */
+const partsSelection = (parts: PartSelectionWord, key: string | undefined): PartSelection =>
+  ({ list: "parts", status: parts, judgeKey: key ?? null });
+/** The flags that list a parts selection, as selectionFlags gives a proposals listing's. */
+const partsFlags = (sel: PartSelection): string => `--parts ${sel.status}${sel.judgeKey === null ? "" : ` --key ${sel.judgeKey}`}`;
 /** A --list page's selection (SMD-3249): its status word (`all` for --list all), no lineage filter, its --key. */
 const cliSelection = (list: string, key: string | undefined): ProposalSelection =>
   ({ status: list as ProposalSelection["status"], lineage: null, judgeKey: key ?? null });
@@ -378,8 +389,8 @@ const consolidateRequestFault = (e: unknown): boolean => requestShapeRefused(e, 
  * its next write — the agent's registration, a --retry-failed statement, the
  * pool — and run() returns 130 (a statement already committed stays so); a
  * decision (--accept, --reject) stops the same way, before the key resolves
- * and before the decision is written, saying so. --status, --dry-run, --list
- * and --stale only read, and do not read it.
+ * and before the decision is written, saying so. --status, --dry-run, --list,
+ * --parts and --stale only read, and do not read it.
  * `onPass` is called once, as a run's pass begins (a decision has none) — where the CLI installs its
  * signal handlers (stopOnSignals) — with the pass's stop (db/lease.ts's
  * PassStop). Its hard stop returns the leases at once, aborts the judge's
@@ -412,9 +423,11 @@ export interface ConsolidateOptions {
   /** --dump <file>: append every verdict as JSONL (below). */
   dump?: string;
   list?: string;
-  /** --key <judge key>, with --list: one pass's proposals or relations alone, by its judge key exactly (109, SMD-3248). */
+  /** --parts [status]: the settled parts in one status, or all, oldest judged first (162, SMD-4446 PR 3a). A listing of its own: not beside --list. */
+  parts?: string;
+  /** --key <judge key>, with --list or --parts: one pass's proposals, relations or parts alone, by its judge key exactly (109, SMD-3248). */
   key?: string;
-  /** --after <cursor>, with the --list <status> and --key that page had: the page after the one that printed the cursor (110, SMD-3249). */
+  /** --after <cursor>, with the --list or --parts and the --key that page had: the page after the one that printed the cursor (110, SMD-3249). */
   after?: string;
   accept?: string;
   reject?: string;
@@ -529,25 +542,39 @@ function numbers(opts: ConsolidateOptions): Numbers | string {
  * and the CLI both refuse through it (SMD-2304). A review takes the pass's
  * place, so --status and --dry-run, which report on the pass, are refused
  * beside one: beside a decision the decision was written anyway, and beside
- * --list or --stale they were dropped without a word (SMD-2405). --list and
- * --stale do combine with a decision: they only read, after it is written.
+ * --list, --parts or --stale they were dropped without a word (SMD-2405).
+ * --list, --parts and --stale do combine with a decision: they only read,
+ * after it is written.
  */
-export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "key" | "after" | "accept" | "reject" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun">): string | null {
+export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun">): string | null {
   const { list, accept, reject, direction, note } = { list: opts.list ?? undefined, accept: opts.accept ?? undefined, reject: opts.reject ?? undefined, direction: opts.direction ?? undefined, note: opts.note ?? undefined };
   if (list !== undefined && !LIST_STATUSES.includes(list)) return "--list takes pending, accepted, rejected, stale, lineage, all or relations (or nothing, for pending).";
+  // SMD-4446 PR 3a: the settled parts' listing, a listing of its own. Beside --list, one --key and one --after
+  // would have to serve two selections, so the two are one each.
+  const parts = opts.parts ?? undefined;
+  if (parts !== undefined && !isPartSelectionWord(parts)) return `--parts takes ${PART_SELECTION_WORDS.slice(0, -1).join(", ")} or ${PART_SELECTION_WORDS.at(-1)} (or nothing, for pending).`;
+  if (parts !== undefined && list !== undefined) return "--list and --parts are one listing each, and --key and --after go with one; pass one.";
   // SMD-3248: read only by a listing — beside anything else it would be dropped without a word (SMD-2015's kind). The
   // tool's bounds (pass-key.ts's PASS_KEY_CHARS), so the two doors take the same keys.
   const key = opts.key ?? undefined;
-  if (key !== undefined && list === undefined) return "--key goes with --list: it lists one pass's proposals or relations alone, by its judge key.";
+  if (key !== undefined && list === undefined && parts === undefined) return "--key goes with --list or --parts: it lists one pass's proposals, relations or settled parts alone, by its judge key.";
   if (key !== undefined && (key.length < 1 || key.length > 200)) return "--key takes a judge key of 1 to 200 characters, as each listed row names it (judged by consolidate:…).";
   // A pass key's own characters (pass-key.ts; review passes 1 and 3): one outside them is a typo that would select
   // nothing, or a key no selection takes, said instead.
   if (key !== undefined && !selectableKey(key)) return "--key takes a judge key of letters, digits and . _ : / @ + -, starting with a letter or digit, as each listed row names it (judged by consolidate:…).";
-  // SMD-3249: --after is a proposal listing's — not relations' (another listing) nor lineage's (two listings, pending
-  // then stale) — and one of its own cursors, refused here rather than read as a cast error.
+  // --after is one listing's cursor: a --parts page's beside --parts, else a --list page's.
   const after = opts.after ?? undefined;
-  if (after !== undefined && (list === undefined || list === "relations" || list === "lineage")) return "--after goes with --list <pending|accepted|rejected|stale|all>: it lists the page after the one that printed the cursor.";
-  const cursor = after === undefined ? undefined : parseProposalCursor(after);
+  if (parts !== undefined && after !== undefined) {
+    // A --parts page's own cursor, made for this selection: a proposals page's, or one made under another status
+    // or key, is refused as --list refuses its own, rather than listed from a place in another selection.
+    const made = parsePartsCursor(after);
+    if (made === null) return "--after takes the cursor a --parts page printed (next page: … --after <cursor>), as it was given.";
+    if (!samePartSelection(made.selection, partsSelection(parts, key))) return `--after's cursor was made for ${partsFlags(made.selection)}: pass those with it, as its next page line printed them, or leave out --after for the first page.`;
+  }
+  // SMD-3249: beside --list, --after is a proposal listing's — not relations' (another listing) nor lineage's (two
+  // listings, pending then stale) — and one of its own cursors, refused here rather than read as a cast error.
+  if (parts === undefined && after !== undefined && (list === undefined || list === "relations" || list === "lineage")) return "--after goes with --list <pending|accepted|rejected|stale|all> or --parts: it lists the page after the one that printed the cursor.";
+  const cursor = after === undefined || parts !== undefined ? undefined : parseProposalCursor(after);
   if (cursor === null) return "--after takes the cursor a --list page printed (next page: … --after <cursor>), as it was given.";
   // Review pass 1: a cursor carries the selection it was made under, and another selection's is refused rather than
   // listed from a place in the wrong one — rows above that place skipped without a word.
@@ -563,8 +590,8 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "key" | "a
     return `${report} writes nothing, and ${accept !== undefined ? "--accept" : "--reject"} writes a decision; pass one (--list shows the proposal without deciding it).`;
   }
   // A listing takes the pass's place: the pass's report beside it was dropped without a word (SMD-2015's kind, SMD-2405).
-  if (report !== undefined && (list !== undefined || (opts.stale ?? 0) > 0)) {
-    return `${report} reports on the pass, and ${list !== undefined ? "--list" : "--stale"} takes the pass's place, so ${report} would be dropped without a word; pass one.`;
+  if (report !== undefined && (list !== undefined || parts !== undefined || (opts.stale ?? 0) > 0)) {
+    return `${report} reports on the pass, and ${list !== undefined ? "--list" : parts !== undefined ? "--parts" : "--stale"} takes the pass's place, so ${report} would be dropped without a word; pass one.`;
   }
   if (direction !== undefined && (!accept || !["newer", "older"].includes(direction))) return "--direction takes newer or older, and only with --accept.";
   if (opts.force === true && !accept) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094).";
@@ -572,6 +599,7 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "key" | "a
   // listing prints up to 50 of a status and --status counts each status (adversarial re-run, third review pass), and,
   // since SMD-3248, the pending by pass.
   if (opts.limit != null && list !== undefined) return "--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status (--status counts each status, and the pending by pass).";
+  if (opts.limit != null && parts !== undefined) return "--limit is the pass's thought cap and goes with a run; --parts prints up to 50 of a status, and a capped page prints the line that lists the next (--status counts the parts by status).";
   // Read only by the decision: beside anything else it would be dropped without a word (SMD-2015's kind).
   if (note !== undefined && !accept && !reject) return "--note goes with --accept or --reject: it is recorded with the decision.";
   // 067: the marker is the pass's own — a person's note beginning with it would
@@ -581,6 +609,16 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "key" | "a
     return `--note may not begin with "${PASS_SETTLED_PREFIX}": that marker is the pass's own (migration 067) — rebuild_derived reads a rejection carrying it as the pass's and sets it stale again when a text moves.`;
   }
   return null;
+}
+
+/**
+ * Whether the options ask for a review in the pass's place: a listing (--list, --parts), a decision or --stale. One
+ * rule for run()'s start and for its body (review pass 1: the body's named --parts and the start's did not, so a
+ * --parts run was started as a writing run: it resolved the worker key and wrote the agent's row, refused a caller's
+ * client beside the key, stopped under an aborted signal, and took `check` and `follow`, where --list only reads).
+ */
+export function takesThePassPlace(opts: Pick<ConsolidateOptions, "list" | "parts" | "accept" | "reject">, staleDays: number): boolean {
+  return opts.list != null || opts.parts != null || opts.accept != null || opts.reject != null || staleDays > 0;
 }
 
 /**
@@ -607,7 +645,7 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
   };
   // A blank value where the CLI's scanner refuses one first, in its words and
   // with its flag list: `--job ""` reaches no run (SMD-2425, as reembed's).
-  const blank = blankProblem(FLAGS, { dump: opts.dump, list: opts.list, accept: opts.accept, reject: opts.reject, direction: opts.direction, note: opts.note });
+  const blank = blankProblem(FLAGS, { dump: opts.dump, list: opts.list, parts: opts.parts, accept: opts.accept, reject: opts.reject, direction: opts.direction, note: opts.note });
   if (blank !== null) return usage(`${blank}\n${flagList(FLAGS, HINTS)}`);
   // databaseUrl's two refusals without its exit, then the numbers and the
   // review flags. A URL beside a caller's client is the worker key's (above),
@@ -619,13 +657,13 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
   if (typeof settled === "string") return usage(settled);
   const review = reviewProblem(opts);
   if (review !== null) return usage(review);
-  const reviewing = opts.list != null || opts.accept != null || opts.reject != null || settled.stale > 0;
+  const reviewing = takesThePassPlace(opts, settled.stale);
   // The check is a follower run's start, its probe included (SMD-2752).
   if (opts.check && (!settled.follow || reviewing || opts.status === true || opts.dryRun === true)) return usage("consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run.");
   const deciding = opts.accept != null || opts.reject != null;
   // A run and a decision write — resolve the key, and stop under an aborted
-  // signal; --status, --dry-run, --list and --stale only read (review pass 2:
-  // the two rules had drifted apart for a decision beside --dry-run).
+  // signal; --status, --dry-run, --list, --parts and --stale only read (review
+  // pass 2: the two rules had drifted apart for a decision beside --dry-run).
   const writes = deciding || !(opts.status === true || opts.dryRun === true || reviewing);
   if (opts.sql != null && opts.session != null) return usage("consolidate.ts applies session settings to a client of its own: pass url without sql, or no session.");
   if (opts.sql != null) {
@@ -650,8 +688,8 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
     }
   }
   // A signal aborted before the call: nothing opened, nothing written. --status,
-  // --dry-run, --list and --stale only read, and read on; a decision writes, and
-  // stops as a run does (review pass 1).
+  // --dry-run, --list, --parts and --stale only read, and read on; a decision
+  // writes, and stops as a run does (review pass 1).
   if (opts.signal?.aborted && writes) {
     err(deciding ? DECISION_STOPPED : STOPPED_EARLY);
     return 130;
@@ -665,7 +703,10 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
   const heard: ConsolidateOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
   try {
     const code = await consolidateWith(sql, heard, settled, writes, out, err, detach.signal);
-    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
+    // Not a run that takes the pass's place (review pass 2): a listing, a decision or --stale beside `follow` is no
+    // follower, and its refusal ended the follower's row all the same, a live follower's among them. The one rule
+    // (takesThePassPlace) is asked here too.
+    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun && !reviewing) {
       const job = consolidatePassKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv));
       await endOnRefusal({ sql, worker: "consolidate", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("consolidate", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
     }
@@ -687,8 +728,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const DRY_RUN = opts.dryRun === true;
   const RETRY_FAILED = opts.retryFailed === true;
   const LIST = opts.list ?? undefined;
+  // reviewProblem held the word to PART_SELECTION_WORDS before this line (above); the guard says so to the compiler,
+  // where two casts did.
+  const PARTS = isPartSelectionWord(opts.parts) ? opts.parts : undefined;
   const KEY = opts.key ?? undefined;
-  const AFTER = opts.after === undefined ? undefined : parseProposalCursor(opts.after) ?? undefined;
+  // --after is one listing's cursor: a --parts page's beside --parts, else a --list page's (reviewProblem held it to that).
+  // A null --after is none, as every other option reads null (review pass 1: run({ parts, after: null }) threw a
+  // TypeError in the cursor's parser, and run({ list, after: null }) did the same before it).
+  const AFTER = opts.after == null || PARTS !== undefined ? undefined : parseProposalCursor(opts.after) ?? undefined;
+  const PARTS_AFTER = opts.after == null || PARTS === undefined ? undefined : parsePartsCursor(opts.after) ?? undefined;
   const ACCEPT = opts.accept ?? undefined;
   const REJECT = opts.reject ?? undefined;
   const DIRECTION = opts.direction ?? undefined;
@@ -713,7 +761,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * without --follow, and a read or review beside it, still rejects on the
    * error (review pass 3).
    */
-  const REVIEW_ONLY = LIST !== undefined || ACCEPT !== undefined || REJECT !== undefined || STALE_DAYS > 0;
+  const REVIEW_ONLY = takesThePassPlace(opts, STALE_DAYS);
   const startSaid = { down: false };
   const atStart = <T>(run: () => Promise<T>): Promise<T | null> =>
     FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY ? throughOutage(run, { wake: opts.signal ?? new AbortController().signal, said: startSaid, out, err }) : run();
@@ -901,14 +949,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /**
    * extract-entities.ts's decision, verbatim in intent: the key must be in
    * MCP_ACCESS_KEYS and its record's own name and scope are what get registered.
-   * Resolution writes, so --status, --dry-run, --list and --stale do not resolve;
+   * Resolution writes, so --status, --dry-run, --list, --parts and --stale do not resolve;
    * a review (--accept/--reject) does, since it is audited under this name.
    */
   let agentId: string | null = null;
   let actorName = "consolidate";
   /** The worker key's name when it RESOLVED — the egress gate's `actor:` unit; the audit label above is not an actor (third review pass). */
   let keyName: string | undefined;
-  // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list and --stale only read.
+  // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list, --parts and --stale only read.
   if (writes) {
     if (stoppedEarly()) return 130;
     // Without a key the URL is not read; with one, run() refused a missing URL.
@@ -992,7 +1040,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const staleClause = (st: ReturnType<typeof staleStandings>): string =>
     `${st.total} stale (a text moved under the verdict: ${staleStandingsText(st, JOB)}; the pass replaces one it proposes again and settles one it does not)`;
 
-  // ── Review: --list, --accept, --reject, --stale ─────────────────────────────
+  // ── Review: --list, --parts, --accept, --reject, --stale ────────────────────
 
   // A timestamptz as Bun's driver hands it over on these raw reads: a Date, the
   // number ±Infinity for infinity, null — not the store's ISO string (SMD-1842).
@@ -1053,8 +1101,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    */
   const reviewerText = (r: Reviewer | undefined): string => {
     const kind = (k: Reviewer) => k.kind ?? (k.kindNow ? `${k.kindNow} — classified after it decided` : "a key the registry has not classified");
-    return r?.name && r.agentId ? `${snippet(r.name, 80)} (${kind(r)})`
-      : r?.name ? `${snippet(r.name, 80)}, no agent id recorded (run with no key, or a key that did not resolve)`
+    // A name that shows nothing names nobody, by the replies' own reading of a name (render.ts's nameShown). SMD-4446
+    // PR 3a-1, review pass 5: the raw name was tested here, so a decision under a name of white space printed
+    // "decided by: , no agent id recorded" from this door alone, once pass 4 had mended the replies' line. Review
+    // pass 6: pass 5 wrote the rule out here, and the replies still asked whether the cleaned name was empty, so a
+    // name of a zero-width space alone was nobody at this door and a name to list_supersession_proposals.
+    const name = nameShown(r?.name);
+    return r && name && r.agentId ? `${name} (${kind(r)})`
+      : name ? `${name}, no agent id recorded (run with no key, or a key that did not resolve)`
       : r?.agentId ? `agent ${r.agentId} (${kind(r)}), no name`
       : "not recorded — no actor named the decision (a raw call), or it was made before migration 114 and wrote no pointer";
   };
@@ -1175,6 +1229,27 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     return rows.length;
   }
 
+  /**
+   * --parts (SMD-4446 PR 3a): the settled parts in one status, or all, oldest judged first, each as partBlock prints
+   * it (the list_settled_parts reply's words). Migration 162's listing through the one read the server's store makes
+   * too (server-portable/part-listing.ts). Up to 50 a page; a capped page ends with the line that lists the next.
+   */
+  async function printParts(word: PartSelectionWord): Promise<void> {
+    const sel = partsSelection(word, KEY);
+    const page = await listParts(sql, { status: word === "all" ? null : word, limit: 50, ...(KEY === undefined ? {} : { judgeKey: KEY }), ...(PARTS_AFTER ? { after: { judgedAt: PARTS_AFTER.judgedAt, id: PARTS_AFTER.id } } : {}) });
+    const what = `${word === "all" ? "" : `${word} `}settled parts${KEY === undefined ? "" : ` judged by ${judgeKeyText(KEY)}`}`;
+    const nextPage = page.next ? `  next page: ${partsFlags(sel)} --after ${partsCursor(sel, page.next.judgedAt, page.next.id)}` : null;
+    if (page.parts.length === 0) {
+      out(PARTS_AFTER ? `  no more ${what} past this cursor — the listing ends here` : `  no ${what}`);
+      return;
+    }
+    out(`  ${page.parts.length} ${what.replace("settled parts", "settled part(s)")}${PARTS_AFTER ? " past the cursor" : ""}, oldest judged first${page.remaining > 0 ? ` — the first ${page.parts.length} of ${page.parts.length + page.remaining}` : ""}. Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought:\n`);
+    // What WAITS means, once a page that shows a waiting part, as the tool's reply says it.
+    if (page.parts.some(partWaits)) out(`  ${PARTS_WAIT_KEY}`);
+    page.parts.forEach((p, i) => out(`${partBlock(p, i + 1, { indent: "  ", day })}\n`));
+    if (nextPage) out(nextPage);
+  }
+
   async function printStale(days: number): Promise<void> {
     const rows = (await sql`SELECT entity_id, entity_type, name, thoughts, newest_at FROM stale_entities(make_interval(days => ${days}), 50)`) as
       { entity_id: string; entity_type: string; name: string; thoughts: number; newest_at: Stamp }[];
@@ -1195,9 +1270,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // A --after time Postgres cannot read — a year 0, past its range, which the cursor's shape admits — is the caller's,
     // refused in --after's words before anything is written (review pass 2: refused at the listing, it came after a
     // --reject beside it had written, and its exit 2 replaced the decision's). Only a hand-made cursor reaches here.
-    if (AFTER) {
-      if (!(await sql`SELECT ${AFTER.judgedAt}::timestamptz`.then(() => true, (e: unknown) => (timeCastFailed(e) ? false : Promise.reject(e))))) {
-        err("--after takes the cursor a --list page printed (next page: … --after <cursor>), as it was given: this one's time is not one Postgres reads.");
+    if (AFTER ?? PARTS_AFTER) {
+      if (!(await sql`SELECT ${(AFTER ?? PARTS_AFTER)!.judgedAt}::timestamptz`.then(() => true, (e: unknown) => (timeCastFailed(e) ? false : Promise.reject(e))))) {
+        err(`--after takes the cursor a ${PARTS_AFTER ? "--parts" : "--list"} page printed (next page: … --after <cursor>), as it was given: this one's time is not one Postgres reads.`);
         return 2;
       }
     }
@@ -1262,6 +1337,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       try { await printList(LIST === "all" ? undefined : LIST); } catch (e) {
         if (!/list_supersession_proposals\(text, ?integer, ?boolean, ?text, ?numeric, ?timestamp with time zone, ?uuid\) does not exist/.test((e as Error).message)) throw e;
         err("  --list needs migration 110 (db/migrations/110_listing_pages.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>");
+        code = 1;
+      }
+    }
+    if (PARTS !== undefined) {
+      // A brain short of 162 under this tree has no listing, and neither has one that records 162 whose listing was
+      // dropped since: the one error --parts meets on either, named with its file and the run that mends each.
+      try { await printParts(PARTS); } catch (e) {
+        if (!PARTS_LISTING_MISSING.test((e as Error).message)) throw e;
+        err(`  --parts: ${PARTS_LISTING_HINT}`);
         code = 1;
       }
     }
@@ -1394,7 +1478,13 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       const [w] = (await sql.unsafe(standing.sql, typeof claims === "object" ? [JOB] : [])) as PartsStanding[];
       if (p.pending + w.stale + p.accepted + p.rejected > 0) {
         const waits = standing.words(w);
-        out(`  settled parts: ${p.pending} pending${w.moved ? ` (${w.moved} of them at a text that has moved since)` : ""}, ${w.stale} stale, ${p.accepted} accepted, ${p.rejected} rejected${waits ? ` — of the ${Number(w.stale) + Number(w.moved)} that wait, ${waits}` : ""}`);
+        // The listing is named, as the queue's line names --list (review pass 4: the line counted the parts and no line
+        // any tool printed said how to read one, but --parts' own refusals and its next-page line). Review pass 5: by
+        // the word that lists what the line counts, every status (a bare --parts lists the pending alone, so "--parts
+        // shows them" sent a reader of "0 pending, 1 stale" to "no pending settled parts"); and only where the brain
+        // holds the listing, as the queue's line asks after 110 before it names --list lineage (asked with the store's
+        // own question since review pass 6).
+        out(`  settled parts: ${p.pending} pending${w.moved ? ` (${w.moved} of them at a text that has moved since)` : ""}, ${w.stale} stale, ${p.accepted} accepted, ${p.rejected} rejected — ${store.lists ? "--parts all lists them (--parts alone, the pending)" : PARTS_LISTING_HINT}${waits ? `; of the ${Number(w.stale) + Number(w.moved)} that wait, ${waits}` : ""}`);
       }
     }
     // 084 (SMD-1873 PR 2): the relations the pass judged, standing.
@@ -1481,10 +1571,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     return repooled(async () => Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (SELECT requeue_thought_work($1, s.id) FROM (${stale}) s) r`, [JOB])) as { n: number }[])[0].n));
   }
 
-  /** Whether this brain has the parts' store (151), and this role may read it: --status, --dry-run and a judge-mode pass run where neither holds. */
-  async function partsStore(): Promise<{ has: boolean; reads: boolean }> {
-    const [s] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean }[];
-    return { has: Boolean(s.has), reads: Boolean(s.has) && Boolean(s.reads) };
+  /**
+   * Whether this brain has the parts' store (151), and this role may read it: --status, --dry-run and a judge-mode
+   * pass run where neither holds. And whether it holds their listing (162), which a status line asks before it names
+   * --parts.
+   */
+  async function partsStore(): Promise<{ has: boolean; reads: boolean; lists: boolean }> {
+    const [s] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean; lists: boolean }[];
+    return { has: Boolean(s.has), reads: Boolean(s.has) && Boolean(s.reads), lists: Boolean(s.lists) };
   }
   /**
    * How many thoughts a run would pool again for a settled part that waits (partsToPoolSql), for the dry run. Not
@@ -3564,10 +3658,11 @@ if (import.meta.main) {
   const follow = cli.has("follow") ? cli.int("follow", { absent: 0, bare: 15, min: 1 }) : undefined;
   const stale = cli.has("stale") ? cli.int("stale", { absent: 0, bare: 90, min: 1, max: MAX_STALE_DAYS }) : undefined;
   const list = cli.has("list") ? (cli.value("list") ?? "pending") : undefined;
+  const parts = cli.has("parts") ? (cli.value("parts") ?? "pending") : undefined;
   // The review flags' rules before the client, where the script refused them:
   // a URL Bun's client rejects then still meets a bad --list word first, as on
   // main (review pass 3). run() refuses through the same function.
-  const review = reviewProblem({ list, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run") });
+  const review = reviewProblem({ list, parts, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run") });
   if (review !== null) {
     console.error(review);
     process.exit(2);
@@ -3584,6 +3679,7 @@ if (import.meta.main) {
       sql, url, workers, batch, ttl, heartbeat, timeout, k, minSim, minConfidence, limit, follow, stale,
       dump: cli.value("dump"),
       list,
+      parts,
       key: cli.value("key"),
       after: cli.value("after"),
       accept: cli.value("accept"),
