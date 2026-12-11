@@ -4059,7 +4059,9 @@ jobs:
           [ "$(cq "SELECT count(*) FROM thoughts WHERE content LIKE '%quokka ledger%'")" = 1 ] || { echo "the canary did not get the tier step's thought" >&2; exit 1; }
           # SMD-2875: the diff over HTTP. Stable's logged searches (the tier
           # step's keyword search and smoke.sh's, both keyword: the hybrid and
-          # current arms are held by test-brain-compare.ts) replayed on stable
+          # current arms are held by test-brain-compare.ts; both the smoke key's
+          # own, which is all stable lists to a key it does not classify
+          # operator, SMD-5056) replayed on stable
           # at /mcp and on the canary at its own port's /mcp, each with its own key
           # (SMD-2874 PR 2): a canary just refreshed from stable answers
           # as stable does. A window after every search compared nothing, exit 3.
