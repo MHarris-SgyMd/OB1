@@ -736,7 +736,9 @@
  *      sections are the same, and docs/work-claims.md has a heading for
  *      each reply code a claim tool can give, read from the exported
  *      `…Code` types and every `Outcome<…>` (list_claims' has no type of
- *      its own) in server-portable/core/claims.ts. Not held: a code the
+ *      its own) in server-portable/core/claims.ts, and for each section
+ *      server-portable/render.ts's replies name by a literal, its
+ *      claimRulesPointer("…") calls. Not held: a code the
  *      server's words give that neither names (a type left unexported, or
  *      imported from another file), the hook's own marker codes, and
  *      whether a section's handling is right
@@ -10953,7 +10955,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
-  "docs/work-claims.md": { by: ["server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
+  "docs/work-claims.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text, the session hook's among them; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
   "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
   "integrations/openclaw-agent-memory/plugin/README.md": { by: ["integrations/openclaw-agent-memory/plugin/package.json"], why: "in the plugin's npm files list, which no job packs" },
   "jev/README.md": { by: ["db/consolidate.ts", "jev/test-jev.ts"], why: "named in messages" },
@@ -14616,6 +14618,17 @@ function claimCodesUncovered(codes: string[], reference: string): string[] {
   const headed = new Set([...reference.matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
   return codes.filter((c) => !headed.has(c));
 }
+/** The render file whose replies point at the reference (SMD-5061 PR 2). */
+const CLAIMS_RENDER_TS = "server-portable/render.ts";
+/** The sections render.ts names by a literal: each `claimRulesPointer("…")` argument (a code's is r.code, read above). */
+function claimPointerSections(ts: string): string[] {
+  return [...new Set([...ts.matchAll(/\bclaimRulesPointer\(\s*"([^"\n]+)"\s*\)/g)].map((m) => m[1]))].sort();
+}
+/** The sections with no heading of their own: a heading line holding the section alone, in backticks or plain. */
+function claimSectionsUncovered(sections: string[], reference: string): string[] {
+  const headed = new Set([...reference.matchAll(/^#{2,4} (.+?)[ \t]*$/gm)].map((m) => m[1].replace(/^`([^`]+)`$/, "$1")));
+  return sections.filter((s) => !headed.has(s));
+}
 function checkClaimRule() {
   // The readers, against probes: were one blind, the tree would pass for clean.
   const ts = 'export type ACode = "X_ONE" | "X_TWO";\nexport type BCode = "X_TWO";\nexport async function f(): Promise<Outcome<R, "X_THREE">> {}\ntype NotACode = "X_FOUR";\n'
@@ -14628,6 +14641,10 @@ function checkClaimRule() {
   const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
   if (claimCore(doc) !== `${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore`) fail(SELF, `check 62 no longer cuts a "Claim your work" section at the next heading of its level, past a fenced block's # line (SMD-5061)`);
   if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
+  const sections = JSON.stringify(claimPointerSections('a claimRulesPointer("A b") b claimRulesPointer(r.code) c claimRulesPointer( "x_y" ) d claimRulesPointer("A b")'));
+  if (sections !== JSON.stringify(["A b", "x_y"])) fail(SELF, `check 62 no longer reads the sections render.ts names by a literal, once each, a code's argument passed over (read ${sections}) (SMD-5061)`);
+  const unheaded = JSON.stringify(claimSectionsUncovered(["A b", "x_y", "C d", "e"], "## A b\n### `x_y`\n#### C d and more\ntext naming e\n"));
+  if (unheaded !== JSON.stringify(["C d", "e"])) fail(SELF, `check 62 no longer finds a section a pointer names with no heading of its own, plain or in backticks (read ${unheaded}) (SMD-5061)`);
   const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
   for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
     if (!codes.includes(known)) fail(SELF, `check 62 does not read ${known} from ${CLAIMS_CORE_TS} — the reading is broken, not the tree clean (SMD-5061)`);
@@ -14641,6 +14658,11 @@ function checkClaimRule() {
   if (!existsSync(join(ROOT, CLAIMS_REFERENCE))) { fail(CLAIMS_REFERENCE, `is missing; the claim rule's core points every code and marker here (check 62, SMD-5061)`); return; }
   for (const code of claimCodesUncovered(codes, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
     fail(CLAIMS_REFERENCE, `has no section for ${code}, a code ${CLAIMS_CORE_TS} gives a claim tool: add a heading "### \`${code}\`" under "Reply codes" saying what a session does on it (check 62, SMD-5061)`);
+  }
+  const named = claimPointerSections(readFileSync(join(ROOT, CLAIMS_RENDER_TS), "utf8"));
+  if (!named.includes("A lapse and its revival")) fail(SELF, `check 62 does not read "A lapse and its revival" from ${CLAIMS_RENDER_TS}'s pointers — the reading is broken, not the tree clean (SMD-5061)`);
+  for (const section of claimSectionsUncovered(named, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section "${section}", which ${CLAIMS_RENDER_TS}'s replies point at: add its heading, or point those replies at a section that is there (check 62, SMD-5061)`);
   }
 }
 checkClaimRule();

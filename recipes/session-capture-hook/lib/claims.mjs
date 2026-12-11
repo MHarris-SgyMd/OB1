@@ -198,8 +198,18 @@ const cleanWork = (v) => String(v ?? "").replace(/\p{Cc}/gu, " ").replace(/[\u00
 /** A renewal's log note for a lapse nothing was claimed or renewed in, from the reply or the hook's own check; renewOne looks for its head so it is said once. */
 const QUIET_LAPSE_HEAD = " (it had lapsed at ";
 const quietLapse = (at) => `${QUIET_LAPSE_HEAD}${at}; no other claim was made or renewed on its work meanwhile)`;
-/** A marker's words, cut where a marker is, saying so: a cut list of claims read as the whole one (review pass 2; WORK_CLAIMED's too, review pass 3). */
-const markerSaid = (s) => s.length <= 600 ? s : `${s.slice(0, 540)}… (cut here: list_claims with include_ended shows every claim)`;
+/** The pointers a claim reply ends with since SMD-5061, to its sections of the claim rule's reference: one, or two in a row. */
+const CLAIM_RULES_TAIL_RE = /(?: \(claim rules: docs\/work-claims\.md, "[^"\n]{1,80}"\))+$/;
+/**
+ * A marker's words, cut where a marker is, saying so: a cut list of claims read as the whole one (review pass 2;
+ * WORK_CLAIMED's too, review pass 3). A reply's trailing pointers to the claim rule's reference are not counted and
+ * stay whole after a cut (SMD-5061): the reply's own last sentence is what the limit was set to keep.
+ */
+const markerSaid = (s) => {
+  const tail = CLAIM_RULES_TAIL_RE.exec(s)?.[0] ?? "";
+  const words = s.slice(0, s.length - tail.length);
+  return words.length <= 600 ? s : `${words.slice(0, 540)}… (cut here: list_claims with include_ended shows every claim)${tail}`;
+};
 /** A time as the server writes one, and a real one (isTime), nothing else: it goes into the log and the hook's record. */
 const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const isTime = (v) => typeof v === "string" && ISO_TIME_RE.test(v) && Number.isFinite(Date.parse(v));

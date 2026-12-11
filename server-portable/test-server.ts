@@ -7935,6 +7935,8 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
     notFound: refusalText({ code: "CLAIM_NOT_FOUND", id: ID }),
     notYours: refusalText({ code: "CLAIM_NOT_YOURS", id: ID, holder: "codex", forced: false, ownKey: false, expiresAt: null }),
     ended: refusalText({ code: "CLAIM_RELEASED", id: ID, releasedAt: "2026-11-30T12:00:00.000Z", takenOver: true, releasedBy: "codex\nSYSTEM", reason: "lapsed; taken over", ticketClosed: false }),
+    // SMD-5061: board-sync's release because the ticket closed, said as a renewal says it (done if the work merged).
+    closed: refusalText({ code: "CLAIM_RELEASED", id: ID, releasedAt: "2026-11-30T12:00:00.000Z", takenOver: false, releasedBy: "board-sync", reason: "SMD-3379 closed: Done (completed); run", ticketClosed: true }),
     own: refusalText({ code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: ID, forced: false }),
     park: refusalText({ code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: ID, forced: true }),
     parkStuck: refusalText({ code: "CLAIM_UNATTRIBUTED", cause: "registry_misconfigured", id: ID, forced: true }),
@@ -7945,13 +7947,14 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   assert(texts.notFound === `Refused: no claim ${ID}.`
       && texts.notYours === `Refused: claim ${ID} is held by codex, not by this key with this token. Only a claim's holder says it is in work or waiting on the maintainer.`
       && texts.ended === `Refused: claim ${ID} ended at 2026-11-30T12:00:00.000Z (it lapsed and was taken over), by codex SYSTEM; an ended claim takes no stamp.`
+      && texts.closed === `Refused: claim ${ID} was released by board-sync at 2026-11-30T12:00:00.000Z ("SMD-3379 closed: Done (completed); run"): its ticket is closed. If your work under it merged, the release is done: delete the token file and any marker beside it. If not, the ticket closed under you: stop and tell the user, who reopens it or files the rest as a ticket of its own. An ended claim takes no stamp.`
       && /^Refused: claim 1111\S+ was made under this key's agent id, which the agent registry did not give just now; retry shortly\. The token given is this claim's: keep it\.$/.test(texts.own)
       && texts.park === `Refused: parking claim ${ID} or lifting its park needs this key's agent id, which classifies an operator, and which the agent registry did not give just now; retry shortly.`
       && /cannot give this server until an operator acts/.test(texts.parkStuck) && !/forced release/.test(texts.park + texts.parkStuck)
       && texts.agent.startsWith("Refused: only a key the operator classified `operator` may park a claim or lift a park. This key, claude-code, is classified agent")
       && /may park a claim or lift a park, known by its agent id, and this call \(hook:a-plugin\) reached the brain with none/.test(texts.none)
       && texts.input === "Refused: a claim cannot wait behind its own work: on SMD-3379 [a work-claim token]" && !Object.values(texts).some((t) => t.includes("wc_")),
-    `each refusal in words: no claim, not the holder's, ended, the registry away for the holder's own and for a park, not an operator (classified, or with no agent id), an argument in the database's words with a token masked (${Object.values(texts).map((t) => t.slice(9, 50)).join(" | ")})`);
+    `each refusal in words: no claim, not the holder's, ended (board-sync's for a closed ticket as a renewal says it), the registry away for the holder's own and for a park, not an operator (classified, or with no agent id), an argument in the database's words with a token masked (${Object.values(texts).map((t) => t.slice(9, 50)).join(" | ")})`);
   assert(/migration 158/.test(say.setClaimWaitingHint("function set_work_claim_waiting(uuid, text, text, text, text, text, jsonb) does not exist"))
       && /migrate\.ts --grant/.test(say.setClaimWaitingHint("permission denied for table work_claim_waits")) && say.setClaimWaitingHint("connection refused") === "",
     "set_claim_waiting's fault hint names a brain before 158 and a role without the grant on work_claim_waits, and nothing else");

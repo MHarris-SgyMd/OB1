@@ -5472,6 +5472,25 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(revivedMarker(81)?.blocked?.code === "WORK_CLAIMED" && /… \(cut here: list_claims with include_ended shows every claim\)$/.test(revivedMarker(81).blocked.message),
     `a WORK_CLAIMED marker cut at its length says so (${revivedMarker(81)?.blocked?.message.slice(-70)})`);
   clearClaims();
+  // SMD-5061: a reply ends with its pointer to the claim rule's reference. The cut counts the reply's own words, not the
+  // pointer, and keeps the pointer whole after a cut: words that fit stay whole, their last sentence included.
+  const RULES_PTR = ` (claim rules: docs/work-claims.md, "WORK_CLAIMED")`;
+  const inWayOf = (words) => {
+    const head = `Refused: SMD-9001 is covered by a live claim: SMD-9001 piece "PR 1" by `;
+    const end = ` since ${was}, until 2099-01-01T00:00:00.000Z (claim ${uuid(8995)}). A whole ticket and any of its pieces are the same work. Leave it to its holder, or claim other work. Your claim lapsed before another covered its work.`;
+    return `${head}${"k".repeat(words - "WORK_CLAIMED: ".length - head.length - end.length)}${end}`;
+  };
+  putClaim(115);
+  age(115, 0);
+  putClaim(116);
+  age(116, 0);
+  await agentCall("renew_claim", { id: C(115), token: tok(115) }, `${inWayOf(590)}${RULES_PTR}`);
+  await agentCall("renew_claim", { id: C(116), token: tok(116) }, `${inWayOf(700)}${RULES_PTR}`);
+  const fits = revivedMarker(115)?.blocked?.message ?? "", over = revivedMarker(116)?.blocked?.message ?? "";
+  assert(fits === `WORK_CLAIMED: ${inWayOf(590)}${RULES_PTR}` && !fits.includes("cut here")
+      && over.endsWith(`… (cut here: list_claims with include_ended shows every claim)${RULES_PTR}`) && over.length === 540 + "… (cut here: list_claims with include_ended shows every claim)".length + RULES_PTR.length,
+    `a reply's own words under the cut stay whole with its pointer; over it, they are cut and the pointer kept after the cut (${fits.length} | ${over.slice(-110)})`);
+  clearClaims();
   // Ten claims named: the marker, cut at 600 characters, says it was cut (review pass 2: four of ten read as the list).
   putClaim(79);
   age(79, 0);

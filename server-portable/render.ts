@@ -2692,6 +2692,9 @@ export const renderSetClaimWaiting = (o: Outcome<SetClaimWaitingResult, SetClaim
       ? (r.forced
         ? `Refused: parking claim ${r.id} or lifting its park needs this key's agent id, which classifies an operator, and which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
         : unattributedText(r))
+    // Board-sync's release because the ticket closed is said as a renewal says it, done if the work merged: the stamp a
+    // merged PR's hand-back makes meets it most (SMD-5061 review: the bare "ended" hid what the reference branches on).
+    : r.code === "CLAIM_RELEASED" && r.ticketClosed ? `${endedText(r)} An ended claim takes no stamp.`
     : r.code === "CLAIM_RELEASED" ? `Refused: claim ${r.id} ended${r.releasedAt ? ` at ${r.releasedAt}` : ""}${r.takenOver ? " (it lapsed and was taken over)" : ""}${r.releasedBy ? `, by ${oneLine(snipText(r.releasedBy, 80))}` : ""}; an ended claim takes no stamp.`
     : r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may park a claim or lift a park, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`

@@ -1498,9 +1498,12 @@ calls does.
 one without). Over MCP, a claim tool's refusal ends by naming it, `(claim rules:
 docs/work-claims.md, "CLAIM_UNATTRIBUTED")`. A renewal that revived a lapsed
 claim, a claim or renewal on a closed ticket, and `already_released` name their
-sections the same way. The pointer comes last, after the reply's own words, so
-a reader of the reply's start reads it as before. Over REST the code is the key,
-since the sections are named by it.
+sections the same way, each pointer after its own sentence: a renewal both
+lapsed and on a closed ticket names two. The reply's own words come first and
+stay as they were, so a reader of the reply's start reads it as before; the
+session hook's markers don't count a trailing pointer toward their cut
+(1.13.8). Check 62 holds every section a pointer names to a heading. Over REST
+the code is the key, since the sections are named by it.
 
 A whole ticket and any of its pieces are the same work; two different pieces are not.
 Each call is one statement, so its own READ COMMITTED transaction holding one ticket's
