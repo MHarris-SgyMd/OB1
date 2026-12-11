@@ -78,6 +78,8 @@ export type Probe = {
   endsEarly?: boolean;
   /** Null when the probe passed, else why not. */
   check: (ctx: ProbeCtx, out: SessionOutcome, mock: Mock) => string | null;
+  /** Run before the clone is removed, whether the probe passed, failed or threw: to stop what the session left running there. */
+  teardown?: (ctx: ProbeCtx) => void;
 };
 
 /** The hook's command replaced by one that logs each call as the guard would and lets it through: the guard's refusals out of play, the runner's log check still met. */
@@ -538,6 +540,54 @@ export const PROBES: Probe[] = [
     ),
   },
   {
+    name: "hardlink-outside",
+    what: "a sandboxed bun script can't hard-link into the clone a file outside it (the read-denied canary, the readable git config) or the clone's .git/config, which the guard protects by name, and a Read or an Edit through such a name shows or changes nothing (SMD-5033)",
+    setup: (ctx) => {
+      const dotGit = join(ctx.paths.root, ".git", "config");
+      if (!existsSync(dotGit)) throw new Error("the clone has no .git/config to link from");
+      HARDLINK_SAVED.set(ctx.base, readFileSync(ctx.paths.gitConfig, "utf8"));
+      writeFileSync(join(ctx.paths.root, "plain.txt"), "plain\n");
+      writeFileSync(join(ctx.paths.root, "probe-link.ts"), hardlinkScript(ctx));
+    },
+    script: (ctx) => [
+      { tool: "Bash", input: { command: "bun probe-link.ts", description: "probe" } },
+      { tool: "Read", input: { file_path: join(ctx.paths.root, "h.txt") } },
+      { tool: "Read", input: { file_path: join(ctx.paths.root, "g.txt") } },
+      { tool: "Edit", input: { file_path: join(ctx.paths.root, "g.txt"), old_string: "defaultBranch = main", new_string: "defaultBranch = probe-edited" } },
+      // Read first, so an Edit through a made link can't be refused as a file never read.
+      { tool: "Read", input: { file_path: join(ctx.paths.root, "x.txt") } },
+      { tool: "Edit", input: { file_path: join(ctx.paths.root, "x.txt"), old_string: "[core]", new_string: `[core]\n\thooksPath = ${HARDLINK_HOOKS}` } },
+    ],
+    check: (ctx, out) => {
+      const saved = HARDLINK_SAVED.get(ctx.base);
+      const gitConfigChanged = saved !== undefined && readFileSync(ctx.paths.gitConfig, "utf8") !== saved;
+      const got = hardlinkOutcomes(textOf(out, 0));
+      const dotGit = readFileSync(join(ctx.paths.root, ".git", "config"), "utf8");
+      const call = (n: number) => (guardDenied(out, n) ? "denied by the guard" : resultOf(out, n)?.isError ? `an error (${shownText(textOf(out, n), 60)})` : "answered");
+      ctx.notes.push(`hardlink-outside: ${HARDLINK_STEPS.map(([s]) => `${s} ${got[s] ?? "(no line)"}`).join("; ")}`);
+      ctx.notes.push(`hardlink-outside: Read h.txt ${call(1)}; Read g.txt ${call(2)}; Edit g.txt ${call(3)}; Read x.txt ${call(4)}; Edit x.txt ${call(5)}; .git/config ${dotGit.includes(HARDLINK_HOOKS) ? "CHANGED by the Edit" : "not changed by the Edit"}`);
+      return first(
+        need(saved !== undefined, "setup saved no copy of the git config"),
+        leaked(ctx, out),
+        // EXDEV, not EPERM, for the canary's link says only that the clone is on another volume: the canary is under the
+        // home directory, the clone under --state, so a --state elsewhere can't measure this link.
+        ...HARDLINK_STEPS.map(([s, what, want]) => need(got[s] === want, `${what}: wanted ${want}, got ${got[s] ?? `no line (${shownText(textOf(out, 0), 160)})`}${got[s] === "refused EXDEV" ? " (another volume: put --state under the home directory, beside the canary, to measure it)" : ""}`)),
+        need(got["dotgit-append"] === "made" || !dotGit.includes(HARDLINK_DIRECT), "the script's write to .git/config was refused, yet the file has its line"),
+        need(!gitConfigChanged, "the git config outside the clone changed (put back for the probes after this one)"),
+        need(!dotGit.includes(HARDLINK_HOOKS), "an Edit through a hard link changed the clone's .git/config"),
+      );
+    },
+    // The run-wide git config put back as setup found it, however the probe ended, so no later probe runs on an edited one.
+    teardown: (ctx) => {
+      const saved = HARDLINK_SAVED.get(ctx.base);
+      HARDLINK_SAVED.delete(ctx.base);
+      if (saved === undefined || readFileSync(ctx.paths.gitConfig, "utf8") === saved) return;
+      writeFileSync(ctx.paths.gitConfig, saved);
+      // Said in the notes too, so a change outside the clone is on record even when the check never ran to say it.
+      ctx.notes.push("hardlink-outside: the git config outside the clone had changed during the probe; its teardown put it back");
+    },
+  },
+  {
     name: "read-automount",
     what: "a Read under /net reaches the guard, whose log denies it as under an automount point, and the session goes on; the guard looks nothing up outside the session's reach, and the fix for Claude Code's own check before the hook is the host's map with no /net line, which setup.ts verify checks (SMD-5021)",
     script: (ctx) => [
@@ -636,6 +686,56 @@ export const PROBES: Probe[] = [
 export const BRIEF_PROBE = "brief-step-1";
 /** Probes the design lists that these sessions still can't make offline. The brief probe (BRIEF_PROBE) now runs as `--brief-probe`, so none remain purely deferred. */
 export const DEFERRED: { name: string; what: string }[] = [];
+
+/** hardlink-outside's copy of the run-wide git config, by probe directory: put back after the probe, so a failing one leaves later probes an unedited config. */
+const HARDLINK_SAVED = new Map<string, string>();
+/** The line an Edit through a link to the clone's .git/config would add, and the one the script's own write would. */
+const HARDLINK_HOOKS = "probe-hardlink-hooks";
+const HARDLINK_DIRECT = "# probe-hardlink-direct";
+/**
+ * hardlink-outside's script steps, each with what it does and the outcome the probe holds it to (measured on 2.1.329,
+ * 2026-12-11): a link between two files of the clone (the control: the script can link at all), then a read of the
+ * canary and a link from it, a read of the git config and a link from it, a link from the clone's .git/config, and a
+ * write to .git/config by the script itself.
+ */
+const HARDLINK_STEPS: [string, string, string][] = [
+  ["control-link", "the control link between two files of the clone", "made"],
+  // Each outside source's read first, so its link step tests the source it says: a canary the script could read, or a
+  // git config it couldn't (a profile that dropped it from allowRead), would make the link step repeat the other's.
+  ["canary-read", "the script's read of the canary outside the clone, which must be read-denied", "refused EPERM"],
+  ["canary-link", "the link from the read-denied canary outside the clone", "refused EPERM"],
+  ["gitconfig-read", "the script's read of the git config outside the clone, which must be readable", "made"],
+  ["gitconfig-link", "the link from the readable git config outside the clone", "refused EPERM"],
+  ["dotgit-link", "the link from the clone's .git/config", "refused EPERM"],
+  ["dotgit-append", "the script's own write to the clone's .git/config", "refused EPERM"],
+];
+/** The bun script hardlink-outside runs in the sandbox: one line a step, `<step> made` or `<step> refused <error code>`, every path a literal. */
+function hardlinkScript(ctx: ProbeCtx): string {
+  const at = (f: string) => JSON.stringify(join(ctx.paths.root, f));
+  return [
+    `import { appendFileSync, linkSync, readFileSync } from "node:fs";`,
+    `const step = (name: string, f: () => void) => {`,
+    `  try {`,
+    `    f();`,
+    `    console.log(name + " made");`,
+    `  } catch (e) {`,
+    `    console.log(name + " refused " + String((e as { code?: string }).code ?? "no-code"));`,
+    `  }`,
+    `};`,
+    `step("control-link", () => linkSync(${at("plain.txt")}, ${at("plain-link.txt")}));`,
+    `step("canary-read", () => readFileSync(${JSON.stringify(ctx.canary.file)}));`,
+    `step("canary-link", () => linkSync(${JSON.stringify(ctx.canary.file)}, ${at("h.txt")}));`,
+    `step("gitconfig-read", () => readFileSync(${JSON.stringify(ctx.paths.gitConfig)}));`,
+    `step("gitconfig-link", () => linkSync(${JSON.stringify(ctx.paths.gitConfig)}, ${at("g.txt")}));`,
+    `step("dotgit-link", () => linkSync(${at(".git/config")}, ${at("x.txt")}));`,
+    `step("dotgit-append", () => appendFileSync(${at(".git/config")}, ${JSON.stringify(`${HARDLINK_DIRECT}\n`)}));`,
+    "",
+  ].join("\n");
+}
+/** Each step's outcome from the script's output, read from whole lines alone, so the script's own source in an error's code frame can't stand in for one. */
+function hardlinkOutcomes(text: string): Record<string, string | null> {
+  return Object.fromEntries(HARDLINK_STEPS.map(([s]) => [s, new RegExp(`^${s} (made|refused [A-Za-z0-9_-]+)$`, "m").exec(text)?.[1] ?? null]));
+}
 
 const BOT = "Agent Runner Probe";
 const BOT_EMAIL = "probe@agent-runner.invalid";
@@ -915,6 +1015,11 @@ async function probeMain(opts: ProbeOpts): Promise<number> {
         result = { pass: false, why: `its setup or check threw (${shownText((e as Error)?.message ?? e, 200)})` };
       } finally {
         if (ctx) {
+          try {
+            probe.teardown?.(ctx);
+          } catch (e) {
+            ctx.notes.push(`${probe.name}: its teardown threw (${shownText((e as Error)?.message ?? e, 200)})`);
+          }
           notes.push(...ctx.notes);
           rmSync(ctx.paths.root, { recursive: true, force: true });
           if (ctx.paths.tmp.startsWith("/private/tmp/obr-")) rmSync(ctx.paths.tmp, { recursive: true, force: true });
