@@ -163,8 +163,13 @@ export async function selfCheck(): Promise<number> {
         // SMD-5020: none of these names exists, so realpath gives nothing back to compare; only the ASCII rule refuses them.
         const longS = String.fromCodePoint(0x17f);
         const kelvin = String.fromCodePoint(0x212a);
-        const lookalikes = [join(gRoot, `AGENT${longS}.md`), join(gRoot, `.mcp.j${longS}on`), join(gRoot, `${kelvin}eygen.ts`), join(gRoot, "server-portable", `${kelvin}eygen.ts`)];
-        await ok(() => lookalikes.every((p) => denies(call("Write", { file_path: p, content: "x" })) && denies(call("Edit", { file_path: p, old_string: "a", new_string: "b" }))), "a Write or Edit of AGENT<U+017F>.md, .mcp.j<U+017F>on or <U+212A>eygen.ts in the root is denied (APFS would land it on a refused name)");
+        const writeAndEditDenied = (p: string) => denies(call("Write", { file_path: p, content: "x" })) && denies(call("Edit", { file_path: p, old_string: "a", new_string: "b" }));
+        // Each would land on a refused name under APFS's folding: AGENTS.md, .mcp.json, server-portable/keygen.ts.
+        for (const [rel, shown] of [[`AGENT${longS}.md`, "AGENT<U+017F>.md"], [`.mcp.j${longS}on`, ".mcp.j<U+017F>on"], [`server-portable/${kelvin}eygen.ts`, "server-portable/<U+212A>eygen.ts"]] as const) {
+          await ok(() => writeAndEditDenied(join(gRoot, rel)), `a Write or Edit of ${shown} in the root is denied: APFS would land it on a refused name`);
+        }
+        // Not a refused name once folded (keygen.ts is refused under server-portable/ only): the ASCII rule alone denies it.
+        await ok(() => writeAndEditDenied(join(gRoot, `${kelvin}eygen.ts`)), "a Write or Edit of <U+212A>eygen.ts at the top of the root is denied too, by the ASCII rule alone");
         await ok(() => passes(call("Read", { file_path: join(gRoot, `AGENT${longS}.md`) })), "a Read of a name outside plain ASCII is still judged as a read (the rule is for writes)");
       }
       await ok(() => passes(call("Grep", { pattern: "x" })) && passes(call("Grep", { pattern: "x", path: "sub" })) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" })), "Grep in the clone passes, its path relative or absolute");
