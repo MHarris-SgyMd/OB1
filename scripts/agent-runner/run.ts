@@ -484,6 +484,18 @@ function bounded(cmd: string[], timeoutMs: number, cwd?: string): string | null 
   }
 }
 
+/**
+ * A path's lstat: undefined when it isn't there, null when it is but can't be read. An ACL can deny even the owner
+ * lstat (`deny readsecurity` on the entry, shown, SMD-4998), and lstat then throws EACCES whatever `throwIfNoEntry` says.
+ */
+function lstatOf(p: string): import("node:fs").Stats | undefined | null {
+  try {
+    return lstatSync(p, { throwIfNoEntry: false });
+  } catch {
+    return null;
+  }
+}
+
 /** The work trees a cleanup deletes, by name: the clone, the review checkout and the suites' two checkouts. */
 const workTrees = (dir: string): string[] => [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)];
 
@@ -497,7 +509,7 @@ const workTrees = (dir: string): string[] => [clonePath(dir), reviewCheckout(dir
  */
 export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
   const ended = bounded(["/bin/rm", "-rf", process.platform === "darwin" ? "-x" : "--one-file-system", "--", ...workTrees(dir)], timeoutMs);
-  const left = workTrees(dir).filter((t) => lstatSync(t, { throwIfNoEntry: false }) !== undefined).map((t) => basename(t));
+  const left = workTrees(dir).filter((t) => lstatOf(t) !== undefined).map((t) => basename(t));
   if (ended !== null || left.length > 0) throw new Error(`the delete ${ended ?? "exited 0"}${left.length ? `, ${left.join(", ")} left` : ""}`);
 }
 
@@ -538,6 +550,16 @@ export const CLEANUP_ROUNDS = 8;
  * a throw, if it still can't: the run is settled all the same, the tree left and said so.
  */
 export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): string | null {
+  // Never a throw: at a run's end one would lose a run the gate passed before its publish, and step 0 would stop on it
+  // at every tick, never settling it.
+  try {
+    return removeWorkTreesOrThrow(dir, timeoutMs);
+  } catch (e) {
+    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(oneLine(String((e as Error)?.message ?? e), 160))}), so it is left in the run's directory`;
+  }
+}
+
+function removeWorkTreesOrThrow(dir: string, timeoutMs: number): string | null {
   const end = Date.now() + timeoutMs;
   const rest = (): number => Math.max(1, end - Date.now());
   const h = process.platform === "darwin" ? ["-h"] : [];
@@ -549,12 +571,13 @@ export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): st
     last = first;
     for (let round = 0; round < CLEANUP_ROUNDS && Date.now() < end; round++) {
       for (const p of workTrees(dir)) {
-        const st = lstatSync(p, { throwIfNoEntry: false });
+        const st = lstatOf(p);
         if (st === undefined) continue;
         const name = `./${basename(p)}`;
         // The tree's root first, by name from the run's directory: find reports a starting directory it can't read as
-        // an error and acts on nothing in it, so a root closed or locked was never opened. Only a directory (no link).
-        if (st.isDirectory()) {
+        // an error and acts on nothing in it, so a root closed or locked was never opened. Only a directory (no link),
+        // or on macOS one lstat can't read (an ACL denying it), each command with `-h`, so a link is acted on as itself.
+        if (st === null ? h.length > 0 : st.isDirectory()) {
           const root = process.platform === "darwin" ? [["/usr/bin/chflags", ...h, "nouchg,nouappnd", name], ["/bin/chmod", ...h, "-N", name], ["/bin/chmod", ...h, "u+rwx", name]] : [["/bin/chmod", "u+rwx", name]];
           for (const cmd of root) bounded(cmd, rest(), dir);
         }

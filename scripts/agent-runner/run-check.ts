@@ -1612,6 +1612,18 @@ export async function selfCheck(): Promise<number> {
       if (process.platform === "darwin") Bun.spawnSync(["/usr/bin/chflags", "uchg", join(rooted, "suites")]);
       const rootNote = removeWorkTrees(rooted, CLEANUP_MS);
       if (process.getuid?.() !== 0) ok(rootNote === null && !existsSync(join(rooted, "review")) && !existsSync(join(rooted, "suites")), `a tree whose root itself is closed or locked is opened and deleted (${rootNote ?? "deleted"})`);
+      if (process.platform === "darwin") {
+        // A root whose ACL denies its own lstat (`deny readsecurity`): lstat throws EACCES even for the owner. The cleanup
+        // returns, never throws (a throw at a run's end lost the run), and the root's ACL removed by name, the tree goes.
+        const hidden = runDirOf();
+        mkdirSync(join(hidden, "clone", "d"), { recursive: true });
+        Bun.spawnSync(["/bin/chmod", "+a", "everyone deny readsecurity", join(hidden, "clone")]);
+        let hiddenNote: string | null | undefined;
+        let hiddenThrew = "";
+        try { hiddenNote = removeWorkTrees(hidden, CLEANUP_MS); } catch (e) { hiddenThrew = String((e as Error).message); }
+        Bun.spawnSync(["/bin/chmod", "-RN", join(hidden, "clone")]);
+        ok(hiddenThrew === "" && hiddenNote === null && !existsSync(join(hidden, "clone")), `a root whose ACL denies its lstat is deleted, nothing thrown (${hiddenThrew || hiddenNote || "deleted"})`);
+      }
       // A hard link to a file outside, in a directory rm can't pass (mode 000): the fallback opens directories alone, so
       // the outside file keeps its mode.
       const linked = runDirOf();
