@@ -2987,6 +2987,7 @@ console.log("\n[25] Migration 025: derived_from / supersedes, their constraints,
   // walk-global breadth-first walk that expands each node once. The shape must
   // actually have changed — no `WITH RECURSIVE` — and the body must carry the
   // ob1:provenance-walk-bounded sentinel a successor has to keep.
+  //
   // Until 033, an earlier section's restoreShipped("upsert_thought") re-ran
   // the whole 025 file (025 was upsert_thought's last definer), and 025 still
   // carries the OLD trace_provenance body — so re-applying it reverted 026's
@@ -3054,6 +3055,7 @@ console.log("\n[28] Migration 027: search_thoughts_hybrid admits relative to the
   // within half of it. The shape must actually have changed (the ob1:relative-
   // floor sentinel, the v_relfloor * top comparison) — in 027's body, which
   // 075 carries as the 8-argument form, the 7-argument one calling it.
+  //
   // [20] re-applied 020's file to test the recency blend, and 020 defines
   // search_thoughts_hybrid too — so the shipped (027) body was reverted here.
   // Restore it before inspecting or exercising it. Same trap SMD-1299 tracks:
@@ -3527,7 +3529,8 @@ console.log("\n[30] Migration 031: renew_claims moves every lease the worker hol
   const later = (a: string | null, b: string | null) => a !== null && b !== null && new Date(a).getTime() > new Date(b).getTime();
 
   assert((await functionsNamed("renew_claims")) === 1, "renew_claims is defined once");
-  // 031 defines renew_claims alone: the renewal does not touch the claim statement, claim_thoughts or release_thought.
+  // 031 defines renew_claims alone: the renewal does not touch the claim
+  // statement, claim_thoughts or release_thought.
   const a = await claim("A", 3);
   const b = await claim("B", 2);
   const pending = (await db.query<{ id: string }>(`SELECT thought_id::text AS id FROM thought_work_claims WHERE work_type = $1 AND status = 'pending'`, [JOB])).rows.map((r) => r.id);
@@ -3926,8 +3929,7 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
   const LOCK = "PERFORM pg_advisory_xact_lock(hashtextextended(v_fingerprint, 0));";
   const two = await srcOf(TWO), three = await srcOf(THREE), four = await srcOf(FOUR), edit = await srcOf(UPDATE_THOUGHT_SIGNATURE);
 
-  // The shape: three overloads and one update_thought, the lock spelled
-  // once.
+  // The shape: three overloads and one update_thought, the lock spelled once.
   assert((await functionsNamed("upsert_thought")) === 3 && (await functionsNamed("update_thought")) === 1,
     `three upsert_thought overloads and one update_thought (their last definers ${lastDefinerOf("upsert_thought")}, ${lastDefinerOf("update_thought")})`);
   assert(two.includes(LOCK) && three.includes(LOCK) && edit.includes(LOCK), "the 2- and 3-argument bodies and update_thought spell the fingerprint lock identically — the same key is the same lock");
@@ -6734,7 +6736,8 @@ console.log("\n[46] Migration 050: the actor on the row — who wrote the curren
   assert(/IF v_agent IS NOT NULL OR v_name IS NOT NULL THEN\s+v_kind := ob1_registry_kind/.test(arm), "…and probes the registry only when the envelope names an id or a name (a raw write needs no SELECT on ob1_agents)");
   assert(/NEW\.metadata := ob1_actor_stamp_kept\(NEW\.metadata, OLD\.metadata\)/.test(stamp) && /NEW\.metadata := ob1_actor_stamp\(NEW\.metadata, v_declared\)/.test(stamp) && /content_fingerprint_of\(OLD\.content\)/.test(stamp),
     "…the trigger calls the kept arm on the same text and the new-text arm otherwise, the two-hash detection still its own (055)");
-  // 050 redefined no writer and not the audit trigger: the stamp is a trigger of its own beside them.
+  // 050 redefined no writer and not the audit trigger: the stamp is a trigger
+  // of its own beside them.
   const colc = (await one<{ c: string | null }>(COLUMN_COMMENT_SQL, ["thoughts", "metadata"])).c ?? "";
   assert(/actor_kind/.test(colc) && /actor_name/.test(colc) && /050/.test(colc) && /cannot set them/.test(colc), "thoughts.metadata's comment names the two keys the database writes and a caller cannot");
   const bfSrc = await src("backfill_thought_actors(integer)");
@@ -7738,7 +7741,8 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
   // 061's 11-argument update_thought dropped first: 046 re-applied would land
   // its 10-argument form BESIDE it, and the script's 10-argument edit below
   // would be "function is not unique"; the restore after the script re-runs
-  // 055, 060 and 061 and leaves the one form (SMD-1731).
+  // every file it reaches, update_thought's last definer among them, and
+  // leaves the one form (SMD-1731).
   await db.exec(`DROP FUNCTION ${UPDATE_THOUGHT_SIGNATURE}`);
   const files046 = await reapply("046");
   assert(!/ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")), `${files046} re-applied by hand puts 046's trigger back — the state preflight's audit events check warns about`);
@@ -8772,7 +8776,8 @@ console.log("\n[56] Migration 060: the write functions append then project — t
   await db.exec(`DELETE FROM ob1_embedding_snapshot`);
   await db.exec(`SELECT set_agent_kind('op-key', 'operator')`);
 
-  // The shape: the functions, the sentinels where the readers look, the trigger set on thoughts, the table, the comments.
+  // The shape: the functions, the sentinels where the readers look, the
+  // trigger set on thoughts, the table, the comments.
   for (const fn of ["ob1_project_thought_event", "ob1_refresh_thought_vector", "ob1_snapshot_embedding", "update_thought", "delete_thought"])
     assert((await functionsNamed(fn)) === 1, `one ${fn}`);
   assert((await functionsNamed("upsert_thought")) === 3, "still exactly three upsert_thought overloads — the 4-argument form delegates (013's body, redefined by 061 for the windows' lineage row)");
@@ -9331,7 +9336,8 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
   for (const fn of ["ob1_record_derivation", "ob1_actor_agent_id", "ob1_record_vector_lineage", "ob1_drop_thought_derivations", "ob1_drop_proposal_derivation", "record_thought_entities", "record_supersession_proposal", "update_thought"])
     assert((await functionsNamed(fn)) === 1, `one ${fn} — the older arity dropped where it moved`);
   assert((await functionsNamed("upsert_thought")) === 3, "three upsert_thought overloads still");
-  // 061 redefines none of delete_thought, the audit trigger, the projector and the refresh.
+  // 061 redefines none of delete_thought, the audit trigger, the projector
+  // and the refresh.
   const RECORDS = /ob1:derivation-recorded-with-its-artifact/;
   const RTE7 = "record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)", RSP11 = "record_supersession_proposal(uuid, uuid, text, numeric, text, float, text, uuid, text, text, jsonb)";
   const two = await src("upsert_thought(text, jsonb)"), three = await src("upsert_thought(text, jsonb, vector)"), four = await src("upsert_thought(text, jsonb, vector, jsonb)");
@@ -9606,8 +9612,8 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
   const cfg = Object.fromEntries((await q<{ key: string; value: string }>(`SELECT key, value FROM ob1_config WHERE key IN ('embedding_model', 'embedding_dim')`)).map((r) => [r.key, r.value]));
   const REEMBED = `reembed:${cfg.embedding_model}@${cfg.embedding_dim}`;
 
-  // The shape: two columns, the widened CHECKs, the functions and their last
-  // definers, the sentinels, the comments.
+  // The shape: two columns, the widened CHECKs, the functions, the sentinels,
+  // the comments.
   const cols = (await q<{ c: string }>(`SELECT column_name AS c FROM information_schema.columns WHERE table_name = 'derivations' AND column_name IN ('stale_since', 'stale_reason') ORDER BY 1`)).map((c) => c.c).join();
   assert(cols === "stale_reason,stale_since", `the mark's two columns (${cols})`);
   const pcons = (await q<{ n: string; d: string }>(`SELECT conname AS n, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND contype = 'c' ORDER BY conname`)).map((x) => `${x.n}=${x.d}`);
@@ -10388,7 +10394,8 @@ console.log("\n[61] Migration 067: the consolidation pass settles a stale propos
   const KEY = "extract:stub@p1", JUDGE = "consolidate:stub@p1", JUDGE2 = "consolidate:stub@p2";
   const SETTLE_SIG = "settle_supersession_proposal(uuid, text, jsonb, text, text, text, jsonb, uuid)", REBUILD_SIG = "rebuild_derived(uuid, text, boolean, text[], boolean, boolean)";
 
-  // The shape: one settle function, the two sentinels, the marker literal held to the TypeScript constant, the comments naming 067.
+  // The shape: one settle function, the two sentinels, the marker literal held to the TypeScript constant, the
+  // comments naming 067.
   assert((await functionsNamed("settle_supersession_proposal")) === 1,
     `one settle function (its last definer ${lastDefinerOf("settle_supersession_proposal")}; rebuild_derived's ${lastDefinerOf("rebuild_derived")})`);
   const rebuildSrc = await src(REBUILD_SIG), settleSrc = await src(SETTLE_SIG);
@@ -12351,8 +12358,9 @@ console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-on
   await restoreShipped("upsert_thought", "update_thought");
   await db.exec(`DELETE FROM thoughts`);
 
-  // The shape: three forms, each carrying the sentinel preflight reads; the 3-argument form validates the word; the
-  // 4-argument form returns before the windows under it.
+  // The shape: three forms, each carrying the sentinel preflight reads; the
+  // 3-argument form validates the word; the 4-argument form returns before
+  // the windows under it.
   const two = await src(TWO), three = await src(THREE), four = await src(FOUR);
   assert([two, three, four].every((s) => /ob1:recapture-keep-leaves-the-row/.test(s)) && (await functionsNamed("upsert_thought")) === 3,
     `upsert_thought: the sentinel in all three forms, three overloads (its last definer ${lastDefinerOf("upsert_thought")})`);
@@ -13823,7 +13831,8 @@ console.log("\n[80] Migration 090: a re-capture over a capture-only key's label 
   const c = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_weigh_recapture(uuid, text, jsonb, text)"])).c ?? "";
   const rc = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_restamp_recapture(uuid, text, jsonb, text)"])).c ?? "";
   const rsSrc = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'ob1_restamp_recapture(uuid, text, jsonb, text)'::regprocedure`)).s);
-  assert(shape.fns === 1 && /ob1:recapture-restamps-capture-key/.test(shape.body) && /ob1:recapture-weighed-once/.test(shape.body) && /090 \/ SMD-2898/.test(c) && /090 \/ SMD-2898/.test(rc) && /ob1_weigh_recapture\(/.test(rsSrc) && !/thought_audit/.test(rsSrc),
+  assert(shape.fns === 1 && /ob1:recapture-restamps-capture-key/.test(shape.body) && /ob1:recapture-weighed-once/.test(shape.body) && /090 \/ SMD-2898/.test(c) && /090 \/ SMD-2898/.test(rc)
+      && /ob1_weigh_recapture\(/.test(rsSrc) && !/thought_audit/.test(rsSrc),
     "090's one ob1_weigh_recapture, 085's two sentinels in its body, both comments naming 090 and the ticket; 085's function a call of it");
 
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
@@ -14166,7 +14175,8 @@ console.log("\n[82] Migration 092: a capture-only key's thought is taken while i
   assert(/092 \/ SMD-2708/.test(await comment("ob1_thought_taken(uuid)")) && /082 \/ SMD-2638/.test(await comment("ob1_thought_taken(uuid)"))
       && /092 \/ SMD-2708/.test(await comment("ob1_chain_reaches_outside(uuid, uuid, uuid, uuid)")) && /092 \/ SMD-2708/.test(await comment("ob1_capture_taken_by_log(uuid)"))
       && /ob1:capture-chain-reaches-outside/.test(await src("ob1_chain_reaches_outside(uuid, uuid, uuid, uuid)"))
-      && /ob1:capture-pointer-lapses/.test(await src("ob1_lapse_capture_pointers()")) && /ob1:capture-pointer-checked-at-write/.test(await src("ob1_check_capture_pointer()")) && /'supersedes'/.test(trg?.d ?? ""),
+      && /ob1:capture-pointer-lapses/.test(await src("ob1_lapse_capture_pointers()")) && /ob1:capture-pointer-checked-at-write/.test(await src("ob1_check_capture_pointer()"))
+      && /'supersedes'/.test(trg?.d ?? ""),
     `092's chain, its log read, the taken read and the check, the lapse, each its comment and sentinel, the lapse's WHEN naming supersedes (${trg?.d})`);
 
   const HOOK = { name: "hook-82", agent_id: await agent("7", "hook-82", "capture"), via: "test-door", scope: "capture" };
@@ -14429,7 +14439,9 @@ console.log("\n[84] Migration 094: list_proposal_writers names who wrote each si
   const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
   const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const cols = (await one<{ c: string }>(`SELECT array_to_string(array(SELECT n FROM unnest(proargnames, proargmodes) AS u(n, m) WHERE m = 't'), ',') AS c FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).c;
-  assert((await functionsNamed("list_proposal_writers")) === 1 && /ob1:listing-names-the-writers/.test(await src(SIG)) && /ob1:accept-lapses-read/.test(await src("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_takes(uuid, uuid)"))
+  assert((await functionsNamed("list_proposal_writers")) === 1 && /ob1:listing-names-the-writers/.test(await src(SIG))
+      && /ob1:accept-lapses-read/.test(await src("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_lapses(uuid, uuid)"))
+      && /094 \/ SMD-2707/.test(await comment("ob1_accept_takes(uuid, uuid)"))
       && /094 \/ SMD-2707/.test(await comment(SIG)) && /094 \/ SMD-2707/.test(await comment("ob1_capture_only_text(uuid)")),
     "ob1_capture_only_text, the writers' read (its walks capped, [95]) and ob1_accept_lapses, each its comment, the sentinels in the bodies");
   assert(cols === "id,older_actor_name,older_actor_kind,older_trust,older_capture_only,older_superseded_by,older_lapses,older_takes,newer_actor_name,newer_actor_kind,newer_trust,newer_capture_only,newer_superseded_by,newer_lapses,newer_takes,same_capturer",
@@ -17516,9 +17528,8 @@ console.log("\n[108] Migration 120: a work thread's edges — the thoughts holdi
   const facet = async (id: string) => (await q<{ open: boolean }>(`SELECT valid_until IS NULL AS open FROM thought_facets WHERE id = $1::uuid`, [id]))[0] as { open: boolean } | undefined;
   const K = "ticket:SMD-9108", K2 = "ticket:SMD-9109";
 
-  // The shape: one of each of its four functions, two of them 102's door and 111's validator carried; the
-  // constraint triggers, deferred to the writer's commit, the indexes, the sentinels, SECURITY INVOKER throughout, the
-  // comments.
+  // The shape: one of each of its four functions, two of them 102's door and 111's validator carried; the constraint
+  // triggers, deferred to the writer's commit, the indexes, the sentinels, SECURITY INVOKER throughout, the comments.
   // (The trigger function's last definer is 130, which takes its locks for a set: [116].)
   for (const fn of ["record_thought_relation", "thread_relink"]) {
     assert((await functionsNamed(fn)) === 1, `one ${fn} (its last definer ${lastDefinerOf(fn)})`);
@@ -25802,7 +25813,8 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
   };
 
   try {
-    // The shape: the only function of the name, its signature and volatility 158's, its comment naming both files.
+    // The shape: the file defines set_work_claim_waiting alone, the only function of the name, its signature and
+    // volatility 158's, its comment naming both files.
     const fn = (await db.query<{ args: string; v: string; d: boolean; c: string | null }>(`SELECT pg_get_function_identity_arguments(p.oid) AS args, p.provolatile AS v, p.prosecdef AS d, obj_description(p.oid) AS c FROM pg_proc p WHERE p.proname = 'set_work_claim_waiting'`)).rows;
     assert(definedIn(file).join() === "set_work_claim_waiting" && fn.length === 1
         && fn[0].args === "p_claim uuid, p_state text, p_token text, p_behind_issue text, p_behind_piece text, p_note text, p_actor jsonb" && fn[0].v === "v" && fn[0].d === false
