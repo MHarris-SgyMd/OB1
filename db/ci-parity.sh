@@ -775,13 +775,15 @@ stop_lanes() {
   local pid seen child
   # Each lane is stopped as stop_tree stops it (its children listed and
   # stopped, then the lane TERMed), done here by hand to keep that listing. A
-  # lane holds a TERM while its command runs (lane), so a command it starts
-  # after that listing and before its own TERM gets none, and would run its
-  # whole lane unreported. So each lane's children are listed again after its
-  # TERM, and one not there before is stopped whole. Only a new one: one
-  # listed before has had its TERM, and a with-postgres.sh in its cleanup must
-  # not have its podman rm signalled (SMD-4774). A new one has had no TERM, so
-  # it is in no cleanup (SMD-5095 review pass 2).
+  # lane whose command is a script holds a TERM while it runs (lane), so a
+  # command it starts after that listing and before its own TERM gets none,
+  # and would run its whole lane unreported. So each lane's children are
+  # listed again after its TERM, and one not there before is stopped whole.
+  # Only a new one: one listed before has had its TERM, and a with-postgres.sh
+  # in its cleanup must not have its podman rm signalled (SMD-4774). A new one
+  # has had no TERM, so it is in no cleanup (SMD-5095 review pass 2). A
+  # function's lane dies at its TERM, so a row it started meanwhile has left
+  # it, and the second listing does not find it, as before.
   for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
     seen=" $(pgrep -P "$pid" | tr '\n' ' ')"
     for child in $seen; do stop_tree "$child"; done

@@ -293,7 +293,7 @@ try {
       "the command gets a TERM of its own, so stop_lanes ends with the lane and no lane runs on", out);
   }
 
-  console.log("\n[9] stop_lanes: a child listed before the lane's TERM gets no second");
+  console.log("\n[9] stop_lanes: a child listed before the lane's TERM gets no second TERM");
   {
     // A stand-in for with-postgres.sh: at its TERM it holds any more, as its
     // cleanup does, and runs a stand-in for its podman rm, which marks a TERM
