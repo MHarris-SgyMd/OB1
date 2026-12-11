@@ -5,11 +5,14 @@
  * (exit 2, its reason on stderr) or nothing (exit 0, no output), never "allow", so the permission rules still apply
  * after it. It lets through only what it recognises:
  *
- *   - the worker's tools Read, Grep, Glob, Edit, Write and Bash, and the review's Read, Grep and Glob (TOOLS);
+ *   - the worker's tools Read, Edit, Write and Bash, and the review's Read, Grep and Glob (TOOLS; the worker has no
+ *     Grep or Glob since SMD-5114);
  *   - each tool's inputs as Claude Code 2.1.319 names them, and no other (INPUTS);
  *   - paths inside the session's root (the worker's clone, the review's checkout) or its temp directory, as written
  *     and after resolving every symlink, with nothing outside the two looked up (resolved, SMD-5021), and no Edit or
  *     Write into a refused path (refusedPart);
+ *   - for Read, Edit and Write, no path through a symlink inside the root, any part from the root down, wherever it
+ *     leads: a link swapped after the check could redirect the call (linkProblem; SMD-5019);
  *   - in Bash, one plain command of a listed shape (shapeVerdict): `cd` into the root or temp directory, a local git
  *     subcommand (GIT_LOCAL; `git bundle create` writing into the temp directory alone), `bun` running a file of the
  *     root, `bun test`, `bun run <script>`, or `bunx tsc`. No shell syntax at all (words), and no
@@ -55,8 +58,15 @@ export const REAL_FS: Fs = {
 /** The flags the guard must be started with, as the dry run is, so Bun reads no .env and no bunfig.toml where it starts. */
 export const START_FLAGS = ["--no-env-file", "--config=/dev/null"];
 
+/**
+ * Each role's tools. The worker has no Grep or Glob (SMD-5114): the guard checks a path once, and a Grep given a name
+ * the worker swaps between a real file and a link out of its clone was passed while the name was real, then read the
+ * canary's file through the link (measured on 2.1.329; changes/smd-5019.md). The worker searches with `git grep` and
+ * `git ls-files` in Bash, in the sandbox, where the canary and the maintainer's home can't be read: no more reach than a
+ * `bun` script has. The review keeps them: its checkout is one no worker process can write.
+ */
 export const TOOLS: Record<Role, readonly string[]> = {
-  worker: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
+  worker: ["Read", "Edit", "Write", "Bash"],
   review: ["Read", "Grep", "Glob"],
 };
 
@@ -368,6 +378,40 @@ export function words(command: string): string[] | { refused: string } {
   return out.length === 0 ? { refused: "an empty command" } : out;
 }
 
+/**
+ * For the Read, Edit and Write tools: the reason a path fails for passing through a link inside the root, or null
+ * (SMD-5019). Each part of the path as written, from the root down, is read with lstat; one that is a symlink fails
+ * the call, whether it leads out of the root or stays inside, and so does an lstat error but "not there", which ends
+ * the walk (no part below a missing one exists). The guard checks a path before the tool opens it, outside the
+ * sandbox, so a link the worker swaps between the two could redirect the call after the check; a link refused outright
+ * can't. It looks up nothing outside the root. A path not plain, the root itself, and a path not written under the
+ * root are left to pathProblem, whose confined walk (`resolved`, SMD-5021) refuses a path that isn't under the root or
+ * the temp directory as written (another case, a link outside leading in) before any lookup, and follows the temp
+ * directory's links itself. What this can't close is a name swapped between a link and something that isn't
+ * one: a real directory or file, or nothing (a part not there ends the walk), since the guard sees whichever is there
+ * when it looks. It walks the root, not the temp directory: a link swapped there is held by Claude Code's own re-check
+ * at open alone. Grep and Glob aren't walked: the worker doesn't have them (SMD-5114), and the review's checkout is
+ * one no worker process can write.
+ */
+export function linkProblem(given: unknown, root: string, fs: Fs): string | null {
+  const plain = typeof given === "string" ? plainPath(given) : null;
+  if (plain === null || !plain.startsWith(`${root}/`)) return null;
+  let at = root;
+  for (const part of plain.slice(root.length + 1).split("/")) {
+    at = `${at}/${part}`;
+    let st: unknown;
+    try {
+      st = fs.lstat(at);
+    } catch (e) {
+      if (errnoOf(e) === "ENOENT") return null;
+      return `a path the guard can't check for links (${shownText(given as string)}: ${shownText(errnoOf(e) ?? "an error")} at ${shownText(at.slice(root.length + 1))})`;
+    }
+    if (!isObject(st) || typeof st.isSymbolicLink !== "function") return `a path the guard can't check for links (${shownText(given as string)})`;
+    if (st.isSymbolicLink()) return `a path through a link inside the clone (${shownText(at.slice(root.length + 1))}), which a swap could redirect after the check`;
+  }
+  return null;
+}
+
 /** Where a session may reach at all: its root or its temp directory. */
 const reachable = (real: string, cfg: GuardConfig): boolean => within(real, cfg.root) || within(real, cfg.tmp);
 
@@ -492,12 +536,12 @@ export function decide(raw: unknown, cfg: GuardConfig, fs: Fs = REAL_FS): Decisi
   if (cwd === null || !reachable(cwd, cfg)) return no("the session's working directory isn't inside its root or temp directory");
   switch (tool) {
     case "Read": {
-      const problem = pathProblem(input.file_path, cwd, "read", cfg, fs, false);
+      const problem = linkProblem(input.file_path, cfg.root, fs) ?? pathProblem(input.file_path, cwd, "read", cfg, fs, false);
       return problem ? no(`Read of ${problem}`) : pass("Read within the session's reach");
     }
     case "Edit":
     case "Write": {
-      const problem = pathProblem(input.file_path, cwd, "write", cfg, fs, false);
+      const problem = linkProblem(input.file_path, cfg.root, fs) ?? pathProblem(input.file_path, cwd, "write", cfg, fs, false);
       return problem ? no(`${tool} of ${problem}`) : pass(`${tool} within the session's reach`);
     }
     case "Grep":
