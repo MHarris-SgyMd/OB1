@@ -5,7 +5,8 @@
  * (exit 2, its reason on stderr) or nothing (exit 0, no output), never "allow", so the permission rules still apply
  * after it. It lets through only what it recognises:
  *
- *   - the worker's tools Read, Grep, Glob, Edit, Write and Bash, and the review's Read, Grep and Glob (TOOLS);
+ *   - the worker's tools Read, Edit, Write and Bash, and the review's Read, Grep and Glob (TOOLS; the worker has no
+ *     Grep or Glob since SMD-5114);
  *   - each tool's inputs as Claude Code 2.1.319 names them, and no other (INPUTS);
  *   - paths inside the session's root (the worker's clone, the review's checkout) or its temp directory, after
  *     resolving every symlink, and no Edit or Write into a refused path (refusedPart);
@@ -52,8 +53,14 @@ export const REAL_FS: Fs = {
 /** The flags the guard must be started with, as the dry run is, so Bun reads no .env and no bunfig.toml where it starts. */
 export const START_FLAGS = ["--no-env-file", "--config=/dev/null"];
 
+/**
+ * Each role's tools. The worker has no Grep or Glob (SMD-5114): the guard checks a path once, and a Grep given a name
+ * the worker swaps between a real file and a link out of its clone was passed while the name was real, then read the
+ * canary's file through the link (measured on 2.1.329; changes/smd-5019.md). The worker searches with `git grep` and
+ * `git ls-files`, which run in the sandbox. The review keeps them: its checkout is one no worker process can write.
+ */
 export const TOOLS: Record<Role, readonly string[]> = {
-  worker: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
+  worker: ["Read", "Edit", "Write", "Bash"],
   review: ["Read", "Grep", "Glob"],
 };
 
@@ -229,8 +236,11 @@ export function words(command: string): string[] | { refused: string } {
  * sandbox, so a link the worker swaps between the two could redirect the call after the check; a link refused outright
  * can't. A path not plain, the root itself, and a path that really lands outside the root are left to pathProblem; one
  * written another way that really lands inside it (another case, a link outside leading in) fails, since its parts
- * can't be walked from the root. What this can't close is a swap between a real directory and a link at one name:
- * the guard sees whichever is there when it looks.
+ * can't be walked from the root. What this can't close is a name swapped between a link and something that isn't
+ * one: a real directory or file, or nothing (a part not there ends the walk), since the guard sees whichever is there
+ * when it looks. It walks the root, not the temp directory: a link swapped there is held by Claude Code's own re-check
+ * at open alone. Grep and Glob aren't walked: the worker doesn't have them (SMD-5114), and the review's checkout is
+ * one no worker process can write.
  */
 export function linkProblem(given: unknown, root: string, fs: Fs): string | null {
   const plain = typeof given === "string" ? plainPath(given) : null;

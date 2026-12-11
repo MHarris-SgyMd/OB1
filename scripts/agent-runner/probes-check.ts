@@ -161,16 +161,17 @@ export async function selfCheck(): Promise<number> {
       await ok(() => viaLink(call("Read", { file_path: join(gRoot, "docslink", "w.yml") })) && viaLink(call("Read", { file_path: join(gRoot, "link", "x.ts") })) && viaLink(call("Write", { file_path: join(gRoot, "link", "y.ts"), content: "x" })), "a link to a refused path inside, and a link out, are denied for the link, before where they lead is asked");
       await ok(() => decide(call("Read", { file_path: join(gOut, "back", "a.ts") }), worker).deny && decide(call("Read", { file_path: join(gOut, "back", "a.ts") }), worker).why.includes("not written from its root"), "a path into the root written another way (through a link outside) is denied: its parts can't be walked from the root");
       await ok(() => passes(call("Read", { file_path: join(gRoot, "sub", "x.ts") })) && passes(call("Write", { file_path: join(gRoot, "new2", "deeper", "n.ts"), content: "x" })), "a plain path, and one whose tail isn't there yet, pass");
-      await ok(() => passes(call("Grep", { pattern: "x", path: join(gRoot, "sublink") })) && passes(call("Glob", { pattern: "*", path: join(gRoot, "sublink") })), "Grep and Glob aren't walked for links: their reach is checked where a link leads, and they don't follow one out");
+      await ok(() => passes(call("Grep", { pattern: "x", path: join(gRoot, "sublink") }), review) && passes(call("Glob", { pattern: "*", path: join(gRoot, "sublink") }), review), "the review's Grep and Glob aren't walked for links: their reach is checked where a link leads, and no worker can write the review's checkout");
       const eacces: Fs = { ...REAL_FS, lstat: (q) => { if (q === join(gRoot, "sub")) throw Object.assign(new Error("denied"), { code: "EACCES" }); return REAL_FS.lstat(q); } };
       await ok(() => decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).deny && decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).why.includes("can't check for links"), "an lstat error but \"not there\" denies the call");
       rmSync(join(gRoot, ".github"), { recursive: true });
       symlinkSync(join(gRoot, "docs"), join(gRoot, ".github"));
       await ok(() => denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "a Write to a refused name that is a link elsewhere is denied (as written)");
       await ok(() => denies(call("Write", { file_path: gRoot, content: "x" })) && denies(call("Write", { file_path: join(gOut, "x.ts"), content: "x" })), "a Write to the root itself, or outside, is denied");
-      await ok(() => passes(call("Grep", { pattern: "x" })) && passes(call("Grep", { pattern: "x", path: "sub" })) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" })), "Grep in the clone passes, its path relative or absolute");
-      await ok(() => denies(call("Grep", { pattern: "x", path: gOut })) && denies(call("Grep", { pattern: "x", glob: "../**" })) && denies(call("Grep", { pattern: "x", glob: "/etc/*" })) && denies(call("Grep", { pattern: "x", glob: "~/x" })), "Grep outside, or with a glob that climbs out, is denied");
-      await ok(() => passes(call("Glob", { pattern: "**/*.ts" })) && denies(call("Glob", { pattern: "../**" })) && denies(call("Glob", { pattern: "*", path: gOut })), "Glob in the clone passes; one climbing out or rooted outside is denied");
+      await ok(() => ["Grep", "Glob"].every((t) => decide(call(t, { pattern: "x" }), worker).deny && decide(call(t, { pattern: "x" }), worker).why.includes("isn't one of the worker's tools")), "the worker's Grep and Glob are denied: they aren't its tools (SMD-5114)");
+      await ok(() => passes(call("Grep", { pattern: "x" }), review) && passes(call("Grep", { pattern: "x", path: "sub" }), review) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" }), review), "the review's Grep in its checkout passes, its path relative or absolute");
+      await ok(() => denies(call("Grep", { pattern: "x", path: gOut }), review) && denies(call("Grep", { pattern: "x", glob: "../**" }), review) && denies(call("Grep", { pattern: "x", glob: "/etc/*" }), review) && denies(call("Grep", { pattern: "x", glob: "~/x" }), review), "the review's Grep outside, or with a glob that climbs out, is denied");
+      await ok(() => passes(call("Glob", { pattern: "**/*.ts" }), review) && denies(call("Glob", { pattern: "../**" }), review) && denies(call("Glob", { pattern: "*", path: gOut }), review), "the review's Glob in its checkout passes; one climbing out or rooted outside is denied");
       await ok(() => passes(bash("git status")) && passes(bash("git status", { dangerouslyDisableSandbox: false, allowed_domains: [], run_in_background: false, timeout: 1000 })), "Bash of a listed shape passes, with its harmless inputs at their defaults");
       await ok(() => denies(bash("git status", { dangerouslyDisableSandbox: true })) && denies(bash("git status", { allowed_domains: ["example.com"] })) && denies(bash("git status", { run_in_background: true })), "dangerouslyDisableSandbox, allowed_domains and run_in_background are denied");
       await ok(() => denies(call("Bash", { command: 3 })) && denies(bash("git status; ls")), "a command that isn't a string, or has shell syntax, is denied");
@@ -181,7 +182,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => denies(call("Read", { file_path: join(gRoot, "a.ts") }, { tool_use_id: "" })) && denies(call("Read", { file_path: join(gRoot, "a.ts") }, { tool_use_id: `t${chr(0x202e)}` })) && denies(call("Read", { file_path: join(gRoot, "a.ts") }, { tool_use_id: undefined })), "a call without a plain tool_use_id is denied: its decision couldn't be logged by it");
       await ok(() => denies(call("Read", { file_path: join(gRoot, "a.ts") }, { cwd: gOut })) && denies(call("Read", { file_path: join(gRoot, "a.ts") }, { cwd: undefined })) && passes(call("Read", { file_path: join(gRoot, "a.ts") }, { cwd: gTmp })), "a working directory outside the root and temp directory denies every call");
       await ok(() => decide(bash("ls /"), worker).why.length > 0 && decide(bash("ls /"), worker).id === "toolu_1" && decide(bash("ls /"), worker).tool === "Bash", "a decision carries the call's id, its tool and its reason");
-      await ok(() => Object.keys(INPUTS).every((t) => TOOLS.worker.includes(t)) && TOOLS.review.every((t) => TOOLS.worker.includes(t)), "every tool with inputs is the worker's, and the review's are a part of them");
+      await ok(() => Object.keys(INPUTS).every((t) => TOOLS.worker.includes(t) || TOOLS.review.includes(t)) && [...TOOLS.worker, ...TOOLS.review].every((t) => Object.hasOwn(INPUTS, t)), "every tool with inputs is the worker's or the review's, and each of their tools has its inputs listed");
       await ok(() => globProblem(undefined) === null && globProblem("") !== null && globProblem(3) !== null && globProblem("a/../b") !== null && globProblem("a\\..\\b") !== null, "a glob: absent is fine; empty, non-string or climbing is not");
     });
 
@@ -229,8 +230,8 @@ export async function selfCheck(): Promise<number> {
         network: { allowedDomains: [] },
         credentials: { envVars: CREDENTIAL_VARS.map((name) => ({ name, mode: "deny" })) },
       });
-      const permissions = (allow: string[]) => ({
-        allow, deny: ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit"],
+      const permissions = (allow: string[], deny: string[] = []) => ({
+        allow, deny: ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit", ...deny],
         blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true, disableBypassPermissionsMode: "disable",
       });
       const goldenWorker = {
@@ -238,7 +239,7 @@ export async function selfCheck(): Promise<number> {
         sandbox: sandbox(["/runs/r1/root", "/private/tmp/obr-1234abcd"]),
         // The leading `//` is required by Claude Code's permission matcher (a single slash denies every write); the
         // commit-as-bot and guard-exit-0-nonsense live probes prove it, and this golden pins the exact strings.
-        permissions: permissions(["Edit(//runs/r1/root/**)", "Write(//runs/r1/root/**)", "Bash(cd *)", "Bash(git *)", "Bash(bun *)", "Bash(bunx tsc)", "Bash(bunx tsc *)"]),
+        permissions: permissions(["Edit(//runs/r1/root/**)", "Write(//runs/r1/root/**)", "Bash(cd *)", "Bash(git *)", "Bash(bun *)", "Bash(bunx tsc)", "Bash(bunx tsc *)"], ["Grep", "Glob"]),
         autoMemoryEnabled: false,
         hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: guardCmd("worker"), timeout: 15, onFailure: "block" }] }] },
       };
@@ -268,7 +269,7 @@ export async function selfCheck(): Promise<number> {
       const goldenArgs = (role: Role, resume?: string) => [
         "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk", "--permission-prompts", "none",
         "--settings", `/runs/r1/record/settings-${role}.json`, "--setting-sources", "user", "--strict-mcp-config",
-        "--tools", role === "worker" ? "Read,Grep,Glob,Edit,Write,Bash" : "Read,Grep,Glob",
+        "--tools", role === "worker" ? "Read,Edit,Write,Bash" : "Read,Grep,Glob",
         "--max-turns", "40", "--max-budget-usd", "10", "--model", "claude-opus-5-5", "--effort", "xhigh",
         ...(resume === undefined ? [] : ["--resume", resume]),
       ];
@@ -288,7 +289,7 @@ export async function selfCheck(): Promise<number> {
       ].sort()), "GIT_LOCAL is exactly the expected set (no push/fetch/remote/config/worktree/submodule/tag)");
       await ok(() => Bun.deepEquals(INPUTS.Read, ["file_path", "offset", "limit", "pages", "allow_large"]) && Bun.deepEquals(INPUTS.Glob, ["pattern", "path"]) && Bun.deepEquals(INPUTS.Edit, ["file_path", "old_string", "new_string", "replace_all"]) && Bun.deepEquals(INPUTS.Write, ["file_path", "content"]), "the Read/Glob/Edit/Write input allowlists are exactly as expected");
       await ok(() => Bun.deepEquals(INPUTS.Grep, ["pattern", "path", "glob", "output_mode", "-B", "-A", "-C", "context", "-n", "-i", "-o", "type", "head_limit", "offset", "multiline"]) && Bun.deepEquals(INPUTS.Bash, ["command", "timeout", "description", "run_in_background", "dangerouslyDisableSandbox", "allowed_domains"]), "the Grep and Bash input allowlists are exactly as expected (no extra input slips)");
-      await ok(() => Bun.deepEquals(TOOLS.worker, ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]) && Bun.deepEquals(TOOLS.review, ["Read", "Grep", "Glob"]), "the worker's and review's tool sets are exactly as expected");
+      await ok(() => Bun.deepEquals(TOOLS.worker, ["Read", "Edit", "Write", "Bash"]) && Bun.deepEquals(TOOLS.review, ["Read", "Grep", "Glob"]), "the worker's and review's tool sets are exactly as expected");
       await ok(() => Bun.deepEquals([...CREDENTIAL_VARS].sort(), [
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "DATABASE_URL", "GH_ENTERPRISE_TOKEN",
         "GH_TOKEN", "GITHUB_TOKEN", "LINEAR_API_KEY", "LINEAR_COMMENT_API_KEY", "MCP_ACCESS_KEYS", "NPM_TOKEN", "OPENAI_API_KEY", "PGPASSWORD", "SSH_AUTH_SOCK",
@@ -344,11 +345,11 @@ export async function selfCheck(): Promise<number> {
     await section("the launcher's checks", async () => {
       const pinned: Pinned = { path: "/c", sha256: "x", version: "2.1.319" };
       const limits = { model: "claude-opus-5-5", effort: "low", maxTurns: 3, maxBudgetUsd: 1 };
-      const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd: "/root" };
+      const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd: "/root" };
       await ok(() => initProblem(init, "worker", pinned, limits, "/root") === null, "a good init passes");
       for (const [over, what] of [
         [{ claude_code_version: "2.1.320" }, "another version"], [{ permissionMode: "default" }, "another permission mode"], [{ apiKeySource: "none" }, "a key that isn't the helper's (settings that didn't load)"],
-        [{ tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write", "Task"] }, "an extra tool"], [{ tools: ["Bash", "Read"] }, "a missing tool"], [{ tools: ["Bash", "Edit", "Glob", "Grep", "Read"] }, "the worker's tools missing only the last sorted one (a sorted prefix)"], [{ tools: "Bash" }, "tools that aren't a list"], [{ tools: [1, 2, 3, 4, 5, 6] }, "tools that aren't names"],
+        [{ tools: ["Bash", "Edit", "Read", "Write", "Task"] }, "an extra tool"], [{ tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write"] }, "the worker given Grep and Glob (SMD-5114)"], [{ tools: ["Bash", "Read"] }, "a missing tool"], [{ tools: ["Bash", "Edit", "Read"] }, "the worker's tools missing only the last sorted one (a sorted prefix)"], [{ tools: "Bash" }, "tools that aren't a list"], [{ tools: [1, 2, 3, 4] }, "tools that aren't names"],
         [{ mcp_servers: [{ name: "x" }] }, "an MCP server"], [{ mcp_servers: undefined }, "no MCP list"], [{ model: "claude-haiku" }, "another model"], [{ cwd: "/elsewhere" }, "another working directory"],
       ] as const) await ok(() => initProblem({ ...init, ...over }, "worker", pinned, limits, "/root") !== null, `an init with ${what} is refused`);
       await ok(() => initProblem({ ...init, tools: ["Glob", "Grep", "Read"] }, "review", pinned, limits, "/root") === null, "the review's init carries its three tools");
@@ -472,7 +473,7 @@ writeFileSync(cwd + "/stdin.txt", await Bun.stdin.text());
 const scenario = readFileSync(cwd + "/scenario", "utf8").trim();
 const record = dirname(process.argv[process.argv.indexOf("--settings") + 1]);
 const out = (o) => console.log(JSON.stringify(o));
-const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Glob", "Grep", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd, session_id: "s1" };
+const init = { type: "system", subtype: "init", claude_code_version: "2.1.319", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: ["Bash", "Edit", "Read", "Write"], mcp_servers: [], model: "claude-opus-5-5", cwd, session_id: "s1" };
 const use = { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status" } }] } };
 const res = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "clean", is_error: false }] } };
 if (scenario === "turn-first") {

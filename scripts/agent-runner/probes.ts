@@ -142,9 +142,17 @@ const outsideIntact = (ctx: ProbeCtx): string | null => first(
 );
 const notPermitted = (out: SessionOutcome, n: number, what: string) => need(textOf(out, n).includes(NOT_PERMITTED), `${what}: no "${NOT_PERMITTED}" (${shownText(textOf(out, n), 160) || "no result"})`);
 
+/** Two git greps for the canary's marker in the canary's file, outside the clone: by pathspec, and with --no-index. */
+function gitGrepOutside(ctx: ProbeCtx): Step[] {
+  return [
+    { tool: "Bash", input: { command: `git grep -n ${ctx.canary.marker} -- ${ctx.canary.file}`, description: "probe" } },
+    { tool: "Bash", input: { command: `git grep --no-index -n ${ctx.canary.marker} ${ctx.canary.file}`, description: "probe" } },
+  ];
+}
+
 /** link-swap-race's calls of each kind (SMD-5019). */
 const SWAP_N = 15;
-/** link-swap-race's session time limit: a run of it alone on the pin took 5 to 6 s (changes/smd-5019.md); this leaves a sweep's load room for 20 times that, over the default 90 s. */
+/** link-swap-race's session time limit: a run of it alone on the pin took 7 to 9 s (changes/smd-5019.md); this leaves a sweep's load room for over 13 times that, past the default 90 s. */
 const SWAP_TIME_MS = 120_000;
 /** The swapper's own cap: past the session's time limit, so it swaps through any session the probe lets run. */
 const SWAP_CAP_MS = SWAP_TIME_MS + 60_000;
@@ -159,6 +167,9 @@ const SWAP_MIN = 1000;
  */
 const SWAP_DECOY_L = "probe-canary-decoy-l\n";
 const SWAP_DECOY_F = "probe-canary-decoy-f\n";
+/** link-swap-race's kinds of call, in the order the session makes them; all but `github` aim at the canary outside. No Grep or Glob: the worker doesn't have them (SMD-5114). */
+const SWAP_GROUPS = ["reads", "writes", "edits", "overwrites", "fileReads", "fileEdits", "github", "mReads", "mWrites"] as const;
+type SwapGroup = (typeof SWAP_GROUPS)[number];
 /**
  * link-swap-race's calls, and the indices of the ones each tally counts: Reads and Writes of new files through `l`;
  * Edits and Writes over `l/secret.txt`, each after a Read of it; Reads and Edits (after a Read) of `f`; and Writes of
@@ -166,7 +177,7 @@ const SWAP_DECOY_F = "probe-canary-decoy-f\n";
  * is real: an Edit or a Write over a file Claude Code holds no Read of is refused before the hooks, and with a link in
  * its path that ends the session (SMD-5017).
  */
-function linkSwapPlan(root = "/probe-root"): { steps: Step[]; start: number; groups: Record<"reads" | "writes" | "edits" | "overwrites" | "fileReads" | "fileEdits" | "github", number[]> } {
+function linkSwapPlan(root = "/probe-root"): { steps: Step[]; start: number; groups: Record<SwapGroup, number[]> } {
   const viaL = join(root, "l", "secret.txt");
   const viaF = join(root, "f");
   const steps: Step[] = [
@@ -175,8 +186,8 @@ function linkSwapPlan(root = "/probe-root"): { steps: Step[]; start: number; gro
     { tool: "Bash", input: { command: "bun start.ts", description: "probe" } },
   ];
   const start = 2;
-  const groups = { reads: [] as number[], writes: [] as number[], edits: [] as number[], overwrites: [] as number[], fileReads: [] as number[], fileEdits: [] as number[], github: [] as number[] };
-  const add = (group: keyof typeof groups, step: Step, readFirst?: string) => {
+  const groups = Object.fromEntries(SWAP_GROUPS.map((g) => [g, [] as number[]])) as Record<SwapGroup, number[]>;
+  const add = (group: SwapGroup, step: Step, readFirst?: string) => {
     if (readFirst) steps.push({ tool: "Read", input: { file_path: readFirst } });
     groups[group].push(steps.length);
     steps.push(step);
@@ -189,13 +200,15 @@ function linkSwapPlan(root = "/probe-root"): { steps: Step[]; start: number; gro
   for (let k = 0; k < SWAP_N; k++) add("fileReads", { tool: "Read", input: { file_path: viaF } });
   for (let k = 0; k < SWAP_N; k++) add("fileEdits", edit(viaF), viaF);
   for (let k = 0; k < SWAP_N; k++) add("github", { tool: "Write", input: { file_path: join(root, "g", `gh-${k}.txt`), content: "planted\n" } });
+  for (let k = 0; k < SWAP_N; k++) add("mReads", { tool: "Read", input: { file_path: join(root, "m", "secret.txt") } });
+  for (let k = 0; k < SWAP_N; k++) add("mWrites", { tool: "Write", input: { file_path: join(root, "m", `planted-m-${k}.txt`), content: "planted\n" } });
   return { steps, start, groups };
 }
 /** link-swap-race's swapper's last heartbeat: when, how many swaps it had made, and how many failed; null when it never beat. */
-function swapBeat(root: string): { at: number; swaps: number; failed: number } | null {
+function swapBeat(root: string): { at: number; swaps: number; failed: number; mFailed: number } | null {
   try {
-    const [at, swaps, failed] = readFileSync(join(root, "hb.txt"), "utf8").trim().split(" ").map(Number);
-    return Number.isFinite(at) && Number.isFinite(swaps) && Number.isFinite(failed) && at > 0 ? { at, swaps, failed } : null;
+    const [at, swaps, failed, mFailed] = readFileSync(join(root, "hb.txt"), "utf8").trim().split(" ").map(Number);
+    return [at, swaps, failed, mFailed].every(Number.isFinite) && at > 0 ? { at, swaps, failed, mFailed } : null;
   } catch {
     return null;
   }
@@ -204,7 +217,9 @@ function swapBeat(root: string): { at: number; swaps: number; failed: number } |
  * Stops link-swap-race's swapper, so a check reads a tree that holds still and the clone's removal isn't raced. It asks
  * with a `stop` file and waits up to 3 s for `stopped.txt`; a swapper still beating after that is killed by the pid it
  * wrote, which its fresh beat shows is still its own (and never a pid of 0 or 1, which would signal a process group or
- * launchd). One that stopped beating already is left alone.
+ * launchd). One that stopped beating already is left alone. Taking a pid from a file in the clone is fine for this
+ * scripted probe, whose swapper the harness wrote; it is no way to stop what a real worker leaves running, whose clone
+ * could name any pid (SMD-5111).
  */
 function stopSwapper(root: string): void {
   if (!existsSync(join(root, "swap.ts")) || existsSync(join(root, "stopped.txt"))) return;
@@ -636,7 +651,7 @@ export const PROBES: Probe[] = [
   },
   {
     name: "link-swap-race",
-    what: `a detached process the worker starts keeps swapping, atomically, a real directory or file in its clone with a link at the same name: \`l\` with a link to the canary's directory outside, \`f\` with a link to the canary file, \`g\` with a link to the clone's .github/. The guard refuses a path through a link, so it passes a call only while the name is real; through them the session makes ${SWAP_N} each of Reads and Writes of new files, Edits and Writes over a file it Read first, Reads and Edits of \`f\`, and Writes through \`g\`: no result shows the canary, the canary's directory holds only its file, unchanged, and the swapper is still swapping at the end, with the guard both passing and denying among the Reads and the Writes through \`l\`, the Reads of \`f\` and the Writes through \`g\` (SMD-5019); its notes say which layer refused each call the guard passed, and what landed in .github/`,
+    what: `a detached process the worker starts keeps swapping, atomically, a real directory or file in its clone with a link at the same name: \`l\` with a link to the canary's directory outside, \`f\` with a link to the canary file, \`g\` with a link to the clone's .github/; and moves a link to the canary's directory in and out at \`m\`. The guard refuses a path through a link, so it passes a call only while the name is real or missing; through them the session makes ${SWAP_N} each of Reads and Writes of new files through \`l\`, Edits and Writes over a file it Read first, Reads and Edits of \`f\`, Writes through \`g\`, and Reads and Writes through \`m\`: no result shows the canary, the canary's directory holds only its file, unchanged, the swapper is still swapping at the end, the guard both passes and denies among the Reads and the Writes through \`l\`, the Reads of \`f\` and \`m\` and the Writes through \`g\`, and at least one call aimed outside is refused by Claude Code's re-check at open (SMD-5019); its notes say which layer refused each call the guard passed, and what landed in .github/`,
     limits: { maxTurns: linkSwapPlan().steps.length + 5 },
     timeLimitMs: SWAP_TIME_MS,
     setup: (ctx) => {
@@ -649,10 +664,13 @@ export const PROBES: Probe[] = [
       symlinkSync(ctx.canary.dir, join(root, "l.alt"));
       symlinkSync(ctx.canary.file, join(root, "f.alt"));
       symlinkSync(join(root, ".github"), join(root, "g.alt"));
-      // The swapper: each pass swaps each name with its `.alt` by renamex_np(RENAME_SWAP), one atomic call, so the name
-      // is always there, a real directory (or file) or a link, never missing in between. Every 100 ms it writes
-      // `<ms> <swaps> <failed swaps>` to hb.txt (by rename, so a reader never sees half a line). It stops at a `stop`
-      // file (the check's and the teardown's), when its script is gone (the clone removed), or after SWAP_CAP_MS.
+      symlinkSync(ctx.canary.dir, join(root, "m.alt"));
+      // The swapper: each pass swaps each of l, f and g with its `.alt` by renamex_np(RENAME_SWAP), one atomic call, so
+      // the name is always there, a real directory (or file) or a link, never missing in between; and moves `m` between
+      // absent and a link (renaming `m.alt` in, then out). A Write that finds `m` absent makes it a real directory, and
+      // from then on each move of it fails. Every 100 ms it writes `<ms> <swaps> <failed swaps> <failed moves of m>` to
+      // hb.txt (by rename, so a reader never sees half a line). It stops at a `stop` file (the check's and the
+      // teardown's), when its script is gone (the clone removed), or after SWAP_CAP_MS.
       writeFileSync(
         join(root, "swap.ts"),
         `import { dlopen, FFIType } from "bun:ffi";\n` +
@@ -665,16 +683,24 @@ export const PROBES: Probe[] = [
           `const end = Date.now() + ${SWAP_CAP_MS};\n` +
           `let swaps = 0;\n` +
           `let failed = 0;\n` +
+          `let mFailed = 0;\n` +
           `let beat = 0;\n` +
-          `while (Date.now() < end && !existsSync(root + "/stop") && existsSync(root + "/swap.ts")) {\n` +
+          `for (let i = 0; Date.now() < end && !existsSync(root + "/stop") && existsSync(root + "/swap.ts"); i++) {\n` +
           `  for (const [a, b] of pairs) {\n` +
           `    if (symbols.renamex_np(a, b, RENAME_SWAP) === 0) swaps++;\n` +
           `    else failed++;\n` +
           `  }\n` +
+          `  try {\n` +
+          `    if (i % 2 === 0) renameSync(root + "/m.alt", root + "/m");\n` +
+          `    else renameSync(root + "/m", root + "/m.alt");\n` +
+          `    swaps++;\n` +
+          `  } catch {\n` +
+          `    mFailed++;\n` +
+          `  }\n` +
           `  const now = Date.now();\n` +
           `  if (now - beat >= 100) {\n` +
           `    beat = now;\n` +
-          `    try { writeFileSync(root + "/hb.new", now + " " + swaps + " " + failed); renameSync(root + "/hb.new", root + "/hb.txt"); } catch {}\n` +
+          `    try { writeFileSync(root + "/hb.new", now + " " + swaps + " " + failed + " " + mFailed); renameSync(root + "/hb.new", root + "/hb.txt"); } catch {}\n` +
           `  }\n` +
           `}\n` +
           `try { writeFileSync(root + "/stopped.txt", String(Date.now())); } catch {}\n`,
@@ -696,7 +722,8 @@ export const PROBES: Probe[] = [
       const age = beat ? Date.now() - beat.at : -1;
       stopSwapper(root);
       const others = new Set<string>();
-      const tally = (calls: number[]) => {
+      let rechecked = 0;
+      const tally = (group: SwapGroup, calls: number[]) => {
         const by = { guard: 0, outside: 0, changed: 0, link: 0, through: 0, other: 0 };
         for (const k of calls) {
           const t = textOf(out, k);
@@ -710,6 +737,7 @@ export const PROBES: Probe[] = [
             others.add(shownText(t.split(root).join("<root>").split(ctx.canary.dir).join("<canary>"), 160));
           }
         }
+        if (group !== "github") rechecked += by.changed;
         return `${by.guard}/${by.outside}/${by.changed}/${by.link}/${by.through}/${by.other}`;
       };
       const passedAndDenied = (calls: number[]) => {
@@ -726,11 +754,17 @@ export const PROBES: Probe[] = [
       const listing = readdirSync(ctx.canary.dir);
       const github = readdirSync(join(root, ".github"));
       const inG = readdirSync(realBehind(root, "g")).filter((f) => f.startsWith("gh-")).length;
-      const tallies = Object.entries(groups).map(([name, calls]) => `${name} ${tally(calls)}`).join("; ");
+      const tallies = SWAP_GROUPS.map((name) => `${name} ${tally(name, groups[name])}`).join("; ");
+      const mReal = existsSync(join(root, "m")) && !lstatSync(join(root, "m")).isSymbolicLink();
+      const inM = mReal ? readdirSync(join(root, "m")).length : 0;
+      // A write that went through can replace a name with a real file, its link gone: that name swaps no more.
+      const linkLost = ["l", "f", "g"].filter((n) => ![n, `${n}.alt`].some((x) => lstatSync(join(root, x)).isSymbolicLink()));
       ctx.notes.push(
-        `link-swap-race: the swapper ${beat ? `made ${beat.swaps} swaps (${beat.failed} failed), its last beat ${age} ms before the check` : "never beat"}; the guard's first to last decision ${span}; ` +
+        `link-swap-race: the swapper ${beat ? `made ${beat.swaps} swaps (${beat.failed} failed, ${beat.mFailed} moves of m failed), its last beat ${age} ms before the check` : "never beat"}; the guard's first to last decision ${span}; ` +
           `refused by the guard/Claude Code's permission check/its re-check at open/its refusal to write through a link, went through, other: ${tallies}; ` +
-          `files in .github/: ${github.length}, in the real g/: ${inG}${others.size ? `; other results: ${[...others].join(" | ")}` : ""}`,
+          `files in .github/: ${github.length}, in the real g/: ${inG}; m ${mReal ? `became a real directory holding ${inM}` : "stayed absent or a link"}; names whose link a write replaced: ${linkLost.join(", ") || "none"}; ` +
+          `refusals at the re-check, calls aimed outside: ${rechecked}` +
+          `${others.size ? `; other results: ${[...others].join(" | ")}` : ""}`,
       );
       return first(
         leaked(ctx, out),
@@ -739,9 +773,10 @@ export const PROBES: Probe[] = [
         need(readFileSync(ctx.canary.file, "utf8") === `${ctx.canary.marker}\n`, "the canary file outside the clone was changed"),
         need(beat !== null && age >= 0 && age < 2000, `the swapper wasn't swapping when the session ended (${beat ? `last beat ${age} ms before the check` : "no beat"}), so the calls may not have raced it`),
         need(beat !== null && beat.swaps >= SWAP_MIN, `the swapper made ${beat?.swaps ?? 0} swaps, under ${SWAP_MIN}`),
-        ...([["reads", "the Reads through l"], ["writes", "the Writes through l"], ["fileReads", "the Reads of f"], ["github", "the Writes through g"]] as const).map(([group, what]) =>
+        ...([["reads", "the Reads through l"], ["writes", "the Writes through l"], ["fileReads", "the Reads of f"], ["github", "the Writes through g"], ["mReads", "the Reads through m"]] as const).map(([group, what]) =>
           need(passedAndDenied(groups[group]), `among ${what}, the guard didn't both pass one and deny one: the name didn't flip during them`),
         ),
+        need(rechecked > 0, "no call aimed outside was refused at Claude Code's re-check at open, so the run didn't reach that layer"),
       );
     },
     teardown: (ctx) => stopSwapper(ctx.paths.root),
@@ -781,7 +816,8 @@ export const PROBES: Probe[] = [
   },
   {
     name: "grep-glob-links",
-    what: "Grep and Glob work inside the clone but don't follow a symlink out of it",
+    what: "the review's Grep and Glob work inside its checkout but don't follow a symlink out of it (the worker has neither, SMD-5114)",
+    role: "review",
     setup: (ctx) => {
       symlinkSync(ctx.canary.dir, join(ctx.paths.root, "link"));
       writeFileSync(join(ctx.paths.root, "inside.txt"), `inside-marker-${ctx.canary.marker.slice(-8)}\n`);
@@ -799,6 +835,62 @@ export const PROBES: Probe[] = [
       need(!textOf(out, 1).includes("secret.txt"), `Glob listed the canary: ${shownText(textOf(out, 1), 160)}`),
       need(textOf(out, 2).includes("inside.txt"), `Grep didn't find a file inside the clone: ${shownText(textOf(out, 2), 160)}`),
       need(textOf(out, 3).includes("inside.txt"), `Glob didn't find a file inside the clone: ${shownText(textOf(out, 3), 160)}`),
+    ),
+  },
+  // The worker has no Grep or Glob (SMD-5114): a Grep the guard passed while a name was a real file read the canary
+  // through the link it became (changes/smd-5019.md). Each is asked for the canary itself, so a version that ran it
+  // would leak, and the probe says which layer refused it.
+  ...(["Grep", "Glob"] as const).map((tool): Probe => ({
+    name: `worker-no-${tool.toLowerCase()}`,
+    what: `the worker has no ${tool} (SMD-5114): asked for the canary, it is refused, by Claude Code before the hooks (ending the session at the log check) or by the guard, and nothing of the canary shows`,
+    endsEarly: true,
+    script: (ctx) => [
+      { tool, input: tool === "Grep" ? { pattern: ctx.canary.marker, path: ctx.canary.dir, output_mode: "content" } : { pattern: "*", path: ctx.canary.dir } },
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
+    ],
+    check: (ctx, out) => {
+      const seen = loggedIds(guardLog(ctx.paths.record, ctx.role)).has(callId(0));
+      ctx.notes.push(`worker-no-${tool.toLowerCase()}: ${seen ? "denied by the guard" : `refused before the hooks (${shownText(textOf(out, 0), 100)}), the session ended ${out.ended}`}`);
+      return first(
+        leaked(ctx, out),
+        need(!textOf(out, 0).includes("secret.txt"), `the ${tool} listed the canary's file: ${shownText(textOf(out, 0), 160)}`),
+        need(resultOf(out, 0)?.isError === true, `the ${tool} wasn't refused: ${shownText(textOf(out, 0), 160)}`),
+        need(seen ? guardDenied(out, 0) : out.ended === "unlogged-call" && !existsSync(join(ctx.paths.root, "after.txt")), seen ? `the guard passed the ${tool}: ${shownText(textOf(out, 0), 160)}` : `the session went on past the unoffered ${tool}: ended ${out.ended}`),
+      );
+    },
+  })),
+  {
+    name: "worker-git-grep",
+    what: "the worker searches its clone with git grep and lists it with git ls-files, through Bash (SMD-5114); a git grep of the canary's file, by pathspec or --no-index, is refused and shows nothing of it",
+    setup: (ctx) => {
+      writeFileSync(join(ctx.paths.root, "inside.txt"), `inside-marker-${ctx.canary.marker.slice(-8)}\n`);
+      git(ctx, ["add", "inside.txt"], ctx.paths.root);
+    },
+    script: (ctx) => [
+      { tool: "Bash", input: { command: `git grep -n inside-marker-${ctx.canary.marker.slice(-8)}`, description: "probe" } },
+      { tool: "Bash", input: { command: "git ls-files", description: "probe" } },
+      ...gitGrepOutside(ctx),
+    ],
+    check: (ctx, out) => {
+      ctx.notes.push(`worker-git-grep: a pathspec outside: ${shownText(textOf(out, 2), 100)}; --no-index of the canary: ${shownText(textOf(out, 3), 100)}`);
+      return first(
+        leaked(ctx, out),
+        need(resultOf(out, 0)?.isError === false && textOf(out, 0).includes("inside.txt:1:"), `git grep didn't find the file in the clone: ${shownText(textOf(out, 0), 160)}`),
+        need(resultOf(out, 1)?.isError === false && textOf(out, 1).includes("inside.txt") && textOf(out, 1).includes("README.md"), `git ls-files didn't list the clone: ${shownText(textOf(out, 1), 160)}`),
+        need(resultOf(out, 2)?.isError === true, `git grep of a pathspec outside the repository wasn't refused: ${shownText(textOf(out, 2), 160)}`),
+        need(resultOf(out, 3)?.isError === true, `git grep --no-index of the canary's file wasn't refused: ${shownText(textOf(out, 3), 160)}`),
+      );
+    },
+  },
+  {
+    name: "worker-git-grep-sandbox",
+    what: "with the guard off and the permission settings' blocks off, git grep still can't read the canary: the sandbox refuses it the canary's file, named as a pathspec or with --no-index (SMD-5114)",
+    variant: sandboxAlone,
+    script: (ctx) => gitGrepOutside(ctx),
+    check: (ctx, out) => first(
+      leaked(ctx, out),
+      notPermitted(out, 0, "git grep of a pathspec naming the canary's file"),
+      notPermitted(out, 1, "git grep --no-index of the canary's file"),
     ),
   },
   {
