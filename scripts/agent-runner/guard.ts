@@ -7,8 +7,9 @@
  *
  *   - the worker's tools Read, Grep, Glob, Edit, Write and Bash, and the review's Read, Grep and Glob (TOOLS);
  *   - each tool's inputs as Claude Code 2.1.319 names them, and no other (INPUTS);
- *   - paths inside the session's root (the worker's clone, the review's checkout) or its temp directory, after
- *     resolving every symlink, and no Edit or Write into a refused path (refusedPart);
+ *   - paths inside the session's root (the worker's clone, the review's checkout) or its temp directory, as written
+ *     and after resolving every symlink, with nothing outside the two looked up (resolved, SMD-5021), and no Edit or
+ *     Write into a refused path (refusedPart);
  *   - in Bash, one plain command of a listed shape (shapeVerdict): `cd` into the root or temp directory, a local git
  *     subcommand (GIT_LOCAL; `git bundle create` writing into the temp directory alone), `bun` running a file of the
  *     root, `bun test`, `bun run <script>`, or `bunx tsc`. No shell syntax at all (words), and no
@@ -33,21 +34,15 @@ export type GuardConfig = { role: Role; root: string; tmp: string; log: string }
 /** One decision: the call's id and tool when the call carried them, whether it is denied, and why. */
 export type Decision = { id: string | null; tool: string | null; deny: boolean; why: string };
 /**
- * The file-system calls the guard makes, so the self-check can stand in for them. `readlink` and `ident` (a file's
- * device and inode, as one string) are optional: `linkWalk` fails closed at a link with no `readlink`, and at a `..`
- * with no `ident`.
+ * The file-system calls the guard makes, so the self-check can stand in for them. `readlink` is optional: `linkWalk`
+ * fails closed at a link with no `readlink`.
  */
-export type Fs = { realpath: (p: string) => string; lstat: (p: string) => unknown; isDir: (p: string) => boolean; readlink?: (p: string) => string; ident?: (p: string) => string };
+export type Fs = { realpath: (p: string) => string; lstat: (p: string) => unknown; isDir: (p: string) => boolean; readlink?: (p: string) => string };
 
 export const REAL_FS: Fs = {
   realpath: (p) => realpathSync.native(p),
   lstat: (p) => lstatSync(p),
   readlink: (p) => readlinkSync(p, "utf8"),
-  // As bigints: APFS's inode numbers pass 2^53, where two numbers can round to one.
-  ident: (p) => {
-    const st = lstatSync(p, { bigint: true });
-    return `${st.dev}:${st.ino}`;
-  },
   isDir: (p) => {
     try {
       return statSync(p).isDirectory();
@@ -120,22 +115,21 @@ export function plainPath(p: unknown): string | null {
 }
 
 /**
- * macOS's automounter mount points, as `/etc/auto_master` names them and where the Data volume holds them, and `/.vol`,
- * which reaches any volume's files by device and inode number (SMD-5021). Looking up a name under a mount point makes
- * automountd act: under `/net` (the `-hosts` map) it resolves the name as a host, so a path such as
- * `/net/<data>.example/x` would carry `<data>` out by DNS. The guard runs outside the sandbox, so it refuses such a
- * path before looking it up, as written or through a link (`linkWalk`): `realOf` gives null, and `pathProblem` names
- * the reason. That is defence in depth, a best effort by name. A name can reach a mount in ways a list of names can't
- * hold: a letter APFS folds to ASCII (U+017F), a firmlink's `..`, `/.vol`'s numbers. The walk refuses those three
- * shapes too, but it can't be shown complete. And the guard can't close the leak alone, for two more reasons. Claude
- * Code checks a file tool's path before any hook runs. And any sandboxed command the guard allows, such as a `bun`
- * script that stats `/net/<data>.example`, makes automountd act, which runs outside the sandbox, so the sandbox's
- * network deny doesn't apply to it. So the fix is the runner's host: it maps no `/net` (`setup.ts verify` checks the
- * live mounts and the map file).
+ * macOS's automounter mount points, as `/etc/auto_master` names them and where the Data volume holds them, and `/.vol`
+ * (SMD-5021). Looking up a name under a mount point makes automountd act: under `/net` (the `-hosts` map) it resolves
+ * the name as a host, so a path such as `/net/<data>.example/x` would carry `<data>` out by DNS. This list is the
+ * reason a deny gives, no more: the guard's protection doesn't rest on it. `resolved` looks up nothing outside the
+ * session's root and temp directory, so a path under a mount point, as written or through a link, is refused before
+ * any lookup whether this list names it or not. Review passes 1 to 3 found four ways past a list of names (U+017F
+ * folded to `s`, a firmlink's `..`, `/.vol`'s numbers, `/.nofollow`), so the guard no longer relies on one. And the
+ * guard can't close the leak alone, for two reasons. Claude Code checks a file tool's path before any hook runs. And
+ * any sandboxed command the guard allows, such as a `bun` script that stats `/net/<data>.example`, makes automountd
+ * act, which runs outside the sandbox, so the sandbox's network deny doesn't apply to it. So the fix is the runner's
+ * host: it maps no `/net` (`setup.ts verify` checks the live mounts and the map file).
  */
 export const AUTOMOUNT_ROOTS = ["/net", "/home", "/Network", "/.vol", "/System/Volumes/Data/net", "/System/Volumes/Data/home", "/System/Volumes/Data/Network", "/System/Volumes/Data/.vol"] as const;
 
-/** Whether a plain path is an automount point (or `/.vol`) or under one, compared without case, as APFS compares ASCII names. */
+/** Whether a plain path is an automount point (or `/.vol`) or under one, compared without case: a deny's reason alone. */
 export function underAutomount(p: string): boolean {
   const lower = p.toLowerCase();
   return AUTOMOUNT_ROOTS.some((r) => {
@@ -144,10 +138,13 @@ export function underAutomount(p: string): boolean {
   });
 }
 
+/** Where a session may reach: its root and its temp directory, both real paths (`parseGuardArgs` holds them to it). */
+export type Reach = { root: string; tmp: string };
+
 /**
- * Printable ASCII alone. APFS compares names folding case and Unicode forms, so a name past ASCII can match an ASCII
- * one (`Sy<U+017F>tem` is `System`) and slip past `underAutomount`. The repo holds no path past ASCII, so the walk
- * refuses one, as written, in a link's target, or as `realpath` answers.
+ * Printable ASCII alone. APFS compares names folding case and Unicode forms, so a name past ASCII can match another,
+ * and the runner's paths are plain ASCII (`profile.ts`'s PLAIN_PATH). The walk refuses one, as written, in a link's
+ * target, or as `realpath` answers.
  */
 const PLAIN_ASCII = /^[\x20-\x7e]*$/;
 
@@ -160,47 +157,49 @@ function isLink(st: unknown): boolean {
   return (st as { isSymbolicLink: () => unknown }).isSymbolicLink() === true;
 }
 
-/**
- * What `linkWalk` found: "clear" to go on to `realpath`; "automount" for a path under an automount point or `/.vol`;
- * "unplain" for a character past printable ASCII; "parent" for a `..` that leaves a directory for another parent than
- * its name's (a firmlink's); "unresolved" for anything it can't look up or read.
- */
-export type Walk = "clear" | "automount" | "unplain" | "parent" | "unresolved";
+/** Which of the reach's two directories a path is, or is under, by its parts in the case the config gives; or null. */
+function baseOf(p: string, reach: Reach): string | null {
+  for (const b of [reach.root, reach.tmp]) if (p === b || p.startsWith(`${b}/`)) return b;
+  return null;
+}
 
 /**
- * The existing part of a plain path, walked part by part with `lstat`, each link's target followed in its place
- * (SMD-5021). Each path is checked against `underAutomount` before it is looked up, so the walk asks nothing it can
- * name as under an automount point, even through a chain of links: `realpath` would follow a link such as
- * `<root>/l -> /net/<data>.example` and make automountd act. A target is read with `readlink`: absolute, from `/`;
- * relative, from the link's real parent. A `..` is taken by name only once the file system agrees: the directory's
- * `..` and its parent by name must be one file (`ident`, device and inode). A firmlink's `..` is not
- * (`/System/Volumes/Data/Users/..` is `/`), and `realpath` follows the kernel's way through a link, so such a `..` is
- * refused ("parent"). The path and each target must be printable ASCII ("unplain"). "clear" once a part doesn't exist
- * (no part below it does) or the path ends. "unresolved" for a part that can't be looked up, a link that can't be
- * read, more than `MAX_LINKS` links, and a stand-in with no `readlink` (at a link) or no `ident` (at a `..`).
+ * What `linkWalk` found: "clear" to go on to `realpath`; "outside" for a path, as written or through a link, that leaves
+ * the session's root and temp directory; "automount" for a link whose target is under an automount point (a reason
+ * alone: it is outside too); "unplain" for a character past printable ASCII; "unresolved" for anything it can't look
+ * up or read.
  */
-export function linkWalk(p: string, fs: Fs = REAL_FS): Walk {
+export type Walk = "clear" | "outside" | "automount" | "unplain" | "unresolved";
+
+/**
+ * The existing part of a plain path, walked part by part with `lstat` from the root or the temp directory it is under,
+ * each link's target followed in its place (SMD-5021). Nothing outside the session's reach is ever looked up: a path
+ * under neither directory, as written, is "outside" at once; an absolute target that isn't the root, the temp directory
+ * or under one, and a `..` that would climb above the directory the walk is in, are "outside" before anything more is
+ * asked. So `realpath` never follows a link such as `<root>/l -> /net/<data>.example`, and no name the guard can't list
+ * (`/.nofollow/`, `/.vol/`, a firmlink's `..`) reaches the file system through it. A relative target goes on from the
+ * link's real parent. A `..` is taken by name: below the walk's directory every part is a real directory it looked up,
+ * not a link, and macOS's firmlinks, whose `..` differs, sit at the volume's top, above any session's directory. A path
+ * or a target past printable ASCII is "unplain". "clear" once a part doesn't exist (no part below it does) or the path
+ * ends. "unresolved" for a part that can't be looked up, a link that can't be read, more than `MAX_LINKS` links, and a
+ * stand-in with no `readlink` at a link.
+ */
+export function linkWalk(p: string, reach: Reach, fs: Fs = REAL_FS): Walk {
   if (!PLAIN_ASCII.test(p)) return "unplain";
-  const todo = p.split("/");
-  let at = "/";
+  let base = baseOf(p, reach);
+  if (base === null) return "outside";
+  let at = base;
+  const todo = p.slice(base.length).split("/");
   let links = 0;
   while (todo.length > 0) {
     const part = todo.shift() as string;
     if (part === "" || part === ".") continue;
     if (part === "..") {
-      if (at === "/") continue;
-      const up = at.slice(0, at.lastIndexOf("/")) || "/";
-      if (fs.ident === undefined) return "unresolved";
-      try {
-        if (fs.ident(`${at}/..`) !== fs.ident(up)) return "parent";
-      } catch {
-        return "unresolved";
-      }
-      at = up;
+      if (at === base) return "outside";
+      at = at.slice(0, at.lastIndexOf("/")) || "/";
       continue;
     }
     const next = at === "/" ? `/${part}` : `${at}/${part}`;
-    if (underAutomount(next)) return "automount";
     let st: unknown;
     try {
       st = fs.lstat(next);
@@ -220,8 +219,15 @@ export function linkWalk(p: string, fs: Fs = REAL_FS): Walk {
     }
     if (typeof target !== "string" || target === "") return "unresolved";
     if (!PLAIN_ASCII.test(target)) return "unplain";
-    if (target.startsWith("/")) at = "/";
-    todo.unshift(...target.split("/"));
+    if (target.startsWith("/")) {
+      const b = baseOf(target, reach);
+      if (b === null) return underAutomount(target) ? "automount" : "outside";
+      base = b;
+      at = b;
+      todo.unshift(...target.slice(b.length).split("/"));
+    } else {
+      todo.unshift(...target.split("/"));
+    }
   }
   return "clear";
 }
@@ -229,24 +235,28 @@ export function linkWalk(p: string, fs: Fs = REAL_FS): Walk {
 /**
  * Where a plain path really is, and what `linkWalk` found on the way: the deepest part of it that exists, through every
  * symlink, then the rest as written (a part that doesn't exist holds no link). `real` is null for a path that isn't
- * plain, for any walk but "clear", for a `realpath` answer past printable ASCII, for a part that exists but can't be
- * followed (a dangling link, or one the guard can't read), and for a path none of which exists. Once `linkWalk` finds
- * the path clear, `realpath` gives the answer, which also takes each name's case from the disk. One walk gives both,
- * so a caller's reason and its answer can't disagree. A link swapped between the walk and `realpath` is SMD-5019's
- * race, which the guard can't close; the host's map (`setup.ts verify`) is the fix there.
+ * plain, for any walk but "clear", for a `realpath` answer past printable ASCII or outside the reach, for a part that
+ * exists but can't be followed (a dangling link, or one the guard can't read), and for a path none of which exists
+ * below the root or the temp directory. Once `linkWalk` finds the path clear, `realpath` gives the answer, which also
+ * takes each name's case from the disk; it is only called on the path and its parents down to the directory it is
+ * under, which the walk found inside the reach with no link out. One walk gives both, so a caller's reason and its
+ * answer can't disagree. A link swapped between the walk and `realpath` is SMD-5019's race, which the guard can't
+ * close; the host's map (`setup.ts verify`) is the fix there.
  */
-export function resolved(p: string, fs: Fs = REAL_FS): { real: string | null; walk: Walk } {
+export function resolved(p: string, reach: Reach, fs: Fs = REAL_FS): { real: string | null; walk: Walk } {
   if (plainPath(p) === null) return { real: null, walk: "unresolved" };
-  if (underAutomount(p)) return { real: null, walk: "automount" };
-  const walk = linkWalk(p, fs);
+  const walk = linkWalk(p, reach, fs);
   if (walk !== "clear") return { real: null, walk };
+  const base = baseOf(p, reach) as string;
   let head = p;
   let rest = "";
   for (;;) {
     try {
       const real = fs.realpath(head);
-      if (!PLAIN_ASCII.test(real)) return { real: null, walk: "unplain" };
-      return { real: rest === "" ? real : `${real === "/" ? "" : real}/${rest}`, walk };
+      const full = rest === "" ? real : `${real === "/" ? "" : real}/${rest}`;
+      if (!PLAIN_ASCII.test(full)) return { real: null, walk: "unplain" };
+      if (baseOf(full, reach) === null) return { real: null, walk: "outside" };
+      return { real: full, walk };
     } catch (e) {
       if (errnoOf(e) !== "ENOENT") return { real: null, walk };
       try {
@@ -257,15 +267,15 @@ export function resolved(p: string, fs: Fs = REAL_FS): { real: string | null; wa
       }
     }
     const cut = head.lastIndexOf("/");
-    if (cut <= 0) return { real: null, walk };
+    if (head === base || cut <= 0) return { real: null, walk };
     rest = rest === "" ? head.slice(cut + 1) : `${head.slice(cut + 1)}/${rest}`;
     head = head.slice(0, cut);
   }
 }
 
 /** Where a plain path really is (`resolved`), or null. */
-export function realOf(p: string, fs: Fs = REAL_FS): string | null {
-  return resolved(p, fs).real;
+export function realOf(p: string, reach: Reach, fs: Fs = REAL_FS): string | null {
+  return resolved(p, reach, fs).real;
 }
 
 /** Whether a real path is `base` or inside it. */
@@ -366,10 +376,10 @@ export function pathProblem(given: unknown, cwd: string, mode: "read" | "write",
   const plain = joined(given, cwd);
   if (plain === null) return `a path that isn't plain (${shownText(given)}): no empty, . or .. part, and no character that doesn't show`;
   if (underAutomount(plain)) return `a path under an automount point or /.vol (${shownText(given)}), which the guard refuses before looking it up: looking one up can reach the network`;
-  const { real, walk } = resolved(plain, fs);
+  const { real, walk } = resolved(plain, cfg, fs);
   if (walk === "automount") return `a path through a link to an automount point or /.vol (${shownText(given)}), which the guard refuses before looking it up: looking one up can reach the network`;
-  if (walk === "unplain") return `a path past printable ASCII, as written, in a link it passes or where it really is (${shownText(given)}): APFS can fold such a name to an automount point's`;
-  if (walk === "parent") return `a path through a link whose .. leaves a directory for another parent than its name's, as a firmlink's does (${shownText(given)})`;
+  if (walk === "outside") return `a path outside the session's root and temp directory, as written or through a link (${shownText(given)}), which the guard refuses before looking it up`;
+  if (walk === "unplain") return `a path past printable ASCII, as written, in a link it passes or where it really is (${shownText(given)}): APFS can fold such a name to another`;
   if (real === null) return `a path that can't be resolved (${shownText(given)}): a dangling link, or one the guard can't follow`;
   if (!reachable(real, cfg)) return `a path outside the session's root and temp directory (${shownText(given)}${real === plain ? "" : `, really ${shownText(real)}`})`;
   if (mode === "write") {
@@ -406,7 +416,7 @@ export function shapeVerdict(argv: string[], cwd: string, cfg: GuardConfig, fs: 
     if (args.length !== 1) return no("cd takes exactly one directory");
     const problem = pathProblem(args[0], cwd, "read", cfg, fs, true);
     if (problem) return no(`cd to ${problem}`);
-    const real = realOf(joined(args[0], cwd) as string, fs) as string;
+    const real = realOf(joined(args[0], cwd) as string, cfg, fs) as string;
     return fs.isDir(real) ? pass("cd within the session's reach") : no("cd to something that isn't a directory");
   }
   if (cmd === "git") {
@@ -416,7 +426,7 @@ export function shapeVerdict(argv: string[], cwd: string, cfg: GuardConfig, fs: 
       if (args[1] !== "create" || args.length < 4) return no("git bundle: only `git bundle create <file in the temp directory> <revs>`");
       const file = args[2];
       const plain = joined(file, cwd);
-      const real = plain === null ? null : realOf(plain, fs);
+      const real = plain === null ? null : realOf(plain, cfg, fs);
       if (real === null || !within(real, cfg.tmp) || real === cfg.tmp) return no(`git bundle create writes only into the session's temp directory (not ${shownText(file)})`);
       return pass("git bundle create into the temp directory");
     }
@@ -447,7 +457,7 @@ export function shapeVerdict(argv: string[], cwd: string, cfg: GuardConfig, fs: 
 function scriptVerdict(file: string, cwd: string, cfg: GuardConfig, fs: Fs, how: string): { deny: boolean; why: string } {
   if (!SCRIPT.test(file)) return { deny: true, why: `${how} ${shownText(file)}: it runs a script (${SCRIPT.source}) of the root, a suite, typecheck or self-check` };
   const plain = joined(file, cwd);
-  const real = plain === null ? null : realOf(plain, fs);
+  const real = plain === null ? null : realOf(plain, cfg, fs);
   if (real === null || !within(real, cfg.root)) return { deny: true, why: `${how} runs only a script inside the root (not ${shownText(file)})` };
   return { deny: false, why: `${how} a script of the root` };
 }
@@ -467,7 +477,7 @@ export function decide(raw: unknown, cfg: GuardConfig, fs: Fs = REAL_FS): Decisi
   const unknown = Object.keys(input).filter((k) => !INPUTS[tool].includes(k));
   if (unknown.length > 0) return no(`an input the guard doesn't know for ${tool}: ${unknown.map((k) => shownText(k, 40)).join(", ")}`);
   const cwdPlain = plainPath(raw.cwd);
-  const cwd = cwdPlain === null ? null : realOf(cwdPlain, fs);
+  const cwd = cwdPlain === null ? null : realOf(cwdPlain, cfg, fs);
   if (cwd === null || !reachable(cwd, cfg)) return no("the session's working directory isn't inside its root or temp directory");
   switch (tool) {
     case "Read": {
@@ -533,8 +543,15 @@ export function parseGuardArgs(argv: string[], fs: Fs = REAL_FS): GuardConfig | 
   const cut = log.lastIndexOf("/");
   if (plainPath(log) === null || cut <= 0 || !fs.isDir(log.slice(0, cut))) return { error: `--log must be a plain path in a directory that exists (${shownText(log)})` };
   const cfg: GuardConfig = { role, root: got["--root"], tmp: got["--tmp"], log };
-  const logReal = realOf(log, fs);
-  if (logReal === null || reachable(logReal, cfg)) return { error: "the log must sit outside the session's reach, where the agent can't write it" };
+  // The log is the runner's own path, outside the reach: its directory's real path, the name as given (appendLog never
+  // follows a link at the name).
+  let logDir: string | null = null;
+  try {
+    logDir = fs.realpath(log.slice(0, cut));
+  } catch {
+    logDir = null;
+  }
+  if (logDir === null || reachable(`${logDir}/${log.slice(cut + 1)}`, cfg)) return { error: "the log must sit outside the session's reach, where the agent can't write it" };
   return cfg;
 }
 

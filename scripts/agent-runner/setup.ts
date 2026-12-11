@@ -59,7 +59,7 @@ import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, cla
 import { STATE_DIR, ensureBareRepo, gitRunner, installDir, lockBareRepo } from "./live-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { jobReport, schedule, unschedule, type Launchctl } from "./schedule.ts";
-import { PROFILE_FILES, sha256Hex } from "./profile.ts";
+import { PLAIN_PATH, PROFILE_FILES, sha256Hex } from "./profile.ts";
 
 /** The Anthropic key isn't one the runner reads (Claude Code reads it through apiKeyHelper), so it isn't in KEY_FILES; it lives beside the others. */
 const ANTHROPIC = { file: "anthropic.key", shape: /^sk-ant-[A-Za-z0-9_-]{16,}$/ } as const;
@@ -289,6 +289,17 @@ export function mountsFinding(text: string | null): { ok: boolean; text: string 
     .map((m) => said(m[2] ?? "", 60));
   if (points.length === 0) return { ok: true, text: `automount: ${MOUNT} shows no host map mounted (SMD-5021)` };
   return { ok: false, text: `automount: ${MOUNT} shows the host map mounted on ${points.join(", ")}, so a worker's file tool or command could send a name out by DNS: ${AUTOMOUNT_REMEDY} (SMD-5021)` };
+}
+
+/**
+ * The runner's own directories, judged plain (SMD-5021): letters, digits and `_ . @ + -` alone, as `profile.ts` holds
+ * a session's paths. The guard refuses any path past printable ASCII, so a session under a directory that held one
+ * could do nothing, and `profile.ts` refuses to start it; this says so before a run. Pure: given each directory by name.
+ */
+export function plainDirsFinding(dirs: Record<string, string>): { ok: boolean; text: string } {
+  const bad = Object.entries(dirs).filter(([, d]) => !PLAIN_PATH.test(d));
+  if (bad.length === 0) return { ok: true, text: `paths: ${Object.keys(dirs).join(", ")} are plain (letters, digits and _ . @ + - alone) (SMD-5021)` };
+  return { ok: false, text: `paths: ${bad.map(([name, d]) => `${name} (${said(d, 80)})`).join(", ")} ${bad.length === 1 ? "isn't" : "aren't"} plain: the guard refuses a path past printable ASCII and profile.ts one with a space or shell character, so move ${bad.length === 1 ? "it" : "them"} to a plain path (SMD-5021)` };
 }
 
 /**
@@ -1133,6 +1144,13 @@ export function selfCheck(): number {
       ok(automountFinding("/netx auto_x\n").ok && automountFinding("/Volumes/net auto_x\n").ok, "a mount point that only starts like /net, or holds net deeper, is no /net line");
     });
 
+    section("the runner's directories are plain paths (plainDirsFinding, SMD-5021)", () => {
+      ok(plainDirsFinding({ "the state directory": "/Users/someone/.local/share/open-brain/agent-runner", "the install": "/Users/someone/.local/share/open-brain/agent-runner/install" }).ok, "ASCII paths of letters, digits, dots and dashes pass");
+      const accented = plainDirsFinding({ "the state directory": `/Users/ren${String.fromCodePoint(0xe9)}/.local/share/x`, "the install": "/Users/a/b" });
+      ok(!accented.ok && accented.text.includes("the state directory") && !accented.text.includes("the install ("), "a directory past ASCII fails, naming it alone");
+      ok(!plainDirsFinding({ "the runner's directory": "/Users/a b/.config" }).ok, "a directory with a space fails");
+    });
+
     section("the live mounts: no host map mounted (mountsFinding, SMD-5021)", () => {
       const thisMac = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\ndevfs on /dev (devfs, local, nobrowse)\n/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)\nmap auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)\n";
       ok(mountsFinding(thisMac).ok, "the runner's host as measured, auto_home alone automounted, is ✓");
@@ -1224,7 +1242,8 @@ if (import.meta.main) {
     } catch {
       autoMaster = null;
     }
-    for (const finding of [mountsFinding(listed.error || listed.status !== 0 ? null : listed.stdout), automountFinding(autoMaster)]) {
+    const dirs = plainDirsFinding({ "the runner's directory": RUNNER_DIR, "the state directory": STATE_DIR, "the install": installDir() });
+    for (const finding of [mountsFinding(listed.error || listed.status !== 0 ? null : listed.stdout), automountFinding(autoMaster), dirs]) {
       console.log(`${finding.ok ? "✓" : "✗"} ${finding.text}`);
       if (!finding.ok) failed++;
     }

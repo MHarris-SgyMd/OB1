@@ -80,73 +80,50 @@ export async function selfCheck(): Promise<number> {
       await ok(() => within("/a/b", "/a") && within("/a", "/a") && !within("/ab", "/a") && !within("/a", "/a/b"), "within: the base or under it, never a sibling that shares its prefix");
       await ok(() => joined("x/y", "/r") === "/r/x/y" && joined("/abs", "/r") === "/abs" && joined("../x", "/r") === null && joined("", "/r") === null && joined(1, "/r") === null, "joined: relative to the working directory, plain, or null");
       const root = join(fixture, "paths", "root");
+      const ptmp = join(fixture, "paths", "tmp");
       const outside = join(fixture, "paths", "outside");
+      const reach = { root, tmp: ptmp };
       mkdirSync(join(root, "sub"), { recursive: true });
+      mkdirSync(ptmp, { recursive: true });
       mkdirSync(outside, { recursive: true });
       writeFileSync(join(root, "a.ts"), "x");
       writeFileSync(join(outside, "secret.txt"), "s");
       symlinkSync(outside, join(root, "link"));
-      symlinkSync(join(fixture, "paths", "nowhere"), join(root, "dangling"));
-      await ok(() => realOf(join(root, "a.ts")) === join(root, "a.ts") && realOf(join(root, "new", "deeper.ts")) === join(root, "new", "deeper.ts"), "a real path, and one whose tail doesn't exist yet");
-      await ok(() => realOf(join(root, "link", "secret.txt")) === join(outside, "secret.txt") && realOf(join(root, "link", "new.txt")) === join(outside, "new.txt"), "through a link, to where it really leads");
-      await ok(() => realOf(join(root, "dangling", "x")) === null && realOf(join(root, "dangling")) === null, "a dangling link can't be followed: null");
-      await ok(() => realOf(join(root, "a.ts", "x")) === null, "a path through a file: null");
-      await ok(() => realOf("/obr-surely-not-a-top-level-directory/x") === null, "a path none of which exists: null");
-      if (process.platform === "darwin") await ok(() => realOf(join(root, "A.TS").replace(fixture, fixture.toUpperCase())) === join(root, "a.ts"), "macOS: a path in another case resolves to the real one");
+      symlinkSync(join(root, "nowhere"), join(root, "dangling"));
+      symlinkSync(join(fixture, "paths", "nowhere"), join(root, "danglingout"));
+      symlinkSync(join(root, "sub"), join(root, "abs"));
+      symlinkSync("sub", join(root, "rel"));
+      symlinkSync("../a.ts", join(root, "sub", "upfile"));
+      symlinkSync("../outside", join(root, "climb"));
+      symlinkSync(ptmp, join(root, "totmp"));
+      symlinkSync("loop2", join(root, "loop1"));
+      symlinkSync("loop1", join(root, "loop2"));
+      await ok(() => realOf(join(root, "a.ts"), reach) === join(root, "a.ts") && realOf(join(root, "new", "deeper.ts"), reach) === join(root, "new", "deeper.ts") && realOf(root, reach) === root && realOf(join(ptmp, "out.txt"), reach) === join(ptmp, "out.txt"), "a real path in the root or the temp directory, one whose tail doesn't exist yet, and the root itself");
+      await ok(() => realOf(join(root, "abs", "x.ts"), reach) === join(root, "sub", "x.ts") && realOf(join(root, "rel", "x.ts"), reach) === join(root, "sub", "x.ts") && realOf(join(root, "sub", "upfile"), reach) === join(root, "a.ts") && realOf(join(root, "totmp", "b.bundle"), reach) === join(ptmp, "b.bundle"), "a link inside the reach, absolute, relative, with a .. below its directory, or into the temp directory, resolves");
+      await ok(() => linkWalk(join(root, "link", "secret.txt"), reach) === "outside" && realOf(join(root, "link", "secret.txt"), reach) === null && linkWalk(join(root, "climb", "secret.txt"), reach) === "outside" && linkWalk(join(root, "danglingout", "x"), reach) === "outside", "a link out of the reach, absolute or by a .. above the root, is outside: null, its target never looked up");
+      await ok(() => realOf(join(root, "dangling", "x"), reach) === null && realOf(join(root, "dangling"), reach) === null, "a dangling link can't be followed: null");
+      await ok(() => realOf(join(root, "a.ts", "x"), reach) === null, "a path through a file: null");
+      await ok(() => linkWalk(join(root, "loop1", "x"), reach) === "unresolved" && realOf(join(root, "loop1", "x"), reach) === null, "a loop of links: unresolved, null");
+      await ok(() => linkWalk("/obr-surely-not-a-top-level-directory/x", reach) === "outside" && realOf(join(outside, "secret.txt"), reach) === null, "a path outside the reach as written: outside, null");
+      if (process.platform === "darwin") await ok(() => realOf(join(root, "A.TS"), reach) === join(root, "a.ts"), "macOS: a name in the root in another case resolves to the real one");
+      await ok(() => realOf(join(root, "a.ts").replace(fixture, fixture.toUpperCase()), reach) === null && (fixture.startsWith("/private/") ? realOf(join(ptmp, "x").replace(/^\/private/, ""), reach) === null : true), "the root spelled in another case, or the temp directory by an alias (/var for /private/var), is outside: refused, fail closed");
       const fakeFs: Fs = { realpath: () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); }, lstat: () => ({}), isDir: () => false };
-      await ok(() => realOf("/a/b", fakeFs) === null, "a part the guard can't read: null");
+      await ok(() => realOf("/a/b", { root: "/a", tmp: "/t" }, fakeFs) === null, "a part the guard can't read: null");
       {
-        // SMD-5021: a path under an automount point, or /.vol, is refused before any lookup (a /net name is a DNS query).
+        // SMD-5021 review pass 3: the guard looks nothing up outside the session's reach, so no name it can't list
+        // reaches the file system. Each shape below got past a list of names in passes 1 to 3.
         const asked: string[] = [];
-        const askedFs: Fs = { realpath: (p) => { asked.push(p); return p; }, lstat: (p) => { asked.push(p); return {}; }, isDir: (p) => { asked.push(p); return true; } };
-        const mounts = ["/net/data.example/x", "/net", "/NET/data.example/x", "/home/someone/.ssh/id_ed25519", "/Network/Servers/h/x", "/System/Volumes/Data/home/x", "/system/volumes/data/net/h/x"];
-        await ok(() => mounts.every((p) => realOf(p, askedFs) === null) && asked.length === 0, "a path under an automount point (/net, /home, /Network, and their Data-volume forms, in any case) is null, and nothing is looked up");
-        await ok(() => !underAutomount("/netx/y") && !underAutomount("/homes/y") && !underAutomount("/Users/x/net/y") && realOf("/netx/y", askedFs) === "/netx/y", "a name that only starts like one (/netx, /homes) or holds one deeper is not");
-        // Review pass 2: /.vol reaches any volume's files by device and inode, a mount's among them, with no link and no odd name.
-        asked.length = 0;
-        const vols = ["/.vol/16777234/2/home/x", "/.vol", "/.VOL/1/2", "/System/Volumes/Data/.vol/1/2", "/system/volumes/data/.Vol/1"];
-        await ok(() => vols.every((p) => realOf(p, askedFs) === null && underAutomount(p)) && asked.length === 0 && !underAutomount("/.volume/x"), "a path under /.vol, or its Data-volume form, in any case, is null, and nothing is looked up; /.volume is not /.vol");
-        // Review pass 2: APFS folds U+017F (long s) to s, so Sy<U+017F>tem is System to the disk but not to underAutomount.
-        const longS = `/Sy${chr(0x17f)}tem/Volumes/Data/net/data.example/y`;
-        await ok(() => realOf(longS, askedFs) === null && realOf(`/Users/x/caf${chr(0xe9)}.ts`, askedFs) === null && asked.length === 0, "a path past printable ASCII (a long s that APFS folds to System, an accented name) is null, and nothing is looked up");
-        await ok(() => realOf("/a/b", { ...askedFs, realpath: () => `/a/${chr(0x17f)}` }) === null, "a realpath answer past printable ASCII is null");
-      }
-      {
-        // SMD-5021 review pass 1: realpath follows links, so a link to an automount point must be refused before realpath
-        // runs. Making a link doesn't look its target up, so these fixtures are safe to make; on the runner's host /net is
-        // gone in any case.
-        const ln = join(fixture, "paths", "links");
-        mkdirSync(join(ln, "inside"), { recursive: true });
-        writeFileSync(join(ln, "inside", "f.txt"), "x");
-        symlinkSync("/net/obr-probe.invalid", join(ln, "l"));
-        symlinkSync(join(ln, "b"), join(ln, "a"));
-        symlinkSync("/NET/obr-probe.invalid", join(ln, "b"));
-        symlinkSync(`${"../".repeat(ln.split("/").length - 1)}net/obr-probe.invalid`, join(ln, "up"));
-        symlinkSync(join(ln, "inside"), join(ln, "abs"));
-        symlinkSync("inside", join(ln, "rel"));
-        symlinkSync("loop2", join(ln, "loop1"));
-        symlinkSync("loop1", join(ln, "loop2"));
-        symlinkSync(`/Sy${chr(0x17f)}tem/Volumes/Data/net/obr-probe.invalid`, join(ln, "longs"));
-        symlinkSync("/.vol/16777234/2", join(ln, "vol"));
-        await ok(() => realOf(join(ln, "l", "x")) === null && linkWalk(join(ln, "l", "x")) === "automount" && realOf(join(ln, "l")) === null, "a link to /net, and a path through it: null, as a link to an automount point");
-        await ok(() => linkWalk(join(ln, "a", "x")) === "automount" && realOf(join(ln, "a", "x")) === null && linkWalk(join(ln, "up", "x")) === "automount" && realOf(join(ln, "up", "x")) === null, "a chain of links to /NET, and a relative link whose .. parts climb to /net: null");
-        await ok(() => realOf(join(ln, "abs", "f.txt")) === join(ln, "inside", "f.txt") && realOf(join(ln, "rel", "f.txt")) === join(ln, "inside", "f.txt") && realOf(join(ln, "rel", "new.txt")) === join(ln, "inside", "new.txt") && linkWalk(join(ln, "rel", "f.txt")) === "clear", "a link to an ordinary directory, absolute or relative, still resolves as before");
-        await ok(() => linkWalk(join(ln, "loop1", "x")) === "unresolved" && realOf(join(ln, "loop1", "x")) === null, "a loop of links: unresolved, null");
-        await ok(() => linkWalk(join(ln, "longs", "x")) === "unplain" && realOf(join(ln, "longs", "x")) === null && linkWalk(join(ln, "vol", "x")) === "automount" && realOf(join(ln, "vol", "x")) === null, "a link to a long-s System path, and one to /.vol: null (review pass 2)");
-        // Review pass 2, on this Mac's own firmlink: /System/Volumes/Data/Users/.. is / to the kernel, which realpath
-        // follows through a link, so a walk that took .. by name would land on a path that isn't there and say "clear".
-        // Only /System/Volumes/Data/Users and its .. are looked up; /System/Volumes/Data/net isn't there on this host.
-        const firm = "/System/Volumes/Data/Users";
-        if (process.platform === "darwin" && existsSync(firm) && REAL_FS.ident?.(`${firm}/..`) !== REAL_FS.ident?.("/System/Volumes/Data")) {
-          symlinkSync(`${firm}/../System/Volumes/Data/net/obr-probe.invalid`, join(ln, "firm"));
-          await ok(() => linkWalk(join(ln, "firm", "x")) === "parent" && realOf(join(ln, "firm", "x")) === null, "macOS: a link through a firmlink's .. (/System/Volumes/Data/Users/..) is refused as such, null");
-        }
-        // A stand-in tree that records every path asked of it. Its `ident` names each directory by its path, and a
-        // `..` by the parent the tree gives (`parents`), its name's parent otherwise.
-        const asked: string[] = [];
-        const PLAIN = /^[\x20-\x7e]*$/;
-        const parentOf = (d: string) => d.slice(0, d.lastIndexOf("/")) || "/";
-        const tree = (links: Record<string, string>, dirs: string[], opts: { readlink?: boolean; ident?: boolean; parents?: Record<string, string> } = {}): Fs => ({
+        const inReach = (p: string) => within(p, "/r") || within(p, "/t");
+        const askedFs: Fs = { realpath: (p) => { asked.push(p); return p; }, lstat: (p) => { asked.push(p); return {}; }, isDir: (p) => { asked.push(p); return true; }, readlink: (p) => { asked.push(p); return "x"; } };
+        const r = { root: "/r", tmp: "/t" };
+        const mounts = ["/net/data.example/x", "/net", "/NET/data.example/x", "/home/someone/.ssh/id_ed25519", "/Network/Servers/h/x", "/System/Volumes/Data/home/x", "/system/volumes/data/net/h/x", "/.vol/16777234/2/home/x", "/System/Volumes/Data/.vol/1/2"];
+        await ok(() => mounts.every((p) => realOf(p, r, askedFs) === null && underAutomount(p)) && asked.length === 0, "a path under an automount point or /.vol, in any case, is null, named as one, and nothing is looked up");
+        await ok(() => !underAutomount("/netx/y") && !underAutomount("/homes/y") && !underAutomount("/.volume/x") && !underAutomount("/Users/x/net/y"), "a name that only starts like one (/netx, /homes, /.volume) or holds one deeper is no automount point");
+        const bypasses = ["/.nofollow/net/secret.example/x", "/.resolve/1/2/net/x", `/Sy${chr(0x17f)}tem/Volumes/Data/net/h/x`, "/System/Volumes/Data/Users/x", "/private/r/x", "/R/x", "/rx/y"];
+        await ok(() => bypasses.every((p) => realOf(p, r, askedFs) === null) && linkWalk("/.nofollow/net/x", r, askedFs) === "outside" && linkWalk("/.resolve/1/2", r, askedFs) === "outside" && asked.length === 0, "/.nofollow/, /.resolve/, a long-s System path, a firmlinked path, an alias or another case of the root, and a sibling sharing its prefix: null, and nothing is looked up");
+        await ok(() => realOf(`/r/caf${chr(0xe9)}.ts`, r, askedFs) === null && linkWalk(`/r/caf${chr(0xe9)}.ts`, r, askedFs) === "unplain" && asked.length === 0 && realOf("/r/b", r, { ...askedFs, realpath: () => `/r/${chr(0x17f)}` }) === null, "a name in the root past printable ASCII, or a realpath answer past it, is null");
+        // A stand-in tree that records every path asked of it.
+        const tree = (links: Record<string, string>, dirs: string[], readlink = true): Fs => ({
           realpath: (p) => { asked.push(p); return p; },
           lstat: (p) => {
             asked.push(p);
@@ -155,31 +132,26 @@ export async function selfCheck(): Promise<number> {
             throw Object.assign(new Error("no such file"), { code: "ENOENT" });
           },
           isDir: (p) => { asked.push(p); return dirs.includes(p); },
-          ...(opts.readlink === false ? {} : { readlink: (p: string) => { asked.push(p); return links[p] as string; } }),
-          ...(opts.ident === false ? {} : { ident: (p: string) => {
-            asked.push(p);
-            const d = p.endsWith("/..") ? p.slice(0, -3) : null;
-            const id = d === null ? p : (opts.parents?.[d] ?? parentOf(d));
-            if (id !== "/" && !dirs.includes(id)) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
-            return id;
-          } }),
+          ...(readlink ? { readlink: (p: string) => { asked.push(p); return links[p] as string; } } : {}),
         });
-        const dirs = ["/r", "/r/sub", "/System", "/System/Volumes", "/System/Volumes/Data", "/System/Volumes/Data/Users"];
-        const fake = tree({ "/r/l": "/net/h", "/r/a": "/r/b", "/r/b": "/NET/h", "/r/up": "../net/h", "/r/sv": "/System/Volumes/Data", "/r/dot": "./../r/./l", "/r/in": "sub", "/r/vol": "/.vol/1/2", "/r/sub/v": "../../.VOL/1/2" }, dirs);
-        const refused = ["/r/l/x", "/r/l", "/r/a/x", "/r/up/x", "/r/sv/net/h/x", "/r/sv/home/u/x", "/r/dot/x", "/r/vol/x", "/r/sub/v/x", "/r/sv/.vol/1"];
-        await ok(() => refused.every((p) => realOf(p, fake) === null && linkWalk(p, fake) === "automount") && asked.length > 0 && asked.every((p) => !underAutomount(p)), "a stand-in that records each path asked: every link to an automount point or /.vol (absolute, a chain, relative with .., through /System/Volumes/Data) is null, and no path under one is asked");
-        await ok(() => realOf("/r/in/f.txt", fake) === "/r/in/f.txt" && linkWalk("/r/in/f.txt", fake) === "clear", "a stand-in link to an ordinary directory is clear");
         asked.length = 0;
-        const longLink = tree({ "/r/ls": `/Sy${chr(0x17f)}tem/Volumes/Data/net/h` }, dirs);
-        await ok(() => linkWalk("/r/ls/x", longLink) === "unplain" && realOf("/r/ls/x", longLink) === null && asked.every((p) => PLAIN.test(p)), "a stand-in link whose target is past printable ASCII (a long s): unplain, null, and nothing past ASCII is asked");
-        asked.length = 0;
-        const firmFake = tree({ "/r/fl": "/System/Volumes/Data/Users/../System/Volumes/Data/net/h" }, dirs, { parents: { "/System/Volumes/Data/Users": "/" } });
-        await ok(() => linkWalk("/r/fl/x", firmFake) === "parent" && realOf("/r/fl/x", firmFake) === null && asked.every((p) => !underAutomount(p)), "a stand-in firmlink whose .. is / and not its name's parent: refused (parent), null, nothing under an automount point asked");
-        await ok(() => linkWalk("/r/fl/x", tree({ "/r/fl": "/System/Volumes/Data/Users/../Users/x" }, dirs)) === "clear", "a .. whose parent is its name's is taken");
-        await ok(() => linkWalk("/r/in/x", tree({ "/r/in": "sub" }, dirs, { readlink: false })) === "unresolved" && realOf("/r/in/x", tree({ "/r/in": "sub" }, dirs, { readlink: false })) === null && realOf("/r/sub/x", tree({}, dirs, { readlink: false })) === "/r/sub/x", "a stand-in with no readlink fails closed at a link, and passes a path with none");
-        await ok(() => linkWalk("/r/up/x", tree({ "/r/up": "../sub" }, dirs, { ident: false })) === "unresolved" && linkWalk("/r/in/x", tree({ "/r/in": "sub" }, dirs, { ident: false })) === "clear", "a stand-in with no ident fails closed at a .., and follows a link with none");
-        const chain = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/c/${i}`, `/c/${i + 1}`]));
-        await ok(() => MAX_LINKS === 32 && linkWalk("/c/0/x", tree(chain(MAX_LINKS), ["/c", `/c/${MAX_LINKS}`])) === "clear" && linkWalk("/c/0/x", tree(chain(MAX_LINKS + 1), ["/c", `/c/${MAX_LINKS + 1}`])) === "unresolved", "a chain of 32 links (darwin's MAXSYMLINKS) is followed, one of 33 is unresolved");
+        const dirs = ["/r", "/r/sub", "/t"];
+        const fake = tree({
+          "/r/l": "/net/h", "/r/a": "/r/b", "/r/b": "/NET/h", "/r/up": "../net/h", "/r/sub/v": "../../.VOL/1/2", "/r/nf": "/.nofollow/net/h", "/r/rs": "/.resolve/1/2",
+          "/r/vol": "/.vol/1/2", "/r/ls": `/Sy${chr(0x17f)}tem/Volumes/Data/net/h`, "/r/firm": "/System/Volumes/Data/Users/../System/Volumes/Data/net/h", "/r/alias": "/private/r/sub",
+          "/r/back": "/r/../etc", "/r/in": "sub", "/r/abs": "/r/sub", "/r/tt": "/t", "/r/dot": "./sub/./../sub",
+        }, dirs);
+        const refused = ["/r/l/x", "/r/l", "/r/a/x", "/r/up/x", "/r/sub/v/x", "/r/nf/x", "/r/rs/x", "/r/vol/x", "/r/ls/x", "/r/firm/x", "/r/alias/x", "/r/back/x"];
+        await ok(() => refused.every((p) => realOf(p, r, fake) === null && linkWalk(p, r, fake) !== "clear") && asked.length > 0 && asked.every(inReach), "a stand-in that records each path asked: a link to /net, a chain to /NET, a .. above the root, /.VOL, /.nofollow/, /.resolve/, /.vol, a long-s System path, a firmlink's .., an alias of the root, and the root/.. are each refused, and nothing outside the root and temp directory is asked");
+        await ok(() => linkWalk("/r/l/x", r, fake) === "automount" && linkWalk("/r/nf/x", r, fake) === "outside" && linkWalk("/r/ls/x", r, fake) === "unplain" && linkWalk("/r/firm/x", r, fake) === "outside", "the verdict names an automount point when the target is under one, outside otherwise, and unplain past ASCII");
+        await ok(() => realOf("/r/in/f.txt", r, fake) === "/r/in/f.txt" && linkWalk("/r/in/f.txt", r, fake) === "clear" && linkWalk("/r/abs/f", r, fake) === "clear" && linkWalk("/r/tt/f", r, fake) === "clear" && linkWalk("/r/dot/f", r, fake) === "clear" && asked.every(inReach), "a stand-in link inside the reach (relative, absolute, into the temp directory, with . and .. below its directory) is clear");
+        await ok(() => linkWalk("/r/in/x", r, tree({ "/r/in": "sub" }, dirs, false)) === "unresolved" && realOf("/r/sub/x", r, tree({}, dirs, false)) === "/r/sub/x", "a stand-in with no readlink fails closed at a link, and passes a path with none");
+        const chain = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/r/${i}`, `/r/${i + 1}`]));
+        await ok(() => MAX_LINKS === 32 && linkWalk("/r/0/x", r, tree(chain(MAX_LINKS), ["/r", `/r/${MAX_LINKS}`])) === "clear" && linkWalk("/r/0/x", r, tree(chain(MAX_LINKS + 1), ["/r", `/r/${MAX_LINKS + 1}`])) === "unresolved", "a chain of 32 links (darwin's MAXSYMLINKS) is followed, one of 33 is unresolved");
+        // The same shapes as real links in the root: making a link doesn't look its target up.
+        const shapes: Record<string, string> = { l: "/net/obr-probe.invalid", nf: "/.nofollow/net/obr-probe.invalid", vol: "/.vol/16777234/2", ls: `/Sy${chr(0x17f)}tem/Volumes/Data/net/obr-probe.invalid`, firm: "/System/Volumes/Data/Users/../System/Volumes/Data/net/obr-probe.invalid" };
+        for (const [name, target] of Object.entries(shapes)) symlinkSync(target, join(root, `shape-${name}`));
+        await ok(() => Object.keys(shapes).every((name) => realOf(join(root, `shape-${name}`, "x"), reach) === null && linkWalk(join(root, `shape-${name}`, "x"), reach) !== "clear"), "real links in the root to /net, /.nofollow/, /.vol, a long-s System path and a firmlink's ..: null, their targets never looked up");
       }
     });
 
@@ -234,6 +206,13 @@ export async function selfCheck(): Promise<number> {
         const automount = (raw: unknown) => why(raw).includes("under an automount point");
         await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" })) && automount(bash("cd /net/h")) && automount(call("Read", { file_path: "/.vol/16777234/2/home/x" })), "Read, Write, Edit, Grep and cd under an automount point, and a Read under /.vol, are denied for that reason, before the path is looked up (SMD-5021)");
         await ok(() => why(call("Read", { file_path: `/Sy${chr(0x17f)}tem/Volumes/Data/net/h/x` })).includes("past printable ASCII") && why(call("Write", { file_path: join(gRoot, `caf${chr(0xe9)}.ts`), content: "x" })).includes("past printable ASCII"), "a Read of a long-s System path, and a Write of an accented name in the root, are denied as past printable ASCII (SMD-5021 review pass 2)");
+        {
+          // Review pass 3: a path outside the reach is refused with nothing outside it looked up, whatever its name.
+          const touched: string[] = [];
+          const rec: Fs = { realpath: (p) => { touched.push(p); return REAL_FS.realpath(p); }, lstat: (p) => { touched.push(p); return REAL_FS.lstat(p); }, isDir: (p) => { touched.push(p); return REAL_FS.isDir(p); }, readlink: (p) => { touched.push(p); return (REAL_FS.readlink as (q: string) => string)(p); } };
+          const outside = (raw: unknown) => decide(raw, worker, rec).why.includes("outside the session's root and temp directory");
+          await ok(() => outside(call("Read", { file_path: "/.nofollow/net/secret.example/x" })) && outside(call("Write", { file_path: "/.resolve/1/2/x", content: "x" })) && outside(bash("cd /.nofollow/net/h")) && outside(call("Read", { file_path: join(gOut, "x.ts") })) && touched.length > 0 && touched.every((p) => within(p, gRoot) || within(p, gTmp)), "a Read under /.nofollow/, a Write under /.resolve/, a cd under /.nofollow/ and a Read outside are denied as outside, and nothing outside the root and temp directory is looked up (SMD-5021 review pass 3)");
+        }
         // Review pass 1: a link in the root to /net is a way under one too; the guard follows it by readlink alone.
         symlinkSync("/net/obr-probe.invalid", join(gRoot, "netlink"));
         try {
