@@ -1027,6 +1027,21 @@ export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRel
  * waiting state is absent from those claims when it could not be read (null when it was), as ClaimPage says.
  */
 export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null };
+/**
+ * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
+ * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.
+ */
+export type NeighbourClaim = { holder: string; piece: string | null; label: string | null; state: "live" | "lapsed"; expiresAt: string; waiting: ClaimWaiting | null };
+/**
+ * A claimed ticket near an agenda row (SMD-4517 PR 2), as claimedNeighbours finds it: `key` stands to the row's ticket
+ * as `relation` says at one hop; at two, `via` is the settled ticket between, `relation` how `key` stands to it and
+ * `via.relation` how it stands to the row's ticket. `claims`, the unreleased claims `key` holds.
+ */
+export type AgendaNeighbour = {
+  key: string; relation: NeighbourRelation; via: { key: string; relation: NeighbourRelation } | null; claims: NeighbourClaim[];
+  /** How many of its claims a reply's budget left out (plan_context's board), present only then. */
+  claimsMore?: number;
+};
 
 /** A path row of claimedNeighbours' read → ClaimedNeighbour, or null for a key or a relation the read does not make. */
 export function normaliseClaimedNeighbour(r: Record<string, unknown>): ClaimedNeighbour | null {
@@ -2331,6 +2346,12 @@ export type AgendaItem = {
   unreviewed: UnreviewedMark;
   /** The items among its marks, its own and its sources', past the read's reach, not checked (review pass 3), present when any. */
   unreviewedUnchecked?: { kind: string; key: string }[];
+  /**
+   * The claimed tickets near it (SMD-4517 PR 2), a note that never moves its place: the core reads it beside the
+   * agenda (core/reads.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not answer
+   * (out of time, or failed); absent from the store's own answer, and from a board ticket past the reply's first few.
+   */
+  claimedNeighbours?: AgendaNeighbour[] | null;
 };
 /** An agenda (migrations 123 and 124): the first `limit` items, how many passed the filters, how many carry no priority, what was left out and why, board-sync's last heartbeat, and the live claims the brain records. */
 export type AgendaResult = {

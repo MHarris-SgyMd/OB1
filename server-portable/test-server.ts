@@ -9679,6 +9679,8 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     let sawFindings: () => void = () => {};
     const seen = new Promise<void>((r) => { sawFindings = r; });
     return {
+      // SMD-4517 PR 2: no claimed neighbour, so the agenda's rows note none.
+      claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
       // The priority read waits (a little) for the findings read to have started: beside it, it has; after it, it cannot.
       effectivePriority: async (items: { kind: string; key: string }[]) => {
         events.push("priorities asked");
@@ -9880,6 +9882,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     const wideCtx = { store: async () => ({
       agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }),
       staleUnreviewedOn: async (items: { kind: string; key: string }[]) => { wideAsks.push(items); return []; },
+      claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
     }) };
     const wide = await boardOf(wideCtx as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
     const wideTickets = wide.board.available ? wide.board.tickets : [];
@@ -9905,6 +9908,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   const boardAsks: { items: { kind: string; key: string }[]; opts: unknown }[] = [];
   const boardCtx = (findings: Record<string, ReturnType<typeof mark>>, fail?: Error) => ({ store: async () => ({
     agenda: async () => ({ ...structuredClone(agendaAnswer), keyed: { others: [], waiting: [], missing: [] } }),
+    claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
     staleUnreviewedOn: async (items: { kind: string; key: string }[], opts?: unknown) => {
       boardAsks.push({ items, opts: opts ?? null });
       if (fail) throw fail;
@@ -9933,7 +9937,10 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
       && text(planReply).includes(`1. ticket SMD-5 ("Todo") "SMD-5" — 4: urgent (4) [low (1) by "codex", stated 75 days ago, unreviewed]`) && text(planReply).split("Unreviewed: sleep's priority review").length === 2
       && JSON.stringify(planTickets[0].unreviewed) === JSON.stringify({ findingId: FID, statedAt: daysBefore(75), days: 75, level: 1, windowDays: 60 }) && !("unreviewed" in planTickets[1]),
     `plan_context's board marks its tickets in the agenda's order, a ticket the knowledge's marks hold not asked again, the read's statement timeout what is left of the deadline; the line names the statement, the value the finding and only a mark present (${firstAsk[0]?.items.map((i) => i.key)} ${JSON.stringify(firstAsk[0]?.opts)} ${text(planReply).match(/1\. ticket SMD-5.*/)?.[0]})`);
-  assert(lateAsks.length === 0 && lateTickets.every((x) => x.unreviewed === null) && gapOf(late) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"}]' && gapOf(cancelled) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"}]' && late.gaps.length === 0
+  // SMD-4517 PR 2: no time left for the claimed neighbours either: their note says so too, each ticket's null.
+  assert(lateAsks.length === 0 && lateTickets.every((x) => x.unreviewed === null && x.claimedNeighbours === null)
+      && gapOf(late) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"},{"note":"neighbours_not_read","section":"board","reason":"deadline"}]'
+      && text(lateReply).includes("\nClaimed neighbours were not read (out of the read's time): no row says whether a ticket near it is under a claim.\n") && gapOf(cancelled) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"}]' && late.gaps.length === 0
       && text(lateReply).includes("\nWhether the board's priorities are unreviewed was not read (out of the read's time), so a ticket not marked unreviewed may still be.\n") && !text(lateReply).includes("could not be read (for instance")
       && text(lateReply).includes("\n## Gaps\n- None found.") && JSON.stringify((lateReply.structuredContent as { notes?: unknown }).notes) === gapOf(late),
     `the deadline spent on the agenda: the board's marks not read, none asked, a note (in notes, not the gaps) saying so in the board's section and the value, never the grant's hint; a statement cut at the deadline alike (${gapOf(late)} ${gapOf(cancelled)} ${lateAsks.length})`);
@@ -10545,7 +10552,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       knowledge: { ...raw.knowledge, hits: many(20, (i) => ({ ...hits[i % 8], id: id(i), content: long(60_000, `huge-${i}`), claimed: many(12, claim), claimedMore: 0,
         metadata: { ...hits[0].metadata, topics: many(30, (j) => long(80, `t${j}`)), people: many(30, (j) => long(80, `p${j}`)), action_items: many(20, (j) => long(200, `a${j}`)) } })) },
       board: { ...raw.board, tickets: many(100, (i) => ({ ...ticket(i), blockers: many(12, (j) => long(80, `B-${j}`)), claimed: many(3, (j) => ({ holder: long(200, `h${j}`), piece: null, label: null, at: "2027-01-01T00:00:00.000Z" })),
-                                                        lapsedClaim: many(3, (j) => ({ holder: long(200, `l${j}`), piece: null, label: null, at: "2026-01-01T00:00:00.000Z" })) })), others: many(400, settled), waiting: many(100, (i) => ({ key: `SMD-${5000 + i}`, title: long(200, "w"), status: "Todo", statusType: "unstarted", notBefore: "2027-04-01T00:00:00.000Z" })) },
+                                                        lapsedClaim: many(3, (j) => ({ holder: long(200, `l${j}`), piece: null, label: null, at: "2026-01-01T00:00:00.000Z" })),
+                                                        // SMD-4517 PR 2: five claimed neighbours, each two links away with three claims of the longest words.
+                                                        claimedNeighbours: many(5, (j) => ({ key: `SMD-${70000 + j}`, relation: "blocked_by", via: { key: `SMD-${71000 + j}`, relation: "original" },
+                                                          claims: many(3, (k) => ({ holder: long(200, `n${k}`), piece: long(100, `p${k}`), label: long(500, "l"), state: "live", expiresAt: "2027-01-01T00:00:00.000Z",
+                                                            waiting: { state: "maintainer", source: "stamp", since: null, by: null, byKind: null, note: null, behind: null, under: null } })) })) })), others: many(400, settled), waiting: many(100, (i) => ({ key: `SMD-${5000 + i}`, title: long(200, "w"), status: "Todo", statusType: "unstarted", notBefore: "2027-04-01T00:00:00.000Z" })) },
       gaps: [{ gap: "tickets_missing", keys: many(300, (i) => `SMD-${6000 + i}`) }] } as never);
     const hr = say.renderPlanContext({ ok: true, value: huge } as never);
     const hg = huge.gaps.find((x) => x.gap === "trimmed") as { tickets: number; unlisted: number; labels: number; boardLabels: number } | undefined;
@@ -10554,10 +10565,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     // open ticket 9 blockers and 2 + 2 holders, each line saying how many, the value counting them all, identities whole.
     const ht = huge.board.available ? huge.board.tickets[0] : null;
     const hsc = JSON.stringify(hr.structuredContent);
-    assert(size(hr) < 60_000 && ht?.blockers.length === 3 && ht.blockers[0] === long(80, "B-0") && ht.claimed.length === 1 && ht.lapsedClaim.length === 1
-        && huge.board.available && JSON.stringify(huge.board.ticketMore?.["SMD-3000"]) === '{"blockers":9,"claimed":2,"lapsedClaim":2}'
-        && /blocked by "B-0[^\n]* and 9 more\]/.test(text(hr)) && /claimed by "h0[^"]*" and 2 more;/.test(text(hr)) && /"key":"SMD-3000","statusType":"backlog","effective":2,"blockers":12,/.test(hsc)
-        && hg?.boardLabels === 15 * (9 + 2 + 2) && hg?.tickets === 85 && hg?.unlisted === 360 + 90 + 280 && hg?.labels === 20 * (10 + 3 + 2 + 27 + 27 + 18) && hm?.keys.length === 20 && hm?.more === 280
+    // SMD-4517 PR 2: a claimed neighbour on every shown line took it from about 55,500 to 61,500; the ceiling moved with it.
+    assert(size(hr) < 65_000 && ht?.blockers.length === 3 && ht.blockers[0] === long(80, "B-0") && ht.claimed.length === 1 && ht.lapsedClaim.length === 1
+        && huge.board.available && JSON.stringify(huge.board.ticketMore?.["SMD-3000"]) === '{"blockers":9,"claimed":2,"lapsedClaim":2,"neighbours":4}' && huge.board.tickets[0].claimedNeighbours?.[0].claimsMore === 2
+        && /blocked by "B-0[^\n]* and 9 more; claimed neighbours: SMD-70000, which is blocked by SMD-71000 \(settled\), which is the original this ticket duplicates, claimed by "n0[^"]*" \(piece "p0[^"]*"\) until 2027-01-01T00:00:00\.000Z, waiting on the maintainer and 2 more claims; and 4 more: check before starting\]/.test(text(hr)) && /claimed by "h0[^"]*" and 2 more;/.test(text(hr)) && /"key":"SMD-3000","statusType":"backlog","effective":2,"blockers":12,/.test(hsc)
+        && hg?.boardLabels === 15 * (9 + 2 + 2 + 4 + 2) && hg?.tickets === 85 && hg?.unlisted === 360 + 90 + 280 && hg?.labels === 20 * (10 + 3 + 2 + 27 + 27 + 18) && hm?.keys.length === 20 && hm?.more === 280
         && /- and 85 more open, in agenda order: SMD-3015, SMD-3016/.test(text(hr)) && /Not ranked \(400\):/.test(text(hr)) && /- and 360 more, not listed\./.test(text(hr))
         && /Named but not in the brain: SMD-6000, .* and 280 more\./.test(text(hr)),
       `the worst the reach allows is bounded (${size(hr)} characters): open tickets past 15 by key, the other lists past their first few counted (${JSON.stringify(hg)})`);
@@ -10637,6 +10649,148 @@ console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517
   const tieA = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks")]);
   const tieB = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to")]);
   assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
+}
+
+console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's board (SMD-4517 PR 2): one read for the listed tickets, grouped by row, its claims live or lapsed, a guard for a neighbour with none; under the agenda's ceiling, or what is left of plan_context's deadline; out of time or failed, every row's note null and said once; the order the agenda's, with the note or without; the words, the waiting state, the budget's cut");
+{
+  const { neighboursOf, withNeighbours, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
+  const { agenda: agendaRead } = await import("./core/agenda.ts");
+  const { boardOf, budgetPlan, TICKET_LABELS, BOARD_SHOWN } = await import("./core/plan.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const UNTIL = "2026-12-12T00:00:00.000Z";
+  const waits = { state: "maintainer", source: "stamp", since: null, by: null, byKind: null, note: null, behind: null, under: null };
+  const claim = (issue: string, state = "live", over: Record<string, unknown> = {}) => ({ id: `00000000-0000-4000-8000-${String(issue.length).padStart(12, "0")}`, issue, piece: null, holder: "claude-code", holderAgentId: null, holderKind: "agent",
+    label: "claude-code@mac a branch", claimedAt: "2026-12-11T00:00:00.000Z", renewedAt: null, expiresAt: UNTIL, releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, renewals: 0, state, waiting: null, ...over });
+  const one = (of: string, key: string, relation: string) => ({ of, key, relation, via: null });
+  const two = (of: string, key: string, relation: string, via: string, viaRelation: string) => ({ of, key, relation, via: { key: via, relation: viaRelation } });
+  // SMD-1: the measured case at two links, and one blocked by it whose claim lapsed. SMD-5: the original it duplicates,
+  // claimed in three pieces, one waiting on the maintainer; and a child the read gave no claim for (the guard drops it).
+  const answer = {
+    neighbours: [two("SMD-1", "SMD-3", "relates_to", "SMD-2", "relates_to"), one("SMD-1", "SMD-4", "blocked_by"), one("SMD-5", "SMD-6", "original"), one("SMD-5", "SMD-7", "child")],
+    claims: [claim("SMD-3"), claim("SMD-4", "lapsed"), claim("SMD-6", "live", { piece: "PR 2", waiting: waits }), claim("SMD-6", "live", { piece: "PR 3" }), claim("SMD-6", "live", { piece: "PR 4" })],
+    waitingUnread: null as string | null,
+  };
+  const asks: { keys: string[]; opts: unknown }[] = [];
+  const nStore = (a: typeof answer | Error) => ({
+    claimedNeighbours: async (keys: string[], opts?: unknown) => { asks.push({ keys, opts: opts ?? null }); if (a instanceof Error) throw a; return structuredClone(a); },
+  });
+  const said = (ns: readonly { key: string; relation: string; via: { key: string } | null; claims: { state: string; piece: string | null }[] }[] | null | undefined) =>
+    ns === null ? "null" : ns === undefined ? "absent" : ns.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => `${c.state}${c.piece ? ` ${c.piece}` : ""}`).join(",")}]`).join(" ");
+
+  // The read: the distinct keys asked once, under the deadline given; each neighbour under the row it is near, with its claims.
+  const read = await neighboursOf(nStore(answer) as never, ["SMD-1", "SMD-5", "SMD-1", "SMD-9"], { timeoutMs: 500 });
+  const readAsk = asks.splice(0);
+  assert(readAsk.length === 1 && JSON.stringify(readAsk[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: 500 } }) && read.failed === null && read.waitingUnread === null
+      && said(read.by.get("SMD-1")) === "SMD-3:relates_to@SMD-2[live] SMD-4:blocked_by[lapsed]" && said(read.by.get("SMD-5")) === "SMD-6:original[live PR 2,live PR 3,live PR 4]" && !read.by.has("SMD-9")
+      && read.by.get("SMD-5")?.[0].claims[0].waiting?.state === "maintainer" && read.by.get("SMD-1")?.[0].claims[0].expiresAt === UNTIL && !JSON.stringify([...read.by.values()]).includes("\"id\""),
+    `one read of the distinct keys under the deadline; each claimed neighbour under its row, its claims live or lapsed, their pieces and waiting state, a neighbour with no claim dropped, no claim id (${said(read.by.get("SMD-1"))} | ${said(read.by.get("SMD-5"))})`);
+  // No keys, nothing asked; no time left, nothing asked and said as the deadline; a cancelled statement the same; any
+  // other failure, and a 57014 with no deadline of ours, failed and logged once each.
+  const logged: string[] = [], realError = console.error;
+  console.error = (...x: unknown[]) => { logged.push(x.join(" ")); };
+  let none, late, cut, broken, unbounded;
+  try {
+    none = await neighboursOf(nStore(answer) as never, []);
+    late = await neighboursOf(nStore(answer) as never, ["SMD-1"], { timeoutMs: 0 });
+    cut = await neighboursOf(nStore(Object.assign(new Error("canceling statement due to statement timeout"), { errno: "57014" })) as never, ["SMD-1"], { timeoutMs: 500 });
+    broken = await neighboursOf(nStore(Object.assign(new Error("permission denied for table work_claims"), { errno: "42501" })) as never, ["SMD-1"], { timeoutMs: 500 });
+    unbounded = await neighboursOf(nStore(Object.assign(new Error("canceling statement due to statement timeout"), { errno: "57014" })) as never, ["SMD-1"]);
+  } finally { console.error = realError; }
+  const shortAsks = asks.splice(0);
+  assert(none.failed === null && none.by.size === 0 && late.failed === "deadline" && cut.failed === "deadline" && broken.failed === "failed" && unbounded.failed === "failed" && shortAsks.length === 3
+      && logged.length === 2 && logged[0].startsWith("neighbours: the claimed neighbours read failed (42501): permission denied") && logged[1].startsWith("neighbours: the claimed neighbours read failed (57014)"),
+    `no keys asks nothing; no time left asks nothing and is the deadline; a cancelled statement the deadline, unlogged; any other failure, or a cancel no deadline of ours made, failed and logged (${shortAsks.length} asked; ${logged.map((l) => l.slice(0, 60)).join(" | ")})`);
+  const rows = [{ kind: "ticket", key: "SMD-1" }, { kind: "item", key: "an item" }, { kind: "ticket", key: "SMD-9" }];
+  assert(JSON.stringify(withNeighbours(rows, read).map((r) => said(r.claimedNeighbours))) === JSON.stringify(["SMD-3:relates_to@SMD-2[live] SMD-4:blocked_by[lapsed]", "", ""])
+      && withNeighbours(rows, broken).every((r) => r.claimedNeighbours === null),
+    "a ticket's note from the read, an open item's and a ticket with none empty; a read that did not answer leaves every row's null");
+
+  // The agenda: tickets alone asked, under the agenda's ceiling; the list, its ranks and order the store's, with the
+  // note or without; the note on its row in words, a lapsed claim said as lapsed.
+  const term = (t: string, value: number, detail: Record<string, unknown> = {}) => ({ term: t, value, detail });
+  const item = (key: string, rank: number, effective: number, kind = "ticket") => ({ rank, kind, key, source: kind === "ticket" ? "linear" : "items", title: key, project: null, status: "Todo", statusType: "unstarted", owner: null,
+    effective, level: effective, inheritedFrom: null, fromItem: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0, gates: null, scoreRank: null, movedBy: [],
+    terms: [term("level", effective, { level: effective })], winner: null, claimed: [], lapsedClaim: [], blockers: [], unreviewed: null });
+  const ITEM = "66666666-6666-4666-8666-666666666666";
+  const agendaAnswer = { items: [item("SMD-1", 1, 4), item("SMD-5", 2, 3), item(ITEM, 3, 3, "item"), item("SMD-9", 4, 2)], total: 4, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 },
+    boardSync: null, claimsRead: true, claimsLive: 5, keyed: null, order: "priority", blockedAbove: null, now: "2026-12-11T12:00:00.000Z" };
+  const ctxWith = (a: typeof answer | Error) => ({ store: async () => ({ ...nStore(a), agenda: async () => structuredClone(agendaAnswer), staleUnreviewedOn: async () => [] }), logAgenda: async () => {} });
+  const P = { name: "k", scope: "read", agentId: undefined } as never;
+  const I = { limit: 20, include_blocked: false, include_claimed: false, include_proposed: false, include_started: false } as never;
+  const ag = await agendaRead(ctxWith(answer) as never, P, I);
+  const agAsks = asks.splice(0);
+  console.error = () => {};
+  let agFailed;
+  try { agFailed = await agendaRead(ctxWith(Object.assign(new Error("boom"), { errno: "XX000" })) as never, P, I); } finally { console.error = realError; }
+  asks.splice(0);
+  const order = (o: typeof ag) => (o.ok ? o.value.items.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ") : "refused");
+  const agItems = ag.ok ? ag.value.items : [];
+  assert(agAsks.length === 1 && JSON.stringify(agAsks[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } })
+      && order(ag) === `1:SMD-1:4 2:SMD-5:3 3:${ITEM}:3 4:SMD-9:2` && agFailed?.ok && order(agFailed) === order(ag)
+      && said(agItems[0]?.claimedNeighbours) === "SMD-3:relates_to@SMD-2[live] SMD-4:blocked_by[lapsed]" && said(agItems[2]?.claimedNeighbours) === "" && said(agItems[3]?.claimedNeighbours) === ""
+      && ag.ok && ag.value.neighboursUnread === null && agFailed.value.neighboursUnread === "failed" && agFailed.value.items.every((i) => i.claimedNeighbours === null),
+    `the agenda asks the read for its tickets alone under its ceiling; the list, ranks and order are the store's with the note or without; a failed read every row's note null and said why (${order(ag)} | ${JSON.stringify(agAsks[0]?.opts)})`);
+  const agText = ag.ok ? text(say.renderAgenda(ag)) : "";
+  const agFailedText = agFailed?.ok ? text(say.renderAgenda(agFailed)) : "";
+  assert(agText.includes(`1. ticket SMD-1 ("Todo") "SMD-1" — 4: urgent (4) [claimed neighbours: SMD-3, which relates to SMD-2 (settled), which relates to this ticket, claimed by "claude-code" until ${UNTIL}; SMD-4, which is blocked by this ticket, a lapsed claim by "claude-code", never released: check before starting, a lapsed claim may be work paused elsewhere]`)
+      && agText.includes(`2. ticket SMD-5 ("Todo") "SMD-5" — 3: high (3) [claimed neighbour: SMD-6, which is the original this ticket duplicates, claimed by "claude-code" (piece "PR 2") until ${UNTIL}, waiting on the maintainer and claimed by "claude-code" (piece "PR 3") until ${UNTIL} and 1 more claim: check before starting]`)
+      && /\n4\. ticket SMD-9 \("Todo"\) "SMD-9" — 2: medium \(2\)\n/.test(agText) && !agText.includes("Claimed neighbours were not read") && !agText.includes("waiting states could not be read")
+      && agFailedText.split("Claimed neighbours were not read (the read failed; the server's log says why): no row says whether a ticket near it is under a claim.").length === 2 && !agFailedText.includes("claimed neighbour"),
+    `a row's claimed neighbours in words: how each stands to it, at two links through the settled ticket, its claims live until their lease ends or lapsed, a piece and a waiting state, the claims past two counted; a row with none says nothing; a failed read said once (${agText.match(/1\. .*/)?.[0]?.slice(0, 160)})`);
+  // The claims' waiting state not read: said once beside a note, never without one.
+  const unreadWaiting = await agendaRead(ctxWith({ ...answer, waitingUnread: "before_158" }) as never, P, I);
+  const unreadNone = await agendaRead(ctxWith({ neighbours: [], claims: [], waitingUnread: "ungranted" }) as never, P, I);
+  asks.splice(0);
+  const uwText = unreadWaiting.ok ? text(say.renderAgenda(unreadWaiting)) : "", unText = unreadNone.ok ? text(say.renderAgenda(unreadNone)) : "";
+  assert(unreadWaiting.ok && unreadWaiting.value.neighboursWaitingUnread === "before_158"
+      && uwText.split("The claimed neighbours' waiting states could not be read (this brain predates migration 158): a claim waiting on the maintainer is said as any live claim.").length === 2
+      && unreadNone.ok && unreadNone.value.neighboursWaitingUnread === "ungranted" && !unText.includes("waiting states could not be read"),
+    "the claims' waiting state not read is said beside a note, which brain lacks what; with no note, nothing is said");
+  // Past the first NEIGHBOURS_SAID neighbours, counted.
+  const five = { neighbours: Array.from({ length: 5 }, (_, n) => one("SMD-1", `SMD-${20 + n}`, "relates_to")), claims: Array.from({ length: 5 }, (_, n) => claim(`SMD-${20 + n}`)), waitingUnread: null };
+  const many = await agendaRead(ctxWith(five) as never, P, I);
+  asks.splice(0);
+  const manyText = many.ok ? text(say.renderAgenda(many)) : "";
+  assert(/\[claimed neighbours: SMD-20, [^\]]*; SMD-22, [^\]]*; and 2 more: check before starting\]/.test(manyText) && !manyText.includes("SMD-23,") && many.ok && many.value.items[0].claimedNeighbours?.length === 5,
+    `a row's neighbours past the first three are counted, the value keeping them all (${manyText.match(/1\. .*/)?.[0]?.slice(-120)})`);
+
+  // plan_context's board: the shown tickets alone asked, in what is left of the deadline; the budget's cut counted; the
+  // compact value a count; out of time a note.
+  const twenty = Array.from({ length: 20 }, (_, n) => item(`SMD-${100 + n}`, n + 1, 3));
+  const boardStore = (a: typeof answer) => ({ store: async () => ({ ...nStore(a), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }), staleUnreviewedOn: async () => [] }) });
+  const near = { neighbours: Array.from({ length: 3 }, (_, n) => one("SMD-100", `SMD-${30 + n}`, "relates_to")), claims: Array.from({ length: 3 }, (_, n) => claim(`SMD-${30 + n}`)), waitingUnread: "ungranted" };
+  let t = 0;
+  const board = await boardOf(boardStore(near) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => (t += 1000));
+  const boardAsks = asks.splice(0);
+  const tickets = board.board.available ? board.board.tickets : [];
+  assert(boardAsks.length === 1 && JSON.stringify(boardAsks[0].keys) === JSON.stringify(twenty.slice(0, BOARD_SHOWN).map((x) => x.key)) && (boardAsks[0].opts as { timeoutMs?: number }).timeoutMs === 4000
+      && tickets[0]?.claimedNeighbours?.length === 3 && tickets.slice(1, BOARD_SHOWN).every((x) => x.claimedNeighbours?.length === 0) && tickets.slice(BOARD_SHOWN).every((x) => !("claimedNeighbours" in x))
+      && JSON.stringify(board.notes) === '[{"note":"neighbour_waiting_not_read","section":"board","reason":"ungranted"}]',
+    `plan_context's board asks for the ${BOARD_SHOWN} tickets it shows, under what is left of the deadline; those past them carry no note; a waiting state not read beside a note, a note (${JSON.stringify(board.notes)})`);
+  // A waiting state not read with no claimed neighbour on the board: nothing to say, so no note.
+  t = 0;
+  const quiet = await boardOf(boardStore({ neighbours: [], claims: [], waitingUnread: "before_158" }) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => (t += 1000));
+  asks.splice(0);
+  assert(JSON.stringify(quiet.notes) === "[]", `a waiting state not read beside no claimed neighbour is no note (${JSON.stringify(quiet.notes)})`);
+  const planValue = { request: "r", knowledge: { preferCurrent: true, hits: [] }, board: board.board, specs: { available: false, reason: "r", waitsOn: [] }, procedures: { available: false, reason: "r", waitsOn: [] },
+    tools: { scope: "read", core: [], plugins: [], elsewhere: "unknown" }, gaps: board.gaps, notes: board.notes, deadlineMs: 10000 };
+  const budgeted = budgetPlan(planValue as never);
+  const reply = say.renderPlanContext({ ok: true, value: budgeted } as never);
+  const compact = (reply.structuredContent as { board: { tickets: Record<string, unknown>[] } }).board.tickets;
+  const trimmed = budgeted.gaps.find((g) => g.gap === "trimmed") as { boardLabels: number } | undefined;
+  assert(TICKET_LABELS.neighbours === 1 && budgeted.board.available && budgeted.board.tickets[0].claimedNeighbours?.length === 1 && budgeted.board.ticketMore?.["SMD-100"]?.neighbours === 2 && trimmed?.boardLabels === 2
+      && compact.length === BOARD_SHOWN && compact[0].claimedNeighbours === 3 && compact[1].claimedNeighbours === 0
+      && /\[claimed neighbours: SMD-30, which relates to this ticket, claimed by "claude-code" until [^;\]]*; and 2 more: check before starting\]/.test(text(reply))
+      && text(reply).split("The claimed neighbours' waiting states could not be read (the server's database role may not read work_claim_waits)").length === 2,
+    `the budget keeps a board line's first ${TICKET_LABELS.neighbours} claimed neighbours and counts the rest, the line saying how many, the compact value counting them all (${JSON.stringify(compact[0])})`);
+  t = 0;
+  const lateBoard = await boardOf(boardStore(near) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 1000, new Map(), () => (t += 1000));
+  const lateAsks = asks.splice(0);
+  const lateTickets = lateBoard.board.available ? lateBoard.board.tickets : [];
+  assert(lateAsks.length === 0 && lateTickets.slice(0, BOARD_SHOWN).every((x) => x.claimedNeighbours === null) && lateBoard.notes.some((n) => n.note === "neighbours_not_read" && n.reason === "deadline")
+      && !lateBoard.notes.some((n) => n.note === "neighbour_waiting_not_read"),
+    `with the deadline spent on the agenda the board asks nothing: each shown ticket's note null, and a note saying so (${JSON.stringify(lateBoard.notes)})`);
 }
 
 report();
