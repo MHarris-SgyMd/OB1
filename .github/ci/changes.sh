@@ -80,6 +80,7 @@ scripts/check-consistency.ts	data-layer replay-gate:list
 .github/ci/full-stack-up.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/auth-settings.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/held-cases.sh	deploy-stack
+.github/ci/legs.sh	portable-server db-schema data-layer
 .github/ci/changes.sh
 .github/ci/test-counts-page.ts	replay-gate:list
 .github/workflows/release.yml
@@ -656,6 +657,7 @@ self_check() {
   CHARGED='data-layer replay-gate:list' check partial pull_request scripts/check-consistency.ts
   CHARGED=replay-gate check partial pull_request db/ci-parity.sh
   CHARGED='deploy-stack deploy-stack-auth deploy-stack-brains deploy-stack-observability' check partial pull_request .github/ci/full-stack-up.sh
+  CHARGED='data-layer db-schema portable-server' check partial pull_request .github/ci/legs.sh
   CHARGED='db-schema:list deploy-stack portable-server' check partial pull_request changes/smd-1.md .github/ci/typecheck.sh docs/a.md
   CHARGED='db-schema:list deploy-stack' check partial pull_request changes/smd-1.md .github/workflows/brain-checks.yml
   check true pull_request changes/smd-1.md server-portable/api.ts
