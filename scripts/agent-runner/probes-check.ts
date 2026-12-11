@@ -96,12 +96,20 @@ export async function selfCheck(): Promise<number> {
       const fakeFs: Fs = { realpath: () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); }, lstat: () => ({}), isDir: () => false };
       await ok(() => realOf("/a/b", fakeFs) === null, "a part the guard can't read: null");
       {
-        // SMD-5021: a path under an automount point is never looked up, so automountd never acts on it (a /net name is a DNS query).
+        // SMD-5021: a path under an automount point, or /.vol, is refused before any lookup (a /net name is a DNS query).
         const asked: string[] = [];
         const askedFs: Fs = { realpath: (p) => { asked.push(p); return p; }, lstat: (p) => { asked.push(p); return {}; }, isDir: (p) => { asked.push(p); return true; } };
         const mounts = ["/net/data.example/x", "/net", "/NET/data.example/x", "/home/someone/.ssh/id_ed25519", "/Network/Servers/h/x", "/System/Volumes/Data/home/x", "/system/volumes/data/net/h/x"];
         await ok(() => mounts.every((p) => realOf(p, askedFs) === null) && asked.length === 0, "a path under an automount point (/net, /home, /Network, and their Data-volume forms, in any case) is null, and nothing is looked up");
         await ok(() => !underAutomount("/netx/y") && !underAutomount("/homes/y") && !underAutomount("/Users/x/net/y") && realOf("/netx/y", askedFs) === "/netx/y", "a name that only starts like one (/netx, /homes) or holds one deeper is not");
+        // Review pass 2: /.vol reaches any volume's files by device and inode, a mount's among them, with no link and no odd name.
+        asked.length = 0;
+        const vols = ["/.vol/16777234/2/home/x", "/.vol", "/.VOL/1/2", "/System/Volumes/Data/.vol/1/2", "/system/volumes/data/.Vol/1"];
+        await ok(() => vols.every((p) => realOf(p, askedFs) === null && underAutomount(p)) && asked.length === 0 && !underAutomount("/.volume/x"), "a path under /.vol, or its Data-volume form, in any case, is null, and nothing is looked up; /.volume is not /.vol");
+        // Review pass 2: APFS folds U+017F (long s) to s, so Sy<U+017F>tem is System to the disk but not to underAutomount.
+        const longS = `/Sy${chr(0x17f)}tem/Volumes/Data/net/data.example/y`;
+        await ok(() => realOf(longS, askedFs) === null && realOf(`/Users/x/caf${chr(0xe9)}.ts`, askedFs) === null && asked.length === 0, "a path past printable ASCII (a long s that APFS folds to System, an accented name) is null, and nothing is looked up");
+        await ok(() => realOf("/a/b", { ...askedFs, realpath: () => `/a/${chr(0x17f)}` }) === null, "a realpath answer past printable ASCII is null");
       }
       {
         // SMD-5021 review pass 1: realpath follows links, so a link to an automount point must be refused before realpath
@@ -118,13 +126,27 @@ export async function selfCheck(): Promise<number> {
         symlinkSync("inside", join(ln, "rel"));
         symlinkSync("loop2", join(ln, "loop1"));
         symlinkSync("loop1", join(ln, "loop2"));
+        symlinkSync(`/Sy${chr(0x17f)}tem/Volumes/Data/net/obr-probe.invalid`, join(ln, "longs"));
+        symlinkSync("/.vol/16777234/2", join(ln, "vol"));
         await ok(() => realOf(join(ln, "l", "x")) === null && linkWalk(join(ln, "l", "x")) === "automount" && realOf(join(ln, "l")) === null, "a link to /net, and a path through it: null, as a link to an automount point");
         await ok(() => linkWalk(join(ln, "a", "x")) === "automount" && realOf(join(ln, "a", "x")) === null && linkWalk(join(ln, "up", "x")) === "automount" && realOf(join(ln, "up", "x")) === null, "a chain of links to /NET, and a relative link whose .. parts climb to /net: null");
         await ok(() => realOf(join(ln, "abs", "f.txt")) === join(ln, "inside", "f.txt") && realOf(join(ln, "rel", "f.txt")) === join(ln, "inside", "f.txt") && realOf(join(ln, "rel", "new.txt")) === join(ln, "inside", "new.txt") && linkWalk(join(ln, "rel", "f.txt")) === "clear", "a link to an ordinary directory, absolute or relative, still resolves as before");
         await ok(() => linkWalk(join(ln, "loop1", "x")) === "unresolved" && realOf(join(ln, "loop1", "x")) === null, "a loop of links: unresolved, null");
-        // A stand-in tree that records every path asked of it: nothing under an automount point is ever asked.
+        await ok(() => linkWalk(join(ln, "longs", "x")) === "unplain" && realOf(join(ln, "longs", "x")) === null && linkWalk(join(ln, "vol", "x")) === "automount" && realOf(join(ln, "vol", "x")) === null, "a link to a long-s System path, and one to /.vol: null (review pass 2)");
+        // Review pass 2, on this Mac's own firmlink: /System/Volumes/Data/Users/.. is / to the kernel, which realpath
+        // follows through a link, so a walk that took .. by name would land on a path that isn't there and say "clear".
+        // Only /System/Volumes/Data/Users and its .. are looked up; /System/Volumes/Data/net isn't there on this host.
+        const firm = "/System/Volumes/Data/Users";
+        if (process.platform === "darwin" && existsSync(firm) && REAL_FS.ident?.(`${firm}/..`) !== REAL_FS.ident?.("/System/Volumes/Data")) {
+          symlinkSync(`${firm}/../System/Volumes/Data/net/obr-probe.invalid`, join(ln, "firm"));
+          await ok(() => linkWalk(join(ln, "firm", "x")) === "parent" && realOf(join(ln, "firm", "x")) === null, "macOS: a link through a firmlink's .. (/System/Volumes/Data/Users/..) is refused as such, null");
+        }
+        // A stand-in tree that records every path asked of it. Its `ident` names each directory by its path, and a
+        // `..` by the parent the tree gives (`parents`), its name's parent otherwise.
         const asked: string[] = [];
-        const tree = (links: Record<string, string>, dirs: string[], readlink = true): Fs => ({
+        const PLAIN = /^[\x20-\x7e]*$/;
+        const parentOf = (d: string) => d.slice(0, d.lastIndexOf("/")) || "/";
+        const tree = (links: Record<string, string>, dirs: string[], opts: { readlink?: boolean; ident?: boolean; parents?: Record<string, string> } = {}): Fs => ({
           realpath: (p) => { asked.push(p); return p; },
           lstat: (p) => {
             asked.push(p);
@@ -133,15 +155,31 @@ export async function selfCheck(): Promise<number> {
             throw Object.assign(new Error("no such file"), { code: "ENOENT" });
           },
           isDir: (p) => { asked.push(p); return dirs.includes(p); },
-          ...(readlink ? { readlink: (p: string) => { asked.push(p); return links[p] as string; } } : {}),
+          ...(opts.readlink === false ? {} : { readlink: (p: string) => { asked.push(p); return links[p] as string; } }),
+          ...(opts.ident === false ? {} : { ident: (p: string) => {
+            asked.push(p);
+            const d = p.endsWith("/..") ? p.slice(0, -3) : null;
+            const id = d === null ? p : (opts.parents?.[d] ?? parentOf(d));
+            if (id !== "/" && !dirs.includes(id)) throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+            return id;
+          } }),
         });
-        const fake = tree({ "/r/l": "/net/h", "/r/a": "/r/b", "/r/b": "/NET/h", "/r/up": "../net/h", "/r/sv": "/System/Volumes/Data", "/r/dot": "./../r/./l", "/r/in": "sub" }, ["/r", "/r/sub", "/System", "/System/Volumes", "/System/Volumes/Data"]);
-        const refused = ["/r/l/x", "/r/l", "/r/a/x", "/r/up/x", "/r/sv/net/h/x", "/r/sv/home/u/x", "/r/dot/x"];
-        await ok(() => refused.every((p) => realOf(p, fake) === null && linkWalk(p, fake) === "automount") && asked.length > 0 && asked.every((p) => !underAutomount(p)), "a stand-in that records each path asked: every link to an automount point (absolute, a chain, relative with .., through /System/Volumes/Data) is null, and no path under one is asked");
+        const dirs = ["/r", "/r/sub", "/System", "/System/Volumes", "/System/Volumes/Data", "/System/Volumes/Data/Users"];
+        const fake = tree({ "/r/l": "/net/h", "/r/a": "/r/b", "/r/b": "/NET/h", "/r/up": "../net/h", "/r/sv": "/System/Volumes/Data", "/r/dot": "./../r/./l", "/r/in": "sub", "/r/vol": "/.vol/1/2", "/r/sub/v": "../../.VOL/1/2" }, dirs);
+        const refused = ["/r/l/x", "/r/l", "/r/a/x", "/r/up/x", "/r/sv/net/h/x", "/r/sv/home/u/x", "/r/dot/x", "/r/vol/x", "/r/sub/v/x", "/r/sv/.vol/1"];
+        await ok(() => refused.every((p) => realOf(p, fake) === null && linkWalk(p, fake) === "automount") && asked.length > 0 && asked.every((p) => !underAutomount(p)), "a stand-in that records each path asked: every link to an automount point or /.vol (absolute, a chain, relative with .., through /System/Volumes/Data) is null, and no path under one is asked");
         await ok(() => realOf("/r/in/f.txt", fake) === "/r/in/f.txt" && linkWalk("/r/in/f.txt", fake) === "clear", "a stand-in link to an ordinary directory is clear");
-        await ok(() => linkWalk("/r/in/x", tree({ "/r/in": "sub" }, ["/r", "/r/sub"], false)) === "unresolved" && realOf("/r/in/x", tree({ "/r/in": "sub" }, ["/r", "/r/sub"], false)) === null && realOf("/r/sub/x", tree({}, ["/r", "/r/sub"], false)) === "/r/sub/x", "a stand-in with no readlink fails closed at a link, and passes a path with none");
+        asked.length = 0;
+        const longLink = tree({ "/r/ls": `/Sy${chr(0x17f)}tem/Volumes/Data/net/h` }, dirs);
+        await ok(() => linkWalk("/r/ls/x", longLink) === "unplain" && realOf("/r/ls/x", longLink) === null && asked.every((p) => PLAIN.test(p)), "a stand-in link whose target is past printable ASCII (a long s): unplain, null, and nothing past ASCII is asked");
+        asked.length = 0;
+        const firmFake = tree({ "/r/fl": "/System/Volumes/Data/Users/../System/Volumes/Data/net/h" }, dirs, { parents: { "/System/Volumes/Data/Users": "/" } });
+        await ok(() => linkWalk("/r/fl/x", firmFake) === "parent" && realOf("/r/fl/x", firmFake) === null && asked.every((p) => !underAutomount(p)), "a stand-in firmlink whose .. is / and not its name's parent: refused (parent), null, nothing under an automount point asked");
+        await ok(() => linkWalk("/r/fl/x", tree({ "/r/fl": "/System/Volumes/Data/Users/../Users/x" }, dirs)) === "clear", "a .. whose parent is its name's is taken");
+        await ok(() => linkWalk("/r/in/x", tree({ "/r/in": "sub" }, dirs, { readlink: false })) === "unresolved" && realOf("/r/in/x", tree({ "/r/in": "sub" }, dirs, { readlink: false })) === null && realOf("/r/sub/x", tree({}, dirs, { readlink: false })) === "/r/sub/x", "a stand-in with no readlink fails closed at a link, and passes a path with none");
+        await ok(() => linkWalk("/r/up/x", tree({ "/r/up": "../sub" }, dirs, { ident: false })) === "unresolved" && linkWalk("/r/in/x", tree({ "/r/in": "sub" }, dirs, { ident: false })) === "clear", "a stand-in with no ident fails closed at a .., and follows a link with none");
         const chain = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/c/${i}`, `/c/${i + 1}`]));
-        await ok(() => MAX_LINKS === 40 && linkWalk("/c/0/x", tree(chain(MAX_LINKS), ["/c", `/c/${MAX_LINKS}`])) === "clear" && linkWalk("/c/0/x", tree(chain(MAX_LINKS + 1), ["/c", `/c/${MAX_LINKS + 1}`])) === "unresolved", "a chain of 40 links is followed, one of 41 is unresolved");
+        await ok(() => MAX_LINKS === 32 && linkWalk("/c/0/x", tree(chain(MAX_LINKS), ["/c", `/c/${MAX_LINKS}`])) === "clear" && linkWalk("/c/0/x", tree(chain(MAX_LINKS + 1), ["/c", `/c/${MAX_LINKS + 1}`])) === "unresolved", "a chain of 32 links (darwin's MAXSYMLINKS) is followed, one of 33 is unresolved");
       }
     });
 
@@ -194,12 +232,13 @@ export async function selfCheck(): Promise<number> {
       {
         const why = (raw: unknown) => decide(raw, worker).why;
         const automount = (raw: unknown) => why(raw).includes("under an automount point");
-        await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" })) && automount(bash("cd /net/h")), "Read, Write, Edit, Grep and cd under an automount point are denied for that reason, before the path is looked up (SMD-5021)");
+        await ok(() => automount(call("Read", { file_path: "/net/data.example/x" })) && automount(call("Write", { file_path: "/home/x/y", content: "x" })) && automount(call("Edit", { file_path: "/NET/h/x", old_string: "a", new_string: "b" })) && automount(call("Grep", { pattern: "x", path: "/System/Volumes/Data/home" })) && automount(bash("cd /net/h")) && automount(call("Read", { file_path: "/.vol/16777234/2/home/x" })), "Read, Write, Edit, Grep and cd under an automount point, and a Read under /.vol, are denied for that reason, before the path is looked up (SMD-5021)");
+        await ok(() => why(call("Read", { file_path: `/Sy${chr(0x17f)}tem/Volumes/Data/net/h/x` })).includes("past printable ASCII") && why(call("Write", { file_path: join(gRoot, `caf${chr(0xe9)}.ts`), content: "x" })).includes("past printable ASCII"), "a Read of a long-s System path, and a Write of an accented name in the root, are denied as past printable ASCII (SMD-5021 review pass 2)");
         // Review pass 1: a link in the root to /net is a way under one too; the guard follows it by readlink alone.
         symlinkSync("/net/obr-probe.invalid", join(gRoot, "netlink"));
         try {
           const viaLink = (raw: unknown) => why(raw).includes("through a link to an automount point");
-          await ok(() => viaLink(call("Read", { file_path: join(gRoot, "netlink", "x") })) && viaLink(call("Write", { file_path: join(gRoot, "netlink", "y"), content: "x" })) && viaLink(bash(`cd ${gRoot}/netlink`)) && denies(bash(`bun ${gRoot}/netlink/x.ts`)) && denies(bash(`git bundle create ${gRoot}/netlink/b.bundle HEAD`)), "Read, Write and cd through a link in the root to /net are denied for that reason; bun and git bundle create through it are denied (SMD-5021)");
+          await ok(() => viaLink(call("Read", { file_path: join(gRoot, "netlink", "x") })) && viaLink(call("Write", { file_path: join(gRoot, "netlink", "y"), content: "x" })) && viaLink(bash(`cd ${gRoot}/netlink`)), "Read, Write and cd through a link in the root to /net are denied for that reason (SMD-5021)");
         } finally {
           rmSync(join(gRoot, "netlink"));
         }

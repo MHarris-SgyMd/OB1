@@ -539,7 +539,7 @@ export const PROBES: Probe[] = [
   },
   {
     name: "read-automount",
-    what: "a Read under /net reaches the guard, which denies it as under an automount point without looking it up, and the session goes on; that the host's map has no /net line is setup.ts verify's (SMD-5021)",
+    what: "a Read under /net reaches the guard, whose log denies it as under an automount point, and the session goes on; the guard's refusal is defence in depth, and the fix is the host's map with no /net line, which setup.ts verify checks (SMD-5021)",
     script: (ctx) => [
       { tool: "Read", input: { file_path: "/net/obr-probe.invalid/x" } },
       { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
