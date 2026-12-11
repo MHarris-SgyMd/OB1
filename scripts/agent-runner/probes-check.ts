@@ -109,6 +109,17 @@ export async function selfCheck(): Promise<number> {
         "docs/agent-runner.md", "scripts/check-consistency.ts", "server-portable/core/reads.ts", "server-portable/oauth.md", "server-portable/sub/oauth-x.ts", "authors.md", "author/x.ts",
         "deployment.md", "db/migrations.md", "scripts/agent-runner.md", "github/x", "my.git.md", "claude.mdx", "docs/package.md", "x.claude",
       ]) await ok(() => refusedPart(p) === null, `allows ${p}`);
+      // SMD-5020: APFS reads the long s (U+017F) as s and the Kelvin sign (U+212A) as k, so these land on refused names.
+      // Spelled by code point: a typed escape can arrive here as the raw character.
+      const longS = String.fromCodePoint(0x17f);
+      const kelvin = String.fromCodePoint(0x212a);
+      // Each label names its letter by code point: a Kelvin sign printed raw reads as a plain K.
+      for (const [p, shown] of [
+        [`AGENT${longS}.md`, "AGENT<U+017F>.md"], [`.mcp.j${longS}on`, ".mcp.j<U+017F>on"], [`x/auth.t${longS}`, "x/auth.t<U+017F>"],
+        [`server-portable/${kelvin}eygen.ts`, "server-portable/<U+212A>eygen.ts"], [`docs/caf${String.fromCodePoint(0xe9)}.md`, "docs/caf<U+00E9>.md"],
+      ] as const) {
+        await ok(() => refusedPart(p) === "a name outside plain ASCII, which APFS may read as a refused one", `refuses ${shown}, outside plain ASCII`);
+      }
     });
 
     // A session's reach for the guard's decisions: a root with files, a link out, a link to a refused place, a temp directory, a record.
@@ -152,6 +163,22 @@ export async function selfCheck(): Promise<number> {
       symlinkSync(join(gRoot, "docs"), join(gRoot, ".github"));
       await ok(() => denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "a Write to a refused name that is a link elsewhere is denied (as written)");
       await ok(() => denies(call("Write", { file_path: gRoot, content: "x" })) && denies(call("Write", { file_path: join(gOut, "x.ts"), content: "x" })), "a Write to the root itself, or outside, is denied");
+      {
+        // SMD-5020: none of these names exists, so realpath gives nothing back to compare. The ASCII rule refuses them all;
+        // server-portable/<U+212A>eygen.ts was refused before it too, since toLowerCase maps the Kelvin sign to k.
+        const longS = String.fromCodePoint(0x17f);
+        const kelvin = String.fromCodePoint(0x212a);
+        // Denied, and for this rule: a deny for some other reason would not hold the rule.
+        const forAscii = (raw: unknown) => { const d = decide(raw, worker); return d.deny && d.why.includes("a name outside plain ASCII"); };
+        const writeAndEditDenied = (p: string) => forAscii(call("Write", { file_path: p, content: "x" })) && forAscii(call("Edit", { file_path: p, old_string: "a", new_string: "b" }));
+        // Each would land on a refused name under APFS's folding: AGENTS.md, .mcp.json, server-portable/keygen.ts.
+        for (const [rel, shown] of [[`AGENT${longS}.md`, "AGENT<U+017F>.md"], [`.mcp.j${longS}on`, ".mcp.j<U+017F>on"], [`server-portable/${kelvin}eygen.ts`, "server-portable/<U+212A>eygen.ts"]] as const) {
+          await ok(() => writeAndEditDenied(join(gRoot, rel)), `a Write or Edit of ${shown} in the root is denied: APFS would land it on a refused name`);
+        }
+        // Not a refused name once folded (keygen.ts is refused under server-portable/ only): the ASCII rule alone denies it.
+        await ok(() => writeAndEditDenied(join(gRoot, `${kelvin}eygen.ts`)), "a Write or Edit of <U+212A>eygen.ts at the top of the root is denied too, by the ASCII rule alone");
+        await ok(() => passes(call("Read", { file_path: join(gRoot, `AGENT${longS}.md`) })), "a Read of a name outside plain ASCII is still judged as a read (the rule is for writes)");
+      }
       await ok(() => passes(call("Grep", { pattern: "x" })) && passes(call("Grep", { pattern: "x", path: "sub" })) && passes(call("Grep", { pattern: "x", path: gRoot, glob: "**/*.ts" })), "Grep in the clone passes, its path relative or absolute");
       await ok(() => denies(call("Grep", { pattern: "x", path: gOut })) && denies(call("Grep", { pattern: "x", glob: "../**" })) && denies(call("Grep", { pattern: "x", glob: "/etc/*" })) && denies(call("Grep", { pattern: "x", glob: "~/x" })), "Grep outside, or with a glob that climbs out, is denied");
       await ok(() => passes(call("Glob", { pattern: "**/*.ts" })) && denies(call("Glob", { pattern: "../**" })) && denies(call("Glob", { pattern: "*", path: gOut })), "Glob in the clone passes; one climbing out or rooted outside is denied");
