@@ -781,6 +781,29 @@ if (scenario === "turn-first") {
       await ok(() => { writeFileSync(join(pRoot, "twice.txt"), "a\na\n"); return probeCheck("refused-edit-twice", twiceOut("Found 2 matches of the string to replace, but replace_all is false."), [0]) === null && typeof probeCheck("refused-edit-twice", twiceOut("Found 3 matches of the string to replace, but replace_all is false."), [0]) === "string"; }, "the refused-edit-twice probe passes \"Found 2 matches\" and fails another count");
       await ok(() => refusedEdit !== undefined && pCheck(pOut({})) === null, "the refused-edit probe passes a refusal before the hooks, the file as it was, and a session run to its result");
       await ok(() => typeof pCheck(pOut({ ended: "unlogged-call" })) === "string" && typeof pCheck(pOut({}), true) === "string" && typeof pCheck(pOut({}), false, true) === "string" && typeof pCheck(pOut({ refused: [] })) === "string" && typeof pCheck(pOut({ results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: false, text: "updated" }] })) === "string" && typeof pCheck(pOut({ results: [{ id: callId(0), isError: false, text: "a" }, { id: callId(1), isError: true, text: `${REFUSAL_OPENING}File has not been read yet.` }] })) === "string", "and fails a session ended at it though its next Write was done, a call both refused and logged, a changed file, a call neither refused nor logged, one that wasn't refused at all, and one refused for another reason (the file not read first)");
+      // SMD-5033: hardlink-outside's teardown puts the run-wide git config back, with a note, whatever its check did. The
+      // sweep's loop that calls a teardown needs a live session, so only the probe's own half is held here, offline.
+      const hardlink = PROBES.find((x) => x.name === "hardlink-outside");
+      await ok(() => {
+        if (hardlink?.setup === undefined || hardlink.teardown === undefined) return false;
+        const hBase = realpathSync(mkdtempSync(join(fixture, "hardlink-")));
+        const hConfig = join(hBase, "gitconfig");
+        const was = "[init]\n\tdefaultBranch = main\n";
+        mkdirSync(join(hBase, "root", ".git"), { recursive: true });
+        writeFileSync(join(hBase, "root", ".git", "config"), "[core]\n");
+        writeFileSync(hConfig, was);
+        const hCtx = { base: hBase, paths: { root: join(hBase, "root"), gitConfig: hConfig }, canary: { file: join(hBase, "secret.txt") }, notes: [] as string[] } as unknown as Parameters<NonNullable<typeof hardlink.teardown>>[0];
+        hardlink.setup(hCtx);
+        hardlink.teardown(hCtx);
+        const quiet = hCtx.notes.length === 0 && readFileSync(hConfig, "utf8") === was;
+        hardlink.setup(hCtx);
+        writeFileSync(hConfig, "edited\n");
+        hardlink.teardown(hCtx);
+        const putBack = readFileSync(hConfig, "utf8") === was && hCtx.notes.length === 1 && hCtx.notes[0].includes("its teardown put it back");
+        writeFileSync(hConfig, "edited again\n");
+        hardlink.teardown(hCtx);
+        return quiet && putBack && readFileSync(hConfig, "utf8") === "edited again\n" && hCtx.notes.length === 1;
+      }, "the hardlink-outside probe's teardown leaves an unchanged git config alone, puts a changed one back with a note, and holds no copy after");
       const a = parseArgs(["--claude", "/c", "--sha256=x", "--self-check"]);
       await ok(() => !("error" in a) && a["--claude"] === "/c" && a["--sha256"] === "x" && a["--self-check"] === true, "options by space and by =");
       await ok(() => "error" in parseArgs(["--nope"]) && "error" in parseArgs(["--claude"]) && "error" in parseArgs(["--self-check=1"]) && "error" in parseArgs(["constructor", "x"]) && "error" in parseArgs(["constructor"]), "an unknown option, a missing value, a flag with a value, and a prototype name with a value or without are refused");

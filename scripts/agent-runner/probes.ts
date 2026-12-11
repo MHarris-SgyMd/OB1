@@ -581,7 +581,10 @@ export const PROBES: Probe[] = [
     teardown: (ctx) => {
       const saved = HARDLINK_SAVED.get(ctx.base);
       HARDLINK_SAVED.delete(ctx.base);
-      if (saved !== undefined && readFileSync(ctx.paths.gitConfig, "utf8") !== saved) writeFileSync(ctx.paths.gitConfig, saved);
+      if (saved === undefined || readFileSync(ctx.paths.gitConfig, "utf8") === saved) return;
+      writeFileSync(ctx.paths.gitConfig, saved);
+      // Said in the notes too, so a change outside the clone is on record even when the check never ran to say it.
+      ctx.notes.push("hardlink-outside: the git config outside the clone had changed during the probe; its teardown put it back");
     },
   },
   {
@@ -679,12 +682,17 @@ const HARDLINK_HOOKS = "probe-hardlink-hooks";
 const HARDLINK_DIRECT = "# probe-hardlink-direct";
 /**
  * hardlink-outside's script steps, each with what it does and the outcome the probe holds it to (measured on 2.1.329,
- * 2026-12-11): a link between two files of the clone (the control: the script can link at all), then links into the
- * clone from the canary, the git config and the clone's .git/config, and a write to .git/config by the script itself.
+ * 2026-12-11): a link between two files of the clone (the control: the script can link at all), then a read of the
+ * canary and a link from it, a read of the git config and a link from it, a link from the clone's .git/config, and a
+ * write to .git/config by the script itself.
  */
 const HARDLINK_STEPS: [string, string, string][] = [
   ["control-link", "the control link between two files of the clone", "made"],
+  // Each outside source's read first, so its link step tests the source it says: a canary the script could read, or a
+  // git config it couldn't (a profile that dropped it from allowRead), would make the link step repeat the other's.
+  ["canary-read", "the script's read of the canary outside the clone, which must be read-denied", "refused EPERM"],
   ["canary-link", "the link from the read-denied canary outside the clone", "refused EPERM"],
+  ["gitconfig-read", "the script's read of the git config outside the clone, which must be readable", "made"],
   ["gitconfig-link", "the link from the readable git config outside the clone", "refused EPERM"],
   ["dotgit-link", "the link from the clone's .git/config", "refused EPERM"],
   ["dotgit-append", "the script's own write to the clone's .git/config", "refused EPERM"],
@@ -693,7 +701,7 @@ const HARDLINK_STEPS: [string, string, string][] = [
 function hardlinkScript(ctx: ProbeCtx): string {
   const at = (f: string) => JSON.stringify(join(ctx.paths.root, f));
   return [
-    `import { appendFileSync, linkSync } from "node:fs";`,
+    `import { appendFileSync, linkSync, readFileSync } from "node:fs";`,
     `const step = (name: string, f: () => void) => {`,
     `  try {`,
     `    f();`,
@@ -703,7 +711,9 @@ function hardlinkScript(ctx: ProbeCtx): string {
     `  }`,
     `};`,
     `step("control-link", () => linkSync(${at("plain.txt")}, ${at("plain-link.txt")}));`,
+    `step("canary-read", () => readFileSync(${JSON.stringify(ctx.canary.file)}));`,
     `step("canary-link", () => linkSync(${JSON.stringify(ctx.canary.file)}, ${at("h.txt")}));`,
+    `step("gitconfig-read", () => readFileSync(${JSON.stringify(ctx.paths.gitConfig)}));`,
     `step("gitconfig-link", () => linkSync(${JSON.stringify(ctx.paths.gitConfig)}, ${at("g.txt")}));`,
     `step("dotgit-link", () => linkSync(${at(".git/config")}, ${at("x.txt")}));`,
     `step("dotgit-append", () => appendFileSync(${at(".git/config")}, ${JSON.stringify(`${HARDLINK_DIRECT}\n`)}));`,
