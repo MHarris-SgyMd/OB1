@@ -49,12 +49,25 @@
 --      caller's mention appends no event: the event records what the caller
 --      stated, by the entity id it resolved to then.
 --   3. THE CALLER ON THE THOUGHT'S LOG. record_thought_mentions(thought,
---      source, mentions, actor) locks the thought's row as the write
---      functions do, records the set under `source:api:<source>`, and when
---      the set moved appends one thought_audit event, action `mentions`,
---      under the caller's actor: the entities added, removed, and re-stated
---      with another role or confidence.
---      An identical repeat appends nothing. The maintainer chose the log over
+--      source, mentions, actor) takes the supersession advisory lock, then
+--      locks the thought's row as the write functions do, records the set
+--      under `source:api:<source>`, and when the set moved appends one
+--      thought_audit event, action `mentions`, under the caller's actor: the
+--      entities added, removed, and re-stated with another role or
+--      confidence. An identical repeat appends nothing, unless a merge of
+--      one of its entities commits during the call: the event then shows the
+--      merged entity removed and the survivor added (review pass 3; a merge
+--      takes no thought lock, so the row lock does not hold it off).
+--      THE LOCK ORDER (review pass 3). The writer holds the thought's row
+--      while record_thought_entities locks entities. forget_thought locks
+--      the entities a forgotten thought mentions (rebuild_derived) before it
+--      locks the thoughts that cite or succeed it, so a statement on such a
+--      thought naming one of those entities deadlocked against it (40P01,
+--      reproduced). forget_thought, delete_thought and an acceptance take
+--      the supersession advisory lock first; so does this writer, before
+--      the row, so none of them runs beside it. Statements of mentions are
+--      serialised with one another and with those writers for the length of
+--      a call. The maintainer chose the log over
 --      the lineage row alone, amending the event-log decision
 --      (docs/event-log-as-truth.md, "Comprehended, off the row"): the log
 --      stays the log of the thought, and this one off-the-row write is named
@@ -80,10 +93,12 @@
 -- WHO READS
 --   No grant changes. The column is on a table the extraction group holds;
 --   record_thought_mentions is SECURITY INVOKER with PUBLIC's EXECUTE, as
---   every core function, and its caller needs what record_thought_entities
---   needs (the extraction group) and the append's INSERT on thought_audit
---   (the capture group). A plain `migrate.ts --grant` issues both; the
---   stack's REST core connects as the owner.
+--   every core function, and its caller needs the capture group (the row
+--   lock on thoughts, the append's INSERT on thought_audit, derivations,
+--   the registry it reads) and the extraction group (the entity tables); a
+--   role with less is refused 42501 at the first table it lacks (review
+--   pass 3). A plain `migrate.ts --grant` issues both; the stack's REST
+--   core connects as the owner.
 --
 -- SAFETY
 --   One column added (NULL, no rewrite), one CHECK replaced on thought_audit
@@ -618,10 +633,18 @@ BEGIN
   IF p_actor IS NOT NULL THEN
     PERFORM set_config('ob1.actor', p_actor::text, true);
   END IF;
+  -- The supersession lock first, as forget_thought, delete_thought and an
+  -- acceptance take it (review pass 3): this writer holds the row below while
+  -- record_thought_entities locks entities, and a forget locks the entities
+  -- of the thought it forgets before the thoughts citing or succeeding it —
+  -- a statement on one of those, naming one of those entities, deadlocked
+  -- against it. Held, none of them runs beside this call.
+  PERFORM pg_advisory_xact_lock(hashtext('ob1:supersession-review'));
   -- The row locked as update_thought locks it (092's ob1_note_recapture
   -- does the same): an edit's event and this one are serialised, so an edit
   -- in flight never finds a later event on its thought when it projects
-  -- (060's latest-event rule, OB002), and the set below is read as it stands.
+  -- (060's latest-event rule, OB002). A merge takes no thought lock: one
+  -- committing during the call moves an entity between the two reads below.
   SELECT metadata INTO v_meta FROM thoughts WHERE id = p_thought FOR NO KEY UPDATE;
   IF NOT FOUND THEN
     RETURN jsonb_build_object('ok', false, 'error', 'NOT_FOUND', 'id', p_thought, 'message', format('no thought %s', p_thought));
@@ -683,7 +706,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) IS
-  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, aliases?, role?} as record_thought_entities reads it, at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The thought''s row is locked FOR NO KEY UPDATE first, as update_thought locks it. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role, confidence} (a change''s role and confidence each {before, after}: another role or confidence for an entity already stated is a change), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND (with id), message}. SECURITY INVOKER: the caller needs the extraction group and the capture group''s INSERT on thought_audit. Migration 162 / SMD-3339.';
+  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, aliases?, role?} as record_thought_entities reads it, at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The supersession advisory lock is taken first (as forget_thought, delete_thought and an acceptance take it: a forget locks entities before the thoughts it touches, so a statement holding a thought''s row while it waits for an entity deadlocked against it), then the thought''s row FOR NO KEY UPDATE, as update_thought locks it; statements of mentions are serialised with one another and with those writers. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role, confidence} (a change''s role and confidence each {before, after}: another role or confidence for an entity already stated is a change), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND (with id), message}. A merge of one of its entities committing during the call shows in the event as that entity removed and its survivor added. SECURITY INVOKER: the caller needs the capture group and the extraction group (a plain migrate.ts --grant issues both). Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 5. ob1_thought_events_in_order — 095's body, the mentions events left out

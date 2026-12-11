@@ -2822,8 +2822,10 @@ and naming fewer removes the rest under that source, but its names go through
 056's gate as an extraction's do, and `apply_entity_type_gate` (141's body) re-gates
 them as an extraction's. `merge_entities` and the gate's merge (141's bodies) keep
 053's rule across a merge: a structured row on a thought stands over an
-extraction's, its key and role moving with it. It locks the thought's row as `update_thought`
-does, and when the set moved appends one `thought_audit` event, action `mentions`,
+extraction's, its key and role moving with it. It takes the supersession advisory
+lock, as `forget_thought` and `delete_thought` take it first (a forget locks entities
+before the thoughts it touches, and deadlocked against a statement holding one), then
+locks the thought's row as `update_thought` does, and when the set moved appends one `thought_audit` event, action `mentions`,
 under the caller: the entities added, removed and re-stated with another role
 or confidence. The row is not
 touched. The log learns the fourth action: the CHECK admits it,

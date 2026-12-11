@@ -25913,7 +25913,7 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
   }
 }
 
-console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; the row locked; a merge keeps the caller's row over an extraction's, and a re-gate reaches a caller's names; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
+console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; the row and the supersession lock held; a merge keeps the caller's row over an extraction's, and a re-gate reaches a caller's names; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
 {
   type J = Record<string, any>;
   const file = files.find((f) => /^\d{3}_thought_mentions\.sql$/.test(f)) ?? "no NNN_thought_mentions.sql";
@@ -26126,14 +26126,20 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     // The row lock (review pass 2: nothing held it): an identical repeat writes no row, so only the writer's FOR NO KEY
     // UPDATE marks the thought's row with this transaction's id.
     let mine: boolean | string = "unread";
+    let review: boolean | string = "unread";
     try {
       await db.exec("BEGIN");
       const again = await rtm(t3, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
       mine = again.added === 0 && again.changed === 0
         ? (await db.query<{ m: boolean }>(`SELECT xmax = pg_current_xact_id()::xid AS m FROM thoughts WHERE id = $1::uuid`, [t3])).rows[0].m
         : `the repeat wrote: ${JSON.stringify(again)}`;
+      // Review pass 3: the supersession lock, which forget_thought and delete_thought take first, held too.
+      // One connection, so every advisory lock listed is this transaction's (PGlite lists them with no pid).
+      review = (await db.query<{ h: boolean }>(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+                                                  AND objid::bigint = (hashtext('ob1:supersession-review')::bigint & 4294967295)) AS h`)).rows[0].h;
     } finally { await db.exec("ROLLBACK"); }
     assert(mine === true, `the writer locks the thought's row before it reads the set, as update_thought does: an identical repeat leaves the row marked by its transaction (${mine})`);
+    assert(review === true, `…and holds the supersession advisory lock, so a forget or a delete, which take it first, never runs beside it: a forget locks entities before the thoughts it touches, and deadlocked against a statement holding one of those thoughts (review pass 3) (${review})`);
 
     // A merge keeps 053's rule (review pass 2): the caller's row on a thought stands over the extraction's, with its role.
     const t4 = await thought("[147] Bobby wrote to Robert");
