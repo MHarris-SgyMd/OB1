@@ -153,8 +153,14 @@ export function joined(arg: unknown, cwd: string): string | null {
  * directory at any depth; `.github/`, `deploy/`, `scripts/agent-runner/` and `db/migrations/` at the top; the key
  * code of server-portable (`keygen.ts`, `pass-key.ts`, `oauth-*.ts`, `core/caller.ts`); and any `auth.ts`,
  * `.mcp.json`, CLAUDE.md, AGENTS.md, `bunfig.toml`, `package.json` or lockfile.
+ *
+ * Any path outside plain ASCII is refused whole (SMD-5020). APFS's name comparison folds more than ASCII case: it
+ * reads the long s (U+017F) as `s` and the Kelvin sign (U+212A) as `k`, so a Write of `AGENT<U+017F>.md` lands on `AGENTS.md`
+ * when that name doesn't exist yet, and lower-casing can't see it. The gate refuses such a path in a commit for the
+ * same reason (`gate.ts` `pathProblem`), and this repository holds none, so refusing every one costs nothing.
  */
 export function refusedPart(rel: string): string | null {
+  if (/[^\x20-\x7e]/.test(rel)) return "a name outside plain ASCII, which APFS may read as a refused one";
   const parts = rel.toLowerCase().split("/");
   const name = parts[parts.length - 1];
   const dir = parts.find((p) => p === ".git" || p === ".claude" || p === "auth");
