@@ -1591,7 +1591,7 @@ export async function selfCheck(): Promise<number> {
       }
     });
 
-    await section("removeWorkTrees: bounded, and nothing outside reached through a hard link (SMD-4998)", () => {
+    await section("removeWorkTrees: bounded, and nothing outside reached through a hard link or a symbolic one (SMD-4998)", () => {
       const runDirOf = () => { const d = join(fixture, `wt-${seq++}`); mkdirSync(d, { recursive: true }); return d; };
       // A deep chain (as a container can plant, 2,046 levels; Bun's rmSync took 283 s on one): the delete is bounded.
       const deep = runDirOf();
@@ -1625,6 +1625,39 @@ export async function selfCheck(): Promise<number> {
         Bun.spawnSync(["/usr/bin/chflags", "nouchg", outsideFlagged]);
         ok(left !== null && left.includes("couldn't be deleted") && stillFlagged, "an outside file's flag, reached by a hard link, is not cleared: the tree is left and said so");
         removeWorkTrees(flagged, CLEANUP_MS);
+        // A symbolic link to a locked outside file, in a locked directory of the tree's own, so the first delete can't
+        // take the link and the fallback runs: the directory's flag is cleared and the tree deleted, the outside file's
+        // flag kept (chflags follows a link it's given).
+        const symlinked = runDirOf();
+        const outsideLocked = join(fixture, `sl-flagged-${seq++}`);
+        writeFileSync(outsideLocked, "keep\n");
+        mkdirSync(join(symlinked, "suites", "locked"), { recursive: true });
+        symlinkSync(outsideLocked, join(symlinked, "suites", "locked", "link"));
+        Bun.spawnSync(["/usr/bin/chflags", "uchg", outsideLocked, join(symlinked, "suites", "locked")]);
+        const symNote = removeWorkTrees(symlinked, CLEANUP_MS);
+        const outsideStillLocked = (Bun.spawnSync(["/bin/ls", "-lO", outsideLocked]).stdout.toString()).includes("uchg");
+        Bun.spawnSync(["/usr/bin/chflags", "nouchg", outsideLocked]);
+        ok(symNote === null && !existsSync(join(symlinked, "suites")) && outsideStillLocked, `a symbolic link inside doesn't carry the fallback's flag-clearing outside (${symNote ?? "deleted"}; outside ${outsideStillLocked ? "still locked" : "unlocked"})`);
+        // Locked, unsearchable directories inside locked, unsearchable ones (three deep, each needing a round), and a
+        // file whose ACL denies its delete: the rounds reach each, and the tree is deleted.
+        const nested = runDirOf();
+        const levels = [join(nested, "suites", "a"), join(nested, "suites", "a", "b"), join(nested, "suites", "a", "b", "c")];
+        mkdirSync(levels[2], { recursive: true });
+        writeFileSync(join(levels[2], "f"), "x\n");
+        for (const d of [...levels].reverse()) {
+          chmodSync(d, 0o000);
+          Bun.spawnSync(["/usr/bin/chflags", "uchg", d]);
+        }
+        const nestedNote = removeWorkTrees(nested, CLEANUP_MS);
+        ok(nestedNote === null && !existsSync(join(nested, "suites")), `nested locked, unsearchable directories are reached round by round (${nestedNote ?? "deleted"})`);
+        const acled = runDirOf();
+        mkdirSync(join(acled, "suites"), { recursive: true });
+        writeFileSync(join(acled, "suites", "f"), "x\n");
+        const acl = Bun.spawnSync(["/bin/chmod", "+a", "everyone deny delete", join(acled, "suites", "f")]).exitCode;
+        let blocked = false;
+        try { cleanup(acled, CLEANUP_MS); } catch { blocked = true; }
+        const aclNote = removeWorkTrees(acled, CLEANUP_MS);
+        ok(acl === 0 && blocked && aclNote === null && !existsSync(join(acled, "suites")), `a file whose ACL denies its delete blocks rm, and the fallback removes the ACL (${aclNote ?? "deleted"})`);
       }
     });
 

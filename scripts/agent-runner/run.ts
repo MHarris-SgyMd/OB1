@@ -463,9 +463,10 @@ const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 const trunc = (s: string, n = 200): string => oneLine(s ?? "", n);
 
 /**
- * How long one pass at deleting a run's work trees may take. A tree planted deep (2,046 levels, the most a container's
- * paths allow) took Bun's rmSync 283 s on this Mac (measured, SMD-4998): a run's end, or step 0's tick, would stall
- * that long, the bare repository's lock held. `/bin/rm` is quicker but no better bounded, so the bound is the fix.
+ * How long deleting a run's work trees may take, every pass together. A tree planted deep (2,046 levels, as deep as a
+ * container's `mkdir` and `cd` went; a rename goes deeper) took Bun's rmSync 283 s on this Mac (measured, SMD-4998): a
+ * run's end, or step 0's tick, would stall that long, the bare repository's lock held. `/bin/rm` is no better bounded,
+ * so the bound is the fix.
  */
 export const CLEANUP_MS = 120_000;
 
@@ -490,35 +491,48 @@ export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
   if (left !== null) throw new Error(`the delete ${left}`);
 }
 
+/** At most this many rounds of giving access back, each reaching one level further into nested locks (SMD-4998). */
+export const CLEANUP_ROUNDS = 8;
+
 /**
  * Delete a run's clone, review checkout and suites' checkouts (cleanup): at a run's end, and for a dead run in step 0's
- * reconcile. The agent, or the install's container, may have set a user flag (`uchg`, `uappnd`) or left a directory
- * it can't be written in or searched, which `rm` can't pass: then access is given back to the directories alone
- * (`find -type d … chmod u+rwx`, a directory before its contents), and the flags cleared on directories and on files
- * with one link alone, so neither reaches a file outside through a hard link; no walk follows a link. The delete is
- * tried once more. Every pass shares the one bound, `timeoutMs`, so the whole takes no longer. A problem, not a throw,
- * if it still can't: the run is settled all the same, the tree left and said so.
+ * reconcile. The agent, or the install's container, may have set a user flag (`uchg`, `uappnd`) or an ACL, or left a
+ * directory it can't be written in or searched, which `rm` can't pass: then, in rounds, the flags are cleared and the
+ * ACLs removed on directories and on entries with one link, and access given back to directories alone (`chmod u+rwx`,
+ * a directory before its contents), and the delete tried again. A round reaches one level further into directories
+ * locked inside locked ones; at most `CLEANUP_ROUNDS`. Nothing reaches outside: no walk follows a link; a file with a
+ * second link (perhaps outside) is left as it is; each command runs from the entry's own directory on its bare name
+ * (`-execdir`), with `-h` on macOS, so a directory swapped for a symbolic link meanwhile is acted on as the link, not
+ * followed (the runner runs on macOS; GNU chmod before coreutils 9.5 has no `-h`, and the self-check runs on Linux
+ * too). Every pass shares the one bound, `timeoutMs`: a first delete that takes it all leaves the tree. A problem, not
+ * a throw, if it still can't: the run is settled all the same, the tree left and said so.
  */
 export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): string | null {
   const end = Date.now() + timeoutMs;
   const rest = (): number => Math.max(1, end - Date.now());
+  const h = process.platform === "darwin" ? ["-h"] : [];
   try {
     cleanup(dir, rest());
     return null;
   } catch (first) {
-    for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) {
-      if (!existsSync(p)) continue;
-      const opened = ["/usr/bin/find", p, "-type", "d", "-exec", "/bin/chmod", "u+rwx", "{}", ";"];
-      // chflags is macOS's: on Linux the find runs and its -exec fails, which the retry below says.
-      const unflagged = ["/usr/bin/find", p, "(", "-type", "d", "-o", "-links", "1", ")", "-exec", "/usr/bin/chflags", "nouchg,nouappnd", "{}", "+"];
-      for (const cmd of [unflagged, opened, unflagged]) bounded(cmd, rest());
+    for (let round = 0; round < CLEANUP_ROUNDS && Date.now() < end; round++) {
+      for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) {
+        if (!existsSync(p)) continue;
+        const single = ["(", "-type", "d", "-o", "-links", "1", ")"];
+        // Flags and `chmod -N` are macOS's: on Linux, where only the self-check runs this, access is given back alone.
+        const unflagged = ["/usr/bin/find", p, ...single, "-execdir", "/usr/bin/chflags", ...h, "nouchg,nouappnd", "{}", "+"];
+        const unacled = ["/usr/bin/find", p, ...single, "-execdir", "/bin/chmod", ...h, "-N", "--", "{}", "+"];
+        const opened = ["/usr/bin/find", p, "-type", "d", "-execdir", "/bin/chmod", ...h, "u+rwx", "--", "{}", ";"];
+        for (const cmd of process.platform === "darwin" ? [unflagged, unacled, opened] : [opened]) bounded(cmd, rest());
+      }
+      try {
+        cleanup(dir, rest());
+        return null;
+      } catch {
+        // Another round, while there's time.
+      }
     }
-    try {
-      cleanup(dir, rest());
-      return null;
-    } catch {
-      return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;
-    }
+    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;
   }
 }
 
