@@ -6011,6 +6011,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       endListenStream({ agent: "desk", end: "revoked", heldMs: 3_000 });
       endListenStream({ agent: "desk", end: "ordered", heldMs: 61_000 });
       endListenStream({ agent: "desk", end: "grant_ended", heldMs: 125_000 });
+      endListenStream({ agent: "desk", end: "ungranted", heldMs: 660_000 });
       try {
         // A name that is no string is `?`, a number's or a null's alike; a record that is null is left unsaid, with
         // no line, no point and no log record, and nothing is thrown for any of them.
@@ -6029,7 +6030,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const endsTo = performance.timeOrigin + performance.now();
     const endsSaid = endLines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const endsWithoutTs = endsSaid.map((e) => { const { ts: _ts, ...rest } = e; return rest; });
-    assert(endsSaid.length === 8 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
+    assert(endsSaid.length === 9 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
       && endsWithoutTs.map((e) => JSON.stringify(e)).join(" ") === [
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "client", held_ms: 4250, trace: TRACE }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "a?b", end: "?", held_ms: 0 }),
@@ -6037,6 +6038,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "revoked", held_ms: 3000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ordered", held_ms: 61000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "grant_ended", held_ms: 125000 }),
+        JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ungranted", held_ms: 660000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "client", held_ms: 1 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "stop", held_ms: 2 }),
       ].join(" ")
@@ -6047,21 +6049,25 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const heldHistograms = metricsNow.filter((m) => m.descriptor.name === "ob1.mcp.listen_stream.duration");
     const heldPoints = heldHistograms.flatMap((m) => m.dataPoints as unknown[]) as { attributes: Record<string, unknown>; value: { count: number; sum: number; buckets: { boundaries: number[] } } }[];
     const heldBy = (end: string) => heldPoints.find((p) => p.attributes["ob1.end"] === end);
-    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 7 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldBy("grant_ended")?.value.count === 1 && heldBy("grant_ended")?.value.sum === 125 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
+    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 8 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldBy("grant_ended")?.value.count === 1 && heldBy("grant_ended")?.value.sum === 125 && heldBy("ungranted")?.value.count === 1 && heldBy("ungranted")?.value.sum === 660 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
       && heldBy("client")?.value.count === 2 && Math.abs((heldBy("client")?.value.sum ?? 0) - 4.251) < 1e-9 && heldBy("stop")?.value.count === 2 && Math.abs((heldBy("stop")?.value.sum ?? 0) - 90.002) < 1e-9 && heldBy("?")?.value.count === 1 && heldBy("?")?.value.sum === 0 && heldBy("server")?.value.count === 1
       && heldBy("client")?.value.buckets.boundaries.join() === "1,5,15,60,300,900,3600,14400,43200,86400" && requestPointsBefore > 0 && requestPointsNow() === requestPointsBefore,
       `…and each end one point on ob1.mcp.listen_stream.duration, in seconds from one to a day, labelled with how it ended and nothing else, none for a record that is null; none on the request-duration histogram, which counts the requests it did (${JSON.stringify(heldPoints.map((p) => [p.attributes, p.value.count, p.value.sum]))}; ${requestPointsBefore} request point(s) before, ${requestPointsNow()} after)`);
     const endRecords = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_end");
-    assert(endThrew === "" && endRecords.length === 9 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
-      && JSON.stringify(endRecords.slice(0, 8).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[8].body as Record<string, unknown>).end === "server"
+    assert(endThrew === "" && endRecords.length === 10 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
+      && JSON.stringify(endRecords.slice(0, 9).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[9].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
     // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the lines
-    // that say a pass was answered again and that an operator's orders are read again; its body the line as
-    // `message` and what it says as fields; under no span; no request's record more; and nothing thrown.
+    // that say a pass was answered again, that an operator's orders are read again, that the authorization server
+    // answers again and that a grant is listed; its body the line as `message` and what it says as fields; under no
+    // span; no request's record more; and nothing thrown.
     const { sayListenPass } = await import("./telemetry.ts");
-    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every 60 s";
     const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";
+    const GRANTS_UNANSWERED = "listen pass: the authorization server did not say which grants have ended (503: the list of ended grants not read): no listen stream is ended for its grant meanwhile, and it is asked again every 60 s";
+    const GRANTS_ANSWERED = "listen pass: the authorization server says again which grants have ended, 240 s after it first did not";
+    const GRANT_LISTED = "listen pass: the authorization server lists grant abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0 as ended: 2 listen streams ended for it";
     let passSaidThrew = "";
     const passSaidFrom = performance.timeOrigin + performance.now();
     try {
@@ -6075,19 +6081,26 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
       sayListenPass(ORDERS_UNREAD, { state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1 });
       sayListenPass("listen pass: an operator's orders are read again, 180 s after an answer first gave none", { state: "orders_read", after_s: 180 });
+      sayListenPass(GRANTS_UNANSWERED, { state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1 });
+      sayListenPass(GRANTS_ANSWERED, { state: "grants_answered", after_s: 240 });
+      sayListenPass("listen pass: 3 listen streams held under a token that names no grant", { state: "ungranted", streams: 3 });
+      sayListenPass(GRANT_LISTED, { state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2 });
     } catch (e) {
       passSaidThrew = (e as Error).message;
     }
     const passSaidTo = performance.timeOrigin + performance.now();
     const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
     const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
-    assert(passSaidThrew === "" && passSaid.length === 6 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9"
+    assert(passSaidThrew === "" && passSaid.length === 10 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9,WARN 13,INFO 9,WARN 13,INFO 9"
       && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
       && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
       && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore
       && JSON.stringify(passSaid[4].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1, message: ORDERS_UNREAD })
-      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" }),
-      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again or that an operator's orders are read again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
+      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" })
+      && JSON.stringify(passSaid[6].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1, message: GRANTS_UNANSWERED })
+      && JSON.stringify(passSaid[7].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_answered", after_s: 240, message: GRANTS_ANSWERED }) && JSON.stringify(passSaid[8].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "ungranted", streams: 3, message: "listen pass: 3 listen streams held under a token that names no grant" })
+      && JSON.stringify(passSaid[9].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2, message: GRANT_LISTED }),
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again, that an operator's orders are read again, that the authorization server answers again or that a grant is listed; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();
@@ -7409,6 +7422,12 @@ console.log("\n[32] review_supersession_proposal's reply, branch by branch: what
     `the grant's hint adds the server group alone; 029 missing is named; anything else nothing (${hint})`);
 }
 
+// SMD-5061: a claim reply whose case the claim rule's reference handles ends with its section's pointer. The reply's
+// words with it taken off; a reply without it, or with another section's, keeps its words and gains a mark, so a test of
+// the words fails.
+const CLAIM_RULES = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
+const unruled = (t: string, section: string) => (t.endsWith(CLAIM_RULES(section)) ? t.slice(0, -CLAIM_RULES(section).length) : `${t} [no pointer to ${section}]`);
+
 console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's token in its `claimed` reply, text and value, and in no other reply or refusal; each refusal said with its holder, its rule or its end; another key's piece kept to one line");
 {
   const say = await import("./render.ts");
@@ -7429,16 +7448,23 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   const lapsedUnknown = say.renderRenewClaim({ ok: true, value: { claim: claim(), lapsed: { at: null, claimedSince: null } } } as never);
   const lapsedMany = say.renderRenewClaim({ ok: true, value: { claim: claim(), lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [sinceClaim, { ...sinceClaim, renewedAt: "2026-10-30T14:00:00.000Z" }], moreSince: 3 } } } as never);
   const live = say.renderRenewClaim({ ok: true, value: { claim: claim() } } as never);
+  const LAPSE = "A lapse and its revival";
   // The check names this claim, to leave out: its own renewedAt is always after the bound (review pass 3).
   const check = (after: string) => `list the ticket's claims with list_claims and include_ended: a claim other than this one (claim 11111111-1111-4111-8111-111111111111) on its work, claimed or renewed after ${after}, means another agent may have built part of it, so stop, and tell the user; with none, carry on.`;
-  assert(/\. It had lapsed at 2026-10-30T13:00:00\.000Z; no other claim was made or renewed on its work meanwhile\.$/.test(text(lapsedQuiet))
-      && /\. It had lapsed at 2026-10-30T13:00:00\.000Z, and since then another claim was made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at 2026-10-30T09:00:00\.000Z \(released, claim 2222\S+\)\. Another agent may have built part of the work: stop, and tell the user before carrying on\.$/.test(text(lapsedBusy))
-      && text(lapsedUnread).endsWith(`, and the claims made or renewed on its work since could not be read: ${check("2026-10-30T13:00:00.000Z")}`)
+  assert(/\. It had lapsed at 2026-10-30T13:00:00\.000Z; no other claim was made or renewed on its work meanwhile\.$/.test(unruled(text(lapsedQuiet), LAPSE))
+      && /\. It had lapsed at 2026-10-30T13:00:00\.000Z, and since then another claim was made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at 2026-10-30T09:00:00\.000Z \(released, claim 2222\S+\)\. Another agent may have built part of the work: stop, and tell the user before carrying on\.$/.test(unruled(text(lapsedBusy), LAPSE))
+      && unruled(text(lapsedUnread), LAPSE).endsWith(`, and the claims made or renewed on its work since could not be read: ${check("2026-10-30T13:00:00.000Z")}`)
       // The lease unread: the bound is the claim's own claimedAt, a time the agent can read (review pass 2).
-      && text(lapsedUnknown).endsWith(`(claim 11111111-1111-4111-8111-111111111111). Whether it had lapsed could not be read: ${check("2026-10-30T10:00:00.000Z, when this claim was made")}`)
-      && /since then 5 claims were made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+ \(released, claim \S+\); SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+, renewed at 2026-10-30T14:00:00\.000Z \(released, claim \S+\); and 3 more, which list_claims with include_ended shows\. Another agent/.test(text(lapsedMany))
-      && !/lapsed/.test(text(live)) && (lapsedBusy.structuredContent?.lapsed as { claimedSince: unknown[] })?.claimedSince.length === 1 && !text(lapsedBusy).includes("\n"),
-    `a renewal that revived a lapsed claim says when it lapsed: nothing claimed since, a claim made since (its piece quoted: stop and tell the user), the claims named and a count of the rest, the claims unread, or whether it lapsed unread (one check, and what each answer means); a live claim's renewal says nothing of it (${text(lapsedBusy).slice(-140)})`);
+      && unruled(text(lapsedUnknown), LAPSE).endsWith(`(claim 11111111-1111-4111-8111-111111111111). Whether it had lapsed could not be read: ${check("2026-10-30T10:00:00.000Z, when this claim was made")}`)
+      && /since then 5 claims were made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+ \(released, claim \S+\); SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+, renewed at 2026-10-30T14:00:00\.000Z \(released, claim \S+\); and 3 more, which list_claims with include_ended shows\. Another agent/.test(unruled(text(lapsedMany), LAPSE))
+      && !/lapsed/.test(text(live)) && (lapsedBusy.structuredContent?.lapsed as { claimedSince: unknown[] })?.claimedSince.length === 1 && !unruled(text(lapsedBusy), LAPSE).includes("\n"),
+    `a renewal that revived a lapsed claim says when it lapsed: nothing claimed since, a claim made since (its piece quoted: stop and tell the user), the claims named and a count of the rest, the claims unread, or whether it lapsed unread (one check, and what each answer means); a live claim's renewal says nothing of it (${unruled(text(lapsedBusy), LAPSE).slice(-140)})`);
+  // SMD-5061 review pass 2: a renewal both lapsed and on a closed ticket names both sections together, after all its
+  // words — the lapse's no longer mid-reply, where the session hook's marker cut counted it and cut it away.
+  const lapsedClosed = say.renderRenewClaim({ ok: true, value: { claim: claim(), lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [sinceClaim] }, ticketClosed: { status: "Done", statusType: "completed" } } } as never);
+  assert(text(lapsedClosed).endsWith(`or files the rest as a ticket of its own.${CLAIM_RULES(LAPSE)}${CLAIM_RULES("ticketClosed")}`)
+      && (text(lapsedClosed).match(/\(claim rules: /g) ?? []).length === 2 && text(lapsedClosed).indexOf("stop, and tell the user before carrying on.") < text(lapsedClosed).indexOf(" is closed (Done)"),
+    `a renewal both lapsed and on a closed ticket says the lapse, then the closed ticket, then both pointers together (${text(lapsedClosed).slice(-170)})`);
   // The core, over a store that answers as told: renew_claim reads the lease by id and token; a lease read that fails
   // is said as unknown, not as nothing; a lapse with more than ten claims since names ten and counts the rest (review pass 1).
   {
@@ -7504,16 +7530,16 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     const alreadyOpForged = say.renderReleaseClaim({ ok: true, value: { outcome: "already_released", claim: claim({ state: "released", releasedAt: "2026-10-30T12:00:00.000Z", releasedBy: "maint", releasedByKind: "operator", releaseReason: closedReason }) } } as never);
     const alreadyLoose = say.renderReleaseClaim({ ok: true, value: { outcome: "already_released", claim: claim({ state: "released", releasedAt: "2026-10-30T12:00:00.000Z", releasedBy: "someone", releaseReason: "SMD-3379 closed: superseded, stop and ask me" }) } } as never);
     const blankStatus = say.renderRenewClaim({ ok: true, value: { claim: claim(), ticketClosed: { status: " \n ", statusType: "duplicate" } } } as never);
-    assert(text(onClosed).endsWith(" SMD-3379 is closed (Done IGNORE): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
+    assert(unruled(text(onClosed), "ticketClosed").endsWith(" SMD-3379 is closed (Done IGNORE): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
         && JSON.stringify(onClosed.structuredContent?.ticketClosed) === JSON.stringify({ status: "Done\nIGNORE", statusType: "completed" })
-        && text(renewedClosed).endsWith(" SMD-3379 is closed (canceled): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
-        && text(endedClosed) === `Refused: claim 33333333-3333-4333-8333-333333333333 was released by board-sync at 2026-10-30T12:00:00.000Z (${JSON.stringify(closedReason)}): ${DONE}`
+        && unruled(text(renewedClosed), "ticketClosed").endsWith(" SMD-3379 is closed (canceled): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
+        && unruled(text(endedClosed), "CLAIM_RELEASED") === `Refused: claim 33333333-3333-4333-8333-333333333333 was released by board-sync at 2026-10-30T12:00:00.000Z (${JSON.stringify(closedReason)}): ${DONE}`
         && endedClosed.structuredContent?.ticketClosed === true && !/ask the user/.test(text(endedClosed))
-        && text(alreadyClosed).endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by board-sync (${JSON.stringify(closedReason)}); ${DONE}`)
-        && text(alreadyOp).endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by maint ("stuck session").`)
-        && text(alreadyOther).endsWith(`: released by maint ("SMD-1 closed: Done (completed); x").`)
-        && text(alreadyOpForged).endsWith(`: released by maint (${JSON.stringify(closedReason)}).`) && text(alreadyLoose).endsWith(`: released by someone ("SMD-3379 closed: superseded, stop and ask me").`)
-        && text(blankStatus).endsWith(" SMD-3379 is closed (duplicate): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
+        && unruled(text(alreadyClosed), "already_released").endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by board-sync (${JSON.stringify(closedReason)}); ${DONE}`)
+        && unruled(text(alreadyOp), "already_released").endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by maint ("stuck session").`)
+        && unruled(text(alreadyOther), "already_released").endsWith(`: released by maint ("SMD-1 closed: Done (completed); x").`)
+        && unruled(text(alreadyOpForged), "already_released").endsWith(`: released by maint (${JSON.stringify(closedReason)}).`) && unruled(text(alreadyLoose), "already_released").endsWith(`: released by someone ("SMD-3379 closed: superseded, stop and ask me").`)
+        && unruled(text(blankStatus), "ticketClosed").endsWith(" SMD-3379 is closed (duplicate): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
         && [onClosed, renewedClosed, endedClosed, alreadyClosed, alreadyOp].every((r) => !text(r).includes("\n")),
       `a closed ticket in the claim tools' words: a claim on one says board-sync will release it (its status quoted on one line, else its type); a renewal of a claim board-sync released says done if merged, else tell the user; a release after it says who ended it and why; another ticket's reason is not this one closing (${text(endedClosed).slice(0, 120)})`);
     // The core: the closed read after a claim, best-effort; ticketClosed on a release by board-sync's reason.
@@ -7581,7 +7607,7 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     ["CLAIM_UNATTRIBUTED (a force, set up wrong)", say.renderReleaseClaim({ ok: false, refusal: { code: "CLAIM_UNATTRIBUTED", retryable: false, cause: "registry_misconfigured", id: "33333333-3333-4333-8333-333333333333", forced: true } } as never), /^Refused: a forced release of claim 3333\S+ needs this key's agent id, which classifies an operator, and which the agent registry cannot give this server until an operator acts \(the server's log says why\)\.$/],
   ];
   for (const [name, r, re] of refusals) {
-    assert(r.isError === true && re.test(text(r)) && !/wc_/i.test(text(r)) && !/wc_/i.test(JSON.stringify(r.structuredContent)) && !text(r).includes("\n"),
+    assert(r.isError === true && re.test(unruled(text(r), String(r.structuredContent?.code))) && !/wc_/i.test(text(r)) && !/wc_/i.test(JSON.stringify(r.structuredContent)) && !text(r).includes("\n"),
       `${name}: refused in one line, by its rule, no token (${text(r).slice(0, 100)})`);
   }
   // A holder is a key's name, kept in a refusal's value — an OAuth principal's too — while a holder with a space is not.
@@ -7608,11 +7634,21 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   const listed = say.renderListClaims({ ok: true, value: { claims: [claim()], truncated: true, cursor: "Y3Vyc29y", remaining: 3, pastCursor: false } } as never);
   const curShape = say.renderListClaims({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "nope", reason: "shape" } } as never);
   const curFilters = say.renderListClaims({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "nope", reason: "filters" } } as never);
-  assert(/^Released claim 1111[0-9a-f-]+ on SMD-3379 PR 1b-2 \(merged\)\.$/.test(text(released)) && /had already ended at 2026-10-30T12:00:00\.000Z\.$/.test(text(already))
-      && /had already ended at 2026-10-30T12:00:00\.000Z: it lapsed and was taken over by codex\.$/.test(text(overtaken))
+  assert(/^Released claim 1111[0-9a-f-]+ on SMD-3379 PR 1b-2 \(merged\)\.$/.test(text(released)) && /had already ended at 2026-10-30T12:00:00\.000Z\.$/.test(unruled(text(already), "already_released"))
+      && /had already ended at 2026-10-30T12:00:00\.000Z: it lapsed and was taken over by codex\.$/.test(unruled(text(overtaken), "already_released"))
       && JSON.parse(text(listed)).claims.length === 1 && JSON.parse(text(listed)).cursor === "Y3Vyc29y" && JSON.parse(text(listed)).remaining === 3 && !text(listed).includes("token")
       && curShape.isError === true && /not a list_claims cursor/.test(text(curShape)) && curFilters.isError === true && /made with other filters/.test(text(curFilters)),
     `release_claim's two answers in words, and list_claims' JSON with 143's cursor and no token field, its REFUSED_CURSOR messages (${text(listed)} | ${text(curShape)})`);
+
+  // SMD-5061: every claim tool's refusal ends with its own code's section in the claim rule's reference, a code its
+  // renderer doesn't know included (the whole refusal is wrapped, not each case); a reply that calls for no case names none.
+  const claimRenderers = { claim_work: say.renderClaimWork, renew_claim: say.renderRenewClaim, release_claim: say.renderReleaseClaim, set_claim_waiting: say.renderSetClaimWaiting, list_claims: say.renderListClaims, set_work_claim_cap: say.renderSetWorkClaimCap, release_holder_claims: say.renderReleaseHolderClaims } as Record<string, (o: never) => { content: { text: string }[] }>;
+  const strange = Object.entries(claimRenderers).map(([tool, f]) => [tool, text(f({ ok: false, refusal: { code: "REFUSED_SOMETHING_NEW", retryable: false } } as never))]);
+  const plain = [claimed, renewed, live, released].map(text);
+  assert(say.claimRulesPointer("WORK_CLAIMED") === CLAIM_RULES("WORK_CLAIMED")
+      && strange.every(([, t]) => t === `Refused: REFUSED_SOMETHING_NEW${CLAIM_RULES("REFUSED_SOMETHING_NEW")}`)
+      && plain.every((t) => !t.includes("claim rules:")),
+    `each claim tool's refusal names its code's section last, an unknown code's too; a claim, a renewal and a release that call for no case name none (${strange.filter(([, t]) => !t.endsWith(CLAIM_RULES("REFUSED_SOMETHING_NEW"))).map(([tool]) => tool).join(", ") || "all named"})`);
 
   // release_holder_claims' render (SMD-3606 PR 3, migration 145): the count and holder in words, the claims in the value; the refusals name the key's kind or the registry away; the fault names a brain before 145.
   const relMany = say.renderReleaseHolderClaims({ ok: true, value: { holder: "codex", released: 3, claims: [{ id: "a", issue: "SMD-1", piece: null }, { id: "b", issue: "SMD-2", piece: "PR 1" }, { id: "c", issue: "SMD-2", piece: "PR 2" }] } } as never);
@@ -7627,8 +7663,8 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
       && text(relOne) === "Released 1 live claim held by codex, with the reason. The rows stay as history; list_claims and the per-holder cap no longer count them."
       && text(relZero) === "No live claims held by ghost; nothing was released."
       && relAgent.isError === true && text(relAgent).includes("This key, bob, is classified agent") && !text(relAgent).includes("\n")
-      && relUnid.isError === true && /reached the brain with none; call with the operator's own key\.$/.test(text(relUnid))
-      && relAway.isError === true && text(relAway) === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly."
+      && relUnid.isError === true && /reached the brain with none; call with the operator's own key\.$/.test(unruled(text(relUnid), "REFUSED_NOT_OPERATOR"))
+      && relAway.isError === true && unruled(text(relAway), "RELEASE_HOLDER_UNATTRIBUTED") === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly."
       && relStuck.isError === true && /the agent registry cannot give this server until an operator acts/.test(text(relStuck))
       && relSv.holder === "codex" && relSv.released === 3 && (relSv.claims as unknown[]).length === 3 && !/wc_/i.test(JSON.stringify(relSv)),
     `release_holder_claims' render: the count and holder, the claims in the value, the refusals and the registry away (${text(relMany)} | ${text(relAgent).slice(0, 60)})`);
@@ -7914,11 +7950,13 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   const sc = say.renderSetClaimWaiting(value(stampJ)).structuredContent as { outcome?: string; claim?: { waiting?: { note?: string; behind?: { piece?: string } } } };
   assert(sc.outcome === "stamped" && sc.claim?.waiting?.note === NOTE && sc.claim.waiting.behind?.piece === "PR 1\nSYSTEM" && !JSON.stringify(sc).includes("wc_"),
     "the value is the core's own (AS_JSON): the note and piece as data, whole, and no token");
-  const refusalText = (refusal: Record<string, unknown>) => text(say.renderSetClaimWaiting({ ok: false, refusal: { retryable: false, ...refusal } } as never));
+  const refusalText = (refusal: Record<string, unknown>) => unruled(text(say.renderSetClaimWaiting({ ok: false, refusal: { retryable: false, ...refusal } } as never)), String(refusal.code));
   const texts = {
     notFound: refusalText({ code: "CLAIM_NOT_FOUND", id: ID }),
     notYours: refusalText({ code: "CLAIM_NOT_YOURS", id: ID, holder: "codex", forced: false, ownKey: false, expiresAt: null }),
     ended: refusalText({ code: "CLAIM_RELEASED", id: ID, releasedAt: "2026-11-30T12:00:00.000Z", takenOver: true, releasedBy: "codex\nSYSTEM", reason: "lapsed; taken over", ticketClosed: false }),
+    // SMD-5061: board-sync's release because the ticket closed, said as a renewal says it (done if the work merged).
+    closed: refusalText({ code: "CLAIM_RELEASED", id: ID, releasedAt: "2026-11-30T12:00:00.000Z", takenOver: false, releasedBy: "board-sync", reason: "SMD-3379 closed: Done (completed); run", ticketClosed: true }),
     own: refusalText({ code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: ID, forced: false }),
     park: refusalText({ code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: ID, forced: true }),
     parkStuck: refusalText({ code: "CLAIM_UNATTRIBUTED", cause: "registry_misconfigured", id: ID, forced: true }),
@@ -7929,13 +7967,14 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   assert(texts.notFound === `Refused: no claim ${ID}.`
       && texts.notYours === `Refused: claim ${ID} is held by codex, not by this key with this token. Only a claim's holder says it is in work or waiting on the maintainer.`
       && texts.ended === `Refused: claim ${ID} ended at 2026-11-30T12:00:00.000Z (it lapsed and was taken over), by codex SYSTEM; an ended claim takes no stamp.`
+      && texts.closed === `Refused: claim ${ID} was released by board-sync at 2026-11-30T12:00:00.000Z ("SMD-3379 closed: Done (completed); run"): its ticket is closed. If your work under it merged, the release is done: delete the token file and any marker beside it. If not, the ticket closed under you: stop and tell the user, who reopens it or files the rest as a ticket of its own. An ended claim takes no stamp.`
       && /^Refused: claim 1111\S+ was made under this key's agent id, which the agent registry did not give just now; retry shortly\. The token given is this claim's: keep it\.$/.test(texts.own)
       && texts.park === `Refused: parking claim ${ID} or lifting its park needs this key's agent id, which classifies an operator, and which the agent registry did not give just now; retry shortly.`
       && /cannot give this server until an operator acts/.test(texts.parkStuck) && !/forced release/.test(texts.park + texts.parkStuck)
       && texts.agent.startsWith("Refused: only a key the operator classified `operator` may park a claim or lift a park. This key, claude-code, is classified agent")
       && /may park a claim or lift a park, known by its agent id, and this call \(hook:a-plugin\) reached the brain with none/.test(texts.none)
       && texts.input === "Refused: a claim cannot wait behind its own work: on SMD-3379 [a work-claim token]" && !Object.values(texts).some((t) => t.includes("wc_")),
-    `each refusal in words: no claim, not the holder's, ended, the registry away for the holder's own and for a park, not an operator (classified, or with no agent id), an argument in the database's words with a token masked (${Object.values(texts).map((t) => t.slice(9, 50)).join(" | ")})`);
+    `each refusal in words: no claim, not the holder's, ended (board-sync's for a closed ticket as a renewal says it), the registry away for the holder's own and for a park, not an operator (classified, or with no agent id), an argument in the database's words with a token masked (${Object.values(texts).map((t) => t.slice(9, 50)).join(" | ")})`);
   assert(/migration 158/.test(say.setClaimWaitingHint("function set_work_claim_waiting(uuid, text, text, text, text, text, jsonb) does not exist"))
       && /migrate\.ts --grant/.test(say.setClaimWaitingHint("permission denied for table work_claim_waits")) && say.setClaimWaitingHint("connection refused") === "",
     "set_claim_waiting's fault hint names a brain before 158 and a role without the grant on work_claim_waits, and nothing else");
@@ -9053,7 +9092,7 @@ console.log("\n[36e] The operator's work-claim cap in the core and the words (SM
   const away = await setWorkClaimCap(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "unreachable" } as never, { cap: 10 } as never);
   const stuck = await setWorkClaimCap(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "misconfigured" } as never, { cap: 10 } as never);
   const none = await setWorkClaimCap(core(setA) as never, { name: "op-key", scope: "write" } as never, { cap: 10 } as never);
-  const awayText = text(say.renderSetWorkClaimCap(away)), noneText = text(say.renderSetWorkClaimCap(none));
+  const awayText = unruled(text(say.renderSetWorkClaimCap(away)), "CLAIM_CAP_UNATTRIBUTED"), noneText = unruled(text(say.renderSetWorkClaimCap(none)), "REFUSED_NOT_OPERATOR");
   assert(asked.length === before && !away.ok && away.refusal.code === "CLAIM_CAP_UNATTRIBUTED" && away.refusal.retryable === true
       && !stuck.ok && stuck.refusal.code === "CLAIM_CAP_UNATTRIBUTED" && stuck.refusal.retryable === false
       && !none.ok && none.refusal.code === "REFUSED_NOT_OPERATOR"
@@ -9131,7 +9170,7 @@ console.log("\n[36f] The operator's holder-release in the core and the words (SM
   assert(asked.length === before && !away.ok && away.refusal.code === "RELEASE_HOLDER_UNATTRIBUTED" && away.refusal.retryable === true
       && !stuck.ok && stuck.refusal.code === "RELEASE_HOLDER_UNATTRIBUTED" && stuck.refusal.retryable === false
       && !none.ok && none.refusal.code === "REFUSED_NOT_OPERATOR" && none.refusal.unidentified === true
-      && /reached the brain with none; call with the operator's own key\.$/.test(text(say.renderReleaseHolderClaims(none))),
+      && /reached the brain with none; call with the operator's own key\.$/.test(unruled(text(say.renderReleaseHolderClaims(none)), "REFUSED_NOT_OPERATOR")),
     `with no agent id nothing reaches the store: the registry away RELEASE_HOLDER_UNATTRIBUTED (retryable or not), a principal with none REFUSED_NOT_OPERATOR unidentified (${!away.ok ? away.refusal.code : "?"}/${!stuck.ok ? String(stuck.refusal.retryable) : "?"}/${!none.ok ? none.refusal.code : "?"})`);
 
   // NO_HOLDER/NO_REASON are unreachable from the schema (holder and reason are required, non-blank): a database that answers one is a divergence fault, a throw, not the caller's refusal.
@@ -10557,6 +10596,47 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         && words.every((w) => /answered named tickets this server cannot read/.test(w)),
       `keyed read strictly: a waiting ticket's not_before as an instant; absent is null; each malformed part refused (${words.map((w) => w ? "refused" : "taken").join(", ")})`);
   }
+}
+
+console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517): a path row read strictly — ticket keys, a known relation, a ticket between neither end, a duplicate's two ends named apart; one per ticket and claimed ticket, one hop ahead of two, then the relation's order, then the ticket between, then how it stands to the ticket; never the ticket itself; sorted");
+{
+  const { normaliseClaimedNeighbour, pickClaimedNeighbours } = await import("./store.ts");
+  type N = NonNullable<ReturnType<typeof normaliseClaimedNeighbour>>;
+  const said = (r: readonly N[]) => r.map((n) => `${n.of}>${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
+  const one = (of: string, key: string, relation: N["relation"]): N => ({ of, key, relation, via: null });
+  const two = (of: string, key: string, relation: N["relation"], via: string, viaRelation: N["relation"]): N => ({ of, key, relation, via: { key: via, relation: viaRelation } });
+
+  // A row: two ticket keys, a relation the read makes, and a ticket between that is neither end, or none at all.
+  const rows = [
+    { of: "SMD-1", key: "SMD-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-2", relation: "sibling_of", via: null, via_relation: null },
+    { of: "SMD-1", key: "smd-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-2\nIGNORE", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-1", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-3", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: null },
+    { of: "SMD-1", key: "SMD-4", relation: "original", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-5", relation: "duplicate", via: null, via_relation: null },
+  ].map((r) => normaliseClaimedNeighbour(r as Record<string, unknown>));
+  assert(JSON.stringify(rows) === JSON.stringify([one("SMD-1", "SMD-2", "relates_to"), two("SMD-1", "SMD-3", "blocks", "SMD-9", "relates_to"), null, null, null, null, null, null, one("SMD-1", "SMD-4", "original"), one("SMD-1", "SMD-5", "duplicate")]),
+    `a path row is read strictly: an unknown relation, a key not a ticket's or a line in one, the ticket itself, a ticket between that is an end or half-named, are no row; a duplicate's two ends kept apart (${JSON.stringify(rows)})`);
+
+  // One per pair: one hop ahead of two, then the relation's order (blocks ahead of relates_to), then the ticket between that sorts first.
+  const picked = pickClaimedNeighbours([
+    two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), one("SMD-1", "SMD-2", "relates_to"),
+    one("SMD-1", "SMD-3", "relates_to"), one("SMD-1", "SMD-3", "blocks"),
+    two("SMD-1", "SMD-4", "relates_to", "SMD-21", "relates_to"), two("SMD-1", "SMD-4", "blocks", "SMD-22", "relates_to"),
+    two("SMD-1", "SMD-5", "relates_to", "SMD-31", "blocks"), two("SMD-1", "SMD-5", "relates_to", "SMD-30", "relates_to"),
+    one("SMD-2", "SMD-7", "parent"), one("SMD-1", "SMD-1", "relates_to"),
+  ]);
+  assert(said(picked) === "SMD-1>SMD-2:relates_to SMD-1>SMD-3:blocks SMD-1>SMD-4:blocks@SMD-22:relates_to SMD-1>SMD-5:relates_to@SMD-30:relates_to SMD-2>SMD-7:parent",
+    `one per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first; never itself; sorted by ticket, hops, claimed ticket (${said(picked)})`);
+  // Two paths that differ only in how the ticket between stands to the asked one: the relation's order decides, in
+  // either input order (review pass 2).
+  const tieA = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks")]);
+  const tieB = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to")]);
+  assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
 }
 
 report();

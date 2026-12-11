@@ -23,6 +23,7 @@ import { createMcpApp, edgeFrom, REST_TIMEOUT_MS } from "./app.ts";
 import { createListenStreams } from "./listen-streams.ts";
 import { createListenPass } from "./listen-pass.ts";
 import { createExchanger, exchangeSettings } from "./exchange.ts";
+import { createGrantsAsker } from "./ended-grants.ts";
 import { originProblem } from "../server-portable/oauth-edge.ts";
 
 /**
@@ -101,8 +102,18 @@ const listenStreams = createListenStreams();
  * left without an answer, it asks on until it has one, a stream held or not. Made only where the server holds
  * streams; its timer keeps no process alive, and is stopped as the stop's drain ends. Each of its lines goes to
  * stderr, and as a log record where log records are sent.
+ *
+ * Where this server trades OAuth tokens the pass has a second question, of the authorization server (decision 5):
+ * which of the grants that held streams name are on its list of ended grants. It asks as the client it trades as,
+ * ends a listed grant's streams, and has the app refuse a listen under one. And it ends a stream opened under a
+ * token that named no grant once that token has lapsed, where the exchanger has since traded one that names a grant.
  */
-const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); } }) : null;
+const listenPass = listenStreams.hold
+  ? createListenPass({
+      streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); },
+      ...(exchange && exchanger ? { grants: createGrantsAsker(exchange), grantedAt: () => exchanger.granted() } : {}),
+    })
+  : null;
 const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger, listen: listenStreams });
 
 let bunServer: Stoppable | undefined;

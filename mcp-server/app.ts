@@ -13,12 +13,12 @@
 import { createMcpHandler, isLegacyRequest, McpServer, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY, WebStandardStreamableHTTPServerTransport, type AuthInfo } from "@modelcontextprotocol/server";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Hono, type Context } from "hono";
-import { presentedKeys, queryOf } from "../server-portable/auth.ts";
+import { bearerOf, KEY_HEADERS, presentedKeys, queryOf } from "../server-portable/auth.ts";
 import { BRAIN_VERSION } from "../server-portable/version.ts";
 import { SPECS, type Input } from "../server-portable/core/schemas.ts";
 import type { ToolName } from "../server-portable/tools.ts";
 import { HEALTH_DEADLINE_MS } from "../server-portable/deadlines.ts";
-import type { Refusal } from "../server-portable/core/refusal.ts";
+import { RETRY_AFTER_SECONDS, type Refusal } from "../server-portable/core/refusal.ts";
 import type { LoadedOp, LoadedPlugin } from "../server-portable/core/plugins.ts";
 import * as say from "../server-portable/render.ts";
 import { abandonedRequestLine, labelPart, requestLabel, SSE_KEEPALIVE_MAX_MS, SSE_KEEPALIVE_MS, withSseKeepalive } from "../server-portable/sse.ts";
@@ -29,7 +29,7 @@ import { codeWord, ExchangeMisconfigured, type Exchanger } from "./exchange.ts";
 import {
   BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
   METHOD_NOT_ALLOWED_HEADERS, MIRROR_INPUT, MIRROR_WORDS, nameRoute, notCleared, notificationRefusedResponse, parsedBody,
-  partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, RETRY_AFTER_SECONDS, REVOKED_MESSAGE, revisionOf, shownNothing,
+  partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, REVOKED_MESSAGE, revisionOf, shownNothing,
   unauthorizedResponse, unavailableResponse, worseOutcome, type CallRecord, type MirrorTool, type RefusalTarget, type RequestParts,
 } from "../server-portable/mcp-edge.ts";
 import type { Answer, RestClient } from "../rest-client/index.ts";
@@ -119,8 +119,10 @@ export type Standing =
   // core gives none): no credential, kept with a listen stream to ask whether its caller still stands.
   // `grant` is the grant a token caller's token names, by a digest (exchange.ts's grantOf; SMD-4493, decision 5): no
   // credential either, kept with a listen stream so that the grant's end ends the stream. A key caller has none, and
-  // neither has a token that names none.
-  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string>; digest?: string; grant?: string }
+  // neither has a token that names none. `lapses` is when a token caller's token lapses, in milliseconds, as the
+  // token says (the trade's `exp`): kept with a stream opened under a token that names no grant, which is ended
+  // once that token has lapsed.
+  | { kind: "caller"; via: "key" | "token"; key: string; name: string; scope: string; operations: ReadonlySet<string>; digest?: string; grant?: string; lapses?: number }
   | { kind: "none" } // no key, or none the core knows
   | { kind: "revoked"; name?: string }
   | { kind: "busy"; name?: string }
@@ -186,9 +188,6 @@ export async function tokenRefusal(kind: "token-invalid" | "token-scope" | "toke
   return { response: tokenRefusedResponse(origin, target), code: "UNAUTHORIZED" };
 }
 
-/** The `Authorization: Bearer` value, read as auth.ts presentedKeys reads it. */
-const bearerOf = (req: Request): string | undefined => req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-
 /**
  * The keys a request presents to send on as keys (auth.ts presentedKeys),
  * less, on a stack with OAuth (`tokens`), a bearer of a JWT's shape that no
@@ -203,7 +202,7 @@ export function keysToSend(req: Request, tokens: boolean): string[] {
   if (!tokens) return keys;
   const bearer = bearerOf(req);
   if (!bearer || !JWT_SHAPE.test(bearer)) return keys;
-  const inForm = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"), queryOf(req.url).get("key")].includes(bearer);
+  const inForm = [...KEY_HEADERS.map((h) => req.headers.get(h)), queryOf(req.url).get("key")].includes(bearer);
   return inForm ? keys : keys.filter((key) => key !== bearer);
 }
 
@@ -234,7 +233,7 @@ export async function standingOf(rest: RestClient, req: Request, signal?: AbortS
     const named = typeof body.name === "string" ? { name: body.name } : {};
     if (body.credential === "forwarder" && a.status === 503) return { kind: "busy", ...named };
     if (body.credential === "forwarder") throw new ForwarderRefused(a.status, body.code);
-    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body), ...(traded.grant !== undefined ? { grant: traded.grant } : {}) };
+    if (a.status === 200) return { kind: "caller", via: "token", key: traded.token, name: String(body.name), scope: String(body.scope), operations: new Set(body.operations ?? []), ...digestOf(body), ...(traded.grant !== undefined ? { grant: traded.grant } : {}), lapses: traded.exp * 1000 };
     // A subject the registry revoked: refused as a revoked key is, a JSON-RPC refusal, not a 401 that would send the client to a sign-in no token escapes.
     if (a.status === 401 && body.code === "REVOKED") return { kind: "revoked", ...named };
     // A token the authorization server minted for this REST core a moment ago (or kept, until 5 s before it lapses),
@@ -657,10 +656,12 @@ export function createMcpApp(deps: McpDeps): Hono {
   // request, whose Standing has it, it is kept here alone, and it is said in no line, no span and no answer.
   // A stream's opening is kept by the clock that tells the time of day (SMD-4493, decision 4): an order's age is
   // counted on the database's such clock, and the pass sets the two beside each other.
-  // The grant is the one a token caller's token named as the stream was opened (decision 5), kept as the digest is
-  // and said as little: a stream belongs to that grant for its whole life, whatever token its client holds later.
-  // `ungranted` marks a token caller's stream whose token named none, which no grant's end can reach.
-  type HeldStream = { name: string; digest: string | undefined; grant: string | undefined; ungranted: boolean; opened: number; end: (kind: "revoked" | "ordered" | "grant_ended") => void };
+  // The grant is the one a token caller's token named as the stream was opened (decision 5), kept as the digest is:
+  // a stream belongs to that grant for its whole life, whatever token its client holds later. Nothing here says
+  // it, in a line, a span or an answer; the pass alone names a grant, in its line for one told as listed.
+  // `ungranted` marks a token caller's stream whose token named none, which no grant's end can reach: `lapses` is
+  // when that token lapses, by the token's own word, and the pass ends such a stream once it has (`endUngranted`).
+  type HeldStream = { name: string; digest: string | undefined; grant: string | undefined; ungranted: boolean; lapses: number | undefined; opened: number; end: (kind: "revoked" | "ordered" | "grant_ended" | "ungranted") => void };
   const heldStreams = new Set<HeldStream>();
   /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason. */
   const tapped = (response: Response): { response: Response; out: TransformStreamDefaultController<Uint8Array> } => {
@@ -677,9 +678,10 @@ export function createMcpApp(deps: McpDeps): Hono {
    * really closed, since the stop counts the streams by their places; that close then records nothing.
    * `alone` is what a stream is ended alone by (SMD-4493): its caller's digest, which with the name says whose it
    * is; its listen request's id, for the closing frame; and the controller that writes that frame and ends the
-   * stream. A stream so ended is recorded `revoked`, `ordered` where an operator's order ended it, or `grant_ended`
-   * where its grant's end did (`alone.grant`, the grant its caller's token named; `alone.byToken`, whether its caller
-   * came by a token at all), and what follows of its end records nothing either.
+   * stream. A stream so ended is recorded `revoked`, `ordered` where an operator's order ended it, `grant_ended`
+   * where its grant's end did (`alone.grant`, the grant its caller's token named), or `ungranted` where its token
+   * named none and has lapsed (`alone.lapses`, when a token caller's token lapses: absent for a key caller), and
+   * what follows of its end records nothing either.
    * A stream is in `unsaid` until its end is said, and an end is said only by taking it out: one thing says each end
    * once and keeps the set to the streams still open (review pass 1: a flag said it once and a line of its own
    * took the stream out of the set, which no row held; without that line an entry kept eight objects for every
@@ -688,9 +690,9 @@ export function createMcpApp(deps: McpDeps): Hono {
    * Made here and handed plain values and the stream's own controller: a function made in the route would keep that
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
    * bodies kept 90 MiB). Of the request it keeps the listen's id, a second copy beside the SDK's, and the grant its
-   * caller's token named (SMD-4493).
+   * caller's token named, with that token's lapse (SMD-4493).
    */
-  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; grant: string | undefined; byToken: boolean; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
+  const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; grant: string | undefined; lapses: number | undefined; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();
     const say = (end: ListenEnd) => {
       if (unsaid.delete(say)) endListenStream({ agent, end, heldMs: performance.now() - from, trace });
@@ -705,7 +707,8 @@ export function createMcpApp(deps: McpDeps): Hono {
       name: agent,
       digest: alone.digest,
       grant: alone.grant,
-      ungranted: alone.byToken && alone.grant === undefined,
+      ungranted: alone.lapses !== undefined && alone.grant === undefined,
+      lapses: alone.lapses,
       opened: Date.now(),
       // The place given back and the end said first, as the stop says its own before it closes a stream; then the
       // frame and the stream's end, which cancels the SDK's side of it: that side writes no frame of its own.
@@ -778,6 +781,17 @@ export function createMcpApp(deps: McpDeps): Hono {
       let ungranted = 0;
       for (const s of heldStreams) if (s.ungranted) ungranted++;
       return ungranted;
+    };
+    listen.endUngranted = (traded, now) => {
+      // The stop's gate, as `end` has it.
+      if (drainEndedNow()) return 0;
+      let ended = 0;
+      for (const s of [...heldStreams]) {
+        if (!s.ungranted || s.lapses === undefined || s.lapses > now || s.opened >= traded) continue;
+        s.end("ungranted");
+        ended++;
+      }
+      return ended;
     };
   }
   /** What the handler is given for one request: no token and no identity of the SDK's, only the function that builds the caller's server. */
@@ -1345,7 +1359,7 @@ export function createMcpApp(deps: McpDeps): Hono {
             // as long as the stream was held (measured: 30 streams opened with 3 MiB bodies, 90 MiB kept).
             signal.removeEventListener("abort", abandoned);
             tap = tapped(response);
-            ends = holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, byToken: standing.via === "token", id: listenTargetOf(rawBody).id, out: tap.out });
+            ends = holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, lapses: standing.lapses, id: listenTargetOf(rawBody).id, out: tap.out });
             signal.addEventListener("abort", ends.client, { once: true });
             // Its client gone while it was being opened: the listener above will never fire.
             if (signal.aborted) ends.client();
