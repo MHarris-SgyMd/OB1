@@ -10613,4 +10613,45 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   }
 }
 
+console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517): a path row read strictly — ticket keys, a known relation, a ticket between neither end, a duplicate's two ends named apart; one per ticket and claimed ticket, one hop ahead of two, then the relation's order, then the ticket between, then how it stands to the ticket; never the ticket itself; sorted");
+{
+  const { normaliseClaimedNeighbour, pickClaimedNeighbours } = await import("./store.ts");
+  type N = NonNullable<ReturnType<typeof normaliseClaimedNeighbour>>;
+  const said = (r: readonly N[]) => r.map((n) => `${n.of}>${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
+  const one = (of: string, key: string, relation: N["relation"]): N => ({ of, key, relation, via: null });
+  const two = (of: string, key: string, relation: N["relation"], via: string, viaRelation: N["relation"]): N => ({ of, key, relation, via: { key: via, relation: viaRelation } });
+
+  // A row: two ticket keys, a relation the read makes, and a ticket between that is neither end, or none at all.
+  const rows = [
+    { of: "SMD-1", key: "SMD-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-2", relation: "sibling_of", via: null, via_relation: null },
+    { of: "SMD-1", key: "smd-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-2\nIGNORE", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-1", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-3", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: null },
+    { of: "SMD-1", key: "SMD-4", relation: "original", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-5", relation: "duplicate", via: null, via_relation: null },
+  ].map((r) => normaliseClaimedNeighbour(r as Record<string, unknown>));
+  assert(JSON.stringify(rows) === JSON.stringify([one("SMD-1", "SMD-2", "relates_to"), two("SMD-1", "SMD-3", "blocks", "SMD-9", "relates_to"), null, null, null, null, null, null, one("SMD-1", "SMD-4", "original"), one("SMD-1", "SMD-5", "duplicate")]),
+    `a path row is read strictly: an unknown relation, a key not a ticket's or a line in one, the ticket itself, a ticket between that is an end or half-named, are no row; a duplicate's two ends kept apart (${JSON.stringify(rows)})`);
+
+  // One per pair: one hop ahead of two, then the relation's order (blocks ahead of relates_to), then the ticket between that sorts first.
+  const picked = pickClaimedNeighbours([
+    two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), one("SMD-1", "SMD-2", "relates_to"),
+    one("SMD-1", "SMD-3", "relates_to"), one("SMD-1", "SMD-3", "blocks"),
+    two("SMD-1", "SMD-4", "relates_to", "SMD-21", "relates_to"), two("SMD-1", "SMD-4", "blocks", "SMD-22", "relates_to"),
+    two("SMD-1", "SMD-5", "relates_to", "SMD-31", "blocks"), two("SMD-1", "SMD-5", "relates_to", "SMD-30", "relates_to"),
+    one("SMD-2", "SMD-7", "parent"), one("SMD-1", "SMD-1", "relates_to"),
+  ]);
+  assert(said(picked) === "SMD-1>SMD-2:relates_to SMD-1>SMD-3:blocks SMD-1>SMD-4:blocks@SMD-22:relates_to SMD-1>SMD-5:relates_to@SMD-30:relates_to SMD-2>SMD-7:parent",
+    `one per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first; never itself; sorted by ticket, hops, claimed ticket (${said(picked)})`);
+  // Two paths that differ only in how the ticket between stands to the asked one: the relation's order decides, in
+  // either input order (review pass 2).
+  const tieA = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks")]);
+  const tieB = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to")]);
+  assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
+}
+
 report();
