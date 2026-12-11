@@ -736,14 +736,20 @@
  *      as written. Not held: a plugin's migrations, numbered from 001 again
  *      and carrying no guard, and the flag written in parts
  *  62. the claim rule's core is one text, and its reference covers every
- *      code (SMD-5061): CLAUDE.md's and AGENTS.md's "Claim your work"
- *      sections are the same, and docs/work-claims.md has a heading for
- *      each reply code a claim tool can give, read from the exported
- *      `…Code` types and every `Outcome<…>` (list_claims' has no type of
- *      its own) in server-portable/core/claims.ts. Not held: a code the
- *      server's words give that neither names (a type left unexported, or
- *      imported from another file), the hook's own marker codes, and
- *      whether a section's handling is right
+ *      code and named section (SMD-5061): CLAUDE.md's and AGENTS.md's
+ *      "Claim your work" sections are the same, and docs/work-claims.md
+ *      has a heading, outside a fenced block, for each reply code a claim
+ *      tool can give, read from the exported `…Code` types and every
+ *      `Outcome<…>` (list_claims' has no type of its own) in
+ *      server-portable/core/claims.ts, and for each section
+ *      server-portable/render.ts's replies name by a literal, its
+ *      claimRulesPointer("…") calls. Each call passes a literal or r.code,
+ *      each literal 1 to 80 characters with no quote, the shape the
+ *      session hook's CLAIM_RULES_TAIL_RE keeps whole, whose text this
+ *      check holds too. Not held: a code the server's words give that
+ *      neither names (a type left unexported, or imported from another
+ *      file), the hook's own marker codes, and whether a section's
+ *      handling is right
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -7479,7 +7485,7 @@ const REST_IMPORTS = new Map<string, "*" | ReadonlySet<string>>([
   ["../auth.ts", "*"], ["../tools.ts", "*"], ["../jobs.ts", "*"], ["../sse.ts", "*"], ["../version.ts", "*"],
   ["../agents.ts", new Set(["AgentOutcome"])],
   ["../core/index.ts", "*"],
-  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode"])],
+  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode", "RETRY_AFTER_SECONDS"])],
   // A bearer token's shape and the 503's wait (SMD-2382), and the token check's type (SMD-2286): authorization, as auth.ts is.
   ["../oauth-edge.ts", new Set(["JWT_SHAPE", "UNREACHABLE_RETRY_AFTER_SECONDS"])],
   ["../oauth-token.ts", new Set(["TokenCheck"])],
@@ -11155,6 +11161,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
+  "docs/work-claims.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text, the session hook's among them; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
   "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
   "integrations/openclaw-agent-memory/plugin/README.md": { by: ["integrations/openclaw-agent-memory/plugin/package.json"], why: "in the plugin's npm files list, which no job packs" },
   "jev/README.md": { by: ["db/consolidate.ts", "jev/test-jev.ts"], why: "named in messages" },
@@ -11985,7 +11992,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "server-portable/test-rest-sql.ts": names("has(\"changes\") reads a reply's key"),
   },
   "scripts/check-consistency.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; no CI job runs it"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
@@ -12000,7 +12007,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   ".github/ci/held-cases.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs it; no CI job runs ci-parity.sh"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
   },
   ".github/workflows/release.yml": {
     ".github/workflows/release-steps.yml": names("the release's steps, naming the workflow that calls them"),
@@ -12011,7 +12018,10 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release.yml": reads("the release calls its steps; the aggregate's rules refuse a gated job calling a reusable workflow"),
   },
   ".github/workflows/ci-shift.yml": {},
-  "db/ci-parity.sh": {},
+  "db/ci-parity.sh": {
+    "db/parity-lock.sh": names("its header and messages name the script that sources it; it opens no file of it"),
+    "db/test-parity-lock.ts": reads("runs the script to its lock's wait, in replay-gate (SMD-4712)"),
+  },
 };
 /**
  * Not listed as namers: the map's own home, which names every pattern in
@@ -14808,10 +14818,38 @@ function claimCodes(ts: string): string[] {
   }
   return [...codes].sort();
 }
+/** A Markdown text with its fenced blocks' lines dropped: a `#` line in a fence is no heading (review pass 3). */
+function unfencedLines(text: string): string {
+  let fenced = false;
+  return text.split("\n").filter((l) => {
+    if (/^\s*(```|~~~)/.test(l)) { fenced = !fenced; return false; }
+    return !fenced;
+  }).join("\n");
+}
 /** The codes with no heading of their own in the reference: a heading line holding the code alone, in backticks. */
 function claimCodesUncovered(codes: string[], reference: string): string[] {
-  const headed = new Set([...reference.matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
   return codes.filter((c) => !headed.has(c));
+}
+/** The render file whose replies point at the reference (SMD-5061 PR 2). */
+const CLAIMS_RENDER_TS = "server-portable/render.ts";
+/** The sections render.ts names by a literal: each `claimRulesPointer("…")` argument (a code's is r.code, read above). */
+function claimPointerSections(ts: string): string[] {
+  return [...new Set([...ts.matchAll(/\bclaimRulesPointer\(\s*"([^"\n]+)"\s*\)/g)].map((m) => m[1]))].sort();
+}
+/** Each claimRulesPointer argument that is neither a double-quoted literal nor `r.code`: a section check 62 can't read. */
+function claimPointersUnread(ts: string): string[] {
+  return [...ts.matchAll(/\bclaimRulesPointer\(([^)]*)\)/g)].map((m) => m[1].trim()).filter((a) => !/^"[^"\n]+"$/.test(a) && a !== "r.code");
+}
+/** The session hook keeps a pointer whole only for a section of 1 to 80 characters with no quote (its CLAIM_RULES_TAIL_RE). */
+const CLAIM_SECTION_SHAPE = /^[^"\n]{1,80}$/;
+/** The hook that measures a marker's words, and a refused stamp's, without a reply's pointers; and the text of its pattern's section class and bound, which CLAIM_SECTION_SHAPE copies, and of its two pointers at most. */
+const CLAIMS_HOOK_MJS = "recipes/session-capture-hook/lib/claims.mjs";
+const HOOK_TAIL_SHAPE = '"[^"\\n]{1,80}"\\)){1,2}$/';
+/** The sections with no heading of their own: a heading line holding the section alone, in backticks or plain. */
+function claimSectionsUncovered(sections: string[], reference: string): string[] {
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} (.+?)[ \t]*$/gm)].map((m) => m[1].replace(/^`([^`]+)`$/, "$1")));
+  return sections.filter((s) => !headed.has(s));
 }
 function checkClaimRule() {
   // The readers, against probes: were one blind, the tree would pass for clean.
@@ -14825,6 +14863,15 @@ function checkClaimRule() {
   const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
   if (claimCore(doc) !== `${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore`) fail(SELF, `check 62 no longer cuts a "Claim your work" section at the next heading of its level, past a fenced block's # line (SMD-5061)`);
   if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
+  const sections = JSON.stringify(claimPointerSections('a claimRulesPointer("A b") b claimRulesPointer(r.code) c claimRulesPointer( "x_y" ) d claimRulesPointer("A b")'));
+  if (sections !== JSON.stringify(["A b", "x_y"])) fail(SELF, `check 62 no longer reads the sections render.ts names by a literal, once each, a code's argument passed over (read ${sections}) (SMD-5061)`);
+  const unread = JSON.stringify(claimPointersUnread('claimRulesPointer("A b") claimRulesPointer(r.code) claimRulesPointer(LAPSE) claimRulesPointer(\'x\') claimRulesPointer(`y`)'));
+  if (unread !== JSON.stringify(["LAPSE", "'x'", "`y`"])) fail(SELF, `check 62 no longer finds a pointer whose section it can't read (read ${unread}) (SMD-5061)`);
+  if (CLAIM_SECTION_SHAPE.test("x".repeat(81)) || !CLAIM_SECTION_SHAPE.test("A lapse and its revival")) fail(SELF, `check 62's section shape no longer matches the hook's: 1 to 80 characters, no quote (SMD-5061)`);
+  if (JSON.stringify(claimSectionsUncovered(["F g"], "```markdown\n## F g\n```\n")) !== JSON.stringify(["F g"])) fail(SELF, `check 62 counts a heading inside a fenced block as a section's (SMD-5061)`);
+  if (!readFileSync(join(ROOT, CLAIMS_HOOK_MJS), "utf8").includes(HOOK_TAIL_SHAPE)) fail(CLAIMS_HOOK_MJS, `its CLAIM_RULES_TAIL_RE no longer reads a section of 1 to 80 characters with no quote, two pointers at most, as check 62's CLAIM_SECTION_SHAPE holds render.ts's sections to; change both (check 62, SMD-5061)`);
+  const unheaded = JSON.stringify(claimSectionsUncovered(["A b", "x_y", "C d", "e"], "## A b\n### `x_y`\n#### C d and more\ntext naming e\n"));
+  if (unheaded !== JSON.stringify(["C d", "e"])) fail(SELF, `check 62 no longer finds a section a pointer names with no heading of its own, plain or in backticks (read ${unheaded}) (SMD-5061)`);
   const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
   for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
     if (!codes.includes(known)) fail(SELF, `check 62 does not read ${known} from ${CLAIMS_CORE_TS} — the reading is broken, not the tree clean (SMD-5061)`);
@@ -14838,6 +14885,18 @@ function checkClaimRule() {
   if (!existsSync(join(ROOT, CLAIMS_REFERENCE))) { fail(CLAIMS_REFERENCE, `is missing; the claim rule's core points every code and marker here (check 62, SMD-5061)`); return; }
   for (const code of claimCodesUncovered(codes, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
     fail(CLAIMS_REFERENCE, `has no section for ${code}, a code ${CLAIMS_CORE_TS} gives a claim tool: add a heading "### \`${code}\`" under "Reply codes" saying what a session does on it (check 62, SMD-5061)`);
+  }
+  const renderTs = readFileSync(join(ROOT, CLAIMS_RENDER_TS), "utf8");
+  for (const arg of claimPointersUnread(renderTs)) {
+    fail(CLAIMS_RENDER_TS, `passes claimRulesPointer ${arg}, which check 62 can't read: name a section as a double-quoted literal (or r.code for a refusal's own), so its heading is held (check 62, SMD-5061)`);
+  }
+  const named = claimPointerSections(renderTs);
+  for (const section of named.filter((s) => !CLAIM_SECTION_SHAPE.test(s))) {
+    fail(CLAIMS_RENDER_TS, `names the section "${section}", which the session hook's marker cut can't keep whole: 1 to 80 characters, no quote (check 62, SMD-5061)`);
+  }
+  if (!named.includes("A lapse and its revival")) fail(SELF, `check 62 does not read "A lapse and its revival" from ${CLAIMS_RENDER_TS}'s pointers — the reading is broken, not the tree clean (SMD-5061)`);
+  for (const section of claimSectionsUncovered(named, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section "${section}", which ${CLAIMS_RENDER_TS}'s replies point at: add its heading, or point those replies at a section that is there (check 62, SMD-5061)`);
   }
 }
 checkClaimRule();
