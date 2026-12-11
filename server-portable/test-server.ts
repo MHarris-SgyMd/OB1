@@ -10617,6 +10617,11 @@ console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517
     two("SMD-1", "SMD-5", "relates_to", "SMD-31", "blocks"), two("SMD-1", "SMD-5", "relates_to", "SMD-30", "relates_to"),
     one("SMD-2", "SMD-7", "parent"), one("SMD-1", "SMD-1", "relates_to"),
   ]);
+  // Two paths that differ only in how the ticket between stands to the asked one: the relation's order decides, in
+  // either input order (review pass 2).
+  const tieA = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks")]);
+  const tieB = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to")]);
+  assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
   assert(said(picked) === "SMD-1>SMD-2:relates_to SMD-1>SMD-3:blocks SMD-1>SMD-4:blocks@SMD-22:relates_to SMD-1>SMD-5:relates_to@SMD-30:relates_to SMD-2>SMD-7:parent",
     `one per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first; never itself; sorted by ticket, hops, claimed ticket (${said(picked)})`);
 }

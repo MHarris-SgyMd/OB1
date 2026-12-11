@@ -1043,10 +1043,13 @@ export function normaliseClaimedNeighbour(r: Record<string, unknown>): ClaimedNe
  */
 export function pickClaimedNeighbours(paths: readonly ClaimedNeighbour[]): ClaimedNeighbour[] {
   const rank = (r: NeighbourRelation) => NEIGHBOUR_RELATIONS.indexOf(r);
+  // The last tie broken on how the ticket between stands to the asked one (review pass 2): two paths that differ only
+  // there gave whichever the read listed first.
   const better = (a: ClaimedNeighbour, b: ClaimedNeighbour) =>
     (a.via === null) !== (b.via === null) ? a.via === null
       : rank(a.relation) !== rank(b.relation) ? rank(a.relation) < rank(b.relation)
-        : (a.via?.key ?? "") < (b.via?.key ?? "");
+        : (a.via?.key ?? "") !== (b.via?.key ?? "") ? (a.via?.key ?? "") < (b.via?.key ?? "")
+          : rank(a.via?.relation ?? "relates_to") < rank(b.via?.relation ?? "relates_to");
   const best = new Map<string, ClaimedNeighbour>();
   for (const p of paths) {
     if (p.key === p.of) continue;

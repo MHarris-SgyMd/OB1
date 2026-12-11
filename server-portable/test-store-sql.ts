@@ -2385,6 +2385,11 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     await ticket("SMD-99307", "started", [["relates_to", "SMD-99306"]]);
     await ticket("SMD-99308", "started", [["child_of", "SMD-99306"]]);
     await ticket("SMD-99309", "backlog", [["relates_to", "SMD-99306"]]);
+    // A page ticket linked to the ticket between twice, as its child and by relates_to: the path is the relates_to
+    // link's, and says so, never the parent link's (review pass 2).
+    await ticket("SMD-99311", "completed");
+    await ticket("SMD-99310", "backlog", [["child_of", "SMD-99311"], ["relates_to", "SMD-99311"]]);
+    await ticket("SMD-99312", "started", [["relates_to", "SMD-99311"]]);
     // A duplicate, from both ends; a removed link; a released claim; a lapsed one never released.
     await ticket("SMD-9984", "backlog", [["duplicate_of", "SMD-9985"]]);
     await ticket("SMD-9985", "backlog");
@@ -2395,7 +2400,7 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     await ticket("SMD-9987", "started");
     await ticket("SMD-9988", "backlog", [["relates_to", "SMD-9989"]]);
     await ticket("SMD-9989", "started");
-    for (const k of ["SMD-9973", "SMD-9983", "SMD-9976", "SMD-9992", "SMD-9979", "SMD-9984", "SMD-9985", "SMD-9981", "SMD-9987", "SMD-9989", "SMD-99301", "SMD-99304", "SMD-99307", "SMD-99308"]) await claim(k);
+    for (const k of ["SMD-9973", "SMD-9983", "SMD-9976", "SMD-9992", "SMD-9979", "SMD-9984", "SMD-9985", "SMD-9981", "SMD-9987", "SMD-9989", "SMD-99301", "SMD-99304", "SMD-99307", "SMD-99308", "SMD-99312"]) await claim(k);
     // A ticket claimed in two pieces, one released: only the live piece is listed.
     const pieceLive = await store.claimWork({ issue: "SMD-9997", piece: "PR 1", actor });
     const pieceDone = await store.claimWork({ issue: "SMD-9997", piece: "PR 2", actor });
@@ -2406,7 +2411,7 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     const lapsed = made.find((m) => m.claim?.issue === "SMD-9989");
     await admin`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${String(lapsed?.claim?.id)}::uuid`;
 
-    const page = ["SMD-9971", "SMD-9982", "SMD-9974", "SMD-9975", "SMD-9991", "SMD-9996", "SMD-9978", "SMD-9984", "SMD-9985", "SMD-9980", "SMD-9986", "SMD-9988", "SMD-9973", "SMD-99302", "SMD-99305", "SMD-99309", "not a key"];
+    const page = ["SMD-9971", "SMD-9982", "SMD-9974", "SMD-9975", "SMD-9991", "SMD-9996", "SMD-9978", "SMD-9984", "SMD-9985", "SMD-9980", "SMD-9986", "SMD-9988", "SMD-9973", "SMD-99302", "SMD-99305", "SMD-99309", "SMD-99310", "not a key"];
     const got = await store.claimedNeighbours(page);
     const of = (k: string) => got.neighbours.filter((n) => n.of === k).map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
     assert(of("SMD-9971") === "SMD-9973:relates_to@SMD-9972:relates_to", `the measured case: the claimed ticket through the Done one between (${of("SMD-9971")})`);
@@ -2415,6 +2420,8 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     assert(of("SMD-9991") === "" && of("SMD-9996") === "SMD-9997:relates_to@SMD-9995:relates_to", `a settled hub of 21 linked tickets joins nothing; one of exactly 20 does (${of("SMD-9991")} | ${of("SMD-9996")})`);
     assert(of("SMD-9978") === "", `a sibling under a settled parent is no neighbour (${of("SMD-9978")})`);
     assert(of("SMD-99302") === "" && of("SMD-99305") === "", `a parent link at either hop joins nothing at two (${of("SMD-99302")} | ${of("SMD-99305")})`);
+    assert(of("SMD-99310") === "SMD-99312:relates_to@SMD-99311:relates_to",
+      `a page ticket linked to the ticket between as its child and by relates_to: the path, and its label, are the relates_to link's (${of("SMD-99310")})`);
     assert(of("SMD-99309") === "SMD-99307:relates_to@SMD-99306:relates_to", `a settled ticket reached by relates_to and by a parent link joins only the first (${of("SMD-99309")})`);
     assert(of("SMD-9984") === "SMD-9985:original" && of("SMD-9985") === "SMD-9984:duplicate", `a duplicate from both ends, each as the other stands to it (${of("SMD-9984")} | ${of("SMD-9985")})`);
     assert(of("SMD-9980") === "" && of("SMD-9986") === "", `a removed link and a released claim give nothing (${of("SMD-9980")} | ${of("SMD-9986")})`);
@@ -2423,13 +2430,16 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     const claimIssues = [...new Set(got.claims.map((c) => c.issue))].sort().join(" ");
     const lapsedClaim = got.claims.find((c) => c.issue === "SMD-9989");
     const pieces = got.claims.filter((c) => c.issue === "SMD-9997").map((c) => `${c.piece}:${c.state}`).join(" ");
-    assert(claimIssues === "SMD-99307 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
+    assert(claimIssues === "SMD-99307 SMD-99312 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && got.claims.every((c) => c.waiting != null) && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
       `the unreleased claims named neighbours hold, a lapsed one said as lapsed, a released piece not listed, no token (${claimIssues} | ${lapsedClaim?.state} | ${pieces})`);
 
     const under = await store.claimedNeighbours(page, { timeoutMs: 5000 });
     const none = await store.claimedNeighbours([]);
-    assert(JSON.stringify(under.neighbours) === JSON.stringify(got.neighbours) && none.neighbours.length === 0 && none.claims.length === 0,
-      "under a deadline the same answer; no keys, nothing read");
+    // A deadline the read cannot meet cancels its one statement (review pass 2: nothing showed the ceiling held).
+    let code = "";
+    try { await store.claimedNeighbours(page, { timeoutMs: 1 }); } catch (e) { code = String((e as { errno?: unknown }).errno ?? ""); }
+    assert(JSON.stringify(under.neighbours) === JSON.stringify(got.neighbours) && none.neighbours.length === 0 && none.claims.length === 0 && code === "57014",
+      `under a loose deadline the same answer; a 1 ms one cancels the statement (57014); no keys, nothing read (${code || "no error"})`);
   } finally {
     for (const m of made) {
       try { await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "[25] done", actor }); } catch { /* released already */ }
