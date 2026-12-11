@@ -3885,6 +3885,14 @@ else {
   const payloadWaiting = await run(SQL_ENV);
   assert(payloadWaiting.code === 0 && /!  audit events\s+046's event shape present and every key classified, but 2 capture event\(s\) carry no content \(written before migration 055, or under a re-applied 046\), 1 of them with nothing to derive from — the thought gone without a tombstone — 1 of them the payload backfill fills; the log alone cannot rebuild those thoughts until it runs/.test(payloadWaiting.out) && /SELECT backfill_thought_payloads\(\);/.test(payloadWaiting.out),
          "two capture rows without content: a warning counting both, saying which the pass fills and which nothing derives for, with the pass as the remedy (SMD-2115)");
+  // …and with the gate alone stale beside them, the clause rides the payload
+  // line and 139 then 144 follow the pass in its remedy (review pass 3).
+  await claims.unsafe(gateDef.replaceAll("ob1:audit-amend-redacts-forgotten-only", "ob1:audit-amend-held-for-a-test"));
+  const payloadGate = await run(SQL_ENV);
+  await claims.unsafe(gateDef);
+  assert(/!  audit events\s+046's event shape present and every key classified, but 2 capture event\(s\) carry no content[^\n]*until it runs; and the refusal trigger's body is from before 139 [^\n]*every forget fails/.test(payloadGate.out)
+      && /^\s*→ As the owner \(the pass amends thought_audit\), SELECT backfill_thought_payloads\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\.\s*$/.test(fix(payloadGate.out, "audit events")),
+    `…and with the gate alone stale beside them, the payload line says every forget fails, its remedy naming 139 then 144 after the pass (${fix(payloadGate.out, "audit events").trim().slice(0, 400)})`);
   const [{ r: payloadPass }] = (await claims`SELECT backfill_thought_payloads() AS r`) as { r: { rows: number; from_row: number; unrecoverable: number; awaiting: number } }[];
   assert(payloadPass.rows === 1 && payloadPass.from_row === 1 && payloadPass.unrecoverable === 1 && payloadPass.awaiting === 1, `the pass fills the row whose thought stands (from the live row) and reports the other as unrecoverable (${JSON.stringify(payloadPass)})`);
   const payloadAfter = await run(SQL_ENV);

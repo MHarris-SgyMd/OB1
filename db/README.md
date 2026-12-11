@@ -2789,8 +2789,11 @@ Copies outside the brain (sleep dumps, posted Linear comments, digest files,
 extraction dumps, earlier backups) are named, not reached. Each role that writes
 thoughts is granted SELECT on the ledger. The operation over REST and MCP came
 with 144; the other brains are PR 3. Needs 016, 034, 053, 055, 060, 064, 067, 116, 117,
-123 and 134; a re-apply keeps the ledger. test-schema [129], test-upgrade
-[20cg].
+123 and 134; a re-apply keeps the ledger. 008, 046 or 055 re-applied by hand
+puts back a refusal trigger with no redact arm, under which every forget fails:
+preflight's `audit events` row says so where the ledger table stands, and its
+remedies after 046, 055 and 060 name 139 and then 144 (SMD-5098).
+test-schema [129], test-upgrade [20cg].
 
 Migration 138 has the priority writers name every statement they closed (SMD-4238).
 Since 133 a ticket and its own rows are one item to the writers, so a key's new
