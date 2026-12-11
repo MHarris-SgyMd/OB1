@@ -13,12 +13,12 @@
 import { createMcpHandler, isLegacyRequest, McpServer, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY, WebStandardStreamableHTTPServerTransport, type AuthInfo } from "@modelcontextprotocol/server";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Hono, type Context } from "hono";
-import { presentedKeys, queryOf } from "../server-portable/auth.ts";
+import { bearerOf, KEY_HEADERS, presentedKeys, queryOf } from "../server-portable/auth.ts";
 import { BRAIN_VERSION } from "../server-portable/version.ts";
 import { SPECS, type Input } from "../server-portable/core/schemas.ts";
 import type { ToolName } from "../server-portable/tools.ts";
 import { HEALTH_DEADLINE_MS } from "../server-portable/deadlines.ts";
-import type { Refusal } from "../server-portable/core/refusal.ts";
+import { RETRY_AFTER_SECONDS, type Refusal } from "../server-portable/core/refusal.ts";
 import type { LoadedOp, LoadedPlugin } from "../server-portable/core/plugins.ts";
 import * as say from "../server-portable/render.ts";
 import { abandonedRequestLine, labelPart, requestLabel, SSE_KEEPALIVE_MAX_MS, SSE_KEEPALIVE_MS, withSseKeepalive } from "../server-portable/sse.ts";
@@ -29,7 +29,7 @@ import { codeWord, ExchangeMisconfigured, type Exchanger } from "./exchange.ts";
 import {
   BUSY_MESSAGE, challengeResponse, corsHeaders, cutByStopLine, edgeRefusal, HEALTH_METHOD_NOT_ALLOWED_HEADERS, HEALTH_PATH, JSON_RPC_BUSY_CODE, JSON_RPC_UNAUTHORIZED_CODE, MCP_METHODS,
   METHOD_NOT_ALLOWED_HEADERS, MIRROR_INPUT, MIRROR_WORDS, nameRoute, notCleared, notificationRefusedResponse, parsedBody,
-  partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, RETRY_AFTER_SECONDS, REVOKED_MESSAGE, revisionOf, shownNothing,
+  partsOf, rawPath, readBodyText, recordCall, REFUSAL_BODY_LIMIT, refusalTarget, REVOKED_MESSAGE, revisionOf, shownNothing,
   unauthorizedResponse, unavailableResponse, worseOutcome, type CallRecord, type MirrorTool, type RefusalTarget, type RequestParts,
 } from "../server-portable/mcp-edge.ts";
 import type { Answer, RestClient } from "../rest-client/index.ts";
@@ -188,9 +188,6 @@ export async function tokenRefusal(kind: "token-invalid" | "token-scope" | "toke
   return { response: tokenRefusedResponse(origin, target), code: "UNAUTHORIZED" };
 }
 
-/** The `Authorization: Bearer` value, read as auth.ts presentedKeys reads it. */
-const bearerOf = (req: Request): string | undefined => req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-
 /**
  * The keys a request presents to send on as keys (auth.ts presentedKeys),
  * less, on a stack with OAuth (`tokens`), a bearer of a JWT's shape that no
@@ -205,7 +202,7 @@ export function keysToSend(req: Request, tokens: boolean): string[] {
   if (!tokens) return keys;
   const bearer = bearerOf(req);
   if (!bearer || !JWT_SHAPE.test(bearer)) return keys;
-  const inForm = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"), queryOf(req.url).get("key")].includes(bearer);
+  const inForm = [...KEY_HEADERS.map((h) => req.headers.get(h)), queryOf(req.url).get("key")].includes(bearer);
   return inForm ? keys : keys.filter((key) => key !== bearer);
 }
 
