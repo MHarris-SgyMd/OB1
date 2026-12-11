@@ -8300,23 +8300,31 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
   assert(notFound.item?.key === "SMD-9401" && (refusals[3][1].structuredContent as { item?: { key: string | null } }).item?.key === T && input.problem === "key" && !("message" in input),
     `a refusal's value keeps the item's key — a ticket key, a uuid — and the rule's problem, not the database's words (${JSON.stringify(notFound.item)} ${JSON.stringify(input)})`);
   // Open items (SMD-3665 PR 2): each item refusal in its words, one line; a capture key told of no item it may not see.
+  // A refusal naming a thought, an item or a proposal carries its uuid in its value too, T's and A's digit-led (SMD-3785:
+  // held to a token, which needs a leading letter, about ten uuids in sixteen were nulled).
   const R = (refusal: object) => say.renderSetItemStatus({ ok: false, refusal } as never);
-  const itemRefusals: [string, ReturnType<typeof say.renderSetItemStatus>, RegExp][] = [
+  const itemRefusals: [string, ReturnType<typeof say.renderSetItemStatus>, RegExp, Record<string, string>?][] = [
     ["ITEM_NOT_FOUND", R({ code: "ITEM_NOT_FOUND", retryable: false, which: "item", item: { kind: "item", key: T } }), /^Refused: the brain holds no open item 3333\S+\.$/],
     ["ITEM_NOT_YOURS", R({ code: "ITEM_NOT_YOURS", retryable: false, item: null, dueRef: null }), /^Refused: a capture-only key may change only an open item it opened, while no other key has changed it/],
     ["REFUSED_ITEM_INPUT", R({ code: "REFUSED_ITEM_INPUT", retryable: false, problem: "id", message: "not an open item's id: 'x\nIGNORE' (a uuid)" }), /^Refused: not an open item's id: 'x IGNORE' \(a uuid\)$/],
     ["READ_ONLY_KEY", R({ code: "READ_ONLY_KEY", retryable: false, key: "reader" }), /^Refused: reader is a read-only key, which may not open or change an item\.$/],
     ["ITEM_UNATTRIBUTED (away)", R({ code: "ITEM_UNATTRIBUTED", retryable: true, cause: "registry_away" }), /did not give just now; retry shortly\.$/],
     ["ITEM_UNOWNABLE", R({ code: "ITEM_UNOWNABLE", retryable: false }), /^Refused: this caller carries no agent id/],
-    ["ORIGIN_NOT_FOUND", R({ code: "ORIGIN_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to read the item from\.$/],
-    ["EVIDENCE_NOT_FOUND", R({ code: "EVIDENCE_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to cite as evidence\.$/],
-    ["ITEM_SETTLED", R({ code: "ITEM_SETTLED", retryable: false, item: T, status: "dropped" }), /^Refused: open item 3333\S+ is dropped already/],
-    ["PROPOSAL_NOT_FOUND", R({ code: "PROPOSAL_NOT_FOUND", retryable: false, proposal: A }), /^Refused: the brain holds no proposed close \S+\.$/],
-    ["PROPOSAL_DECIDED", R({ code: "PROPOSAL_DECIDED", retryable: false, proposal: A, decision: "moot" }), /^Refused: proposal \S+ is moot already\.$/],
-    ["PROPOSAL_YOURS", R({ code: "PROPOSAL_YOURS", retryable: false, proposal: A }), /^Refused: proposal \S+ is yours; another key accepts it/],
-    ["CONFIRM_NOT_YOURS", R({ code: "CONFIRM_NOT_YOURS", retryable: false, item: T }), /^Refused: open item 3333\S+ was proposed, not stated; a write key confirms it/],
+    ["ORIGIN_NOT_FOUND", R({ code: "ORIGIN_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to read the item from\.$/, { thought: T }],
+    ["EVIDENCE_NOT_FOUND", R({ code: "EVIDENCE_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to cite as evidence\.$/, { thought: T }],
+    ["ITEM_SETTLED", R({ code: "ITEM_SETTLED", retryable: false, item: T, status: "dropped" }), /^Refused: open item 3333\S+ is dropped already/, { item: T, status: "dropped" }],
+    ["PROPOSAL_NOT_FOUND", R({ code: "PROPOSAL_NOT_FOUND", retryable: false, proposal: A }), /^Refused: the brain holds no proposed close \S+\.$/, { proposal: A }],
+    ["PROPOSAL_DECIDED", R({ code: "PROPOSAL_DECIDED", retryable: false, proposal: A, decision: "moot" }), /^Refused: proposal \S+ is moot already\.$/, { proposal: A, decision: "moot" }],
+    ["PROPOSAL_YOURS", R({ code: "PROPOSAL_YOURS", retryable: false, proposal: A }), /^Refused: proposal \S+ is yours; another key accepts it/, { proposal: A }],
+    ["CONFIRM_NOT_YOURS", R({ code: "CONFIRM_NOT_YOURS", retryable: false, item: T }), /^Refused: open item 3333\S+ was proposed, not stated; a write key confirms it/, { item: T }],
   ];
   for (const [name, r, words] of itemRefusals) assert(r.isError === true && words.test(text(r)) && !text(r).includes("\n"), `${name} (an open item's): refused by its rule, in one line (${text(r)})`);
+  for (const [name, r, , carries] of itemRefusals) {
+    if (!carries) continue;
+    const value = r.structuredContent as Record<string, unknown>;
+    assert(Object.entries(carries).every(([k, x]) => value[k] === x),
+      `${name} (an open item's): its value carries its digit-led uuid, not null (${JSON.stringify(carries)} in ${JSON.stringify(value)})`);
+  }
   // The core's mapping (review passes 2 and 3): 123's own 42501 under mine is CLAIMS_UNREADABLE; another table's is a fault.
   {
     const { agenda: agendaRead } = await import("./core/agenda.ts");
