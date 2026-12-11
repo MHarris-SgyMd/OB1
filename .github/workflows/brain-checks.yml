@@ -447,10 +447,11 @@ jobs:
         run: bash .github/ci/reads.sh --self-check
       # SMD-4722: the background legs of portable-server, db-schema and
       # data-layer, in scratch $RUNNER_TEMPs — a leg that passes, a stamped
-      # one, one that fails and one over its limit, each printed and summed
-      # up; and each refusal: a name used twice or shaped as a path, a
-      # suite's log no leg wrote, a code with no log, no code by the
-      # deadline, a collect with no legs.
+      # one, one that fails, one over its limit and one killed after it,
+      # each printed and summed up; and each refusal: a name used twice or
+      # shaped as a path, a limit that is no number, no `--`, a log already
+      # there, a suite's log no leg wrote, a code with no log, no code by
+      # the deadline, a collect with no legs.
       - name: The background legs of a job
         run: bash .github/ci/legs.sh --self-check
 

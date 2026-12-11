@@ -407,10 +407,10 @@ naming it. The two lines at the end of the step, each run's
 `N assertions: …` line, are the first thing to read. "No summary line" means
 the run died before its report, and its log says where; exit 124 means it hung
 past its 480-second limit (137, that it ignored the stop and was killed, or ran
-out of memory). Portable-server and data-layer start their background suites
-and print them the same way, through `.github/ci/legs.sh` (SMD-4722), which
-says how a leg runs and what it refuses. The self-checks after it run whether it
-passes or fails. `db/ci-parity.sh` runs both widths, one after the other; to
+out of memory). The self-checks after the schema step run whether it passes or
+fails. Portable-server and data-layer start their background suites and print
+them the same way, through `.github/ci/legs.sh` (SMD-4722), which says how a
+leg runs and what it refuses. `db/ci-parity.sh` runs both widths, one after the other; to
 reproduce a 768-only failure on its own:
 
 ```bash

@@ -27,8 +27,9 @@
 # Assignments before the call reach COMMAND, as any child's environment does.
 # Each suite is written out on its call (`-- bun test-x.ts`), which is how
 # checks 34 and 35 read what a step runs; check 34 counts a suite started
-# here as run only where a later step of its job collects GROUP, and a suite
-# started in the background any other way as not run at all.
+# here as run only where a step of its job collects GROUP after it, and a
+# suite its step's text sends to the background any other way as not run at
+# all; a suite passed to a function that backgrounds it is not seen.
 #
 # collect waits on each of GROUP's legs up to its limit, the kill after it
 # and 20 s for its subshell to write the code; prints each leg's log, folded
@@ -167,11 +168,13 @@ collect() {
 }
 
 # The cases, each in a scratch $RUNNER_TEMP of its own: a leg that passes, a
-# stamped one, one that fails, one over its limit, an environment reaching its
-# command; and each refusal — a name used twice (in another group too), one
-# shaped as a path, a limit that is no number, a suite's log no leg wrote, a
-# code with no log, a leg that wrote no code by its deadline, a collect with
-# no legs, a start with no `--`.
+# stamped one, one that fails, stamped or not, one over its limit and one
+# killed 10 s after it, an environment reaching its command; and each refusal
+# — a name used twice (in another group too), a name or a group shaped as a
+# path, a limit that is no number, a start with no `--`, a name whose log is
+# already there, a suite's log no leg wrote, a code with no log, a leg that
+# wrote no code by its deadline, a collect with no legs — a refused start
+# recording no leg.
 self_check() {
   local self=$0 fails=0 out code
   # A global, as the EXIT trap runs after this function has returned.
@@ -193,6 +196,17 @@ self_check() {
     shift
     code=0
     out=$(RUNNER_TEMP=$t bash "$self" "$@" 2>&1) || code=$?
+  }
+  # legs_held WHAT FILE N: after a refused start, FILE still holds N legs (none: no file).
+  legs_held() {
+    local n=0
+    if [ -f "$2" ]; then n=$(wc -l < "$2"); n=$((n)); fi
+    if [ "$n" = "$3" ]; then
+      echo "ok   a refused start records no leg: $1"
+    else
+      echo "FAIL a refused start records no leg: $1: $2 holds $n, wanted $3"
+      fails=$((fails + 1))
+    fi
   }
   # fresh NAME: a new scratch $RUNNER_TEMP, its path in $t.
   fresh() { t="$scratch/$1"; mkdir "$t"; }
@@ -228,9 +242,12 @@ self_check() {
 
   fresh hang
   run_in "$t" start g 1 test-a -- sleep 30
+  # shellcheck disable=SC2016 # the leg's own shell reads it
+  run_in "$t" start g 1 test-b -- bash -c 'trap "" TERM; sleep 30'
   run_in "$t" collect g T
   verdict "a leg over its limit" 1 "test-a failed (exit 124, over the 1 s limit)" "$code" "$out"
   verdict "a leg over its limit has no summary" 1 "  test-a: no summary line — the run stopped before its report (exit 124, over the 1 s limit)" "$code" "$out"
+  verdict "a leg over its limit that ignores TERM, killed 10 s later" 1 "test-b failed (exit 137, killed: over the 1 s limit with TERM ignored, or out of memory)" "$code" "$out"
 
   fresh env
   # shellcheck disable=SC2016 # the leg's own shell expands it
@@ -244,6 +261,8 @@ self_check() {
   verdict "a name another group used" 1 "::error title=h::two legs named test-a" "$code" "$out"
   run_in "$t" start g 20 test-a -- true
   verdict "a name used twice in one group" 1 "::error title=g::two legs named test-a" "$code" "$out"
+  legs_held "a name used twice" "$t/g.legs" 1
+  legs_held "a name another group used" "$t/h.legs" 0
 
   fresh path
   run_in "$t" start g 20 ../test-a -- true
@@ -254,12 +273,7 @@ self_check() {
   verdict "a limit that is no number of seconds" 1 "limit \"5m\"" "$code" "$out"
   run_in "$t" start g 20 test-a true
   verdict "a start with no --" 2 "usage:" "$code" "$out"
-  if [ ! -e "$t/g.legs" ]; then
-    echo "ok   a refused start records no leg"
-  else
-    echo "FAIL a refused start records no leg: $(cat "$t/g.legs")"
-    fails=$((fails + 1))
-  fi
+  legs_held "a name, group or limit refused, or no --" "$t/g.legs" 0
 
   fresh orphan
   run_in "$t" start g 20 test-a -- bash -c "$report"
@@ -270,6 +284,7 @@ self_check() {
   verdict "a suite's log no leg wrote" 1 "::error title=T::$t/test-raw.log is no leg's" "$code" "$out"
   run_in "$t" start g 20 test-raw -- true
   verdict "a leg whose log is already there" 1 "already holds a test-raw.log or test-raw.rc" "$code" "$out"
+  legs_held "a leg whose log is already there" "$t/g.legs" 1
 
   fresh nolog
   run_in "$t" start g 20 test-a -- true
