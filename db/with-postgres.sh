@@ -130,11 +130,13 @@ STARTED=0
 # the container running, in 6 of 12 tries on the maintainer's Mac; a second
 # `rm` by the same ID removed it every time. A try is retried whatever its
 # status says: a client killed mid-removal exits 128 plus the signal on
-# podman's remote client and docker, but 1 on podman's local runtime, the
-# status a runtime may also give for a container not there; and asking the
-# runtime in between was one more client a signal could end, and an ended
-# one's answer was no easier to read (SMD-4774 review passes 1 to 3). A retry
-# costs little: podman's `rm -f` of a container not there succeeds at once.
+# podman's remote client and docker, but on podman's local runtime 1 once its
+# handler is in place (143 in its first few tens of milliseconds), the status
+# podman's `rm` without -f also gives for a container not there; and asking
+# the runtime in between was one more client a signal could end, and an
+# ended one's answer was no easier to read (SMD-4774 review passes 1 to 3). A
+# retry costs little: podman's `rm -f` of a container not there succeeds at
+# once.
 # A Ctrl-C's INT and stop_lanes' one TERM can each end one try, and each try
 # is a new process, so the third outlives both.
 discard() {

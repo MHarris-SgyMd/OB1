@@ -348,7 +348,8 @@ try {
   // container not there as a failure; podman's `rm -f` does not); local (the
   // first try exits 1 with the container still there, as podman's local
   // runtime exits after a TERM); twice (the first two tries die of a TERM, as
-  // a Ctrl-C's INT and stop_lanes' TERM can each end one under docker); or
+  // a Ctrl-C's INT and stop_lanes' TERM can each end one under docker or
+  // podman's local runtime); or
   // dies (of a TERM of its own, each try).
   // PG_EXEC=fails fails readiness: exec fails, inspect says not running.
   // podman's remote client is a Go program, which takes a TERM its default way
