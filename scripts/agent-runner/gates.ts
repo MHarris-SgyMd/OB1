@@ -214,19 +214,21 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({ workerUsd: 10, r
  */
 export const SESSION_MIN_USD = 1;
 /**
- * Where each limit reads as unusually high: ten times its default. A value past it is taken and used, never refused
- * (the maintainer, 2026-12-11: a refusal would make going past it a change to the code, which the settings exist to
- * spare), but `setup.ts verify` and `live-run.ts --plan` say it (`limitsWarnings`), since it is more likely a slip of
- * the keyboard ($400 for $40) than a choice. The Anthropic Console's workspace limit is the ceiling past all of these.
+ * Where each limit reads as unusually high: ten times its default. A value at it or past it is taken and used, never
+ * refused (the maintainer, 2026-12-11: a refusal would make going past it a change to the code, which the settings exist
+ * to spare), but `setup.ts verify`, `live-run.ts --plan` and each tick say it (`limitsWarnings`), since it is more
+ * likely a slip of the keyboard than a choice. A slip of one zero lands on it exactly ($400 for $40), so it is warned of
+ * at the value itself (review pass 2). The Anthropic Console's workspace limit is the ceiling past all of these.
  */
 export const LIMITS_HIGH: Readonly<Limits> = Object.freeze({ workerUsd: 100, reviewUsd: 30, runsPerDay: 30, usdPerDay: 400 });
 const LIMIT_KEYS = Object.keys(DEFAULT_LIMITS) as (keyof Limits)[];
 
 /**
  * config.json's `limits`, today's value for each left out (absent, the defaults whole). Refused, naming the setting at
- * fault: anything but an object of the four keys; an amount that isn't a finite number of at least SESSION_MIN_USD for
- * a ceiling (above 0 for the day's dollars); `runsPerDay` not a whole number from 1; or a run's two ceilings together
- * over `usdPerDay`, when no run could ever start. A value past LIMITS_HIGH is taken, and warned of (`limitsWarnings`).
+ * fault: anything but an object of the four keys; an amount that isn't a finite number of whole cents (`toCents`), of
+ * at least SESSION_MIN_USD for a ceiling (above 0 for the day's dollars); `runsPerDay` not a whole number from 1; or a
+ * run's two ceilings together over `usdPerDay`, in cents, when no run could ever start. A value at or past LIMITS_HIGH
+ * is taken, and warned of (`limitsWarnings`).
  */
 export function parseLimits(given: unknown): { limits: Limits } | { error: string } {
   if (given === undefined) return { limits: { ...DEFAULT_LIMITS } };
@@ -245,12 +247,20 @@ export function parseLimits(given: unknown): { limits: Limits } | { error: strin
       const floor = day ? "above $0" : `at least $${SESSION_MIN_USD}, what a resume or a second read needs left`;
       const fits = typeof v === "number" && Number.isFinite(v) && (day ? v > 0 : v >= SESSION_MIN_USD);
       if (!fits) return { error: `limits.${key} must be a number of dollars ${floor}` };
+      // To the cent, so what verify and --plan show is what a session is given (review pass 2: $10.005 read $10.01).
+      if (toCents(v) / 100 !== v) return { error: `limits.${key} must be whole cents (it has ${String(v)})` };
     }
     out[key] = v;
   }
-  if (out.workerUsd + out.reviewUsd > out.usdPerDay) return { error: `limits.usdPerDay (${usd(out.usdPerDay)}) is less than a run's two ceilings (${usd(out.workerUsd)} + ${usd(out.reviewUsd)}), so no run could ever start` };
+  if (toCents(out.workerUsd) + toCents(out.reviewUsd) > toCents(out.usdPerDay)) return { error: `limits.usdPerDay (${usd(out.usdPerDay)}) is less than a run's two ceilings (${usd(out.workerUsd)} + ${usd(out.reviewUsd)}), so no run could ever start` };
   return { limits: out };
 }
+
+/**
+ * Dollars as whole cents, for a comparison binary fractions can't tip: 1.1 + 2.2 is 3.3000000000000003, which a plain
+ * `>` reads as past 3.3 (review pass 2). NaN and Infinity stay as they are, so a comparison with one still refuses.
+ */
+export const toCents = (n: number): number => Math.round(n * 100);
 
 /** Dollars as the runner says them: whole ones bare, others to the cent (so $1.10 + $2.20 reads $3.30). */
 export const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
@@ -260,13 +270,13 @@ export const limitsText = (l: Limits): string =>
   `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day`;
 
 /**
- * Each limit past LIMITS_HIGH, in words, for `setup.ts verify` and `live-run.ts --plan` to say: taken and used, but
- * more likely a slip than a choice. None when every limit is within it.
+ * Each limit at or past LIMITS_HIGH, in words, for `setup.ts verify`, `live-run.ts --plan` and each tick to say: taken
+ * and used, but more likely a slip than a choice. None when every limit is under it.
  */
 export function limitsWarnings(l: Limits): string[] {
-  return LIMIT_KEYS.filter((k) => l[k] > LIMITS_HIGH[k]).map((k) => {
+  return LIMIT_KEYS.filter((k) => l[k] >= LIMITS_HIGH[k]).map((k) => {
     const say = (n: number): string => (k === "runsPerDay" ? String(n) : usd(n));
-    return `limits.${k} is ${say(l[k])}, past ten times its default (${say(DEFAULT_LIMITS[k])}): it is used as given, so check it isn't a slip`;
+    return `limits.${k} is ${say(l[k])}, ten times its default (${say(DEFAULT_LIMITS[k])}) or more: it is used as given, so check it isn't a slip`;
   });
 }
 
@@ -388,8 +398,10 @@ export function dayAdmits(use: DayUse, l: Limits): { ok: true } | { ok: false; w
   const under = `(the limits: ${limitsText(l)})`;
   if (use.runs.length >= l.runsPerDay) return { ok: false, why: `${use.runs.length} run(s) started on ${use.day} already, and the day's cap is ${l.runsPerDay} ${under}` };
   const ceiling = l.workerUsd + l.reviewUsd;
-  // Written so a figure that isn't a number refuses: NaN compares false either way.
-  if (!(use.usd + ceiling <= l.usdPerDay)) return { ok: false, why: `${use.day}'s spend is $${use.usd.toFixed(2)}, and a run's ceilings ($${ceiling.toFixed(2)}) on top would pass the day's ${usd(l.usdPerDay)} ${under}` };
+  // Written so a figure that isn't a number refuses: NaN compares false either way. Compared in whole cents, so a sum
+  // binary fractions push a hair over ($0.10 + $0.20 + $13 against $13.30) isn't read as past it; a spend within half a
+  // cent of the day's dollars is read as at them (review pass 2).
+  if (!(toCents(use.usd + ceiling) <= toCents(l.usdPerDay))) return { ok: false, why: `${use.day}'s spend is $${use.usd.toFixed(2)}, and a run's ceilings ($${ceiling.toFixed(2)}) on top would pass the day's ${usd(l.usdPerDay)} ${under}` };
   return { ok: true };
 }
 

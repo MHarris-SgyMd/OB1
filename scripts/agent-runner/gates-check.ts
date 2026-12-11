@@ -402,6 +402,10 @@ export async function selfCheck(): Promise<number> {
       const day = (runs: number, usd: number): DayUse => ({ day: "2026-12-07", runs: Array.from({ length: runs }, (_, i) => `r${i}`), usd });
       const more: Limits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 };
       ok(dayAdmits(day(3, 0), more).ok && dayAdmits(day(5, 35), more).ok, "six runs a day admit a fourth and a sixth ($35 + $25 = $60)");
+      // In whole cents (review pass 2): ceilings of $1.10 + $2.20 are 3.3000000000000003 as a float, past $3.30 by a plain `<=`.
+      const tight: Limits = { workerUsd: 1.1, reviewUsd: 2.2, runsPerDay: 3, usdPerDay: 3.3 };
+      ok(1.1 + 2.2 > 3.3 && dayAdmits(day(0, 0), tight).ok, "ceilings of $1.10 + $2.20 fit $3.30 a day, compared in cents (a float compare refuses them)");
+      ok(!dayAdmits(day(0, 0.01), tight).ok, "and a cent spent doesn't fit: a cent over");
       const spent = dayAdmits(day(5, 35.01), more);
       ok(!spent.ok && spent.why.includes("$35.01") && spent.why.includes("$25.00") && spent.why.includes("$60") && spent.why.includes(limitsText(more)), "$35.01 spent doesn't, said with its own figures and limits");
       const capped = dayAdmits(day(6, 0), more);
@@ -440,6 +444,10 @@ export async function selfCheck(): Promise<number> {
     await section("config.json's limits read (SMD-4963): the defaults, each key, and each bad value named", () => {
       const read = (v: unknown) => parseLimits(v);
       const got = (v: unknown): Limits | null => { const r = read(v); return "limits" in r ? r.limits : null; };
+      const named = (v: unknown, says: string, what: string): void => {
+        const r = read(v);
+        ok("error" in r && r.error.includes(says), `${what} is refused, naming ${says}`);
+      };
       const absent = got(undefined);
       ok(absent !== null && isDefaultLimits(absent) && absent.workerUsd === 10 && absent.reviewUsd === 3 && absent.runsPerDay === 3 && absent.usdPerDay === 40, "no limits: today's values");
       const empty = got({});
@@ -451,18 +459,25 @@ export async function selfCheck(): Promise<number> {
       ok(got({ workerUsd: SESSION_MIN_USD, reviewUsd: SESSION_MIN_USD, usdPerDay: 2 * SESSION_MIN_USD, runsPerDay: 1 }) !== null, "each at its least passes: $1 ceilings, $2 a day, one run");
       // Past ten times its default, a limit is taken and used, and warned of: never refused (the maintainer, 2026-12-11).
       const atHigh = got({ ...LIMITS_HIGH });
-      ok(atHigh !== null && limitsWarnings(atHigh).length === 0, "each at ten times its default is taken, with no warning");
+      ok(atHigh !== null && limitsWarnings(atHigh).length === 4, "each at ten times its default exactly is taken, and warned of: one zero too many lands there");
+      for (const [key, slip] of [["usdPerDay", 400], ["workerUsd", 100], ["reviewUsd", 30], ["runsPerDay", 30]] as const) {
+        const one = got({ [key]: slip, ...(key === "workerUsd" ? { usdPerDay: 400 } : {}) });
+        ok(one !== null && limitsWarnings(one).some((w) => w.startsWith(`limits.${key} is `)), `${key} at ${slip}, its default with one zero too many, is warned of (review pass 2)`);
+      }
+      const under = got({ workerUsd: 99.99, reviewUsd: 29.99, runsPerDay: 29, usdPerDay: 399.99 });
+      ok(under !== null && limitsWarnings(under).length === 0, "each a cent or a run under ten times its default: no warning");
       const past = got({ workerUsd: 150, reviewUsd: 31, runsPerDay: 40, usdPerDay: 1000 });
       const warned = past ? limitsWarnings(past) : [];
       ok(past !== null && past.workerUsd === 150 && past.runsPerDay === 40 && past.usdPerDay === 1000 && warned.length === 4, "each past it is taken as given, and each warned of");
       ok(warned.some((w) => w.includes("limits.runsPerDay is 40") && w.includes("default (3)")) && warned.some((w) => w.includes("limits.usdPerDay is $1000") && w.includes("default ($40)")) && warned.some((w) => w.includes("limits.reviewUsd is $31")), "a warning names the setting, its value and its default");
       const oneHigh = got({ runsPerDay: 31 });
-      ok(oneHigh !== null && limitsWarnings(oneHigh).length === 1 && limitsWarnings({ ...LIM }).length === 0, "only a limit past it is warned of, and the defaults none");
+      ok(oneHigh !== null && limitsWarnings(oneHigh).length === 1 && limitsWarnings({ ...LIM }).length === 0, "only a limit at or past it is warned of, and the defaults none");
+      // Whole cents (review pass 2): binary fractions tip no comparison, and an amount past the cent is refused.
+      ok(got({ workerUsd: 1.1, reviewUsd: 2.2, usdPerDay: 3.3 }) !== null, "$1.10 + $2.20 fits $3.30 a day: compared in cents, not as 3.3000000000000003");
+      named({ workerUsd: 1.1, reviewUsd: 2.21, usdPerDay: 3.3 }, "no run could ever start", "$1.10 + $2.21 on $3.30, a cent over");
+      for (const [key, v] of [["workerUsd", 10.005], ["reviewUsd", 3.001], ["usdPerDay", 40.0001]] as const) named({ [key]: v }, `limits.${key} must be whole cents`, `${key} ${v}, past the cent`);
+      ok(got({ workerUsd: 10.01, reviewUsd: 2.99, usdPerDay: 13.3 }) !== null, "amounts to the cent are taken");
       ok(got({ workerUsd: 1e12, usdPerDay: 1e13 }) !== null, "a huge finite amount is taken too: the Console's workspace limit is the ceiling past it");
-      const named = (v: unknown, says: string, what: string): void => {
-        const r = read(v);
-        ok("error" in r && r.error.includes(says), `${what} is refused, naming ${says}`);
-      };
       for (const bad of [null, [], "x", 3]) named(bad, "limits must be an object", JSON.stringify(bad));
       named({ runs: 4 }, "doesn't know", "an unknown key");
       named({ constructor: 1 }, "doesn't know", "a prototype name");

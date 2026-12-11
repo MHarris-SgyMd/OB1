@@ -314,6 +314,11 @@ export async function selfCheck(): Promise<number> {
       threeRuns(s4);
       const roomy = await drive({ runner: r4, state: s4 });
       ok(!roomy.out.includes("no run: day:") && roomy.out.includes("candidates:"), "four runs a day in config.json: the day gate opens on three, and the tick goes on to its candidates (SMD-4963)");
+      ok(!roomy.out.includes("high limit:") && !capped.out.includes("high limit:"), "limits under ten times their defaults: the tick says no high limit");
+      // A limit ten times its default or more: the tick, which spends unattended, says it in launchd's log (review pass 2).
+      const { runner: rh, state: sh } = dirs({ limits: { usdPerDay: 400 } });
+      const loud = await drive({ runner: rh, state: sh });
+      ok(loud.out.includes("high limit: limits.usdPerDay is $400, ten times its default ($40) or more") && loud.out.includes("candidates:"), "$400 a day, one zero too many: the tick logs it, and goes on under it");
       const { runner: r2, state: s2 } = dirs({ limits: { runsPerDay: 2 } });
       threeRuns(s2);
       const tight = await drive({ runner: r2, state: s2 });

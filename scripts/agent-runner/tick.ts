@@ -38,7 +38,7 @@ import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
 import { linearDown, linearRefused } from "./board.ts";
 import { STATE_DIR, ensureBareRepo, execEnv, exitOf, gitRunner, loadRunner, lockBareRepo, parseArgs, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
-import { checkGates, clearOutages, holdAwake, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
+import { checkGates, clearOutages, holdAwake, limitsWarnings, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
 
 /** What the tick takes from its process beyond live-run's `Io`: the clock, its pid, caffeinate's spawn, and `runTaken` (stood in for by the self-check, which never reaches a session). */
 export type TickIo = Io & {
@@ -134,6 +134,9 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   row.state = state;
   say(`started (pid ${pid}${publishing ? ", publishing" : ""})`);
   if (loaded.githubTokenProblem) say(`the read token can't be read, so GitHub is read without it: ${mask(loaded.githubTokenProblem)}`);
+  // A limit ten times its default or more is used, and said in launchd's log at every tick: the tick spends unattended,
+  // and verify and --plan warn only whoever runs them (review pass 2).
+  for (const w of limitsWarnings(cfg.limits)) say(`high limit: ${w}`);
   // A tick that can't hold the Mac awake still reconciles; it starts no run (step 1, below).
   const awake = holdAwake(pid, io.awakeSpawn, io.caffeinateExists);
   if (awake.ok) releases.push(awake.release);

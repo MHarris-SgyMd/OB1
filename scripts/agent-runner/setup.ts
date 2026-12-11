@@ -966,6 +966,8 @@ export function selfCheck(): number {
       const set = configFinding(dir, root);
       ok(set.ok && set.text.includes("6 run(s) and $80 a day") && set.text.endsWith("(set in config.json)"), "limits set: ✓, the new ones, said as the config's");
       ok(set.warnings.length === 0 && plain.warnings.length === 0, "limits within ten times their defaults: no warning");
+      write({ limits: { runsPerDay: 29 } });
+      ok(configFinding(dir, root).warnings.length === 0, "a limit under ten times its default: no warning");
       write({ limits: { runsPerDay: 40 } });
       const high = configFinding(dir, root);
       ok(high.ok && high.text.includes("40 run(s)") && high.warnings.length === 1 && high.warnings[0].includes("limits.runsPerDay is 40"), "a limit past ten times its default: ✓ all the same, used, with a warning naming it (no failure)");

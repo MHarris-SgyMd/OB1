@@ -100,7 +100,7 @@ The limits are read at each tick and each run, so a change holds from the next t
 * `usdPerDay` is above $0, and no less than `workerUsd` plus `reviewUsd`, or no run could ever start;
 * `runsPerDay` is a whole number from 1.
 
-There is no upper bound. A limit past ten times its default ($100, $30, 30 runs, $400 a day: `LIMITS_HIGH` in `gates.ts`) is used as given, and `verify` and `--plan` warn of it, since it is more likely a slip of the keyboard ($400 for $40) than a choice. The Anthropic key's workspace limit in the Console stays the ceiling past all of these. For example, four runs a day within $60:
+Dollar amounts are whole cents ($10.005 is refused), and the runner compares them in cents. There is no upper bound. A limit at ten times its default or more ($100, $30, 30 runs, $400 a day: `LIMITS_HIGH` in `gates.ts`) is used as given, and `verify`, `--plan` and each tick's lines in launchd's log warn of it, since it is more likely a slip of the keyboard ($400 for $40) than a choice. The Anthropic key's workspace limit in the Console stays the ceiling past all of these. For example, four runs a day within $60:
 
 ```json
 { "limits": { "runsPerDay": 4, "usdPerDay": 60 } }
