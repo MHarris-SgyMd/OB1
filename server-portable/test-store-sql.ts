@@ -2430,7 +2430,7 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     const claimIssues = [...new Set(got.claims.map((c) => c.issue))].sort().join(" ");
     const lapsedClaim = got.claims.find((c) => c.issue === "SMD-9989");
     const pieces = got.claims.filter((c) => c.issue === "SMD-9997").map((c) => `${c.piece}:${c.state}`).join(" ");
-    assert(claimIssues === "SMD-99307 SMD-99312 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && got.claims.every((c) => c.waiting != null) && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
+    assert(claimIssues === "SMD-99307 SMD-99312 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && got.claims.every((c) => c.waiting != null) && got.waitingUnread === null && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
       `the unreleased claims named neighbours hold, a lapsed one said as lapsed, a released piece not listed, no token (${claimIssues} | ${lapsedClaim?.state} | ${pieces})`);
 
     const under = await store.claimedNeighbours(page, { timeoutMs: 5000 });
@@ -2438,8 +2438,10 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     // A deadline the read cannot meet cancels its one statement (review pass 2: nothing showed the ceiling held).
     let code = "";
     try { await store.claimedNeighbours(page, { timeoutMs: 1 }); } catch (e) { code = String((e as { errno?: unknown }).errno ?? ""); }
-    assert(JSON.stringify(under.neighbours) === JSON.stringify(got.neighbours) && none.neighbours.length === 0 && none.claims.length === 0 && code === "57014",
-      `under a loose deadline the same answer; a 1 ms one cancels the statement (57014); no keys, nothing read (${code || "no error"})`);
+    assert(JSON.stringify(under.neighbours) === JSON.stringify(got.neighbours) && none.neighbours.length === 0 && none.claims.length === 0,
+      "under a loose deadline the same answer; no keys, nothing read");
+    // Its own assertion (review pass 3): were a runner ever fast enough to beat 1 ms, this alone would fail.
+    assert(code === "57014", `a 1 ms deadline cancels the statement (57014) (${code || "no error"})`);
   } finally {
     for (const m of made) {
       try { await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "[25] done", actor }); } catch { /* released already */ }

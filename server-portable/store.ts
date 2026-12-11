@@ -1008,9 +1008,10 @@ export const NEIGHBOUR_RELATIONS = [...THREAD_LINK_RELATIONS, "duplicate", "orig
 /** The relations a two-hop path is made of, at each hop (SMD-4517, the maintainer's call): relates_to and blocks, either way. */
 export const NEIGHBOUR_TWO_HOP = ["relates_to", "blocks", "blocked_by"] as const satisfies readonly NeighbourRelation[];
 /**
- * The most tickets a settled ticket may link to and still join two others (SMD-4517, the maintainer's call, 2026-12-11):
- * on the canary's board two hops through any settled ticket noted 55 of the agenda's top 100, every extra one through a
- * hub (a Done epic of 65 or 91 links); at 20, 23, the measured case (a middle of 14) among them.
+ * The most Linear keys a settled ticket may link to and still join two others (SMD-4517, the maintainer's call,
+ * 2026-12-11): every key its followed links name, either way, whether or not the board holds a ticket for it. On the
+ * canary's board on 2026-12-11, two hops through any settled ticket noted 55 of the agenda's top 100, every extra one
+ * through a hub (a Done epic of 65 or 91 links that day); at 20, 23, the measured case (a middle of 14) among them.
  */
 export const NEIGHBOUR_HUB_LINKS = 20;
 /** A Linear ticket's key, as board-sync writes one. */
@@ -1021,8 +1022,11 @@ export const TICKET_KEY_RE = /^[A-Z][A-Z0-9]*-[0-9]+$/;
  * `of`, `relation` how `key` stands to it.
  */
 export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRelation; via: { key: string; relation: NeighbourRelation } | null };
-/** claimedNeighbours' answer: the claimed tickets near the ones asked, and the unreleased claims they hold. */
-export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[] };
+/**
+ * claimedNeighbours' answer: the claimed tickets near the ones asked, the unreleased claims they hold, and why 158's
+ * waiting state is absent from those claims when it could not be read (null when it was), as ClaimPage says.
+ */
+export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null };
 
 /** A path row of claimedNeighbours' read → ClaimedNeighbour, or null for a key or a relation the read does not make. */
 export function normaliseClaimedNeighbour(r: Record<string, unknown>): ClaimedNeighbour | null {
@@ -3379,10 +3383,12 @@ export interface ThoughtStore {
   /**
    * The claimed tickets near each ticket `keys` names (SMD-4517): a ticket holding an unreleased claim (live, or
    * lapsed and never released) that Linear's links put at one hop, or at two through a settled ticket (Done, Canceled
-   * or a Duplicate) linked to at most NEIGHBOUR_HUB_LINKS tickets, over relates_to or blocks at each hop. The links are
-   * 053's link facets, read at both ends. Read from the claimed tickets inward, so its cost follows the claims, not
-   * the board; one statement, `timeoutMs` its statement-timeout ceiling, as the agenda's. With the paths picked
-   * (pickClaimedNeighbours), the unreleased claims those tickets hold. Never a token.
+   * or a Duplicate) linked to at most NEIGHBOUR_HUB_LINKS Linear keys, over relates_to or blocks at each hop. The
+   * links followed are 053's link facets of parent/child, blocks, relates and duplicate, read at both ends; a
+   * description's mention (`references`) is not one. Read from the claimed tickets inward, so its cost follows the
+   * claims, not the board; one statement, `timeoutMs` its statement-timeout ceiling, as the agenda's. It runs a second
+   * time, without 158's waiting state, where that state was remembered readable and has gone since (a grant revoked,
+   * withWaiting), so the read can take up to twice `timeoutMs` once. With the paths picked (pickClaimedNeighbours), the unreleased claims those tickets hold. Never a token.
    */
   claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */

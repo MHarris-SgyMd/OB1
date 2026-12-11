@@ -1254,9 +1254,9 @@ export class SqlStore implements ThoughtStore {
 
   async claimedNeighbours(keys: string[], opts: { timeoutMs?: number } = {}): Promise<ClaimedNeighbours> {
     // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
-    // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in about 90-130 ms.
+    // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in 90-130 ms (2026-12-11).
     const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
-    if (!page.length) return { neighbours: [], claims: [] };
+    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null };
     const two = this.sql.array([...NEIGHBOUR_TWO_HOP], "TEXT");
     // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
     // child_of makes its target the parent, duplicate_of the original), and how `a` stands to `b`.
@@ -1283,7 +1283,7 @@ export class SqlStore implements ThoughtStore {
       -- One hop: a claimed ticket \`c\` and how it stands to \`x\`.
       h1 AS (SELECT e1.x, e1.y AS c, e1.rel FROM e1 JOIN claimed ON claimed.key = e1.y
               WHERE e1.x <> e1.y AND e1.x ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
-      -- A ticket between: settled, reached over relates_to or blocks, linked to at most NEIGHBOUR_HUB_LINKS tickets.
+      -- A ticket between: settled, reached over relates_to or blocks, linked to at most NEIGHBOUR_HUB_LINKS Linear keys.
       cand AS (SELECT DISTINCT x AS m FROM h1 WHERE rel = ANY (${two}::text[]) AND ob1_node_settled('linear', x)),
       raw2 AS MATERIALIZED (
         SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
@@ -1315,7 +1315,7 @@ export class SqlStore implements ThoughtStore {
                          FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2).
-    const { value: [row] } = await this.withWaiting((waiting) =>
+    const { value: [row], unread: waitingUnread } = await this.withWaiting((waiting) =>
       opts.timeoutMs === undefined ? read(this.sql, waiting) : this.underCeiling(opts.timeoutMs, (q) => read(q, waiting)));
     const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === "string" ? JSON.parse(v) : []);
     const paths = list(row?.paths).map((p) => normaliseClaimedNeighbour(p as Record<string, unknown>)).filter((p): p is ClaimedNeighbour => p !== null);
@@ -1325,7 +1325,7 @@ export class SqlStore implements ThoughtStore {
       const { j, w } = (c ?? {}) as { j?: unknown; w?: unknown };
       return normaliseWorkClaim(j !== null && typeof j === "object" ? { ...j, waiting: w } : j, "ob1_work_claim_json");
     }).filter((c) => named.has(c.issue));
-    return { neighbours, claims };
+    return { neighbours, claims, waitingUnread };
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {
