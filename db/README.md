@@ -9430,6 +9430,7 @@ bun test-worker-bootstrap.ts                # every claim worker's egress and id
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database
 bun test-parity-lock.ts                     # ci-parity.sh's lock, one per user (parity-lock.sh): one run at a time, a waiter naming its holder, kill -9 and Ctrl-C leaving no lock (SMD-4712) — no database
+bun test-parity-lanes.ts                    # ci-parity.sh's lanes record their own exit status, and a lane's verdict is that status, not bash's wait's (SMD-5095) — no database
 bunx tsc --noEmit                           # every .ts here, strict, against the server's exports — no database
 ```
 

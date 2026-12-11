@@ -86,9 +86,14 @@ const TOKEN = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const EMBEDDING_ID = /^[@A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,119}@[0-9]{1,6}$/;
 /** A key's name, as a claim's holder: printable, no space, bounded. */
 const HOLDER = /^[!-~]{1,200}$/;
-/** A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token. */
+/**
+ * A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token.
+ * The open items' refusals name their thought, item and proposal by its uuid alone (SMD-3785: held to a token, which
+ * needs a leading letter, a digit-led uuid was nulled); ITEM_NOT_FOUND's and ITEM_NOT_YOURS's `item` is an object,
+ * whose `key` its own rule holds.
+ */
 const TIME_KEY = /(?:At|_at)$|^(?:since|oldest|newest|notBefore)$/;
-const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey)$|Ids?$/;
+const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey|thought|item|proposal)$|Ids?$/;
 /** A sha256 in hex, as forget_thought's evidence names the record a thought was ingested as (139): no sentence fits. */
 const SHA256 = /^[0-9a-f]{64}$/;
 
