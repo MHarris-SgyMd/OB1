@@ -62,7 +62,7 @@ function fn(text: string, name: string): string {
 type Run = { child: ChildProcess; out: string; done: Promise<{ code: number | null; signal: string | null }> };
 let runs = 0;
 const started: Run[] = [];
-/** bash 3.2 (the Mac's, as ci-parity.sh runs) or the first bash, running SCRIPT after the lane functions, in a process group of its own. */
+/** /bin/bash (bash 3.2 on the Mac, as ci-parity.sh runs there), else the first bash on PATH, running SCRIPT after the lane functions, in a process group of its own. */
 function bash(script: string): Run {
   const out = join(SCRATCH, `run-${++runs}.out`);
   const shell = existsSync("/bin/bash") ? "/bin/bash" : "bash";
@@ -185,7 +185,7 @@ try {
     const r = bash(`${lanesEnv} lane "$LANES" term "$SCRATCH/removes.sh"; echo "$!" > "$SCRATCH/term.pid"; wait "$!"; echo ENDED`);
     assert(await until(() => existsSync(join(SCRATCH, "term.ran"))), "the lane's command runs");
     const pid = Number(read(join(SCRATCH, "term.pid")).trim());
-    // As stop_tree sends it: the command first, then the lane's own process.
+    // As stop_lanes sends it: the command first, then the lane's own process.
     const kids = Bun.spawnSync(["pgrep", "-P", String(pid)]).stdout.toString().trim().split("\n").filter(Boolean).map(Number);
     for (const k of kids) process.kill(k, "SIGTERM");
     process.kill(pid, "SIGTERM");
@@ -272,8 +272,9 @@ try {
 
   console.log("\n[8] stop_lanes: a command a lane starts after its children were listed");
   {
-    // The lane, as lane makes one, holds its TERM; its command starts at
-    // late.go, which the lane's first listing gives, then waits for it to run.
+    // A lane built by hand, holding its TERM as lane's do, whose command starts
+    // only at late.go: the lane's first listing writes late.go, then waits for
+    // the command to run.
     writeFileSync(join(SCRATCH, "late.sh"), [
       "#!/bin/bash",
       `trap 'touch "$SCRATCH/late.term"; exit 0' TERM`,

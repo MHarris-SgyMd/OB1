@@ -687,17 +687,17 @@ FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[
 # child of the lane's subshell, which waits for it through a TERM (its trap
 # runs once the command has ended), so stop_lanes, waiting for the lane's pid,
 # still waits out with-postgres.sh's container removal. A TERM that comes
-# before the command starts stops the lane there, with no status, rather than
-# being held and then lost: the command would run a whole lane unreported
-# (SMD-5095 review pass 1). A function runs in the subshell itself, and a TERM
-# ends it there at once, as before: a trap would have a database-free worker
-# claim its next row.
+# before the command starts stops the lane there, with no status. Held, it
+# would be lost, and the command would run a whole lane unreported (SMD-5095
+# review pass 1). A function runs in the subshell itself, and a TERM ends it
+# there at once, as before: a trap would have a database-free worker claim its
+# next row.
 lane() {
   local dir="$1" name="$2"; shift 2
   {
     lane_stopped=''
     # A builtin, not a $(type -t …): a substitution is a child a stop could
-    # TERM, its answer then empty, and a function lane trapped.
+    # TERM, leaving its answer empty and a function lane with the trap.
     declare -F "$1" > /dev/null || trap 'lane_stopped=1' TERM
     [ -z "$lane_stopped" ] || exit 143
     "$@"
@@ -773,14 +773,15 @@ drop_lanes() {
 }
 stop_lanes() {
   local pid seen child
-  # A lane holds a TERM while its command runs (lane), so a command it starts
-  # between stop_tree's listing of its children and its own TERM gets none,
-  # and would run its whole lane unreported. So each lane's children are
-  # listed again after its TERM, and one not there before is stopped whole.
-  # Only a new one: one listed before has had its TERM, and a with-postgres.sh
-  # in its cleanup must not have its podman rm signalled (SMD-4774). A new one
-  # has had no TERM, so it is in no cleanup (SMD-5095 review pass 2). This is
-  # stop_tree's own step at the lane, on the one listing it TERMs by.
+  # Each lane is stopped as stop_tree stops it (its children listed and
+  # stopped, then the lane TERMed), done here by hand to keep that listing. A
+  # lane holds a TERM while its command runs (lane), so a command it starts
+  # after that listing and before its own TERM gets none, and would run its
+  # whole lane unreported. So each lane's children are listed again after its
+  # TERM, and one not there before is stopped whole. Only a new one: one
+  # listed before has had its TERM, and a with-postgres.sh in its cleanup must
+  # not have its podman rm signalled (SMD-4774). A new one has had no TERM, so
+  # it is in no cleanup (SMD-5095 review pass 2).
   for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
     seen=" $(pgrep -P "$pid" | tr '\n' ' ')"
     for child in $seen; do stop_tree "$child"; done
