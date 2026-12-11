@@ -7,14 +7,21 @@ import type { AgendaNeighbour, NeighbourClaim, ThoughtStore, WaitingUnread } fro
 import { sqlState } from "./reads.ts";
 
 /**
- * The agenda's ceiling on the read, in milliseconds (the agenda takes no deadline of its own): the read took 90 to 130
- * ms on the canary on 2026-12-11, and its cost grows with the board's links (SMD-5120), so a slow read leaves the note
- * unread rather than holding the agenda.
+ * The agenda's ceiling on the read, in milliseconds (the agenda takes no deadline of its own): the read took 65 to 125
+ * ms on the canary's board on 2026-12-11, with stable's claimed tickets, and its cost grows with the board's links
+ * (SMD-5120), so a slow read leaves the note unread rather than holding the agenda.
  */
 export const NEIGHBOURS_CEILING_MS = 2_000;
 
-/** One read's notes by the row's ticket key, and why it read nothing, if it did not: out of time, or failed. */
-export type NeighboursRead = { by: Map<string, AgendaNeighbour[]>; failed: "deadline" | "failed" | null; waitingUnread: WaitingUnread | null };
+/**
+ * One read's notes by the row's ticket key, and why it read nothing, if it did not: out of time, failed, or not asked
+ * because the role may not read claims (`claims_unread`: the agenda's `claimsRead` false, which its own line says).
+ */
+export type NeighboursRead = { by: Map<string, AgendaNeighbour[]>; failed: NeighboursUnread | null; waitingUnread: WaitingUnread | null };
+export type NeighboursUnread = "deadline" | "failed" | "claims_unread";
+
+/** No read, as for a role without the claims group (review pass 1: its read failed and logged on every call). */
+export const CLAIMS_UNREAD: NeighboursRead = { by: new Map(), failed: "claims_unread", waitingUnread: null };
 
 /**
  * The claimed tickets near these tickets, read once (store.claimedNeighbours) under `timeoutMs` when given: none asked

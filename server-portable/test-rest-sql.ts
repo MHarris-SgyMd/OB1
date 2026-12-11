@@ -2776,6 +2776,9 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
   const tokenOf = (c: Answer) => (c.body as { token?: string }).token;
   const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17c] released" });
   await sql`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${idOf(lapsing)}::uuid`;
+  // Every claim the section makes, released in `finally` whatever fails first (review pass 1); a release of one already
+  // released is refused, and harmless.
+  const made: Answer[] = [held, lapsing];
   try {
     const q = `/v1/agenda?project=${encodeURIComponent(PN)}`;
     const [r, m] = [await rest("GET", q), await mcp("agenda", { project: PN })];
@@ -2806,6 +2809,7 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
       `the agenda's order is the same with the note and without: releasing C's claim drops the note and moves no row (${withOrder})`);
     // plan_context's board line for the same ticket: claim it again, name A in a thought, and ask.
     const again = await claimOn("SMD-99583", "PR 2");
+    made.push(again);
     const note = await rest("POST", "/v1/thoughts", { content: '[17c] "quill neighbour gamma" starts SMD-99581' });
     const request = 'how do I build "quill neighbour gamma"';
     const [pr, pm] = [await rest("POST", "/v1/plan-context", { request }), await mcp("plan_context", { request })];
@@ -2816,10 +2820,8 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
         && !pm.isError && out.content[0].text === pm.text && pm.text.includes(`[claimed neighbour: SMD-99583, which relates to SMD-99582 (settled), which relates to this ticket, claimed by "writer" (piece "PR 2") until `)
         && (pm.sc as { board?: { tickets?: { key: string; claimedNeighbours?: number }[] } }).board?.tickets?.find((t) => t.key === "SMD-99581")?.claimedNeighbours === 1,
       `plan_context's board line names the same claim and link over REST and MCP, its compact value a count (${pm.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 160)})`);
-    if (again.status === 200) await rest("POST", `/v1/claims/${idOf(again)}/release`, { token: tokenOf(again), reason: "test-rest-sql [17c] done" });
   } finally {
-    await rest("POST", `/v1/claims/${idOf(held)}/release`, { token: tokenOf(held), reason: "test-rest-sql [17c] done" });
-    await rest("POST", `/v1/claims/${idOf(lapsing)}/release`, { token: tokenOf(lapsing), reason: "test-rest-sql [17c] done" });
+    for (const c of made) if (c.status === 200) await rest("POST", `/v1/claims/${idOf(c)}/release`, { token: tokenOf(c), reason: "test-rest-sql [17c] done" });
   }
 }
 

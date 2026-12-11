@@ -2348,7 +2348,7 @@ export type AgendaItem = {
   unreviewedUnchecked?: { kind: string; key: string }[];
   /**
    * The claimed tickets near it (SMD-4517 PR 2), a note that never moves its place: the core reads it beside the
-   * agenda (core/reads.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not answer
+   * agenda (core/neighbours.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not answer
    * (out of time, or failed); absent from the store's own answer, and from a board ticket past the reply's first few.
    */
   claimedNeighbours?: AgendaNeighbour[] | null;
@@ -3408,10 +3408,10 @@ export interface ThoughtStore {
    * or a Duplicate) linked to at most NEIGHBOUR_HUB_LINKS Linear keys, over relates_to or blocks at each hop. The
    * links followed are 053's link facets of parent/child, blocks, relates and duplicate, read at both ends; a
    * description's mention (`references`) is not one. Read from the claimed tickets inward, so its cost follows the
-   * claims, not the board; one statement, `timeoutMs` its statement-timeout ceiling, as the agenda's. It runs a second
-   * time, without 158's waiting state, where that state was remembered readable and has gone since (a grant revoked,
-   * withWaiting), so the read can take up to twice `timeoutMs` once. With the paths picked (pickClaimedNeighbours),
-   * the unreleased claims those tickets hold. Never a token.
+   * claims, not the board; one statement, `timeoutMs` its deadline, as the agenda's. It runs a second time, without
+   * 158's waiting state, where that state was remembered readable and has gone since (a grant revoked, withWaiting):
+   * the second run has what is left of `timeoutMs`, and none left rejects as a cancelled statement (57014). With the
+   * paths picked (pickClaimedNeighbours), the unreleased claims those tickets hold. Never a token.
    */
   claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */

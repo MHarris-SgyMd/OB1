@@ -1314,9 +1314,17 @@ export class SqlStore implements ThoughtStore {
                                         ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
                          FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
     };
-    // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2).
-    const { value: [row], unread: waitingUnread } = await this.withWaiting((waiting) =>
-      opts.timeoutMs === undefined ? read(this.sql, waiting) : this.underCeiling(opts.timeoutMs, (q) => read(q, waiting)));
+    // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
+    // for the whole read (PR 2 review pass 1): the catalog's question and both of withWaiting's runs spend it, so its
+    // second run gets what is left, and none left is a cancelled statement, as Postgres says one.
+    const started = performance.now();
+    const within = (waiting: boolean) => {
+      if (opts.timeoutMs === undefined) return read(this.sql, waiting);
+      const left = opts.timeoutMs - (performance.now() - started);
+      if (left < 1) return Promise.reject(Object.assign(new Error("canceling statement due to statement timeout (claimedNeighbours' deadline spent)"), { errno: "57014" }));
+      return this.underCeiling(left, (q) => read(q, waiting));
+    };
+    const { value: [row], unread: waitingUnread } = await this.withWaiting(within);
     const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === "string" ? JSON.parse(v) : []);
     const paths = list(row?.paths).map((p) => normaliseClaimedNeighbour(p as Record<string, unknown>)).filter((p): p is ClaimedNeighbour => p !== null);
     const neighbours = pickClaimedNeighbours(paths);

@@ -25,7 +25,7 @@ import { loadPlugins } from "./plugins.ts";
 import { knownMarks, labelHitsRead, markItems, runSearch, sqlState, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
 import type { Unreviewed, WaitingUnread } from "../store.ts";
-import { neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
+import { CLAIMS_UNREAD, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 
@@ -152,10 +152,13 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
       const more: TicketMore = { blockers: Math.max(0, t.blockers.length - TICKET_LABELS.blockers), claimed: Math.max(0, t.claimed.length - TICKET_LABELS.claimed),
                                  lapsedClaim: Math.max(0, t.lapsedClaim.length - TICKET_LABELS.lapsedClaim),
                                  neighbours: Math.max(0, (t.claimedNeighbours?.length ?? 0) - TICKET_LABELS.neighbours) };
-      // A kept neighbour's claims to their first few too, the rest counted on it (its `claimsMore`) and in the gap.
+      // A kept neighbour's claims to their first few too, the rest counted on it (its `claimsMore`) and in the gap; a
+      // lapsed claim kept ahead of a live one (review pass 1: cut by piece order, a lapsed claim went unsaid, where the
+      // ticket's rule is that one is said), each kind in the read's order.
       const neighbours = t.claimedNeighbours?.slice(0, TICKET_LABELS.neighbours).map((x) => {
         const cutClaims = Math.max(0, x.claims.length - TICKET_LABELS.neighbourClaims);
-        return cutClaims ? { ...x, claims: x.claims.slice(0, TICKET_LABELS.neighbourClaims), claimsMore: cutClaims } : x;
+        const lapsedFirst = [...x.claims.filter((c) => c.state === "lapsed"), ...x.claims.filter((c) => c.state !== "lapsed")];
+        return cutClaims ? { ...x, claims: lapsedFirst.slice(0, TICKET_LABELS.neighbourClaims), claimsMore: cutClaims } : x;
       });
       const claimsCut = (neighbours ?? []).reduce((sum, x) => sum + (x.claimsMore ?? 0), 0);
       const n = more.blockers + more.claimed + more.lapsedClaim + more.neighbours;
@@ -258,7 +261,7 @@ export type PlanNote =
    * The board's claimed neighbours (SMD-4517 PR 2) not read, out of what is left of the deadline or failed: each shown
    * ticket's note is null. Or read without their claims' waiting state, 158's reader missing or not granted.
    */
-  | { note: "neighbours_not_read"; section: "board"; reason: "deadline" | "failed" }
+  | { note: "neighbours_not_read"; section: "board"; reason: "deadline" | "failed" | "claims_unread" }
   | { note: "neighbour_waiting_not_read"; section: "board"; reason: WaitingUnread };
 
 /**
@@ -266,7 +269,12 @@ export type PlanNote =
  * (`fetch` reads the whole), labels past a hit's caps (`fetch`, `relations` and `list_claims` read them), open tickets
  * past the board's first BOARD_SHOWN (the agenda lists them), and titles shortened or left off.
  */
-export type PlanTrimmed = { gap: "trimmed"; hitText: number; labels: number; boardLabels: number; tickets: number; titles: number; unlisted: number };
+export type PlanTrimmed = {
+  gap: "trimmed"; hitText: number; labels: number;
+  /** A board line's blockers, holders, claimed neighbours and a neighbour's claims past their first few (SMD-4517 PR 2 the last two). */
+  boardLabels: number;
+  tickets: number; titles: number; unlisted: number;
+};
 
 export type PlanTools = {
   scope: Principal["scope"];
@@ -393,7 +401,9 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
       // out of time or failed, each shown ticket's note is null and a note says why. It never throws.
       const shown = a.items.slice(0, BOARD_SHOWN);
       const left = leftMs - (clock() - started);
-      const [marked, near] = await Promise.all([markItems(store, shown, { known, timeoutMs: left }), neighboursOf(store, ticketKeys(shown), { timeoutMs: left })]);
+      // Not asked where the role may not read claims (review pass 1), which the board's claimsRead says.
+      const [marked, near] = await Promise.all([markItems(store, shown, { known, timeoutMs: left }),
+        a.claimsRead === false ? CLAIMS_UNREAD : neighboursOf(store, ticketKeys(shown), { timeoutMs: left })]);
       if (marked.failed) notes.push({ note: "unreviewed_not_read", section: "board", reason: marked.failed });
       if (near.failed) notes.push({ note: "neighbours_not_read", section: "board", reason: near.failed });
       // Only beside a note: with no claimed neighbour there is no waiting state to miss.

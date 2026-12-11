@@ -3161,7 +3161,10 @@ const standsWords = (rel: NeighbourRelation, b: string): string => {
 const neighbourClaimWords = (c: NeighbourClaim): string => {
   // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
   const piece = c.piece ? ` (piece ${quoted(c.piece, 40)})` : "";
-  const waits = c.waiting?.state === "maintainer" || c.waiting?.state === "parked" ? `, ${WAITING_WORDS[c.waiting.state]}` : "";
+  // Where the state comes from, as the claimed label says it (review pass 1: a week's lease, every open PR's, read as
+  // waiting with no stamp behind it).
+  const w = c.waiting;
+  const waits = w?.state === "maintainer" || w?.state === "parked" ? `, ${WAITING_WORDS[w.state]}${w.source === "lease" ? " (from its lease, not a stamp)" : ""}` : "";
   return c.state === "lapsed"
     ? `a lapsed claim by ${quoted(c.holder, 80)}${piece}, never released`
     : `claimed by ${quoted(c.holder, 80)}${piece} until ${c.expiresAt}${waits}`;
@@ -3173,7 +3176,9 @@ const NEIGHBOURS_SAID = 3;
  * The lines a list of rows takes when its claimed neighbours' notes were not read (SMD-4517 PR 2): out of time or
  * failed, every row's note is null; or read without their claims' waiting state, said only beside a note.
  */
-function neighbourNotes(unread: "deadline" | "failed" | null | undefined, waitingUnread: "before_158" | "ungranted" | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
+function neighbourNotes(unread: "deadline" | "failed" | "claims_unread" | null | undefined, waitingUnread: "before_158" | "ungranted" | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
+  // Claims not readable: the claims line says it, and that no neighbour is noted.
+  if (unread === "claims_unread") return [];
   if (unread) {
     return [`Claimed neighbours were not read (${unread === "deadline" ? "out of the read's time" : "the read failed; the server's log says why"}): no row says whether a ticket near it is under a claim.`];
   }
@@ -3197,7 +3202,8 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
     return `${n.key}, which ${how}, ${claims}${rest > 0 ? ` and ${rest} more claim${rest === 1 ? "" : "s"}` : ""}`;
   };
   const left = Math.max(0, ns.length - NEIGHBOURS_SAID) + more;
-  const lapsed = ns.slice(0, NEIGHBOURS_SAID).some((n) => n.claims.every((c) => c.state === "lapsed"));
+  // Wherever a lapsed claim is said (review pass 1: only where every claim of a neighbour had lapsed).
+  const lapsed = ns.slice(0, NEIGHBOURS_SAID).some((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID).some((c) => c.state === "lapsed"));
   return `claimed neighbour${ns.length + more === 1 ? "" : "s"}: ${ns.slice(0, NEIGHBOURS_SAID).map(one).join("; ")}${left > 0 ? `; and ${left} more` : ""}: ${lapsed ? "check before starting, a lapsed claim may be work paused elsewhere" : "check before starting"}`;
 }
 
@@ -3255,7 +3261,7 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   lines.push(...neighbourNotes(v.neighboursUnread, v.neighboursWaitingUnread, v.items));
   // The heartbeat's time is its last stamp (a pass running or idle stamps it too), so its outcome is said beside it.
   lines.push(v.boardSync ? `Board-sync last stamped ${v.boardSync.at}${typeof v.boardSync.outcome === "string" ? `, its last pass ${quoted(v.boardSync.outcome, 40)}` : ""}.` : "No board-sync heartbeat: tickets may be missing or stale.");
-  if (!v.claimsRead) lines.push("Claims could not be read (the server's database role lacks the claims group): nothing was left out for a claim, no holder is named, and claimed started work counts as started.");
+  if (!v.claimsRead) lines.push("Claims could not be read (the server's database role lacks the claims group): nothing was left out for a claim, no holder is named, no claimed neighbour is noted, and claimed started work counts as started.");
   else if (v.claimsLive === 0) lines.push("This brain records no live claim, so none left anything out: work claimed through another brain is not seen here.");
   return lines.join("\n");
 }, (r) => r.code === "CLAIMS_UNREADABLE" ? "Refused: holder mine needs the claims this server's database role cannot read (the claims group); ask without holder"
@@ -3348,7 +3354,7 @@ const gapWords = (g: PlanGap): string => {
     case "trimmed": return `Cut to keep this reply readable: ${[
       g.hitText ? `${g.hitText} hit${g.hitText === 1 ? "'s" : "s'"} text to its head (fetch the id for the whole)` : null,
       g.labels ? `${g.labels} label${g.labels === 1 ? "" : "s"} or metadata item${g.labels === 1 ? "" : "s"} past a hit's first few (list_claims, relations and fetch read them)` : null,
-      g.boardLabels ? `${g.boardLabels} blocker${g.boardLabels === 1 ? "" : "s"} or holder${g.boardLabels === 1 ? "" : "s"} past a board line's first few, each line saying how many (list_claims and the ticket read them)` : null,
+      g.boardLabels ? `${g.boardLabels} blocker${g.boardLabels === 1 ? "" : "s"}, holder${g.boardLabels === 1 ? "" : "s"}, claimed neighbour${g.boardLabels === 1 ? "" : "s"} or their claims past a board line's first few, each line saying how many (list_claims, the agenda and the ticket read them)` : null,
       g.tickets ? `${g.tickets} open ticket${g.tickets === 1 ? "" : "s"} past the board's first 15, listed by key alone` : null,
       g.titles ? `${g.titles} title${g.titles === 1 ? "" : "s"} shortened or left off` : null,
       g.unlisted ? `${g.unlisted} settled, not yet startable or unknown ticket${g.unlisted === 1 ? "" : "s"} past the lists, counted and not named` : null,
@@ -3415,7 +3421,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
       if (b.othersMore) out.push(`- and ${b.othersMore} more, not listed.`);
     }
     out.push(b.boardSync ? `Board-sync last stamped ${b.boardSync.at}${typeof b.boardSync.outcome === "string" ? `, its last pass ${quoted(b.boardSync.outcome, 40)}` : ""}.` : "No board-sync heartbeat: tickets may be missing or stale.");
-    if (b.claimsRead === false) out.push("Claims could not be read (the server's database role lacks the claims group): no holder is named.");
+    if (b.claimsRead === false) out.push("Claims could not be read (the server's database role lacks the claims group): no holder is named, and no claimed neighbour is noted.");
     else if (b.claimsLive === 0) out.push("This brain records no live claim: work claimed through another brain is not seen here.");
     // The board's marks not read are its note's to say (deadline or failed), not the grant's hint.
     out.push(...unreviewedNotes({ ...markFacts(itemGroups(b.tickets)), failed: false }).filter((n) => !knowledgeMarkNotes.includes(n)));

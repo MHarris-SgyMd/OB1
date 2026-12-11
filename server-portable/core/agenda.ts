@@ -19,18 +19,18 @@ import { ok, refuse, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { markItems } from "./reads.ts";
-import { NEIGHBOURS_CEILING_MS, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
+import { CLAIMS_UNREAD, NEIGHBOURS_CEILING_MS, neighboursOf, ticketKeys, withNeighbours, type NeighboursUnread } from "./neighbours.ts";
 
 export type { AgendaResult };
 /**
  * The agenda's answer: the store's, and the weights the call passed (SMD-4193), null for the defaults. With the
- * claimed neighbours' notes (SMD-4517 PR 2): `neighboursUnread`, why no row's note was read, if none was; and
- * `neighboursWaitingUnread`, why the notes' claims carry no waiting state, if they do not (a brain before 158, or a
- * role without SELECT on work_claim_waits).
+ * claimed neighbours' notes (SMD-4517 PR 2): `neighboursUnread`, why no row's note was read, if none was (out of
+ * time, failed, or `claims_unread` where `claimsRead` is false); and `neighboursWaitingUnread`, beside a note, why its
+ * claims carry no waiting state (a brain before 158, or a role without SELECT on work_claim_waits).
  */
 export type AgendaAnswer = AgendaResult & {
   weights: Partial<PriorityWeights> | null;
-  neighboursUnread: "deadline" | "failed" | null;
+  neighboursUnread: NeighboursUnread | null;
   neighboursWaitingUnread: WaitingUnread | null;
 };
 export type AgendaCode = "CLAIMS_UNREADABLE" | "ORDER_UNAVAILABLE" | "REFUSED_WEIGHTS";
@@ -71,12 +71,15 @@ export async function agenda(ctx: Ctx, principal: Principal, input: Input<"agend
   }
   // The unreviewed mark (SMD-3671 PR 3): each listed item's pending stale finding, read after the agenda decided its
   // list, so it never moves a place, beside the log row (review pass 1); best-effort, a failed read every mark null.
-  // The claimed neighbours' note (SMD-4517 PR 2) beside them, the same way, under its own ceiling.
+  // The claimed neighbours' note (SMD-4517 PR 2) beside them, the same way, under its own ceiling; not asked where the
+  // role may not read claims, which the answer's claimsRead already says (review pass 1: else it failed every call).
   const [, marked, near] = await Promise.all([
     ctx.logAgenda(principal, { ...scope, ...(input.holder ? { holder: input.holder } : {}), include_blocked: input.include_blocked, include_claimed: input.include_claimed, include_proposed: input.include_proposed, include_started: input.include_started, order: input.order, ...(weights ? { weights } : {}) },
       input.limit, r.items.map((i) => ({ kind: i.kind, key: i.key, effective: i.effective }))),
     markItems(store, r.items),
-    neighboursOf(store, ticketKeys(r.items), { timeoutMs: NEIGHBOURS_CEILING_MS }),
+    r.claimsRead === false ? CLAIMS_UNREAD : neighboursOf(store, ticketKeys(r.items), { timeoutMs: NEIGHBOURS_CEILING_MS }),
   ]);
-  return ok({ ...r, items: withNeighbours(marked.items, near), weights: weights ?? null, neighboursUnread: near.failed, neighboursWaitingUnread: near.waitingUnread });
+  return ok({ ...r, items: withNeighbours(marked.items, near), weights: weights ?? null, neighboursUnread: near.failed,
+    // Beside a note alone, as plan_context's (review pass 1): with no claimed neighbour no waiting state was missed.
+    neighboursWaitingUnread: near.by.size ? near.waitingUnread : null });
 }

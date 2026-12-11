@@ -10745,8 +10745,11 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   const uwText = unreadWaiting.ok ? text(say.renderAgenda(unreadWaiting)) : "", unText = unreadNone.ok ? text(say.renderAgenda(unreadNone)) : "";
   assert(unreadWaiting.ok && unreadWaiting.value.neighboursWaitingUnread === "before_158"
       && uwText.split("The claimed neighbours' waiting states could not be read (this brain predates migration 158): a claim waiting on the maintainer is said as any live claim.").length === 2
-      && unreadNone.ok && unreadNone.value.neighboursWaitingUnread === "ungranted" && !unText.includes("waiting states could not be read"),
-    "the claims' waiting state not read is said beside a note, which brain lacks what; with no note, nothing is said");
+      && unreadNone.ok && unreadNone.value.neighboursWaitingUnread === null && !unText.includes("waiting states could not be read"),
+    "the claims' waiting state not read is said beside a note, which brain lacks what; with no note, the value carries none and nothing is said (review pass 1)");
+  // The words hold that rule of themselves, for a value that flags a waiting state beside no note (review pass 1's mutant).
+  const flagged = unreadNone.ok ? text(say.renderAgenda({ ok: true, value: { ...unreadNone.value, neighboursWaitingUnread: "before_158" } } as never)) : "x waiting states could not be read";
+  assert(!flagged.includes("waiting states could not be read"), "a waiting state flagged beside no note is not said, whatever the value");
   // Past the first NEIGHBOURS_SAID neighbours, counted.
   const five = { neighbours: Array.from({ length: 5 }, (_, n) => one("SMD-1", `SMD-${20 + n}`, "relates_to")), claims: Array.from({ length: 5 }, (_, n) => claim(`SMD-${20 + n}`)), waitingUnread: null };
   const many = await agendaRead(ctxWith(five) as never, P, I);
@@ -10791,6 +10794,47 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   assert(lateAsks.length === 0 && lateTickets.slice(0, BOARD_SHOWN).every((x) => x.claimedNeighbours === null) && lateBoard.notes.some((n) => n.note === "neighbours_not_read" && n.reason === "deadline")
       && !lateBoard.notes.some((n) => n.note === "neighbour_waiting_not_read"),
     `with the deadline spent on the agenda the board asks nothing: each shown ticket's note null, and a note saying so (${JSON.stringify(lateBoard.notes)})`);
+  // Review pass 1. A waiting state read from a week's lease is said so; a lapsed claim beside a live one still brings
+  // the paused-work hint; the budget keeps a lapsed claim ahead of a live one; a role without the claims group asks
+  // nothing and logs nothing, its claims line saying no neighbour is noted.
+  {
+    const leaseWait = { ...waits, source: "lease" };
+    const mixed = { neighbours: [one("SMD-1", "SMD-40", "relates_to"), one("SMD-1", "SMD-41", "relates_to")],
+      claims: [claim("SMD-40", "live", { piece: "PR 1", waiting: leaseWait }), claim("SMD-41", "live", { piece: "PR 1" }), claim("SMD-41", "lapsed", { piece: "PR 2" })], waitingUnread: null };
+    const mixedAg = await agendaRead(ctxWith(mixed) as never, P, I);
+    asks.splice(0);
+    const mixedLine = mixedAg.ok ? text(say.renderAgenda(mixedAg)).split("\n").find((l) => l.startsWith("1. ")) ?? "" : "";
+    assert(mixedLine.includes(`SMD-40, which relates to this ticket, claimed by "claude-code" (piece "PR 1") until ${UNTIL}, waiting on the maintainer (from its lease, not a stamp)`)
+        && mixedLine.includes(`SMD-41, which relates to this ticket, claimed by "claude-code" (piece "PR 1") until ${UNTIL} and a lapsed claim by "claude-code" (piece "PR 2"), never released`)
+        && mixedLine.endsWith(": check before starting, a lapsed claim may be work paused elsewhere]"),
+      `a waiting state read from a week's lease is said so; a lapsed claim beside a live one is said, with the paused-work hint (${mixedLine.slice(-220)})`);
+    // The board's budget: one claim kept of a live one and a lapsed one, the lapsed one, whatever their pieces' order.
+    const board2 = await boardOf(boardStore({ neighbours: [one("SMD-100", "SMD-41", "relates_to")], claims: [claim("SMD-41", "live", { piece: "PR 1" }), claim("SMD-41", "lapsed", { piece: "PR 2" })], waitingUnread: null }) as never,
+      { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    asks.splice(0);
+    const cut2 = budgetPlan({ ...planValue, board: board2.board, notes: board2.notes, gaps: board2.gaps } as never);
+    const line2 = text(say.renderPlanContext({ ok: true, value: cut2 } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
+    assert(cut2.board.available && cut2.board.tickets[0].claimedNeighbours?.[0].claims.map((c) => c.state).join(" ") === "lapsed" && cut2.board.tickets[0].claimedNeighbours?.[0].claimsMore === 1
+        && line2.includes(`SMD-41, which relates to this ticket, a lapsed claim by "claude-code" (piece "PR 2"), never released and 1 more claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `the board's budget keeps a lapsed claim ahead of a live one, so the lapse is said (${line2.slice(-200)})`);
+    // claimsRead false: nothing asked, nothing logged, every note null, no neighbours line; the claims line says it.
+    const noClaimsCtx = { store: async () => ({ ...nStore(answer), agenda: async () => ({ ...structuredClone(agendaAnswer), claimsRead: false }), staleUnreviewedOn: async () => [] }), logAgenda: async () => {} };
+    const said0: string[] = [];
+    console.error = (...x: unknown[]) => { said0.push(x.join(" ")); };
+    let noClaims;
+    try { noClaims = await agendaRead(noClaimsCtx as never, P, I); } finally { console.error = realError; }
+    const noClaimsAsks = asks.splice(0);
+    const noClaimsText = noClaims?.ok ? text(say.renderAgenda(noClaims)) : "";
+    const boardNoClaims = await boardOf({ store: async () => ({ ...nStore(near), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, claimsRead: false, keyed: { others: [], waiting: [], missing: [] } }), staleUnreviewedOn: async () => [] }) } as never,
+      { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    const boardNoClaimsAsks = asks.splice(0);
+    const bncText = text(say.renderPlanContext({ ok: true, value: budgetPlan({ ...planValue, board: boardNoClaims.board, notes: boardNoClaims.notes, gaps: boardNoClaims.gaps } as never) } as never));
+    assert(noClaimsAsks.length === 0 && said0.length === 0 && noClaims?.ok && noClaims.value.neighboursUnread === "claims_unread" && noClaims.value.items.every((i) => i.claimedNeighbours === null)
+        && !noClaimsText.includes("Claimed neighbours were not read") && noClaimsText.includes("no holder is named, no claimed neighbour is noted, and claimed started work counts as started.")
+        && boardNoClaimsAsks.length === 0 && JSON.stringify(boardNoClaims.notes) === '[{"note":"neighbours_not_read","section":"board","reason":"claims_unread"}]'
+        && !bncText.includes("Claimed neighbours were not read") && bncText.includes("no holder is named, and no claimed neighbour is noted."),
+      `a role without the claims group: the read not asked and nothing logged, every note null; the claims line says no neighbour is noted, never a failed read (${noClaimsAsks.length} ${said0.length} ${JSON.stringify(boardNoClaims.notes)})`);
+  }
 }
 
 report();
