@@ -4048,6 +4048,8 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         // - keyed /health whole, read soon after each run that comes back: a row has often gone on by then, and
         //   made its next pass, so this one is of the app and of whichever pass is then the newest;
         // - what this app warned, and what was written to stderr while these rows ran.
+        // Not read: the lines of the four passes made here with no sink (the two that throw, the bound's and the one
+        // told again), which name other digests or none; and the view of a pass that the timer makes.
         const everySaid: (Said & { run: number; remembered: boolean })[] = [];
         const [passViews, healthsSaid, appWarned, stderrSaid]: string[][] = [[], [], [], []];
         let [passRuns, healthsReading, healthsFailed] = [0, 0, 0];

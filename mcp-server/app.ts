@@ -693,7 +693,7 @@ export function createMcpApp(deps: McpDeps): Hono {
    * Made here and handed plain values and the stream's own controller: a function made in the route would keep that
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
    * bodies kept 90 MiB). Of the request it keeps the listen's id, a second copy beside the SDK's, and the grant its
-   * caller's token named (SMD-4493).
+   * caller's token named, with that token's lapse (SMD-4493).
    */
   const holdStream = (release: () => void, agent: string, trace: string | undefined, alone: { digest: string | undefined; grant: string | undefined; lapses: number | undefined; id: string | number | null; out: TransformStreamDefaultController<Uint8Array> }): { client: () => void; server: () => void } => {
     const from = performance.now();

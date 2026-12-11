@@ -2514,7 +2514,7 @@ that a held stream names; it does not ask as a listen arrives. So a listen
 under a grant that ended since the last pass is admitted, and its stream
 ended at the next. `mcp` restarted has forgotten what it was told, so a token
 of an ended grant, still good, opens a stream once more, which the
-next pass ends (seen once on a scratch stack). It remembers 1024 grants at
+next pass ends (seen twice on a scratch stack). It remembers 1,024 grants at
 most, the one told longest ago forgotten first, and a grant forgotten is
 asked of again where a stream names it.
 
@@ -2645,7 +2645,10 @@ grant, any caller's, has been traded since the stream was opened. Its
 client's token has lapsed by then, so its next request is refused until it
 refreshes; the stream it then opens names its grant.
 - Until `auth` is rebuilt no such token is traded, and no stream is ended so:
-  `end_listen_streams` ends one, by its caller's name.
+  `end_listen_streams` ends one, by its caller's name. Keyed `/health` names
+  the callers that hold streams (`listen`'s `callers`, below), a token
+  caller as `oauth:…`. It does not say which of them holds such a stream:
+  until the rebuild, every token caller's is one.
 - After the rebuild, a stream whose client asks nothing more is kept until
   some token caller's token is next traded, as at a sign-in or at the first
   request under a refreshed token. On a server whose one session is idle,

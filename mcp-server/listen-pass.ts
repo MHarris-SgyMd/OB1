@@ -231,7 +231,8 @@ function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number):
  * after which no pass is made, and one whose answer comes after ends nothing and says nothing (the streams are
  * then the stop's); `warn` takes its lines, each with what it says as fields, for a log record. The pass sets the
  * streams' `passed`, which keyed /health reads. `now` is the clock, `Date.now` as it comes: an order is placed by it
- * against a stream's opening, which the app keeps by `Date.now`.
+ * against a stream's opening, which the app keeps by `Date.now`; a listed grant is remembered by it, and a token's
+ * lapse is read against it.
  */
 export function createListenPass(deps: {
   streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string, said: ListenPassSaid) => void; intervalMs?: number; deadlineMs?: number; now?: () => number;

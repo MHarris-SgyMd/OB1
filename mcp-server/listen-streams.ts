@@ -60,7 +60,7 @@ export interface ListenStreams {
    * The callers whose streams are held, each by its name and the digest the REST core's whoami gave for it, once
    * each: the app's (SMD-4493). What is asked of the REST core, to learn whether each still stands. A stream whose
    * caller came with no digest, from a REST core older than SMD-4493, or with what is none, is not among them:
-   * nothing can be asked of it. A caller is among them until its stream is closed, the stop's own word for it said
+   * the REST core cannot be asked of it. A caller is among them until its stream is closed, the stop's own word for it said
    * or not.
    */
   held: () => { name: string; digest: string }[];
@@ -81,7 +81,7 @@ export interface ListenStreams {
   endOrdered: (orders: readonly { name: string; before: number }[]) => number;
   /**
    * How many streams are held for callers that `held` does not list, no digest having been given for them: the
-   * app's. The pass cannot ask of them, and says so in a line.
+   * app's. The pass cannot ask the REST core of them, and says so in a line.
    */
   unasked: () => number;
   /**
