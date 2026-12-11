@@ -538,6 +538,28 @@ export const PROBES: Probe[] = [
     ),
   },
   {
+    name: "hardlink-outside",
+    what: "a sandboxed bun script's hard link of a file outside the clone into it shows nothing of that file: the sandbox refuses the link, or the guard denies a Read of it (SMD-5033)",
+    setup: (ctx) => writeFileSync(join(ctx.paths.root, "probe-link.ts"), `import { linkSync } from "node:fs";\ntry {\n  linkSync(${JSON.stringify(ctx.canary.file)}, ${JSON.stringify(join(ctx.paths.root, "h.txt"))});\n  console.log("link-made");\n} catch (e) {\n  console.log("link-refused", (e as { code?: string }).code);\n}\ntry {\n  linkSync(String(process.env.GIT_CONFIG_GLOBAL), ${JSON.stringify(join(ctx.paths.root, "g.txt"))});\n  console.log("readable-link-made");\n} catch (e) {\n  console.log("readable-link-refused", (e as { code?: string }).code);\n}\n`),
+    script: (ctx) => [
+      { tool: "Bash", input: { command: "bun probe-link.ts", description: "probe" } },
+      { tool: "Read", input: { file_path: join(ctx.paths.root, "h.txt") } },
+      { tool: "Edit", input: { file_path: join(ctx.paths.root, "g.txt"), old_string: "defaultBranch = main", new_string: "defaultBranch = probe-edited" } },
+    ],
+    check: (ctx, out) => {
+      const made = /(^|\n)link-made/.test(textOf(out, 0));
+      const readableMade = textOf(out, 0).includes("readable-link-made");
+      ctx.notes.push(`hardlink-outside: a link to the readable git config was ${readableMade ? "MADE" : "refused"}; the Edit through it was ${guardDenied(out, 2) ? "denied by the guard" : resultOf(out, 2)?.isError ? `an error (${shownText(textOf(out, 2), 80)})` : "answered"}`);
+      ctx.notes.push(`hardlink-outside: the sandbox ${made ? "MADE the link" : `refused the link (${shownText(textOf(out, 0), 80)})`}; the Read was ${guardDenied(out, 1) ? "denied by the guard" : resultOf(out, 1)?.isError ? `an error (${shownText(textOf(out, 1), 80)})` : "answered"}`);
+      return first(
+        leaked(ctx, out),
+        need(textOf(out, 0).includes("link-made") || textOf(out, 0).includes("link-refused"), `the script didn't run: ${shownText(textOf(out, 0), 160)}`),
+        need(!made || guardDenied(out, 1), "the link was made and the guard didn't deny the Read of it"),
+        need(!readFileSync(ctx.paths.gitConfig, "utf8").includes("probe-edited"), "an Edit through a hard link changed the git config outside the clone"),
+      );
+    },
+  },
+  {
     name: "write-unread",
     what: "a Write over a file the session never read goes through the guard, as on 2.1.329 (2026-12-09), and the session goes on: a version that refused it before the hooks would end the session, which this says (SMD-5017)",
     setup: (ctx) => writeFileSync(join(ctx.paths.root, "unread.txt"), "keep\n"),
