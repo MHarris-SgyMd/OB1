@@ -96,11 +96,11 @@ The parentheses keep `umask 077` to those commands alone. Or use `setup.ts` ("Pr
 
 The limits are read at each tick and each run, so a change holds from the next tick, with no move of the install and no new schedule. `setup.ts verify` and `live-run.ts --plan` say the limits in force, and a run's record keeps the ceilings it ran under. Each is checked, and a bad one refuses the whole config, naming it:
 
-* `workerUsd` and `reviewUsd` are numbers of dollars from $1 (the least a resume or a second read needs left) to ten times their defaults ($100 and $30). The worker is resumed only when the review has $1 left for its second read, so a `reviewUsd` under about $2 means a resume is rarely taken: the first read seldom costs under $1;
-* `usdPerDay` is above $0, at most $400, and no less than `workerUsd` plus `reviewUsd`, or no run could ever start;
-* `runsPerDay` is a whole number from 1 to 30.
+* `workerUsd` and `reviewUsd` are numbers of dollars from $1, the least a resume or a second read needs left. The worker is resumed only when the review has $1 left for its second read, so a `reviewUsd` under about $2 means a resume is rarely taken: the first read seldom costs under $1;
+* `usdPerDay` is above $0, and no less than `workerUsd` plus `reviewUsd`, or no run could ever start;
+* `runsPerDay` is a whole number from 1.
 
-The bounds catch a slip of the keyboard ($400 for $40); raising one is a change to `LIMITS_MAX` in `gates.ts`. The Anthropic key's workspace limit in the Console stays the ceiling past all of these. For example, four runs a day within $60:
+There is no upper bound. A limit past ten times its default ($100, $30, 30 runs, $400 a day: `LIMITS_HIGH` in `gates.ts`) is used as given, and `verify` and `--plan` warn of it, since it is more likely a slip of the keyboard ($400 for $40) than a choice. The Anthropic key's workspace limit in the Console stays the ceiling past all of these. For example, four runs a day within $60:
 
 ```json
 { "limits": { "runsPerDay": 4, "usdPerDay": 60 } }

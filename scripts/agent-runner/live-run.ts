@@ -45,7 +45,7 @@ import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-a
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
 import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
-import { DEFAULT_LIMITS, SESSION_MIN_USD, isDefaultLimits, limitsText, usd, type Limits } from "./gates.ts";
+import { DEFAULT_LIMITS, SESSION_MIN_USD, isDefaultLimits, limitsText, limitsWarnings, usd, type Limits } from "./gates.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
@@ -953,6 +953,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         `  stable:   ${cfg.restUrl}`,
         // The spending limits a run and the day are held to, config.json's when it sets them (SMD-4963).
         `  limits:   ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"}`,
+        // A limit past ten times its default is used, and said here before a run is tried (gates.ts limitsWarnings).
+        ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         ...publishLines,

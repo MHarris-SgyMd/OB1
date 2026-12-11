@@ -10,7 +10,7 @@
 import { chmodSync, closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAFFEINATE, DEFAULT_LIMITS, HOURS, KILL_SWITCH, LIMITS_MAX, OUTAGES_FILE, OUTAGE_TICKS, SESSION_MIN_USD, TICK_LOCK, ceilingsOf, central, checkGates, clearOutages, dayAdmits, dayUse, holdAwake, holderOf, inHours, isDefaultLimits, killSwitch, limitsText, lockTick, noteOutage, parseLimits, readOutages, runSpend, UNRECORDED_CEILINGS, usd, writeKillSwitch, type DayUse, type Limits } from "./gates.ts";
+import { CAFFEINATE, DEFAULT_LIMITS, HOURS, KILL_SWITCH, LIMITS_HIGH, OUTAGES_FILE, OUTAGE_TICKS, SESSION_MIN_USD, TICK_LOCK, ceilingsOf, central, checkGates, clearOutages, dayAdmits, dayUse, holdAwake, holderOf, inHours, isDefaultLimits, killSwitch, limitsText, limitsWarnings, lockTick, noteOutage, parseLimits, readOutages, runSpend, UNRECORDED_CEILINGS, usd, writeKillSwitch, type DayUse, type Limits } from "./gates.ts";
 import { RUN_LIMITS, lockBareRepo, runLimitsOf } from "./live-run.ts";
 import { readRecord, recordFile, runDir, runsDir, SESSION_UNENDED, startRecord, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
@@ -449,7 +449,16 @@ export async function selfCheck(): Promise<number> {
       const all = got({ workerUsd: 12.5, reviewUsd: 4, runsPerDay: 5, usdPerDay: 80 });
       ok(all !== null && all.workerUsd === 12.5 && all.reviewUsd === 4 && all.runsPerDay === 5 && all.usdPerDay === 80, "each key set");
       ok(got({ workerUsd: SESSION_MIN_USD, reviewUsd: SESSION_MIN_USD, usdPerDay: 2 * SESSION_MIN_USD, runsPerDay: 1 }) !== null, "each at its least passes: $1 ceilings, $2 a day, one run");
-      ok(got({ ...LIMITS_MAX }) !== null, "each at its most passes");
+      // Past ten times its default, a limit is taken and used, and warned of: never refused (the maintainer, 2026-12-11).
+      const atHigh = got({ ...LIMITS_HIGH });
+      ok(atHigh !== null && limitsWarnings(atHigh).length === 0, "each at ten times its default is taken, with no warning");
+      const past = got({ workerUsd: 150, reviewUsd: 31, runsPerDay: 40, usdPerDay: 1000 });
+      const warned = past ? limitsWarnings(past) : [];
+      ok(past !== null && past.workerUsd === 150 && past.runsPerDay === 40 && past.usdPerDay === 1000 && warned.length === 4, "each past it is taken as given, and each warned of");
+      ok(warned.some((w) => w.includes("limits.runsPerDay is 40") && w.includes("default (3)")) && warned.some((w) => w.includes("limits.usdPerDay is $1000") && w.includes("default ($40)")) && warned.some((w) => w.includes("limits.reviewUsd is $31")), "a warning names the setting, its value and its default");
+      const oneHigh = got({ runsPerDay: 31 });
+      ok(oneHigh !== null && limitsWarnings(oneHigh).length === 1 && limitsWarnings({ ...LIM }).length === 0, "only a limit past it is warned of, and the defaults none");
+      ok(got({ workerUsd: 1e12, usdPerDay: 1e13 }) !== null, "a huge finite amount is taken too: the Console's workspace limit is the ceiling past it");
       const named = (v: unknown, says: string, what: string): void => {
         const r = read(v);
         ok("error" in r && r.error.includes(says), `${what} is refused, naming ${says}`);
@@ -458,10 +467,10 @@ export async function selfCheck(): Promise<number> {
       named({ runs: 4 }, "doesn't know", "an unknown key");
       named({ constructor: 1 }, "doesn't know", "a prototype name");
       for (const key of ["workerUsd", "reviewUsd"] as const) {
-        for (const v of [0, 0.99, -1, Number.NaN, "10", null, LIMITS_MAX[key] + 0.01]) named({ [key]: v }, `limits.${key}`, `${key} ${String(v)}`);
+        for (const v of [0, 0.99, -1, Number.NaN, Number.POSITIVE_INFINITY, "10", null]) named({ [key]: v }, `limits.${key}`, `${key} ${String(v)}`);
       }
-      for (const v of [0, -5, "40", null, LIMITS_MAX.usdPerDay + 1]) named({ usdPerDay: v }, "limits.usdPerDay", `usdPerDay ${String(v)}`);
-      for (const v of [0, 2.5, -1, "3", null, LIMITS_MAX.runsPerDay + 1]) named({ runsPerDay: v }, "limits.runsPerDay", `runsPerDay ${String(v)}`);
+      for (const v of [0, -5, Number.POSITIVE_INFINITY, "40", null]) named({ usdPerDay: v }, "limits.usdPerDay", `usdPerDay ${String(v)}`);
+      for (const v of [0, 2.5, -1, "3", null, Number.MAX_SAFE_INTEGER + 1]) named({ runsPerDay: v }, "limits.runsPerDay", `runsPerDay ${String(v)}`);
       named({ usdPerDay: 12.99 }, "no run could ever start", "a day's dollars under a run's default ceilings ($13)");
       named({ workerUsd: 30, reviewUsd: 11 }, "no run could ever start", "ceilings over the default day ($41 on $40)");
       ok(got({ workerUsd: 30, reviewUsd: 10 }) !== null, "ceilings equal to the day's dollars pass: one run a day fits");

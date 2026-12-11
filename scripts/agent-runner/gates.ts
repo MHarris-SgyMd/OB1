@@ -214,18 +214,19 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({ workerUsd: 10, r
  */
 export const SESSION_MIN_USD = 1;
 /**
- * The most each limit may be: ten times its default. A value past it is far more likely a slip of the keyboard ($400
- * for $40) than a choice, so the config is refused, naming it, rather than trusted; the Anthropic Console's workspace
- * limit is the ceiling past all of these either way. Raising a bound is a change to this line.
+ * Where each limit reads as unusually high: ten times its default. A value past it is taken and used, never refused
+ * (the maintainer, 2026-12-11: a refusal would make going past it a change to the code, which the settings exist to
+ * spare), but `setup.ts verify` and `live-run.ts --plan` say it (`limitsWarnings`), since it is more likely a slip of
+ * the keyboard ($400 for $40) than a choice. The Anthropic Console's workspace limit is the ceiling past all of these.
  */
-export const LIMITS_MAX: Readonly<Limits> = Object.freeze({ workerUsd: 100, reviewUsd: 30, runsPerDay: 30, usdPerDay: 400 });
+export const LIMITS_HIGH: Readonly<Limits> = Object.freeze({ workerUsd: 100, reviewUsd: 30, runsPerDay: 30, usdPerDay: 400 });
 const LIMIT_KEYS = Object.keys(DEFAULT_LIMITS) as (keyof Limits)[];
 
 /**
  * config.json's `limits`, today's value for each left out (absent, the defaults whole). Refused, naming the setting at
  * fault: anything but an object of the four keys; an amount that isn't a finite number of at least SESSION_MIN_USD for
- * a ceiling (above 0 for the day's dollars), or past LIMITS_MAX; `runsPerDay` not a whole number from 1; or a run's two
- * ceilings together over `usdPerDay`, when no run could ever start.
+ * a ceiling (above 0 for the day's dollars); `runsPerDay` not a whole number from 1; or a run's two ceilings together
+ * over `usdPerDay`, when no run could ever start. A value past LIMITS_HIGH is taken, and warned of (`limitsWarnings`).
  */
 export function parseLimits(given: unknown): { limits: Limits } | { error: string } {
   if (given === undefined) return { limits: { ...DEFAULT_LIMITS } };
@@ -237,14 +238,13 @@ export function parseLimits(given: unknown): { limits: Limits } | { error: strin
   for (const key of LIMIT_KEYS) {
     const v = raw[key];
     if (v === undefined) continue;
-    const max = LIMITS_MAX[key];
     if (key === "runsPerDay") {
-      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > max) return { error: `limits.runsPerDay must be a whole number from 1 to ${max}` };
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return { error: "limits.runsPerDay must be a whole number from 1" };
     } else {
       const day = key === "usdPerDay";
       const floor = day ? "above $0" : `at least $${SESSION_MIN_USD}, what a resume or a second read needs left`;
-      const fits = typeof v === "number" && Number.isFinite(v) && v <= max && (day ? v > 0 : v >= SESSION_MIN_USD);
-      if (!fits) return { error: `limits.${key} must be a number of dollars ${floor}, and at most $${max}` };
+      const fits = typeof v === "number" && Number.isFinite(v) && (day ? v > 0 : v >= SESSION_MIN_USD);
+      if (!fits) return { error: `limits.${key} must be a number of dollars ${floor}` };
     }
     out[key] = v;
   }
@@ -258,6 +258,17 @@ export const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixe
 /** The limits in words, for --plan, `setup.ts verify` and the day gate's refusal. */
 export const limitsText = (l: Limits): string =>
   `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day`;
+
+/**
+ * Each limit past LIMITS_HIGH, in words, for `setup.ts verify` and `live-run.ts --plan` to say: taken and used, but
+ * more likely a slip than a choice. None when every limit is within it.
+ */
+export function limitsWarnings(l: Limits): string[] {
+  return LIMIT_KEYS.filter((k) => l[k] > LIMITS_HIGH[k]).map((k) => {
+    const say = (n: number): string => (k === "runsPerDay" ? String(n) : usd(n));
+    return `limits.${k} is ${say(l[k])}, past ten times its default (${say(DEFAULT_LIMITS[k])}): it is used as given, so check it isn't a slip`;
+  });
+}
 
 /** Whether `l` holds today's values, so a reader can say the config sets none. */
 export const isDefaultLimits = (l: Limits): boolean => LIMIT_KEYS.every((k) => l[k] === DEFAULT_LIMITS[k]);
