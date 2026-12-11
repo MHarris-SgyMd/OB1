@@ -3593,11 +3593,9 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
   // lastDefinerOf reads, whole (a remedy naming a file by number alone,
   // "then 028 and 031 again", does not count). A new definer that preflight
   // names nowhere fails here; one it names anywhere else passes, though an
-  // older remedy may still name the file before it (SMD-5096): THEN_055
-  // still says 060 for upsert_thought and update_thought, which 080 and 148
-  // last define. The refusal trigger, thought_audit_refuse_mutation, is left
-  // out: THEN_055 names 055 for it where 139 is its last definer, and 139 is
-  // named nowhere in preflight (SMD-5098, which adds it here).
+  // older remedy may still name the file before it (SMD-5096). The refusal
+  // trigger, thought_audit_refuse_mutation, joined with SMD-5098, whose
+  // remedies after 046 and 055 name 139, its last definer.
   const owned = ownedFunctionsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   // 37 at migration 032; the set can only grow, so a smaller one means the
   // reader lost definitions (a comment or body it failed to strip), not that
@@ -3605,7 +3603,7 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
   assert(owned.size >= 37 && [...owned.keys()].every((n) => /^[a-z][a-z0-9_]*$/.test(n)) && !owned.has("and") && !owned.has("keeps"),
     `the owned set is read from the migrations: ${owned.size} functions (37 at 032, never fewer), names only — no word from a header comment quoting a statement`);
   const REMEDIED = ["match_thoughts", "search_thoughts_keyword", "search_thoughts_hybrid", "search_thoughts_current",
-    "thoughts_write_audit", "upsert_thought", "update_thought", "delete_thought", "rebuild_derived", "derivation_descendants",
+    "thoughts_write_audit", "thought_audit_refuse_mutation", "upsert_thought", "update_thought", "delete_thought", "rebuild_derived", "derivation_descendants",
     "ob1_record_derivation", "thought_validity", "claim_work", "renew_work_claim", "ob1_work_claim_json", "list_work_claims",
     "trace_provenance", "release_thought"];
   const preflightSrc = readFileSync(join(MIGRATIONS, "..", "..", "server-portable", "preflight.ts"), "utf8");
