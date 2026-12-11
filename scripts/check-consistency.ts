@@ -10831,7 +10831,7 @@ function backgrounded(text: string, at: number): boolean {
         continue;
       }
       // After `coproc`, a word followed by a compound command is the coproc's name, and the command still to come.
-      const named = afterCoproc && !SHELL_OPENERS.has(word) && /^[ \t]*(?:\{|(?:if|for|while|until|select|case)(?![\w-]))/.test(text.slice(i));
+      const named: boolean = afterCoproc && !SHELL_OPENERS.has(word) && /^[ \t]*(?:\{|(?:if|for|while|until|select|case)(?![\w-]))/.test(text.slice(i));
       afterCoproc = commandStart && word === "coproc";
       if (afterCoproc && coproc < 0) coproc = stack.length;
       if (commandStart && SHELL_OPENERS.has(word)) stack.push(word === "case" ? "case:head" : word);
