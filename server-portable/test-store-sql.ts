@@ -2334,6 +2334,72 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
   }
 }
 
+console.log("\n[25] ticketNeighbours reads the tickets linked to a page's tickets (SMD-4517): every board link at one hop, each as the other ticket stands to this one, from either ticket's rows; two hops only through a settled ticket over relates_to or blocks; never siblings through a parent, an open middle, a removed link or the ticket itself; one row per pair, one hop ahead of two; a limit said as truncated; a deadline");
+{
+  const admin = new SQL({ url: URL_, max: 1 });
+  try {
+    /** A board ticket's row as board-sync writes one, its links recorded as 053 records them. */
+    const ticket = async (issue: string, statusType: string, links: [string, string][] = []) => {
+      const content = `${issue} — [25] ${issue}`;
+      const [{ id }] = await admin`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: statusType, status_type: statusType })}::text)::jsonb) RETURNING id`;
+      await admin`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+      if (links.length) await admin`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
+      return String(id);
+    };
+    // The ticket's own measured case: A relates to B, Done; C, which another session is changing, relates to B too.
+    await ticket("SMD-9971", "backlog", [["relates_to", "SMD-9972"]]);
+    await ticket("SMD-9972", "completed");
+    await ticket("SMD-9973", "started", [["relates_to", "SMD-9972"]]);
+    // An open middle reaches no second hop.
+    await ticket("SMD-9974", "backlog", [["relates_to", "SMD-9975"]]);
+    await ticket("SMD-9975", "backlog");
+    await ticket("SMD-9976", "started", [["relates_to", "SMD-9975"]]);
+    // Siblings under a settled parent: a parent link is no path to two hops.
+    await ticket("SMD-9977", "completed");
+    await ticket("SMD-9978", "backlog", [["child_of", "SMD-9977"]]);
+    await ticket("SMD-9979", "started", [["child_of", "SMD-9977"]]);
+    // A link since removed is no neighbour.
+    const removed = await ticket("SMD-9980", "backlog", [["relates_to", "SMD-9981"]]);
+    await ticket("SMD-9981", "started");
+    await admin`SELECT record_source_links(${removed}::uuid, 'linear', '[]'::jsonb)`;
+    // blocks from each end, and a duplicate.
+    await ticket("SMD-9982", "backlog", [["blocks", "SMD-9983"]]);
+    await ticket("SMD-9983", "backlog");
+    await ticket("SMD-9984", "canceled", [["duplicate_of", "SMD-9985"]]);
+    await ticket("SMD-9985", "backlog");
+    // Reached at one hop and through a settled middle: listed once, at one hop.
+    await ticket("SMD-9986", "backlog", [["relates_to", "SMD-9987"], ["relates_to", "SMD-9988"]]);
+    await ticket("SMD-9987", "completed", [["blocks", "SMD-9988"]]);
+    await ticket("SMD-9988", "started");
+
+    const shown = (n: Awaited<ReturnType<typeof store.ticketNeighbours>>, of: string) =>
+      n.neighbours.filter((x) => x.of === of).map((x) => `${x.key}:${x.relation}${x.via ? `@${x.via.key}:${x.via.relation}` : ""}`).join(" ");
+    const all = await store.ticketNeighbours(["SMD-9971", "SMD-9974", "SMD-9977", "SMD-9978", "SMD-9980", "SMD-9981", "SMD-9982", "SMD-9983", "SMD-9984", "SMD-9985", "SMD-9986", "not a key"], { limit: 100 });
+    assert(shown(all, "SMD-9971") === "SMD-9972:relates_to SMD-9973:relates_to@SMD-9972:relates_to",
+      `the measured case: A's Done neighbour at one hop, and through it the ticket that relates to it at two (${shown(all, "SMD-9971")})`);
+    assert(shown(all, "SMD-9974") === "SMD-9975:relates_to", `an open middle reaches no second hop (${shown(all, "SMD-9974")})`);
+    assert(shown(all, "SMD-9978") === "SMD-9977:parent" && shown(all, "SMD-9977") === "SMD-9978:child SMD-9979:child",
+      `a child sees its parent, the parent its children, and a sibling is no neighbour though the parent is settled (${shown(all, "SMD-9978")} | ${shown(all, "SMD-9977")})`);
+    assert(shown(all, "SMD-9980") === "" && shown(all, "SMD-9981") === "", `a removed link joins neither end (${shown(all, "SMD-9980")}|${shown(all, "SMD-9981")})`);
+    assert(shown(all, "SMD-9982") === "SMD-9983:blocked_by" && shown(all, "SMD-9983") === "SMD-9982:blocks",
+      `blocks from either end, each as the other ticket stands to this one (${shown(all, "SMD-9982")} | ${shown(all, "SMD-9983")})`);
+    assert(shown(all, "SMD-9984") === "SMD-9985:duplicate" && shown(all, "SMD-9985") === "SMD-9984:duplicate",
+      `a duplicate from either end; a settled duplicate's own links reach no second hop (${shown(all, "SMD-9984")} | ${shown(all, "SMD-9985")})`);
+    assert(shown(all, "SMD-9986") === "SMD-9987:relates_to SMD-9988:relates_to",
+      `a ticket linked directly and through a settled middle is listed once, at one hop (${shown(all, "SMD-9986")})`);
+    assert(!all.neighbours.some((x) => x.key === x.of) && !all.neighbours.some((x) => x.of === "not a key") && all.truncated === false,
+      "never the asked ticket itself, a key not a ticket's is not asked, and nothing was cut");
+
+    const cut = await store.ticketNeighbours(["SMD-9971"], { limit: 1 });
+    const under = await store.ticketNeighbours(["SMD-9971"], { limit: 100, timeoutMs: 5000 });
+    const none = await store.ticketNeighbours([], { limit: 100 });
+    assert(cut.neighbours.length === 1 && cut.truncated === true && shown(under, "SMD-9971") === shown(all, "SMD-9971") && none.neighbours.length === 0 && none.truncated === false,
+      `a limit says truncated; under a deadline the same answer; no keys, nothing read (${cut.neighbours.length}/${cut.truncated} | ${shown(under, "SMD-9971")})`);
+  } finally {
+    await admin.close();
+  }
+}
+
 await store.close();
 
 report();

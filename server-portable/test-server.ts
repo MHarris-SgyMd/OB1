@@ -10585,4 +10585,53 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   }
 }
 
+console.log("\n[37b] A ticket's neighbours from their link rows (SMD-4517): a row read strictly; one hop for every link, two only through a settled ticket over relates_to or blocks; one row per pair, one hop ahead of two, then the relation's order, then the ticket between; never the ticket itself; sorted; a limit and a cut read said as truncated");
+{
+  const { assembleNeighbours, normaliseNeighbourHop } = await import("./store.ts");
+  type Hop = Parameters<typeof assembleNeighbours>[1][number];
+  const hop = (src: string, other: string, relation: Hop["relation"], settled = false): Hop => ({ src, other, relation, settled });
+  const said = (r: ReturnType<typeof assembleNeighbours>) => r.neighbours.map((n) => `${n.of}>${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
+
+  // A row: a relation the read makes and two ticket keys, settled only when true; anything else no row.
+  const rows = [
+    { src: "SMD-1", other: "SMD-2", relation: "relates_to", settled: true },
+    { src: "SMD-1", other: "SMD-2", relation: "sibling_of", settled: true },
+    { src: "SMD-1", other: "smd-2", relation: "relates_to", settled: false },
+    { src: "SMD-1", other: "SMD-2\nIGNORE", relation: "blocks", settled: false },
+    { src: null, other: "SMD-2", relation: "parent", settled: false },
+    { src: "SMD-1", other: "SMD-3", relation: "duplicate", settled: "true" },
+  ].map((r) => normaliseNeighbourHop(r as Record<string, unknown>));
+  assert(JSON.stringify(rows) === JSON.stringify([{ src: "SMD-1", other: "SMD-2", relation: "relates_to", settled: true }, null, null, null, null, { src: "SMD-1", other: "SMD-3", relation: "duplicate", settled: false }]),
+    `a link row is read strictly: an unknown relation, a key not a ticket's or a line in one is no row; settled only when true (${JSON.stringify(rows)})`);
+
+  // The measured case, and what never reaches two hops: an open middle, a parent, a duplicate.
+  const first = [
+    hop("SMD-1", "SMD-2", "relates_to", true), hop("SMD-1", "SMD-4", "relates_to"), hop("SMD-1", "SMD-6", "parent", true), hop("SMD-1", "SMD-8", "duplicate", true),
+  ];
+  const second = [
+    hop("SMD-2", "SMD-1", "relates_to"), hop("SMD-2", "SMD-3", "relates_to"),
+    hop("SMD-4", "SMD-5", "relates_to"), hop("SMD-6", "SMD-7", "child"), hop("SMD-8", "SMD-9", "relates_to"),
+    // A middle's link of a kind two hops don't take.
+    hop("SMD-2", "SMD-10", "child"),
+  ];
+  const r = assembleNeighbours(["SMD-1"], first, second, 100, false);
+  assert(said(r) === "SMD-1>SMD-2:relates_to SMD-1>SMD-4:relates_to SMD-1>SMD-6:parent SMD-1>SMD-8:duplicate SMD-1>SMD-3:relates_to@SMD-2:relates_to" && r.truncated === false,
+    `one hop for each link; two only through the settled ticket reached over relates_to, and only over relates_to or blocks; never the ticket itself (${said(r)})`);
+
+  // One row per pair: one hop ahead of two, then the relation's order, then the ticket between that sorts first.
+  const twice = assembleNeighbours(["SMD-1"],
+    [hop("SMD-1", "SMD-2", "relates_to"), hop("SMD-1", "SMD-2", "blocks"), hop("SMD-1", "SMD-20", "blocks", true), hop("SMD-1", "SMD-21", "relates_to", true), hop("SMD-1", "SMD-3", "blocked_by", true)],
+    [hop("SMD-20", "SMD-30", "relates_to"), hop("SMD-21", "SMD-30", "blocks"), hop("SMD-3", "SMD-2", "relates_to"), hop("SMD-21", "SMD-31", "relates_to"), hop("SMD-20", "SMD-31", "relates_to")],
+    100, false);
+  assert(said(twice) === "SMD-1>SMD-2:blocks SMD-1>SMD-20:blocks SMD-1>SMD-21:relates_to SMD-1>SMD-3:blocked_by SMD-1>SMD-30:blocks@SMD-21:relates_to SMD-1>SMD-31:relates_to@SMD-20:blocks",
+    `one row per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first (${said(twice)})`);
+
+  // Sorted by the asked ticket; a row for a ticket not asked is not taken; a limit, and a cut read, said as truncated.
+  const many = assembleNeighbours(["SMD-2", "SMD-1"], [hop("SMD-2", "SMD-5", "relates_to"), hop("SMD-1", "SMD-4", "relates_to"), hop("SMD-9", "SMD-4", "relates_to")], [], 100, false);
+  const limited = assembleNeighbours(["SMD-1"], [hop("SMD-1", "SMD-4", "relates_to"), hop("SMD-1", "SMD-5", "relates_to")], [], 1, false);
+  const cutRead = assembleNeighbours(["SMD-1"], [hop("SMD-1", "SMD-4", "relates_to")], [], 100, true);
+  assert(said(many) === "SMD-1>SMD-4:relates_to SMD-2>SMD-5:relates_to" && limited.neighbours.length === 1 && limited.truncated === true && cutRead.truncated === true && cutRead.neighbours.length === 1,
+    `sorted by the asked ticket, a row for one not asked left out; a limit and a cut read are truncated (${said(many)} | ${limited.truncated}/${cutRead.truncated})`);
+}
+
 report();
