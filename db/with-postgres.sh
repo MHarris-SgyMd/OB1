@@ -119,30 +119,31 @@ CID=""
 STARTED=0
 # Remove a container and its anonymous volumes, by ID or by name; a failure
 # (already gone) is not an error anywhere this is called. A removal that
-# fails while the runtime still has the container is tried again, up to three
-# tries (SMD-4774). The shell ignores INT and TERM in cleanup, but its runtime
-# client need not: podman's remote client, a Go program, keeps an inherited
-# ignore of INT but not of TERM, and docker's keeps neither (SMD-4774 review
-# pass 1). So a TERM sent to this script's children, as ci-parity.sh's
+# fails is tried again, up to three tries, and a container still there after
+# the third is reported with the command that removes it (SMD-4774).
+#
+# The shell ignores INT and TERM in cleanup, but its runtime client need not:
+# podman's remote client, a Go program, keeps an inherited ignore of INT but
+# not of TERM; podman's local runtime (Linux) handles both itself; docker's
+# keeps neither. So a TERM sent to this script's children, as ci-parity.sh's
 # stop_lanes sends one under each lane, killed the `rm` mid-removal and left
 # the container running, in 6 of 12 tries on the maintainer's Mac; a second
-# `rm` by the same ID removed it every time. The retry asks whether the
-# container is still there, not how the `rm` exited: podman's remote client
-# and docker exit 128 plus the signal, but podman's local runtime (Linux)
-# catches INT and TERM and exits 1, as for a container already gone, and
-# holds neither off while it removes one. stop_lanes TERMs each process once,
-# and each try and each question is a new one. A question a signal ended (a
-# status above 128) counts as the container still there: under docker a
-# Ctrl-C's INT can end the `rm` and stop_lanes' TERM then the question
-# (SMD-4774 review pass 2).
+# `rm` by the same ID removed it every time. A try is retried whatever its
+# status says: a client killed mid-removal exits 128 plus the signal on
+# podman's remote client and docker, but 1 on podman's local runtime, the
+# status a runtime may also give for a container not there; and asking the
+# runtime in between was one more client a signal could end, its answer then
+# as unreadable (SMD-4774 review passes 1 to 3). A retry costs little: podman's
+# `rm -f` of a container not there succeeds at once. A Ctrl-C's INT and
+# stop_lanes' one TERM can each end one try, and each try is a new process,
+# so the third outlives both.
 discard() {
-  local asked
   for _ in 1 2 3; do
     "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 && return 0
-    asked=0
-    "$RUNTIME" container inspect "$1" >/dev/null 2>&1 || asked=$?
-    [ "$asked" = 0 ] || [ "$asked" -gt 128 ] || return 0
   done
+  if "$RUNTIME" container inspect "$1" >/dev/null 2>&1; then
+    echo "▸ the container $1 is still there after three tries to remove it; remove it with: $RUNTIME rm -fv $1" >&2 || true
+  fi
   return 0
 }
 cleanup() {

@@ -795,8 +795,8 @@ stop_lanes() {
   done
   # Each with-postgres.sh removes its container as it exits, ignoring signals
   # while it does and trying the removal again when the TERM above cut its
-  # runtime's client short with the container still there, which had left it
-  # running (SMD-4774); all are waited for within one 30 s deadline, so none
+  # runtime's client short, which had left the container running (SMD-4774);
+  # all are waited for within one 30 s deadline, so none
   # outlives the script and a stuck removal cannot hold the prompt (SMD-3688).
   # bash reaps an exited lane itself, so ps no longer shows it and wait
   # returns at once.

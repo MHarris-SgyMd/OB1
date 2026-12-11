@@ -30,8 +30,8 @@
  *       runtime's rm mid-removal, and with-postgres.sh removes the container
  *       on a second try (SMD-4774).
  *  [11] stop_lanes mid-row: the lane exits 143, its container removed once.
- *  [12] with-postgres.sh tries a removal again only while the container is
- *       there, three tries at most.
+ *  [12] with-postgres.sh tries a failed removal again, three tries at most,
+ *       and reports a container still there after the third.
  *  [13] stop_lanes during the removal of a with-postgres.sh whose command
  *       never ran (readiness failed): a second try removes the container.
  *
@@ -344,11 +344,12 @@ try {
   // container is neither removed nor `gone`. PG_RM says how a removal goes:
   // quick; held (the first try runs until a signal ends it, up to 30 s, as a
   // removal under load does; later tries are quick); gone (someone removed
-  // the container first: exits 1, as podman does for one that is not there);
-  // local (the first try exits 1 with the container still there, as podman's
-  // local runtime exits after a TERM); asked (the first try and then the first
-  // question each die of a TERM, as a Ctrl-C's INT and stop_lanes' TERM can
-  // end them under docker); or dies (of a TERM of its own, each try).
+  // the container first, and each try fails: a runtime that reports a
+  // container not there as a failure; podman's `rm -f` does not); local (the
+  // first try exits 1 with the container still there, as podman's local
+  // runtime exits after a TERM); twice (the first two tries die of a TERM, as
+  // a Ctrl-C's INT and stop_lanes' TERM can each end one under docker); or
+  // dies (of a TERM of its own, each try).
   // PG_EXEC=fails fails readiness: exec fails, inspect says not running.
   // podman's remote client is a Go program, which takes a TERM its default way
   // even when started with TERM ignored, as with-postgres.sh's cleanup starts
@@ -364,8 +365,6 @@ try {
     '  create) echo "cid-$$" ;;',
     '  exec) [ "${PG_EXEC:-}" != fails ] || exit 1 ;;',
     "  container)",
-    '    a=$(( $(cat "$PG_LOG/ask.count" 2>/dev/null || echo 0) + 1 )); echo "$a" > "$PG_LOG/ask.count"',
-    '    [ "$PG_RM:$a" != asked:1 ] || kill -TERM $$',
     '    ! grep -qx -- "$id" "$PG_LOG/removed" "$PG_LOG/gone" 2>/dev/null || exit 1',
     '    if [ "${PG_EXEC:-}" = fails ]; then echo false; else echo true; fi ;;',
     "  rm)",
@@ -374,7 +373,7 @@ try {
     '      held) [ "$n" != 1 ] || { i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; } ;;',
     '      gone) echo "$id" >> "$PG_LOG/gone"; exit 1 ;;',
     '      local) [ "$n" != 1 ] || exit 1 ;;',
-    '      asked) [ "$n" != 1 ] || kill -TERM $$ ;;',
+    '      twice) [ "$n" -gt 2 ] || kill -TERM $$ ;;',
     "      dies) kill -TERM $$ ;;",
     "    esac",
     '    echo "$id" >> "$PG_LOG/removed" ;;',
@@ -427,18 +426,19 @@ try {
       "the row ends at its TERM, with-postgres.sh exits 143 through its cleanup, and its one rm removes the container", { out, tries: tries("row") });
   }
 
-  console.log("\n[12] with-postgres.sh tries a removal again only while the container is there, three tries at most");
+  console.log("\n[12] with-postgres.sh tries a failed removal again, three tries at most, and reports a container still there");
   {
-    for (const [mode, want, gone, what] of [
-      ["dies", "3", 0, "an rm a TERM ends every time is tried three times, then the script exits as its command did"],
-      ["local", "2", 1, "an rm that exits 1 with the container still there, as podman's local runtime does after a TERM, is tried again and removes it"],
-      ["asked", "2", 1, "an rm, then the question whether the container is still there, each ended by a TERM: the rm is tried again and removes it"],
-      ["gone", "1", 0, "an rm that fails because the container is already gone is tried once"],
+    const STILL = "is still there after three tries to remove it; remove it with: podman rm -fv";
+    for (const [mode, want, gone, said, what] of [
+      ["dies", "3", 0, true, "an rm a TERM ends every time is tried three times; the script names the container left and the command that removes it, and exits as its command did"],
+      ["local", "2", 1, false, "an rm that exits 1 with the container still there, as podman's local runtime does after a TERM, is tried again and removes it"],
+      ["twice", "3", 1, false, "two tries each ended by a TERM, as a Ctrl-C's INT and stop_lanes' TERM can end them: the third removes the container"],
+      ["gone", "3", 0, false, "an rm that fails because the container is already gone is tried three times, and nothing is reported"],
     ] as const) {
       const r = bash(`${pgEnv(mode, mode)} "${WITH_PG}" "$SCRATCH/exits.sh" 0; echo "EXIT=$?"`);
       await ended(r);
       const out = read(r.out);
-      assert(out.includes("EXIT=0") && tries(mode) === want && removed(mode).length === gone, what, { out, tries: tries(mode) });
+      assert(out.includes("EXIT=0") && tries(mode) === want && removed(mode).length === gone && out.includes(STILL) === said, what, { out, tries: tries(mode) });
     }
   }
 
