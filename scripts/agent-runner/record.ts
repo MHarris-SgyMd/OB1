@@ -211,6 +211,13 @@ export type RunRecord = {
   packages?: { ok: boolean; installed: string[]; failed: string | null };
   /** Each session's turns and cost. */
   sessions: SessionCost[];
+  /**
+   * The ceilings the run's sessions were given (SMD-4963): the worker's and the review's `--max-budget-usd`, over both
+   * their sessions, as config.json's `limits` set them when it started. The day's count reads a role the record can't
+   * vouch for at these (gates.ts `runSpend`), and a report reads the run against its own limits after they change. A
+   * record written before has none: it ran under the defaults, which stand in (gates.ts `UNRECORDED_CEILINGS`).
+   */
+  ceilings?: { workerUsd: number; reviewUsd: number };
   /** The gate's verdict, once it has run. */
   gate: GateSummary | null;
   /**
@@ -262,8 +269,8 @@ export function branchFor(ticket: string, title: string): string {
 // (SMD-4325: the two were written out here as well), handed on to this module's importers.
 export { readNoFollow, writeNoFollow } from "./session.ts";
 
-/** A fresh record for a run, with only what the first steps know; the directory is made 0700. */
-export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string }): RunRecord {
+/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get when given; the directory is made 0700. */
+export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number } }): RunRecord {
   const dir = runDir(state, fields.run);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const record: RunRecord = {
@@ -281,6 +288,7 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     startedAt: new Date().toISOString(),
     endedAt: null,
     sessions: [],
+    ...(fields.ceilings ? { ceilings: { workerUsd: fields.ceilings.workerUsd, reviewUsd: fields.ceilings.reviewUsd } } : {}),
     gate: null,
     bound: null,
     notes: [],
