@@ -23,7 +23,7 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { existsSync, lstatSync, renameSync, rmSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
@@ -470,25 +470,35 @@ const trunc = (s: string, n = 200): string => oneLine(s ?? "", n);
  */
 export const CLEANUP_MS = 120_000;
 
-/** A command a cleanup runs, killed at its bound; whether it exited 0, else its words. */
+/**
+ * A command a cleanup runs, killed at its bound; whether it exited 0, else how it ended. Its output is not read: a tree
+ * of unreadable directories makes a line of it per directory, each naming its whole path, without bound.
+ */
 function bounded(cmd: string[], timeoutMs: number): string | null {
   try {
-    const r = Bun.spawnSync(cmd, { stdout: "ignore", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
+    const r = Bun.spawnSync(cmd, { stdout: "ignore", stderr: "ignore", timeout: timeoutMs, killSignal: "SIGKILL" });
     if (r.exitCode === 0) return null;
-    return r.exitCode === null ? `didn't finish within ${Math.round(timeoutMs / 1000)} s` : oneLine(r.stderr?.toString() ?? "", 200) || `exited ${r.exitCode}`;
+    return r.exitCode === null ? `didn't finish within ${Math.round(timeoutMs / 1000)} s` : `exited ${r.exitCode}`;
   } catch (e) {
     return oneLine(String((e as Error)?.message ?? e), 200);
   }
 }
 
+/** The work trees a cleanup deletes, by name: the clone, the review checkout and the suites' two checkouts. */
+const workTrees = (dir: string): string[] => [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)];
+
 /**
  * Delete the clone, the review checkout and the suites' two checkouts (docs step 10), each tried (`rm -rf` goes on past
  * one it can't delete), within `timeoutMs`; the bundle, the diff, the transcripts, the logs and the record stay. Throws
- * when any is left. Step 0's reconcile calls it for a run that died before it could (reconcile.ts).
+ * when any is left, read after the delete: `rm` exits 0 and says nothing over a tree whose paths outgrow about 60 KB
+ * (measured, SMD-4998), the tree still there. It crosses no mount point (`-x`, GNU's `--one-file-system`), so a disk or
+ * a share mounted in a tree is neither emptied nor waited on. Step 0's reconcile calls it for a run that died before it
+ * could (reconcile.ts).
  */
 export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
-  const left = bounded(["/bin/rm", "-rf", "--", clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)], timeoutMs);
-  if (left !== null) throw new Error(`the delete ${left}`);
+  const ended = bounded(["/bin/rm", "-rf", process.platform === "darwin" ? "-x" : "--one-file-system", "--", ...workTrees(dir)], timeoutMs);
+  const left = workTrees(dir).filter((t) => lstatSync(t, { throwIfNoEntry: false }) !== undefined).map((t) => basename(t));
+  if (ended !== null || left.length > 0) throw new Error(`the delete ${ended ?? "exited 0"}${left.length ? `, ${left.join(", ")} left` : ""}`);
 }
 
 /**
@@ -501,9 +511,9 @@ export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
 export function fallbackSelections(p: string): { unflagged: string[]; unacled: string[]; opened: string[] } {
   const single = ["(", "-type", "d", "-o", "-links", "1", ")"];
   return {
-    unflagged: ["/usr/bin/find", p, ...single, "-flags", "+uchg,uappnd"],
-    unacled: ["/usr/bin/find", p, ...single, "-acl"],
-    opened: ["/usr/bin/find", p, "-type", "d", "!", "-perm", "-700"],
+    unflagged: ["/usr/bin/find", p, "-xdev", ...single, "-flags", "+uchg,uappnd"],
+    unacled: ["/usr/bin/find", p, "-xdev", ...single, "-acl"],
+    opened: ["/usr/bin/find", p, "-xdev", "-type", "d", "!", "-perm", "-700"],
   };
 }
 
@@ -532,13 +542,15 @@ export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): st
     return null;
   } catch (first) {
     for (let round = 0; round < CLEANUP_ROUNDS && Date.now() < end; round++) {
-      for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) {
-        if (!existsSync(p)) continue;
+      for (const p of workTrees(dir)) {
+        if (lstatSync(p, { throwIfNoEntry: false }) === undefined) continue;
         const sel = fallbackSelections(p);
         // Flags and `chmod -N` are macOS's: on Linux, where only the self-check runs this, access is given back alone.
-        const unflagged = [...sel.unflagged, "-execdir", "/usr/bin/chflags", ...h, "nouchg,nouappnd", "{}", "+"];
-        const unacled = [...sel.unacled, "-execdir", "/bin/chmod", ...h, "-N", "--", "{}", "+"];
-        const opened = [...sel.opened, "-execdir", "/bin/chmod", ...h, "u+rwx", "--", "{}", ";"];
+        // Each entry as `./name`, one at a time: a bare name could read as an option, and macOS's chmod takes a `--`
+        // after its mode as a file, so an entry named `--` there, perhaps a hard link to a file outside, was changed too.
+        const unflagged = [...sel.unflagged, "-execdir", "/usr/bin/chflags", ...h, "nouchg,nouappnd", "./{}", ";"];
+        const unacled = [...sel.unacled, "-execdir", "/bin/chmod", ...h, "-N", "./{}", ";"];
+        const opened = [...sel.opened, "-execdir", "/bin/chmod", ...h, "u+rwx", "./{}", ";"];
         for (const cmd of process.platform === "darwin" ? [unflagged, unacled, opened] : [opened]) bounded(cmd, rest());
       }
       try {
@@ -736,7 +748,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
 
-  /** Set the terminal state, delete the clone, the review checkout and the suites' checkout (removeWorkTrees: one it can't is left and said in a note), and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
+  /** Set the terminal state, delete the clone, the review checkout and the suites' two checkouts (removeWorkTrees: one it can't is left and said in a note), and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
   const finish = (step: Step, outcome: Outcome | null, note: string, gatePassed: boolean): RunResult => {
     const record = updateRecord(dir, (r) => {
       r.step = step;

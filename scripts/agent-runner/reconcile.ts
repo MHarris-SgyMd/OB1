@@ -105,7 +105,7 @@ export type ReconcileDeps = {
    * held: its claim renewed, nothing written to its ticket, until a tick that reads GitHub (cut 3b-3d review pass 1).
    */
   github?: PublishedGitHub;
-  /** Delete a run's clone, review checkout and suites' checkout, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
+  /** Delete a run's clone, review checkout and the suites' two checkouts, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
   removeWorkTrees?: (dir: string) => string | null;
   /**
    * The publish's own wiring, the live run's (live.ts LivePublish: the App's client, the check before a publish bound to

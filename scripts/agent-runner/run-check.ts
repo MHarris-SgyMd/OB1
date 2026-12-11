@@ -1661,6 +1661,40 @@ export async function selfCheck(): Promise<number> {
         try { cleanup(acled, CLEANUP_MS); } catch { blocked = true; }
         const aclNote = removeWorkTrees(acled, CLEANUP_MS);
         ok(acl === 0 && blocked && aclNote === null && !existsSync(join(acled, "suites")), `a file whose ACL denies its delete blocks rm, and the fallback removes the ACL (${aclNote ?? "deleted"})`);
+        // An entry named `--`, a hard link to a file outside, beside entries each pass acts on (a directory it can't
+        // write in, and a file whose ACL denies its delete): macOS's chmod takes a `--` after its mode as a file, so a
+        // command given `-- name` changed the outside file too. Its mode and its ACL are kept.
+        const dashed = runDirOf();
+        const outsideDashed = join(fixture, `dd-outside-${seq++}`);
+        writeFileSync(outsideDashed, "keep\n");
+        chmodSync(outsideDashed, 0o400);
+        Bun.spawnSync(["/bin/chmod", "+a", "everyone deny chown", outsideDashed]);
+        mkdirSync(join(dashed, "suites", "a", "b"), { recursive: true });
+        writeFileSync(join(dashed, "suites", "a", "b", "f"), "x\n");
+        writeFileSync(join(dashed, "suites", "a", "g"), "x\n");
+        linkSync(outsideDashed, join(dashed, "suites", "a", "--"));
+        Bun.spawnSync(["/bin/chmod", "+a", "everyone deny delete", join(dashed, "suites", "a", "g")]);
+        chmodSync(join(dashed, "suites", "a", "b"), 0o500);
+        chmodSync(join(dashed, "suites", "a"), 0o500);
+        const dashedNote = removeWorkTrees(dashed, CLEANUP_MS);
+        const dashedMode = (statSync(outsideDashed).mode & 0o777).toString(8);
+        const dashedAcl = Bun.spawnSync(["/bin/ls", "-le", outsideDashed]).stdout.toString().includes("deny chown");
+        Bun.spawnSync(["/bin/chmod", "-N", outsideDashed]);
+        ok(dashedNote === null && !existsSync(join(dashed, "suites")) && dashedMode === "400" && dashedAcl, `an entry named \`--\` linked to a file outside: the tree deleted, the outside file's mode and ACL kept (${dashedNote ?? "deleted"}; ${dashedMode}; ACL ${dashedAcl ? "kept" : "removed"})`);
+        // Paths past about 60 KB (300 levels of 200-character names): rm exits 0, says nothing and leaves the tree
+        // (measured), so the cleanup reads what's left rather than trusting it, and says it.
+        const long = runDirOf();
+        mkdirSync(join(long, "suites"), { recursive: true });
+        const n200 = "n".repeat(200);
+        Bun.spawnSync(["/bin/sh", "-c", 'cd "$1" && i=0 && while [ $i -lt 300 ]; do mkdir "$2" && cd "$2" || exit 1; i=$((i+1)); done', "sh", join(long, "suites"), n200]);
+        const rmSaid = Bun.spawnSync(["/bin/rm", "-rf", "--", join(long, "suites")]).exitCode;
+        const longNote = removeWorkTrees(long, CLEANUP_MS);
+        ok(rmSaid === 0 && existsSync(join(long, "suites")) && longNote !== null && longNote.includes("suites left"), `a tree rm leaves at exit 0 is said to be left (${longNote ?? "said deleted"})`);
+        // The fixture deleted by moving its subtrees up a hundred levels at a time (no links in it: it's the test's own).
+        for (let k = 0; k < 10 && existsSync(join(long, "suites")); k++) {
+          Bun.spawnSync(["/bin/sh", "-c", 'cd "$1" && i=0 && while [ $i -lt 100 ] && cd "$2" 2>/dev/null; do i=$((i+1)); done; [ $i -gt 0 ] && mv "$2" "$3"; /bin/rm -rf "$1" "$3"', "sh", join(long, "suites"), n200, join(long, `up${k}`)]);
+        }
+        ok(!existsSync(join(long, "suites")), "the long fixture itself deleted");
       }
     });
 
@@ -1668,10 +1702,13 @@ export async function selfCheck(): Promise<number> {
       // What each pass acts on, printed instead: a pass over every entry starts a process in every directory.
       const t = join(fixture, `sel-${seq++}`);
       for (const d of ["plain", "locked", "appended", "shut", "readonly"]) mkdirSync(join(t, d), { recursive: true });
-      for (const f of ["plainf", "lockedf", "aclf"]) writeFileSync(join(t, f), "x\n");
+      for (const f of ["plainf", "lockedf", "aclf", "twin"]) writeFileSync(join(t, f), "x\n");
+      // A file with a second link (perhaps outside), locked and with an ACL: neither pass touches it.
+      linkSync(join(t, "twin"), join(t, "twin2"));
       const mac = process.platform === "darwin";
       if (mac) {
-        Bun.spawnSync(["/usr/bin/chflags", "uchg", join(t, "locked"), join(t, "lockedf")]);
+        Bun.spawnSync(["/bin/chmod", "+a", "everyone deny chown", join(t, "twin")]);
+        Bun.spawnSync(["/usr/bin/chflags", "uchg", join(t, "locked"), join(t, "lockedf"), join(t, "twin")]);
         Bun.spawnSync(["/usr/bin/chflags", "uappnd", join(t, "appended")]);
         Bun.spawnSync(["/bin/chmod", "+a", "everyone deny delete", join(t, "aclf")]);
       }
@@ -1681,8 +1718,8 @@ export async function selfCheck(): Promise<number> {
       const picked = (args: string[]): string => Bun.spawnSync([...args, "-print"], { stderr: "ignore" }).stdout.toString().split("\n").filter(Boolean).map((l) => l.slice(t.length + 1)).sort().join(",");
       const opened = picked(sel.opened);
       const [unflagged, unacled] = mac ? [picked(sel.unflagged), picked(sel.unacled)] : ["", ""];
-      if (mac) Bun.spawnSync(["/usr/bin/chflags", "nouchg,nouappnd", join(t, "locked"), join(t, "lockedf"), join(t, "appended")]);
-      if (mac) Bun.spawnSync(["/bin/chmod", "-N", join(t, "aclf")]);
+      if (mac) Bun.spawnSync(["/usr/bin/chflags", "nouchg,nouappnd", join(t, "locked"), join(t, "lockedf"), join(t, "appended"), join(t, "twin")]);
+      if (mac) Bun.spawnSync(["/bin/chmod", "-N", join(t, "aclf"), join(t, "twin")]);
       chmodSync(join(t, "shut"), 0o700);
       chmodSync(join(t, "readonly"), 0o700);
       rmSync(t, { recursive: true, force: true });
