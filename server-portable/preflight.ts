@@ -2013,8 +2013,9 @@ if (configFailed) {
             // 055 re-applied by hand over 060 reads as a brain before 060, and
             // 060 holds no refusal trigger: where the gate is from before 139,
             // 060's remedy names 139 too, or followed it leaves every forget
-            // failing (SMD-5098).
-            : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073] : []), ...forget)
+            // failing (SMD-5098). 055 put its stamps back with its gate, so
+            // the 073 sentence says so, as after 055 (review pass 2).
+            : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget)
             : (migration === "060" || migration === "061") && byHand("073") ? chain(THEN_073)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).

@@ -3442,7 +3442,8 @@ else {
   // alone, and followed by hand left every forget failing.
   const pre060Fix = fix(pre060.out, "audit events");
   assert(/; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(row(pre060.out, "audit events"))
-      && namedFiles(pre060Fix) === "060 073 080 148 139 144",
+      && namedFiles(pre060Fix) === "060 073 080 148 139 144"
+      && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply db\/migrations\/139_/.test(pre060Fix),
     `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers (${pre060Fix.trim().slice(0, 400)})`);
   // Restored with 139 and 144 too: 055 re-applied put its gate back.
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("139") || f.startsWith("144") });
