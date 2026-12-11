@@ -2146,6 +2146,17 @@ export function renderSetPriorityWeights(o: Outcome<WeightsSet, WeightsSetCode>)
   (v) => ({ changed: v.changed, weights: v.weights, previous: v.previous, setAt: v.setAt, setBy: v.setBy }));
 }
 
+// ── The claim rule's reference (SMD-5061) ────────────────────────────────────
+// The claim rule's full text is docs/work-claims.md, a section for each reply code and for each case a reply calls
+// for. A claim tool's refusal, and a reply that calls for one of those cases, names its section last, after all its
+// own words, a reply that calls for two naming both together (okPointers): a session meets the handling where it meets
+// the case. Last, so the session hook's patterns, which read a reply from its start, read it as before.
+
+/** The pointer to the reference's section `section`: a reply code, or a case's heading. */
+export const claimRulesPointer = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
+/** A claim tool's refusal in its own words, then the pointer to its code's section. */
+const claimRefusal = (words: (r: Refusal) => string) => (r: Refusal) => `${words(r)}${claimRulesPointer(r.code)}`;
+
 // ── set_work_claim_cap (SMD-3606 PR 1b, migration 140) ───────────────────────
 export function renderSetWorkClaimCap(o: Outcome<CapSet, CapSetCode>): Reply {
   return render(o, (v) => {
@@ -2153,12 +2164,12 @@ export function renderSetWorkClaimCap(o: Outcome<CapSet, CapSetCode>): Reply {
     if (!v.changed) return `Unchanged: the per-holder cap on live work claims is already ${now}${v.cap !== null && v.setAt ? ` (set ${v.setAt}${v.setBy ? ` by ${snipText(v.setBy, 80)}` : ""})` : ""}. Nothing was written.`;
     const before = v.previous === null ? "the built-in cap (50)" : `${v.previous}`;
     return `${v.cap === null ? "Cleared" : "Set"} the per-holder cap on live work claims to ${now}: a new claim past it is refused CLAIM_LIMIT, a renewal of the holder's own never. Before: ${before}. brain_info shows the setting; null clears it.`;
-  }, (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+  }, claimRefusal((r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may set the work-claim cap, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may set the work-claim cap.")
     : r.code === "CLAIM_CAP_UNATTRIBUTED"
       ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
-    : unknownRefusal(r),
+    : unknownRefusal(r)),
   (v) => ({ changed: v.changed, cap: v.cap, previous: v.previous, setAt: v.setAt, setBy: v.setBy }));
 }
 
@@ -2177,12 +2188,12 @@ export function renderReleaseHolderClaims(o: Outcome<HolderRelease, HolderReleas
     if (v.released === 0) return `No live claims held by ${who}; nothing was released.`;
     const tickets = new Set(v.claims.map((c) => c.issue)).size;
     return `Released ${v.released} live claim${v.released === 1 ? "" : "s"} held by ${who}${tickets > 1 ? ` across ${tickets} tickets` : ""}, ${v.released === 1 ? "with the reason" : "each with the reason"}. The rows stay as history; list_claims and the per-holder cap no longer count them.`;
-  }, (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+  }, claimRefusal((r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may release a holder's claims, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may release a holder's claims.")
     : r.code === "RELEASE_HOLDER_UNATTRIBUTED"
       ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
-    : unknownRefusal(r),
+    : unknownRefusal(r)),
   (v) => ({ holder: v.holder, released: v.released, claims: v.claims }));
 }
 
@@ -2538,7 +2549,7 @@ function claimedWords(claimed: readonly ClaimedOn[] | null | undefined, more = 0
  * every time, its rulings keyed on facts the line states — the claim id, its holder, live or lapsed — so no reading
  * depends on which claims a page happens to hold. Passes 1 to 3 built per-result sentences from the kinds present, and
  * each combination left a case unsaid or misread (an own key's lapsed claim, another key's live one, a subagent's
- * caller's). AGENTS.md's "Claim your work" rules, in words a client without it can follow.
+ * caller's). The claim rule's step 1 (docs/work-claims.md), in words a client without it can follow.
  */
 const CLAIMED_KEY = "How to read a `⚠ Claimed` line: a claim whose id is in your worktree's .work-claims/, or that your task names, is yours — renew a lapsed one with the token file's lease and read the renewal's reply, unless a .ended.json or .blocked.json sits beside its token file (a subagent tells its caller instead). Any other live claim holds its work, another session's of your own key included, or this one's if it lost its token: leave that work alone and tell the user its label or claim id. Any other lapsed claim, never released, may be work paused elsewhere unless its PR merged or closed (the branch in its label; with none, ask): ask the user before starting that work. A result without the line says nothing either way: check the brain's list_claims and the ticket's branches and PRs before starting work.";
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */
@@ -2613,24 +2624,30 @@ const notYours = (r: Extract<Refusal, { code: "CLAIM_NOT_YOURS" }>) =>
 const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.ticketClosed
   ? ` ${v.claim.issue} is closed (${oneLine(snipText(v.ticketClosed.status ?? "", 60)) || v.ticketClosed.statusType}): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.`
   : "";
+/**
+ * A claim or renewal's pointers to the reference, together after all its words (review pass 2: the lapse's, said
+ * after its own sentence, sat mid-reply, where the session hook's marker cut counted it and cut it away).
+ */
+const okPointers = (v: { lapsed?: ClaimLapse; ticketClosed?: ClosedTicket }) =>
+  `${v.lapsed ? claimRulesPointer("A lapse and its revival") : ""}${v.ticketClosed ? claimRulesPointer("ticketClosed") : ""}`;
 export const renderClaimWork = (o: Outcome<ClaimWorkResult, ClaimWorkCode>): Reply => render(o, (v) =>
   v.outcome === "claimed"
-    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${closedText(v)}`
-    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}`,
-(r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
+    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${closedText(v)}${okPointers(v)}`
+    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
+claimRefusal((r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
   // Its own ended claim's token, refused before 115 made a new claim of it (review pass 3), in renew_claim's words.
   : r.code === "CLAIM_RELEASED" ? endedText(r)
   : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
-  : r.code === "REFUSED_CLAIM_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))} is an ingested (importer's) key, which cannot claim work.` : unknownRefusal(r), AS_JSON);
+  : r.code === "REFUSED_CLAIM_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))} is an ingested (importer's) key, which cannot claim work.` : unknownRefusal(r)), AS_JSON);
 
 export const renderRenewClaim = (o: Outcome<RenewClaimResult, RenewClaimCode>): Reply => render(o,
-  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}`,
-  (r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
+  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
+  claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
     : r.code === "CLAIM_RELEASED" ? endedText(r)
     : r.code === "WORK_CLAIMED" ? `${inTheWay(r, OWN_KEY_RENEWING)} Your claim lapsed before another covered its work.`
-    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 /** Who ended a claim already ended, and why (review pass 1): taken over; released because its ticket closed — done if the work merged, else tell the user; or released, by whom and for what. */
 const endedBy = (c: WorkClaim) => {
@@ -2643,11 +2660,11 @@ const endedBy = (c: WorkClaim) => {
 export const renderReleaseClaim = (o: Outcome<ReleaseClaimResult, ReleaseClaimCode>): Reply => render(o,
   (v) => v.outcome === "released"
     ? `Released claim ${v.claim.id} on ${workText(v.claim.issue, v.claim.piece)}${v.claim.releaseReason ? ` (${oneLine(snipText(v.claim.releaseReason, 200))})` : ""}.`
-    : `Claim ${v.claim.id} on ${workText(v.claim.issue, v.claim.piece)} had already ended${v.claim.releasedAt ? ` at ${v.claim.releasedAt}` : ""}${endedBy(v.claim)}`,
-  (r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
+    : `Claim ${v.claim.id} on ${workText(v.claim.issue, v.claim.piece)} had already ended${v.claim.releasedAt ? ` at ${v.claim.releasedAt}` : ""}${endedBy(v.claim)}${claimRulesPointer("already_released")}`,
+  claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
-    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 // ── set_claim_waiting (SMD-4596, migration 158) ──────────────────────────────
 // A stamp's note, the piece it waits behind and its key's name are another key's words: each quoted or cut to one
@@ -2679,17 +2696,21 @@ export const renderSetClaimWaiting = (o: Outcome<SetClaimWaitingResult, SetClaim
       ? `Stamped ${work}. It now reads: ${now}. A stamp is not a renewal: no lease moved.`
       : `Unchanged: your last stamp on ${work} said the same, so nothing was written. It reads: ${now}.`;
   },
-  (r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
+  claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? `${notYours(r)} Only a claim's holder says it is in work or waiting on the maintainer.`
     : r.code === "CLAIM_UNATTRIBUTED"
       ? (r.forced
         ? `Refused: parking claim ${r.id} or lifting its park needs this key's agent id, which classifies an operator, and which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
         : unattributedText(r))
+    // Board-sync's release because the ticket closed is said as a renewal says it, done if the work merged: the stamp a
+    // merged PR's hand-back makes meets it most (SMD-5061 review pass 1: the bare "ended" hid what the reference
+    // branches on).
+    : r.code === "CLAIM_RELEASED" && r.ticketClosed ? `${endedText(r)} An ended claim takes no stamp.`
     : r.code === "CLAIM_RELEASED" ? `Refused: claim ${r.id} ended${r.releasedAt ? ` at ${r.releasedAt}` : ""}${r.takenOver ? " (it lapsed and was taken over)" : ""}${r.releasedBy ? `, by ${oneLine(snipText(r.releasedBy, 80))}` : ""}; an ended claim takes no stamp.`
     : r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may park a claim or lift a park, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may park a claim or lift a park.")
-    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 /** set_claim_waiting's fault: a database before 158 has no such function, or the server's role lacks the grant. */
 export const setClaimWaitingHint = (msg: string): string =>
@@ -2700,11 +2721,11 @@ export const setClaimWaitingHint = (msg: string): string =>
     : "";
 
 export const renderListClaims = (o: Outcome<ListClaimsResult>): Reply =>
-  render(o, (v) => JSON.stringify(v), (r) => (r.code === "REFUSED_CURSOR"
+  render(o, (v) => JSON.stringify(v), claimRefusal((r) => (r.code === "REFUSED_CURSOR"
     ? (r.reason === "filters"
         ? "Error: `after` was made with other filters — page with the same `ticket`, `holder` and `include_ended` it was made for."
         : "Error: `after` is not a list_claims cursor — pass the previous page's `cursor`, as it was given.")
-    : unknownRefusal(r)), AS_JSON);
+    : unknownRefusal(r))), AS_JSON);
 
 // ── Priority assertions (SMD-3664, migration 116) ────────────────────────────
 // Each reply's value is its JSON (AS_JSON): a statement's reason and its maker's name are data, which the guard would
