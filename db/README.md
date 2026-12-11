@@ -8792,7 +8792,9 @@ they reach the two brains over HTTP, never Postgres (SMD-2875). `--from` and
 `--compare` reads one (`--from-key`/`--to-key`, else a connector's own header or
 a URL's `?key=`, else `OB1_COMPARE_KEY`, which then goes to both brains).
 Stable's logged searches (`list_logged_searches`: the window `--since` names — a
-time with its zone or a date, as the brain reads it — else the most recent page) run on both brains, each on the arm that ran it and each
+time with its zone or a date, as the brain reads it — else the most recent page;
+every key's when `--from`'s key is one stable classifies `operator`, else that
+key's own, which the report's source then says, SMD-5056) run on both brains, each on the arm that ran it and each
 query and arm once, and the ids the two return are diffed: the measured per-PR
 **"what moved"**, in place of the hand-written control run. Each brain embeds its
 own query, so the hybrid and current arms need no model here. A search both
