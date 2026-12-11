@@ -23180,8 +23180,8 @@ if (want("18")) {
   // dropped in the finally. What it cannot put back goes with the next suite's
   // dropSchema (which also names the community tables should a run die here):
   // the columns the files add to `thoughts`, and the indexes they build on
-  // migration-owned tables — enhanced-thoughts' five and provenance-chains'
-  // one on `thoughts`, entity-extraction's two on thought_entities,
+  // migration-owned tables — enhanced-thoughts' five on `thoughts`,
+  // entity-extraction's two on thought_entities,
   // thought-audit's one whose name 008 does not already use
   // (thought_audit_session_id_idx; its other two and text-search-trgm's are
   // the migrations' own names, so IF NOT EXISTS adds nothing) — a kept
