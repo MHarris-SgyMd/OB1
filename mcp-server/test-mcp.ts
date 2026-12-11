@@ -4040,6 +4040,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         let tradedNamed: number | null = null;
         const passStop = { cut: false, drainEnded: false };
         const passStreams = createListenStreams(true, 8, 6);
+        type Said = { line: string; said: { state: string; [k: string]: unknown } };
         // What the block's last row reads for a grant's digest, whatever a row empties of `passSaid`:
         // - every line of every pass made here, with the run it was said in and whether a grant was remembered then;
         // - the pass's own view for keyed /health (`passed`), read in the turn each run comes back or fails, before
@@ -4055,7 +4056,6 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         console.error = (...args: unknown[]) => { stderrSaid.push(args.map(String).join(" ")); consoleWas.error.apply(console, args); };
         restoreConsole = () => { [console.warn, console.error] = [consoleWas.warn, consoleWas.error]; };
         const passApp = createMcpApp({ rest: tokenRest, edge: () => ({ configured: true, origin: ORIGIN }), exchanger: () => exchanger, warn: (line) => void appWarned.push(line), listen: passStreams, stop: passStop });
-        type Said = { line: string; said: { state: string; [k: string]: unknown } };
         const passSaid: Said[] = [];
         const keyedHealth = async () => (await passApp.fetch(new Request("http://mcp/mcp/health", { headers: { "x-brain-key": "write-raw" } }))).text();
         const passOver = (more: { rest?: typeof tokenRest; grantsARequest?: number; grantsRemembered?: number; grants?: typeof asker | null; deadlineMs?: number; intervalMs?: number; warn?: (line: string, said: Said["said"]) => void } = {}) => {
@@ -4446,8 +4446,8 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           return answered;
         } } as typeof tokenRest;
         const sideStream = await opening({ token: g2 }, "listen:side");
-        // Each sending is in the pass's first turn, before any answer can come: the row waits on nothing, and its pass has
-        // five seconds where the others have 0.3, so a stall of the loop fails nothing here (second review).
+        // Each sending is in the pass's first turn, before any answer can come: the row waits on nothing, and its pass
+        // has five seconds where `passOver` gives two, so a stall of the loop fails nothing here.
         pass = passOver({ rest: slowRest, deadlineMs: 5_000 });
         oddly = async (req) => {
           sideEvents.push("the second sent");

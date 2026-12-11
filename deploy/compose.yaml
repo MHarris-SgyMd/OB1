@@ -1042,9 +1042,9 @@ services:
   # no model provider, nothing outward. On a stack configured with the
   # authorization server it trades each OAuth token there as the `mcp`
   # client, OB1_AUTH_SECRET_MCP (SMD-2286), and under the same credentials,
-  # where it holds listen streams, asks its admin listener once a minute which
-  # of the grants they were opened under have ended (SMD-4493). Its spans are
-  # open-brain-mcp's.
+  # where it holds listen streams, asks that server's admin listener once a
+  # minute which of the grants they were opened under have ended (SMD-4493).
+  # Its spans are open-brain-mcp's.
   # Not the plugins' login password (plugin-env): it runs no plugin SQL, only
   # their tools' schemas, which OB1_PLUGINS names.
   mcp:

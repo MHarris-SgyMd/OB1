@@ -6,8 +6,8 @@
 // for it. A caller answered `revoked` (the registry's word) or `unknown` (a key whose line has gone from the key
 // list, or that was rotated) has its streams ended, each with a closing frame (the app's `end`). `stands` ends
 // nothing, and so does no answer: any answer but a 200 that gives each pair asked back with its standing, a call
-// that throws, or one past the pass's own deadline. No stream is then ended as a revoked caller's,
-// and the next pass asks again; what the pass's second question ends, below, it ends all the same.
+// that throws, or one past the pass's own deadline. No stream is then ended as a revoked caller's, and the next
+// pass asks again; what the pass's second question ends, below, it ends all the same.
 //
 // An outage, once met, is asked after until it ends: with no stream held, and so no caller to ask of, the pass then
 // asks of one pair that names no caller (the maintainer's word of 2026-11-29). Left unasked, an outage still open as
@@ -55,7 +55,7 @@
 // maintainer's answer of 2026-12-10). No other line of this server names a grant.
 //
 // Where one stream could be ended for more than one reason in a pass, the first of these names its end: its caller
-// no longer stands; its grant is listed; an operator's order; its token named no grant.
+// no longer stands; its grant is listed; an operator's order reaches it; its token named no grant.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
 import { ENDED_GRANTS_MAX, listedOf, noGrantsAnswerOf, type GrantsAsker } from "./ended-grants.ts";
 import type { ListenStreams } from "./listen-streams.ts";
@@ -239,7 +239,7 @@ export function createListenPass(deps: {
   grants?: GrantsAsker;
   /** When a token that names a grant was last traded (the exchanger's `granted`), by the clock `now` is: absent or null, or on a pass with no second question, no stream is ended for its token naming no grant. */
   grantedAt?: () => number | null;
-  /** The most grants in one question of the second, for a suite: the route's own bound as it comes. */
+  /** The most grants in one request of the second question, for a suite: the route's own bound as it comes. */
   grantsARequest?: number;
   /** The most listed grants remembered, for a suite: LISTED_GRANTS_REMEMBERED as it comes. */
   grantsRemembered?: number;
@@ -427,16 +427,15 @@ export function createListenPass(deps: {
       applied.delete(name);
     }
     // The streams opened under a token that named no grant, whose token has lapsed, where a token that names a
-    // grant has been traded since: last, what is left after every other end.
-    // Only where this server has the second question, as their line is: the two come and go together.
+    // grant has been traded since: last, what is left after every other end. Only where this server has the second
+    // question, as their line is: the two come and go together.
     const traded = askGrants ? (deps.grantedAt?.() ?? null) : null;
     if (traded !== null) ended += streams.endUngranted(traded, now());
-    // Each grant told as listed at this pass is said in a line of its own, with how many streams were ended for it
-    // (the maintainer's answer of 2026-12-10): by the digest the authorization server's own line for the grant's
-    // end gives, so that an operator joins the two. It is the one place this server names a grant. The lines are
-    // written once every end of the pass is made, so that no end waits on a line: a line that cannot be written
-    // leaves no stream held. The other way about, a pass that throws as it makes a later end writes no line for the
-    // grants it was told of. Either needs a sink or an end that throws, and none here does.
+    // The line for each grant told as listed at this pass: the file's header has what it says, and why it names the
+    // grant by its digest. The lines are written once every end of the pass is made, so that no end waits on a
+    // line: a line that cannot be written leaves no stream held. The other way about, a pass that throws as it
+    // makes a later end writes no line for the grants it was told of. Either needs a sink or an end that throws,
+    // and none here does.
     for (const [grant, endedFor] of listedEnded) {
       warn(`listen pass: the authorization server lists grant ${grant} as ended: ${endedFor} listen stream${endedFor === 1 ? "" : "s"} ended for it`, { state: "grant_listed", grant, streams: endedFor });
     }

@@ -2,7 +2,8 @@
  * admin.ts — the authorization server's admin listener, which the operator
  * GUI's page of grants reads and revokes through (SMD-3307 PR 3; ADR decision
  * 15's revocation page), and which the MCP server asks of the grants its
- * listen streams are held under, once a minute where it holds any (SMD-4493; decision 5 of
+ * listen streams are held under, once a minute where it holds any
+ * (SMD-4493; decision 5 of
  * docs/mcp-listen-streams.md). server.ts serves it on its own port,
  * ADMIN_PORT, on the `auth` service's networks: the `mesh`, where the GUI and
  * the MCP server reach it, and `auth-egress`, which holds the authorization

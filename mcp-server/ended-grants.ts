@@ -34,7 +34,7 @@ export type GrantsAnswer = { status: number; body: unknown };
 /** Asks the route of these digests. It throws where the authorization server is not reached, or `signal` ends the wait. */
 export type GrantsAsker = (digests: readonly string[], init: { signal: AbortSignal }) => Promise<GrantsAnswer>;
 
-/** The asker over the exchange's own client: `fetch` is for a suite. */
+/** The asker over the exchange's own client: `url` and `fetch` are for a suite. */
 export function createGrantsAsker(s: Pick<ExchangeSettings, "clientId" | "secret">, opts: { url?: string; fetch?: (req: Request) => Promise<Response> } = {}): GrantsAsker {
   const send = opts.fetch ?? ((req: Request) => globalThis.fetch(req));
   const url = opts.url ?? ENDED_GRANTS_URL;
@@ -73,7 +73,7 @@ export function listedOf(asked: readonly string[], body: unknown): boolean[] | n
   return listed;
 }
 
-/** Why a question had no answer, for the outage's line: the status and what it means here, never the answer's own words. */
+/** Why a question had no answer, for its line: the status and what it means here, never the answer's own words. */
 export function noGrantsAnswerOf(status: number | null, thrown: unknown, deadlineMs: number): string {
   if (status === null) return (thrown as { name?: unknown } | null)?.name === "TimeoutError" ? `no answer within ${deadlineMs / 1000} s` : "the authorization server was not reached";
   if (status === 200) return "a 200 that does not give each grant asked back, listed or not";

@@ -6070,9 +6070,9 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
     // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the lines
-    // that say a pass was answered again, that an operator's orders are read again and that the authorization server
-    // answers again; its body the line as `message` and what it says as fields; under no span; no request's record
-    // more; and nothing thrown.
+    // that say a pass was answered again, that an operator's orders are read again, that the authorization server
+    // answers again and that a grant is listed; its body the line as `message` and what it says as fields; under no
+    // span; no request's record more; and nothing thrown.
     const { sayListenPass } = await import("./telemetry.ts");
     const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every 60 s";
     const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";

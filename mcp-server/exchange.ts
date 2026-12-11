@@ -15,7 +15,8 @@
 //   verifies the signature, the audience and the subject itself.
 // - Two claims are read to be believed, and only once the trade has
 //   succeeded (SMD-4493, decision 5). The first is `ob1_grant`, the grant
-//   the token was issued under, by a digest; the second is `exp`, below. The authorization server checks the token's
+//   the token was issued under, by a digest; the second is `exp`, below.
+//   The authorization server checks the token's
 //   signature as it trades, so a token it traded says what that server
 //   wrote. The grant is given with the exchanged token, and kept with a
 //   listen stream the caller opens (app.ts), so that the grant's end can
