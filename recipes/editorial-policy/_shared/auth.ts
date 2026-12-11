@@ -426,7 +426,7 @@ export function listenOn(raw: string | undefined): { hostname?: string } {
   return hostname ? { hostname } : {};
 }
 
-/** The headers a key may come in, in the order they are read: `x-brain-key` (the core server's), then `x-access-key` (the extensions'). */
+/** The headers a key may come in, in the order they are read: `x-brain-key`, then `x-access-key`. */
 export const KEY_HEADERS = ["x-brain-key", "x-access-key"] as const;
 
 /** The token of an `Authorization: Bearer` header, or undefined. Another scheme (`Basic`) carries no key. */
@@ -441,8 +441,10 @@ const distinctKeys = (forms: (string | null | undefined)[]): string[] =>
 /**
  * The keys a request presents in its headers alone: each of KEY_HEADERS, then
  * a bearer token, empty values and repeats dropped. Never `?key=`. The REST
- * core reads keys this way. Only the MCP server needs the URL form, for
- * URL-only connectors, and a key in a URL reaches access logs and history.
+ * core reads keys this way: nothing that calls it needs the URL form, and a
+ * key in a URL reaches access logs and history. The MCP server, and the
+ * vendored editorial-policy auditor through authenticateRequest, read `?key=`
+ * too, through presentedKeys.
  */
 export function headerKeys(req: Request): string[] {
   return distinctKeys([...KEY_HEADERS.map((h) => req.headers.get(h)), bearerOf(req)]);

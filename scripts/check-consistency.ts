@@ -7479,11 +7479,9 @@ const REST_IMPORTS = new Map<string, "*" | ReadonlySet<string>>([
   ["../auth.ts", "*"], ["../tools.ts", "*"], ["../jobs.ts", "*"], ["../sse.ts", "*"], ["../version.ts", "*"],
   ["../agents.ts", new Set(["AgentOutcome"])],
   ["../core/index.ts", "*"],
-  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode"])],
+  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode", "RETRY_AFTER_SECONDS"])],
   // A bearer token's shape and the 503's wait (SMD-2382), and the token check's type (SMD-2286): authorization, as auth.ts is.
   ["../oauth-edge.ts", new Set(["JWT_SHAPE", "UNREACHABLE_RETRY_AFTER_SECONDS"])],
-  // The busy refusal's wait, one value for both servers (SMD-4736): a number, no logic.
-  ["../mcp-edge.ts", new Set(["RETRY_AFTER_SECONDS"])],
   ["../oauth-token.ts", new Set(["TokenCheck"])],
   ["./routes.ts", "*"], ["./openapi.ts", "*"],
   ["../telemetry.ts", "*"],

@@ -356,6 +356,18 @@ export const ok = <T>(value: T): Outcome<T, never> => ({ ok: true, value });
 export const refuse = <T = never, C extends RefusalCode = RefusalCode>(refusal: Extract<Refusal, { code: C }> & { code: C }): Outcome<T, C> => ({ ok: false, refusal } as unknown as Outcome<T, C>);
 
 /**
+ * How long a caller told to retry is asked to wait, in seconds. The REST core
+ * (rest/app.ts) sends it as `Retry-After` with each 503 it marks retryable: a
+ * busy registry, an unavailable store, an operation's or a plugin's retryable
+ * refusal. The exception is an unreachable authorization server, which waits
+ * UNREACHABLE_RETRY_AFTER_SECONDS (oauth-edge.ts). The MCP server sends it with
+ * its busy refusal (mcp-server/app.ts). Advisory, as `Retry-After` is: "a few
+ * seconds", as mcp-edge.ts's BUSY_MESSAGE says. One value for both servers
+ * (SMD-4736), so a change to it changes every such wait.
+ */
+export const RETRY_AFTER_SECONDS = 2;
+
+/**
  * A fault an operation threw, typed for a caller that wants a code: FAILED,
  * with the thrown message, and no `retryable`. The fault is unclassified — a
  * missing migration and a dropped connection read alike here — so the server
