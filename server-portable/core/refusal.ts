@@ -100,6 +100,9 @@ export type Refusal =
   // An operator's order that ends one caller's listen streams (160, SMD-4493 PR 3a).
   | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // end_listen_streams needs the operator's agent id to classify the key, and the registry does not give it just now
   | { code: "LISTEN_ORDER_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
+  // Whose logged searches a key reads (SMD-5056): an operator's key every key's, by its agent id, any other its own.
+  | { code: "LOGGED_SEARCHES_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // list_logged_searches needs the key's agent id to tell an operator from the owner of its own rows, and the registry does not give it just now
+  | { code: "LOGGED_SEARCHES_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" } // …and the registry cannot answer this server until an operator acts
   // The name's latest order is younger than the least time between two (160's ob1_listen_order_least_seconds): that
   // order's id and when it was made, the least time, and when the next may be. Not retryable as it stands: the caller
   // waits until `againAt`.
@@ -294,6 +297,7 @@ const FACTS: Facts = {
   REFUSED_SUBJECT_REPO_INPUT: (r) => ({ problem: r.problem }),
   RELEASE_HOLDER_UNATTRIBUTED: (r) => ({ cause: r.cause }),
   LISTEN_ORDER_UNATTRIBUTED: (r) => ({ cause: r.cause }),
+  LOGGED_SEARCHES_UNATTRIBUTED: (r) => ({ cause: r.cause }),
   LISTEN_ORDER_TOO_SOON: (r) => ({ orderId: r.orderId, orderedAt: r.orderedAt, leastSeconds: r.leastSeconds, againAt: r.againAt }),
   // The open items' (SMD-3665 PR 2): ids and the words 117 answers in, never another key's text.
   REFUSED_ITEM_INPUT: (r) => ({ problem: r.problem }),

@@ -145,6 +145,11 @@ jobs:
     name: Repo consistency
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Where report() appends each suite run's counts (db/test-support.ts's
+    # recordCount): publish-test-counts has why (SMD-3614). The suites here
+    # that count through createAssert record theirs (SMD-4719).
+    env:
+      OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -440,6 +445,18 @@ jobs:
       # would be empty.
       - name: The record of what a job reads
         run: bash .github/ci/reads.sh --self-check
+
+      # This job's suite counts, for publish-test-counts (SMD-3614): on a push
+      # to main alone, the one run that publishes them, and after a failed
+      # step too, so the page shows what ran.
+      - name: Keep the suites' counts
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-counts-repo-consistency
+          path: /tmp/ob1-test-counts/
+          if-no-files-found: warn
+          retention-days: 7
 
   portable-server:
     name: Portable server
@@ -1261,6 +1278,14 @@ jobs:
       - name: The coordinator's slot relay (no database)
         working-directory: db
         run: bun test-slot-relay.ts
+
+      # SMD-4712: db/ci-parity.sh's lock, one per user, db/parity-lock.sh — one
+      # run at a time, a waiter naming its holder, a holder killed with kill -9
+      # taken over, a Ctrl-C leaving no lock, OB1_PARITY_LOCK=off, and
+      # ci-parity.sh waiting before its Postgres. bash and perl, no database.
+      - name: ci-parity's lock (no database)
+        working-directory: db
+        run: bun test-parity-lock.ts
 
       # This job's suite counts, for publish-test-counts (SMD-3614): on a push
       # to main alone, the one run that publishes them, and after a failed
@@ -4042,7 +4067,9 @@ jobs:
           [ "$(cq "SELECT count(*) FROM thoughts WHERE content LIKE '%quokka ledger%'")" = 1 ] || { echo "the canary did not get the tier step's thought" >&2; exit 1; }
           # SMD-2875: the diff over HTTP. Stable's logged searches (the tier
           # step's keyword search and smoke.sh's, both keyword: the hybrid and
-          # current arms are held by test-brain-compare.ts) replayed on stable
+          # current arms are held by test-brain-compare.ts; both the smoke key's
+          # own, which is all stable lists to a key it does not classify
+          # operator, SMD-5056) replayed on stable
           # at /mcp and on the canary at its own port's /mcp, each with its own key
           # (SMD-2874 PR 2): a canary just refreshed from stable answers
           # as stable does. A window after every search compared nothing, exit 3.
@@ -5862,7 +5889,7 @@ jobs:
     name: Publish the suites' counts to the wiki
     runs-on: ubuntu-24.04
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
+    needs: [repo-consistency, portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
     permissions:
       contents: write
     timeout-minutes: 5

@@ -2502,8 +2502,8 @@ tools, its calls going on meanwhile (below). So a second order on one name is
 refused for 20 minutes, which holds a name to four in any hour. Any key
 classified `operator` can give the order against any caller, whose name every
 key that may call `brain_info` reads on keyed `/health`; a default install's
-one key is the coding client's and is of that kind (`CLAUDE.md`, "Keys", has
-the steps that give sessions a key of the agent's kind).
+one key is the coding client's and is of that kind (`docs/work-claims.md`,
+"Keys", has the steps that give sessions a key of the agent's kind).
 
 Each order is applied once. The server remembers the order it last applied to
 a name, and places an order in time by its age as the database read it,
@@ -4118,6 +4118,11 @@ A `--diff` or `--replay` replays what stable logged on both brains, so:
 - stable must run with `OB1_QUERY_LOG=on`, which is off by default;
 - the window is the most recent searches stable logged after `--since` (or at
   all), at most a page of them (`list_logged_searches`, 200);
+- stable lists every key's searches only to a key it classifies `operator`, and
+  any other key's own alone (SMD-5056): read with an agent key, as a connector's
+  usually is, the report says "this key's own searches only", in its source and
+  under the counts. To replay every key's, pass the operator's key as
+  `--from-key`;
 - each brain embeds its own query, so every arm replays with no model here.
   A search both brains refuse is skipped; one that only one brain fails, the
   other answering, fails the run (exit 1 on both verbs), naming that brain;
@@ -4161,6 +4166,11 @@ brain holds and the other does not, via `list_thought_ids`, SMD-2244); and, with
 `--replay`, the two search tools over a query set that is either supplied
 (`--query`/`--queries-file`) or drawn from a brain's own `query_log`
 (`--from-log`, SMD-2245 — each logged search replayed on the arm that ran it).
+`--from-log` reads the log with that brain's own key, its connector's or a
+URL's `?key=` (else `OB1_COMPARE_KEY`), and takes no key flag of its own. A
+brain lists every key's searches only to a key it classifies `operator`, and
+any other key's own alone, which the report then says (SMD-5056). To replay
+every key's, name the brain by a URL that carries the operator's key.
 The vector arm needs no local model — each brain embeds its own query. It never
 prints a key and prints a one-line verdict ("current with each other" / "canary
 is 1 migration behind; 407 vs 597 thoughts"), and exits non-zero when anything
@@ -5618,7 +5628,8 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   carry the kind `said_by` reads (and `SELECT backfill_thought_audit_events()`
   for their audit rows). A name can be classified before its first sign-in.
   A client registered afresh is a new name, unclassified until you classify
-  it.
+  it. Until the GUI's name is classified `operator`, its query-log page lists
+  only the searches made through it (SMD-5056).
 - **Revoking one in the registry bans that client for good.** Its digest
   is fixed, so no new sign-in through that client escapes it: every token
   of it is refused 401 `REVOKED` (`credential: "token"`), and there is no
