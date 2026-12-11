@@ -222,6 +222,14 @@ const directly = async (tool: string, args: Record<string, unknown>): Promise<{ 
   return (direct[CORE_OP[tool]] as unknown as (p: unknown, i: unknown) => Promise<{ ok: boolean; value?: unknown }>)(principal, input);
 };
 
+// SMD-3339: one statement of mentions on the first thought, so [2]'s change feed reads a mentions event (162's writer,
+// called as the REST operation will call it).
+{
+  const [m] = await sql`SELECT record_thought_mentions(${ids[0]}::uuid, 'rest-sql', ${JSON.stringify([{ name: "Ana Probe", type: "person", role: "author" }])}::text::jsonb,
+                                                   ${JSON.stringify({ name: "rest-sql writer", via: "rest" })}::text::jsonb) AS r`;
+  assert(m.r.ok === true && m.r.added === 1 && typeof m.r.event === "string", `a statement of mentions on the first thought appends one mentions event (${JSON.stringify(m.r)})`);
+}
+
 console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST answer, text and structuredContent");
 {
   // Each case names what makes its page non-empty, so no comparison is two empty pages.
@@ -242,6 +250,10 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
       (v) => v.judgeKey === "consolidate:stub@p2" && Array.isArray(v.proposals) && v.proposals.length > 0 && (v.proposals as { judgeKey: string }[]).every((p) => p.judgeKey === "consolidate:stub@p2")],
     ["thought_stats", {}, "GET", "/v1/stats", undefined, (v) => say.renderThoughtStats(ok(v)), (v) => typeof v.total === "number" && v.total > 0],
     ["thought_changes", { limit: 10, actions: ["capture"] }, "GET", "/v1/changes?limit=10&actions=capture", undefined, (v) => say.renderThoughtChanges(ok(v)), has("changes")],
+    // SMD-3339 (migration 162): a caller's statement of a thought's mentions, the fourth action, through both doors.
+    ["thought_changes", { limit: 10, actions: ["mentions"] }, "GET", "/v1/changes?limit=10&actions=mentions", undefined, (v) => say.renderThoughtChanges(ok(v)),
+      (v) => Array.isArray(v.changes) && v.changes.length === 1 && (v.changes as { action: string; changed: string[] }[])[0].action === "mentions"
+        && (v.changes as { changed: string[] }[])[0].changed.join() === "added"],
     ["worker_status", {}, "GET", "/v1/workers", undefined, (v) => say.renderWorkerStatus(ok(v)), has("pools")],
   ];
   const covered = new Set<string>();

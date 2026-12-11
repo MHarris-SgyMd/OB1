@@ -709,15 +709,17 @@ const APPLY_139_144 = "Apply db/migrations/139_forget_thought.sql, then db/migra
  */
 const THEN_080 = " Then apply db/migrations/080_recapture_keep.sql and db/migrations/148_update_thought_settles_tags.sql — they last define upsert_thought and update_thought, which 073 also holds, so 073 alone puts its 073 bodies back, which merge a capture-only key's re-capture into the row it lands on, answer an edit with no stamp, take no review lock for an unlink and settle no re-tag's tags row";
 /**
- * 162 last defines three functions earlier files also hold (SMD-3339):
- * record_thought_entities (061's, on 141's body), ob1_thought_events_in_order
- * (060's, on 095's) and ob1_audit_redacted_diff (139's). Any of those files
- * applied by hand alone puts its body back — a writer that reads no mention
- * role and gates no REST caller's names, an order that hands a fold the
- * mentions events its projector refuses, a redaction that leaves a mentions
- * event's entity names — so a remedy that names 060, 061 or 139 names 162
- * last, where 162 stands (record_thought_mentions) and the ledger, if read,
- * records it.
+ * 162 last defines six functions earlier files also hold (SMD-3339). Three of
+ * those files a remedy names: record_thought_entities (061's, on 141's body),
+ * ob1_thought_events_in_order (060's, on 095's) and ob1_audit_redacted_diff
+ * (139's). Any of the three applied by hand alone puts its body back — a
+ * writer that reads no mention role and gates no REST caller's names, an
+ * order that hands a fold the mentions events its projector refuses, a
+ * redaction that leaves a mentions event's entity names — so a remedy that
+ * names 060, 061 or 139 (042's names 060) names 162 last, where 162 stands
+ * (record_thought_mentions) and the ledger, if read, records it. No remedy
+ * names the other three's files (052's thought_changes; 016's, 056's and
+ * 141's merge_entities and apply_entity_type_gate).
  */
 const THEN_162 = " Then apply db/migrations/162_thought_mentions.sql — it last defines record_thought_entities (on 141's body), ob1_thought_events_in_order (on 095's) and ob1_audit_redacted_diff (on 139's), which 061, 060 and 139 also hold, so one of those applied alone puts back a writer that reads no mention role and gates no REST caller's names, an order that hands a fold the mentions events its projector refuses, or a redaction that leaves a mentions event's entity names";
 const APPLY_046 = "Apply db/migrations/046_thought_audit_event_shape.sql.";
@@ -2039,6 +2041,9 @@ if (configFailed) {
             : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
             : (migration === "060" || migration === "061") && (byHand("073") || last162.length > 0) ? chain(...(byHand("073") ? [THEN_073] : []), ...last162)
             : migration === "139" && last162.length > 0 ? chain(...last162)
+            // 042's delete-signature remedy names 060 after it (THEN_060_DELETE), and
+            // 060 holds ob1_thought_events_in_order (review pass 4).
+            : migration === "042" && last162.length > 0 ? chain(...last162)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
             : migration === "073" && byHand("080") ? chain(THEN_080) : apply;
