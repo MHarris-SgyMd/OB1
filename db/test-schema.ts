@@ -3581,21 +3581,30 @@ console.log("\n[30] Migration 031: renew_claims moves every lease the worker hol
 console.log("\n[31] A vendored schema applied to a migrated brain replaces no function a migration owns — and what upstream's did (SMD-1250)");
 {
   // The owned set, read from the files as scripts/check-consistency.ts
-  // check 7 reads it. preflight's remedies spell the last definer of three
-  // functions by file: the reader must agree with lastDefinerOf on each, and
-  // preflight must name the file lastDefinerOf reads. A new definer that
-  // preflight names nowhere fails here; one it names in a check of its own
-  // passes, though an older remedy may still name the file before it.
+  // check 7 reads it. REMEDIED is every function whose last definer
+  // server-portable/preflight.ts states in a remedy: the reader must agree
+  // with lastDefinerOf on each, and preflight must name the file
+  // lastDefinerOf reads, whole (a remedy naming a file by number alone,
+  // "then 028 and 031 again", does not count). A new definer that preflight
+  // names nowhere fails here; one it names in a check of its own passes,
+  // though an older remedy may still name the file before it (SMD-5096).
+  // The refusal trigger, thought_audit_refuse_mutation, is left out: its
+  // remedy (THEN_055) still names 055, where 139 is its last definer
+  // (SMD-5098). It joins the list with that fix.
   const owned = ownedFunctionsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   // 37 at migration 032; the set can only grow, so a smaller one means the
   // reader lost definitions (a comment or body it failed to strip), not that
   // a migration went away.
   assert(owned.size >= 37 && [...owned.keys()].every((n) => /^[a-z][a-z0-9_]*$/.test(n)) && !owned.has("and") && !owned.has("keeps"),
     `the owned set is read from the migrations: ${owned.size} functions (37 at 032, never fewer), names only — no word from a header comment quoting a statement`);
-  const REMEDIED = ["upsert_thought", "trace_provenance", "release_thought"];
+  const REMEDIED = ["match_thoughts", "search_thoughts_keyword", "search_thoughts_hybrid", "search_thoughts_current",
+    "thoughts_write_audit", "upsert_thought", "update_thought", "delete_thought", "rebuild_derived", "derivation_descendants",
+    "ob1_record_derivation", "thought_validity", "claim_work", "renew_work_claim", "ob1_work_claim_json", "list_work_claims",
+    "trace_provenance", "release_thought"];
   const preflightSrc = readFileSync(join(MIGRATIONS, "..", "..", "server-portable", "preflight.ts"), "utf8");
-  assert(REMEDIED.every((f) => owned.get(f) === lastDefinerOf(f) && preflightSrc.includes(lastDefinerOf(f))),
-    `…and the last definers of the functions preflight's remedies name, as the reader and lastDefinerOf both read them, are files preflight names (${REMEDIED.map((f) => `${f}: the reader ${owned.get(f)}, lastDefinerOf ${lastDefinerOf(f)}${preflightSrc.includes(lastDefinerOf(f)) ? "" : ", named nowhere in preflight"}`).join("; ")})`);
+  const remedyOff = REMEDIED.filter((f) => owned.get(f) !== lastDefinerOf(f) || !preflightSrc.includes(lastDefinerOf(f)));
+  assert(remedyOff.length === 0,
+    `…and the last definers of the ${REMEDIED.length} functions preflight's remedies name, as the reader and lastDefinerOf both read them, are files preflight names (${remedyOff.map((f) => `${f}: the reader ${owned.get(f)}, lastDefinerOf ${lastDefinerOf(f)}${preflightSrc.includes(lastDefinerOf(f)) ? "" : ", named nowhere in preflight"}`).join("; ") || "none off"})`);
   const ownedCols = ownedColumnCommentsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   assert(ownedCols.get("embedding_model") === "021_embedding_model_per_row.sql" && ownedCols.get("derived_from") === "025_thought_provenance.sql" && ownedCols.get("supersedes") === "025_thought_provenance.sql" && ownedCols.size >= 3,
     `the thoughts columns whose comments a migration writes are read the same way (${ownedCols.size}): embedding_model 021, derived_from and supersedes 025`);
@@ -7734,8 +7743,9 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
   const restored = await restoreShipped("thoughts_write_audit", "thought_audit_refuse_mutation");
   const shippedUpdate = (await db.query<{ ok: boolean }>(`SELECT to_regprocedure($1) IS NOT NULL AS ok`, [UPDATE_THOUGHT_SIGNATURE])).rows[0].ok;
   assert(/ob1:audit-amend-redacts-forgotten-only/.test(await src("thought_audit_refuse_mutation()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")) && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()"))
-      && shippedUpdate && (await functionsNamed("update_thought")) === 1,
-    `…and the last definers re-applied (${restored.join(", ")}) put the refusal trigger back with the redact arm, the audit trigger with 055's payload and the projection's check against its event, and the one update_thought, of the shipped signature`);
+      && shippedUpdate && (await functionsNamed("update_thought")) === 1
+      && /ob1:recapture-keep-leaves-the-row/.test(await src("upsert_thought(text, jsonb, vector)")),
+    `…and the last definers re-applied (${restored.join(", ")}) put the refusal trigger back with the redact arm, the audit trigger with 055's payload and the projection's check against its event, the one update_thought, of the shipped signature, and 080's capture with 'keep'`);
   const mismatches = under054.events.map((e, i) => [JSON.stringify(e), JSON.stringify(under046.events[i])]).filter(([x, y]) => x !== y);
   assert(under046.events.length === 7 && mismatches.length === 0,
     `the two logs are equal on every column outside the three additions — action, source, actor, kind, trust, door, stance, cites, window, context, the diff's other keys (${mismatches.length} mismatch(es)${mismatches.length ? `: ${mismatches[0][0].slice(0, 160)} / ${mismatches[0][1].slice(0, 160)}` : ""})`);
@@ -13702,7 +13712,7 @@ console.log("\n[79] Migration 088: update_thought answers what it did — the ro
   const [shape] = await q<{ fns: number; body: string }>(`SELECT count(*)::int AS fns, max(prosrc) AS body FROM pg_proc WHERE proname = 'update_thought'`);
   const c = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb, jsonb)"])).c ?? "";
   assert(shape.fns === 1 && /ob1:patch-merged-beside-the-stamp/.test(shape.body) && /088 \(SMD-2744\)/.test(c),
-    "one update_thought, 088's sentinel in its body (099 and 148 carry it), its comment naming the answer and the ticket");
+    "one update_thought, 088's sentinel in its body (its later definers carry it), its comment naming the answer and the ticket");
 
   const id = (await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, ["[79] the laptop's note", JSON.stringify({ metadata: { source: "mcp" }, actor: LAP }), unit(79)])).r.id;
   const upd = async (content: string | null, patch: Record<string, unknown> | null, actor: Record<string, unknown>) =>
@@ -25359,7 +25369,7 @@ console.log("\n[144] Migration 159: the review list — review_list reads the li
          FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang WHERE s.nspname = 'public' AND p.proname = 'review_list'`)).rows;
     assert(fn.length === 1 && fn[0].a === "p_limit integer, p_rise_hours numeric, p_weights jsonb, p_now timestamp with time zone" && fn[0].l === "plpgsql" && fn[0].v === "s"
         && /Migration \d{3} \/ SMD-4596/.test(fn[0].c ?? "") && definedIn(file).join(",") === "review_list",
-      `one review_list (plpgsql, STABLE, limit, rise age, weights, clock) with its comment; the file defines nothing else: the agenda, the state's reader and the gated key are their own files' still (${fn.length}; ${fn[0]?.a}; ${definedIn(file).join(",")})`);
+      `one review_list (plpgsql, STABLE, limit, rise age, weights, clock) with its comment; the file defines nothing else (${fn.length}; ${fn[0]?.a}; ${definedIn(file).join(",")})`);
     // The size: no row states one, and the order term and the field are there for the ticket that will.
     assert(/NULL::text AS size/.test(fn[0].src) && /CASE p\.size WHEN 'small' THEN 0 WHEN 'large' THEN 2 ELSE 1 END/.test(fn[0].src),
       `the size is NULL for every row, read by an order term that puts a small change first and a large one last once a size is stated`);
