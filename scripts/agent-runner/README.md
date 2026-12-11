@@ -164,7 +164,8 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
 * the work changes none of the refused paths:
   * `.git/`, `.claude/`, `.mcp.json`, `.github/`, `scripts/agent-runner/`, `db/migrations/` and `deploy/`;
   * the auth and key code: every `auth` directory and `auth.ts`, and `server-portable/keygen.ts`, `pass-key.ts`, `oauth-*.ts` and `core/caller.ts`;
-  * `CLAUDE.md`, `AGENTS.md`, and any `bunfig.toml`, `package.json` or lockfile.
+  * `CLAUDE.md`, `AGENTS.md`, and any `bunfig.toml`, `package.json` or lockfile;
+  * any path outside plain ASCII, which APFS may read as one of the above (SMD-5020).
 
   The runner's guard and gate refuse a write into those paths all the same (`docs/agent-runner.md`, layer 3).
 
