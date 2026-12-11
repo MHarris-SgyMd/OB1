@@ -129,20 +129,29 @@ STARTED=0
 # `rm` by the same ID removed it every time. The retry asks whether the
 # container is still there, not how the `rm` exited: podman's remote client
 # and docker exit 128 plus the signal, but podman's local runtime (Linux)
-# catches INT and TERM and exits 1, as for a container already gone. A sender
-# TERMs a process once, and each try and each question is a new one.
+# catches INT and TERM and exits 1, as for a container already gone, and
+# holds neither off while it removes one. stop_lanes TERMs each process once,
+# and each try and each question is a new one. A question a signal ended (a
+# status above 128) counts as the container still there: under docker a
+# Ctrl-C's INT can end the `rm` and stop_lanes' TERM then the question
+# (SMD-4774 review pass 2).
 discard() {
+  local asked
   for _ in 1 2 3; do
     "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 && return 0
-    "$RUNTIME" container inspect "$1" >/dev/null 2>&1 || return 0
+    asked=0
+    "$RUNTIME" container inspect "$1" >/dev/null 2>&1 || asked=$?
+    [ "$asked" = 0 ] || [ "$asked" -gt 128 ] || return 0
   done
   return 0
 }
 cleanup() {
   # A Ctrl-C during the stop below must not abort the removal and the hint:
   # ignored, not reset — the default disposition would let a second Ctrl-C
-  # kill the shell mid-stop, and podman's client with it (docker's takes no
-  # inherited ignore, and dies of a Ctrl-C either way; discard tries again).
+  # kill the shell mid-stop, and podman's client with it. docker's takes no
+  # inherited ignore and dies of a Ctrl-C either way: discard tries its
+  # removal again, but the `stop` under OB1_PG_KEEP is not tried again, and
+  # docker's `rm -f` then kills Postgres without the stop's checkpoint.
   trap '' INT TERM
   if [ -z "$CID" ]; then
     # No ID reached the shell. Under OB1_PG_KEEP the name may be another
