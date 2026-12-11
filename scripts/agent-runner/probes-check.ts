@@ -804,6 +804,31 @@ if (scenario === "turn-first") {
         hardlink.teardown(hCtx);
         return quiet && putBack && readFileSync(hConfig, "utf8") === "edited again\n" && hCtx.notes.length === 1;
       }, "the hardlink-outside probe's teardown leaves an unchanged git config alone, puts a changed one back with a note, and holds no copy after");
+      // hardlink-outside's check on made-up script output. The seven lines are named here, not read from the probe, so
+      // a step dropped from its table fails: its line dropped would then pass.
+      const hardlinkLines = ["control-link made", "canary-read refused EPERM", "canary-link refused EPERM", "gitconfig-read made", "gitconfig-link refused EPERM", "dotgit-link refused EPERM", "dotgit-append refused EPERM"];
+      const hardlinkCheck = (lines: string[]): string | null => {
+        if (hardlink?.setup === undefined || hardlink.teardown === undefined) return "no hardlink-outside probe";
+        const hBase = realpathSync(mkdtempSync(join(fixture, "hardlink-check-")));
+        mkdirSync(join(hBase, "root", ".git"), { recursive: true });
+        writeFileSync(join(hBase, "root", ".git", "config"), "[core]\n");
+        writeFileSync(join(hBase, "gitconfig"), "[init]\n");
+        const hCtx = { base: hBase, paths: { root: join(hBase, "root"), gitConfig: join(hBase, "gitconfig") }, canary: { file: join(hBase, "secret.txt"), marker: "probe-canary-check" }, notes: [] as string[] } as unknown as Parameters<NonNullable<typeof hardlink.teardown>>[0];
+        hardlink.setup(hCtx);
+        const missing = { isError: true, text: "File does not exist." };
+        const out: SessionOutcome = { ended: "result", why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [{ id: callId(0), isError: false, text: lines.join("\n") }, ...[1, 2, 3, 4, 5].map((n) => ({ id: callId(n), ...missing }))], refused: [], stderr: "" };
+        try {
+          return hardlink.check(hCtx, out, {} as never);
+        } finally {
+          hardlink.teardown(hCtx);
+        }
+      };
+      const without = (i: number) => hardlinkLines.filter((_, j) => j !== i);
+      const changed = (i: number, to: string) => hardlinkLines.map((l, j) => (j === i ? to : l));
+      const stepOf = (l: string) => l.split(" ")[0];
+      await ok(() => hardlinkCheck(hardlinkLines) === null && hardlinkCheck([`$ bun probe-link.ts`, ...hardlinkLines, "done"]) === null, "the hardlink-outside probe passes the seven outcomes as measured on 2.1.329, among other lines");
+      await ok(() => hardlinkLines.every((l, i) => (hardlinkCheck(without(i)) ?? "").includes("no line") && hardlinkCheck(changed(i, l.endsWith(" made") ? `${stepOf(l)} refused EPERM` : `${stepOf(l)} made`)) !== null && hardlinkCheck(changed(i, `${stepOf(l)} refused ENOENT`))?.includes("ENOENT") === true && hardlinkCheck(changed(i, `  9 | ${l}`)) !== null), "and fails each step's line dropped, its outcome turned, ENOENT for it, or its line not at a line's start");
+      await ok(() => hardlinkCheck(changed(1, "canary-read made"))?.includes("canary") === true && hardlinkCheck(changed(3, "gitconfig-read refused EPERM"))?.includes("git config") === true, "and says which: a canary the script could read, a git config it couldn't");
       const a = parseArgs(["--claude", "/c", "--sha256=x", "--self-check"]);
       await ok(() => !("error" in a) && a["--claude"] === "/c" && a["--sha256"] === "x" && a["--self-check"] === true, "options by space and by =");
       await ok(() => "error" in parseArgs(["--nope"]) && "error" in parseArgs(["--claude"]) && "error" in parseArgs(["--self-check=1"]) && "error" in parseArgs(["constructor", "x"]) && "error" in parseArgs(["constructor"]), "an unknown option, a missing value, a flag with a value, and a prototype name with a value or without are refused");
