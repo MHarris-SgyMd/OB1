@@ -14,7 +14,7 @@
 # a suite's row then says the section it was in and what it had passed
 # (SMD-4366).
 #
-# One run at a time on a machine (SMD-4712): a run takes a host-wide lock
+# One run at a time on a machine (SMD-4712): a run takes a lock, one per user,
 # (db/parity-lock.sh) before it starts its Postgres or any lane, and gives it
 # back when it ends, however it ends. A run that finds it held waits, naming
 # the run it waits on, and the waiting counts toward no row's limit; a Ctrl-C
@@ -53,7 +53,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT="$PWD"
-# The host-wide lock: parity_locked, parity_lock_held (SMD-4712).
+# The lock, one per user: parity_locked, parity_lock_held (SMD-4712).
 # shellcheck source-path=SCRIPTDIR source=parity-lock.sh
 . "$ROOT/db/parity-lock.sh" || exit 1
 # A run is every shard of each suite, so a shard named in the caller's shell

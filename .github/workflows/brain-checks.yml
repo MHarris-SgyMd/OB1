@@ -1279,7 +1279,7 @@ jobs:
         working-directory: db
         run: bun test-slot-relay.ts
 
-      # SMD-4712: db/ci-parity.sh's host-wide lock, db/parity-lock.sh — one
+      # SMD-4712: db/ci-parity.sh's lock, one per user, db/parity-lock.sh — one
       # run at a time, a waiter naming its holder, a holder killed with kill -9
       # taken over, a Ctrl-C leaving no lock, OB1_PARITY_LOCK=off, and
       # ci-parity.sh waiting before its Postgres. bash and perl, no database.

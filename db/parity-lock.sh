@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# parity-lock.sh — the host-wide lock db/ci-parity.sh's runs take, so two
-# sessions' runs on one machine go one after the other (SMD-4712). Sourced by
+# parity-lock.sh — the lock db/ci-parity.sh's runs take, one per user (under
+# $HOME), so two sessions' runs on one machine go one after the other
+# (SMD-4712). Sourced by
 # ci-parity.sh, and by db/test-parity-lock.ts, which drives it; bash 3.2.
 #
 # Why: one run's lanes alone hold a load of about 14 on an 18-core Mac, and
@@ -76,18 +77,27 @@ parity_lock_started() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:
 # parity_lock_said FILE: the holder FILE names, in words; empty when there is
 # none, or it is not whole.
 parity_lock_said() {
-  local tok pid tree at when run=''
+  local tok pid tree at when run='' main pids
   { read -r tok && read -r pid && read -r tree && read -r at && read -r when; } 2>/dev/null < "$1" || return 0
   run=$(sed -n 6p "$1" 2>/dev/null)
-  printf 'pid %s%s from %s, which took the lock at %s (%s s ago)' "$pid" "${run:+ (its run pid $run)}" "$tree" "$when" "$(($(date +%s) - at))"
+  # The run's main pid, when it named itself under this holder's token: the
+  # pid to stop the run by once its holder is gone (with-postgres.sh, the run
+  # pid, holds a TERM).
+  main=''
+  [ "$(sed -n 1p "$(dirname "$1")/main" 2>/dev/null)" = "$tok" ] && main=$(sed -n 2p "$(dirname "$1")/main" 2>/dev/null)
+  pids=''
+  [ -z "$run" ] || pids=" (its run pid $run${main:+, its main pid $main})"
+  printf 'pid %s%s from %s, which took the lock at %s (%s s ago)' "$pid" "$pids" "$tree" "$when" "$(($(date +%s) - at))"
 }
 
 # parity_lock_run_alive FILE: whether the command the holder FILE names still
-# runs: its pid alive, with the start time the file gives.
+# runs: its pid alive and not a zombie, with the start time the file gives.
 parity_lock_run_alive() {
   local run start
   run=$(sed -n 6p "$1" 2>/dev/null) start=$(sed -n 7p "$1" 2>/dev/null)
   [ -n "$run" ] && [ -n "$start" ] && kill -0 "$run" 2>/dev/null || return 1
+  # A zombie answers kill -0 and ps alike, and has ended: no parent reaped it.
+  case "$(LC_ALL=C ps -o stat= -p "$run" 2>/dev/null)" in *Z*) return 1 ;; esac
   [ "$(parity_lock_started "$run")" = "$start" ]
 }
 
@@ -114,10 +124,21 @@ parity_lock_held() {
 # parity_lock_note_main: name this process as the run's main process, in the
 # `main` file beside the holder file, with the holder's token and its start
 # time, so a signal to the holder reaches it (parity_lock_relay). Called by a
-# run that finds the lock held for it.
+# run that finds the lock held for it. Then, if the holder was signalled
+# before this (its `signalled` file), stop: that signal went to the command
+# while main had not named itself, and with-postgres.sh holds a TERM, so it
+# reached nothing. The holder writes `signalled` before it reads `main`, and
+# this writes `main` before it reads `signalled`, so one of the two sees the
+# other's.
 parity_lock_note_main() {
+  local dir tok
   [ -n "${OB1_PARITY_LOCK_HELD:-}" ] || return 0
-  parity_lock_write "$(parity_lock_dir)/main" "$OB1_PARITY_LOCK_HELD" "$$" "$(parity_lock_started "$$")" || return 0
+  dir=$(parity_lock_dir)
+  parity_lock_write "$dir/main" "$OB1_PARITY_LOCK_HELD" "$$" "$(parity_lock_started "$$")" || return 0
+  if read -r tok 2>/dev/null < "$dir/signalled" && [ "$tok" = "$OB1_PARITY_LOCK_HELD" ]; then
+    echo "  … the lock's holder was signalled before this run's main began: stopping"
+    exit 143
+  fi
 }
 
 # parity_lock_relay: a signal to the holder, passed on as one TERM: to the
@@ -141,7 +162,7 @@ parity_lock_relay() {
 parity_lock_release() {
   local tok file
   [ -n "${PARITY_LOCK_TOKEN:-}" ] || return 0
-  for file in "$(parity_lock_dir)/main" "$(parity_lock_dir)/holder"; do
+  for file in "$(parity_lock_dir)/signalled" "$(parity_lock_dir)/main" "$(parity_lock_dir)/holder"; do
     read -r tok 2>/dev/null < "$file" && [ "$tok" = "$PARITY_LOCK_TOKEN" ] && rm -f "$file"
   done
   exec 9>&-
@@ -150,10 +171,12 @@ parity_lock_release() {
 }
 
 # parity_lock_signal STATUS: a signal to the holder while it holds the lock:
-# passed on (parity_lock_relay), counted, and kept, so the holder exits with
-# STATUS once its command has ended.
+# written down in the `signalled` file first, for a main yet to name itself
+# (parity_lock_note_main), then passed on (parity_lock_relay), counted, and
+# kept, so the holder exits with STATUS once its command has ended.
 parity_lock_signal() {
   PARITY_LOCK_SIGNALLED=$1 PARITY_LOCK_SIGNALS=$((PARITY_LOCK_SIGNALS + 1))
+  [ -z "${PARITY_LOCK_TOKEN:-}" ] || parity_lock_write "$(parity_lock_dir)/signalled" "$PARITY_LOCK_TOKEN" || :
   parity_lock_relay
 }
 

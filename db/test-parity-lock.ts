@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * test-parity-lock.ts — db/ci-parity.sh's host-wide lock, db/parity-lock.sh
+ * test-parity-lock.ts — db/ci-parity.sh's lock, one per user, db/parity-lock.sh
  * (SMD-4712). No database, no model, no container: each case runs bash with the
  * lock's file sourced, against a lock directory of the suite's own, so a
  * ci-parity run going on the machine meanwhile is neither waited on nor held up.
@@ -24,6 +24,7 @@
  *       Postgres, whether or not a DATABASE_URL is given; a lane does not wait.
  *   [8] A holder file that cannot be written: the run refuses, and gives the
  *       lock back, rather than leave its command to wait on it.
+ *   [9] A killed holder's command left a zombie: no run is waited for.
  *
  * A Ctrl-C is SIGINT to the run's process group, as a terminal sends it: each
  * run here is started in a group of its own. Every wait here polls for what it
@@ -59,6 +60,19 @@ writeFileSync(join(SCRATCH, "stand-in-main.sh"), [
   `trap 'echo TERM > "$SCRATCH/$1.sig"; exit 0' TERM`,
   `trap 'echo INT > "$SCRATCH/$1.sig"; exit 0' INT`,
   'touch "$SCRATCH/$1.ran"',
+  'n=0; while [ ! -e "$SCRATCH/$1.go" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done',
+  "",
+].join("\n"), { mode: 0o755 });
+// And one for a main that names itself late, after NAME.name, as ci-parity.sh's
+// does once with-postgres.sh has its Postgres: a TERM to the holder before
+// then reaches only the stand-in for with-postgres.sh, which holds it.
+writeFileSync(join(SCRATCH, "stand-in-late-main.sh"), [
+  "#!/bin/bash",
+  '. "$LIB"',
+  'touch "$SCRATCH/$1.ran"',
+  'n=0; while [ ! -e "$SCRATCH/$1.name" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done',
+  "parity_lock_note_main",
+  'touch "$SCRATCH/$1.past"',
   'n=0; while [ ! -e "$SCRATCH/$1.go" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done',
   "",
 ].join("\n"), { mode: 0o755 });
@@ -255,12 +269,34 @@ try {
     for (const [sig, code, name] of [["SIGTERM", 143, "g3"], ["SIGINT", 130, "h3"], ["SIGHUP", 129, "i3"], ["SIGQUIT", 131, "j3"]] as const) {
       const g = bash(`parity_locked "$SCRATCH/stand-in-with-postgres.sh" "$SCRATCH/stand-in-main.sh" ${name}`);
       assert(await until(() => ran(name) && holderWhole() && existsSync(join(LOCK_DIR, "main"))), `a holder runs a stand-in for with-postgres.sh, and the main process beneath it names itself (${sig})`);
+      let v: Run | null = null;
+      if (name === "g3") {
+        // A run waiting meanwhile names main's pid: the one to stop the run by
+        // once its holder is gone, with-postgres.sh holding a TERM.
+        const mainPid = read(join(LOCK_DIR, "main")).split("\n")[1];
+        v = bash(`parity_locked true`);
+        assert(await until(() => read(v!.out).includes(`, its main pid ${mainPid})`)), `a waiting run names the run's main pid (${read(v.out).trim().split("\n")[0]})`);
+      }
       process.kill(g.child.pid!, sig);
       const eg = await ended(g);
       assert(read(join(SCRATCH, `${name}.sig`)) === "TERM\n", `a ${sig} to the holder alone reaches the run's main process through it, as a TERM (${JSON.stringify(read(join(SCRATCH, `${name}.sig`)))})`);
       assert(eg?.code === code, `the holder ends with ${code} once the command has (${JSON.stringify(eg)})`);
       assert(holderFile() === "" && !existsSync(join(LOCK_DIR, "main")), "and gives the lock back, its main file gone");
+      if (v) await ended(v);
     }
+
+    // A TERM to the holder before main has named itself reaches only the
+    // stand-in for with-postgres.sh, which holds it; main stops as it names
+    // itself, finding the holder's signalled file.
+    const l = bash(`parity_locked "$SCRATCH/stand-in-with-postgres.sh" "$SCRATCH/stand-in-late-main.sh" l3`);
+    assert(await until(() => ran("l3") && holderWhole()), "a holder runs a main that has not named itself yet");
+    process.kill(l.child.pid!, "SIGTERM");
+    assert(await until(() => existsSync(join(LOCK_DIR, "signalled"))), "a TERM to the holder is written down in its signalled file");
+    await Bun.write(join(SCRATCH, "l3.name"), "");
+    const el = await ended(l);
+    assert(!existsSync(join(SCRATCH, "l3.past")), "main, naming itself after the TERM, stops there");
+    assert(el?.code === 143, `the holder ends with 143 (${JSON.stringify(el)})`);
+    assert(holderFile() === "" && !existsSync(join(LOCK_DIR, "signalled")) && !existsSync(join(LOCK_DIR, "main")), "and gives the lock back, its files gone");
   }
 
   console.log("\n[4] What the command starts does not hold the lock");
@@ -356,6 +392,31 @@ try {
     const c = bash(`parity_locked true`);
     const ec = await ended(c);
     assert(ec?.code === 0 && !read(c.out).includes(WAITING), "and gives the lock back: the next run takes it at once");
+  }
+
+  console.log("\n[9] A killed holder's command left a zombie");
+  {
+    // A process no parent reaps answers kill -0 and ps alike, but has ended:
+    // a holder file naming one as its run holds no run back.
+    // The shell starts a child that ends 0.2 s on, then becomes `sleep`,
+    // which never reaps it: ending after the exec, the child can't be reaped
+    // by the shell first.
+    const maker = spawn("sh", ["-c", "(sleep 0.2) & echo $!; exec sleep 120"], { stdio: ["ignore", "pipe", "ignore"] });
+    let zombie = "";
+    maker.stdout!.on("data", (d) => { zombie += String(d); });
+    assert(await until(() => zombie.includes("\n")), "a zombie is made");
+    const z = zombie.trim();
+    const w = bash(`z=${z}; n=0; until case "$(LC_ALL=C ps -o stat= -p "$z")" in *Z*) true ;; *) false ;; esac || [ $n -ge 50 ]; do sleep 0.1; n=$((n + 1)); done; ` +
+      `kill -0 "$z" && case "$(LC_ALL=C ps -o stat= -p "$z")" in *Z*) echo ZOMBIE ;; esac; ` +
+      `start=$(parity_lock_started "$z"); [ -n "$start" ] && echo STARTED; ` +
+      `parity_lock_write "$OB1_PARITY_LOCK_DIR/holder" stale 999999 /nowhere 0 then "$z" "$start"`);
+    await ended(w);
+    assert(read(w.out).includes("ZOMBIE") && read(w.out).includes("STARTED"), `it answers kill -0, ps calls it a zombie, and gives its start time (${read(w.out).trim()})`);
+    const t = bash(`parity_locked true`);
+    const et = await ended(t);
+    assert(et?.code === 0 && !read(t.out).includes("whose run still goes") && read(t.out).includes(TOOK_OVER),
+      `a run finding a holder file naming the zombie as its run takes the lock over at once (${JSON.stringify(et)})`);
+    maker.kill("SIGKILL");
   }
 } finally {
   cleanUp();
