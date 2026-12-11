@@ -426,6 +426,28 @@ export function listenOn(raw: string | undefined): { hostname?: string } {
   return hostname ? { hostname } : {};
 }
 
+/** The headers a key may come in, in the order they are read: `x-brain-key` (the core server's), then `x-access-key` (the extensions'). */
+export const KEY_HEADERS = ["x-brain-key", "x-access-key"] as const;
+
+/** The token of an `Authorization: Bearer` header, or undefined. Another scheme (`Basic`) carries no key. */
+export function bearerOf(req: Request): string | undefined {
+  return req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
+}
+
+/** The forms that hold a value, each once, in the order given. */
+const distinctKeys = (forms: (string | null | undefined)[]): string[] =>
+  [...new Set(forms.filter((k): k is string => Boolean(k)))];
+
+/**
+ * The keys a request presents in its headers alone: each of KEY_HEADERS, then
+ * a bearer token, empty values and repeats dropped. Never `?key=`. The REST
+ * core reads keys this way. Only the MCP server needs the URL form, for
+ * URL-only connectors, and a key in a URL reaches access logs and history.
+ */
+export function headerKeys(req: Request): string[] {
+  return distinctKeys([...KEY_HEADERS.map((h) => req.headers.get(h)), bearerOf(req)]);
+}
+
 /**
  * Every key a request presents, wherever a client can put one: the `x-brain-key`
  * header (the core server's), `x-access-key` (the extensions'), `?key=` — the
@@ -436,13 +458,11 @@ export function listenOn(raw: string | undefined): { hostname?: string } {
  * `Authorization` beside the `?key=` the client means, and a reader that took
  * the first form present would hash the gateway's token and refuse the request.
  * One spelling for the core server and the extensions, so where a key may come
- * from is decided here and nowhere else.
+ * from is decided here and nowhere else. These are headerKeys' forms with
+ * `?key=` placed before the bearer token.
  */
 export function presentedKeys(req: Request): string[] {
-  const bearer = req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-  const forms = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"),
-    queryOf(req.url).get("key"), bearer];
-  return [...new Set(forms.filter((k): k is string => Boolean(k)))];
+  return distinctKeys([...KEY_HEADERS.map((h) => req.headers.get(h)), queryOf(req.url).get("key"), bearerOf(req)]);
 }
 
 /**

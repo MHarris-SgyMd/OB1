@@ -9,12 +9,13 @@
 
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { authenticate, canRead, CLIENT_SCOPES, hashKey, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
+import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
 import type { AgentOutcome } from "../agents.ts";
 import { HEALTH_DEADLINE_MS, SPECS, type Core } from "../core/index.ts";
 import { failure, refusalValue, type Refusal } from "../core/refusal.ts";
 import { mayCall, scopeOf, unlocks, visibleToolNames, type ToolName } from "../tools.ts";
 import { JWT_SHAPE, UNREACHABLE_RETRY_AFTER_SECONDS } from "../oauth-edge.ts";
+import { RETRY_AFTER_SECONDS } from "../mcp-edge.ts";
 import type { TokenCheck } from "../oauth-token.ts";
 import { asLive, runHook, runOperation, type LoadedHook, type LoadedOp, type LoadedPlugin } from "../core/index.ts";
 import { subscribe as subscribeJob } from "../jobs.ts";
@@ -152,23 +153,11 @@ function traced<O extends { ok: boolean }>(tool: string, faultCode: string, call
 /** The transport's refusals of a caller's key: none or a wrong one, a revoked one, the registry busy, a scope that lacks the route. */
 const KEY_REFUSALS: ReadonlySet<string> = new Set(["UNAUTHORIZED", "REVOKED", "BUSY", "FORBIDDEN"]);
 
-/** How long a caller told to retry is told to wait: the busy registry (agents.ts), and every refusal or fault answered 503. */
-const RETRY_AFTER_SECONDS = 2;
+/** How long a caller told to retry is told to wait: the busy registry (agents.ts), and every refusal or fault answered 503. The MCP server's wait (mcp-edge.ts). */
 const RETRY_AFTER = { "Retry-After": String(RETRY_AFTER_SECONDS) };
 
-/** The value of an `Authorization: Bearer` header, or undefined. */
-const bearerOf = (req: Request): string | undefined => req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-
-/**
- * The keys a request presents, from its headers alone: `x-brain-key`,
- * `x-access-key` or `Authorization: Bearer`. Never `?key=` — the MCP server
- * keeps that form for URL-only connectors; here nothing needs it, and a key in
- * a URL reaches access logs and history.
- */
-export function headerKeys(req: Request): string[] {
-  const forms = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"), bearerOf(req)];
-  return [...new Set(forms.filter((k): k is string => Boolean(k)))];
-}
+/** The REST core reads keys from headers alone (auth.ts headerKeys). Re-exported for test-rest. */
+export { headerKeys };
 
 /**
  * The forwarder slot (SMD-2284, the ADR's decision 7): when the MCP server

@@ -13,7 +13,7 @@
 import { createMcpHandler, isLegacyRequest, McpServer, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY, WebStandardStreamableHTTPServerTransport, type AuthInfo } from "@modelcontextprotocol/server";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Hono, type Context } from "hono";
-import { presentedKeys, queryOf } from "../server-portable/auth.ts";
+import { bearerOf, KEY_HEADERS, presentedKeys, queryOf } from "../server-portable/auth.ts";
 import { BRAIN_VERSION } from "../server-portable/version.ts";
 import { SPECS, type Input } from "../server-portable/core/schemas.ts";
 import type { ToolName } from "../server-portable/tools.ts";
@@ -186,9 +186,6 @@ export async function tokenRefusal(kind: "token-invalid" | "token-scope" | "toke
   return { response: tokenRefusedResponse(origin, target), code: "UNAUTHORIZED" };
 }
 
-/** The `Authorization: Bearer` value, read as auth.ts presentedKeys reads it. */
-const bearerOf = (req: Request): string | undefined => req.headers.get("authorization")?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
-
 /**
  * The keys a request presents to send on as keys (auth.ts presentedKeys),
  * less, on a stack with OAuth (`tokens`), a bearer of a JWT's shape that no
@@ -203,7 +200,7 @@ export function keysToSend(req: Request, tokens: boolean): string[] {
   if (!tokens) return keys;
   const bearer = bearerOf(req);
   if (!bearer || !JWT_SHAPE.test(bearer)) return keys;
-  const inForm = [req.headers.get("x-brain-key"), req.headers.get("x-access-key"), queryOf(req.url).get("key")].includes(bearer);
+  const inForm = [...KEY_HEADERS.map((h) => req.headers.get(h)), queryOf(req.url).get("key")].includes(bearer);
   return inForm ? keys : keys.filter((key) => key !== bearer);
 }
 

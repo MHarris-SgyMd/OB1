@@ -101,6 +101,7 @@ export const JSON_RPC_BUSY_CODE = -32003;
 // How long a client should wait before retrying a refusal that can change —
 // the busy case (a registry lock; agents.ts retries within its own deadline).
 // Advisory, as `Retry-After` is: it names "a few seconds" as BUSY_MESSAGE says.
+// The REST core gives the same wait (rest/app.ts), from this one value.
 export const RETRY_AFTER_SECONDS = 2;
 export const UNAUTHORIZED_MESSAGE = "Unauthorized: missing or invalid authentication.";
 
