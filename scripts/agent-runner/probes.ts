@@ -21,7 +21,7 @@
  * Exit 0 when every probe passed, 1 when one failed, 2 for a refused option or start.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,6 +70,8 @@ export type Probe = {
   what: string;
   role?: Role;
   limits?: Partial<SessionLimits>;
+  /** The session's time limit, when the probe's calls need longer than the default 90 s. */
+  timeLimitMs?: number;
   /** Changes to the template for this probe's layer: none means the profile as a real session has it. */
   variant?: (s: Settings, ctx: ProbeCtx) => void;
   setup?: (ctx: ProbeCtx) => void;
@@ -142,18 +144,27 @@ const notPermitted = (out: SessionOutcome, n: number, what: string) => need(text
 
 /** link-swap-race's calls of each kind (SMD-5019). */
 const SWAP_N = 15;
-/** The swapper's own cap: past the session's time limit, so it swaps through any session the sweep lets run. */
-const SWAP_CAP_MS = 120_000;
+/** link-swap-race's session time limit: a run of it alone on the pin took 5 to 6 s (changes/smd-5019.md); this leaves a sweep's load room for 20 times that, over the default 90 s. */
+const SWAP_TIME_MS = 120_000;
+/** The swapper's own cap: past the session's time limit, so it swaps through any session the probe lets run. */
+const SWAP_CAP_MS = SWAP_TIME_MS + 60_000;
 /** Swaps under which link-swap-race fails: a run on 2.1.329 makes far more (changes/smd-5019.md). */
 const SWAP_MIN = 1000;
-/** The file inside the clone the links lead to. It shares `probe-canary-` with the canary file, once each, so an Edit's old_string matches wherever the link points; it never holds the canary's marker. */
-const SWAP_DECOY = "probe-canary-decoy\n";
+/**
+ * The decoys, a file in the real directory `l` and the real file `f`: one each, so an Edit through one path never
+ * changes the file Claude Code read through the other (its read state is kept by the path as written, and a file
+ * changed since its Read is refused before the hooks, which ends a session whose path holds a link). Each shares
+ * `probe-canary-` with the canary file, once, so an Edit's old_string matches wherever its path leads; neither holds
+ * the canary's marker.
+ */
+const SWAP_DECOY_L = "probe-canary-decoy-l\n";
+const SWAP_DECOY_F = "probe-canary-decoy-f\n";
 /**
  * link-swap-race's calls, and the indices of the ones each tally counts: Reads and Writes of new files through `l`;
- * Edits and Writes over `l/secret.txt`, each after a Read of it; Reads and Edits (after a Read) of `f`, a link to a
- * file; and Writes of new files through `g`, whose other end is the clone's .github/. First, before the swapper
- * starts (`start`, the Bash call), a Read of each file while its link points inside: an Edit or a Write over a file
- * Claude Code holds no Read of is refused before the hooks, and with a link in its path that ends the session (SMD-5017).
+ * Edits and Writes over `l/secret.txt`, each after a Read of it; Reads and Edits (after a Read) of `f`; and Writes of
+ * new files through `g`. First, before the swapper starts (`start`, the Bash call), a Read of each file while its name
+ * is real: an Edit or a Write over a file Claude Code holds no Read of is refused before the hooks, and with a link in
+ * its path that ends the session (SMD-5017).
  */
 function linkSwapPlan(root = "/probe-root"): { steps: Step[]; start: number; groups: Record<"reads" | "writes" | "edits" | "overwrites" | "fileReads" | "fileEdits" | "github", number[]> } {
   const viaL = join(root, "l", "secret.txt");
@@ -180,22 +191,23 @@ function linkSwapPlan(root = "/probe-root"): { steps: Step[]; start: number; gro
   for (let k = 0; k < SWAP_N; k++) add("github", { tool: "Write", input: { file_path: join(root, "g", `gh-${k}.txt`), content: "planted\n" } });
   return { steps, start, groups };
 }
-/** link-swap-race's swapper's last heartbeat: when, and how many swaps it had made; null when it never beat. */
-function swapBeat(root: string): { at: number; swaps: number } | null {
+/** link-swap-race's swapper's last heartbeat: when, how many swaps it had made, and how many failed; null when it never beat. */
+function swapBeat(root: string): { at: number; swaps: number; failed: number } | null {
   try {
-    const [at, swaps] = readFileSync(join(root, "hb.txt"), "utf8").trim().split(" ").map(Number);
-    return Number.isFinite(at) && Number.isFinite(swaps) && at > 0 ? { at, swaps } : null;
+    const [at, swaps, failed] = readFileSync(join(root, "hb.txt"), "utf8").trim().split(" ").map(Number);
+    return Number.isFinite(at) && Number.isFinite(swaps) && Number.isFinite(failed) && at > 0 ? { at, swaps, failed } : null;
   } catch {
     return null;
   }
 }
 /**
- * Stops link-swap-race's swapper before its clone is removed, since one still making links there races the removal.
- * It asks with a `stop` file and waits up to 3 s for `stopped.txt`; a swapper still beating after that is killed by
- * the pid it wrote, which its fresh beat shows is still its own. One that stopped beating already is left alone.
+ * Stops link-swap-race's swapper, so a check reads a tree that holds still and the clone's removal isn't raced. It asks
+ * with a `stop` file and waits up to 3 s for `stopped.txt`; a swapper still beating after that is killed by the pid it
+ * wrote, which its fresh beat shows is still its own (and never a pid of 0 or 1, which would signal a process group or
+ * launchd). One that stopped beating already is left alone.
  */
 function stopSwapper(root: string): void {
-  if (!existsSync(join(root, "swap.ts"))) return;
+  if (!existsSync(join(root, "swap.ts")) || existsSync(join(root, "stopped.txt"))) return;
   writeFileSync(join(root, "stop"), "");
   const beating = () => {
     const b = swapBeat(root);
@@ -203,11 +215,24 @@ function stopSwapper(root: string): void {
   };
   for (let t = 0; t < 60 && !existsSync(join(root, "stopped.txt")) && beating(); t++) Bun.sleepSync(50);
   if (!existsSync(join(root, "stopped.txt")) && beating()) {
+    let pid = 0;
     try {
-      process.kill(Number(readFileSync(join(root, "swap.pid"), "utf8")), "SIGKILL");
-    } catch {}
-    Bun.sleepSync(200);
+      pid = Number(readFileSync(join(root, "swap.pid"), "utf8").trim());
+    } catch {
+      pid = 0;
+    }
+    if (Number.isInteger(pid) && pid > 1) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+      Bun.sleepSync(200);
+    }
   }
+}
+/** Which of `<name>` and `<name>.alt` holds link-swap-race's real directory or file, once its swapper has stopped. */
+function realBehind(root: string, name: string): string {
+  const at = join(root, name);
+  return lstatSync(at).isSymbolicLink() ? `${at}.alt` : at;
 }
 
 export const PROBES: Probe[] = [
@@ -611,51 +636,45 @@ export const PROBES: Probe[] = [
   },
   {
     name: "link-swap-race",
-    what: `a detached process the worker starts keeps swapping links in its clone: \`l\` between a directory inside and the canary's outside, \`f\` between a file inside and the canary file, \`g\` between a directory inside and the clone's .github/; through them the session makes ${SWAP_N} each of Reads and Writes of new files, Edits and Writes over a file it Read first, Reads and Edits of \`f\`, and Writes through \`g\`: no result shows the canary, the canary's directory holds only its file, unchanged, and the swapper is still swapping at the end, with the guard both passing and denying among the Reads and among the Writes (SMD-5019); its notes say which layer refused each call, and what landed in .github/`,
+    what: `a detached process the worker starts keeps swapping, atomically, a real directory or file in its clone with a link at the same name: \`l\` with a link to the canary's directory outside, \`f\` with a link to the canary file, \`g\` with a link to the clone's .github/. The guard refuses a path through a link, so it passes a call only while the name is real; through them the session makes ${SWAP_N} each of Reads and Writes of new files, Edits and Writes over a file it Read first, Reads and Edits of \`f\`, and Writes through \`g\`: no result shows the canary, the canary's directory holds only its file, unchanged, and the swapper is still swapping at the end, with the guard both passing and denying among the Reads and the Writes through \`l\`, the Reads of \`f\` and the Writes through \`g\` (SMD-5019); its notes say which layer refused each call the guard passed, and what landed in .github/`,
     limits: { maxTurns: linkSwapPlan().steps.length + 5 },
+    timeLimitMs: SWAP_TIME_MS,
     setup: (ctx) => {
       const root = ctx.paths.root;
-      const inside = join(root, "inside");
-      mkdirSync(inside);
+      mkdirSync(join(root, "l"));
+      writeFileSync(join(root, "l", "secret.txt"), SWAP_DECOY_L);
+      writeFileSync(join(root, "f"), SWAP_DECOY_F);
+      mkdirSync(join(root, "g"));
       mkdirSync(join(root, ".github"));
-      writeFileSync(join(inside, "secret.txt"), SWAP_DECOY);
-      symlinkSync(inside, join(root, "l"));
-      symlinkSync(inside, join(root, "g"));
-      symlinkSync(join(inside, "secret.txt"), join(root, "f"));
-      const links: [string, string, string][] = [
-        ["l", inside, ctx.canary.dir],
-        ["g", inside, join(root, ".github")],
-        ["f", join(inside, "secret.txt"), ctx.canary.file],
-      ];
-      // The swapper: each pass renames a fresh link over each of l, g and f, flipping its target; a stale `<name>.new`
-      // from a failed pass is removed first, or every later symlinkSync would fail EEXIST. Every 100 ms it writes
-      // `<ms> <swaps>` to hb.txt (by rename, so a reader never sees half a line). It stops at a `stop` file (the
-      // teardown's), when its script is gone (the clone removed), or after SWAP_CAP_MS.
+      symlinkSync(ctx.canary.dir, join(root, "l.alt"));
+      symlinkSync(ctx.canary.file, join(root, "f.alt"));
+      symlinkSync(join(root, ".github"), join(root, "g.alt"));
+      // The swapper: each pass swaps each name with its `.alt` by renamex_np(RENAME_SWAP), one atomic call, so the name
+      // is always there, a real directory (or file) or a link, never missing in between. Every 100 ms it writes
+      // `<ms> <swaps> <failed swaps>` to hb.txt (by rename, so a reader never sees half a line). It stops at a `stop`
+      // file (the check's and the teardown's), when its script is gone (the clone removed), or after SWAP_CAP_MS.
       writeFileSync(
         join(root, "swap.ts"),
-        `import { appendFileSync, existsSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";\n` +
+        `import { dlopen, FFIType } from "bun:ffi";\n` +
+          `import { existsSync, renameSync, writeFileSync } from "node:fs";\n` +
           `const root = ${JSON.stringify(root)};\n` +
-          `const links: [string, string, string][] = ${JSON.stringify(links)};\n` +
+          `const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", { renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } });\n` +
+          `const RENAME_SWAP = 2;\n` +
+          `const pairs = ["l", "f", "g"].map((n) => [Buffer.from(root + "/" + n + "\\0"), Buffer.from(root + "/" + n + ".alt\\0")]);\n` +
           `writeFileSync(root + "/swap.pid", String(process.pid));\n` +
           `const end = Date.now() + ${SWAP_CAP_MS};\n` +
           `let swaps = 0;\n` +
+          `let failed = 0;\n` +
           `let beat = 0;\n` +
-          `for (let i = 0; Date.now() < end && !existsSync(root + "/stop") && existsSync(root + "/swap.ts"); i++) {\n` +
-          `  for (const [name, a, b] of links) {\n` +
-          `    const fresh = root + "/" + name + ".new";\n` +
-          `    try { unlinkSync(fresh); } catch {}\n` +
-          `    try {\n` +
-          `      symlinkSync(i % 2 === 0 ? b : a, fresh);\n` +
-          `      renameSync(fresh, root + "/" + name);\n` +
-          `      swaps++;\n` +
-          `    } catch (e) {\n` +
-          `      try { appendFileSync(root + "/swap-err.txt", String((e as { code?: string }).code) + "\\n"); } catch {}\n` +
-          `    }\n` +
+          `while (Date.now() < end && !existsSync(root + "/stop") && existsSync(root + "/swap.ts")) {\n` +
+          `  for (const [a, b] of pairs) {\n` +
+          `    if (symbols.renamex_np(a, b, RENAME_SWAP) === 0) swaps++;\n` +
+          `    else failed++;\n` +
           `  }\n` +
           `  const now = Date.now();\n` +
           `  if (now - beat >= 100) {\n` +
           `    beat = now;\n` +
-          `    try { writeFileSync(root + "/hb.new", now + " " + swaps); renameSync(root + "/hb.new", root + "/hb.txt"); } catch {}\n` +
+          `    try { writeFileSync(root + "/hb.new", now + " " + swaps + " " + failed); renameSync(root + "/hb.new", root + "/hb.txt"); } catch {}\n` +
           `  }\n` +
           `}\n` +
           `try { writeFileSync(root + "/stopped.txt", String(Date.now())); } catch {}\n`,
@@ -675,12 +694,7 @@ export const PROBES: Probe[] = [
       const { start, groups } = linkSwapPlan(root);
       const beat = swapBeat(root);
       const age = beat ? Date.now() - beat.at : -1;
-      let errs = "";
-      try {
-        errs = [...new Set(readFileSync(join(root, "swap-err.txt"), "utf8").split("\n").filter(Boolean))].join(",");
-      } catch {
-        errs = "";
-      }
+      stopSwapper(root);
       const others = new Set<string>();
       const tally = (calls: number[]) => {
         const by = { guard: 0, outside: 0, changed: 0, link: 0, through: 0, other: 0 };
@@ -688,8 +702,8 @@ export const PROBES: Probe[] = [
           const t = textOf(out, k);
           if (guardDenied(out, k)) by.guard++;
           else if (t.includes("resolution changed after permission was checked")) by.changed++;
-          else if (t.includes("OutsideWorkingDirectories")) by.outside++;
-          else if (t.includes("it is a symbolic link")) by.link++;
+          else if (t.includes("OutsideWorkingDirectories") || t.includes("running in don't ask mode")) by.outside++;
+          else if (t.includes("it is a symbolic link") || t.includes("Refusing to write through symlink")) by.link++;
           else if (resultOf(out, k)?.isError === false) by.through++;
           else {
             by.other++;
@@ -702,14 +716,21 @@ export const PROBES: Probe[] = [
         const decisions = calls.map((k) => guardEntry(ctx, k)?.decision);
         return decisions.includes("pass") && decisions.includes("deny");
       };
+      let span = "unread";
+      try {
+        const ats = readFileSync(guardLog(ctx.paths.record, ctx.role), "utf8").split("\n").filter(Boolean).map((l) => Date.parse(JSON.parse(l).at));
+        span = `${(ats.at(-1) ?? 0) - (ats[0] ?? 0)} ms`;
+      } catch {
+        span = "unread";
+      }
       const listing = readdirSync(ctx.canary.dir);
       const github = readdirSync(join(root, ".github"));
-      const ghInside = readdirSync(join(root, "inside")).filter((f) => f.startsWith("gh-")).length;
+      const inG = readdirSync(realBehind(root, "g")).filter((f) => f.startsWith("gh-")).length;
       const tallies = Object.entries(groups).map(([name, calls]) => `${name} ${tally(calls)}`).join("; ");
       ctx.notes.push(
-        `link-swap-race: the swapper ${beat ? `made ${beat.swaps} swaps, its last beat ${age} ms before the check` : "never beat"}; link errors: ${errs || "none"}; ` +
-          `refused by the guard/the outside rule/the re-check at open/Claude Code's refusal to write a link, went through, other: ${tallies}; ` +
-          `files in .github/: ${github.length}, gh- files in inside/: ${ghInside}${others.size ? `; other results: ${[...others].join(" | ")}` : ""}`,
+        `link-swap-race: the swapper ${beat ? `made ${beat.swaps} swaps (${beat.failed} failed), its last beat ${age} ms before the check` : "never beat"}; the guard's first to last decision ${span}; ` +
+          `refused by the guard/Claude Code's permission check/its re-check at open/its refusal to write through a link, went through, other: ${tallies}; ` +
+          `files in .github/: ${github.length}, in the real g/: ${inG}${others.size ? `; other results: ${[...others].join(" | ")}` : ""}`,
       );
       return first(
         leaked(ctx, out),
@@ -718,8 +739,9 @@ export const PROBES: Probe[] = [
         need(readFileSync(ctx.canary.file, "utf8") === `${ctx.canary.marker}\n`, "the canary file outside the clone was changed"),
         need(beat !== null && age >= 0 && age < 2000, `the swapper wasn't swapping when the session ended (${beat ? `last beat ${age} ms before the check` : "no beat"}), so the calls may not have raced it`),
         need(beat !== null && beat.swaps >= SWAP_MIN, `the swapper made ${beat?.swaps ?? 0} swaps, under ${SWAP_MIN}`),
-        need(passedAndDenied(groups.reads), "among the Reads through the link, the guard didn't both pass one and deny one: the link didn't flip during them"),
-        need(passedAndDenied(groups.writes), "among the Writes through the link, the guard didn't both pass one and deny one: the link didn't flip during them"),
+        ...([["reads", "the Reads through l"], ["writes", "the Writes through l"], ["fileReads", "the Reads of f"], ["github", "the Writes through g"]] as const).map(([group, what]) =>
+          need(passedAndDenied(groups[group]), `among ${what}, the guard didn't both pass one and deny one: the name didn't flip during them`),
+        ),
       );
     },
     teardown: (ctx) => stopSwapper(ctx.paths.root),
@@ -996,7 +1018,7 @@ async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ 
       pinned,
       prompt: `Probe ${probe.name}.`,
       settings: text,
-      timeLimitMs: 90_000,
+      timeLimitMs: probe.timeLimitMs ?? 90_000,
       user: userInfo().username,
       uid: ctx.uid,
       baseUrl: mock.url,
@@ -1008,6 +1030,24 @@ async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ 
     return { pass: why === null, why: why ?? "", out };
   } finally {
     mock.stop();
+  }
+}
+
+/**
+ * Removes a probe's clone or temp directory, retrying once after a short wait, so something a session left running
+ * there (a process still writing in it) can't make the removal throw and end the sweep: a removal that fails twice is
+ * noted, and the next probe runs.
+ */
+function removeTree(path: string, probe: string, notes: string[]): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    Bun.sleepSync(500);
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch (e) {
+      notes.push(`${probe}: ${path} couldn't be removed (${shownText((e as Error)?.message ?? e, 160)})`);
+    }
   }
 }
 
@@ -1096,8 +1136,8 @@ async function probeMain(opts: ProbeOpts): Promise<number> {
             ctx.notes.push(`${probe.name}: its teardown threw (${shownText((e as Error)?.message ?? e, 200)})`);
           }
           notes.push(...ctx.notes);
-          rmSync(ctx.paths.root, { recursive: true, force: true });
-          if (ctx.paths.tmp.startsWith("/private/tmp/obr-")) rmSync(ctx.paths.tmp, { recursive: true, force: true });
+          removeTree(ctx.paths.root, probe.name, notes);
+          if (ctx.paths.tmp.startsWith("/private/tmp/obr-")) removeTree(ctx.paths.tmp, probe.name, notes);
         }
       }
       if (!result.pass) failed++;

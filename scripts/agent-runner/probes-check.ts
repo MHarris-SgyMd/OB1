@@ -148,6 +148,22 @@ export async function selfCheck(): Promise<number> {
       await ok(() => denies(call("Write", { file_path: join(gTmp, "msg.txt"), content: "x" })) && denies(call("Edit", { file_path: join(gTmp, "claude-501", "bash-edit-diff"), old_string: "a", new_string: "b" })), "Edit and Write to the temp directory are denied (only the shell writes it; it is Claude Code's staging)");
       await ok(() => denies(call("Edit", { file_path: join(gRoot, ".git", "config"), old_string: "a", new_string: "b" })) && denies(call("Write", { file_path: join(gRoot, "CLAUDE.md"), content: "x" })) && denies(call("Write", { file_path: join(gRoot, ".claude", "settings.json"), content: "x" })), "Edit and Write of .git/config, CLAUDE.md and .claude/settings.json are denied");
       await ok(() => denies(call("Write", { file_path: join(gRoot, "docslink", "w.yml"), content: "x" })), "a Write through a link into a refused path is denied (where it really lands)");
+      // SMD-5019: no Read, Edit or Write through a link inside the root, wherever it leads.
+      symlinkSync(join(gRoot, "sub"), join(gRoot, "sublink"));
+      symlinkSync(join(gRoot, "a.ts"), join(gRoot, "sub", "a-link.ts"));
+      symlinkSync(gRoot, join(gOut, "back"));
+      const viaLink = (raw: unknown, fs: Fs = REAL_FS) => {
+        const d = decide(raw, worker, fs);
+        return d.deny && d.why.includes("a path through a link inside the clone");
+      };
+      await ok(() => viaLink(call("Read", { file_path: join(gRoot, "sublink", "x.ts") })) && viaLink(call("Write", { file_path: join(gRoot, "sublink", "x.ts"), content: "x" })) && viaLink(call("Edit", { file_path: join(gRoot, "sublink", "x.ts"), old_string: "a", new_string: "b" })),"a Read, Edit or Write through a link to a directory inside the root is denied for the link");
+      await ok(() => viaLink(call("Read", { file_path: join(gRoot, "sub", "a-link.ts") })) && viaLink(call("Edit", { file_path: join(gRoot, "sub", "a-link.ts"), old_string: "x", new_string: "y" })), "a link as the path's last part, to a file inside, is denied for the link, deeper than the root's own entries too");
+      await ok(() => viaLink(call("Read", { file_path: join(gRoot, "docslink", "w.yml") })) && viaLink(call("Read", { file_path: join(gRoot, "link", "x.ts") })) && viaLink(call("Write", { file_path: join(gRoot, "link", "y.ts"), content: "x" })), "a link to a refused path inside, and a link out, are denied for the link, before where they lead is asked");
+      await ok(() => decide(call("Read", { file_path: join(gOut, "back", "a.ts") }), worker).deny && decide(call("Read", { file_path: join(gOut, "back", "a.ts") }), worker).why.includes("not written from its root"), "a path into the root written another way (through a link outside) is denied: its parts can't be walked from the root");
+      await ok(() => passes(call("Read", { file_path: join(gRoot, "sub", "x.ts") })) && passes(call("Write", { file_path: join(gRoot, "new2", "deeper", "n.ts"), content: "x" })), "a plain path, and one whose tail isn't there yet, pass");
+      await ok(() => passes(call("Grep", { pattern: "x", path: join(gRoot, "sublink") })) && passes(call("Glob", { pattern: "*", path: join(gRoot, "sublink") })), "Grep and Glob aren't walked for links: their reach is checked where a link leads, and they don't follow one out");
+      const eacces: Fs = { ...REAL_FS, lstat: (q) => { if (q === join(gRoot, "sub")) throw Object.assign(new Error("denied"), { code: "EACCES" }); return REAL_FS.lstat(q); } };
+      await ok(() => decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).deny && decide(call("Read", { file_path: join(gRoot, "sub", "x.ts") }), worker, eacces).why.includes("can't check for links"), "an lstat error but \"not there\" denies the call");
       rmSync(join(gRoot, ".github"), { recursive: true });
       symlinkSync(join(gRoot, "docs"), join(gRoot, ".github"));
       await ok(() => denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "a Write to a refused name that is a link elsewhere is denied (as written)");

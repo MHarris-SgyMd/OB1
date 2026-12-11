@@ -9,6 +9,8 @@
  *   - each tool's inputs as Claude Code 2.1.319 names them, and no other (INPUTS);
  *   - paths inside the session's root (the worker's clone, the review's checkout) or its temp directory, after
  *     resolving every symlink, and no Edit or Write into a refused path (refusedPart);
+ *   - for Read, Edit and Write, no path through a symlink inside the root, any part from the root down, wherever it
+ *     leads: a link swapped after the check could redirect the call (linkProblem; SMD-5019);
  *   - in Bash, one plain command of a listed shape (shapeVerdict): `cd` into the root or temp directory, a local git
  *     subcommand (GIT_LOCAL; `git bundle create` writing into the temp directory alone), `bun` running a file of the
  *     root, `bun test`, `bun run <script>`, or `bunx tsc`. No shell syntax at all (words), and no
@@ -219,6 +221,41 @@ export function words(command: string): string[] | { refused: string } {
   return out.length === 0 ? { refused: "an empty command" } : out;
 }
 
+/**
+ * For the Read, Edit and Write tools: the reason a path fails for passing through a link inside the root, or null
+ * (SMD-5019). Each part of the path as written, from the root down, is read with lstat; one that is a symlink fails
+ * the call, whether it leads out of the root or stays inside, and so does an lstat error but "not there", which ends
+ * the walk (no part below a missing one exists). The guard checks a path before the tool opens it, outside the
+ * sandbox, so a link the worker swaps between the two could redirect the call after the check; a link refused outright
+ * can't. A path not plain, the root itself, and a path that really lands outside the root are left to pathProblem; one
+ * written another way that really lands inside it (another case, a link outside leading in) fails, since its parts
+ * can't be walked from the root. What this can't close is a swap between a real directory and a link at one name:
+ * the guard sees whichever is there when it looks.
+ */
+export function linkProblem(given: unknown, root: string, fs: Fs): string | null {
+  const plain = typeof given === "string" ? plainPath(given) : null;
+  if (plain === null || plain === root) return null;
+  if (!plain.startsWith(`${root}/`)) {
+    // Written another way (another case, a link outside leading in), a path into the root would skip the walk.
+    const real = realOf(plain, fs);
+    return real !== null && within(real, root) ? `a path into the clone not written from its root (${shownText(plain)}), whose parts the guard can't check for links` : null;
+  }
+  let at = root;
+  for (const part of plain.slice(root.length + 1).split("/")) {
+    at = `${at}/${part}`;
+    let st: unknown;
+    try {
+      st = fs.lstat(at);
+    } catch (e) {
+      if (errnoOf(e) === "ENOENT") return null;
+      return `a path the guard can't check for links (${shownText(given as string)}: ${shownText(errnoOf(e) ?? "an error")} at ${shownText(at.slice(root.length + 1))})`;
+    }
+    if (!isObject(st) || typeof st.isSymbolicLink !== "function") return `a path the guard can't check for links (${shownText(given as string)})`;
+    if (st.isSymbolicLink()) return `a path through a link inside the clone (${shownText(at.slice(root.length + 1))}), which a swap could redirect after the check`;
+  }
+  return null;
+}
+
 /** Where a session may reach at all: its root or its temp directory. */
 const reachable = (real: string, cfg: GuardConfig): boolean => within(real, cfg.root) || within(real, cfg.tmp);
 
@@ -337,12 +374,12 @@ export function decide(raw: unknown, cfg: GuardConfig, fs: Fs = REAL_FS): Decisi
   if (cwd === null || !reachable(cwd, cfg)) return no("the session's working directory isn't inside its root or temp directory");
   switch (tool) {
     case "Read": {
-      const problem = pathProblem(input.file_path, cwd, "read", cfg, fs, false);
+      const problem = linkProblem(input.file_path, cfg.root, fs) ?? pathProblem(input.file_path, cwd, "read", cfg, fs, false);
       return problem ? no(`Read of ${problem}`) : pass("Read within the session's reach");
     }
     case "Edit":
     case "Write": {
-      const problem = pathProblem(input.file_path, cwd, "write", cfg, fs, false);
+      const problem = linkProblem(input.file_path, cfg.root, fs) ?? pathProblem(input.file_path, cwd, "write", cfg, fs, false);
       return problem ? no(`${tool} of ${problem}`) : pass(`${tool} within the session's reach`);
     }
     case "Grep":
