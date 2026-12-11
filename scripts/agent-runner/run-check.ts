@@ -27,7 +27,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
-import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, UNKNOWN_DIR, type SuitesRequest, answerCode, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
@@ -1633,6 +1633,9 @@ export async function selfCheck(): Promise<number> {
         writeFileSync(outsideLocked, "keep\n");
         mkdirSync(join(symlinked, "suites", "locked"), { recursive: true });
         symlinkSync(outsideLocked, join(symlinked, "suites", "locked", "link"));
+        // The link locked itself (`chflags -h`), so the pass that clears locks selects it: cleared without `-h`, the
+        // flag would be the outside file's.
+        Bun.spawnSync(["/usr/bin/chflags", "-h", "uchg", join(symlinked, "suites", "locked", "link")]);
         Bun.spawnSync(["/usr/bin/chflags", "uchg", outsideLocked, join(symlinked, "suites", "locked")]);
         const symNote = removeWorkTrees(symlinked, CLEANUP_MS);
         const outsideStillLocked = (Bun.spawnSync(["/bin/ls", "-lO", outsideLocked]).stdout.toString()).includes("uchg");
@@ -1658,6 +1661,35 @@ export async function selfCheck(): Promise<number> {
         try { cleanup(acled, CLEANUP_MS); } catch { blocked = true; }
         const aclNote = removeWorkTrees(acled, CLEANUP_MS);
         ok(acl === 0 && blocked && aclNote === null && !existsSync(join(acled, "suites")), `a file whose ACL denies its delete blocks rm, and the fallback removes the ACL (${aclNote ?? "deleted"})`);
+      }
+    });
+
+    await section("fallbackSelections: each pass selects only the entries that need it (SMD-4998)", () => {
+      // What each pass acts on, printed instead: a pass over every entry starts a process in every directory.
+      const t = join(fixture, `sel-${seq++}`);
+      for (const d of ["plain", "locked", "appended", "shut", "readonly"]) mkdirSync(join(t, d), { recursive: true });
+      for (const f of ["plainf", "lockedf", "aclf"]) writeFileSync(join(t, f), "x\n");
+      const mac = process.platform === "darwin";
+      if (mac) {
+        Bun.spawnSync(["/usr/bin/chflags", "uchg", join(t, "locked"), join(t, "lockedf")]);
+        Bun.spawnSync(["/usr/bin/chflags", "uappnd", join(t, "appended")]);
+        Bun.spawnSync(["/bin/chmod", "+a", "everyone deny delete", join(t, "aclf")]);
+      }
+      chmodSync(join(t, "shut"), 0o000);
+      chmodSync(join(t, "readonly"), 0o500);
+      const sel = fallbackSelections(t);
+      const picked = (args: string[]): string => Bun.spawnSync([...args, "-print"], { stderr: "ignore" }).stdout.toString().split("\n").filter(Boolean).map((l) => l.slice(t.length + 1)).sort().join(",");
+      const opened = picked(sel.opened);
+      const [unflagged, unacled] = mac ? [picked(sel.unflagged), picked(sel.unacled)] : ["", ""];
+      if (mac) Bun.spawnSync(["/usr/bin/chflags", "nouchg,nouappnd", join(t, "locked"), join(t, "lockedf"), join(t, "appended")]);
+      if (mac) Bun.spawnSync(["/bin/chmod", "-N", join(t, "aclf")]);
+      chmodSync(join(t, "shut"), 0o700);
+      chmodSync(join(t, "readonly"), 0o700);
+      rmSync(t, { recursive: true, force: true });
+      ok(opened === "readonly,shut", `access given back only to the directories lacking it (${opened})`);
+      if (mac) {
+        ok(unflagged === "appended,locked,lockedf", `flags cleared only where set (${unflagged})`);
+        ok(unacled === "aclf", `ACLs removed only where there is one (${unacled})`);
       }
     });
 

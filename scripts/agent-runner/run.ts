@@ -491,6 +491,22 @@ export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
   if (left !== null) throw new Error(`the delete ${left}`);
 }
 
+/**
+ * The entries of `p` each pass of the cleanup's fallback acts on, as `find`'s arguments: only those that need it, so a
+ * pass starts a process for those alone. Run in every directory holding an entry, as `-execdir` must, a round took
+ * about 260 s over 20,000 directories; selected, about 3 s (measured, SMD-4998). Locks and ACLs only on directories and
+ * entries with one link, so a file with a second link (perhaps outside) is left as it is; access given back to
+ * directories alone.
+ */
+export function fallbackSelections(p: string): { unflagged: string[]; unacled: string[]; opened: string[] } {
+  const single = ["(", "-type", "d", "-o", "-links", "1", ")"];
+  return {
+    unflagged: ["/usr/bin/find", p, ...single, "-flags", "+uchg,uappnd"],
+    unacled: ["/usr/bin/find", p, ...single, "-acl"],
+    opened: ["/usr/bin/find", p, "-type", "d", "!", "-perm", "-700"],
+  };
+}
+
 /** At most this many rounds of giving access back, each reaching one level further into nested locks (SMD-4998). */
 export const CLEANUP_ROUNDS = 8;
 
@@ -518,11 +534,11 @@ export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): st
     for (let round = 0; round < CLEANUP_ROUNDS && Date.now() < end; round++) {
       for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) {
         if (!existsSync(p)) continue;
-        const single = ["(", "-type", "d", "-o", "-links", "1", ")"];
+        const sel = fallbackSelections(p);
         // Flags and `chmod -N` are macOS's: on Linux, where only the self-check runs this, access is given back alone.
-        const unflagged = ["/usr/bin/find", p, ...single, "-execdir", "/usr/bin/chflags", ...h, "nouchg,nouappnd", "{}", "+"];
-        const unacled = ["/usr/bin/find", p, ...single, "-execdir", "/bin/chmod", ...h, "-N", "--", "{}", "+"];
-        const opened = ["/usr/bin/find", p, "-type", "d", "-execdir", "/bin/chmod", ...h, "u+rwx", "--", "{}", ";"];
+        const unflagged = [...sel.unflagged, "-execdir", "/usr/bin/chflags", ...h, "nouchg,nouappnd", "{}", "+"];
+        const unacled = [...sel.unacled, "-execdir", "/bin/chmod", ...h, "-N", "--", "{}", "+"];
+        const opened = [...sel.opened, "-execdir", "/bin/chmod", ...h, "u+rwx", "--", "{}", ";"];
         for (const cmd of process.platform === "darwin" ? [unflagged, unacled, opened] : [opened]) bounded(cmd, rest());
       }
       try {
