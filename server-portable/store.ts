@@ -542,8 +542,13 @@ export const TEXT_PAGE = 1000;
  * `truncated` is whether more searches matched the window than were returned —
  * a log-sourced replay is bounded (two search calls per row), so the whole log
  * is never streamed; a window is the unit.
+ *
+ * `keys` says whose searches the page holds (SMD-5056): `every` key's for a key
+ * the registry classifies `operator`, by its agent id, or only the caller's
+ * `own` (the rows logged under its agent id) for any other. A brain before
+ * SMD-5056 sends no `keys`, and its page holds every key's.
  */
-export type LoggedSearchPage = { searches: LoggedSearchRow[]; truncated: boolean };
+export type LoggedSearchPage = { searches: LoggedSearchRow[]; truncated: boolean; keys: "every" | "own" };
 
 /**
  * One background-work pool's state (SMD-2131) — the counts the workers compute over
@@ -3033,8 +3038,11 @@ export interface ThoughtStore {
    * log-sourced cross-brain replay (SMD-2245). `since` bounds the window; `limit`
    * caps it (one extra row is read to set `truncated`). Empty when the log is off
    * or the window holds none. Telemetry only — no thought content, no keys.
+   * `caller` is the asking key's agent id: a key the registry classifies
+   * `operator` by it reads every key's searches, any other only those logged
+   * under it, and null reads none (SMD-5056).
    */
-  listLoggedSearches(opts: { since: string | null; limit: number }): Promise<LoggedSearchPage>;
+  listLoggedSearches(opts: { since: string | null; limit: number; caller: string | null }): Promise<LoggedSearchPage>;
 
   /**
    * The background-work pools' state (SMD-2131), one row per `work_type` over

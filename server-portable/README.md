@@ -996,6 +996,10 @@ discovers through `tools/list` (a capture-only key sees none of them):
   `REFUSED_CURSOR` (an empty one too). The reply's `cursor` is null when no more follow.
 - **`list_logged_searches`** (SMD-2245) — the `query_log` search rows (query, arm,
   arguments), most recent first and `since`-windowed, for a log-sourced replay.
+  The key's agent id decides whose rows (SMD-5056): a key the registry
+  classifies `operator` lists every key's, any other only those logged under its
+  own, and the page's `keys` (`every` or `own`) says which. With the registry
+  unable to give the agent id, the read is refused `LOGGED_SEARCHES_UNATTRIBUTED`.
 - **`worker_status`** (SMD-2131) — the background-work queues over
   `thought_work_claims`, one row per `work_type`: pending / claimed (in flight,
   INCLUDING stale) / succeeded / failed, how many thoughts are unpooled, the corpus
@@ -1487,11 +1491,25 @@ calls does.
 | `CLAIM_CAP_UNATTRIBUTED` | 503 | `set_work_claim_cap` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `PRIORITY_UNATTRIBUTED`, for the cap setter (SMD-3606 PR 1b). |
 | `RELEASE_HOLDER_UNATTRIBUTED` | 503 | `release_holder_claims` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for the holder-release (SMD-3606 PR 3). |
 | `LISTEN_ORDER_UNATTRIBUTED` | 503 | `end_listen_streams` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). As `CLAIM_CAP_UNATTRIBUTED`, for an order that ends one caller's listen streams (SMD-4493 PR 3a). |
+| `LOGGED_SEARCHES_UNATTRIBUTED` | 503 | `list_logged_searches` could not get the key's agent id, which tells an operator's key (every key's searches) from any other (its own): `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts) (SMD-5056). |
 | `LISTEN_ORDER_TOO_SOON` | 409 | `end_listen_streams`: the name's latest order is younger than the least time between two orders on one name, 20 minutes. `orderId` is that order and `orderedAt` when it was made, `leastSeconds` the least time, and `againAt` when the next may be made. Not retryable as it stands: wait until then (SMD-4493 PR 3a). |
 | `SUBJECT_REPO_UNATTRIBUTED` | 503 | `set_subject_repo` could not get the key's agent id to tell whether it is an operator: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong or refusing (`registry_misconfigured`, `registry_refused`: not retryable until an operator acts). |
 | `SUBJECT_REPO_TOO_MANY_KEYS` | 409 | `set_subject_repo`'s mapping would move more keys than one mapping takes: `keys`, `targets` (null where the keys alone passed the cap) and `max`. Nothing is set; batching is SMD-4559. |
 | `REFUSED_SUBJECT_REPO_INPUT` | 400 | `set_subject_repo`: `problem` `remap_needs_repo`, a remap with no repository to move the keys to. |
 | `CLAIM_UNATTRIBUTED` | 503 | The registry cannot give the caller's agent id: `cause` `registry_away` (retryable, with Retry-After) or the registry set up wrong (no Retry-After: an operator acts). `forced: false`: a renew or release of the caller's own claim, made under that id, with that claim's token (checked against its hash), the claim unreleased; or a `claim_work` with that token on exactly that claim's work while it is unreleased, live or lapsed, which 115 would otherwise read as another's: refused WORK_CLAIMED while live, taken over once lapsed (SMD-3705). On a renew and on that `claim_work`, `lapsedAt` when the claim's lease had run out (a release carries none): another claim may cover its work by now, so list the ticket's claims before carrying on. `forced: true`: a forced release, or `set_claim_waiting`'s `parked` or `lifted`, each of which needs the id to classify an operator. A `parked` or `lifted` from a key the registry does not classify operator is `REFUSED_NOT_OPERATOR` (403), as the operator-only tools below answer it. On `set_claim_waiting`'s `work` or `maintainer`, `forced: false` as on a renewal: the token is the claim's, so keep it. |
+
+**Each case points at its handling** (SMD-5061). The claim rule's reference,
+`docs/work-claims.md`, has a section for each claim tool's code (check 62 fails
+one without). Over MCP, a claim tool's refusal ends by naming its code's
+section, as `(claim rules: docs/work-claims.md, "CLAIM_UNATTRIBUTED")`. A
+renewal that revived a lapsed claim, a claim or renewal on a closed ticket, and
+`already_released` name their sections the same way. A reply's pointers come
+together at its end, after all its words: a renewal both lapsed and on a closed
+ticket names two. The reply's own words stay as they were, so a reader of the
+reply's start reads it as before; the session hook's markers don't count a
+trailing pointer toward their cut (1.13.8). Check 62 needs a heading for every
+section a pointer names. Over REST the code is the key, since the sections are
+named by it.
 
 A whole ticket and any of its pieces are the same work; two different pieces are not.
 Each call is one statement, so its own READ COMMITTED transaction holding one ticket's
