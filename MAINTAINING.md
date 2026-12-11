@@ -296,10 +296,10 @@ fail (SMD-4712). So:
 - **Run `./db/ci-parity.sh` locally** to reproduce or debug a CI failure,
   where a failing row can be rerun without a CI round trip, or before review
   instead of a draft pull request, when you would rather not open one yet.
-- **Before a local run,** read the load (`uptime`) and look for another
-  session's run with `pgrep -fl ci-parity.sh`: a run shows as many processes,
-  so any line at all means one is going. Wait until the load is low and no
-  other run is going.
+- **Before a local run,** read the load (`uptime`) and wait until it is low:
+  another session's ci-parity run no longer needs looking for, since a second
+  run waits for the first by itself (below), but other load still slows the
+  timing rows.
 
 **One run at a time on a machine (SMD-4712).** A run takes a host-wide lock,
 `~/.cache/ob1-ci-parity/lock`, before it starts anything, and gives it back
@@ -308,10 +308,13 @@ it waits on (its pid, worktree and start), and says so again once a minute;
 waiting counts toward no row's limit, and a Ctrl-C while waiting leaves no
 lock behind. A holder killed with `kill -9` leaves no lock either (it is the
 kernel's), but its run goes on: the next run waits for that run to end, then
-says it took the lock over. A TERM, INT, QUIT or HUP sent to the holder alone
-is passed on to its run's main process, which stops as a Ctrl-C stops it.
-`OB1_PARITY_LOCK=off` runs at once, as before, and its summary says it ran
-unlocked. The summary gives the load average at the start and the end: quote
+says it took the lock over (bar an instant at the run's start, before the
+holder has written its run's pid). A TERM, INT, QUIT or HUP sent to the
+holder alone is passed on as a TERM to its run's main process, which stops
+its lanes as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
+and its summary says it ran unlocked. A lane run by hand
+(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest` or `--live`)
+takes no lock: run one on a quiet machine. The summary gives the load average at the start and the end: quote
 it in a flake report.
 Overlapping runs had pushed the load past 25 on 18 cores, and every such run
 failed a timing row that then passed alone.

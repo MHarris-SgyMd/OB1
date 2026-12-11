@@ -19,9 +19,10 @@
 # back when it ends, however it ends. A run that finds it held waits, naming
 # the run it waits on, and the waiting counts toward no row's limit; a Ctrl-C
 # while it waits leaves no lock behind. The shell holding the lock runs the
-# rest as its child: a TERM sent to it is passed on, and one killed with
-# kill -9 leaves its run going, which the next run waits for (parity-lock.sh's
-# header). OB1_PARITY_LOCK=off runs at once, as
+# rest as its child: a signal sent to it reaches the run's main as a TERM, and
+# one killed with kill -9 leaves its run going, which the next run waits for
+# (parity-lock.sh's header). A lane run by hand (--live, --pair,
+# --preflight-rest) takes no lock. OB1_PARITY_LOCK=off runs at once, as
 # before, and its summary says it ran unlocked. The summary prints the load
 # average at the start and the end, so a flake report carries the load it ran
 # under.

@@ -21,17 +21,20 @@
 # The command runs as a child of the shell that holds the lock, with fd 9
 # closed, so nothing it starts holds the lock: a process a suite leaves
 # running after the run would otherwise keep it, and every later run would
-# wait on a run that has ended. The holder waits on it, and passes a HUP, INT,
-# QUIT or TERM sent to the holder on to it, and to the run's main process when
-# that is another and has named itself (parity_lock_note_main): ci-parity.sh
-# run with no DATABASE_URL has with-postgres.sh as the command, which holds a
-# signal until its own command ends, so the signal must reach ci-parity.sh's
-# main beneath it. Passed on to nothing else: the command's other children
-# are the run's lanes, whose rows a signal of their own would orphan. A Ctrl-C
-# from a terminal reaches the whole group, so those two see it twice, which
-# their traps bear. The holder exits with the signal's status once the command
-# has ended, so the lock is given back after the command's own cleanup (its
-# lanes stopped, its containers removed). A background child of a script
+# wait on a run that has ended. The holder waits on it. A HUP, INT, QUIT or
+# TERM sent to the holder is passed on as one TERM, to the run's main process
+# once it has named itself (parity_lock_note_main), else to the command: a
+# TERM is the one signal both stop cleanly on, ci-parity.sh's main stopping its
+# lanes and with-postgres.sh removing its container, where a HUP ends main
+# with its lanes left running and kills with-postgres.sh outright. main, not
+# the command, because ci-parity.sh run with no DATABASE_URL has
+# with-postgres.sh as the command, which holds a TERM until its own command
+# ends; and nothing else, since the command's other children are the run's
+# lanes, whose rows a signal of their own would orphan. A Ctrl-C from a
+# terminal reaches the whole group too, so main may see it and the TERM both,
+# which its trap bears. The holder exits with the signal's status once the
+# command has ended, so the lock is given back after the command's own
+# cleanup (its lanes stopped, its containers removed). A background child of a script
 # ignores SIGINT and SIGQUIT, and could not trap them back, so the command
 # starts through perl, which restores them before it runs the command; its
 # stdin is /dev/null, as a background child's is.
@@ -117,16 +120,18 @@ parity_lock_note_main() {
   parity_lock_write "$(parity_lock_dir)/main" "$OB1_PARITY_LOCK_HELD" "$$" "$(parity_lock_started "$$")" || return 0
 }
 
-# parity_lock_relay SIG: pass SIG on to the command, and to the run's main
-# process when it named itself under this holder's token, is another, and
-# still has the start time it named (not a pid reused since).
+# parity_lock_relay: a signal to the holder, passed on as one TERM: to the
+# run's main process when it named itself under this holder's token and still
+# has the start time it named (not a pid reused since), else to the command.
 parity_lock_relay() {
   local tok pid start
   [ -n "${PARITY_LOCK_RUN:-}" ] || return 0
-  kill -s "$1" "$PARITY_LOCK_RUN" 2>/dev/null
-  { read -r tok && read -r pid && read -r start; } 2>/dev/null < "$(parity_lock_dir)/main" || return 0
-  [ "$tok" = "${PARITY_LOCK_TOKEN:-}" ] && [ "$pid" != "$PARITY_LOCK_RUN" ] && [ -n "$start" ] \
-    && [ "$(parity_lock_started "$pid")" = "$start" ] && kill -s "$1" "$pid" 2>/dev/null
+  if { read -r tok && read -r pid && read -r start; } 2>/dev/null < "$(parity_lock_dir)/main" \
+    && [ "$tok" = "${PARITY_LOCK_TOKEN:-}" ] && [ -n "$start" ] && [ "$(parity_lock_started "$pid")" = "$start" ]; then
+    kill -s TERM "$pid" 2>/dev/null
+  else
+    kill -s TERM "$PARITY_LOCK_RUN" 2>/dev/null
+  fi
   return 0
 }
 
@@ -144,23 +149,25 @@ parity_lock_release() {
   return 0
 }
 
-# parity_lock_signal SIG STATUS: a signal to the holder while it holds the
-# lock: passed on (parity_lock_relay), counted, and kept, so the holder exits
-# with STATUS once its command has ended.
+# parity_lock_signal STATUS: a signal to the holder while it holds the lock:
+# passed on (parity_lock_relay), counted, and kept, so the holder exits with
+# STATUS once its command has ended.
 parity_lock_signal() {
-  PARITY_LOCK_SIGNALLED=$2 PARITY_LOCK_SIG=$1 PARITY_LOCK_SIGNALS=$((PARITY_LOCK_SIGNALS + 1))
-  parity_lock_relay "$1"
+  PARITY_LOCK_SIGNALLED=$1 PARITY_LOCK_SIGNALS=$((PARITY_LOCK_SIGNALS + 1))
+  parity_lock_relay
 }
 
 # parity_locked CMD...: run the command CMD holding the lock, and return its
-# status, or exit with a signal's (parity_lock_signal). A run that finds the
+# status, or exit with a signal's (parity_lock_signal). Unlocked
+# (OB1_PARITY_LOCK=off) CMD takes the shell's place, as ci-parity.sh's exec of
+# with-postgres.sh did before the lock: a signal to the shell is CMD's. A run that finds the
 # lock held waits for it, saying whose it is, and again every
 # OB1_PARITY_LOCK_EVERY seconds and whenever another run takes it first.
 # Nothing is held while it waits, so a Ctrl-C then leaves no lock behind.
 parity_locked() {
-  local mode="${OB1_PARITY_LOCK:-on}" every="${OB1_PARITY_LOCK_EVERY:-60}" dir rc n holder said last='' next=0 t0=$SECONDS
+  local mode="${OB1_PARITY_LOCK:-on}" every="${OB1_PARITY_LOCK_EVERY:-60}" dir rc n holder gone said last='' next=0 t0=$SECONDS
   case "$mode" in
-    off) "$@"; return ;;
+    off) exec "$@" ;;
     on) ;;
     *) echo "OB1_PARITY_LOCK must be on or off, not '$mode'" >&2; return 2 ;;
   esac
@@ -181,6 +188,13 @@ parity_locked() {
     fi
     holder=$(sed -n 1p "$dir/holder" 2>/dev/null)
     said=$(parity_lock_said "$dir/holder")
+    # A holder file naming a pid that is gone, while the lock is held: the run
+    # that took the lock over waits for that holder's run, and has not named
+    # itself yet.
+    gone=$(sed -n 2p "$dir/holder" 2>/dev/null)
+    [ -z "$said" ] || [ -z "$gone" ] || kill -0 "$gone" 2>/dev/null \
+      || said="a run that took the lock over from one that ended without giving it back, and waits for that one's run to end: $said"
+
     if [ "$holder" != "$last" ] || [ "$next" -eq 0 ]; then
       echo "  … waiting for another ci-parity run to end: ${said:-one that has not named itself yet}. The lock is $dir/lock; OB1_PARITY_LOCK=off runs without waiting"
       last=$holder next=$((SECONDS + every))
@@ -209,12 +223,12 @@ parity_locked() {
   # Traps first, then the holder file, so no signal falls between them; one
   # that lands before the traps ends the shell, and the kernel releases the
   # lock with it.
-  PARITY_LOCK_SIGNALLED='' PARITY_LOCK_SIG='' PARITY_LOCK_SIGNALS=0 PARITY_LOCK_RUN=''
+  PARITY_LOCK_SIGNALLED='' PARITY_LOCK_SIGNALS=0 PARITY_LOCK_RUN=''
   trap parity_lock_release EXIT
-  trap 'parity_lock_signal HUP 129' HUP
-  trap 'parity_lock_signal INT 130' INT
-  trap 'parity_lock_signal QUIT 131' QUIT
-  trap 'parity_lock_signal TERM 143' TERM
+  trap 'parity_lock_signal 129' HUP
+  trap 'parity_lock_signal 130' INT
+  trap 'parity_lock_signal 131' QUIT
+  trap 'parity_lock_signal 143' TERM
   PARITY_LOCK_TOKEN=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   # Unwritten, the holder file would not hand the command its token, and the
   # run it starts (ci-parity.sh again) would wait on this holder for ever.
@@ -230,7 +244,7 @@ parity_locked() {
   perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or do { print STDERR "ci-parity.sh could not run $ARGV[0]: $!\n"; exit 127 }' -- "$@" 9>&- &
   PARITY_LOCK_RUN=$!
   # A signal that came after the check above and before the pid was known.
-  [ -z "$PARITY_LOCK_SIGNALLED" ] || parity_lock_relay "$PARITY_LOCK_SIG"
+  [ -z "$PARITY_LOCK_SIGNALLED" ] || parity_lock_relay
   # The command's pid and start time, so a run that takes the lock over from a
   # holder killed meanwhile waits for the command to end. Unwritten, that run
   # would not wait for it; the lock still holds while this holder lives.

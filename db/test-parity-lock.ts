@@ -50,13 +50,24 @@ const SCRATCH = mkdtempSync(join(tmpdir(), "test-parity-lock."));
 const LOCK_DIR = join(SCRATCH, "lock");
 // [3]'s stand-ins: one for with-postgres.sh, which ignores INT and TERM while
 // its command runs, and one for ci-parity.sh's main beneath it, which names
-// itself to the holder, marks a signal it gets, and waits for NAME.go.
+// itself to the holder, writes which signal it gets, and waits for NAME.go.
 writeFileSync(join(SCRATCH, "stand-in-with-postgres.sh"), `#!/bin/sh\ntrap ':' INT TERM\n"$@"\n`, { mode: 0o755 });
 writeFileSync(join(SCRATCH, "stand-in-main.sh"), [
   "#!/bin/bash",
   '. "$LIB"',
   "parity_lock_note_main",
-  `trap 'touch "$SCRATCH/$1.sig"; exit 0' INT TERM`,
+  `trap 'echo TERM > "$SCRATCH/$1.sig"; exit 0' TERM`,
+  `trap 'echo INT > "$SCRATCH/$1.sig"; exit 0' INT`,
+  'touch "$SCRATCH/$1.ran"',
+  'n=0; while [ ! -e "$SCRATCH/$1.go" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done',
+  "",
+].join("\n"), { mode: 0o755 });
+// And one for a row a run has in hand, which a terminal's Ctrl-C must reach
+// itself: a command started in the background would leave it ignoring SIGINT,
+// past any trap, unless its start restores SIGINT.
+writeFileSync(join(SCRATCH, "stand-in-row.sh"), [
+  "#!/bin/sh",
+  `trap 'touch "$SCRATCH/$1.int"; exit 0' INT`,
   'touch "$SCRATCH/$1.ran"',
   'n=0; while [ ! -e "$SCRATCH/$1.go" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done',
   "",
@@ -164,8 +175,12 @@ try {
     assert(await until(() => read(c.out).includes("whose run still goes")), "the next run takes the lock but waits while the killed holder's command runs");
     assert(read(c.out).includes(`(its run pid ${runA})`), "it names that command's pid");
     assert(!ran("c2"), "and has not run its own command meanwhile");
+    const w = bash(`parity_locked true`);
+    assert(await until(() => read(w.out).includes("took the lock over from one that ended without giving it back")),
+      "a run waiting meanwhile says the lock's holder took it over and waits for the killed holder's run, not that the killed holder holds it");
     await go("a2");
     const ec = await ended(c);
+    await ended(w);
     assert(ec?.code === 0 && ran("c2"), `once that command ends, the next run runs its own (${JSON.stringify(ec)})`);
     assert(read(c.out).includes(TOOK_OVER) && read(c.out).includes(`pid ${pidA} `), "it says it took the lock over from the killed holder, by its pid");
     assert(holderFile() === "", "and gives the lock back at its end");
@@ -213,6 +228,15 @@ try {
     assert(ee?.code === 0 && !read(e.out).includes(WAITING) && !read(e.out).includes(TOOK_OVER),
       "it gave the lock back: the next run takes it at once, taking nothing over");
 
+    // A Ctrl-C reaches a row the command has in hand, beneath the stand-in for
+    // with-postgres.sh, which holds it.
+    const k = bash(`parity_locked "$SCRATCH/stand-in-with-postgres.sh" "$SCRATCH/stand-in-row.sh" k3`);
+    assert(await until(() => ran("k3") && holderWhole()), "a holder runs a row beneath a stand-in for with-postgres.sh");
+    process.kill(-k.child.pid!, "SIGINT");
+    const ek = await ended(k);
+    assert(existsSync(join(SCRATCH, "k3.int")), "a Ctrl-C reaches the row itself: the command's start restored SIGINT");
+    assert(ek?.code === 130, `the holder ends with 130 (${JSON.stringify(ek)})`);
+
     // A TERM to the holder alone, as `kill <pid>` sends it: passed on to the
     // command, which cleans up and ends; then the holder ends, giving the lock back.
     const f = bash(`parity_locked sh -c 'trap "touch \\"$SCRATCH/f3.term\\"; exit 0" TERM; touch "$SCRATCH/f3.ran"; ${waitFor("f3")}'`);
@@ -224,14 +248,16 @@ try {
     assert(holderFile() === "", "and gives the lock back");
 
     // As ci-parity.sh run with no DATABASE_URL: the command is a stand-in for
-    // with-postgres.sh, which holds a signal until its own command ends, and
-    // beneath it the run's main process, which names itself.
-    for (const [sig, code, name] of [["SIGTERM", 143, "g3"], ["SIGINT", 130, "h3"]] as const) {
+    // with-postgres.sh, which holds INT and TERM until its own command ends and
+    // dies of a HUP or QUIT, and beneath it the run's main process, which
+    // names itself. Each signal reaches main as a TERM, and the stand-in
+    // outlives main, so none is passed to it.
+    for (const [sig, code, name] of [["SIGTERM", 143, "g3"], ["SIGINT", 130, "h3"], ["SIGHUP", 129, "i3"], ["SIGQUIT", 131, "j3"]] as const) {
       const g = bash(`parity_locked "$SCRATCH/stand-in-with-postgres.sh" "$SCRATCH/stand-in-main.sh" ${name}`);
       assert(await until(() => ran(name) && holderWhole() && existsSync(join(LOCK_DIR, "main"))), `a holder runs a stand-in for with-postgres.sh, and the main process beneath it names itself (${sig})`);
       process.kill(g.child.pid!, sig);
       const eg = await ended(g);
-      assert(existsSync(join(SCRATCH, `${name}.sig`)), `a ${sig} to the holder alone reaches the run's main process through it`);
+      assert(read(join(SCRATCH, `${name}.sig`)) === "TERM\n", `a ${sig} to the holder alone reaches the run's main process through it, as a TERM (${JSON.stringify(read(join(SCRATCH, `${name}.sig`)))})`);
       assert(eg?.code === code, `the holder ends with ${code} once the command has (${JSON.stringify(eg)})`);
       assert(holderFile() === "" && !existsSync(join(LOCK_DIR, "main")), "and gives the lock back, its main file gone");
     }
@@ -259,6 +285,13 @@ try {
     const eb = await ended(b);
     assert(eb?.code === 0 && ran("b5"), "a run with OB1_PARITY_LOCK=off runs while the lock is held");
     assert(!read(b.out).includes(WAITING), "it does not wait");
+    // Unlocked, the command takes the shell's place, as ci-parity.sh's exec of
+    // with-postgres.sh did: a TERM to the shell is the command's.
+    const u = bash(`parity_locked sh -c 'trap "touch \\"$SCRATCH/u5.term\\"; exit 0" TERM; touch "$SCRATCH/u5.ran"; ${waitFor("u5")}'`, { OB1_PARITY_LOCK: "off" });
+    assert(await until(() => ran("u5")), "an unlocked run's command runs");
+    process.kill(u.child.pid!, "SIGTERM");
+    await ended(u);
+    assert(existsSync(join(SCRATCH, "u5.term")), "a TERM to the unlocked run's shell reaches its command, which took the shell's place");
     const c = bash(`parity_locked sh -c 'touch "$SCRATCH/c5.ran"'`, { OB1_PARITY_LOCK: "maybe" });
     const ec = await ended(c);
     assert(ec?.code === 2 && !ran("c5") && read(c.out).includes("OB1_PARITY_LOCK must be on or off, not 'maybe'"), "OB1_PARITY_LOCK other than on or off is refused, exit 2, nothing run");
