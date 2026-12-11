@@ -1291,8 +1291,8 @@ jobs:
       # lane's verdict is that status, not bash's wait's: that wait once lost a
       # finished lane's status and failed a run whose rows had all passed.
       # SMD-4774: a stop landing in a lane's container removal leaves no
-      # container, with-postgres.sh run beside a stand-in for podman. bash
-      # and perl, no database, no container.
+      # container, held with the real with-postgres.sh beside a stand-in
+      # for podman. bash and perl, no database, no container.
       - name: ci-parity's lane statuses (no database)
         working-directory: db
         run: bun test-parity-lanes.ts

@@ -132,11 +132,11 @@ STARTED=0
 # status says: a client killed mid-removal exits 128 plus the signal on
 # podman's remote client and docker, but 1 on podman's local runtime, the
 # status a runtime may also give for a container not there; and asking the
-# runtime in between was one more client a signal could end, its answer then
-# as unreadable (SMD-4774 review passes 1 to 3). A retry costs little: podman's
-# `rm -f` of a container not there succeeds at once. A Ctrl-C's INT and
-# stop_lanes' one TERM can each end one try, and each try is a new process,
-# so the third outlives both.
+# runtime in between was one more client a signal could end, and an ended
+# one's answer was no easier to read (SMD-4774 review passes 1 to 3). A retry
+# costs little: podman's `rm -f` of a container not there succeeds at once.
+# A Ctrl-C's INT and stop_lanes' one TERM can each end one try, and each try
+# is a new process, so the third outlives both.
 discard() {
   for _ in 1 2 3; do
     "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 && return 0

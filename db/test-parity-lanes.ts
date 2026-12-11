@@ -354,7 +354,7 @@ try {
   // podman's remote client is a Go program, which takes a TERM its default way
   // even when started with TERM ignored, as with-postgres.sh's cleanup starts
   // it; a bash keeps the ignore, so the stand-in starts again through perl,
-  // which restores the default, as parity-lock.sh's does for INT.
+  // which restores the default, as parity-lock.sh's perl does for INT.
   const WITH_PG = join(HERE, "with-postgres.sh");
   mkdirSync(join(SCRATCH, "bin"));
   writeFileSync(join(SCRATCH, "bin", "podman"), [
@@ -385,7 +385,8 @@ try {
     `PATH="$SCRATCH/bin:$PATH" PG_LOG="$SCRATCH/pg-${name}" PG_RM=${rm} PG_EXEC=${exec} OB1_PG_PORT=15432; export PATH PG_LOG PG_RM PG_EXEC OB1_PG_PORT; mkdir -p "$PG_LOG";`;
   const tries = (name: string) => read(join(SCRATCH, `pg-${name}`, "rm.count")).trim();
   const removed = (name: string) => read(join(SCRATCH, `pg-${name}`, "removed")).split("\n").filter(Boolean);
-  // stop_lanes as main's Ctrl-C calls it, the lanes' directory kept so the case can read what the lane recorded.
+  // stop_lanes as main's Ctrl-C calls it, but drop_lanes a no-op: the lanes'
+  // directory is kept so the case can read what the lane recorded.
   const keepLanes = `drop_lanes() { :; };`;
 
   console.log("\n[10] stop_lanes during a lane's container removal (SMD-4774)");
