@@ -14,7 +14,8 @@
  *              own open runs reconciled (reconcile.ts), and a ticket an earlier run still holds after it refused. Then
  *              `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and review sessions
  *              on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
- *              It spends (about $13) and writes to stable and Linear. It pushes nothing and opens no PR without --publish.
+ *              It spends (up to the run's two ceilings, $13 by default) and writes to stable and Linear. It pushes
+ *              nothing and opens no PR without --publish.
  *   --publish  with --execute (cut 3b-2b-2): a run that passes the gate is published (live.ts, publish.ts): the reads
  *              before a publish, the confirming renewal, the push of the gated commit as the GitHub App and its draft
  *              PR, the claim then held at a week's lease. It needs the App named whole in the config, its bot user's id
@@ -953,7 +954,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         `  stable:   ${cfg.restUrl}`,
         // The spending limits a run and the day are held to, config.json's when it sets them (SMD-4963).
         `  limits:   ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"}`,
-        // A limit past ten times its default is used, and said here before a run is tried (gates.ts limitsWarnings).
+        // A limit at ten times its default or more is used, and said here before a run is tried
+        // (gates.ts limitsWarnings).
         ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),

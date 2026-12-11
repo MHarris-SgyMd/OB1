@@ -434,7 +434,8 @@ export async function selfCheck(): Promise<number> {
       for (const i of [0, 1, 2]) addRun(state, `r-${i}`, "2026-12-07T15:10:00.000Z", "gate", [worker(5)]);
       const full = checkGates({ runnerDir: runner, state, now: inside, limits: LIM });
       ok(!full.open && full.gate === "day" && full.why.includes("3 run(s)"), "a day at its cap refuses");
-      // The same day under a config's limits (SMD-4963): four runs a day admit a fourth; $14 a day doesn't fit $15 spent.
+      // The same day under a config's limits (SMD-4963): four runs a day admit a fourth; $27 a day doesn't fit $15
+      // spent and $13 of ceilings.
       const four = checkGates({ runnerDir: runner, state, now: inside, limits: { ...LIM, runsPerDay: 4 } });
       ok(four.open && four.use.runs.length === 3 && four.use.usd === 15, "four runs a day admit a fourth on the same records");
       const tight = checkGates({ runnerDir: runner, state, now: inside, limits: { ...LIM, runsPerDay: 4, usdPerDay: 27 } });
@@ -457,7 +458,8 @@ export async function selfCheck(): Promise<number> {
       const all = got({ workerUsd: 12.5, reviewUsd: 4, runsPerDay: 5, usdPerDay: 80 });
       ok(all !== null && all.workerUsd === 12.5 && all.reviewUsd === 4 && all.runsPerDay === 5 && all.usdPerDay === 80, "each key set");
       ok(got({ workerUsd: SESSION_MIN_USD, reviewUsd: SESSION_MIN_USD, usdPerDay: 2 * SESSION_MIN_USD, runsPerDay: 1 }) !== null, "each at its least passes: $1 ceilings, $2 a day, one run");
-      // Past ten times its default, a limit is taken and used, and warned of: never refused (the maintainer, 2026-12-11).
+      // At ten times its default or more, a limit is taken and used, and warned of: never refused (the maintainer,
+      // 2026-12-11).
       const atHigh = got({ ...LIMITS_HIGH });
       ok(atHigh !== null && limitsWarnings(atHigh).length === 4, "each at ten times its default exactly is taken, and warned of: one zero too many lands there");
       for (const [key, slip] of [["usdPerDay", 400], ["workerUsd", 100], ["reviewUsd", 30], ["runsPerDay", 30]] as const) {

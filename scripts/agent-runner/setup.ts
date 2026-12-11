@@ -117,7 +117,7 @@ export function verifyOne(dir: string, which: Which): { ok: boolean; detail: str
 /**
  * `verify`'s line for the config: whether it reads, and the spending limits a run and the day are held to (SMD-4963),
  * so a change to its `limits` shows before the next tick. A config that is missing or refused is ✗, with why. A limit
- * past ten times its default is a warning (gates.ts `limitsWarnings`), said but not a failure: the runner uses it.
+ * at ten times its default or more is a warning (gates.ts `limitsWarnings`): said, not a failure, since it is used.
  */
 export function configFinding(dir: string, home: string): { ok: boolean; text: string; warnings: string[] } {
   const path = join(dir, "config.json");
@@ -965,7 +965,7 @@ export function selfCheck(): number {
       write({ limits: { runsPerDay: 6, usdPerDay: 80 } });
       const set = configFinding(dir, root);
       ok(set.ok && set.text.includes("6 run(s) and $80 a day") && set.text.endsWith("(set in config.json)"), "limits set: ✓, the new ones, said as the config's");
-      ok(set.warnings.length === 0 && plain.warnings.length === 0, "limits within ten times their defaults: no warning");
+      ok(set.warnings.length === 0 && plain.warnings.length === 0, "limits under ten times their defaults: no warning");
       write({ limits: { runsPerDay: 29 } });
       ok(configFinding(dir, root).warnings.length === 0, "a limit under ten times its default: no warning");
       write({ limits: { runsPerDay: 40 } });

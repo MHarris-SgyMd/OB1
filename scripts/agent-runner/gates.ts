@@ -324,8 +324,8 @@ const recordCeilings = (r: RunRecord): Ceilings | null => {
  * unvouched role spent unless it overshot, which a reported cost shows and counts whole. A session killed after it
  * overshot, before its end was recorded, counts at the ceiling: short by that one overshoot (review passes 1 to 4).
  * The ceiling is the one the run ran under, as its record keeps it (SMD-4963), so limits changed since count it by its
- * own sessions' budgets. A record from before it kept them ran under the defaults (UNRECORDED_CEILINGS), and one whose
- * ceilings aren't amounts a config could give is read the same way.
+ * own sessions' budgets. A record written before records kept them ran under the defaults (UNRECORDED_CEILINGS), and
+ * one whose ceilings aren't amounts a config could give is read the same way.
  */
 export function runSpend(r: RunRecord): number {
   const c = recordCeilings(r) ?? UNRECORDED_CEILINGS;
