@@ -735,7 +735,7 @@ else {
   assert(withProv.code === 0 && /provenance.*present/s.test(withProv.out), "…and reports it present once applied, the database healthy again");
   // …but 025 re-applied put 025's trace_provenance — the per-path recursive
   // walk 026 replaced — back over 026's, with no error. The same statement the
-  // vendored provenance-chains schema carries (SMD-1250). A warning naming 026.
+  // upstream provenance-chains schema carried (SMD-1250). A warning naming 026.
   assert(/provenance\s+trace_provenance and find_derivatives present, but trace_provenance's body is not 026's/.test(withProv.out) && /Apply db\/migrations\/026_trace_provenance_bounded\.sql\./.test(withProv.out),
          "…and, 025 re-applied over 026, says trace_provenance's body is not 026's, naming 026");
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("026") });

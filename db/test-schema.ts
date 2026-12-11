@@ -4816,7 +4816,7 @@ console.log("\n[39] Memory utilization over the query log: attribution, the cite
 console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supabase role present, and --grant's community group is what makes it usable (SMD-1796)");
 {
   // A second PGlite: the files add a trigger on `thoughts` (entity-extraction's
-  // queue) and columns to it (enhanced-thoughts, provenance-chains), and the
+  // queue) and columns to it (enhanced-thoughts), and the
   // sections above must not meet them. Fresh migrations, then every SQL file
   // under schemas/ in the order test-support's communitySchemaFiles gives —
   // the four with a prerequisite first, the rest alphabetical. Most of the
@@ -4827,7 +4827,7 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
   // nothing does now.
   const SCHEMAS = SCHEMAS_DIR;
   const schemaFiles = communitySchemaFiles();
-  assert(schemaFiles.length >= 11 && SCHEMA_FILES_FIRST.every((f) => schemaFiles.includes(f)), `${schemaFiles.length} SQL files under schemas/ (17 when written, 14 after SMD-1924 removed three, 13 after SMD-1812 moved wiki-pages into core as 064, 12 after SMD-2690 made agent-memory a plugin, 11 after it made smart-ingest one; the set otherwise grows), the four with prerequisites among them`);
+  assert(schemaFiles.length >= 10 && SCHEMA_FILES_FIRST.every((f) => schemaFiles.includes(f)), `${schemaFiles.length} SQL files under schemas/ (17 when written, 14 after SMD-1924 removed three, 13 after SMD-1812 moved wiki-pages into core as 064, 12 after SMD-2690 made agent-memory a plugin, 11 after it made smart-ingest one, 10 after SMD-2142 retired provenance-chains; the set otherwise grows), the four with prerequisites among them`);
 
   // The rule check-consistency holds these files to, from inside the
   // suite: none runs a Supabase-ism, comments excepted. And the strip's teeth,
