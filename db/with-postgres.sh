@@ -118,27 +118,31 @@ STOP_TIMEOUT=120
 CID=""
 STARTED=0
 # Remove a container and its anonymous volumes, by ID or by name; a failure
-# (already gone) is not an error anywhere this is called. A removal whose
-# client a signal killed (a status above 128) is tried again, up to three
-# tries: the shell ignores INT and TERM in cleanup, and podman, a Go program,
-# keeps an inherited ignore of INT but not of TERM, so a TERM sent to this
-# script's children, as ci-parity.sh's stop_lanes sends one to each lane's,
-# killed the `rm` mid-removal and left the container running, in 6 of 12
-# tries on the maintainer's Mac. A second `rm` by the same ID removed it every
-# time (SMD-4774). A sender TERMs a process once, and each try is a new one.
+# (already gone) is not an error anywhere this is called. A removal that
+# fails while the runtime still has the container is tried again, up to three
+# tries (SMD-4774). The shell ignores INT and TERM in cleanup, but its runtime
+# client need not: podman's remote client, a Go program, keeps an inherited
+# ignore of INT but not of TERM, and docker's keeps neither (SMD-4774 review
+# pass 1). So a TERM sent to this script's children, as ci-parity.sh's
+# stop_lanes sends one under each lane, killed the `rm` mid-removal and left
+# the container running, in 6 of 12 tries on the maintainer's Mac; a second
+# `rm` by the same ID removed it every time. The retry asks whether the
+# container is still there, not how the `rm` exited: podman's remote client
+# and docker exit 128 plus the signal, but podman's local runtime (Linux)
+# catches INT and TERM and exits 1, as for a container already gone. A sender
+# TERMs a process once, and each try and each question is a new one.
 discard() {
-  local status
   for _ in 1 2 3; do
-    status=0
-    "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 || status=$?
-    [ "$status" -gt 128 ] || return 0
+    "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 && return 0
+    "$RUNTIME" container inspect "$1" >/dev/null 2>&1 || return 0
   done
   return 0
 }
 cleanup() {
   # A Ctrl-C during the stop below must not abort the removal and the hint:
   # ignored, not reset — the default disposition would let a second Ctrl-C
-  # kill the runtime client and the shell with it, mid-stop.
+  # kill the shell mid-stop, and podman's client with it (docker's takes no
+  # inherited ignore, and dies of a Ctrl-C either way; discard tries again).
   trap '' INT TERM
   if [ -z "$CID" ]; then
     # No ID reached the shell. Under OB1_PG_KEEP the name may be another
