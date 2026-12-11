@@ -178,7 +178,7 @@ This classifier writes to `thought_edges`. If the OB1 maintainer decision flips 
 When the classifier decides that thought A `supersedes` thought B, there are two places that fact could live:
 
 1. **As an edge in `thought_edges`** — source of truth, carries evidence and temporal bounds.
-2. **As `public.thoughts.supersedes` on the newer thought** — denormalized pointer for fast lookup, added by core migration 025. Per that contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`).
+2. **As `public.thoughts.supersedes` on the newer thought** — denormalized pointer for fast lookup, added by core migration 025. Per that contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`). On Daemonic Brain the core sets that column itself: an edit's `supersedes` through `update_thought`, which refuses a pointer that would close a loop, and an accepted supersession proposal. This mirror writes it raw, over a PostgREST the stack does not run; whether it stays is SMD-2141's to decide.
 
 **Open question: should this classifier also update `public.thoughts.supersedes` when it inserts a supersedes edge?**
 

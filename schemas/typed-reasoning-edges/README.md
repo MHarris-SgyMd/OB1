@@ -101,7 +101,7 @@ Core migration 025 stores `supersedes` as a column on `public.thoughts` — i.e.
 The intended resolution:
 
 - **`thought_edges` is the source of truth** for reasoning relations **between** thoughts. It holds evidence (`confidence`, `support_count`, `metadata.rationale`), temporal bounds (`valid_from`, `valid_until`), and classifier version, and it supports all six relations uniformly.
-- **`thoughts.supersedes`** (from migration 025) is a **denormalized pointer** for fast "what's the newest version of this decision?" lookup without joining to `thought_edges`. Per 025's contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`).
+- **`thoughts.supersedes`** (from migration 025) is a **denormalized pointer** for fast "what's the newest version of this decision?" lookup without joining to `thought_edges`. Per 025's contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`). On Daemonic Brain the core sets that column itself: an edit's `supersedes` through `update_thought`, which refuses a pointer that would close a loop, and an accepted supersession proposal. This mirror writes it raw, over a PostgREST the stack does not run; whether it stays is SMD-2141's to decide.
 - Both should be **kept in sync by the classifier**. When the classifier inserts a `supersedes` edge `(from=newer, to=older)`, it also sets `thoughts.supersedes = older` on the **newer** thought (i.e. PATCHes the FROM-side row).
 
 Open question flagged for reviewers: **should the classifier actually do that mirroring, or only the edge?**
