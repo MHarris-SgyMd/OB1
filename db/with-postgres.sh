@@ -118,12 +118,43 @@ STOP_TIMEOUT=120
 CID=""
 STARTED=0
 # Remove a container and its anonymous volumes, by ID or by name; a failure
-# (already gone) is not an error anywhere this is called.
-discard() { "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 || true; }
+# (already gone) is not an error anywhere this is called. A removal that
+# fails is tried again, up to three tries, and a container still there after
+# the third is reported with the command that removes it (SMD-4774).
+#
+# The shell ignores INT and TERM in cleanup, but its runtime client need not:
+# podman's remote client, a Go program, keeps an inherited ignore of INT but
+# not of TERM; podman's local runtime (Linux) handles both itself; docker's
+# keeps neither. So a TERM sent to this script's children, as ci-parity.sh's
+# stop_lanes sends one under each lane, killed the `rm` mid-removal and left
+# the container running, in 6 of 12 tries on the maintainer's Mac; a second
+# `rm` by the same ID removed it every time. A try is retried whatever its
+# status says: a client killed mid-removal exits 128 plus the signal on
+# podman's remote client and docker, but on podman's local runtime 1 once its
+# handler is in place (143 in its first few tens of milliseconds), the status
+# podman's `rm` without -f also gives for a container not there; and asking
+# the runtime in between was one more client a signal could end, and an
+# ended one's answer was no easier to read (SMD-4774 review passes 1 to 3). A
+# retry costs little: podman's `rm -f` of a container not there succeeds at
+# once.
+# A Ctrl-C's INT and stop_lanes' one TERM can each end one try, and each try
+# is a new process, so the third outlives both.
+discard() {
+  for _ in 1 2 3; do
+    "$RUNTIME" rm -fv "$1" >/dev/null 2>&1 && return 0
+  done
+  if "$RUNTIME" container inspect "$1" >/dev/null 2>&1; then
+    echo "▸ the container $1 is still there after three tries to remove it; remove it with: $RUNTIME rm -fv $1" >&2 || true
+  fi
+  return 0
+}
 cleanup() {
   # A Ctrl-C during the stop below must not abort the removal and the hint:
   # ignored, not reset — the default disposition would let a second Ctrl-C
-  # kill the runtime client and the shell with it, mid-stop.
+  # kill the shell mid-stop, and podman's client with it. docker's takes no
+  # inherited ignore and dies of a Ctrl-C either way: discard tries its
+  # removal again, but the `stop` under OB1_PG_KEEP is not tried again, and
+  # docker's `rm -f` then kills Postgres without the stop's checkpoint.
   trap '' INT TERM
   if [ -z "$CID" ]; then
     # No ID reached the shell. Under OB1_PG_KEEP the name may be another
