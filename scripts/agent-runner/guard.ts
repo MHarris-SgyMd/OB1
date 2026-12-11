@@ -24,7 +24,7 @@
  *     --root <real path> --tmp <real path> --log <path>        # as profile.ts writes it into each session's settings
  */
 
-import { closeSync, constants, lstatSync, openSync, realpathSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readlinkSync, realpathSync, statSync, writeSync } from "node:fs";
 import { HIDDEN_TEXT } from "./select.ts";
 
 export type Role = "worker" | "review";
@@ -32,12 +32,16 @@ export type Role = "worker" | "review";
 export type GuardConfig = { role: Role; root: string; tmp: string; log: string };
 /** One decision: the call's id and tool when the call carried them, whether it is denied, and why. */
 export type Decision = { id: string | null; tool: string | null; deny: boolean; why: string };
-/** The file-system calls the guard makes, so the self-check can stand in for them. */
-export type Fs = { realpath: (p: string) => string; lstat: (p: string) => unknown; isDir: (p: string) => boolean };
+/**
+ * The file-system calls the guard makes, so the self-check can stand in for them. `readlink` is optional: a stand-in
+ * without it has no links to follow, and a link met through one is unresolved (`linkWalk`).
+ */
+export type Fs = { realpath: (p: string) => string; lstat: (p: string) => unknown; isDir: (p: string) => boolean; readlink?: (p: string) => string };
 
 export const REAL_FS: Fs = {
   realpath: (p) => realpathSync.native(p),
   lstat: (p) => lstatSync(p),
+  readlink: (p) => readlinkSync(p, "utf8"),
   isDir: (p) => {
     try {
       return statSync(p).isDirectory();
@@ -113,8 +117,11 @@ export function plainPath(p: unknown): string | null {
  * macOS's automounter mount points, as `/etc/auto_master` names them and where the Data volume holds them (SMD-5021).
  * Looking up a name under one makes automountd act: under `/net` (the `-hosts` map) it resolves the name as a host,
  * so a path such as `/net/<data>.example/x` would carry `<data>` out by DNS. The guard runs outside the sandbox, so it
- * never resolves a path under one: `realOf` gives null, and `pathProblem` names the reason. The runner's host keeps
- * `/net` out of the map as well (`setup.ts verify`), since Claude Code checks a file tool's path before any hook runs.
+ * never looks up a path under one, as written or through a link (`linkWalk`): `realOf` gives null, and `pathProblem`
+ * names the reason. The guard can't close the leak alone, for two reasons. Claude Code checks a file tool's path
+ * before any hook runs. And any sandboxed command the guard allows, such as a `bun` script that stats
+ * `/net/<data>.example`, makes automountd act, which runs outside the sandbox, so the sandbox's network deny doesn't
+ * apply to it. So the runner's host maps no `/net` (`setup.ts verify` checks the live mounts and the map file).
  */
 export const AUTOMOUNT_ROOTS = ["/net", "/home", "/Network", "/System/Volumes/Data/net", "/System/Volumes/Data/home", "/System/Volumes/Data/Network"] as const;
 
@@ -127,14 +134,72 @@ export function underAutomount(p: string): boolean {
   });
 }
 
+/** The most links `linkWalk` follows in one path, as Linux's MAXSYMLINKS; past it the path is unresolved. */
+export const MAX_LINKS = 40;
+
+/** Whether an `lstat` result is a symlink, read without trusting its shape (a stand-in may give a bare object). */
+function isLink(st: unknown): boolean {
+  if (!isObject(st) || typeof st.isSymbolicLink !== "function") return false;
+  return (st as { isSymbolicLink: () => unknown }).isSymbolicLink() === true;
+}
+
+/**
+ * The existing part of a plain path, walked part by part with `lstat`, each link's target followed in its place
+ * (SMD-5021). Each path is checked against `underAutomount` before it is looked up, so nothing under an automount
+ * point is ever asked of the file system, even through a chain of links: `realpath` would follow a link such as
+ * `<root>/l -> /net/<data>.example` and make automountd act. A target is read with `readlink`: absolute, from `/`;
+ * relative, from the link's real parent; its `.` and `..` parts are taken one by one, so `..` leaves a real directory.
+ * "clear" once a part doesn't exist (no part below it does) or the path ends; "automount" for a path, as written or
+ * through a link, under an automount point; "unresolved" for a part that can't be looked up, a link that can't be
+ * read (or a stand-in with no `readlink`), and more than `MAX_LINKS` links.
+ */
+export function linkWalk(p: string, fs: Fs = REAL_FS): "clear" | "automount" | "unresolved" {
+  const todo = p.split("/");
+  let at = "/";
+  let links = 0;
+  while (todo.length > 0) {
+    const part = todo.shift() as string;
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      at = at.slice(0, at.lastIndexOf("/")) || "/";
+      continue;
+    }
+    const next = at === "/" ? `/${part}` : `${at}/${part}`;
+    if (underAutomount(next)) return "automount";
+    let st: unknown;
+    try {
+      st = fs.lstat(next);
+    } catch (e) {
+      return errnoOf(e) === "ENOENT" ? "clear" : "unresolved";
+    }
+    if (!isLink(st)) {
+      at = next;
+      continue;
+    }
+    if (++links > MAX_LINKS || fs.readlink === undefined) return "unresolved";
+    let target: unknown;
+    try {
+      target = fs.readlink(next);
+    } catch {
+      return "unresolved";
+    }
+    if (typeof target !== "string" || target === "") return "unresolved";
+    if (target.startsWith("/")) at = "/";
+    todo.unshift(...target.split("/"));
+  }
+  return "clear";
+}
+
 /**
  * Where a plain path really is: the deepest part of it that exists, through every symlink, then the rest as written
- * (a part that doesn't exist holds no link). Null for a path that isn't plain, for a path under an automount point
- * (looked up, never: `underAutomount`), for a part that exists but can't be followed (a dangling link, or one the
- * guard can't read), and for a path none of which exists.
+ * (a part that doesn't exist holds no link). Null for a path that isn't plain, for a path under an automount point,
+ * as written or through a link (looked up, never: `linkWalk`), for a part that exists but can't be followed (a
+ * dangling link, or one the guard can't read), and for a path none of which exists. Once `linkWalk` finds the path
+ * clear, `realpath` gives the answer, which also takes each name's case from the disk. A link swapped between the walk
+ * and `realpath` is SMD-5019's race, which the guard can't close; the host's map (`setup.ts verify`) is the fix there.
  */
 export function realOf(p: string, fs: Fs = REAL_FS): string | null {
-  if (plainPath(p) === null || underAutomount(p)) return null;
+  if (plainPath(p) === null || underAutomount(p) || linkWalk(p, fs) !== "clear") return null;
   let head = p;
   let rest = "";
   for (;;) {
@@ -256,6 +321,7 @@ export function pathProblem(given: unknown, cwd: string, mode: "read" | "write",
   if (plain === null) return `a path that isn't plain (${shownText(given)}): no empty, . or .. part, and no character that doesn't show`;
   if (underAutomount(plain)) return `a path under an automount point (${shownText(given)}), which the guard never looks up: looking one up can reach the network`;
   const real = realOf(plain, fs);
+  if (real === null && linkWalk(plain, fs) === "automount") return `a path through a link to an automount point (${shownText(given)}), which the guard never looks up: looking one up can reach the network`;
   if (real === null) return `a path that can't be resolved (${shownText(given)}): a dangling link, or one the guard can't follow`;
   if (!reachable(real, cfg)) return `a path outside the session's root and temp directory (${shownText(given)}${real === plain ? "" : `, really ${shownText(real)}`})`;
   if (mode === "write") {

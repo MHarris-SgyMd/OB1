@@ -243,26 +243,52 @@ export function excludeMayReach(pattern: string, fence: keyof typeof COVERS): bo
 
 /** Where macOS keeps the automounter's master map. */
 export const AUTO_MASTER = "/etc/auto_master";
+/** The program that lists the live mounts, run with no shell and no argument. */
+export const MOUNT = "/sbin/mount";
+/** The remedy for a host map, wherever it is found. */
+const AUTOMOUNT_REMEDY = "comment its line out in /etc/auto_master (or remove it from the directory service's auto_master), then run `sudo automount -vc`";
 
 /**
- * The automounter's map, judged for the runner's host (SMD-5021). A `-hosts` map (macOS's default `/net` line) makes
- * automountd look up any name under its mount point as a host. Claude Code checks a file tool's path before any hook
- * runs, outside the sandbox, so a worker's Read of `/net/<data>.example/x` would carry `<data>` out by DNS whatever the
- * guard decides. The host keeps no such line: comment it out in /etc/auto_master, then `sudo automount -vc`. A line
- * mounting `/net` with another map is refused too, as is a map that couldn't be read. Pure: given the file's text, or
- * null when it couldn't be read.
+ * The automounter's map file, judged for the runner's host (SMD-5021). A `-hosts` map (macOS's default `/net` line)
+ * makes automountd look up any name under its mount point as a host. Claude Code checks a file tool's path before any
+ * hook runs, and any command the sandbox runs that stats such a path makes automountd act outside the sandbox, so a
+ * worker's `/net/<data>.example/x` would carry `<data>` out by DNS whatever the guard decides. The host keeps no such
+ * line: comment it out in /etc/auto_master, then `sudo automount -vc`. A line mounting `/net` (or its Data-volume
+ * form, with or without a trailing slash, in any case) with another map is refused too, as is a map that couldn't be
+ * read. A line ending in a backslash goes on in the next, as automount reads it. This reads the file alone: a map
+ * that `+auto_master` brings in from the directory service, and a change not yet applied, show only in the live
+ * mounts (`mountsFinding`). Pure: given the file's text, or null when it couldn't be read.
  */
 export function automountFinding(text: string | null): { ok: boolean; text: string } {
   if (text === null) return { ok: false, text: `automount: ${AUTO_MASTER} couldn't be read, so whether a host map (/net) is active is unknown (SMD-5021)` };
   const active = text
+    .replace(/\\\r?\n/g, " ")
     .split("\n")
     .map((l) => l.replace(/#.*$/, "").trim())
     .filter((l) => l !== "")
     .map((l) => l.split(/\s+/));
-  const hostLines = active.filter((f) => f[1] === "-hosts" || f[0]?.toLowerCase() === "/net");
-  if (hostLines.length === 0) return { ok: true, text: `automount: ${AUTO_MASTER} has no host map and doesn't mount /net, so no name a path holds is looked up as a host (SMD-5021)` };
+  const isNet = (point: string) => ["/net", "/system/volumes/data/net"].includes(point.replace(/\/+$/, "").toLowerCase());
+  const hostLines = active.filter((f) => f[1] === "-hosts" || isNet(f[0] ?? ""));
+  if (hostLines.length === 0) return { ok: true, text: `automount: ${AUTO_MASTER} has no host map and doesn't mount /net (SMD-5021)` };
   const lines = hostLines.map((f) => `${said(f[0] ?? "", 60)} ${said(f[1] ?? "", 30)}`).join(", ");
-  return { ok: false, text: `automount: ${AUTO_MASTER} maps ${lines}, so a worker's file tool could send a name out by DNS: comment the line out, then run \`sudo automount -vc\` (SMD-5021)` };
+  return { ok: false, text: `automount: ${AUTO_MASTER} maps ${lines}, so a worker's file tool or command could send a name out by DNS: ${AUTOMOUNT_REMEDY} (SMD-5021)` };
+}
+
+/**
+ * The live mounts, judged for the runner's host (SMD-5021): `/sbin/mount`'s output, where an automounted map shows as
+ * `map -hosts on /net (autofs, automounted, nobrowse)`. A mount of the `-hosts` map fails, naming its mount point: the
+ * map file can say otherwise when a change wasn't applied (`sudo automount -vc`), or when the directory service's
+ * `+auto_master` brings the map in. Pure: given the output, or null when the program couldn't be run.
+ */
+export function mountsFinding(text: string | null): { ok: boolean; text: string } {
+  if (text === null) return { ok: false, text: `automount: ${MOUNT} couldn't be run, so whether a host map is mounted is unknown (SMD-5021)` };
+  const points = text
+    .split("\n")
+    .map((l) => /^map\s+(\S+)\s+on\s+(.+?)\s+\([^()]*\)\s*$/.exec(l.trim()))
+    .filter((m): m is RegExpExecArray => m !== null && m[1] === "-hosts")
+    .map((m) => said(m[2] ?? "", 60));
+  if (points.length === 0) return { ok: true, text: `automount: ${MOUNT} shows no host map mounted (SMD-5021)` };
+  return { ok: false, text: `automount: ${MOUNT} shows the host map mounted on ${points.join(", ")}, so a worker's file tool or command could send a name out by DNS: ${AUTOMOUNT_REMEDY} (SMD-5021)` };
 }
 
 /**
@@ -1102,6 +1128,19 @@ export function selfCheck(): number {
       ok(!automountFinding("/Volumes/hosts -hosts\n").ok && !automountFinding("  /NET   auto_net\n").ok, "a -hosts map at another mount point, or /net mounted with another map, is ✗");
       ok(!automountFinding(null).ok && automountFinding(null).text.includes("couldn't be read"), "a map that couldn't be read is ✗, saying so");
       ok(automountFinding("/home auto_home # /net -hosts\n").ok, "a /net line after a # on another line's end is a comment");
+      ok(["/net/ auto_net\n", "/net// auto_net\n", "/System/Volumes/Data/net auto_net\n", "/system/volumes/data/NET/ auto_net\n"].every((t) => !automountFinding(t).ok), "/net with a trailing slash, and its Data-volume form in any case, mounted with another map, is ✗");
+      ok(!automountFinding("/Volumes/h \\\n\t-hosts -nobrowse\n").ok && automountFinding("/home auto_home \\\n\t-nobrowse,hidefromfinder\n").ok, "a line ending in a backslash goes on in the next: a -hosts map so split is ✗, an auto_home line so split is ✓");
+      ok(automountFinding("/netx auto_x\n").ok && automountFinding("/Volumes/net auto_x\n").ok, "a mount point that only starts like /net, or holds net deeper, is no /net line");
+    });
+
+    section("the live mounts: no host map mounted (mountsFinding, SMD-5021)", () => {
+      const thisMac = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\ndevfs on /dev (devfs, local, nobrowse)\n/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)\nmap auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)\n";
+      ok(mountsFinding(thisMac).ok, "the runner's host as measured, auto_home alone automounted, is ✓");
+      const hosts = mountsFinding(`${thisMac}map -hosts on /net (autofs, automounted, nobrowse)\n`);
+      ok(!hosts.ok && hosts.text.includes("mounted on /net") && hosts.text.includes("sudo automount -vc"), "a -hosts map mounted on /net is ✗, naming the mount point and the remedy");
+      ok(!mountsFinding("map -hosts on /Volumes/my hosts (autofs, nobrowse)\n").ok, "a -hosts map mounted elsewhere, at a point with a space, is ✗");
+      ok(mountsFinding("").ok, "no mount listed is ✓");
+      ok(!mountsFinding(null).ok && mountsFinding(null).text.includes("couldn't be run"), "output that couldn't be had is ✗, saying so");
     });
 
     section("install rewrites the mode of an existing world-readable file to 0600", () => {
@@ -1177,16 +1216,18 @@ if (import.meta.main) {
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
     failed += report.lines.filter((l) => !l.ok).length;
-    // The host's automounter: no host map, so a file tool's path can't send a name out by DNS (SMD-5021).
+    // The host's automounter: no host map, live or in the map file, so no path a worker names sends a name out by DNS (SMD-5021).
+    const listed = spawnSync(MOUNT, [], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 4 << 20 });
     let autoMaster: string | null = null;
     try {
       autoMaster = readFileSync(AUTO_MASTER, "utf8");
     } catch {
       autoMaster = null;
     }
-    const mount = automountFinding(autoMaster);
-    console.log(`${mount.ok ? "✓" : "✗"} ${mount.text}`);
-    if (!mount.ok) failed++;
+    for (const finding of [mountsFinding(listed.error || listed.status !== 0 ? null : listed.stdout), automountFinding(autoMaster)]) {
+      console.log(`${finding.ok ? "✓" : "✗"} ${finding.text}`);
+      if (!finding.ok) failed++;
+    }
     // The schedule's job (cut 3c-3), optional: one that would be refused, wouldn't start, or runs something else fails.
     const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
     console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);
