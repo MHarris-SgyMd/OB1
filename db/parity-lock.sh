@@ -199,14 +199,14 @@ parity_locked() {
   esac
   command -v perl > /dev/null 2>&1 || { echo "ci-parity.sh's lock takes perl, which is not on PATH; OB1_PARITY_LOCK=off runs without the lock" >&2; return 2; }
   dir=$(parity_lock_dir)
-  (umask 077; mkdir -p "$dir") || { echo "ci-parity.sh could not make its lock's directory, $dir; OB1_PARITY_LOCK=off runs without the lock" >&2; return 2; }
-  exec 9>> "$dir/lock" || { echo "ci-parity.sh could not open its lock, $dir/lock; OB1_PARITY_LOCK=off runs without the lock" >&2; return 2; }
+  (umask 077; mkdir -p "$dir") || { echo "ci-parity.sh could not make its lock's directory, $dir; OB1_PARITY_LOCK_DIR=<a local directory> keeps the lock there, and OB1_PARITY_LOCK=off runs without it" >&2; return 2; }
+  exec 9>> "$dir/lock" || { echo "ci-parity.sh could not open its lock, $dir/lock; OB1_PARITY_LOCK_DIR=<a local directory> keeps the lock there, and OB1_PARITY_LOCK=off runs without it" >&2; return 2; }
   while :; do
     parity_lock_try; rc=$?
     [ "$rc" -eq 0 ] && break
     if [ "$rc" -ne 1 ]; then
       exec 9>&-
-      echo "ci-parity.sh could not lock $dir/lock (perl exited $rc); OB1_PARITY_LOCK=off runs without the lock" >&2
+      echo "ci-parity.sh could not lock $dir/lock (perl exited $rc), on a file system with no flock, say; OB1_PARITY_LOCK_DIR=<a local directory> keeps the lock there, and OB1_PARITY_LOCK=off runs without it" >&2
       return 2
     fi
     holder=$(sed -n 1p "$dir/holder" 2>/dev/null)
@@ -217,6 +217,11 @@ parity_locked() {
     gone=$(sed -n 2p "$dir/holder" 2>/dev/null)
     [ -z "$said" ] || [ -z "$gone" ] || kill -0 "$gone" 2>/dev/null \
       || said="a run that took the lock over from one that ended without giving it back, and waits for that one's run to end: $said"
+    # A holder stopped (a Ctrl-Z in its terminal) holds the lock until it is
+    # resumed, which no waiting ends: say so.
+    case "$(LC_ALL=C ps -o stat= -p "${gone:-0}" 2>/dev/null)" in
+      *T*) said="$said; it is stopped (a Ctrl-Z, say): resume it with fg in its terminal, or end it with kill -CONT and kill" ;;
+    esac
 
     if [ "$holder" != "$last" ] || [ "$next" -eq 0 ]; then
       echo "  … waiting for another ci-parity run to end: ${said:-one that has not named itself yet}. The lock is $dir/lock; OB1_PARITY_LOCK=off runs without waiting"
@@ -256,7 +261,7 @@ parity_locked() {
   # Unwritten, the holder file would not hand the command its token, and the
   # run it starts (ci-parity.sh again) would wait on this holder for ever.
   if [ -z "$PARITY_LOCK_TOKEN" ] || ! parity_lock_write "$dir/holder" "$PARITY_LOCK_TOKEN" "$$" "$PWD" "$(date +%s)" "$(date '+%Y-%m-%d %H:%M:%S')"; then
-    echo "ci-parity.sh could not write its lock's holder file, $dir/holder; OB1_PARITY_LOCK=off runs without the lock" >&2
+    echo "ci-parity.sh could not write its lock's holder file, $dir/holder; OB1_PARITY_LOCK_DIR=<a local directory> keeps the lock there, and OB1_PARITY_LOCK=off runs without it" >&2
     PARITY_LOCK_TOKEN=x
     parity_lock_release
     trap - EXIT HUP INT QUIT TERM

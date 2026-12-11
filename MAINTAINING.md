@@ -306,7 +306,9 @@ fail (SMD-4712). So:
 **One run at a time on a machine (SMD-4712).** A run takes a lock, one per
 user, `~/.cache/ob1-ci-parity/lock`, before it starts anything, and gives it
 back when it ends, however it ends: a run under another account, or another
-`HOME`, has a lock of its own. A second session's run waits, naming the run
+`HOME`, has a lock of its own. `OB1_PARITY_LOCK_DIR` puts it elsewhere, as on
+a file system with no `flock` (a network home), where the run refuses rather
+than wait. A second session's run waits, naming the run
 it waits on (its pid, worktree and start), and says so again once a minute;
 waiting counts toward no row's limit, and a Ctrl-C while waiting leaves no
 lock behind. A holder killed with `kill -9` leaves no lock either (it is the

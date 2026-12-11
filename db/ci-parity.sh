@@ -883,7 +883,8 @@ main() {
   [ "$FAILED" -eq 0 ] && echo "  all suites passed in $SECONDS s" || echo "  FAILURES above ($SECONDS s), a failing row's full output in the file named under it"
   # The load the run ran under, and whether other runs were held off it
   # (SMD-4712).
-  echo "  load average (1, 5, 15 min): ${LOAD_AT_START:-not read} at the start, $(load_now) at the end"
+  LOAD_AT_END=$(load_now)
+  echo "  load average (1, 5, 15 min): ${LOAD_AT_START:-not read} at the start, ${LOAD_AT_END:-not read} at the end"
   [ "${OB1_PARITY_LOCK:-on}" != off ] || echo "  ran unlocked (OB1_PARITY_LOCK=off): another session's run may have shared the machine"
   return "$FAILED"
 }

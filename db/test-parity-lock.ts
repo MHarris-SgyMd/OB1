@@ -25,6 +25,7 @@
  *   [8] A holder file that cannot be written: the run refuses, and gives the
  *       lock back, rather than leave its command to wait on it.
  *   [9] A killed holder's command left a zombie: no run is waited for.
+ *  [10] A stopped holder (a Ctrl-Z): a waiter says so.
  *
  * A Ctrl-C is SIGINT to the run's process group, as a terminal sends it: each
  * run here is started in a group of its own. Every wait here polls for what it
@@ -137,7 +138,7 @@ const holderWhole = () => holderFile().split("\n").length >= 8;
 
 /** Every run still going killed, by its group; the lock's directory writable again; the scratch removed. */
 function cleanUp() {
-  for (const r of started) if (r.child.exitCode === null && r.child.signalCode === null) try { process.kill(-r.child.pid!, "SIGKILL"); } catch { /* gone */ }
+  for (const r of started) if (r.child.exitCode === null && r.child.signalCode === null) try { process.kill(-r.child.pid!, "SIGCONT"); process.kill(-r.child.pid!, "SIGKILL"); } catch { /* gone */ }
   try { chmodSync(LOCK_DIR, 0o700); } catch { /* not made */ }
   rmSync(SCRATCH, { recursive: true, force: true });
 }
@@ -417,6 +418,22 @@ try {
     assert(et?.code === 0 && !read(t.out).includes("whose run still goes") && read(t.out).includes(TOOK_OVER),
       `a run finding a holder file naming the zombie as its run takes the lock over at once (${JSON.stringify(et)})`);
     maker.kill("SIGKILL");
+  }
+
+  console.log("\n[10] A stopped holder");
+  {
+    // A Ctrl-Z stops the holder's whole group; the lock holds until it is
+    // resumed, which no waiting ends, so a waiter says the holder is stopped.
+    const a = holder("a10");
+    assert(await until(() => ran("a10") && holderWhole()), "a holder takes the lock");
+    process.kill(-a.child.pid!, "SIGSTOP");
+    const b = bash(`parity_locked true`);
+    assert(await until(() => read(b.out).includes("it is stopped (a Ctrl-Z, say)")), `a waiting run says its holder is stopped (${read(b.out).trim().split("\n")[0]})`);
+    process.kill(-a.child.pid!, "SIGCONT");
+    await go("a10");
+    const ea = await ended(a);
+    const eb = await ended(b);
+    assert(ea?.code === 0 && eb?.code === 0, `resumed, the holder ends and the waiter runs (${JSON.stringify([ea, eb])})`);
   }
 } finally {
   cleanUp();
