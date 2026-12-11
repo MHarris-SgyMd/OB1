@@ -23180,8 +23180,8 @@ if (want("18")) {
   // dropped in the finally. What it cannot put back goes with the next suite's
   // dropSchema (which also names the community tables should a run die here):
   // the columns the files add to `thoughts`, and the indexes they build on
-  // migration-owned tables — enhanced-thoughts' five and provenance-chains'
-  // one on `thoughts`, entity-extraction's two on thought_entities,
+  // migration-owned tables — enhanced-thoughts' five on `thoughts`,
+  // entity-extraction's two on thought_entities,
   // thought-audit's one whose name 008 does not already use
   // (thought_audit_session_id_idx; its other two and text-search-trgm's are
   // the migrations' own names, so IF NOT EXISTS adds nothing) — a kept
@@ -23253,7 +23253,7 @@ if (want("18")) {
         try { await sql.unsafe(readFileSync(join(SCHEMAS, f), "utf8")); }
         catch (e) { failed.push(`${f}: ${(e as Error).message.split("\n")[0]}`); await sql.unsafe("ROLLBACK").catch(() => {}); }
       }
-      assert(schemaFiles.length >= 11 && failed.length === 0, `every schemas/*.sql applies over TCP with no Supabase role (${schemaFiles.length} files — 13 since SMD-1812 moved wiki-pages into core, 12 since SMD-2690 made agent-memory a plugin, 11 since it made smart-ingest one; failed: ${failed.join(" | ") || "none"})`);
+      assert(schemaFiles.length >= 10 && failed.length === 0, `every schemas/*.sql applies over TCP with no Supabase role (${schemaFiles.length} files — 13 since SMD-1812 moved wiki-pages into core, 12 since SMD-2690 made agent-memory a plugin, 11 since it made smart-ingest one, 10 since SMD-2142 retired provenance-chains; failed: ${failed.join(" | ") || "none"})`);
       const contribFailed: string[] = [];
       for (const f of contribFiles) {
         try { await sql.unsafe(readFileSync(join(CONTRIB_DIR, f), "utf8")); }

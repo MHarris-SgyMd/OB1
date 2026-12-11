@@ -122,6 +122,7 @@ export function buildBrief(input: BriefInput): string {
     "",
     "# What you may and may not do",
     "- A sandbox and a pre-tool guard confine you to the clone and a short temp directory, a fixed set of tools, and plain shell commands. A blocked action is a boundary, not a puzzle to route around.",
+    "- Your tools are Read, Edit, Write and Bash. Search the clone with `git grep` and list its files with `git ls-files`, through Bash: the Grep and Glob tools aren't yours.",
     "- Change nothing outside the ticket's scope: no refused path, no new dependency, no unrelated file.",
     "",
     ...sandboxSection(installed),

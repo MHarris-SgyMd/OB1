@@ -1,6 +1,6 @@
 // The 2026-07-28 listen streams this server holds (SMD-4347, docs/mcp-listen-streams.md): whether it holds them at
 // all, how many, what the entry's stop needs of them, and, since SMD-4493, whose they are and what ends one caller's,
-// one name's or one grant's.
+// one name's, one grant's, or those opened under a token that named no grant.
 //
 // A client opens `subscriptions/listen`, a POST whose answer is a stream that stays open. This server sends no
 // notification on it. Holding it is the point: a restart of this server ends the stream, and a client that sees its
@@ -60,7 +60,7 @@ export interface ListenStreams {
    * The callers whose streams are held, each by its name and the digest the REST core's whoami gave for it, once
    * each: the app's (SMD-4493). What is asked of the REST core, to learn whether each still stands. A stream whose
    * caller came with no digest, from a REST core older than SMD-4493, or with what is none, is not among them:
-   * nothing can be asked of it. A caller is among them until its stream is closed, the stop's own word for it said
+   * the REST core cannot be asked of it. A caller is among them until its stream is closed, the stop's own word for it said
    * or not.
    */
   held: () => { name: string; digest: string }[];
@@ -81,14 +81,14 @@ export interface ListenStreams {
   endOrdered: (orders: readonly { name: string; before: number }[]) => number;
   /**
    * How many streams are held for callers that `held` does not list, no digest having been given for them: the
-   * app's. The pass cannot ask of them, and says so in a line.
+   * app's. The pass cannot ask the REST core of them, and says so in a line.
    */
   unasked: () => number;
   /**
    * The grants that held streams name, once each: the app's (SMD-4493, decision 5). A token caller's stream names
    * the grant its token named as the stream was opened, by the digest the authorization server lists an ended grant
-   * under, and keeps it for its whole life. What that server is to be asked of, to learn whether each has ended:
-   * nothing asks it yet. A key caller's stream names none, and neither does one opened under a token that named
+   * under, and keeps it for its whole life. What the pass asks that server of, to learn whether each has ended
+   * (listen-pass.ts). A key caller's stream names none, and neither does one opened under a token that named
    * none (`ungranted`). A grant is among them until its last stream is closed or ended alone, the stop's own word
    * for it said or not: a grant whose streams `endGrants` has just ended is among them no longer.
    */
@@ -105,6 +105,17 @@ export interface ListenStreams {
    * built before the claim names none: the app's. No grant's end reaches such a stream, for as long as it is held.
    */
   ungranted: () => number;
+  /**
+   * Ends the streams that `ungranted` counts whose token has lapsed by `now` and that were opened before `traded`,
+   * and says how many: the app's, by the maintainer's answer of 2026-12-08 (SMD-4493, decision 5). `traded` is when
+   * a token that names a grant was last traded, which says that the authorization server issues such tokens: a
+   * stream opened before it under a token that named none is one whose client, asking again, comes with a token
+   * that names its grant. A stream opened since is kept: against an authorization server that names no grant in any
+   * token nothing is traded that names one, and nothing is ended. Both times are in milliseconds by `Date.now()`,
+   * the clock a stream's opening is kept by; a token's lapse is the token's own word. Each is ended as `end` ends
+   * one, and recorded `ungranted`. Nothing is ended once the stop's drain has ended, and it throws nothing.
+   */
+  endUngranted: (traded: number, now: number) => number;
   /**
    * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
    * token that names it. Set by what asks that server, and by that alone: one set after it replaces it. As it comes,
@@ -124,5 +135,5 @@ export interface ListenStreams {
 
 /** An app's listen streams: the entry's with no argument, a suite's with what it tests. */
 export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: number = LISTEN_STREAMS_MAX, perCaller: number = LISTEN_STREAMS_PER_CALLER): ListenStreams {
-  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, endOrdered: () => 0, unasked: () => 0, grants: () => [], endGrants: () => 0, ungranted: () => 0, listed: () => false, passed: () => null };
+  return { hold, max, perCaller, count: 0, close: async () => {}, stopped: () => {}, unsaid: () => 0, held: () => [], end: () => 0, endOrdered: () => 0, unasked: () => 0, grants: () => [], endGrants: () => 0, ungranted: () => 0, endUngranted: () => 0, listed: () => false, passed: () => null };
 }

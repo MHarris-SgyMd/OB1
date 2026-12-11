@@ -304,8 +304,9 @@
  *      maintenance script becomes a client of the REST core through
  *      rest-client/ since the SQL shim retired (SMD-3216 PR 1), three
  *      retire), and
- *      POSTGREST_EXCEPTIONS counts the eighteen files with a call site
- *      (two more reach the gateway through a lib; twenty-eight until
+ *      POSTGREST_EXCEPTIONS counts the sixteen files with a call site
+ *      (two more reach the gateway through a lib; eighteen until
+ *      provenance-chains retired with its schema (SMD-2142); twenty-eight until
  *      obsidian-vault-import and local-ollama-embeddings retired (SMD-2137,
  *      SMD-2138), brain-backup, lint-sweep and thought-enrichment's three
  *      moved onto the SQL shim (SMD-2144, SMD-2139; brain-backup's,
@@ -767,7 +768,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
+import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
 import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
@@ -1540,8 +1541,13 @@ function checkOneClaudeSpawn() {
 // this is what keeps them from coming back.
 //
 // The owned set is READ from db/migrations/ — every `CREATE [OR REPLACE]
-// FUNCTION` at the start of a line, comments stripped, with the file that last
-// defines it — never typed, so it cannot lag the next migration. A hit is any
+// FUNCTION` at the start of a line, with the file that last defines it —
+// never typed, so it cannot lag the next migration. It is read off one
+// left-to-right pass that blanks comments, literals and dollar-quoted bodies
+// in the order they open (db/config.mjs's sqlMasked): a CREATE inside a DO
+// block is no definition, and a `$tag$` in a comment hides nothing after it.
+// Read bodies first, 108's "105's DO $touch$ block" in a comment hid its
+// CREATE of ob1_rebuild_source_gate_for_types (SMD-3330). A hit is any
 // CREATE FUNCTION, DROP FUNCTION, ALTER FUNCTION or COMMENT ON FUNCTION naming
 // an owned function at the start of a line (a header comment quoting one
 // begins with `--`; prose naming one is not a statement) — COMMENT because 028
@@ -1587,7 +1593,31 @@ const CORE_FUNCTION_PROBES: [string, string][] = [
   ["match_thoughts", '  DROP FUNCTION IF EXISTS public."match_thoughts"(vector, float, int, jsonb);'],
   ["update_thought", "> CREATE PROCEDURE update_thought(p_id uuid)"],
   ["renew_claims", "DROP ROUTINE renew_claims;"],
+  // 108 defines it after a `$touch$` in a comment, which the bodies-first strip read as a body's start (SMD-3330).
+  ["ob1_rebuild_source_gate_for_types", "CREATE OR REPLACE FUNCTION ob1_rebuild_source_gate_for_types(p_types text[])"],
 ];
+/**
+ * A migration the owned sets must read as written (SMD-3330): a `$tag$` in a comment or a literal opens no body, so
+ * the definition after it is owned; a CREATE or COMMENT inside a DO body is not the file's; nor is one in a comment.
+ * Read bodies first, the header's `$t$` ran to `DO $t$`, the literal's `$v$` to c1's body and the comment's `$c$` to
+ * e1's: a1, c1 and e1 hidden, the DO block's b1 and f1 read as the file's.
+ */
+const OWNED_READ_PROBE = [
+  "-- 105's DO $t$ block, quoted in a header",
+  "CREATE FUNCTION a1() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;",
+  "DO $t$",
+  "BEGIN",
+  "CREATE FUNCTION b1() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "COMMENT ON COLUMN thoughts.f1 IS 'in a body';",
+  "END",
+  "$t$;",
+  "SELECT 'a $v$ in a literal';",
+  "CREATE OR REPLACE FUNCTION public.c1() RETURNS int LANGUAGE sql AS $v$ SELECT 1 $v$;",
+  "/* CREATE FUNCTION d1() in a comment */",
+  "-- a $c$ before a column comment",
+  "COMMENT ON COLUMN thoughts.e1 IS $c$x$c$;",
+  "",
+].join("\n");
 /** Ordinary lines the rule must not catch. */
 const CORE_FUNCTION_NON_PROBES = [
   "CREATE OR REPLACE FUNCTION update_updated_at_column()",
@@ -1633,6 +1663,10 @@ const columnCommentsIn = (text: string) => namedIn(OWNED_COLUMN_COMMENTS, coreCo
 
 function checkCoreFunctions() {
   if (OWNED_FUNCTIONS.size === 0) return fail(SELF, "no migration under db/migrations defines a function — the owned set is empty and check 7 would pass everything");
+  const readFns = [...ownedFunctionsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
+  const readCols = [...ownedColumnCommentsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
+  if (readFns !== "a1,c1" || readCols !== "e1")
+    fail(SELF, `check 7's owned sets misread their probe migration: functions ${readFns || "none"}, not a1,c1; column comments ${readCols || "none"}, not e1 — a \`$tag$\` in a comment or a literal opens no body, and a CREATE or COMMENT inside a DO body or a comment is not the file's; read one left-to-right pass (db/config.mjs's sqlMasked), not bodies first (SMD-3330)`);
   for (const [fn, probe] of CORE_FUNCTION_PROBES) {
     if (!OWNED_FUNCTIONS.has(fn)) fail(SELF, `core-function probe names '${fn}', which no migration defines — the probe or the owned set is stale`);
     else if (!coreStatementsIn(probe).has(fn)) fail(SELF, `core-function rule no longer catches its probe for '${fn}': ${probe}`);
@@ -7170,8 +7204,9 @@ checkWorkflowPins();
 // that says it posts to `/rest/v1/rpc/…` is making a claim about itself), a
 // `rest/v1` path in any string, a supabase-py import or `create_client(`
 // (Python and shell alone), or a `@supabase/postgrest-js` specifier is a hit.
-// POSTGREST_EXCEPTIONS counts the eighteen files with a call site (two
-// more reach the gateway through a lib; twenty-eight until the two retirements,
+// POSTGREST_EXCEPTIONS counts the sixteen files with a call site (two
+// more reach the gateway through a lib; eighteen until provenance-chains'
+// two retired with its schema — SMD-2142; twenty-eight until the two retirements,
 // obsidian-vault-import and local-ollama-embeddings — SMD-2137 and SMD-2138 —
 // the first five ports: brain-backup and lint-sweep — SMD-2144 — and
 // thought-enrichment's three — SMD-2139; its two backfills since one db/ script,
@@ -7312,8 +7347,6 @@ const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/atomizer/re-atomize-gmail-thought.mjs", POSTGREST(`${REST_CLIENT}, its thought writes through upsert_thought and delete_thought`, "SMD-2140", 2)],
   ["recipes/authorship-edges/lib/author-edges.mjs", POSTGREST(`${REST_CLIENT} (backfill-authorship.mjs reaches the gateway through it)`, "SMD-2141", 2)],
   ["recipes/typed-edge-classifier/classify-edges.mjs", POSTGREST(REST_CLIENT, "SMD-2141", 1)],
-  ["recipes/provenance-chains/backfill.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
-  ["recipes/provenance-chains/eval.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
   ["recipes/wiki-synthesis/scripts/synthesize-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
   ["recipes/wiki-synthesis/scripts/backfill-gmail-wikis.mjs", POSTGREST(`${REST_CLIENT}, its page deletes through delete_thought`, "SMD-2143", 1)],
   ["recipes/entity-wiki/generate-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
@@ -8025,48 +8058,7 @@ checkHealthcheckStarts();
  */
 const STAR_READ_DIRS = ["server-portable", "mcp-server", "dashboard", "plugins", "db", "deploy"];
 type SchemaNames = { functions: ReadonlySet<string>; relations: ReadonlySet<string> };
-/** A character that can open a SQL comment (`--`, `/*`), literal (`'`, `$tag$`) or quoted name: sqlMasked copies the text between them whole. */
-const SQL_SPECIAL = /[-\/'"$]/g;
-/** `s` with each SQL comment, string literal (plain, E'…') and dollar-quoted body blanked — a literal left as `''` — in one left-to-right pass; quoted identifiers kept. Length and newlines kept. */
-function sqlMasked(s: string): string {
-  const blank = (x: string) => x.replace(/[^\n]/g, " ");
-  let out = "", i = 0;
-  while (i < s.length) {
-    const c = s[i], d = s[i + 1];
-    let stop = -1, literal = false;
-    if (c === "-" && d === "-") { const e = s.indexOf("\n", i); stop = e < 0 ? s.length : e; }
-    else if (c === "/" && d === "*") {
-      let depth = 0, j = i;
-      for (; j < s.length; j++) {
-        if (s[j] === "/" && s[j + 1] === "*") { depth++; j++; }
-        else if (s[j] === "*" && s[j + 1] === "/") { j++; if (--depth === 0) { j++; break; } }
-      }
-      stop = Math.min(j, s.length);
-    } else if (c === "'") {
-      const escapes = /[Ee]/.test(s[i - 1] ?? "") && !/[\w$]/.test(s[i - 2] ?? "");
-      let j = i + 1;
-      for (; j < s.length; j++) {
-        if (escapes && s[j] === "\\") { j++; continue; }
-        if (s[j] === "'") { if (s[j + 1] === "'") { j++; continue; } break; }
-      }
-      stop = Math.min(j + 1, s.length); literal = true;
-    } else if (c === '"') { const e = s.indexOf('"', i + 1); out += s.slice(i, e < 0 ? s.length : e + 1); i = e < 0 ? s.length : e + 1; continue; }
-    else if (c === "$" && !/[\w$]/.test(s[i - 1] ?? "")) {
-      const tag = /^\$(?:[A-Za-z_]\w*)?\$/.exec(s.slice(i, i + 64))?.[0];
-      if (tag) { const e = s.indexOf(tag, i + tag.length); stop = e < 0 ? s.length : e + tag.length; literal = true; }
-    }
-    if (stop < 0) {
-      // Up to the next character that can open a comment, literal or quote, in one copy.
-      SQL_SPECIAL.lastIndex = i + 1;
-      const next = SQL_SPECIAL.exec(s)?.index ?? s.length;
-      out += s.slice(i, next); i = next; continue;
-    }
-    const body = blank(s.slice(i, stop));
-    out += literal && body.length >= 2 ? "''" + body.slice(2) : body;
-    i = stop;
-  }
-  return out;
-}
+// The masking pass is db/config.mjs's sqlMasked, which check 7's owned sets read too (SMD-3330).
 /** Every function, table and view the core's and the plugins' migrations create, by bare name, lowercased — read off the masked text, so a body's CREATE (a DO block's) or a `$tag$` in a comment changes nothing. */
 function schemaNamesIn(files: [string, string][]): SchemaNames {
   const functions = new Set<string>(), relations = new Set<string>();
@@ -12268,6 +12260,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   "db/ci-parity.sh": {
     "db/parity-lock.sh": names("its header and messages name the script that sources it; it opens no file of it"),
     "db/test-parity-lock.ts": reads("runs the script to its lock's wait, in replay-gate (SMD-4712)"),
+    "db/test-parity-lanes.ts": reads("reads its lane functions by name and runs them beside stand-ins, in replay-gate (SMD-5095)"),
   },
 };
 /**
@@ -12688,8 +12681,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/infographic-generator/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/life-engine/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["recipes/life-engine/life-engine-skill.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/provenance-chains/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["recipes/provenance-chains/backfill.mjs", { fork: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
   ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
@@ -12712,8 +12703,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 5 } }],
   ["schemas/per-agent-identity/metadata.json", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/per-agent-identity/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/provenance-chains/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/provenance-chains/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/readwise-books/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["schemas/thought-audit/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],

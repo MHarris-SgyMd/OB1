@@ -173,26 +173,26 @@ The companion schema README has the full tree of the two tensions; this section 
 
 This classifier writes to `thought_edges`. If the OB1 maintainer decision flips to a polymorphic `edges` table (thought FKs added to the existing entity `edges` table), this recipe's `insertTypedEdge` becomes the only thing that needs to change — the filter + classify + prompt logic stays the same. Most of the sophistication of this recipe is in the prompt and cost accounting, not the storage target.
 
-### Tension 2: Overlap with `provenance-chains` `supersedes` column
+### Tension 2: Overlap with migration 025's `supersedes` column
 
 When the classifier decides that thought A `supersedes` thought B, there are two places that fact could live:
 
 1. **As an edge in `thought_edges`** — source of truth, carries evidence and temporal bounds.
-2. **As `public.thoughts.supersedes` on the newer thought** — denormalized pointer for fast lookup, added by the sibling `provenance-chains` PR. Per that contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`).
+2. **As `public.thoughts.supersedes` on the newer thought** — denormalized pointer for fast lookup, added by core migration 025. Per that contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`). On Daemonic Brain the core sets that column itself: an edit's `supersedes` through `update_thought`, which refuses a pointer that would close a loop, and an accepted supersession proposal. This mirror writes it raw, over a PostgREST the stack does not run; whether it stays is SMD-2141's to decide.
 
 **Open question: should this classifier also update `public.thoughts.supersedes` when it inserts a supersedes edge?**
 
-This recipe ships with a **`--mirror-supersedes`** flag that is **OFF by default**. When on, after inserting a `supersedes` edge from A -> B (A is newer, B is older), the classifier also issues `UPDATE thoughts SET supersedes = B WHERE id = A` — i.e. the NEWER thought's `supersedes` column points at the prior (older) thought it replaces, per the `provenance-chains` contract. When off, only the edge table is written.
+This recipe ships with a **`--mirror-supersedes`** flag that is **OFF by default**. When on, after inserting a `supersedes` edge from A -> B (A is newer, B is older), the classifier also issues `UPDATE thoughts SET supersedes = B WHERE id = A` — i.e. the NEWER thought's `supersedes` column points at the prior (older) thought it replaces, per migration 025's contract. When off, only the edge table is written.
 
 **Atomicity caveat (NOT atomic in this version).** The edge INSERT and the `thoughts.supersedes` PATCH are two separate HTTP calls. There is no transaction across them.
 
-- **Best-effort, no preflight.** Mirror is best-effort. If the column doesn't exist (e.g. `schemas/provenance-chains/` hasn't been applied), the edge still writes successfully and a `[warn] Mirror to thoughts.supersedes failed ...` line is logged. There is no startup preflight — PostgREST [does not expose `information_schema` over REST](https://docs.postgrest.org/en/latest/references/api/schemas.html), so a REST-based column probe is not available on standard Supabase deployments. Check logs for mirror warnings.
+- **Best-effort, no preflight.** Mirror is best-effort. If the column doesn't exist (a brain short of migration 025), the edge still writes successfully and a `[warn] Mirror to thoughts.supersedes failed ...` line is logged. There is no startup preflight — PostgREST [does not expose `information_schema` over REST](https://docs.postgrest.org/en/latest/references/api/schemas.html), so a REST-based column probe is not available on standard Supabase deployments. Check logs for mirror warnings.
 - **Failure mode:** if the PATCH fails mid-run (column missing, network, 5xx, RLS), the edge is written but `thoughts.supersedes` is NOT updated. The run logs the warning and continues. Downstream readers that hit the edge table will see the relation; readers that hit `thoughts.supersedes` directly will not.
 - **Reconciliation (NOT automatic):** reruns will NOT retry a failed mirror PATCH. Once the `supersedes` edge exists in `thought_edges`, `processPair` short-circuits via `skip_already_classified` before reaching the mirror write, so `thought_edges_upsert` is never called and the PATCH is never re-issued. If the PATCH fails once, `thoughts.supersedes` stays stale until an operator runs the manual repair below. A one-off query to find all drifted rows:
 
   ```sql
   -- Supersedes edges whose mirror is missing or wrong.
-  -- Contract: newer.supersedes = older (provenance-chains).
+  -- Contract: newer.supersedes = older (migration 025).
   -- Edge (from=newer, to=older, relation='supersedes') implies
   -- thoughts(id=from).supersedes = to.
   SELECT te.from_thought_id AS newer, te.to_thought_id AS older
@@ -205,12 +205,12 @@ This recipe ships with a **`--mirror-supersedes`** flag that is **OFF by default
 
 If the run log shows one or more `[warn] Mirror to thoughts.supersedes failed ...` lines, reconcile `thoughts.supersedes` against the `thought_edges` source of truth with the two-step SQL below. Run it as `service_role` in the Supabase SQL Editor (or via `psql` with the service-role connection string).
 
-> **Important — pre-fix installs have backwards writes.** Earlier versions of this classifier (prior to the round-6 fix) wrote the mirror pointer **backwards**: they set `supersedes` on the TO (older) thought pointing at the FROM (newer) thought, inverting the provenance-chains contract (`newer.supersedes = older`). If you ran `--mirror-supersedes` with any pre-fix build, Step 1 below clears those backwards writes before Step 2 sets the correct direction. Running both steps is **safe on fresh installs** — Step 1 is a no-op when nothing is backwards.
+> **Important — pre-fix installs have backwards writes.** Earlier versions of this classifier (prior to the round-6 fix) wrote the mirror pointer **backwards**: they set `supersedes` on the TO (older) thought pointing at the FROM (newer) thought, inverting migration 025's contract (`newer.supersedes = older`). If you ran `--mirror-supersedes` with any pre-fix build, Step 1 below clears those backwards writes before Step 2 sets the correct direction. Running both steps is **safe on fresh installs** — Step 1 is a no-op when nothing is backwards.
 
 ```sql
 -- Step 1: Clear backwards writes from pre-fix runs.
 -- Earlier versions of this classifier set supersedes on the TO (older) thought
--- pointing at the FROM (newer) thought, which inverts the provenance-chains
+-- pointing at the FROM (newer) thought, which inverts migration 025's
 -- contract. This UPDATE clears those backwards entries.
 UPDATE public.thoughts t
 SET supersedes = NULL
@@ -221,7 +221,7 @@ WHERE te.to_thought_id = t.id
 
 -- Step 2: Set the correct direction — newer.supersedes = older.
 -- Edge (from=newer, to=older, relation='supersedes') implies
--- thoughts(id=from).supersedes = to, per the provenance-chains contract.
+-- thoughts(id=from).supersedes = to, per migration 025's contract.
 UPDATE public.thoughts t
 SET supersedes = te.to_thought_id
 FROM public.thought_edges te
@@ -234,13 +234,13 @@ Safe to run anytime and idempotent: Step 1 only clears rows where `thoughts.supe
 
 - **Future fix (tracked):** truly atomic mirroring requires a PostgreSQL RPC / stored procedure that wraps both writes in a single transaction. That lives in a follow-up PR; current users should treat `--mirror-supersedes` as best-effort and run the manual repair SQL above whenever the log shows a mirror warning.
 
-**Recommendation (TBD, pending review).** The classifier **should** mirror once `provenance-chains` lands, because:
+**Recommendation (TBD, pending review).** The classifier **should** mirror into migration 025's column, because:
 
-- Downstream features like `trace_provenance(thought_id)` are likely to hit `thoughts.supersedes` directly rather than joining through `thought_edges`.
+- Search labels a superseded hit from `thoughts.supersedes`, not from `thought_edges`. (`trace_provenance` walks `derived_from` alone.)
 - Keeping the denormalized column in sync at classification time is cheaper than a separate periodic reconciliation job.
 - If the mirror fails (column doesn't exist), the classifier logs a warning and continues — the edge is still the source of truth.
 
-**Counter-argument.** Two write paths for the same fact is two places to get wrong. If the classifier runs when `provenance-chains` isn't installed, or a user manually edits one side, the two views drift. A periodic sync job is arguably cleaner than tight coupling.
+**Counter-argument.** Two write paths for the same fact is two places to get wrong. If the classifier runs on a brain short of migration 025, or a user manually edits one side, the two views drift. A periodic sync job is arguably cleaner than tight coupling.
 
 For now: flag off by default, behavior documented, decision deferred to dev-review.
 

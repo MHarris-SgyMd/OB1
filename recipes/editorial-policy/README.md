@@ -172,7 +172,7 @@ A run that fails after the page pages again when you rerun it. A store the brain
 
 `PORT` unset is 8000, which the compose stack publishes, so give it another. `integrations/test-auth.ts` starts it this way in CI, and `server-portable/test-rest-sql.ts` [34] drives an audit through the REST core against Postgres. Nothing else calls it, so it needs no public URL: the scheduler in Step 6 runs on the same machine and dials `127.0.0.1`, and `OB1_LISTEN_HOST=127.0.0.1` above keeps it listening there alone.
 
-> **If you ran the auditor from Daemonic Brain 2.0.0 or earlier, rotate your database password.** Until SMD-3875 the auditor sent `SUPABASE_URL` to OpenRouter as its `HTTP-Referer` header on every audit. In Daemonic Brain that variable was the Postgres connection string, password included. OpenRouter reads that header as the app's site URL for its app attribution and public rankings, so it may have been stored and shown. The auditor now sends a fixed URL, as the atomizer, lint-sweep and provenance-chains recipes do.
+> **If you ran the auditor from Daemonic Brain 2.0.0 or earlier, rotate your database password.** Until SMD-3875 the auditor sent `SUPABASE_URL` to OpenRouter as its `HTTP-Referer` header on every audit. In Daemonic Brain that variable was the Postgres connection string, password included. OpenRouter reads that header as the app's site URL for its app attribution and public rankings, so it may have been stored and shown. The auditor now sends a fixed URL, as the atomizer recipe does.
 
 ### Step 6: Schedule the weekly run
 

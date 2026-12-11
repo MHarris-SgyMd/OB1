@@ -396,7 +396,9 @@ export const UPDATE_THOUGHT_SIGNATURE_9: string;
 export const UPDATE_THOUGHT_SIGNATURE_10: string;
 /** The 4- and 5-argument search forms 020 dropped and the 7- and 8-argument update_thought 021 and 032 dropped; a schema reset drops them too. */
 export const SUPERSEDED_SIGNATURES: readonly string[];
-/** Function name → the migration file that last defines it, from the migrations as [name, text] pairs (SMD-1250). */
+/** `s` with each SQL comment, string literal (plain, E'…') and dollar-quoted body blanked — a literal left as `''` — in one left-to-right pass; quoted identifiers kept. Length and newlines kept (SMD-3302, SMD-3330). */
+export function sqlMasked(s: string): string;
+/** Function name → the migration file that last defines it, from the migrations as [name, text] pairs, read off sqlMasked (SMD-1250, SMD-3330). */
 export function ownedFunctionsIn(files: Iterable<readonly [string, string]>): Map<string, string>;
 /** The CREATE/DROP/ALTER FUNCTION|PROCEDURE|ROUTINE or COMMENT ON shapes naming `fn` at the start of a line, quoted or schema-qualified or not, the name on the next line allowed — a multiline regex for a whole text (SMD-1250). */
 export function coreFunctionStatement(fn: string): RegExp;

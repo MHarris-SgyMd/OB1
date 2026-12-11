@@ -2975,6 +2975,7 @@ console.log("\n[13] A redirect is never followed: each call that sends brain tex
     ["db/bench-live.ts", { calls: 1 }], // the benchmark's calls to the brain's own /mcp
     ["server-portable/oauth-edge.ts", { calls: 1 }], // a pass-through: its caller passes redirect: "manual"
     ["mcp-server/exchange.ts", { calls: 1 }], // globalThis.fetch(request): the Request it builds carries redirect: "manual"
+    ["mcp-server/ended-grants.ts", { calls: 1 }], // the same, of the pass's question to the authorization server (SMD-4493): test-mcp.ts holds that a redirect is not followed
     ["db/linear-api.ts", { aliases: 1 }], // fetchImpl's default, whose every call is read above
     ["db/board-findings.ts", { aliases: 2 }], // handed to linearClient as its fetchImpl, whose calls are read above
     ["db/sync-linear.ts", { aliases: 4 }], // a local array named fetch (the identifiers to fetch), not the global
