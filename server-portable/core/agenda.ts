@@ -19,7 +19,7 @@ import { ok, refuse, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { markItems } from "./reads.ts";
-import { CLAIMS_UNREAD, NEIGHBOURS_CEILING_MS, neighboursOf, ticketKeys, withNeighbours, type NeighboursUnread } from "./neighbours.ts";
+import { CLAIMS_UNREAD, NEIGHBOURS_CEILING_MS, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours, type NeighboursUnread } from "./neighbours.ts";
 
 export type { AgendaResult };
 /**
@@ -80,6 +80,7 @@ export async function agenda(ctx: Ctx, principal: Principal, input: Input<"agend
     r.claimsRead === false ? CLAIMS_UNREAD : neighboursOf(store, ticketKeys(r.items), { timeoutMs: NEIGHBOURS_CEILING_MS }),
   ]);
   return ok({ ...r, items: withNeighbours(marked.items, near), weights: weights ?? null, neighboursUnread: near.failed,
-    // Beside a note alone, as plan_context's (review pass 1): with no claimed neighbour no waiting state was missed.
-    neighboursWaitingUnread: near.by.size ? near.waitingUnread : null });
+    // Beside a live claim noted alone, as plan_context's (review passes 1 and 2): a lapsed claim's state is never said,
+    // so with none no waiting state was missed.
+    neighboursWaitingUnread: namesLiveClaim(near.by.values()) ? near.waitingUnread : null });
 }

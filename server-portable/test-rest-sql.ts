@@ -2769,17 +2769,18 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
   await ticket("SMD-99588", "started");
   const levels = [await rest("POST", "/v1/priorities/ticket/SMD-99581", { level: 3 }), await rest("POST", "/v1/priorities/ticket/SMD-99587", { level: 2 })];
   const claimOn = (t: string, piece?: string) => rest("POST", "/v1/claims", { ticket: t, ...(piece ? { piece } : {}), label: "test-rest-sql [17c]", lease_seconds: 3600 });
-  const held = await claimOn("SMD-99583", "PR 2");
-  const gone = await claimOn("SMD-99586");
-  const lapsing = await claimOn("SMD-99588");
   const idOf = (c: Answer) => String((c.body as { claim?: { id: string } }).claim?.id);
   const tokenOf = (c: Answer) => (c.body as { token?: string }).token;
-  const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17c] released" });
-  await sql`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${idOf(lapsing)}::uuid`;
-  // Every claim the section makes, released in `finally` whatever fails first (review pass 1); a release of one already
-  // released is refused, and harmless.
-  const made: Answer[] = [held, lapsing];
+  // Every claim the section makes, kept as it is made and released in `finally` whatever fails first (review passes 1
+  // and 2); a release of one already released is refused, and harmless.
+  const made: Answer[] = [];
+  const claimed = async (t: string, piece?: string) => { const c = await claimOn(t, piece); made.push(c); return c; };
   try {
+    const held = await claimed("SMD-99583", "PR 2");
+    const gone = await claimed("SMD-99586");
+    const lapsing = await claimed("SMD-99588");
+    const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17c] released" });
+    await sql`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${idOf(lapsing)}::uuid`;
     const q = `/v1/agenda?project=${encodeURIComponent(PN)}`;
     const [r, m] = [await rest("GET", q), await mcp("agenda", { project: PN })];
     type Claim = { holder: string; piece: string | null; state: string; expiresAt: string };
@@ -2808,8 +2809,7 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
         && same(withoutItems.find((i) => i.key === "SMD-99581")?.claimedNeighbours, []),
       `the agenda's order is the same with the note and without: releasing C's claim drops the note and moves no row (${withOrder})`);
     // plan_context's board line for the same ticket: claim it again, name A in a thought, and ask.
-    const again = await claimOn("SMD-99583", "PR 2");
-    made.push(again);
+    const again = await claimed("SMD-99583", "PR 2");
     const note = await rest("POST", "/v1/thoughts", { content: '[17c] "quill neighbour gamma" starts SMD-99581' });
     const request = 'how do I build "quill neighbour gamma"';
     const [pr, pm] = [await rest("POST", "/v1/plan-context", { request }), await mcp("plan_context", { request })];

@@ -3187,8 +3187,9 @@ function neighbourNotes(unread: "deadline" | "failed" | "claims_unread" | null |
   if (unread) {
     return [`Claimed neighbours were not read (${unread === "deadline" ? "out of the read's time" : "the read failed; the server's log says why"}): no row says whether a ticket near it is under a claim.`];
   }
-  if (waitingUnread && rows.some((r) => r.claimedNeighbours?.length)) {
-    return [`The claimed neighbours' waiting states could not be read (${waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer is said as any live claim.`];
+  // Beside a live claim said alone (review pass 2): a lapsed claim's state is never said, so none was missed.
+  if (waitingUnread && rows.some((r) => r.claimedNeighbours?.some((n) => n.claims.some((c) => c.state === "live")))) {
+    return [`The claimed neighbours' waiting states could not be read (${waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer, or parked, is said as any live claim.`];
   }
   return [];
 }
@@ -3464,7 +3465,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
         // Counts as the ticket has them, not as the budget listed them (review pass 3).
         tickets: v.board.tickets.map((i) => ({ rank: i.rank, key: i.key, statusType: i.statusType, effective: i.effective, blockers: i.blockers.length + ((v.board.available && v.board.ticketMore?.[i.key]?.blockers) || 0),
                                               claimed: i.claimed.length > 0, lapsedClaim: i.lapsedClaim.length > 0,
-                                              // SMD-4517 PR 2: how many claimed neighbours, counted as the ticket has them; null not read, absent past the first few.
+                                              // SMD-4517 PR 2: how many claimed neighbours, counted as the ticket has them; null not read, absent past the first 15.
                                               ...(i.claimedNeighbours === undefined ? {} : { claimedNeighbours: i.claimedNeighbours === null ? null
                                                 : i.claimedNeighbours.length + ((v.board.available && v.board.ticketMore?.[i.key]?.neighbours) || 0) }),
                                               // SMD-3671 PR 3: only a mark present; marks not read are the board note's.

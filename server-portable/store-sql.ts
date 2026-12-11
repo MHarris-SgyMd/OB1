@@ -1150,11 +1150,13 @@ export class SqlStore implements ThoughtStore {
    * each listing and each labelled page, never a failed statement and its ERROR line in the Postgres log. Once the
    * brain is fixed (the migration, `migrate.ts --grant`) the next read carries the state.
    */
-  private async waitingUnreadNow(): Promise<WaitingUnread | null> {
+  private async waitingUnreadNow(timeoutMs?: number): Promise<WaitingUnread | null> {
     if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
-    const [r] = await this.sql`
+    // Under the caller's deadline when it has one (SMD-4517 PR 2 review pass 2: claimedNeighbours' question ran unbounded).
+    const ask = (q: typeof this.sql) => q`
       SELECT to_regproc('ob1_work_claim_waiting') IS NOT NULL AS reader,
-             CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as { reader: boolean; granted: boolean | null }[];
+             CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as Promise<{ reader: boolean; granted: boolean | null }[]>;
+    const [r] = await (timeoutMs === undefined ? ask(this.sql) : this.underCeiling(timeoutMs, ask));
     const unread: WaitingUnread | null = !r?.reader ? "before_158" : r.granted === false ? "ungranted" : null;
     if (unread === null) this.waitingReadableAt = Date.now();
     return unread;
@@ -1164,10 +1166,11 @@ export class SqlStore implements ThoughtStore {
    * Runs a read of claims with 158's state beside them, or without it where the state cannot be read, and says which.
    * The catalog is asked first (waitingUnreadNow). A statement that fails for one of the two reasons all the same —
    * "readable" was remembered from before a migration was undone or a grant revoked — is run again without the
-   * state, and the memory dropped. Any other failure is the caller's to judge.
+   * state, and the memory dropped. Any other failure is the caller's to judge. `leftMs`, where the caller has a
+   * deadline: what is left of it when the catalog is asked, its statement timeout.
    */
-  private async withWaiting<T>(read: (waiting: boolean) => Promise<T>): Promise<{ value: T; unread: WaitingUnread | null }> {
-    const known = await this.waitingUnreadNow();
+  private async withWaiting<T>(read: (waiting: boolean) => Promise<T>, opts: { leftMs?: () => number | undefined } = {}): Promise<{ value: T; unread: WaitingUnread | null }> {
+    const known = await this.waitingUnreadNow(opts.leftMs?.());
     if (known !== null) return { value: await read(false), unread: known };
     try {
       return { value: await read(true), unread: null };
@@ -1315,16 +1318,18 @@ export class SqlStore implements ThoughtStore {
                          FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
-    // for the whole read (PR 2 review pass 1): the catalog's question and both of withWaiting's runs spend it, so its
-    // second run gets what is left, and none left is a cancelled statement, as Postgres says one.
+    // for the whole read (PR 2 review passes 1 and 2): the catalog's question runs under what is left of it, and so do
+    // both of withWaiting's runs, so its second run gets what is left; none left is a cancelled statement, as Postgres
+    // says one.
     const started = performance.now();
+    const left = () => (opts.timeoutMs === undefined ? undefined : opts.timeoutMs - (performance.now() - started));
     const within = (waiting: boolean) => {
-      if (opts.timeoutMs === undefined) return read(this.sql, waiting);
-      const left = opts.timeoutMs - (performance.now() - started);
-      if (left < 1) return Promise.reject(Object.assign(new Error("canceling statement due to statement timeout (claimedNeighbours' deadline spent)"), { errno: "57014" }));
-      return this.underCeiling(left, (q) => read(q, waiting));
+      const ms = left();
+      if (ms === undefined) return read(this.sql, waiting);
+      if (ms < 1) return Promise.reject(Object.assign(new Error("canceling statement due to statement timeout (claimedNeighbours' deadline spent)"), { errno: "57014" }));
+      return this.underCeiling(ms, (q) => read(q, waiting));
     };
-    const { value: [row], unread: waitingUnread } = await this.withWaiting(within);
+    const { value: [row], unread: waitingUnread } = await this.withWaiting(within, { leftMs: left });
     const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === "string" ? JSON.parse(v) : []);
     const paths = list(row?.paths).map((p) => normaliseClaimedNeighbour(p as Record<string, unknown>)).filter((p): p is ClaimedNeighbour => p !== null);
     const neighbours = pickClaimedNeighbours(paths);

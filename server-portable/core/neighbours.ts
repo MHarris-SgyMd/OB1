@@ -48,9 +48,12 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
       // claim to check, and is no note.
       if (claims.length === 0) continue;
       const list = by.get(n.of) ?? [];
-      list.push({ key: n.key, relation: n.relation, via: n.via, claims });
+      list.push({ key: n.key, relation: n.relation, via: n.via, claims: lapsedFirst(claims) });
       by.set(n.of, list);
     }
+    // A neighbour holding a lapsed claim ahead of one with live claims alone, each kind in the read's order (review
+    // pass 2): the words and the board's budget say the first few, and a lapsed claim is to be said.
+    for (const [of, list] of by) by.set(of, [...list.filter(holdsLapsed), ...list.filter((n) => !holdsLapsed(n))]);
     return { by, failed: null, waitingUnread: r.waitingUnread };
   } catch (e) {
     const code = sqlState(e);
@@ -59,6 +62,13 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
     return { by: new Map(), failed: "failed", waitingUnread: null };
   }
 }
+
+/** Whether a neighbour holds a lapsed claim, the kind its note must say. */
+const holdsLapsed = (n: AgendaNeighbour) => n.claims.some((c) => c.state === "lapsed");
+/** Claims with the lapsed ones first, each kind in the read's order (piece, then time claimed). */
+const lapsedFirst = (cs: NeighbourClaim[]) => [...cs.filter((c) => c.state === "lapsed"), ...cs.filter((c) => c.state !== "lapsed")];
+/** Whether a note names a live claim, the only kind whose waiting state is said (review pass 2: a lapsed one says none). */
+export const namesLiveClaim = (notes: Iterable<readonly AgendaNeighbour[]>) => [...notes].some((ns) => ns.some((n) => n.claims.some((c) => c.state === "live")));
 
 /**
  * Rows with their notes: a ticket's from the read, an open item's empty (no board link names one), and every row's
