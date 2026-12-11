@@ -12013,6 +12013,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   "db/ci-parity.sh": {
     "db/parity-lock.sh": names("its header and messages name the script that sources it; it opens no file of it"),
     "db/test-parity-lock.ts": reads("runs the script to its lock's wait, in replay-gate (SMD-4712)"),
+    "db/test-parity-lanes.ts": reads("reads its lane functions by name and runs them beside stand-ins, in replay-gate (SMD-5095)"),
   },
 };
 /**
