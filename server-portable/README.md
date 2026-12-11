@@ -996,7 +996,7 @@ discovers through `tools/list` (a capture-only key sees none of them):
   `REFUSED_CURSOR` (an empty one too). The reply's `cursor` is null when no more follow.
 - **`list_logged_searches`** (SMD-2245) — the `query_log` search rows (query, arm,
   arguments), most recent first and `since`-windowed, for a log-sourced replay.
-  Whose rows is told by the key's agent id (SMD-5056): a key the registry
+  The key's agent id decides whose rows (SMD-5056): a key the registry
   classifies `operator` lists every key's, any other only those logged under its
   own, and the page's `keys` (`every` or `own`) says which. With the registry
   unable to give the agent id, the read is refused `LOGGED_SEARCHES_UNATTRIBUTED`.

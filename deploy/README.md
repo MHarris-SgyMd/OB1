@@ -4120,8 +4120,9 @@ A `--diff` or `--replay` replays what stable logged on both brains, so:
   all), at most a page of them (`list_logged_searches`, 200);
 - stable lists every key's searches only to a key it classifies `operator`, and
   any other key's own alone (SMD-5056): read with an agent key, as a connector's
-  usually is, the report's source says "this key's own searches only". To
-  replay every key's, pass the operator's key as `--from-key`;
+  usually is, the report says "this key's own searches only", in its source and
+  under the counts. To replay every key's, pass the operator's key as
+  `--from-key`;
 - each brain embeds its own query, so every arm replays with no model here.
   A search both brains refuse is skipped; one that only one brain fails, the
   other answering, fails the run (exit 1 on both verbs), naming that brain;
