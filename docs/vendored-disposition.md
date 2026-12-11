@@ -81,7 +81,7 @@ exactly one disposition.
   - `integrations/entity-extraction-worker` — `db/extract-entities.ts` (016's `ob1_entities`) is the brain's own extractor, run by sleep; the worker's tables clash with 016's `thought_entities`, and wiki-compiler's phase that triggered it went with it (SMD-3319).
   - `integrations/consolidation-workers` — ported to `db/` as stopgaps (SMD-3319, decided 2026-12-03): bio is `db/bio-profile.ts`, metadata-norm `db/metadata-norm.ts`, both off the SQL shim; plugin tasks remain the plan (SMD-3215 step 4).
   - `recipes/provenance-chains` — migration 025 owns derivation (`derived_from`, `supersedes`, `trace_provenance`, `find_derivatives`; 026 bounds the trace); its scripts patched the schema's derivation columns around 025 over a PostgREST the stack does not run (SMD-2126 → SMD-2142).
-  - `schemas/provenance-chains` — with its recipe, its one reader: the `derivation_layer` and `derivation_method` columns and two merge functions; `db/config.mjs`'s two grant rows went with it (SMD-2142).
+  - `schemas/provenance-chains` — with its recipe, the only reader of its `derivation_layer` and `derivation_method` columns and its two merge functions; `db/config.mjs`'s two grant rows went with it (SMD-2142).
 - **sub-file removal: 2.** `recipes/email-history-import/rollback-chunking-columns.sql`
   — undoes abandoned upstream PR #27 column-chunking; no-op in Daemonic Brain;
   and `recipes/fingerprint-dedup-backfill/backfill-fingerprints.mjs` — migration

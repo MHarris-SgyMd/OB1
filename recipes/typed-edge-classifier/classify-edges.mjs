@@ -724,11 +724,10 @@ async function insertTypedEdge(sb, args, pair, thoughtA, thoughtB, cls, modelUse
     if (args.mirrorSupersedes && cls.relation === "supersedes") {
       try {
         // Edge direction: (from=A, to=B, relation='supersedes') means
-        // "A supersedes B" — A is newer, B is older. Per migration
-        // 025's contract (see
-        // db/migrations/025_thought_provenance.sql), thoughts.supersedes is
-        // a pointer from the NEWER thought to the PRIOR thought it
-        // replaces. So the mirror write is:
+        // "A supersedes B" — A is newer, B is older. Per migration 025's
+        // contract (see db/migrations/025_thought_provenance.sql),
+        // thoughts.supersedes is a pointer from the NEWER thought to the
+        // PRIOR thought it replaces. So the mirror write is:
         //   A supersedes B  →  A.supersedes = B
         // i.e. PATCH the FROM thought with supersedes = TO.
         //
