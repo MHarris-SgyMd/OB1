@@ -494,6 +494,7 @@ free_rows() {
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
   nodb db                 test-parity-lock.ts
+  nodb db                 test-parity-lanes.ts
   nodb .                 recipes/_shared/test-atomize-text.mjs
   nodb .                 recipes/_shared/test-gmail.mjs
   at_row ''
@@ -556,7 +557,8 @@ free_count() {
 # pair_rows DIR: the pair lane, its files in DIR (the lanes' directory, or one
 # of its own when run by hand): at_row's pair.now for test-upgrade's row, and
 # pair-first.now and pair-first.out for the first shard's, which this prints
-# after test-upgrade's row.
+# after test-upgrade's row. The first shard is a lane within the lane (lane),
+# so its verdict too is the status it recorded, not bash's wait's (SMD-5095).
 pair_rows() {
   FAILED=0 NOW_FILE="$1/pair.now" LAST_ROW=''
   local out rc first t0=$SECONDS
@@ -573,14 +575,15 @@ pair_rows() {
     return 1
   fi
   BASE_ENV=$(env | LC_ALL=C sort)
-  pair_first "$1/pair-first.now" > "$1/pair-first.out" 2>&1 &
+  lane "$1" pair-first pair_first "$1/pair-first.now"
   first=$!
   run db                 test-upgrade.ts
   ran_row db/test-upgrade.ts
   # Done, so a wait_lane now names only the first shard's row in hand.
   at_row ''
-  wait "$first" || FAILED=1
+  wait "$first" 2>/dev/null
   cat "$1/pair-first.out"
+  lane_status "$1" pair-first "$first" || FAILED=1
   return "$FAILED"
 }
 # pair_first NOWFILE: the first shard, in pair_rows' background, on
@@ -675,6 +678,38 @@ LIVE_SHARDS=$(sed -n 's/^ *OB1_LIVE_SHARD=\([a-z][a-z]*\) run db test-live\.ts$/
 FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]*)[[:space:]]+)*(run|nodb|typecheck)([[:space:]]|$)')
 [ "$FREE_ROWS" -gt 0 ] || { echo "ci-parity.sh reads no row in free_rows, so could hold its workers to none" >&2; exit 2; }
 
+# lane DIR NAME CMD...: CMD in the background, its output in DIR/NAME.out and,
+# as it ends, its exit status in DIR/NAME.status, from which lane_status takes
+# the lane's verdict. bash's own wait once lost a finished lane's status and
+# failed a run whose rows had all passed ("wait: pid … is not a child of this
+# shell"), and neither bash 3.2's source nor a probe showed how, so no verdict
+# rests on it (SMD-5095). A command that is not a shell function runs as a
+# child of the lane's subshell, which waits for it through a TERM (its trap
+# runs once the command has ended), so stop_lanes, waiting for the lane's pid,
+# still waits out with-postgres.sh's container removal. A function runs in the
+# subshell itself, and a TERM ends it there at once, as before: a trap would
+# have a database-free worker claim its next row.
+lane() {
+  local dir="$1" name="$2"; shift 2
+  {
+    [ "$(type -t "$1")" = function ] || trap : TERM
+    "$@"
+    printf '%s\n' "$?" > "$dir/$name.status"
+  } < /dev/null > "$dir/$name.out" 2>&1 &
+}
+# lane_status DIR NAME PID: whether the lane NAME recorded a status of 0. One
+# that recorded none, as when killed, fails, and says so in words of its own,
+# not a row's: its rows may all have passed.
+lane_status() {
+  local status=''
+  [ -f "$1/$2.status" ] && read -r status < "$1/$2.status"
+  case "$status" in
+    0) return 0 ;;
+    ''|*[!0-9]*) echo "      no exit status from this lane: it (pid $3) ended without recording one, killed or cut short, so the run fails on it (SMD-5095)" ;;
+  esac
+  return 1
+}
+
 # The lanes beside the database lane: each writes to a file, printed when the
 # database lane is done, one block each, so no lane's rows interleave with
 # another's. A Ctrl-C stops them whole through stop_lanes, since a
@@ -685,25 +720,26 @@ FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[
 # runs a trap only between commands. A closed terminal's hangup reaches them
 # itself (main()). Their files are in one directory, printed as the lanes start
 # so `tail -f` can follow a lane: NAME.out its rows so far, NAME.now the row in
-# hand, since when, and the row before (SMD-3647).
+# hand, since when, and the row before (SMD-3647), and NAME.status its exit
+# status once it has ended (lane, SMD-5095).
 start_lanes() {
   local shard w
   LANES=$(mktemp -d "$PARITY_TMP/ci-parity-lanes.XXXXXX")
   LANES_AT=$SECONDS
-  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-schema's, free-<n>.out the rows each database-free worker took"
+  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-schema's, free-<n>.out the rows each database-free worker took; each lane's .status its exit status once it ends"
   for shard in $LIVE_SHARDS; do
-    "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now" < /dev/null > "$LANES/live-$shard.out" 2>&1 &
+    lane "$LANES" "live-$shard" "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now"
     LIVE_PIDS="$LIVE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:live-$shard"
   done
-  "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --pair "$LANES" < /dev/null > "$LANES/pair.out" 2>&1 &
+  lane "$LANES" pair "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --pair "$LANES"
   PAIR_PID=$! LANE_NAMES="$LANE_NAMES $!:pair"
-  "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --preflight-rest "$LANES/preflight-rest.now" < /dev/null > "$LANES/preflight-rest.out" 2>&1 &
+  lane "$LANES" preflight-rest "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --preflight-rest "$LANES/preflight-rest.now"
   REST_PID=$! LANE_NAMES="$LANE_NAMES $!:preflight-rest"
-  schema_rows "$LANES/schema.now" > "$LANES/schema.out" 2>&1 &
+  lane "$LANES" schema schema_rows "$LANES/schema.now"
   SCHEMA_PID=$! LANE_NAMES="$LANE_NAMES $!:schema"
   mkdir "$LANES/free-claims"
   for w in $FREE_IDS; do
-    free_rows "$LANES/free-$w.now" "$LANES/free-claims" > "$LANES/free-$w.out" 2>&1 &
+    lane "$LANES" "free-$w" free_rows "$LANES/free-$w.now" "$LANES/free-claims"
     FREE_PIDS="$FREE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:database-free-$w"
   done
 }
@@ -774,10 +810,14 @@ wait_lane() {
       side='beside it: ' finished='its rows done'
     done
   fi
-  wait "$1" || FAILED=1
+  # The wait only reaps the lane: its verdict is the status it recorded
+  # (lane_status), and bash's complaint at a status it lost would read as a
+  # failure where there was none (SMD-5095).
+  wait "$1" 2>/dev/null
   echo
   echo "  $3, beside the database lane from $LANES_AT s in:"
   cat "$LANES/$2.out"
+  lane_status "$LANES" "$2" "$1" || FAILED=1
   # A database-free worker the others left nothing to, by its own count: one
   # cut short has none, and free_count says so (SMD-4440 review passes 2, 3).
   local ran

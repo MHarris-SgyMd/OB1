@@ -1,0 +1,250 @@
+#!/usr/bin/env bun
+/**
+ * test-parity-lanes.ts — db/ci-parity.sh's lanes record their own exit status,
+ * and a lane's verdict is that status, not bash's wait's (SMD-5095). No
+ * database, no container: ci-parity.sh's lane functions (lane, lane_status,
+ * wait_lane, start_lanes, pair_rows) are read from the script by name and run
+ * in bash beside stand-ins for what they start.
+ *
+ *   [1] A lane's verdict is the status it recorded: 0 passes, any other fails,
+ *       and neither says the lane recorded none.
+ *   [2] A status bash's wait lost ("pid … is not a child of this shell", the
+ *       sighting's shape): the run's verdict comes from the recorded status,
+ *       and bash's complaint is not printed.
+ *   [3] A lane that recorded no status (killed): it fails, in words of its
+ *       own, after its rows.
+ *   [4] A TERM to a lane whose command is not a function: the lane's process
+ *       waits for the command to end, as stop_lanes waits on it for
+ *       with-postgres.sh's container removal, and records its status.
+ *   [5] A TERM to a function's lane (a database-free worker) ends it at once.
+ *   [6] pair_rows: the first shard's verdict is the status it recorded.
+ *   [7] start_lanes: every lane records its status.
+ *
+ * Every wait here polls for what it waits on, up to 30 s, and asserts no time
+ * bound: the suite runs in ci-parity's own loaded lanes.
+ *
+ *   cd db && bun test-parity-lanes.ts
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createAssert } from "./test-support.ts";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PARITY = join(HERE, "ci-parity.sh");
+const { assert, report } = createAssert();
+
+const SCRATCH = mkdtempSync(join(tmpdir(), "test-parity-lanes."));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const read = (f: string) => (existsSync(f) ? readFileSync(f, "utf8") : "");
+const NO_STATUS = "no exit status from this lane";
+const NOT_A_CHILD = "is not a child of this shell";
+
+/** ci-parity.sh's function NAME, as bash reads it: from `NAME() {` to the first `}` alone on a line. */
+function fn(text: string, name: string): string {
+  const lines = text.split("\n");
+  const start = lines.indexOf(`${name}() {`);
+  if (start < 0) return "";
+  const end = lines.indexOf("}", start);
+  return end < 0 ? "" : lines.slice(start, end + 1).join("\n");
+}
+
+type Run = { child: ChildProcess; out: string; done: Promise<{ code: number | null; signal: string | null }> };
+let runs = 0;
+const started: Run[] = [];
+/** bash 3.2 (the Mac's, as ci-parity.sh runs) or the first bash, running SCRIPT after the lane functions, in a process group of its own. */
+function bash(script: string): Run {
+  const out = join(SCRATCH, `run-${++runs}.out`);
+  const shell = existsSync("/bin/bash") ? "/bin/bash" : "bash";
+  // $0 is the stand-in for ci-parity.sh, which start_lanes runs as each lane's script by its name.
+  const child = spawn(shell, ["-c", `exec > "$OUT" 2>&1; set -u; . "$SCRATCH/fns.sh"; ${script}`, "stand-in-parity.sh"], {
+    detached: true, stdio: "ignore", env: { ...process.env, OUT: out, SCRATCH },
+  });
+  const done = new Promise<{ code: number | null; signal: string | null }>((res) => child.on("exit", (code, signal) => res({ code, signal })));
+  const run = { child, out, done };
+  started.push(run);
+  return run;
+}
+/** Poll until COND holds, up to 30 s; whether it did. */
+async function until(cond: () => boolean): Promise<boolean> {
+  for (let i = 0; i < 300; i++) { if (cond()) return true; await sleep(100); }
+  return cond();
+}
+/** A run's exit, or null when it has not ended in 30 s. */
+async function ended(r: Run) {
+  return Promise.race([r.done, sleep(30_000).then(() => null)]);
+}
+/** A wait for NAME.go of 120 s at most, so a suite stopped mid-case leaves no loop running for ever. */
+const waitFor = (name: string) => `n=0; while [ ! -e "$SCRATCH/${name}.go" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done`;
+const go = (name: string) => writeFileSync(join(SCRATCH, `${name}.go`), "");
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+/** Every run still going killed, by its group; the scratch removed. */
+function cleanUp() {
+  for (const r of started) if (r.child.exitCode === null && r.child.signalCode === null) try { process.kill(-r.child.pid!, "SIGKILL"); } catch { /* gone */ }
+  rmSync(SCRATCH, { recursive: true, force: true });
+}
+for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
+  process.on(sig, () => { cleanUp(); process.exit(code); });
+}
+
+try {
+  const text = readFileSync(PARITY, "utf8");
+  const names = ["lane", "lane_status", "wait_lane", "start_lanes", "pair_rows"];
+  const fns = names.map((n) => fn(text, n));
+  names.forEach((n, i) => assert(fns[i] !== "", `ci-parity.sh defines ${n}() as this suite reads it`));
+  writeFileSync(join(SCRATCH, "fns.sh"), fns.join("\n") + "\n");
+  // What wait_lane reads beside its arguments: the lanes' directory, when they
+  // started and the rows' limit, and the run's verdict so far.
+  const LANES = join(SCRATCH, "lanes");
+  mkdirSync(LANES);
+  // The repository's root as the functions read it ($ROOT/db): [6]'s
+  // CREATE DATABASE runs from there, and [7]'s lanes are started from it.
+  mkdirSync(join(SCRATCH, "root", "db"), { recursive: true });
+  const lanesEnv = `LANES="$SCRATCH/lanes" LANES_AT=0 ROW_LIMIT=600 FAILED=0;`;
+  // A command that is not a function, exiting with its first argument after
+  // writing a row: as with-postgres.sh is to a lane.
+  writeFileSync(join(SCRATCH, "exits.sh"), `#!/bin/sh\necho "  ✓ a row of the lane"\nexit "$1"\n`, { mode: 0o755 });
+
+  console.log("\n[1] A lane's verdict is the status it recorded");
+  {
+    for (const [what, start, want] of [
+      ["a function that returns 0", `f() { echo "  ✓ a row of the lane"; return 0; }; lane "$LANES" one f`, 0],
+      ["a function that returns 4", `f() { echo "  ✗ a row of the lane"; return 4; }; lane "$LANES" one f`, 1],
+      ["a command that exits 0", `lane "$LANES" one "$SCRATCH/exits.sh" 0`, 0],
+      ["a command that exits 3", `lane "$LANES" one "$SCRATCH/exits.sh" 3`, 1],
+    ] as const) {
+      rmSync(join(LANES, "one.status"), { force: true });
+      const r = bash(`${lanesEnv} ${start}; p=$!; wait_lane "$p" one "The one lane"; echo "FAILED=$FAILED"`);
+      await ended(r);
+      const out = read(r.out);
+      assert(out.includes(`FAILED=${want}`) && out.includes("a row of the lane") && !out.includes(NO_STATUS),
+        `${what}: the run ${want ? "fails" : "passes"} on it, its rows printed, and nothing says it recorded no status`, out);
+    }
+  }
+
+  console.log("\n[2] A status bash's wait lost");
+  {
+    // The lane is started by a subshell that then ends, so its pid is no child
+    // of the shell that waits on it: bash's wait has no status for it, as in
+    // the sighting. The lane recorded one all the same.
+    for (const [code, want] of [[0, 0], [2, 1]] as const) {
+      rmSync(join(LANES, "lost.status"), { force: true });
+      const r = bash(`${lanesEnv} p=$( lane "$LANES" lost "$SCRATCH/exits.sh" ${code}; echo $! ); ` +
+        `n=0; until [ -f "$LANES/lost.status" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ` +
+        `wait "$p"; echo "BASH WAIT=$?"; wait_lane "$p" lost "The lost lane"; echo "FAILED=$FAILED"`);
+      await ended(r);
+      const out = read(r.out);
+      // The positive control: bash itself has lost the status here.
+      assert(out.includes(NOT_A_CHILD) && out.includes("BASH WAIT=127"), `bash's own wait on the lane says it is no child (status ${code})`, out);
+      const afterControl = out.slice(out.indexOf("BASH WAIT="));
+      assert(afterControl.includes(`FAILED=${want}`) && !afterControl.includes(NOT_A_CHILD) && !afterControl.includes(NO_STATUS),
+        `recorded ${code}: the run ${want ? "fails" : "passes"} on the recorded status, and wait_lane prints no complaint of bash's`, out);
+    }
+  }
+
+  console.log("\n[3] A lane that recorded no status");
+  {
+    rmSync(join(LANES, "killed.status"), { force: true });
+    const r = bash(`${lanesEnv} f() { echo "  ✓ a row of the lane"; ${waitFor("killed")}; }; lane "$LANES" killed f; p=$!; ` +
+      `n=0; until grep -q "a row" "$LANES/killed.out" 2>/dev/null || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ` +
+      `kill -9 "$p"; wait_lane "$p" killed "The killed lane"; echo "FAILED=$FAILED"`);
+    await ended(r);
+    const out = read(r.out);
+    assert(out.includes("FAILED=1") && out.includes(NO_STATUS), "a lane killed before it could record a status fails the run, saying it recorded none", out);
+    assert(out.indexOf("a row of the lane") < out.indexOf(NO_STATUS) && out.indexOf(NO_STATUS) < out.indexOf("FAILED="),
+      "the words come after the lane's rows, as wait_lane prints them", out);
+    assert(!/^\s*✗/m.test(out), "they are no failing row of their own (no ✗ line)", out);
+  }
+
+  console.log("\n[4] A TERM to a command's lane");
+  {
+    // A stand-in for with-postgres.sh: at a TERM it marks it, waits for
+    // term.go (its container's removal) and exits 0.
+    writeFileSync(join(SCRATCH, "removes.sh"), [
+      "#!/bin/bash",
+      `trap 'touch "$SCRATCH/term.got"; ${waitFor("term")}; exit 0' TERM`,
+      'touch "$SCRATCH/term.ran"',
+      "while :; do sleep 0.1; done",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    rmSync(join(LANES, "term.status"), { force: true });
+    const r = bash(`${lanesEnv} lane "$LANES" term "$SCRATCH/removes.sh"; echo "$!" > "$SCRATCH/term.pid"; wait "$!"; echo ENDED`);
+    assert(await until(() => existsSync(join(SCRATCH, "term.ran"))), "the lane's command runs");
+    const pid = Number(read(join(SCRATCH, "term.pid")).trim());
+    // As stop_tree sends it: the command first, then the lane's own process.
+    const kids = Bun.spawnSync(["pgrep", "-P", String(pid)]).stdout.toString().trim().split("\n").filter(Boolean).map(Number);
+    for (const k of kids) process.kill(k, "SIGTERM");
+    process.kill(pid, "SIGTERM");
+    assert(await until(() => existsSync(join(SCRATCH, "term.got"))), "the command gets its TERM");
+    await sleep(500);
+    assert(alive(pid) && !read(r.out).includes("ENDED"), "the lane's process still goes while its command does, so stop_lanes waits for it");
+    go("term");
+    const e = await ended(r);
+    assert(e?.code === 0 && read(r.out).includes("ENDED") && read(join(LANES, "term.status")).trim() === "0",
+      `once the command ends, the lane ends and records the command's status (${read(join(LANES, "term.status")).trim() || "none"})`);
+  }
+
+  console.log("\n[5] A TERM to a function's lane");
+  {
+    rmSync(join(LANES, "worker.status"), { force: true });
+    const r = bash(`${lanesEnv} f() { touch "$SCRATCH/worker.ran"; n=0; while [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done; }; ` +
+      `lane "$LANES" worker f; echo "$!" > "$SCRATCH/worker.pid"; wait "$!"; echo ENDED`);
+    assert(await until(() => existsSync(join(SCRATCH, "worker.ran"))), "the function's lane runs");
+    const pid = Number(read(join(SCRATCH, "worker.pid")).trim());
+    process.kill(pid, "SIGTERM");
+    const e = await ended(r);
+    assert(e !== null && read(r.out).includes("ENDED") && !alive(pid), "a TERM ends it, so a database-free worker claims no row after a Ctrl-C");
+    assert(!existsSync(join(LANES, "worker.status")), "and it records no status, having been cut off");
+  }
+
+  console.log("\n[6] pair_rows' first shard");
+  {
+    // pair_rows' rows stubbed: its CREATE DATABASE (limit) passes, its
+    // test-upgrade row passes, and the first shard (pair_first) ends as told.
+    const stubs = `limit() { return 0; }; run() { :; }; ran_row() { :; }; at_row() { :; }; row() { :; }; excerpt() { :; }; keep_output() { :; }; cut_off() { :; }; ROW_LIMIT=600; ROOT="$SCRATCH/root";`;
+    for (const [what, first, want, words] of [
+      ["recorded 0", `echo "  ✓ first shard"; return 0`, 0, false],
+      ["recorded 6", `echo "  ✗ first shard"; return 6`, 1, false],
+      ["killed before it recorded one", `echo "  ✓ first shard"; sh -c 'kill -9 $PPID'`, 1, true],
+    ] as const) {
+      const dir = join(SCRATCH, `pair-${++runs}`);
+      mkdirSync(dir);
+      const r = bash(`${stubs} pair_first() { ${first}; }; pair_rows "${dir}"; echo "PAIR=$?"`);
+      await ended(r);
+      const out = read(r.out);
+      assert(out.includes(`PAIR=${want}`) && out.includes("first shard") && out.includes(NO_STATUS) === words,
+        `the first shard ${what}: the pair lane ${want ? "fails" : "passes"}${words ? ", saying it recorded no status" : ""}`, out);
+    }
+  }
+
+  console.log("\n[7] start_lanes: every lane records its status");
+  {
+    // Stand-ins: with-postgres.sh runs its command; the script run as a lane
+    // exits with a status of its own for each kind of lane; schema_rows and
+    // free_rows are functions.
+    writeFileSync(join(SCRATCH, "root", "db", "with-postgres.sh"), `#!/bin/sh\nexec "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(SCRATCH, "root", "db", "stand-in-parity.sh"), [
+      "#!/bin/sh",
+      'case "$1" in --live) exit 10 ;; --pair) exit 11 ;; --preflight-rest) exit 12 ;; esac',
+      "exit 99",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const r = bash(`PARITY_TMP="$SCRATCH" ROOT="$SCRATCH/root" LIVE_SHARDS="a b" FREE_IDS="1 2" LIVE_PIDS='' LANE_NAMES='' FREE_PIDS=''; ` +
+      `schema_rows() { return 13; }; free_rows() { return 14; }; ` +
+      `f() { start_lanes; echo "LANES=$LANES"; for p in $LIVE_PIDS $PAIR_PID $REST_PID $SCHEMA_PID $FREE_PIDS; do wait "$p"; done; }; f`);
+    await ended(r);
+    const out = read(r.out);
+    const dir = /LANES=(\S+)/.exec(out)?.[1] ?? "";
+    const status = (n: string) => read(join(dir, `${n}.status`)).trim();
+    const got = Object.fromEntries(["live-a", "live-b", "pair", "preflight-rest", "schema", "free-1", "free-2"].map((n) => [n, status(n)]));
+    assert(dir !== "" && JSON.stringify(got) === JSON.stringify({ "live-a": "10", "live-b": "10", pair: "11", "preflight-rest": "12", schema: "13", "free-1": "14", "free-2": "14" }),
+      "each lane, the live shards, the pair, the rest shard, test-schema and each database-free worker, records its own status", { out, got });
+  }
+} finally {
+  cleanUp();
+}
+report();

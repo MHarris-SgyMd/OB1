@@ -1287,6 +1287,14 @@ jobs:
         working-directory: db
         run: bun test-parity-lock.ts
 
+      # SMD-5095: db/ci-parity.sh's lanes record their own exit status, and a
+      # lane's verdict is that status, not bash's wait's, which once lost a
+      # finished lane's and failed a run whose rows had all passed. bash, no
+      # database.
+      - name: ci-parity's lane statuses (no database)
+        working-directory: db
+        run: bun test-parity-lanes.ts
+
       # This job's suite counts, for publish-test-counts (SMD-3614): on a push
       # to main alone, the one run that publishes them, and after a failed
       # step too, so the page shows what ran.
