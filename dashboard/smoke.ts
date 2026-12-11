@@ -626,6 +626,8 @@ let searchWord = "";
   const queryLog = await get("/query-log");
   const logged = searchWord !== "" && queryLog.html.includes(`“${searchWord}”`);
   assert(queryLog.status === 200 && (!REQUIRE_PAGES || logged), `the query log renders${REQUIRE_PAGES ? ", the smoke's own exact-text search in it (CI's stack logs searches)" : ""} (${queryLog.status}${logged ? ", logged" : ""})`);
+  // Whose searches the page shows (SMD-5056): the key's own, or every key's to the operator's.
+  assert(/data-testid="whose">(Only this key's own searches show here|Every key's searches show here)/.test(queryLog.html), "…saying whose searches it shows: the key's own, or every key's to the operator's");
 
   // A wrong key posted from a tab still signed in is refused in words, and the session it came from stands (review pass 2).
   const held = cookie;

@@ -8792,7 +8792,9 @@ they reach the two brains over HTTP, never Postgres (SMD-2875). `--from` and
 `--compare` reads one (`--from-key`/`--to-key`, else a connector's own header or
 a URL's `?key=`, else `OB1_COMPARE_KEY`, which then goes to both brains).
 Stable's logged searches (`list_logged_searches`: the window `--since` names — a
-time with its zone or a date, as the brain reads it — else the most recent page) run on both brains, each on the arm that ran it and each
+time with its zone or a date, as the brain reads it — else the most recent page;
+every key's when `--from`'s key is one stable classifies `operator`, else that
+key's own, which the report's source then says, SMD-5056) run on both brains, each on the arm that ran it and each
 query and arm once, and the ids the two return are diffed: the measured per-PR
 **"what moved"**, in place of the hand-written control run. Each brain embeds its
 own query, so the hybrid and current arms need no model here. A search both
@@ -9404,6 +9406,7 @@ bun test-engines.ts                         # the engines (migrate.ts, extract-e
 bun test-worker-bootstrap.ts                # every claim worker's egress and identity bootstrap, and the outage rules and probe, through worker-bootstrap.ts — no database
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database
+bun test-parity-lock.ts                     # ci-parity.sh's lock, one per user (parity-lock.sh): one run at a time, a waiter naming its holder, kill -9 and Ctrl-C leaving no lock (SMD-4712) — no database
 bunx tsc --noEmit                           # every .ts here, strict, against the server's exports — no database
 ```
 

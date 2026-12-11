@@ -10206,6 +10206,39 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
     `set_subject_repo's hint names a brain before 153, one without 155, and a role without the grant (${hints.join(" | ")})`);
 }
 
+console.log("\n[36l] Whose logged searches a key reads, in the core and the words (SMD-5056): list_logged_searches passing the caller's agent id to the store, the page's keys as the store says; the registry away LOGGED_SEARCHES_UNATTRIBUTED (retryable, or not when an operator must act), reaching no store; a principal with none by design asking as no one; a since refused before the registry is asked; the status and the words");
+{
+  const { listLoggedSearches } = await import("./core/reads.ts");
+  const { SPECS } = await import("./core/schemas.ts");
+  const { REFUSAL_STATUS } = await import("./rest/routes.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const asked: Record<string, unknown>[] = [];
+  const core = (keys: "every" | "own") => ({ door: "test", store: async () => ({ listLoggedSearches: async (o: Record<string, unknown>) => { asked.push(o); return { searches: [], truncated: false, keys }; } }) });
+  const got = await listLoggedSearches(core("own") as never, { name: "agent-key", scope: "read", agentId: "a1" } as never, { since: "2026-12-01", limit: 5 } as never);
+  const op = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentId: "o1" } as never, { limit: 5 } as never);
+  assert(asked.length === 2 && asked[0].caller === "a1" && asked[0].limit === 5 && asked[0].since === "2026-12-01T00:00:00.000Z" && asked[1].caller === "o1" && asked[1].since === null
+      && got.ok && got.value.keys === "own" && op.ok && op.value.keys === "every" && JSON.parse(text(say.renderLoggedSearches(op))).keys === "every",
+    `the caller's agent id reaches the store as caller, and the page's keys come back as the store said (${JSON.stringify(asked)})`);
+  const before = asked.length;
+  const away = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "unreachable" } as never, { limit: 5 } as never);
+  const stuck = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "misconfigured" } as never, { limit: 5 } as never);
+  const badSince = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "unreachable" } as never, { since: "never", limit: 5 } as never);
+  assert(asked.length === before && !away.ok && away.refusal.code === "LOGGED_SEARCHES_UNATTRIBUTED" && away.refusal.retryable === true && away.refusal.cause === "registry_away"
+      && !stuck.ok && stuck.refusal.code === "LOGGED_SEARCHES_UNATTRIBUTED" && stuck.refusal.retryable === false && stuck.refusal.cause === "registry_misconfigured"
+      && !badSince.ok && badSince.refusal.code === "REFUSED_SINCE"
+      && /^Refused: whose logged searches a key reads is told by its agent id \(an operator's key every key's, any other its own\), which the agent registry did not give just now; retry shortly\.$/.test(text(say.renderLoggedSearches(away)))
+      && /until an operator acts \(the server's log says why\)\.$/.test(text(say.renderLoggedSearches(stuck)))
+      && REFUSAL_STATUS.LOGGED_SEARCHES_UNATTRIBUTED === 503,
+    `with the registry away nothing reaches the store: LOGGED_SEARCHES_UNATTRIBUTED, retryable or not, a 503, said; a since that is no time refused first (${!away.ok ? away.refusal.code : "?"}/${!stuck.ok ? String(stuck.refusal.retryable) : "?"}/${!badSince.ok ? badSince.refusal.code : "?"})`);
+  // A principal with none by design (a plugin hook's) asks as no one: the store reads it none of the others' searches.
+  const hook = await listLoggedSearches(core("own") as never, { name: "hook:x", scope: "read" } as never, { limit: 5 } as never);
+  assert(hook.ok && asked.length === before + 1 && asked[before].caller === null, `a principal with no agent id by design asks the store with a null caller (${JSON.stringify(asked[before])})`);
+  assert(/A key the operator classified `operator` lists every key's searches; any other key lists only its own\./.test(SPECS.list_logged_searches.description)
+      && /\{searches, truncated, keys\}/.test(SPECS.list_logged_searches.description) && /`keys` is `every` or `own`/.test(SPECS.list_logged_searches.description),
+    "the tool's description says whose searches a key lists, and names keys");
+}
+
 console.log("\n[37] plan_context in the core and the words (SMD-2684): the tickets its hits name, as the agenda takes keys, the first 100 and the rest counted; the knowledge gaps; the board in one agenda call, every flag on, under what is left of the deadline, and each way it is not read a gap, never a failure; the tools a key's scope may call; the reply's sections, a hit fenced and the value holding no thought's or board's words");
 {
   const { boardKeysOf, knowledgeGaps, boardOf, toolsFor, planContext, BOARD_KEYS, BOARD_LIMIT, LITTLE_BAR, LITTLE_MEASURED_ON } = await import("./core/plan.ts");

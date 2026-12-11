@@ -8,7 +8,8 @@ import type { LoggedSearchPage } from '$lib/types';
 // searches from query_log — each query, the arm that ran it and its arguments,
 // most recent first, from `since`. query_log is opt-in (OB1_QUERY_LOG): empty
 // where it was never on. No thought content: the queries are what the keys
-// searched, every key's, as the tool shows them to any key that can read.
+// searched, every key's to a key the operator classified operator, and only its
+// own to any other (SMD-5056), as the page's `keys` says.
 export const load: PageServerLoad = async (event) => {
 	const params = event.url.searchParams;
 	// A time with its zone or a date; the core refuses another (REFUSED_SINCE, rest.ts's words).
@@ -29,5 +30,7 @@ export const load: PageServerLoad = async (event) => {
 			filter: Object.keys(s.filter ?? {}).length ? oneLine(JSON.stringify(s.filter), 120) : null,
 		})),
 		truncated: v.truncated,
+		// Whose searches these are (SMD-5056): the visitor's key's own, unless it is the operator's.
+		own: v.keys === 'own',
 	};
 };
