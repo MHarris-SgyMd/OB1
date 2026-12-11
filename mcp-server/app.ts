@@ -84,7 +84,8 @@ export interface McpDeps {
   exchanger?: () => Exchanger | null;
   /**
    * The listen streams (listen-streams.ts, SMD-4347): whether this server holds a 2026-07-28 `subscriptions/listen`
-   * stream open, how many, and how many under one caller's name; and their record, which the route keeps there.
+   * stream open, how many, and how many under one caller's name; and their record, kept there. The route takes a
+   * place there for each stream and holds the stream there.
    * Absent, or `hold` false: none is held, and a listen is acknowledged and ended as before.
    */
   listen?: ListenStreams;
@@ -611,8 +612,9 @@ export function createMcpApp(deps: McpDeps): Hono {
     return build();
   }, { legacy: "reject", responseMode: "sse", onerror: (err) => { const said = handlerSaid.getStore(); if (said) said.err ??= err; }, ...(listen ? { maxSubscriptions: listen.max } : {}) });
   // The app's handler's close, which the entry's stop ends the streams through after its flush or at its cut, sending
-  // each its closing frame; and the stop's word, which ends no stream alone once the drain has ended (listen-streams.ts).
-  listen?.attach({ close: () => modern.close(), drainEnded: drainEndedNow });
+  // each its closing frame; the stop's word, which ends no stream alone once the drain has ended; and the frame it
+  // writes to a stream it ends alone (listen-streams.ts).
+  listen?.attach({ close: () => modern.close(), drainEnded: drainEndedNow, closingFrame });
   /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason (listen-streams.ts). */
   const tapped = (response: Response): { response: Response; out: TransformStreamDefaultController<Uint8Array> } => {
     let out!: TransformStreamDefaultController<Uint8Array>;
@@ -1185,7 +1187,7 @@ export function createMcpApp(deps: McpDeps): Hono {
             signal.removeEventListener("abort", abandoned);
             tap = tapped(response);
             // A place is taken only where the app holds streams, so `listen` is there.
-            ends = listen!.holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, lapses: standing.lapses, frame: closingFrame(listenTargetOf(rawBody).id), out: tap.out });
+            ends = listen!.holdStream(release, standing.name, trace.traceId, { digest: standing.digest, grant: standing.grant, lapses: standing.lapses, id: listenTargetOf(rawBody).id, out: tap.out });
             signal.addEventListener("abort", ends.client, { once: true });
             // Its client gone while it was being opened: the listener above will never fire.
             if (signal.aborted) ends.client();

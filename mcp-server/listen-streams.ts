@@ -54,8 +54,12 @@ export interface HeldAlone {
   grant: string | undefined;
   /** When a token caller's token lapses, by the token's own word. It is absent for a key caller. */
   lapses: number | undefined;
-  /** The closing frame for the listen request, as the SDK writes its own (app.ts's closingFrame). */
-  frame: Uint8Array;
+  /**
+   * The listen request's own id, for its closing frame. The frame is made from it only as the stream is ended
+   * alone: it writes the id twice, escaped, so made at the start it would keep twice the id or more for the
+   * stream's whole life (review pass 1).
+   */
+  id: string | number | null;
   /** The controller that writes that frame and ends the stream. */
   out: TransformStreamDefaultController<Uint8Array>;
 }
@@ -92,20 +96,20 @@ export interface ListenStreams {
    * drain ends it has each stream still open recorded (`stopped`), the place kept until the stream is really
    * closed, since the stop counts the streams by their places; that close then records nothing.
    * `alone` is what a stream is ended alone by (SMD-4493): its caller's digest, which with the name says whose it
-   * is; its closing frame; and the controller that writes that frame and ends the stream. A stream so ended is
-   * recorded `revoked`, `ordered` where an operator's order ended it, `grant_ended` where its grant's end did
-   * (`alone.grant`, the grant its caller's token named), or `ungranted` where its token named none and has lapsed
-   * (`alone.lapses`, when a token caller's token lapses: absent for a key caller), and what follows of its end
-   * records nothing either.
+   * is; its listen request's id, for the closing frame; and the controller that writes that frame and ends the
+   * stream. A stream so ended is recorded `revoked`, `ordered` where an operator's order ended it, `grant_ended`
+   * where its grant's end did (`alone.grant`, the grant its caller's token named), or `ungranted` where its token
+   * named none and has lapsed (`alone.lapses`, when a token caller's token lapses: absent for a key caller), and
+   * what follows of its end records nothing either.
    * A stream is in the ends unsaid until its end is said, and an end is said only by taking it out: one thing says
    * each end once and keeps the set to the streams still open (review pass 1 of SMD-4459: a flag said it once and a
    * line of its own took the stream out of the set, which no row held; without that line an entry kept eight objects
-   * for every stream it had held). `unsaid` says the set's size, which a row holds to the streams open (review pass 2:
+   * for every stream it had held). `unsaid` says the set's size, which a row holds to the streams open (its review pass 2:
    * the flag put back beside the set passed every row, the set never emptied).
    * Handed plain values and the stream's own controller, and made here: a function made in the route would keep that
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
-   * bodies kept 90 MiB). Of the request it keeps the listen's closing frame, and the grant its caller's token named,
-   * with that token's lapse (SMD-4493).
+   * bodies kept 90 MiB). Of the request it keeps the listen's id, a second copy beside the SDK's, and the grant its
+   * caller's token named, with that token's lapse (SMD-4493).
    */
   holdStream: (release: () => void, agent: string, trace: string | undefined, alone: HeldAlone) => { client: () => void; server: () => void };
   /**
@@ -115,11 +119,13 @@ export interface ListenStreams {
    */
   view: () => ListenView;
   /**
-   * What the app gives its streams once it is made: its handler's close, which `close` calls, and whether the
-   * stop's drain has ended, which ends nothing alone from then and says a stream's own end as the stop's. Until it
-   * is given, `close` closes nothing and the drain has not ended: no stream is held without the app.
+   * What the app gives its streams once it is made: its handler's close, which `close` calls; whether the stop's
+   * drain has ended, which ends nothing alone from then and says a stream's own end as the stop's; and a listen's
+   * closing frame, written as the SDK writes its own (app.ts), for a stream ended alone. Until it is given, `close`
+   * closes nothing, the drain has not ended and no frame is written: no stream is held without the app. One
+   * registry is one app's: given again, each replaces what was given before.
    */
-  attach: (app: { close: () => Promise<void>; drainEnded: () => boolean }) => void;
+  attach: (app: { close: () => Promise<void>; drainEnded: () => boolean; closingFrame: (id: string | number | null) => Uint8Array }) => void;
   /**
    * What the pass gives its streams as it is made (listen-pass.ts): `passed`, which keyed /health reads, and, where
    * the pass asks the authorization server, `listed`. Each given replaces what was given before.
@@ -203,8 +209,9 @@ export interface ListenStreams {
   endUngranted: (traded: number, now: number) => number;
   /**
    * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
-   * token that names it. Given by what asks that server (`setPass`), and by that alone. As it comes, no grant is
-   * listed, and no listen is refused for its grant. The app's route at `/mcp` asks it at every listen under a token
+   * token that names it. Given by what asks that server (`setPass`); a suite that sets this field itself replaces
+   * what was given, for as long as it is set. As it comes, no grant is listed, and no listen is refused for its
+   * grant. The app's route at `/mcp` asks it at every listen under a token
    * that names a grant, before a place is taken; and once more where that answer was no and the handler has
    * answered with a stream, in the turn the stream would be held. It asks plainly: it must answer at once and throw
    * nothing, as a read of this server's memory does.
@@ -221,7 +228,13 @@ export interface ListenStreams {
 /** One stream held open: its caller, what it is ended alone by, and what ends it so. */
 type HeldStream = { name: string; digest: string | undefined; grant: string | undefined; ungranted: boolean; lapses: number | undefined; opened: number; end: (kind: EndedAlone) => void };
 
-/** An app's listen streams: the entry's with no argument, a suite's with what it tests. */
+/**
+ * An app's listen streams: the entry's with no argument, a suite's with what it tests. One registry is one app's:
+ * the record is kept here, not by the app. Its functions read the record and the settings given here, not the
+ * object's fields, save that `view` asks the object's `passed`. So a copy made by spreading it (as the suite's
+ * stubs for the pass are) shares this record and these bounds, and its own `count` is the count as it was copied.
+ * Give an app the registry itself.
+ */
 export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: number = LISTEN_STREAMS_MAX, perCaller: number = LISTEN_STREAMS_PER_CALLER): ListenStreams {
   let count = 0;
   /** How many are open under each caller's name. The SDK bounds the streams of the whole server and nothing else, so one caller could take every place. */
@@ -240,6 +253,7 @@ export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: nu
    */
   const heldStreams = new Set<HeldStream>();
   let closeHandler: () => Promise<void> = async () => {};
+  let closingFrame: (id: string | number | null) => Uint8Array = () => new Uint8Array(0);
   let drainEnded: () => boolean = () => false;
   let passed: ListenStreams["passed"] = () => null;
   let listed: ListenStreams["listed"] = () => false;
@@ -306,7 +320,7 @@ export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: nu
         end: (kind) => {
           ended(kind);
           try {
-            alone.out.enqueue(alone.frame);
+            alone.out.enqueue(closingFrame(alone.id));
             alone.out.terminate();
           } catch {
             // Its reader has left, or it has ended, in this same moment: there is no one to write to.
@@ -326,6 +340,7 @@ export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: nu
     }),
     attach: (app) => {
       closeHandler = app.close;
+      closingFrame = app.closingFrame;
       drainEnded = app.drainEnded;
     },
     setPass: (pass) => {
@@ -360,7 +375,7 @@ export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: nu
       for (const s of heldStreams) if (s.ungranted) ungranted++;
       return ungranted;
     },
-    endUngranted: (traded, now) => endWhere((s) => s.ungranted && s.lapses !== undefined && s.lapses <= now && s.opened < traded, "ungranted"),
+    endUngranted: (traded, now) => endWhere((s) => s.ungranted && s.lapses !== undefined && !(s.lapses > now) && !(s.opened >= traded), "ungranted"),
     listed: (grant) => listed(grant),
     passed: () => passed(),
   };
