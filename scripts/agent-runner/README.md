@@ -92,6 +92,19 @@ The parentheses keep `umask 077` to those commands alone. Or use `setup.ts` ("Pr
 | `githubAppSlug` | `null` | The App's slug, as its URL shows it. Its PRs carry the login `<slug>[bot]`, which counts as the bot's in "nobody's work". |
 | `githubAppBotUserId` | `null` | The id of the App's bot user, `<slug>[bot]`, in a string: `curl -s https://api.github.com/users/<slug>%5Bbot%5D` answers it as `id`. It is not the App's id. The sessions commit as `<slug>[bot]` at `<this id>+<slug>[bot]@users.noreply.github.com`, which GitHub attributes to the App. It is given only with the three App keys above, which come together; without it (a config from before it) the sessions commit as a placeholder and `check-github-app` fails, naming the id to add. |
 | `restUrl` | `null` | The stable brain's REST core, as this host reaches it. It must be http or https, with no credentials, query or fragment, and plain http only on a loopback address. Plain http proves nothing about the server: while stable is down, any process on this Mac that takes its port receives the key. |
+| `limits` | see below | The spending limits (SMD-4963), an object of four optional keys, each left out holding its default: `workerUsd` (`10`) and `reviewUsd` (`3`), the worker's and the review's `--max-budget-usd` over both their sessions; `runsPerDay` (`3`), the runs started on one Central day; and `usdPerDay` (`40`), the dollars a day, which a run starts within only if the day's spend plus its two ceilings fits. |
+
+The limits are read at each tick and each run, so a change holds from the next tick, with no move of the install and no new schedule. `setup.ts verify` and `live-run.ts --plan` say the limits in force, and a run's record keeps the ceilings it ran under. Each is checked, and a bad one refuses the whole config, naming it:
+
+* `workerUsd` and `reviewUsd` are numbers of dollars from $1 (the least a resume or a second read needs left) to ten times their defaults ($100 and $30);
+* `usdPerDay` is above $0, at most $400, and no less than `workerUsd` plus `reviewUsd`, or no run could ever start;
+* `runsPerDay` is a whole number from 1 to 30.
+
+The bounds catch a slip of the keyboard ($400 for $40); raising one is a change to `LIMITS_MAX` in `gates.ts`. The Anthropic key's workspace limit in the Console stays the ceiling past all of these. For example, four runs a day within $60:
+
+```json
+{ "limits": { "runsPerDay": 4, "usdPerDay": 60 } }
+```
 
 An unknown key is refused, and so is a file that isn't JSON. A refusal names the setting at fault and never quotes a value from the file. It counts unknown keys rather than naming them, since a name put there by mistake could be a secret. The labels' names are not config: they are SMD-4086's, fixed in the code.
 

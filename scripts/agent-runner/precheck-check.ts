@@ -10,6 +10,7 @@
 
 import type { Gql } from "../../db/linear-api.ts";
 import type { Config, Fetch, Runner } from "./facts.ts";
+import { DEFAULT_LIMITS } from "./gates.ts";
 import { REASON_CAP, REASONS_SAID, entityNotFound, prePublishCheck, sayReasons, ticketReasons, withoutOwnWork, workReasonsFor, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
 import type { BranchPrs, Claim, ClaimsRead, Facts, Rules, Ticket } from "./select.ts";
 
@@ -124,7 +125,7 @@ export async function selfCheck(): Promise<number> {
   await ok(() => { const r = withoutOwnWork(facts({}, { unreadable: "down" }), OWN_WORK).claims("SMD-9"); return "unreadable" in r && r.unreadable === "down"; }, "claims that couldn't be read stay unreadable");
 
   console.log("the reads before a publish, end to end (prePublishCheck)");
-  const cfg: Config = { team: "SMD", initiative: "Initiative", maintainerLinearId: MAINTAINER, repo: "MHarris-SgyMd/OB1", githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3", mainCheckout: "/home/x/src/repo", restUrl: "http://127.0.0.1:8010/api" };
+  const cfg: Config = { team: "SMD", initiative: "Initiative", maintainerLinearId: MAINTAINER, repo: "MHarris-SgyMd/OB1", githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3", mainCheckout: "/home/x/src/repo", restUrl: "http://127.0.0.1:8010/api", limits: { ...DEFAULT_LIMITS } };
   const node = (over: Record<string, unknown> = {}) => ({
     identifier: "SMD-9", title: BRIEFED.title, priority: 3, createdAt: "2026-10-01T00:00:00.000Z", state: { name: "In Progress", type: "started" }, assignee: null, delegate: null, labelIds: ["L-ready"],
     inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },

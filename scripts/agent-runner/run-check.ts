@@ -186,6 +186,7 @@ export async function selfCheck(): Promise<number> {
       // The installs the run asked for, each with the clone's HEAD and whether a session had started by then.
       const installs: { dir: string; timeoutMs: number; head: string; afterSession: boolean }[] = [];
       const workerPrompts: string[] = [];
+      const workerBudgets: number[] = [];
       let sessionsStarted = 0;
       const install: InstallRun = async (d, timeoutMs) => {
         installs.push({ dir: d, timeoutMs, head: git(["-C", dirname(d), "rev-parse", "HEAD"]).stdout.trim(), afterSession: sessionsStarted > 0 });
@@ -197,6 +198,7 @@ export async function selfCheck(): Promise<number> {
         opts.onSession?.(state);
         phase.act?.({ root: req.root, branch, bundlePath });
         workerPrompts.push(req.prompt);
+        workerBudgets.push(req.maxBudgetUsd);
         return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls, bash: phase.bash, refused: phase.refused });
       };
       // The clock runs, as the real one does, but the review's first read moves it on by its elapsedMs.
@@ -228,7 +230,7 @@ export async function selfCheck(): Promise<number> {
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
-      return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls, installs, workerPrompts };
+      return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls, installs, workerPrompts, workerBudgets };
     };
 
     const note = (r: { notes: string[] }, s: string) => r.notes.some((n) => n.includes(s));
@@ -240,6 +242,14 @@ export async function selfCheck(): Promise<number> {
       ok(!("refusedEdits" in (record.sessions[1] ?? {})), "the review's entry, with none, has no count");
       const one = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, refused: ["Edit"] } }, review: { report: "No issues found." } });
       ok(one.record.sessions[0]?.refusedEdits === 1, `a single refused Edit is counted too (${one.record.sessions[0]?.refusedEdits})`);
+    });
+
+    await section("a run's sessions get its limits' budgets, and its record keeps them (SMD-4963)", async () => {
+      const usual = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      ok(usual.workerBudgets[0] === 10 && usual.reviewCalls[0]?.maxBudgetUsd === 3 && usual.record.ceilings?.workerUsd === 10 && usual.record.ceilings?.reviewUsd === 3 && readRecord(usual.dir).ceilings?.workerUsd === 10, "today's limits: the worker starts with $10 and the review with $3, and the record keeps both");
+      const raised = await runScenario({ limits: { workerBudgetUsd: 20, reviewBudgetUsd: 5 }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      ok(raised.workerBudgets[0] === 20 && raised.reviewCalls[0]?.maxBudgetUsd === 5, `the config's: the worker starts with $20 and the review with $5 (${raised.workerBudgets[0]}, ${raised.reviewCalls[0]?.maxBudgetUsd})`);
+      ok(readRecord(raised.dir).ceilings?.workerUsd === 20 && readRecord(raised.dir).ceilings?.reviewUsd === 5, "and the record on disk keeps the ceilings it ran under");
     });
 
     await section("a clean run passes the gate, and the clone and review checkout are removed", async () => {

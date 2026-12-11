@@ -83,7 +83,7 @@ export async function selfCheck(): Promise<number> {
   const root = mkdtempSync(join(tmpdir(), "tick-check-"));
   let n = 0;
   /** A fresh runner directory (0700, its config and keys 0600) and state directory. */
-  const dirs = (extra: Record<string, string> = {}): { runner: string; state: string } => {
+  const dirs = (extra: Record<string, unknown> = {}): { runner: string; state: string } => {
     n++;
     const runner = join(root, `runner-${n}`);
     const state = join(root, `state-${n}`);
@@ -299,13 +299,25 @@ export async function selfCheck(): Promise<number> {
       ok(!off.sent.some((u) => u.startsWith("https://api.github.com/")), "and the selection isn't read");
       const night = await drive({ now: NIGHT });
       ok(night.code === 0 && night.out.includes("no run: hours:") && night.ran.length === 0, "outside the hours: no run, said");
+      const threeRuns = (state: string): void => {
+        for (const run of ["r1", "r2", "r3"]) {
+          mkdirSync(join(state, "runs", run), { recursive: true, mode: 0o700 });
+          writeFileSync(join(state, "runs", run, "record.json"), JSON.stringify({ run, ticket: "SMD-1", base: "b", branch: "x", head: null, claimId: null, pr: null, pgid: null, step: "gate", outcome: "published", owed: [], startedAt: "2026-12-07T15:00:00.000Z", endedAt: "t", sessions: [], gate: null, bound: null, notes: [] }), { mode: 0o600 });
+        }
+      };
       const { runner: rc, state: sc } = dirs();
-      for (const run of ["r1", "r2", "r3"]) {
-        mkdirSync(join(sc, "runs", run), { recursive: true, mode: 0o700 });
-        writeFileSync(join(sc, "runs", run, "record.json"), JSON.stringify({ run, ticket: "SMD-1", base: "b", branch: "x", head: null, claimId: null, pr: null, pgid: null, step: "gate", outcome: "published", owed: [], startedAt: "2026-12-07T15:00:00.000Z", endedAt: "t", sessions: [], gate: null, bound: null, notes: [] }), { mode: 0o600 });
-      }
+      threeRuns(sc);
       const capped = await drive({ runner: rc, state: sc });
       ok(capped.code === 0 && capped.out.includes("no run: day:") && capped.out.includes("3 run(s) started on 2026-12-07") && capped.ran.length === 0, "three runs already started today: no run, said");
+      // The tick reads config.json's limits (SMD-4963): the same three runs under four a day leave room for a fourth.
+      const { runner: r4, state: s4 } = dirs({ limits: { runsPerDay: 4 } });
+      threeRuns(s4);
+      const roomy = await drive({ runner: r4, state: s4 });
+      ok(!roomy.out.includes("no run: day:") && roomy.out.includes("candidates:"), "four runs a day in config.json: the day gate opens on three, and the tick goes on to its candidates (SMD-4963)");
+      const { runner: r2, state: s2 } = dirs({ limits: { runsPerDay: 2 } });
+      threeRuns(s2);
+      const tight = await drive({ runner: r2, state: s2 });
+      ok(tight.code === 0 && tight.out.includes("no run: day:") && tight.out.includes("the day's cap is 2") && tight.ran.length === 0, "two a day in config.json: no run, said with its own cap (SMD-4963)");
       const sleepy = await drive({ caffeinate: false });
       ok(sleepy.code === 0 && sleepy.out.includes("no run: there is no /usr/bin/caffeinate") && sleepy.out.includes("step 0:") && sleepy.ran.length === 0, "no caffeinate: step 0 runs, but no run starts");
     });
