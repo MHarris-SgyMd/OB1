@@ -2789,8 +2789,11 @@ Copies outside the brain (sleep dumps, posted Linear comments, digest files,
 extraction dumps, earlier backups) are named, not reached. Each role that writes
 thoughts is granted SELECT on the ledger. The operation over REST and MCP came
 with 144; the other brains are PR 3. Needs 016, 034, 053, 055, 060, 064, 067, 116, 117,
-123 and 134; a re-apply keeps the ledger. test-schema [129], test-upgrade
-[20cg].
+123 and 134; a re-apply keeps the ledger. 008, 046 or 055 re-applied by hand
+puts back a refusal trigger with no redact arm, under which every forget fails:
+preflight's `audit events` row says so where the ledger stands, and its
+remedies naming 046, 055 or 060 go on to name 139 and then 144 (SMD-5098).
+test-schema [129], test-upgrade [20cg].
 
 Migration 138 has the priority writers name every statement they closed (SMD-4238).
 Since 133 a ticket and its own rows are one item to the writers, so a key's new
@@ -9406,6 +9409,7 @@ bun test-worker-bootstrap.ts                # every claim worker's egress and id
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database
 bun test-parity-lock.ts                     # ci-parity.sh's lock, one per user (parity-lock.sh): one run at a time, a waiter naming its holder, kill -9 and Ctrl-C leaving no lock (SMD-4712) — no database
+bun test-parity-lanes.ts                    # ci-parity.sh's lanes record their own exit status, and a lane's verdict is that status, not bash's wait's (SMD-5095); a stop during a lane's container removal leaves no container, with-postgres.sh trying again a removal a TERM cut short (SMD-4774) — no database
 bunx tsc --noEmit                           # every .ts here, strict, against the server's exports — no database
 ```
 
