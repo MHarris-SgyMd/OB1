@@ -383,7 +383,8 @@ schema_rows() {
 # Slowest first, so the long rows start at once and the short ones fill the
 # workers' ends: a new slow row goes near the top, or a worker may start it
 # when the others are nearly done and run it alone. Each worker's FAILED is
-# its own, so it returns its verdict and main() reads it from wait; it writes
+# its own, so it returns its verdict, which its lane records for main() to
+# read (lane, SMD-5095); it writes
 # WALKED and RAN beside its at_row file, and main() holds them to every row
 # run once (free_count).
 # free_rows NOWFILE CLAIMS: at_row's file, and the directory the workers claim
@@ -686,26 +687,32 @@ FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[
 # rests on it (SMD-5095). A command that is not a shell function runs as a
 # child of the lane's subshell, which waits for it through a TERM (its trap
 # runs once the command has ended), so stop_lanes, waiting for the lane's pid,
-# still waits out with-postgres.sh's container removal. A function runs in the
-# subshell itself, and a TERM ends it there at once, as before: a trap would
-# have a database-free worker claim its next row.
+# still waits out with-postgres.sh's container removal. A TERM that comes
+# before the command starts stops the lane there, with no status, rather than
+# being held and then lost: the command would run a whole lane unreported
+# (SMD-5095 review pass 1). A function runs in the subshell itself, and a TERM
+# ends it there at once, as before: a trap would have a database-free worker
+# claim its next row.
 lane() {
   local dir="$1" name="$2"; shift 2
   {
-    [ "$(type -t "$1")" = function ] || trap : TERM
+    lane_stopped=''
+    [ "$(type -t "$1")" = function ] || trap 'lane_stopped=1' TERM
+    [ -z "$lane_stopped" ] || exit 143
     "$@"
     printf '%s\n' "$?" > "$dir/$name.status"
   } < /dev/null > "$dir/$name.out" 2>&1 &
 }
 # lane_status DIR NAME PID: whether the lane NAME recorded a status of 0. One
-# that recorded none, as when killed, fails, and says so in words of its own,
-# not a row's: its rows may all have passed.
+# that recorded none, killed or ended by an exit (a function lane's exit, or a
+# set -u abort), fails, and says so in words of its own, not a row's: its rows
+# may all have passed.
 lane_status() {
   local status=''
   [ -f "$1/$2.status" ] && read -r status < "$1/$2.status"
   case "$status" in
     0) return 0 ;;
-    ''|*[!0-9]*) echo "      no exit status from this lane: it (pid $3) ended without recording one, killed or cut short, so the run fails on it (SMD-5095)" ;;
+    ''|*[!0-9]*) echo "      no exit status from this lane: it (pid $3) ended without recording one, killed or exited before it could, so the run fails on it (SMD-5095)" ;;
   esac
   return 1
 }

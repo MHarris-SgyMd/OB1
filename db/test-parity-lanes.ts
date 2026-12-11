@@ -134,7 +134,8 @@ try {
     for (const [code, want] of [[0, 0], [2, 1]] as const) {
       rmSync(join(LANES, "lost.status"), { force: true });
       const r = bash(`${lanesEnv} p=$( lane "$LANES" lost "$SCRATCH/exits.sh" ${code}; echo $! ); ` +
-        `n=0; until [ -f "$LANES/lost.status" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ` +
+        // Non-empty, not merely there: the lane's printf makes the file before it writes to it.
+        `n=0; until [ -s "$LANES/lost.status" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ` +
         `wait "$p"; echo "BASH WAIT=$?"; wait_lane "$p" lost "The lost lane"; echo "FAILED=$FAILED"`);
       await ended(r);
       const out = read(r.out);
@@ -168,7 +169,8 @@ try {
       "#!/bin/bash",
       `trap 'touch "$SCRATCH/term.got"; ${waitFor("term")}; exit 0' TERM`,
       'touch "$SCRATCH/term.ran"',
-      "while :; do sleep 0.1; done",
+      // Bounded, as waitFor is, so a suite killed mid-case leaves no loop for ever.
+      "n=0; while [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done",
       "",
     ].join("\n"), { mode: 0o755 });
     rmSync(join(LANES, "term.status"), { force: true });
