@@ -24,9 +24,10 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
 |---|---|
 | `app.ts` | `createMcpApp`: the MCP endpoint, `/health`, the keyed worker mirrors, the job routes, the method guard and discovery |
 | `index.ts` | The entry, `bun index.ts`: OB1_REST_URL, OB1_FORWARDER_KEY, OB1_PLUGINS, PORT, OB1_LISTEN_HOST (one IP address to listen on, as the REST core's: unset, every address; never forwarded by compose; a value that is no IP address, a link-local IPv6 one, or one this host does not have, exits 2), OB1_STOP_GRACE, and for OAuth COMPOSE_PROFILES (naming `auth`), OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_MCP |
-| `exchange.ts` | The token exchange at the hop (SMD-2286): an OAuth token traded for the REST core's, cached by its digest |
-| `listen-streams.ts` | The 2026-07-28 listen streams (SMD-4347): whether this server holds them, one constant and `false` until that ticket's PR 2b; the two bounds; what the entry's stop is given to close them; and, since SMD-4493, the callers whose streams are held and what ends one caller's, or one name's under an operator's order |
-| `listen-pass.ts` | The pass (SMD-4493): once a minute, while a listen stream is held, the REST core is asked whether each caller that holds one still stands, and the streams of those that do not are ended; the same answer gives each name's latest order of an operator's (`end_listen_streams`), and the streams that name opened before it are ended, once for each order; left without an answer, it asks on until it has one, a stream held or not. Its lines go to stderr and, where log records are sent, as `ob1.listen_pass` records |
+| `exchange.ts` | The token exchange at the hop (SMD-2286): an OAuth token traded for the REST core's, cached by its digest; with a trade, the grant the token names and when the token lapses, and when a token that names a grant was last traded (SMD-4493) |
+| `ended-grants.ts` | The pass's second question (SMD-4493): asks the authorization server's admin listener, as the client this server trades tokens as, which of some grants are on its list of ended grants; what counts as an answer, and how no answer is said |
+| `listen-streams.ts` | The 2026-07-28 listen streams (SMD-4347): whether this server holds them, one constant and `false` until that ticket's PR 2b; the two bounds; what the entry's stop is given to close them; and, since SMD-4493, the callers whose streams are held and what ends one caller's, or one name's under an operator's order; the grants held streams name, what ends one grant's streams, whether a grant is known as ended, and what ends the streams opened under a token that named no grant |
+| `listen-pass.ts` | The pass (SMD-4493): once a minute, while a listen stream is held, the REST core is asked whether each caller that holds one still stands, and the streams of those that do not are ended; the same answer gives each name's latest order of an operator's (`end_listen_streams`), and the streams that name opened before it are ended, once for each order; left without an answer, it asks on until it has one, a stream held or not. Where this server trades OAuth tokens it asks a second question beside the first, of the authorization server (`ended-grants.ts`): a grant listed as ended has its streams ended and is remembered eleven minutes, so that a listen under it is refused; and a stream opened under a token that named no grant is ended once that token has lapsed, where a token that names a grant has been traded since. For each grant it is told is listed it writes a line that names the grant by its digest, the one place this server names one. Its lines go to stderr and, where log records are sent, as `ob1.listen_pass` records |
 | `stack.ts` | This server with the REST core behind it in one process, for server-portable's suites |
 | `test-mcp.ts` | The suite |
 | `test-listen-on.ts` | The suite's preload: starts its spawned entry holding listen streams, by loading `listen-streams.ts` with its one word changed, and, where the suite names them, `listen-pass.ts` with its minute and its deadline changed, and `server-portable/otel-setup.ts` with the metric reader's floor of a second lowered (SMD-4715). Kept out of the image by its name |
@@ -155,8 +156,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   the pass has had no answer, `ob1.mcp.listen_pass.unanswered`;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
-  (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered` or
-  `grant_ended`) and how
+  (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered`,
+  `grant_ended` or `ungranted`) and how
   long it was held; with a log record and a point on `ob1.mcp.listen_stream.duration`
   where telemetry is sent.
 - **The keyed mirrors.** `/worker-status`, `/worker-retry-failed`,
