@@ -160,7 +160,8 @@ export async function selfCheck(): Promise<number> {
       await ok(() => denies(call("Write", { file_path: join(gRoot, ".github", "w.yml"), content: "x" })), "a Write to a refused name that is a link elsewhere is denied (as written)");
       await ok(() => denies(call("Write", { file_path: gRoot, content: "x" })) && denies(call("Write", { file_path: join(gOut, "x.ts"), content: "x" })), "a Write to the root itself, or outside, is denied");
       {
-        // SMD-5020: none of these names exists, so realpath gives nothing back to compare; only the ASCII rule refuses them.
+        // SMD-5020: none of these names exists, so realpath gives nothing back to compare. The ASCII rule refuses them all;
+        // server-portable/<U+212A>eygen.ts was refused before it too, since toLowerCase maps the Kelvin sign to k.
         const longS = String.fromCodePoint(0x17f);
         const kelvin = String.fromCodePoint(0x212a);
         const writeAndEditDenied = (p: string) => denies(call("Write", { file_path: p, content: "x" })) && denies(call("Edit", { file_path: p, old_string: "a", new_string: "b" }));

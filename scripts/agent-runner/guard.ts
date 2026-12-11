@@ -156,7 +156,8 @@ export function joined(arg: unknown, cwd: string): string | null {
  *
  * Any path outside plain ASCII is refused whole (SMD-5020). APFS's name comparison folds more than ASCII case: it
  * reads the long s (U+017F) as `s` and the Kelvin sign (U+212A) as `k`, so a Write of `AGENT<U+017F>.md` lands on `AGENTS.md`
- * when that name doesn't exist yet, and lower-casing can't see it. The gate refuses such a path in a commit for the
+ * when that name doesn't exist yet. Lower-casing can't see the long s: JavaScript's `toLowerCase` leaves it as it is,
+ * though it does map the Kelvin sign to `k`. A fold table would have to match APFS's. The gate refuses such a path in a commit for the
  * same reason (`gate.ts` `pathProblem`), and this repository holds none, so refusing every one costs nothing.
  */
 export function refusedPart(rel: string): string | null {
