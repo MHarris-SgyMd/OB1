@@ -145,6 +145,11 @@ jobs:
     name: Repo consistency
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Where report() appends each suite run's counts (db/test-support.ts's
+    # recordCount): publish-test-counts has why (SMD-3614). The suites here
+    # that count through createAssert record theirs (SMD-4719).
+    env:
+      OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -440,6 +445,18 @@ jobs:
       # would be empty.
       - name: The record of what a job reads
         run: bash .github/ci/reads.sh --self-check
+
+      # This job's suite counts, for publish-test-counts (SMD-3614): on a push
+      # to main alone, the one run that publishes them, and after a failed
+      # step too, so the page shows what ran.
+      - name: Keep the suites' counts
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-counts-repo-consistency
+          path: /tmp/ob1-test-counts/
+          if-no-files-found: warn
+          retention-days: 7
 
   portable-server:
     name: Portable server
@@ -2293,8 +2310,10 @@ jobs:
           # read another's /proc/<pid>/environ, which it reads with the users
           # dropped. The suite is no file of the image's: mounted for this run alone,
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
-          # of the federated project's, self-contained.
-          docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
+          # of the federated project's, self-contained, and with db/test-support.ts,
+          # whose createAssert it counts by (SMD-4719); the files that one
+          # imports, config.mjs, version.mjs and connect.ts, the image has.
+          docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,
       # the same way. Its supervisor holds the scheduler without a worker key
@@ -5862,7 +5881,7 @@ jobs:
     name: Publish the suites' counts to the wiki
     runs-on: ubuntu-24.04
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
+    needs: [repo-consistency, portable-server, db-schema, replay-gate, db-live, data-layer, preflight-rest]
     permissions:
       contents: write
     timeout-minutes: 5

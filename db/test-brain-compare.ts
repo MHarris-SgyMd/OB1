@@ -39,12 +39,10 @@ import {
   type BrainReading,
 } from "./brain-compare.ts";
 import { parseCompareArgs } from "./tier.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 // ---------------------------------------------------------------------------
 // A fake brain: a keyed GET /health record and a keyed tools/call.
@@ -1091,5 +1089,4 @@ const uid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-0000-0000-00
   refused(["--diff", "--from", "a", "--to", "b", "--tier", "canary"], /unknown argument 6: not a flag this script has/, "--diff with --tier, a --refresh flag");
 }
 
-console.log(`\ntest-brain-compare: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

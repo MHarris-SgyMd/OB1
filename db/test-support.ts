@@ -1023,12 +1023,22 @@ function recordCount(counts: Omit<CountLine, "suite" | "job">): void {
 }
 
 /**
+ * createAssert's assert, its condition narrowed to a boolean. A suite that binds
+ * `const ok: BooleanAssert = assert` has tsc refuse a promise left unawaited or a
+ * function left uncalled, either of which is truthy and would always pass
+ * (SMD-4719: the suites that kept counters of their own took a boolean).
+ */
+export type BooleanAssert = (cond: boolean, label: string, detail?: unknown) => void;
+
+/**
  * A counting assert. Returned as an object rather than module state so two suites
  * in one process cannot pollute each other's tally — and so `report()` owns the
  * exit code, which every suite was also duplicating.
  */
 export function createAssert(): {
-  assert: (cond: unknown, label: string) => void;
+  /** A failed row prints `detail` after its label, as JSON; a row that holds
+   *  prints its label alone, so a large detail costs nothing on a pass. */
+  assert: (cond: unknown, label: string, detail?: unknown) => void;
   /**
    * Record a case that could not run. Distinct from a pass on purpose: a suite
    * that silently counts an unrunnable case as green is worse than one that fails,
@@ -1059,12 +1069,12 @@ export function createAssert(): {
   return {
     // db/ci-parity.sh's reached() counts a stopped suite's rows by these marks,
     // and leaves out docCheck's by its "(doc) " (SMD-4366): reword them there too.
-    assert(cond: unknown, label: string): void {
+    assert(cond: unknown, label: string, detail?: unknown): void {
       if (cond) {
         console.log(`  ✓  ${label}`);
         passed++;
       } else {
-        console.error(`  ✗  ${label}`);
+        console.error(`  ✗  ${label}${detail === undefined ? "" : ` — ${JSON.stringify(detail)}`}`);
         failed++;
       }
     },

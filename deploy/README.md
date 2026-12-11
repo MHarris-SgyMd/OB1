@@ -2502,8 +2502,8 @@ tools, its calls going on meanwhile (below). So a second order on one name is
 refused for 20 minutes, which holds a name to four in any hour. Any key
 classified `operator` can give the order against any caller, whose name every
 key that may call `brain_info` reads on keyed `/health`; a default install's
-one key is the coding client's and is of that kind (`CLAUDE.md`, "Keys", has
-the steps that give sessions a key of the agent's kind).
+one key is the coding client's and is of that kind (`docs/work-claims.md`,
+"Keys", has the steps that give sessions a key of the agent's kind).
 
 Each order is applied once. The server remembers the order it last applied to
 a name, and places an order in time by its age as the database read it,
