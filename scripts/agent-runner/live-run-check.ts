@@ -13,7 +13,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, STATE_DIR, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitDown, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitDown, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -739,6 +740,22 @@ export async function selfCheck(): Promise<number> {
     const planText = planOut.join("\n");
     await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${BRANCH} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
     await ok(() => planText.includes("step 0:   no run records yet"), "the plan says what step 0 would find: here, no run records yet (cut 3b-3d)");
+    await ok(() => planText.includes(`limits:   ${limitsText(DEFAULT_LIMITS)} (the defaults)`) && planText.includes("runs the sessions (~$13)"), "the plan says the limits a run and the day are held to: here, the defaults (SMD-4963)");
+    // The same plan with limits in the config, the config put back as it was after (SMD-4963).
+    const configText = readFileSync(join(runnerDir, "config.json"), "utf8");
+    const raisedLimits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 };
+    writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ ...JSON.parse(configText), limits: raisedLimits }), { mode: 0o600 });
+    const limitedOut: string[] = [];
+    const limitedPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: limitedOut, rules: [rule("draft", "In Review")] });
+    writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
+    const limitedText = limitedOut.join("\n");
+    await ok(() => limitedPlan.code === 0 && limitedText.includes(`limits:   ${limitsText(raisedLimits)} (set in config.json)`) && limitedText.includes("runs the sessions (~$25)") && !limitedText.includes("limits:   high:"), "and with limits in config.json, the plan says them, and the sessions' ceiling with them");
+    // A limit past ten times its default: the plan says it, and plans all the same (the limit is used, not refused).
+    writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ ...JSON.parse(configText), limits: { runsPerDay: 40 } }), { mode: 0o600 });
+    const highOut: string[] = [];
+    const highPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: highOut, rules: [rule("draft", "In Review")] });
+    writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
+    await ok(() => highPlan.code === 0 && highOut.join("\n").includes("limits:   high: limits.runsPerDay is 40, ten times its default (3) or more"), "a limit past ten times its default: the plan warns of it, and plans all the same");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     const planFailOut: string[] = [];
     const planFailed = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planFailOut, lsCode: 128 });
@@ -1025,6 +1042,20 @@ export async function selfCheck(): Promise<number> {
       await ok(() => loadedOk.ok && !loadedOk.loaded.mask(`key ${sharedBrainKey}`).includes(sharedBrainKey) && !loadedOk.loaded.mask(`key ${sharedLinearKey}`).includes(sharedLinearKey), "its mask hides the brain key's value and the Linear key's");
       const risky = load(false, { HTTPS_PROXY: "http://evil" });
       await ok(() => !risky.ok && risky.problem.includes("the environment sets HTTPS_PROXY"), "loadRunner refuses a risky environment, naming the variable");
+      await ok(() => loadedOk.ok && isDefaultLimits(loadedOk.loaded.cfg.limits) && runLimitsOf(loadedOk.loaded.cfg.limits).workerBudgetUsd === RUN_LIMITS.workerBudgetUsd && runLimitsOf(loadedOk.loaded.cfg.limits).reviewBudgetUsd === RUN_LIMITS.reviewBudgetUsd, "loadRunner: a config with no limits keeps today's, and a run's budgets are RUN_LIMITS' (SMD-4963)");
+      sharedConfig({ limits: { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 } });
+      const raised = load(false);
+      await ok(() => raised.ok && raised.loaded.cfg.limits.runsPerDay === 6 && raised.loaded.cfg.limits.usdPerDay === 60 && runLimitsOf(raised.loaded.cfg.limits).workerBudgetUsd === 20 && runLimitsOf(raised.loaded.cfg.limits).reviewBudgetUsd === 5, "and one with limits sets a run's budgets and the day's caps to its own (SMD-4963)");
+      if (raised.ok) {
+        const input = runInputFor({ state: "/s", ticket: { identifier: "SMD-9", title: "Fix it" } as unknown as Parameters<typeof runInputFor>[0]["ticket"], base: "b", bareRepo: "/r", bot: { name: "Bot", email: "b@x" }, cfg: raised.loaded.cfg, deps: {} as unknown as Parameters<typeof runInputFor>[0]["deps"] });
+        await ok(() => input.limits.workerBudgetUsd === 20 && input.limits.reviewBudgetUsd === 5 && input.limits.resumeMinUsd === RUN_LIMITS.resumeMinUsd && input.limits.workerMs === RUN_LIMITS.workerMs, "what runTaken hands liveRun carries the config's budgets, $20 and $5, and RUN_LIMITS' other limits (SMD-4963)");
+      }
+      sharedConfig({ limits: { workerUsd: 0.5 } });
+      const tooLow = load(false);
+      await ok(() => !tooLow.ok && tooLow.problem.includes("config.json") && tooLow.problem.includes("limits.workerUsd"), "a bad limit refuses the config, naming the setting (SMD-4963)");
+      sharedConfig({ limits: { workerUsd: 30, reviewUsd: 11 } });
+      const overDay = load(false);
+      await ok(() => !overDay.ok && overDay.problem.includes("no run could ever start"), "and so do ceilings over the day's dollars");
       sharedConfig({ restUrl: null });
       const noRest = load(false);
       await ok(() => !noRest.ok && noRest.problem.includes("config has no restUrl"), "and a config with no restUrl");

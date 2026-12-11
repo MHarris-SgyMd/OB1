@@ -233,6 +233,8 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
 
 ## Limits
 
+The money limits below are settings with these defaults (SMD-4963): `config.json`'s optional `limits` sets the worker's and the review's ceilings and the day's runs and dollars (`scripts/agent-runner/README.md`, "The runner's files"). They are read at each tick and each run, so a change needs no move of the install. Each is checked, and a bad one refuses the config, naming it. None has an upper bound: one at ten times its default or more is used, and `verify`, `--plan` and each tick warn of it. Dollars are whole cents, compared in cents. `setup.ts verify` and `live-run.ts --plan` say the limits in force, and a run's record keeps the ceilings it ran under, so the day's count and SMD-4091's report read it by its own. The time limits stay in the code.
+
 * **Time, per phase:** the run's 60 minutes, from the claim to the end:
   * 5 to prepare (the clone and the installs; the installs stop at it, `prepareMs`);
   * 35 for the worker session;
@@ -241,10 +243,10 @@ The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). T
   * 5 for the gate and publishing.
 * **Money, per run:** the worker session's $10 covers both of its runs. The resumed run's `--max-budget-usd` is what the first run left, and the resume happens only when that is at least $1 (the flag takes no zero). The review's $3 covers both its reads: the second read's `--max-budget-usd` and time limit are what the first left of the review's, and the worker is resumed only when that is at least $1 and 5 minutes (`secondReviewMinUsd`, `secondReviewMinMs`), so no resume's changes go unread. A resumed session's `--max-budget-usd` counts only its new spend while its reported cost runs on from its first run's (read in the 2.1.319 binary, before the pin moved to 2.1.329, and not read again since; no probe runs a resume yet). The time figures above and the code's caps differ: SMD-4657. By those ceilings a run spends about $13; `--max-budget-usd` is Claude Code's own estimate and can overshoot.
 * **Money, per day:**
-  * A run starts only if the day's spend plus $13 fits within $40, so three runs fit.
+  * A run starts only if fewer than 3 runs started that Central day, and the day's spend plus $13 fits within $40, so three runs fit. A role whose cost its record can't vouch for counts at no less than the ceiling it ran under.
   * The spend is each session's reported cost. A resumed session reports its total since its first run, so the resume, and the review's second read, each count as that total minus the first run's.
   * A session that ends before it reports is counted from the usage in its stream, once per message id, since a message's usage can repeat across its entries.
-  * The API key's workspace limit in the Anthropic Console is the ceiling past all of these (SMD-4089).
+  * The API key's workspace limit in the Anthropic Console is the ceiling past all of these, whatever `limits` sets (SMD-4089).
 * **Hours:** a run starts on a weekday between 09:00 and 16:00 Central, so a run started at 16:00 ends by 17:00. The runner holds `caffeinate -i` through it; this Mac otherwise sleeps after a minute idle.
 
 ## The gate
