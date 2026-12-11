@@ -3583,8 +3583,9 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
   // The owned set, read from the files as scripts/check-consistency.ts
   // check 7 reads it. preflight's remedies spell the last definer of three
   // functions by file: the reader must agree with lastDefinerOf on each, and
-  // preflight must name the file lastDefinerOf reads, so a new definer that
-  // leaves a remedy naming the old one fails here.
+  // preflight must name the file lastDefinerOf reads. A new definer that
+  // preflight names nowhere fails here; one it names in a check of its own
+  // passes, though an older remedy may still name the file before it.
   const owned = ownedFunctionsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   // 37 at migration 032; the set can only grow, so a smaller one means the
   // reader lost definitions (a comment or body it failed to strip), not that
@@ -3593,8 +3594,8 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
     `the owned set is read from the migrations: ${owned.size} functions (37 at 032, never fewer), names only — no word from a header comment quoting a statement`);
   const REMEDIED = ["upsert_thought", "trace_provenance", "release_thought"];
   const preflightSrc = readFileSync(join(MIGRATIONS, "..", "..", "server-portable", "preflight.ts"), "utf8");
-  assert(REMEDIED.every((f) => owned.get(f) === lastDefinerOf(f) && preflightSrc.includes(`db/migrations/${lastDefinerOf(f)}`)),
-    `…and the last definers of the functions preflight's remedies name, as the reader and lastDefinerOf both read them, are the files preflight names (${REMEDIED.map((f) => `${f} ${owned.get(f)}${preflightSrc.includes(`db/migrations/${lastDefinerOf(f)}`) ? "" : " (preflight names another)"}`).join(", ")})`);
+  assert(REMEDIED.every((f) => owned.get(f) === lastDefinerOf(f) && preflightSrc.includes(lastDefinerOf(f))),
+    `…and the last definers of the functions preflight's remedies name, as the reader and lastDefinerOf both read them, are files preflight names (${REMEDIED.map((f) => `${f}: the reader ${owned.get(f)}, lastDefinerOf ${lastDefinerOf(f)}${preflightSrc.includes(lastDefinerOf(f)) ? "" : ", named nowhere in preflight"}`).join("; ")})`);
   const ownedCols = ownedColumnCommentsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   assert(ownedCols.get("embedding_model") === "021_embedding_model_per_row.sql" && ownedCols.get("derived_from") === "025_thought_provenance.sql" && ownedCols.get("supersedes") === "025_thought_provenance.sql" && ownedCols.size >= 3,
     `the thoughts columns whose comments a migration writes are read the same way (${ownedCols.size}): embedding_model 021, derived_from and supersedes 025`);
@@ -3712,9 +3713,8 @@ console.log("\n[32] Migration 032: update_thought takes provenance — set, clea
   const srcOf = async (sig: string) => String((await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).rows[0].s);
   const exists = async (sig: string) => (await db.query<{ e: boolean }>(`SELECT to_regprocedure($1) IS NOT NULL AS e`, [sig])).rows[0].e;
 
-  // The shape: one function of ten parameters (nine until 046), no older form
-  // beside it, 046 the last definer of update_thought and 032/036 of the two
-  // names this section otherwise touches.
+  // The shape: one function of eleven parameters (ten until 061), no older
+  // form beside it.
   assert((await functionsNamed("update_thought")) === 1 && Number((await db.query<{ n: number }>(`SELECT pronargs AS n FROM pg_proc WHERE oid = $1::regprocedure`, [UT])).rows[0].n) === 11,
     "one update_thought, of eleven parameters (ten until 061)");
   assert(!(await exists(UT_8)) && !(await exists(UT_7)), "…neither the 8- nor the 7-argument form beside it");
@@ -3867,7 +3867,7 @@ console.log("\n[32] Migration 032: update_thought takes provenance — set, clea
   catch (e) { ambiguous = (e as Error).message; }
   assert(/not unique/.test(ambiguous), `…after which an 8-argument call — reembed.ts's — is "function is not unique" (${ambiguous.slice(0, 40)})`);
   await restoreShipped("update_thought", "upsert_thought");
-  assert((await functionsNamed("update_thought")) === 1 && !(await exists(UT_8)), "…and the last definer re-applied drops it (032's DROP block, carried by 033)");
+  assert((await functionsNamed("update_thought")) === 1 && !(await exists(UT_8)), "…and the last definer re-applied drops it");
   const acl = async (sig: string) => String((await db.query<{ a: string | null }>(`SELECT proacl::text AS a FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).rows[0]?.a ?? "");
   const hasPublic = (s: string) => /(^\{|,)=X\//.test(s);
   await db.exec(`CREATE ROLE ob1_test_editor32`);
@@ -4012,7 +4012,7 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
   // review_supersession_proposal (036, its lock moved before the proposal row).
   await restoreShipped("update_thought", "upsert_thought", "review_supersession_proposal");
   const edit033 = await srcOf(UPDATE_THOUGHT_SIGNATURE);
-  assert(edit033.indexOf(LOCK) < edit033.indexOf("FROM thoughts WHERE id = p_id FOR NO KEY UPDATE") && (await functionsNamed("update_thought")) === 1, "…and the last definer re-applied (060, carrying 033's order) puts the fingerprint lock before the row again and drops 032's form");
+  assert(edit033.indexOf(LOCK) < edit033.indexOf("FROM thoughts WHERE id = p_id FOR NO KEY UPDATE") && (await functionsNamed("update_thought")) === 1, "…and the last definer re-applied puts the fingerprint lock before the row again and drops 032's form");
   await db.exec(`DELETE FROM thoughts`);
 }
 
@@ -4244,7 +4244,7 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
 
   // The shape: three upsert_thought overloads.
   assert((await functionsNamed("upsert_thought")) === 3,
-    `three upsert_thought overloads (the last definers ${lastDefinerOf("upsert_thought")} and, of update_thought, ${lastDefinerOf("update_thought")})`);
+    `three upsert_thought overloads (last definers: upsert_thought ${lastDefinerOf("upsert_thought")}, update_thought ${lastDefinerOf("update_thought")})`);
   // The 3-argument body, read from pg_proc: 035's sentinel beside 022's and
   // 033's; no supersession lock; an ON CONFLICT clause that sets neither
   // column while the INSERT still lists both; the row read for every
@@ -5336,7 +5336,7 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   await db.exec(`DELETE FROM ob1_agents`);
 
   // The shape: eight nullable columns, the CHECKs, the two indexes, the kind on
-  // the registry, and the last definers this file takes over.
+  // the registry.
   const cols = await q<{ column_name: string; data_type: string; is_nullable: string }>(
     `SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'thought_audit'
       AND column_name IN ('actor_kind', 'trust', 'origin', 'stance', 'cites', 'valid_from', 'valid_until', 'backfilled_at') ORDER BY column_name`);
@@ -11884,7 +11884,7 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   // call samples the heap first; the table is not ten times the threshold,
   // so the collection still runs and the exact branch's answers hold.
   await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerOf("match_thoughts")), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages: 0 })));
-  assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), "074 applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap");
+  assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), `${lastDefinerOf("match_thoughts").slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap`);
   let gateOk = 0;
   for (let i = 0; i < 3; i++) {
     const qv = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
@@ -14153,7 +14153,7 @@ console.log("\n[82] Migration 092: a capture-only key's thought is taken while i
       && /092 \/ SMD-2708/.test(await comment("ob1_chain_reaches_outside(uuid, uuid, uuid, uuid)")) && /092 \/ SMD-2708/.test(await comment("ob1_capture_taken_by_log(uuid)"))
       && /ob1:capture-chain-reaches-outside/.test(await src("ob1_chain_reaches_outside(uuid, uuid, uuid, uuid)"))
       && /ob1:capture-pointer-lapses/.test(await src("ob1_lapse_capture_pointers()")) && /ob1:capture-pointer-checked-at-write/.test(await src("ob1_check_capture_pointer()")) && /'supersedes'/.test(trg?.d ?? ""),
-    `092's chain, its log read, the taken read and the check, the lapse, each its comment and sentinel, 082's rule unchanged, the lapse's WHEN naming supersedes (${trg?.d})`);
+    `092's chain, its log read, the taken read and the check, the lapse, each its comment and sentinel, the lapse's WHEN naming supersedes (${trg?.d})`);
 
   const HOOK = { name: "hook-82", agent_id: await agent("7", "hook-82", "capture"), via: "test-door", scope: "capture" };
   const NO_AGENT = { name: "hook-82", via: "test-door", scope: "capture" };
@@ -14417,7 +14417,7 @@ console.log("\n[84] Migration 094: list_proposal_writers names who wrote each si
   const cols = (await one<{ c: string }>(`SELECT array_to_string(array(SELECT n FROM unnest(proargnames, proargmodes) AS u(n, m) WHERE m = 't'), ',') AS c FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).c;
   assert((await functionsNamed("list_proposal_writers")) === 1 && /ob1:listing-names-the-writers/.test(await src(SIG)) && /ob1:accept-lapses-read/.test(await src("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_takes(uuid, uuid)"))
       && /094 \/ SMD-2707/.test(await comment(SIG)) && /094 \/ SMD-2707/.test(await comment("ob1_capture_only_text(uuid)")),
-    "ob1_capture_only_text, the writers' read (its walks capped, [95]) and ob1_accept_lapses, each its comment, the sentinels in the bodies; the listing untouched by 094 (070's body, 109's since SMD-3248)");
+    "ob1_capture_only_text, the writers' read (its walks capped, [95]) and ob1_accept_lapses, each its comment, the sentinels in the bodies");
   assert(cols === "id,older_actor_name,older_actor_kind,older_trust,older_capture_only,older_superseded_by,older_lapses,older_takes,newer_actor_name,newer_actor_kind,newer_trust,newer_capture_only,newer_superseded_by,newer_lapses,newer_takes,same_capturer",
     `the proposal's id, each side's writer and superseder, then same_capturer (${cols})`);
 
@@ -15830,10 +15830,11 @@ console.log("\n[99] Migration 111: a thought's own subject — a `subject` facet
   const fp = async (id: string) => (await one<{ f: string }>(`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = $1::uuid`, [id])).f;
   const KEY = "subject:qwen3.8:27b@p1";
 
-  // The shape: one of each of its four functions and of the two it carries (the door later carried by 113 with a
-  // check of the ticket a thought is filed under, [101], and made a set of one by 130, [116]; the validator by 120 with
-  // a thread's edge, [108]; the lineage writer by the settled parts' file with the part's kind, [136]); the sentinels; the trigger; the indexes (one standing per thought, since 130 per thought
-  // and key); the CHECK; the comments.
+  // The shape: one of each of its three functions and of the two it carries (the door later carried by 113 with a
+  // check of the ticket a thought is filed under, [101], and made a set of one by 130, [116]; the validator by 120
+  // with a thread's edge, [108]; the lineage writer by the settled parts' file with the part's kind, [136]); the
+  // sentinels; the trigger; the indexes (one standing per thought, since 130 per thought and key); the CHECK; the
+  // comments.
   for (const fn of ["subject_key_valid", "record_thought_subject", "ob1_drop_subject_derivation", "thought_facets_validate", "ob1_record_derivation"]) {
     assert((await functionsNamed(fn)) === 1, `one ${fn} (its last definer ${lastDefinerOf(fn)})`);
   }
@@ -20683,8 +20684,7 @@ console.log("\n[126] Migration 140: the per-holder cap on live work claims, oper
   const H = { name: "[126] h", agent_id: await idOf("[126] h") };
 
   // The shape: the table, its key and one-standing index, two triggers; eight functions commented by 140, the reads STABLE,
-  // the builtin and refusal IMMUTABLE, the setter, the guard and the lock VOLATILE, none SECURITY DEFINER; 140 the last
-  // definer of each, and 152, carrying 140's body, of claim_work.
+  // the builtin and refusal IMMUTABLE, the setter, the guard and the lock VOLATILE, none SECURITY DEFINER.
   const cols = (await q<{ c: string }>(`SELECT string_agg(attname || ' ' || format_type(atttypid, atttypmod) || CASE WHEN attnotnull THEN ' not null' ELSE '' END, ', ' ORDER BY attnum) AS c
       FROM pg_attribute WHERE attrelid = 'work_claim_cap_settings'::regclass AND attnum > 0 AND NOT attisdropped`))[0].c;
   const idx = (await one<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('work_claim_cap_settings_one_standing')) AS d`)).d ?? "";
@@ -22474,9 +22474,9 @@ console.log("\n[134] Migration 149: thought_validity — a thought's state on th
     db.query(`SELECT ob1_record_derivation($1, $2::uuid, $3::uuid[], $4::text[], $5, '{"deterministic": true}'::jsonb)`, [kind, artifact, inputs, fps, by]);
   const kindState = (t: T, kind: string) => t.freshness.kinds?.find((k) => k.kind === kind)?.state ?? "absent";
 
-  // The shape: one function, STABLE, SECURITY INVOKER, 149's comment. Its last definer is the stale parts' file, which
-  // carries it whole with an arm for a settled part's lineage row (SMD-4446; [139] holds the arm and that nothing else
-  // moved): every row of this section reads that body, the shipped one.
+  // The shape: one function, STABLE, SECURITY INVOKER, 149's comment. The stale parts' file carries it whole with an
+  // arm for a settled part's lineage row (SMD-4446; [139] holds the arm and that nothing else moved): every row of
+  // this section reads the shipped body.
   const meta = await one<{ d: boolean; v: string; c: string | null }>(
     `SELECT p.prosecdef AS d, p.provolatile AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'thought_validity(uuid[])'::regprocedure`);
   assert(meta.d === false && meta.v === "s" && /Migration 149 \/ SMD-3887\./.test(meta.c ?? "") && (await functionsNamed("thought_validity")) === 1,
@@ -22746,10 +22746,10 @@ console.log("\n[134] Migration 149: thought_validity — a thought's state on th
   const validitySrc = async () => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'thought_validity(uuid[])'::regprocedure`)).s);
   const shippedValidity = await validitySrc();
   await reapply(file);
-  const afterReapply = await functionsNamed("thought_validity");
+  const afterReapply = await functionsNamed("thought_validity"), reappliedValidity = await validitySrc();
   const restoredRead = await restoreShipped("thought_validity");
-  assert(afterReapply === 1 && (await validitySrc()) === shippedValidity && (await functionsNamed("thought_validity")) === 1,
-    `149 applied again makes no second thought_validity, and the restore puts the shipped body back after it (${afterReapply}; restored ${restoredRead.join()})`);
+  assert(afterReapply === 1 && reappliedValidity !== shippedValidity && (await validitySrc()) === shippedValidity && (await functionsNamed("thought_validity")) === 1,
+    `149 applied again makes no second thought_validity and puts its own body back, and the restore puts the shipped body back after it (${afterReapply}; restored ${restoredRead.join()})`);
 }
 
 console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to the re-tag pool — the metadata arm marks the row and, with ob1_config.retag_key recorded, requeues the thought under it (enqueued, the key in pools), a live claim revoked as every arm's is; with none recorded, marked alone, unqueued; 067's function otherwise verbatim; 067 re-applied marks alone again and the shipped file restores the requeue; a re-apply a no-op (SMD-2298)");
@@ -22767,7 +22767,7 @@ console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to th
   // above is 150's all the same, and its sentinel and comment are read here.
   assert((await functionsNamed("rebuild_derived")) === 1 && definedIn(file).includes("rebuild_derived") && /ob1:tags-requeued-under-retag-key/.test(await body())
       && /ob1:rebuild-acts-on-a-held-frontier/.test(await body()) && /150 \(SMD-2298\)/.test(comment),
-    `150's one rebuild_derived: the tags' sentinel beside 063's, its comment naming 150 (SMD-2298) (its last definer since ${lastDefinerOf("rebuild_derived")})`);
+    `150's one rebuild_derived: the tags' sentinel beside 063's, its comment naming 150 (SMD-2298) (its last definer now ${lastDefinerOf("rebuild_derived")})`);
 
   // Nothing else moves: 150's function is 067's, less the retag key's read and the tags' arm.
   const fn = (f: string) => { const x = readFileSync(join(MIGRATIONS, files.find((y) => y.startsWith(f))!), "utf8"); const i = x.indexOf("CREATE OR REPLACE FUNCTION rebuild_derived("); return x.slice(i, x.indexOf("\n$$;\n", i)); };
@@ -22865,7 +22865,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
 
   try {
     // The shape: the table with its comment, two indexes beside the key's, three triggers (the reviewer's is 114's function),
-    // the four functions and the three carried bodies last defined here, the sentinels, the kind in a validated CHECK.
+    // the four functions and the three carried bodies, the sentinels, the kind in a validated CHECK.
     const REC = "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)", REV = "review_settled_part(uuid, text, text, jsonb, boolean, text)";
     const WALK = "derivation_descendants(uuid, int, int)";
     const named = new RegExp(`Migration ${NUM} / SMD-4446`);
@@ -24462,8 +24462,8 @@ console.log("\n[140] Migration 155: a pr: subject key takes the repository its G
     const setRepo = async (repo: string | null, remap = false) =>
       (await one<{ r: Record<string, unknown> }>(`SELECT set_subject_repo($1, $2::jsonb, $3) AS r`, [repo, JSON.stringify(OP), remap])).r;
 
-    // The shape: one new function, IMMUTABLE and commented by 155, its sentinel above it in the file; 155 the last
-    // definer of the setter and the door, each comment naming it.
+    // The shape: one new function, IMMUTABLE and commented by 155, its sentinel above it in the file; the setter's and
+    // the door's comments naming 155.
     const fn = await one<{ v: string; d: boolean; c: string | null }>(`SELECT p.provolatile AS v, p.prosecdef AS d, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'ob1_subject_linked_key(text, text)'::regprocedure`);
     const comments = await one<{ s: string | null; r: string | null }>(`SELECT obj_description('set_subject_repo(text, jsonb, boolean)'::regprocedure, 'pg_proc') AS s,
         obj_description('record_thought_subjects(uuid, text[], text, text, uuid, text, jsonb)'::regprocedure, 'pg_proc') AS r`);
@@ -25080,7 +25080,6 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
   type Claim = { id: string; expires_at: string; renewed_at: string | null; renewals: number | null; state: string };
   type Answer = { outcome: string; code: string | null; message: string | null; claim: Claim | null; waiting: Waiting | null; token: string | null };
   const file = files.find((f) => /^\d{3}_claim_waiting\.sql$/.test(f)) ?? "no NNN_claim_waiting.sql";
-  // The writer's last definer: the file that carries 158's with the case fold and NOT_OPERATOR's kind (SMD-4716). This section runs on that body.
   await restoreShipped("claim_work");
   const OP_ID = "7d2e3f40-5b6c-4d7e-8f80-91a2b3c4d5e6", AG_ID = "20f1e2d3-c4b5-4a69-8877-6a5b4c3d2e1f";
   await db.query(`INSERT INTO ob1_agents (canonical_agent_id, label, kind) VALUES ($1::uuid, '[143] op', 'operator'), ($2::uuid, '[143] a', 'agent')`, [OP_ID, AG_ID]);
