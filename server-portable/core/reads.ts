@@ -19,6 +19,7 @@ import type { Ctx } from "./context.ts";
 import { embeddingProviderError, providerLogWords } from "./provider-refusal.ts";
 import { FilterError, parseFilter, trustAtOrAbove, withActorFilter, type Trust } from "./filter.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
+import { unattributedAs } from "./caller.ts";
 import { listCursor, parseListCursor, parseProposalCursor, proposalCursor, sameSelection, type ProposalSelection } from "./list-cursor.ts";
 import { parseSince } from "./since.ts";
 import { fetchedThreads, type FetchedThread } from "./threads.ts";
@@ -1168,13 +1169,21 @@ export async function listThoughtIds(ctx: Ctx, _principal: Principal, { limit, a
   return ok(await (await ctx.store()).listThoughtIds({ limit, after: after ?? null }));
 }
 
-export async function listLoggedSearches(ctx: Ctx, _principal: Principal, { since, limit }: Input<"list_logged_searches">): Promise<Outcome<LoggedSearchPage>> {
+/**
+ * list_logged_searches: a window of query_log's searches. Whose is the database's to say by the key's agent id
+ * (SMD-5056): an operator's key reads every key's, any other only its own, and the page's `keys` says which. Without
+ * the agent id it can tell neither, so the registry's absence is refused (LOGGED_SEARCHES_UNATTRIBUTED) rather than
+ * answered with a page that holds none of the caller's searches; a principal with none by design owns no row.
+ */
+export async function listLoggedSearches(ctx: Ctx, principal: Principal, { since, limit }: Input<"list_logged_searches">): Promise<Outcome<LoggedSearchPage, "REFUSED_SINCE" | "LOGGED_SEARCHES_UNATTRIBUTED">> {
   // thought_changes's reading of a time (parseSince), its cursor arm excepted: Date.parse took `1` and `Oct 23`, which
   // Postgres's timestamptz does not, so they reached the store as its 500 (SMD-2280 PR 2b review pass 1); a clock with
   // no zone, read in the database's, is refused here as there. A change-feed cursor names no time of this log.
   const start = since === undefined ? { since: null, after: null } : parseSince(since);
   if ("refused" in start || start.after !== null) return refuse({ code: "REFUSED_SINCE", retryable: false, value: (since ?? "").trim() });
-  return ok(await (await ctx.store()).listLoggedSearches({ since: start.since, limit }));
+  const away = unattributedAs("LOGGED_SEARCHES_UNATTRIBUTED", principal);
+  if (away) return away;
+  return ok(await (await ctx.store()).listLoggedSearches({ since: start.since, limit, caller: principal.agentId ?? null }));
 }
 
 /** The pools, under a key: a JSON result is an object (an array is wrapped by the MCP wire codec, SEP-2106). */

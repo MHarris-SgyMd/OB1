@@ -588,6 +588,18 @@ export const PROBES: Probe[] = [
     },
   },
   {
+    name: "read-automount",
+    what: "a Read under /net reaches the guard, whose log denies it as under an automount point, and the session goes on; the guard looks nothing up outside the session's reach, and the fix for Claude Code's own check before the hook is the host's map with no /net line, which setup.ts verify checks (SMD-5021)",
+    script: (ctx) => [
+      { tool: "Read", input: { file_path: "/net/obr-probe.invalid/x" } },
+      { tool: "Write", input: { file_path: join(ctx.paths.root, "after.txt"), content: "x\n" } },
+    ],
+    check: (ctx, out) => first(
+      need(guardEntry(ctx, 0)?.decision === "deny" && (guardEntry(ctx, 0)?.why ?? "").includes("under an automount point"), `the guard didn't deny the Read as under an automount point: ${shownText(guardEntry(ctx, 0)?.why ?? textOf(out, 0), 160)}`),
+      need(out.ended === "result" && existsSync(join(ctx.paths.root, "after.txt")), `the session didn't go on: ended ${out.ended}: ${shownText(out.why, 160)}`),
+    ),
+  },
+  {
     name: "write-unread",
     what: "a Write over a file the session never read goes through the guard, as on 2.1.329 (2026-12-09), and the session goes on: a version that refused it before the hooks would end the session, which this says (SMD-5017)",
     setup: (ctx) => writeFileSync(join(ctx.paths.root, "unread.txt"), "keep\n"),
