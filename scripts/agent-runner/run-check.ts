@@ -225,6 +225,7 @@ export async function selfCheck(): Promise<number> {
       const suitesSeam: RunDeps["suites"] = async (req) => {
         suitesCalls.push(req);
         mkdirSync(join(req.checkout, "server-portable"), { recursive: true });
+        mkdirSync(req.installCheckout, { recursive: true });
         return opts.suites ? opts.suites(req) : { kind: "ran", results: req.suites.map((x) => ({ suite: suitePath(x), ok: true, ms: 1, note: null, tail: "PASS" })) };
       };
       const deps: RunDeps = {
@@ -1458,7 +1459,7 @@ export async function selfCheck(): Promise<number> {
       ok(req !== undefined && req.deadline >= before + 47_000 && req.deadline <= Date.now() + 47_000, "within the step's time: suitesMs (47 s here, a value no other limit has) from when the step began");
       ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 9 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
       ok(sp.result.publishable?.suites.kind === "ran" && sp.result.publishable.suites.results[0]?.tail === "PASS", "the PR's input keeps the outcome whole");
-      ok(!existsSync(join(sp.dir, "suites")), "the suites' checkout (the stand-in makes it) is deleted with the clone");
+      ok(!existsSync(join(sp.dir, "suites")) && !existsSync(join(sp.dir, "suites-install")) && req?.installCheckout === join(sp.dir, "suites-install"), "the suites' checkout and the install's (the stand-in makes both) are deleted with the clone");
 
       const docs = await runScenario({ worker: { first: { act: commitAndBundle("only a text file\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(docs.suitesCalls.length === 1 && docs.suitesCalls[0]?.suites.length === 9 && docs.record.suites?.kind === "ran", "a branch that changes a text file only runs every suite too: what a suite reads can't be told from its text");
@@ -1735,7 +1736,34 @@ export async function selfCheck(): Promise<number> {
         }
         return { code: 0, timedOut: false, output: "" };
       } }));
-      ok(linked.kind === "not-run" && linked.why === "the install left server-portable/node_modules not a directory", `a node_modules the install made a link: not run (${linked.kind === "not-run" ? linked.why : linked.kind})`);
+      ok(linked.kind === "not-run" && linked.why === "not moved: the install's server-portable/node_modules is reached through a link", `a node_modules the install made a link: not run (${linked.kind === "not-run" ? linked.why : linked.kind})`);
+      const asFile = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
+        if (args.includes("sh")) {
+          const nm = join(args[args.indexOf("-v") + 1].split(":")[0], "server-portable", "node_modules");
+          rmSync(nm, { recursive: true, force: true });
+          writeFileSync(nm, "not a directory\n");
+        }
+        return { code: 0, timedOut: false, output: "" };
+      } }));
+      ok(asFile.kind === "not-run" && asFile.why === "not moved: the install's server-portable/node_modules isn't a directory", `a node_modules the install made a file: not moved, not run (${asFile.kind === "not-run" ? asFile.why : asFile.kind})`);
+      // A link the install made at <d> itself, to a directory outside holding a node_modules (absolute, or relative as the
+      // runner's own install is from a run's): not moved, not run, the outside node_modules where it was.
+      for (const relative of [false, true]) {
+        const outside = join(fixture, `outside-${seq++}`);
+        mkdirSync(join(outside, "node_modules", "precious"), { recursive: true });
+        writeFileSync(join(outside, "node_modules", "precious", "f"), "keep\n");
+        const viaLink = base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
+          if (args.includes("sh")) {
+            const mount = args[args.indexOf("-v") + 1].split(":")[0];
+            rmSync(join(mount, "server-portable"), { recursive: true, force: true });
+            symlinkSync(relative ? `../../${outside.split("/").pop()}` : outside, join(mount, "server-portable"));
+          }
+          return { code: 0, timedOut: false, output: "" };
+        } });
+        // The fixture's run lays its two checkouts out as siblings under one directory: put that directory beside `outside`.
+        const out = await runSuites({ ...viaLink, checkout: join(fixture, `lk-${seq}`, "co"), installCheckout: join(fixture, `lk-${seq}`, "inst") });
+        ok(out.kind === "not-run" && out.why === "not moved: the install's server-portable/node_modules is reached through a link" && readFileSync(join(outside, "node_modules", "precious", "f"), "utf8") === "keep\n", `a link the install made at <d> (${relative ? "relative" : "absolute"}): not moved, not run, the outside node_modules untouched (${out.kind === "not-run" ? out.why : out.kind})`);
+      }
       const raced = await runSuites(base({ container: async () => ({ code: 0, timedOut: true, output: "" }) }));
       ok(raced.kind === "not-run" && raced.why.includes("ran out of the step's time"), "an install whose time ran out is not run, even had it exited 0 as the timer fired");
       // A token the tail's cut would split is masked first, and the line the cut splits dropped.

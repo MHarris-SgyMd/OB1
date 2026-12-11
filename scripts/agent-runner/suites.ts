@@ -23,10 +23,10 @@
  * Pure over an injected git and container runner, so it runs on fixtures.
  */
 
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
-import { PIPE_GRACE_MS, dirProblem, readTail } from "./packages.ts";
+import { PIPE_GRACE_MS, dirProblem, readTail, walkProblem } from "./packages.ts";
 import { maskTokens, oneLine } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
@@ -309,8 +309,13 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
   // Only each installed directory's node_modules crosses, and only as a directory (not a link the install made).
   for (const d of installs) {
     const from = join(installCheckout, d, "node_modules");
-    const st = lstatSync(from, { throwIfNoEntry: false });
-    if (st === undefined || !st.isDirectory()) return { kind: "not-run", why: `the install left ${d}/node_modules ${st === undefined ? "absent" : "not a directory"}` };
+    // Every part of the path a real directory, no link anywhere on it: a link the install made at <d> would have the
+    // move take a host directory named node_modules (the runner's own install is a fixed number of levels up), and the
+    // cleanup then delete it. And its real path inside the install's checkout, so no other way round reaches out.
+    const walked = walkProblem(installCheckout, `${d}/node_modules`, `${d}/node_modules`);
+    if (walked !== null) return { kind: "not-run", why: `not moved: the install's ${walked}` };
+    if (!lstatSync(from).isDirectory()) return { kind: "not-run", why: `not moved: the install's ${d}/node_modules isn't a directory` };
+    if (realpathSync(from) !== join(realpathSync(installCheckout), d, "node_modules")) return { kind: "not-run", why: `not moved: the install's ${d}/node_modules resolves outside its checkout` };
     if (!existsSync(join(checkout, d)) || lstatSync(join(checkout, d)).isSymbolicLink()) return { kind: "not-run", why: `the gated commit has no directory ${d} to install into` };
     if (lstatSync(join(checkout, d, "node_modules"), { throwIfNoEntry: false }) !== undefined) return { kind: "not-run", why: `the gated commit already holds ${d}/node_modules` };
     try { renameSync(from, join(checkout, d, "node_modules")); } catch (e) { return { kind: "not-run", why: `${d}/node_modules couldn't be moved to the suites' checkout: ${words(String((e as Error)?.message ?? e), 160)}` }; }

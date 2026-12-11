@@ -154,7 +154,7 @@ export function installDirs(workflow: string): { ok: true; dirs: string[] } | { 
 }
 
 /** The reason a relative path in the clone isn't reached through real directories alone, or null: each segment but the last a directory, none a link. */
-function walkProblem(clone: string, path: string, what: string): string | null {
+export function walkProblem(clone: string, path: string, what: string): string | null {
   let at = clone;
   const segs = path.split("/");
   for (const [i, seg] of segs.entries()) {
