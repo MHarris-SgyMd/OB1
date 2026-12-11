@@ -113,8 +113,12 @@ export async function selfCheck(): Promise<number> {
       // Spelled by code point: a typed escape can arrive here as the raw character.
       const longS = String.fromCodePoint(0x17f);
       const kelvin = String.fromCodePoint(0x212a);
-      for (const p of [`AGENT${longS}.md`, `.mcp.j${longS}on`, `x/auth.t${longS}`, `server-portable/${kelvin}eygen.ts`, `docs/caf${String.fromCodePoint(0xe9)}.md`]) {
-        await ok(() => refusedPart(p) === "a name outside plain ASCII, which APFS may read as a refused one", `refuses ${shownText(p)}, outside plain ASCII`);
+      // Each label names its letter by code point: a Kelvin sign printed raw reads as a plain K.
+      for (const [p, shown] of [
+        [`AGENT${longS}.md`, "AGENT<U+017F>.md"], [`.mcp.j${longS}on`, ".mcp.j<U+017F>on"], [`x/auth.t${longS}`, "x/auth.t<U+017F>"],
+        [`server-portable/${kelvin}eygen.ts`, "server-portable/<U+212A>eygen.ts"], [`docs/caf${String.fromCodePoint(0xe9)}.md`, "docs/caf<U+00E9>.md"],
+      ] as const) {
+        await ok(() => refusedPart(p) === "a name outside plain ASCII, which APFS may read as a refused one", `refuses ${shown}, outside plain ASCII`);
       }
     });
 
