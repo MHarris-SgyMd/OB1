@@ -229,10 +229,10 @@ function noAnswerOf(status: number | null, thrown: unknown, deadlineMs: number):
 /**
  * The pass over one app's streams. `rest` is the REST client; `stopped` says whether the stop's drain has ended,
  * after which no pass is made, and one whose answer comes after ends nothing and says nothing (the streams are
- * then the stop's); `warn` takes its lines, each with what it says as fields, for a log record. The pass sets the
- * streams' `passed`, which keyed /health reads, through `setPass`. `now` is the clock, `Date.now` as it comes: an order is placed by it
- * against a stream's opening, which the streams keep by `Date.now`; a listed grant is remembered by it, and a token's
- * lapse is read against it.
+ * then the stop's); `warn` takes its lines, each with what it says as fields, for a log record. The pass gives the
+ * streams their `passed`, which keyed /health reads, through `setPass`. `now` is the clock, `Date.now` as it comes:
+ * an order is placed by it against a stream's opening, which the streams keep by `Date.now`; a listed grant is
+ * remembered by it, and a token's lapse is read against it.
  */
 export function createListenPass(deps: {
   streams: ListenStreams; rest: PassRest; stopped: () => boolean; warn: (line: string, said: ListenPassSaid) => void; intervalMs?: number; deadlineMs?: number; now?: () => number;
@@ -274,8 +274,8 @@ export function createListenPass(deps: {
     return until !== undefined && now() < until;
   };
   // What keyed /health says of the pass; and what refuses a listen under a listed grant, which the app asks at each
-  // such listen. That is given only where the pass has the question to ask: without it no grant is listed, as the
-  // streams come.
+  // such listen. The second is given only where the pass has the question to ask: without it no grant is listed, as
+  // the streams come.
   streams.setPass({ passed: () => ({ answered: iso(answeredAt), unanswered_since: iso(unansweredSince) }), ...(askGrants ? { listed: listedNow } : {}) });
 
   /** The second question, asked of the grants held streams name that are not yet known as listed: what it was told, and how it went. */

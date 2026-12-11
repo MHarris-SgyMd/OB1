@@ -7,9 +7,10 @@
 // stream end asks for it again and lists its tools again.
 //
 // The streams' whole record is kept here (SMD-4729): their count, each caller's share, the streams held and the ends
-// not yet said. The app's route at `/mcp` asks for a place and holds the stream; the app gives the streams its
-// handler's close and its stop's word once it is made (`attach`); the pass gives what keyed /health says of it and
-// which grants are listed (`setPass`); the entry's stop closes them.
+// not yet said. The app's route at `/mcp` asks for a place for each stream, and holds the stream. Once made, the app
+// gives the streams its handler's close, whether its stop's drain has ended, and its closing frame (`attach`). The
+// pass gives what keyed /health says of the pass, and which grants are listed (`setPass`). The entry's stop closes
+// the streams.
 
 import { endListenStream, type ListenEnd } from "../server-portable/telemetry.ts";
 
@@ -101,11 +102,11 @@ export interface ListenStreams {
    * where its grant's end did (`alone.grant`, the grant its caller's token named), or `ungranted` where its token
    * named none and has lapsed (`alone.lapses`, when a token caller's token lapses: absent for a key caller), and
    * what follows of its end records nothing either.
-   * A stream is in the ends unsaid until its end is said, and an end is said only by taking it out: one thing says
-   * each end once and keeps the set to the streams still open (review pass 1 of SMD-4459: a flag said it once and a
-   * line of its own took the stream out of the set, which no row held; without that line an entry kept eight objects
-   * for every stream it had held). `unsaid` says the set's size, which a row holds to the streams open (its review pass 2:
-   * the flag put back beside the set passed every row, the set never emptied).
+   * A stream is in the set of ends not yet said until its end is said, and an end is said only by taking it out: one
+   * thing says each end once and keeps the set to the streams still open (review pass 1 of SMD-4459: a flag said it
+   * once and a line of its own took the stream out of the set, which no row held; without that line an entry kept
+   * eight objects for every stream it had held). `unsaid` says the set's size, which a row holds to the streams open
+   * (SMD-4459's review pass 2: the flag put back beside the set passed every row, the set never emptied).
    * Handed plain values and the stream's own controller, and made here: a function made in the route would keep that
    * request's scope, its body with it, for as long as the stream is held (SMD-4347: 30 streams opened with 3 MiB
    * bodies kept 90 MiB). Of the request it keeps the listen's id, a second copy beside the SDK's, and the grant its
@@ -119,16 +120,17 @@ export interface ListenStreams {
    */
   view: () => ListenView;
   /**
-   * What the app gives its streams once it is made: its handler's close, which `close` calls; whether the stop's
-   * drain has ended, which ends nothing alone from then and says a stream's own end as the stop's; and a listen's
-   * closing frame, written as the SDK writes its own (app.ts), for a stream ended alone. Until it is given, `close`
-   * closes nothing, the drain has not ended and no frame is written: no stream is held without the app. One
-   * registry is one app's: given again, each replaces what was given before.
+   * What the app gives its streams as it is made: its handler's close, which `close` calls; whether the stop's
+   * drain has ended, after which no stream is ended alone and a stream's own end is recorded as the stop's; and a
+   * listen's closing frame, written as the SDK writes its own (app.ts), for a stream ended alone. Until it is
+   * given, `close` closes nothing, the drain has not ended and no frame is written: no stream is held without the
+   * app. One registry is one app's: given again, each replaces what was given before.
    */
   attach: (app: { close: () => Promise<void>; drainEnded: () => boolean; closingFrame: (id: string | number | null) => Uint8Array }) => void;
   /**
    * What the pass gives its streams as it is made (listen-pass.ts): `passed`, which keyed /health reads, and, where
-   * the pass asks the authorization server, `listed`. Each given replaces what was given before.
+   * the pass asks the authorization server, `listed`. Each one given replaces the one given before; a `listed` left
+   * out keeps the one before.
    */
   setPass: (pass: { passed: () => { answered: string | null; unanswered_since: string | null }; listed?: (grant: string) => boolean }) => void;
   /**
@@ -211,10 +213,10 @@ export interface ListenStreams {
    * Whether this server knows a grant as listed, ended at the authorization server: what refuses a listen under a
    * token that names it. Given by what asks that server (`setPass`); a suite that sets this field itself replaces
    * what was given, for as long as it is set. As it comes, no grant is listed, and no listen is refused for its
-   * grant. The app's route at `/mcp` asks it at every listen under a token
-   * that names a grant, before a place is taken; and once more where that answer was no and the handler has
-   * answered with a stream, in the turn the stream would be held. It asks plainly: it must answer at once and throw
-   * nothing, as a read of this server's memory does.
+   * grant. The app's route at `/mcp` asks it at every listen under a token that names a grant, before a place is
+   * taken; and once more where that answer was no and the handler has answered with a stream, in the turn the
+   * stream would be held. It asks plainly: it must answer at once and throw nothing, as a read of this server's
+   * memory does.
    */
   listed: (grant: string) => boolean;
   /**

@@ -84,8 +84,8 @@ export interface McpDeps {
   exchanger?: () => Exchanger | null;
   /**
    * The listen streams (listen-streams.ts, SMD-4347): whether this server holds a 2026-07-28 `subscriptions/listen`
-   * stream open, how many, and how many under one caller's name; and their record, kept there. The route takes a
-   * place there for each stream and holds the stream there.
+   * stream open, how many, and how many under one caller's name. They keep their own record. The route takes a
+   * place there for each stream, and holds the stream there.
    * Absent, or `hold` false: none is held, and a listen is acknowledged and ended as before.
    */
   listen?: ListenStreams;
@@ -435,9 +435,9 @@ const SERVER_INFO = { name: SERVER_NAME, version: BRAIN_VERSION };
 
 /**
  * A listen stream's closing frame, as the SDK's listen router writes its own, written by hand (SMD-4493) for a
- * stream this server ends alone: why the SDK writes none then is said at `heldStreams`, in listen-streams.ts. `id` is the
- * listen request's own, as the SDK reads it (listenTargetOf). A row of the suite holds the frame to the SDK's, byte for
- * byte, its closing blank line with it: a client reads no event without that line.
+ * stream this server ends alone: why the SDK writes none then is said at `heldStreams`, in listen-streams.ts. `id`
+ * is the listen request's own, as the SDK reads it (listenTargetOf). A row of the suite holds the frame to the SDK's,
+ * byte for byte, its closing blank line with it: a client reads no event without that line.
  */
 const closingFrame = (id: string | number | null): Uint8Array =>
   new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: SERVER_INFO } } })}\n\n`);
@@ -573,8 +573,8 @@ export function createMcpApp(deps: McpDeps): Hono {
     }
   };
 
-  // The listen streams this server holds open (SMD-4347), where it holds any (listen-streams.ts keeps their record,
-  // SMD-4729): the route takes a place for each before the handler is asked, under the server's bound and the
+  // The listen streams this server holds open (SMD-4347), where it holds any. listen-streams.ts keeps their record
+  // (SMD-4729). The route takes a place for each before the handler is asked, under the server's bound and the
   // caller's share, and gives it back when the stream ends, however it ends.
   const listen = deps.listen?.hold ? deps.listen : null;
   /**
@@ -611,9 +611,9 @@ export function createMcpApp(deps: McpDeps): Hono {
     if (!build) throw new Error("a 2026-07-28 request reached the SDK's handler with no caller");
     return build();
   }, { legacy: "reject", responseMode: "sse", onerror: (err) => { const said = handlerSaid.getStore(); if (said) said.err ??= err; }, ...(listen ? { maxSubscriptions: listen.max } : {}) });
-  // The app's handler's close, which the entry's stop ends the streams through after its flush or at its cut, sending
-  // each its closing frame; the stop's word, which ends no stream alone once the drain has ended; and the frame it
-  // writes to a stream it ends alone (listen-streams.ts).
+  // What the streams need of the app (listen-streams.ts's `attach`): the handler's close, through which the entry's
+  // stop ends the streams after its flush or at its cut, each with its closing frame; whether the stop's drain has
+  // ended, after which no stream is ended alone; and the frame written to a stream ended alone.
   listen?.attach({ close: () => modern.close(), drainEnded: drainEndedNow, closingFrame });
   /** A stream's answer read through a stream this server can write to and end, with what does so. Made here and not in the route, for holdStream's reason (listen-streams.ts). */
   const tapped = (response: Response): { response: Response; out: TransformStreamDefaultController<Uint8Array> } => {
