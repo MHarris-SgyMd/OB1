@@ -243,6 +243,15 @@ const directly = async (tool: string, args: Record<string, unknown>): Promise<{ 
     const wrote = Number((await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ${ids[1]}::uuid AND extraction_key = 'source:api:rest-sql'`)[0].n);
     assert(b.r.ok === false && b.r.error === "BUSY" && ms >= 900 && ms < 5000 && wrote === 0,
       `a statement on a thought another transaction holds answers BUSY after about a second, nothing written (${JSON.stringify(b.r)}, ${Math.round(ms)} ms)`);
+    // Review pass 6: inside the caller's own transaction, BUSY has rolled its block back, the supersession lock with it.
+    await holder.unsafe("BEGIN");
+    await holder.unsafe(`SELECT 1 FROM thoughts WHERE id = '${ids[1]}'::uuid FOR NO KEY UPDATE`);
+    await caller.unsafe("BEGIN");
+    const [b2] = await caller`SELECT record_thought_mentions(${ids[1]}::uuid, 'rest-sql', ${JSON.stringify([{ name: "Ben Probe", type: "person" }])}::text::jsonb, NULL) AS r`;
+    const [held] = await caller`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()`;
+    await caller.unsafe("ROLLBACK");
+    await holder.unsafe("ROLLBACK");
+    assert(b2.r.error === "BUSY" && held.n === 0, `…and in the caller's own transaction BUSY leaves no advisory lock held, so no delete or forget waits behind it (${b2.r.error}, ${held.n})`);
   } finally {
     await holder.unsafe("ROLLBACK").catch(() => {});
     await holder.close(); await caller.close();

@@ -70,11 +70,19 @@
 --      a call, and a call waits for the thought's row a second at most before
 --      it answers BUSY (review pass 5: held, the supersession lock stalled
 --      every delete, forget and acceptance on the brain behind a statement
---      waiting on a row another transaction held). A removal sends the
---      thought's extraction claims back to the pool, as a caller naming an
---      entity the extraction found takes over its row, and withdrawing it
---      deletes that row. A caller states no aliases: they would fold into
---      the shared entity, recorded in no event, and outlive a forget. The maintainer chose the log over
+--      waiting on a row another transaction held; review pass 6: every wait
+--      in the call, the supersession lock's and the entities' too, and a
+--      wait that runs out rolls the call back whole, its locks with it). A
+--      caller naming an entity the extraction found takes over its row, and
+--      the event's added entry says so (took_over); withdrawing one it took
+--      over sends the thought's succeeded claim under the recorded
+--      extraction key back to the pool, as that row is gone. A mention only
+--      the caller held costs no re-extraction.
+--      A caller states no aliases, and a `source:api:` pass adds none to an
+--      entity, its spelling included: they would fold into the shared
+--      entity, recorded in no event, and outlive a forget. A machine backfill
+--      of mentions counts as activity on every thought it states them on
+--      (the priority review's staleness, 142), as any write does. The maintainer chose the log over
 --      the lineage row alone, amending the event-log decision
 --      (docs/event-log-as-truth.md, "Comprehended, off the row"): the log
 --      stays the log of the thought, and this one off-the-row write is named
@@ -261,6 +269,10 @@ DECLARE
   -- 162: the mention roles, in the order one wins for an entity named twice.
   v_roles      text[]  := ARRAY['author', 'recipient', 'cc', 'participant'];
   v_bad_role   text;
+  -- 162, review pass 6: a REST caller's pass adds no alias to a shared entity,
+  -- its spelling included: no event records an alias, and a forget would
+  -- leave it.
+  v_api        boolean := p_extraction_key LIKE 'source:api:%';
   -- 061: whether rows stand under this key after the write, and whether
   -- this call wrote or removed any — the lineage row's two gates.
   v_standing   boolean;
@@ -348,7 +360,7 @@ BEGIN
 
   UPDATE _rte_mentions i
      SET nname   = en.normalized_name,
-         aliases = ARRAY(SELECT DISTINCT a FROM unnest(i.aliases || ARRAY[i.name]) a WHERE a <> en.name ORDER BY a),
+         aliases = CASE WHEN v_api THEN '{}'::text[] ELSE ARRAY(SELECT DISTINCT a FROM unnest(i.aliases || ARRAY[i.name]) a WHERE a <> en.name ORDER BY a) END,
          name    = en.name
     FROM ob1_entities en
    WHERE en.entity_type = i.ntype AND en.merged_from @> ARRAY[i.nname];
@@ -380,8 +392,8 @@ BEGIN
                        || CASE WHEN EXCLUDED.name <> ob1_entities.name THEN ARRAY[EXCLUDED.name] ELSE '{}'::text[] END
                      ) a WHERE a <> ob1_entities.name ORDER BY a))
       WHERE NOT v_structured
-         OR EXISTS (SELECT 1 FROM unnest(EXCLUDED.aliases || CASE WHEN EXCLUDED.name <> ob1_entities.name THEN ARRAY[EXCLUDED.name] ELSE '{}'::text[] END) a
-                     WHERE a <> ob1_entities.name AND NOT (a = ANY(ob1_entities.aliases)))
+         OR (NOT v_api AND EXISTS (SELECT 1 FROM unnest(EXCLUDED.aliases || CASE WHEN EXCLUDED.name <> ob1_entities.name THEN ARRAY[EXCLUDED.name] ELSE '{}'::text[] END) a
+                     WHERE a <> ob1_entities.name AND NOT (a = ANY(ob1_entities.aliases))))
     RETURNING (xmax = 0) AS created
   )
   SELECT count(*) FILTER (WHERE created) INTO v_new FROM up;
@@ -547,7 +559,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb) IS
-  'Writes one thought''s entities and relations atomically (016), with 053''s resolution rule and 056''s name gate. An extraction''s entities are written under entity_type_gate()''s type: a number or a type-vocabulary word is refused (not written, and a relation naming it dropped and counted), an identifier-shaped person or place retyped to project or tool; a structured pass is not gated. An extraction_key `source:<system>` is a structured pass (the source''s own project, labels, members — no model call) that keeps its own rows as a set — the same set twice writes nothing, and moves no last_seen_at; an `extract:*` pass replaces only extracted rows; and where both name one (thought, entity) or (thought, from, to, relation) the structured row stands — an extracted insert onto it does nothing, a structured insert onto an extracted row takes it over. Entities upserted by (type, normalised name); a relation naming an unlisted entity is dropped and counted; entities left unreferenced are pruned. p_content_fingerprint NULL skips the stale check. Since 061 the pass''s lineage row is written with its rows in `derivations` (artifact_kind entities, the thought''s id, produced_by the key): the input''s fingerprint as checked, p_recipe (the model, prompt version and hash, the windows — or the key alone, marked undeclared, when NULL), replaced under the pass''s own rule; no rows standing under the key, no lineage row. Returns {ok, stale, entities, new_entities, mentions, edges, dropped_relations, ambiguous_relations, pruned_entities, refused_entities, retyped_entities}. Migrations 016, 053, 056, 061 / SMD-947, SMD-1867, SMD-1935, SMD-1731. Since 141 an entity with an open priority statement, or one an open statement takes its due time from, is not pruned (ob1_entity_has_open_priority). Migration 141 / SMD-4241. Since 162 an entity may carry a `role` (author, recipient, cc, participant; absent or null a plain mention; any other value refused before anything is written), stored as thought_entities.mention_role: one role per (thought, entity), an entity named twice keeping the higher confidence and then the role first in that list; a structured pass that states another role or confidence for its own standing row rewrites the row (and that counts as a mention written), the same set twice still writing nothing. A `source:api:<source>` key — a REST caller''s, through record_thought_mentions — is a structured pass whose names go through the gate as an extraction''s do. Migration 162 / SMD-3339.';
+  'Writes one thought''s entities and relations atomically (016), with 053''s resolution rule and 056''s name gate. An extraction''s entities are written under entity_type_gate()''s type: a number or a type-vocabulary word is refused (not written, and a relation naming it dropped and counted), an identifier-shaped person or place retyped to project or tool; a structured pass is not gated. An extraction_key `source:<system>` is a structured pass (the source''s own project, labels, members — no model call) that keeps its own rows as a set — the same set twice writes nothing, and moves no last_seen_at; an `extract:*` pass replaces only extracted rows; and where both name one (thought, entity) or (thought, from, to, relation) the structured row stands — an extracted insert onto it does nothing, a structured insert onto an extracted row takes it over. Entities upserted by (type, normalised name); a relation naming an unlisted entity is dropped and counted; entities left unreferenced are pruned. p_content_fingerprint NULL skips the stale check. Since 061 the pass''s lineage row is written with its rows in `derivations` (artifact_kind entities, the thought''s id, produced_by the key): the input''s fingerprint as checked, p_recipe (the model, prompt version and hash, the windows — or the key alone, marked undeclared, when NULL), replaced under the pass''s own rule; no rows standing under the key, no lineage row. Returns {ok, stale, entities, new_entities, mentions, edges, dropped_relations, ambiguous_relations, pruned_entities, refused_entities, retyped_entities}. Migrations 016, 053, 056, 061 / SMD-947, SMD-1867, SMD-1935, SMD-1731. Since 141 an entity with an open priority statement, or one an open statement takes its due time from, is not pruned (ob1_entity_has_open_priority). Migration 141 / SMD-4241. Since 162 an entity may carry a `role` (author, recipient, cc, participant; absent or null a plain mention; any other value refused before anything is written), stored as thought_entities.mention_role: one role per (thought, entity), an entity named twice keeping the higher confidence and then the role first in that list; a structured pass that states another role or confidence for its own standing row rewrites the row (and that counts as a mention written), the same set twice still writing nothing. A `source:api:<source>` key — a REST caller''s, through record_thought_mentions — is a structured pass whose names go through the gate as an extraction''s do, and which adds no alias to an entity (its spelling included). Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 4. record_thought_mentions — a caller's mentions, and the event naming them
@@ -574,8 +586,9 @@ DECLARE
   v_ev      uuid;
   v_bad     record;
   v_lock_was text;
-  v_found   boolean;
   v_requeued int := 0;
+  v_extracted jsonb;
+  v_out     jsonb;
 BEGIN
   -- 005's guard, for the actor as the write functions read it.
   IF p_actor IS NOT NULL AND jsonb_typeof(p_actor) <> 'object' THEN
@@ -634,118 +647,147 @@ BEGIN
   END IF;
 
   v_key := 'source:api:' || p_source;
-  -- Transaction-local, as the write functions set it (008): the append reads
-  -- the caller from here, and record_thought_entities' agent id with it.
-  IF p_actor IS NOT NULL THEN
-    PERFORM set_config('ob1.actor', p_actor::text, true);
-  END IF;
-  -- The supersession lock first, as forget_thought, delete_thought and an
-  -- acceptance take it (review pass 3): this writer holds the row below while
-  -- record_thought_entities locks entities, and a forget locks the entities
-  -- of the thought it forgets before the thoughts citing or succeeding it —
-  -- a statement on one of those, naming one of those entities, deadlocked
-  -- against it. Held, none of them runs beside this call.
-  PERFORM pg_advisory_xact_lock(hashtext('ob1:supersession-review'));
-  -- The row locked as update_thought locks it (092's ob1_note_recapture
-  -- does the same): an edit's event and this one are serialised, so an edit
-  -- in flight never finds a later event on its thought when it projects
-  -- (060's latest-event rule, OB002). A merge takes no thought lock: one
-  -- committing during the call moves an entity between the two reads below.
-  -- The wait for it bounded (review pass 5): the supersession lock is held
-  -- meanwhile, so every delete, forget and acceptance on the brain waits
-  -- behind a statement waiting on a row another transaction holds. A second
-  -- at most (the caller's own lock_timeout where shorter), then BUSY, nothing
-  -- written; the caller's transaction ends and the lock with it.
   v_lock_was := current_setting('lock_timeout');
-  PERFORM set_config('lock_timeout',
-    CASE WHEN v_lock_was <> '0' AND v_lock_was::interval < interval '1 second' THEN v_lock_was ELSE '1s' END, true);
+  -- The write in one block, every lock wait in it bounded (review passes 5
+  -- and 6): this call holds the supersession lock while it waits for the
+  -- thought's row and for entity rows, and every delete, forget and
+  -- acceptance on the brain waits behind it meanwhile. A second at most per
+  -- wait (the caller's own lock_timeout where shorter); a wait that runs out
+  -- rolls the block back whole, the supersession lock, the caller's actor
+  -- setting and any row written with it, and answers BUSY.
   BEGIN
+    PERFORM set_config('lock_timeout',
+      CASE WHEN v_lock_was <> '0' AND v_lock_was::interval < interval '1 second' THEN v_lock_was ELSE '1s' END, true);
+    -- Transaction-local, as the write functions set it (008): the append reads
+    -- the caller from here, and record_thought_entities' agent id with it.
+    IF p_actor IS NOT NULL THEN
+      PERFORM set_config('ob1.actor', p_actor::text, true);
+    END IF;
+    -- The supersession lock first, as forget_thought, delete_thought and an
+    -- acceptance take it (review pass 3): this writer holds the row below while
+    -- record_thought_entities locks entities, and a forget locks the entities
+    -- of the thought it forgets before the thoughts citing or succeeding it —
+    -- a statement on one of those, naming one of those entities, deadlocked
+    -- against it. Held, none of them runs beside this call.
+    PERFORM pg_advisory_xact_lock(hashtext('ob1:supersession-review'));
+    -- The row locked as update_thought locks it (092's ob1_note_recapture
+    -- does the same): an edit's event and this one are serialised, so an edit
+    -- in flight never finds a later event on its thought when it projects
+    -- (060's latest-event rule, OB002). A merge takes no thought lock: one
+    -- committing during the call moves an entity between the two reads below.
     SELECT metadata INTO v_meta FROM thoughts WHERE id = p_thought FOR NO KEY UPDATE;
-    v_found := FOUND;
+    IF NOT FOUND THEN
+      v_out := jsonb_build_object('ok', false, 'error', 'NOT_FOUND', 'id', p_thought, 'message', format('no thought %s', p_thought));
+    ELSE
+      v_before := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role, 'confidence', m.confidence)
+                                             ORDER BY en.entity_type, en.normalized_name), '[]'::jsonb)
+                     FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id
+                    WHERE m.thought_id = p_thought AND m.extraction_key = v_key);
+      -- The rows a pass that is no source's holds on the thought, by entity:
+      -- one the caller names below it takes over (053's rule), and the
+      -- event says so (review pass 6), so a later withdrawal knows to send
+      -- the extraction back.
+      v_extracted := (SELECT COALESCE(jsonb_object_agg(m.entity_id::text, m.extraction_key), '{}'::jsonb)
+                        FROM thought_entities m
+                       WHERE m.thought_id = p_thought AND m.extraction_key NOT LIKE 'source:%');
+      v_res := record_thought_entities(p_thought, v_key, p_mentions, '[]'::jsonb, NULL, ob1_actor_agent_id(),
+                                       jsonb_build_object('deterministic', true, 'system', 'api:' || p_source, 'key', v_key));
+      IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN
+        v_out := v_res;
+      ELSE
+        v_after := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role, 'confidence', m.confidence)
+                                              ORDER BY en.entity_type, en.normalized_name), '[]'::jsonb)
+                      FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id
+                     WHERE m.thought_id = p_thought AND m.extraction_key = v_key);
+
+        SELECT COALESCE(jsonb_agg(a.e || CASE WHEN v_extracted ? (a.e->>'entity_id')
+                                              THEN jsonb_build_object('took_over', v_extracted->(a.e->>'entity_id')) ELSE '{}'::jsonb END
+                                  ORDER BY a.o), '[]'::jsonb) INTO v_added
+          FROM jsonb_array_elements(v_after) WITH ORDINALITY AS a(e, o)
+         WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_before) b(e) WHERE b.e->'entity_id' = a.e->'entity_id');
+        SELECT COALESCE(jsonb_agg(b.e ORDER BY b.o), '[]'::jsonb) INTO v_removed
+          FROM jsonb_array_elements(v_before) WITH ORDINALITY AS b(e, o)
+         WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_after) a(e) WHERE a.e->'entity_id' = b.e->'entity_id');
+        -- A change: the same entity under this key, re-stated with another role or
+        -- confidence (record_thought_entities rewrites its own row for either).
+        SELECT COALESCE(jsonb_agg((a.e - 'role' - 'confidence')
+                                  || jsonb_build_object('role', jsonb_build_object('before', b.e->'role', 'after', a.e->'role'),
+                                                        'confidence', jsonb_build_object('before', b.e->'confidence', 'after', a.e->'confidence')) ORDER BY a.o), '[]'::jsonb)
+          INTO v_changed
+          FROM jsonb_array_elements(v_after) WITH ORDINALITY AS a(e, o)
+          JOIN jsonb_array_elements(v_before) b(e) ON b.e->'entity_id' = a.e->'entity_id'
+         WHERE b.e->'role' IS DISTINCT FROM a.e->'role' OR b.e->'confidence' IS DISTINCT FROM a.e->'confidence';
+
+        -- A withdrawal of a mention this source took over from the extraction
+        -- sends the thought's extraction back to the pool (review passes 5 and
+        -- 6): the row the extraction wrote is gone with it, and its lineage
+        -- row once that key holds nothing. The latest event that added the
+        -- entity under this key says whether it took one over; a mention only
+        -- the caller ever held costs no model call. The recorded key's row
+        -- only (ob1_config.entity_extraction_key, as 016's trigger and
+        -- rebuild_derived re-queue), and only a succeeded one: a claimed row
+        -- is a worker's live lease, and a failed one is the operator's to
+        -- return (015, --retry-failed). Where the caller may.
+        IF v_removed <> '[]'::jsonb
+           AND has_table_privilege('thought_work_claims', 'UPDATE') AND has_table_privilege('ob1_config', 'SELECT')
+           AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(v_removed) r(e)
+              CROSS JOIN LATERAL (
+                SELECT x.e AS added
+                  FROM thought_audit au
+                 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(au.diff->'added') = 'array' THEN au.diff->'added' ELSE '[]'::jsonb END) x(e)
+                 WHERE au.thought_id = p_thought AND au.action = 'mentions' AND au.diff->>'key' = v_key
+                   AND x.e->'entity_id' = r.e->'entity_id'
+                 ORDER BY au.seq DESC LIMIT 1) l
+              WHERE l.added ? 'took_over') THEN
+          WITH back AS (
+            UPDATE thought_work_claims c
+               SET status = 'pending', ttl_expires_at = NULL, attempt_count = 0,
+                   last_error = NULL, finished_at = NULL, enqueued_at = now(), worker_id = NULL
+             WHERE c.thought_id = p_thought AND c.status = 'succeeded'
+               AND c.work_type = (SELECT NULLIF(value, '') FROM ob1_config WHERE key = 'entity_extraction_key')
+            RETURNING 1)
+          SELECT count(*) INTO v_requeued FROM back;
+        END IF;
+
+        -- The event, when the set moved: the caller's statement on the thought's
+        -- log (the maintainer, 2026-12-11), its lists only where they hold one.
+        IF v_added <> '[]'::jsonb OR v_removed <> '[]'::jsonb OR v_changed <> '[]'::jsonb THEN
+          v_diff := jsonb_build_object('key', v_key)
+                 || CASE WHEN v_added   <> '[]'::jsonb THEN jsonb_build_object('added', v_added)     ELSE '{}'::jsonb END
+                 || CASE WHEN v_removed <> '[]'::jsonb THEN jsonb_build_object('removed', v_removed) ELSE '{}'::jsonb END
+                 || CASE WHEN v_changed <> '[]'::jsonb THEN jsonb_build_object('changed', v_changed) ELSE '{}'::jsonb END;
+          v_ev := ob1_append_thought_event(p_thought, 'mentions', v_meta->>'source', v_diff, NULL);
+        END IF;
+
+        v_out := jsonb_build_object(
+          'ok', true, 'id', p_thought, 'source', p_source, 'key', v_key,
+          'added', jsonb_array_length(v_added), 'removed', jsonb_array_length(v_removed), 'changed', jsonb_array_length(v_changed),
+          'mentions', jsonb_array_length(v_after),
+          -- Named, resolved, and not standing under this key: another source's row
+          -- holds the (thought, entity) and stands (053's rule).
+          'held_elsewhere', GREATEST(COALESCE((v_res->>'entities')::int, 0) - jsonb_array_length(v_after), 0),
+          'took_over', (SELECT count(*)::int FROM jsonb_array_elements(v_added) a(e) WHERE a.e ? 'took_over'),
+          'new_entities', COALESCE((v_res->>'new_entities')::int, 0),
+          'refused', COALESCE((v_res->>'refused_entities')::int, 0),
+          'retyped', COALESCE((v_res->>'retyped_entities')::int, 0),
+          'pruned_entities', COALESCE((v_res->>'pruned_entities')::int, 0),
+          'requeued', v_requeued,
+          'event', v_ev);
+      END IF;
+    END IF;
   EXCEPTION WHEN lock_not_available THEN
-    PERFORM set_config('lock_timeout', v_lock_was, true);
+    -- The block rolled back: no row, no event, no lock and no setting of its.
     RETURN jsonb_build_object('ok', false, 'error', 'BUSY', 'id', p_thought,
-      'message', 'another write holds this thought; nothing was written, try again');
+      'message', 'another write holds this thought or an entity it names; nothing was written, try again');
   END;
   PERFORM set_config('lock_timeout', v_lock_was, true);
-  IF NOT v_found THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'NOT_FOUND', 'id', p_thought, 'message', format('no thought %s', p_thought));
-  END IF;
-
-  v_before := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role, 'confidence', m.confidence)
-                                         ORDER BY en.entity_type, en.normalized_name), '[]'::jsonb)
-                 FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id
-                WHERE m.thought_id = p_thought AND m.extraction_key = v_key);
-  v_res := record_thought_entities(p_thought, v_key, p_mentions, '[]'::jsonb, NULL, ob1_actor_agent_id(),
-                                   jsonb_build_object('deterministic', true, 'system', 'api:' || p_source, 'key', v_key));
-  IF NOT COALESCE((v_res->>'ok')::boolean, false) THEN
-    RETURN v_res;
-  END IF;
-  v_after := (SELECT COALESCE(jsonb_agg(jsonb_build_object('entity_id', m.entity_id, 'type', en.entity_type, 'name', en.name, 'role', m.mention_role, 'confidence', m.confidence)
-                                        ORDER BY en.entity_type, en.normalized_name), '[]'::jsonb)
-                FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id
-               WHERE m.thought_id = p_thought AND m.extraction_key = v_key);
-
-  SELECT COALESCE(jsonb_agg(a.e ORDER BY a.o), '[]'::jsonb) INTO v_added
-    FROM jsonb_array_elements(v_after) WITH ORDINALITY AS a(e, o)
-   WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_before) b(e) WHERE b.e->'entity_id' = a.e->'entity_id');
-  SELECT COALESCE(jsonb_agg(b.e ORDER BY b.o), '[]'::jsonb) INTO v_removed
-    FROM jsonb_array_elements(v_before) WITH ORDINALITY AS b(e, o)
-   WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_after) a(e) WHERE a.e->'entity_id' = b.e->'entity_id');
-  -- A change: the same entity under this key, re-stated with another role or
-  -- confidence (record_thought_entities rewrites its own row for either).
-  SELECT COALESCE(jsonb_agg((a.e - 'role' - 'confidence')
-                            || jsonb_build_object('role', jsonb_build_object('before', b.e->'role', 'after', a.e->'role'),
-                                                  'confidence', jsonb_build_object('before', b.e->'confidence', 'after', a.e->'confidence')) ORDER BY a.o), '[]'::jsonb)
-    INTO v_changed
-    FROM jsonb_array_elements(v_after) WITH ORDINALITY AS a(e, o)
-    JOIN jsonb_array_elements(v_before) b(e) ON b.e->'entity_id' = a.e->'entity_id'
-   WHERE b.e->'role' IS DISTINCT FROM a.e->'role' OR b.e->'confidence' IS DISTINCT FROM a.e->'confidence';
-
-  -- The event, when the set moved: the caller's statement on the thought's
-  -- log (the maintainer, 2026-12-11), its lists only where they hold one.
-  IF v_added <> '[]'::jsonb OR v_removed <> '[]'::jsonb OR v_changed <> '[]'::jsonb THEN
-    v_diff := jsonb_build_object('key', v_key)
-           || CASE WHEN v_added   <> '[]'::jsonb THEN jsonb_build_object('added', v_added)     ELSE '{}'::jsonb END
-           || CASE WHEN v_removed <> '[]'::jsonb THEN jsonb_build_object('removed', v_removed) ELSE '{}'::jsonb END
-           || CASE WHEN v_changed <> '[]'::jsonb THEN jsonb_build_object('changed', v_changed) ELSE '{}'::jsonb END;
-    v_ev := ob1_append_thought_event(p_thought, 'mentions', v_meta->>'source', v_diff, NULL);
-  END IF;
-  -- A removal sends the thought's extraction back to the pool (review pass 5):
-  -- a caller naming an entity the extraction found took over its row (053's
-  -- rule), and withdrawing it deletes the row the extraction wrote, with its
-  -- lineage row once its key holds nothing. The worker re-reads the thought
-  -- and writes what stands again. Only where the caller may (its UPDATE on
-  -- thought_work_claims); else the row is lost as before, until the next
-  -- extraction of the thought.
-  IF v_removed <> '[]'::jsonb AND has_table_privilege('thought_work_claims', 'UPDATE') THEN
-    WITH back AS (
-      UPDATE thought_work_claims c
-         SET status = 'pending', ttl_expires_at = NULL, attempt_count = 0,
-             last_error = NULL, finished_at = NULL, enqueued_at = now(), worker_id = NULL
-       WHERE c.thought_id = p_thought AND c.work_type LIKE 'extract:%' AND c.status <> 'pending'
-      RETURNING 1)
-    SELECT count(*) INTO v_requeued FROM back;
-  END IF;
-
-  RETURN jsonb_build_object(
-    'ok', true, 'id', p_thought, 'source', p_source, 'key', v_key,
-    'added', jsonb_array_length(v_added), 'removed', jsonb_array_length(v_removed), 'changed', jsonb_array_length(v_changed),
-    'mentions', jsonb_array_length(v_after),
-    -- Named, resolved, and not standing under this key: another source's row
-    -- holds the (thought, entity) and stands (053's rule).
-    'held_elsewhere', GREATEST(COALESCE((v_res->>'entities')::int, 0) - jsonb_array_length(v_after), 0),
-    'new_entities', COALESCE((v_res->>'new_entities')::int, 0),
-    'refused', COALESCE((v_res->>'refused_entities')::int, 0),
-    'retyped', COALESCE((v_res->>'retyped_entities')::int, 0),
-    'pruned_entities', COALESCE((v_res->>'pruned_entities')::int, 0),
-    'requeued', v_requeued,
-    'event', v_ev);
+  RETURN v_out;
 END;
 $$;
 
 COMMENT ON FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) IS
-  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, role?} as record_thought_entities reads it (no aliases, which would fold into the shared entity, recorded in no event), at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The supersession advisory lock is taken first (as forget_thought, delete_thought and an acceptance take it: a forget locks entities before the thoughts it touches, so a statement holding a thought''s row while it waits for an entity deadlocked against it), then the thought''s row FOR NO KEY UPDATE, as update_thought locks it, waiting at most a second (the caller''s lock_timeout where shorter) before it answers BUSY, nothing written; statements of mentions are serialised with one another and with those writers. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role, confidence} (a change''s role and confidence each {before, after}: another role or confidence for an entity already stated is a change), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, requeued (the thought''s extraction claims sent back to the pool: a removal re-queues them, where the caller may, since a caller''s row may have taken over the extraction''s), event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND (with id) | BUSY (with id), message}. A merge of one of its entities committing during the call shows in the event as that entity removed and its survivor added. SECURITY INVOKER: the caller needs the capture group and the extraction group (a plain migrate.ts --grant issues both). Migration 162 / SMD-3339.';
+  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, role?} as record_thought_entities reads it (no aliases, which would fold into the shared entity, recorded in no event), at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The supersession advisory lock is taken first (as forget_thought, delete_thought and an acceptance take it: a forget locks entities before the thoughts it touches, so a statement holding a thought''s row while it waits for an entity deadlocked against it), then the thought''s row FOR NO KEY UPDATE, as update_thought locks it; every lock wait in the call is a second at most (the caller''s lock_timeout where shorter), and one that runs out rolls the call back whole, its locks with it, and answers BUSY; statements of mentions are serialised with one another and with those writers. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role, confidence} (a change''s role and confidence each {before, after}: another role or confidence for an entity already stated is a change; an added entry that took over a pass''s row also took_over, that pass''s key), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, took_over (added entries that took over a pass''s row), requeued (1 when a withdrawn mention was one this source took over and the thought''s succeeded claim under the recorded extraction key went back to the pool, where the caller may; else 0), event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND (with id) | BUSY (with id), message}. A merge of one of its entities committing during the call shows in the event as that entity removed and its survivor added. SECURITY INVOKER: the caller needs the capture group and the extraction group (a plain migrate.ts --grant issues both). Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 5. ob1_thought_events_in_order — 095's body, the mentions events left out
