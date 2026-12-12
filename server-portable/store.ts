@@ -2350,8 +2350,8 @@ export type AgendaItem = {
    * The claimed tickets near it (SMD-4517 PR 2), a note that never moves its place: the core reads it beside the
    * agenda (core/neighbours.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not
    * answer (out of time, failed, or not asked where claims cannot be read); absent from the store's own answer, and
-   * from a board ticket past the reply's first 15. A neighbour holding a lapsed claim comes first, and a lapsed claim
-   * first among a neighbour's claims.
+   * from a board ticket past the reply's first 15. The nearest come first, one link ahead of two; among the equally
+   * near, a neighbour holding a lapsed claim; and a lapsed claim first among a neighbour's claims (review pass 3).
    */
   claimedNeighbours?: AgendaNeighbour[] | null;
 };

@@ -161,8 +161,8 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
       const lapsedCut = (t.claimedNeighbours ?? []).slice(TICKET_LABELS.neighbours).filter(holdsLapsed).length;
       if (lapsedCut) more.neighboursLapsed = lapsedCut;
       // A kept neighbour's claims to their first few too, the rest counted on it (its `claimsMore`) and in the gap. The
-      // read lists a neighbour holding a lapsed claim first, and a lapsed claim first within one (neighboursOf; review
-      // passes 1 and 2: cut in piece order, a lapsed claim went unsaid, where the ticket's rule is that one is said).
+      // read lists the nearest first and a lapsed claim first within a neighbour (neighboursOf), so the one kept is the
+      // nearest, and a lapsed neighbour cut behind it is counted in `neighboursLapsed` (review passes 1 to 3).
       const neighbours = t.claimedNeighbours?.slice(0, TICKET_LABELS.neighbours).map((x) => {
         const cutClaims = Math.max(0, x.claims.length - TICKET_LABELS.neighbourClaims);
         return cutClaims ? { ...x, claims: x.claims.slice(0, TICKET_LABELS.neighbourClaims), claimsMore: cutClaims } : x;

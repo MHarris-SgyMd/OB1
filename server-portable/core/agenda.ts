@@ -80,7 +80,8 @@ export async function agenda(ctx: Ctx, principal: Principal, input: Input<"agend
     r.claimsRead === false ? claimsUnread() : neighboursOf(store, ticketKeys(r.items), { timeoutMs: NEIGHBOURS_CEILING_MS }),
   ]);
   return ok({ ...r, items: withNeighbours(marked.items, near), weights: weights ?? null, neighboursUnread: near.failed,
-    // Beside a live claim noted alone, as plan_context's (review passes 1 and 2): a lapsed claim's state is never said,
-    // so with none no waiting state was missed.
+    // Where the value's notes hold a live claim alone (review passes 1 and 2): a lapsed claim's state is never said, so
+    // with none no waiting state was missed. plan_context judges its entry on the claims its budget keeps; the agenda
+    // has no budget, and its words judge their line on the claims they say.
     neighboursWaitingUnread: namesLiveClaim(near.by.values()) ? near.waitingUnread : null });
 }

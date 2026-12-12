@@ -10921,6 +10921,45 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
     assert(lsAg.ok && lsAg.value.neighboursWaitingUnread === "before_158" && !text(say.renderAgenda(lsAg)).includes("waiting states could not be read") && claimsUnread().by !== claimsUnread().by,
       "the agenda's value flags a waiting state its claims hold a live one for; its words say no line when no live claim is said; a role without claims gets a fresh answer each call");
   }
+  // Review pass 4: the catalog's question is not sent once the read's deadline is spent (pass 3's fix, which no row held).
+  // A store over a fake handle that logs every statement and transaction: with half a millisecond left nothing goes
+  // out and the read is a cancelled statement (57014); with 500 ms the question goes out under its own ceiling.
+  {
+    const { SqlStore } = await import("./store-sql.ts");
+    const fakeStore = () => {
+      const log: string[] = [];
+      const handle = (where: string): unknown => {
+        const q = ((strings: TemplateStringsArray) => {
+          const head = strings.join("?").replace(/\s+/g, " ").trim();
+          // The read's own fragments are values of its statement, not statements.
+          if (/^(CASE r|ob1_work_claim_waiting|NULL::jsonb)/.test(head)) return { fragment: head };
+          log.push(`${where}: ${head.slice(0, 30)}`);
+          if (head.startsWith("SELECT to_regproc")) return Promise.resolve([{ reader: true, granted: true }]);
+          if (head.startsWith("WITH claimed")) return Promise.resolve([{ paths: [], claims: [] }]);
+          return Promise.resolve([{}]);
+        }) as unknown as Record<string, unknown>;
+        q.array = (a: unknown[]) => a;
+        q.begin = async (fn: (tx: unknown) => Promise<unknown>) => { log.push(`${where}: BEGIN`); return fn(handle("tx")); };
+        return q;
+      };
+      const store = Object.assign(Object.create(SqlStore.prototype), { sql: handle("pool"), waitingReadableAt: 0 }) as InstanceType<typeof SqlStore>;
+      return { store, log };
+    };
+    // A store that rejects with nothing at all: the read says failed and never throws (review pass 4).
+    const quietErr = console.error;
+    console.error = () => {};
+    let bare: Awaited<ReturnType<typeof neighboursOf>> | string;
+    try { bare = await neighboursOf({ claimedNeighbours: () => Promise.reject(undefined) } as never, ["SMD-1"]); } catch (e) { bare = `threw ${String(e)}`; } finally { console.error = quietErr; }
+    assert(typeof bare !== "string" && bare.failed === "failed", `a store rejecting with no error is a failed read, never a throw (${typeof bare === "string" ? bare : bare.failed})`);
+    const spent = fakeStore();
+    let spentErr = "";
+    try { await spent.store.claimedNeighbours(["SMD-1"], { timeoutMs: 0.5 }); } catch (e) { spentErr = String((e as { errno?: unknown }).errno ?? ""); }
+    const roomy = fakeStore();
+    const answered = await roomy.store.claimedNeighbours(["SMD-1"], { timeoutMs: 500 });
+    assert(spentErr === "57014" && spent.log.length === 0
+        && roomy.log[0] === "pool: BEGIN" && roomy.log.some((l) => l.startsWith("tx: SELECT to_regproc")) && answered.waitingUnread === null,
+      `with the deadline spent the catalog's question is not sent and the read is a cancelled statement; with time left it goes out in a transaction of its own (${spentErr} [${spent.log.join(" | ")}] | [${roomy.log.join(" | ")}])`);
+  }
 }
 
 report();

@@ -9,7 +9,8 @@ import { sqlState } from "./reads.ts";
 /**
  * The agenda's ceiling on the read, in milliseconds (the agenda takes no deadline of its own): the read took 65 to 125
  * ms on the canary's board on 2026-12-11, with stable's claimed tickets, and its cost grows with the board's links
- * (SMD-5120), so a slow read leaves the note unread rather than holding the agenda.
+ * (SMD-5120), so a slow read leaves the note unread rather than holding the agenda. It bounds the statements, as every
+ * statement timeout here does, not a wait for a free connection from the pool (review pass 4).
  */
 export const NEIGHBOURS_CEILING_MS = 2_000;
 
@@ -67,7 +68,7 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
   } catch (e) {
     const code = sqlState(e);
     if (opts.timeoutMs !== undefined && code === "57014") return { by: new Map(), failed: "deadline", waitingUnread: null };
-    console.error(`neighbours: the claimed neighbours read failed (${code || "no code"}): ${String((e as { message?: unknown }).message ?? e).slice(0, 200)}; rows carry claimedNeighbours: null`);
+    console.error(`neighbours: the claimed neighbours read failed (${code || "no code"}): ${String((e as { message?: unknown } | null | undefined)?.message ?? e).slice(0, 200)}; rows carry claimedNeighbours: null`);
     return { by: new Map(), failed: "failed", waitingUnread: null };
   }
 }
