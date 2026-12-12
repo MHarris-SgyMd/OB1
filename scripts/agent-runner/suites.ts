@@ -51,7 +51,7 @@ export const LINUX_CACHE_DIR = "bun-cache-linux";
  * entry files it starts at run time by a working directory and a name, which no scan of its text finds (run-check.ts
  * follows their imports as its own), and about how long it takes, in seconds: the longest each took in the end-to-end
  * runs with three lanes going (passes 2 to 8), not alone, which is up to a third quicker. The longest start first, and
- * a suite starts only with that and 5 s left (floorMs).
+ * a suite starts only with that and 5 s left past the stop margin (floorMs, STOP_MARGIN_MS).
  */
 export type Suite = { file: string; dir: string; needs: string[]; starts?: string[]; expectS: number };
 
@@ -75,9 +75,9 @@ export const SUITES: Suite[] = [
 ];
 
 /**
- * A suite's floor: the time it needs left to be started, its measured length and 5 s for podman's start-up. Below it,
- * it is said not to have run rather than started only to be stopped, so a long suite late in the step leaves its lane
- * to the short ones, which still run.
+ * A suite's floor: the time it needs left past the stop margin to be started, its measured length and 5 s for
+ * podman's start-up. Below it, it is said not to have run rather than started only to be stopped, so a long suite late
+ * in the step leaves its lane to the short ones, which still run.
  */
 export const floorMs = (s: Suite): number => s.expectS * 1000 + 5000;
 
@@ -105,9 +105,9 @@ export type ContainerRun = (args: string[], timeoutMs: number) => Promise<Contai
 export const HARDENING = ["--rm", "--init", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "1536m", "--memory-swap", "1536m", "--cpus", "2"] as const;
 
 /**
- * What a suite's container adds: a read-only root and checkout, its writes only to memory (a 512 MB /tmp, and the
- * /run, /var/tmp and /dev/shm podman's `--read-only` mounts in memory too, all counted in its memory bound), so a suite
- * can fill neither the machine's disk nor the Mac's. All nine pass so (measured).
+ * What a suite's container adds: a read-only root (suiteArgs mounts its checkout read-only too), its writes only to
+ * memory (a 512 MB /tmp, and the /run, /var/tmp and /dev/shm podman's `--read-only` mounts in memory too, all counted
+ * in its memory bound), so a suite can fill neither the machine's disk nor the Mac's. All nine pass so (measured).
  */
 export const SUITE_ONLY = ["--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=1777"] as const;
 
@@ -121,7 +121,7 @@ export function installArgs(name: string, checkout: string, cacheDir: string, di
   // One stream (`exec 2>&1`), so bun's error and the line naming the directory arrive in the order the script wrote them.
   const script = `exec 2>&1; ${dirs.map((d) => `{ cd /w/${d} && bun install --frozen-lockfile --ignore-scripts --no-progress; } || { rc=$?; echo; echo "${FAILED_IN}${d} (exit $rc)"; exit $rc; }`).join(" && ")}`;
   // The checkout's .git is hidden under an empty read-only tmpfs: with the network on, nothing the install runs can plant
-  // a filter driver, a hook or a worktree for the host's switch to the gated commit to act on (measured: the write is
+  // a filter driver, a hook or a worktree for a git command of the host's to act on (measured: the write is
   // refused, the host's .git untouched). `notmpcopyup`, or podman copies the .git's 200 MB into it and the start fails.
   // Its root read-only and its /tmp a bounded tmpfs, as a suite's: nothing it runs writes the podman machine's disk,
   // which the brains' Postgres shares; it writes only the checkout and the cache, both on the Mac's disk (measured: bun
@@ -151,7 +151,7 @@ export type SuiteResult = { suite: string; ok: boolean | null; ms: number; note:
 /** The step's outcome: the suites it ran (each said not to have run where it couldn't); or why the step didn't run. */
 export type SuitesOutcome = { kind: "ran"; results: SuiteResult[] } | { kind: "not-run"; why: string };
 
-/** What runSuites takes: the checkout to make and the commit and branch to make it from, the suites, the directories to install, the cache, the deadline, and the seams. */
+/** What runSuites takes: the two checkouts to make and the commits and branch to make them from, the suites, the directories to install, the cache, the deadline, and the seams. */
 export type SuitesInput = {
   /** The suites' checkout, a fresh clone at the gated commit. */
   checkout: string;
@@ -246,12 +246,12 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
  * where the install runs in a container (the directories the base can install); and the suites', a fresh clone at the
  * gated commit, into which only each installed directory's `node_modules` is moved. Nothing else the install wrote,
  * with the network on, reaches the suites or a git command of the host's: no file it changed or planted (a
- * `.gitattributes`, a `.gitignore` hiding it, a `.env`, a directory made read-only so a switch keeps the base's file).
- * A branch that changes a path under node_modules is refused first. The suites run in containers with no network,
- * CONCURRENCY at a time, the longest first, while the deadline leaves a suite its floor (floorMs): a suite whose turn
- * comes after, whose needs the base can't install, or whose file the gated commit lacks is said not to have run. A
- * checkout, install or move that fails is `not-run`, with why. The host's paths in git's or podman's words are
- * placeholders, put in before any cut.
+ * `.gitattributes`, a `.gitignore` hiding it, a `.env`, a directory made read-only). A branch that changes a path under
+ * node_modules is refused first. The suites run in containers with no network, CONCURRENCY at a time, the longest
+ * first, while the deadline leaves a suite its floor past the stop margin (floorMs): a suite whose turn comes after,
+ * whose needs the base can't install, or whose file the gated commit lacks is said not to have run. A checkout,
+ * install or move that fails is `not-run`, with why. The host's paths in git's or podman's words are placeholders, put
+ * in before any cut.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
   const scrub = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.home ?? "", "~"]]);

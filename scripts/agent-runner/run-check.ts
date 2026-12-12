@@ -220,7 +220,7 @@ export async function selfCheck(): Promise<number> {
         return outcome({ ended: second.ended, report: second.report?.replaceAll("@@", code) ?? allAddressed, cost: second.cost ?? (opts.review.cost ?? 0.5) + 0.3, result: second.result, sessionId: "review-1" });
       };
 
-      // The suites' requests the run made, with whether the run's clone was still there then.
+      // The suites' requests the run made. The stand-in makes both checkouts, so the run's cleanup has them to delete.
       const suitesCalls: SuitesRequest[] = [];
       const suitesSeam: RunDeps["suites"] = async (req) => {
         suitesCalls.push(req);
@@ -1470,7 +1470,8 @@ export async function selfCheck(): Promise<number> {
       const failing = await runScenario({ suites: async (r) => ({ kind: "ran", results: r.suites.map((x, i) => ({ suite: suitePath(x), ok: i === 0 ? false : true, ms: 5, note: null, tail: "boom" })) }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(failing.result.gatePassed === true && failing.result.outcome === null && failing.result.publishable?.suites.kind === "ran" && failing.result.publishable.suites.results[0]?.ok === false, "a suite that fails leaves the run passing, to publish: CI is the gate");
 
-      // A suite that leaves a directory the runner can't write in, a file inside: the gated branch is still published.
+      // A directory in the suites' checkout the runner can't write in (mode 0555), a file inside: the gated branch is
+      // still published.
       const stuck = await runScenario({ suites: async (r) => {
         const d = join(r.checkout, "server-portable", "locked");
         mkdirSync(d, { recursive: true });
@@ -1601,8 +1602,9 @@ export async function selfCheck(): Promise<number> {
       try { cleanup(deep, 1); } catch (e) { threw = String((e as Error).message); }
       ok(threw.startsWith("the delete didn't finish within"), `a delete past its bound (1 ms here) is killed and said, not waited on (${threw})`);
       ok(removeWorkTrees(deep, CLEANUP_MS) === null && !existsSync(join(deep, "suites-install")), "within its bound it finishes the job");
-      // A tree's root itself closed (mode 000; on macOS another root locked): find's -execdir runs a starting point's
-      // command in find's own directory, so it is run in the run's directory on the tree's name, and the roots open.
+      // A tree's root itself closed (mode 000; on macOS another root locked), which rm can't pass. find acts on nothing
+      // in a starting directory it can't read, so each root is opened first, by name from the run's directory (find
+      // runs there too: its -execdir runs a starting point's command in find's own directory).
       const rooted = runDirOf();
       for (const t of ["review", "suites"]) {
         mkdirSync(join(rooted, t, "d"), { recursive: true });
@@ -1668,8 +1670,8 @@ export async function selfCheck(): Promise<number> {
         const outsideStillLocked = (Bun.spawnSync(["/bin/ls", "-lO", outsideLocked]).stdout.toString()).includes("uchg");
         Bun.spawnSync(["/usr/bin/chflags", "nouchg", outsideLocked]);
         ok(symNote === null && !existsSync(join(symlinked, "suites")) && outsideStillLocked, `a symbolic link inside doesn't carry the fallback's flag-clearing outside (${symNote ?? "deleted"}; outside ${outsideStillLocked ? "still locked" : "unlocked"})`);
-        // Locked, unsearchable directories inside locked, unsearchable ones (three deep, each needing a round), and a
-        // file whose ACL denies its delete: the rounds reach each, and the tree is deleted.
+        // Locked, unsearchable directories inside locked, unsearchable ones (three deep, each needing a round): the
+        // rounds reach each, and the tree is deleted.
         const nested = runDirOf();
         const levels = [join(nested, "suites", "a"), join(nested, "suites", "a", "b"), join(nested, "suites", "a", "b", "c")];
         mkdirSync(levels[2], { recursive: true });
@@ -1680,6 +1682,7 @@ export async function selfCheck(): Promise<number> {
         }
         const nestedNote = removeWorkTrees(nested, CLEANUP_MS);
         ok(nestedNote === null && !existsSync(join(nested, "suites")), `nested locked, unsearchable directories are reached round by round (${nestedNote ?? "deleted"})`);
+        // A file whose ACL denies its delete: rm can't delete it, and the fallback removes the ACL.
         const acled = runDirOf();
         mkdirSync(join(acled, "suites"), { recursive: true });
         writeFileSync(join(acled, "suites", "f"), "x\n");
@@ -1688,7 +1691,7 @@ export async function selfCheck(): Promise<number> {
         try { cleanup(acled, CLEANUP_MS); } catch { blocked = true; }
         const aclNote = removeWorkTrees(acled, CLEANUP_MS);
         ok(acl === 0 && blocked && aclNote === null && !existsSync(join(acled, "suites")), `a file whose ACL denies its delete blocks rm, and the fallback removes the ACL (${aclNote ?? "deleted"})`);
-        // An entry named `--`, a hard link to a file outside, beside entries each pass acts on (a directory it can't
+        // An entry named `--`, a hard link to a file outside, beside entries the passes act on (a directory it can't
         // write in, and a file whose ACL denies its delete): macOS's chmod takes a `--` after its mode as a file, so a
         // command given `-- name` changed the outside file too. Its mode and its ACL are kept.
         const dashed = runDirOf();
@@ -1726,12 +1729,12 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("fallbackSelections: each pass selects only the entries that need it (SMD-4998)", () => {
-      // What each pass acts on, printed instead: a pass over every entry starts a process in every directory.
+      // What each pass acts on, printed instead: a pass over every entry starts a process for every entry.
       const selName = `sel-${seq++}`;
       const t = join(fixture, selName);
       for (const d of ["plain", "locked", "appended", "shut", "readonly"]) mkdirSync(join(t, d), { recursive: true });
       for (const f of ["plainf", "lockedf", "aclf", "twin"]) writeFileSync(join(t, f), "x\n");
-      // A file with a second link (perhaps outside), locked and with an ACL: neither pass touches it.
+      // A file with a second link (perhaps outside), locked and with an ACL: no pass touches it.
       linkSync(join(t, "twin"), join(t, "twin2"));
       const mac = process.platform === "darwin";
       if (mac) {
@@ -1863,7 +1866,8 @@ export async function selfCheck(): Promise<number> {
         ok(stopped.kind === "ran" && stopped.results[0].ok === null && stopped.results[0].note === `stopped at the step's time limit (exit ${code})` && stopped.results[0].tail === "slow", `a ${code} once the limit has passed is the timeout's: no result, the runner's note apart from the output`);
       }
       ok(atLimit(143, 52_000, 52_000) && atLimit(137, 60_000, 52_000) && atLimit(0, 60_000, 52_000) && !atLimit(137, 51_999, 52_000) && !atLimit(143, 1000, 52_000) && !atLimit(null, 60_000, 52_000), "atLimit: any exit from the limit on (a suite that traps SIGTERM may exit 0 then); a 137 or 143 sooner is the suite's own");
-      // The install had the checkout's .git in reach: a hook it planted doesn't run at the switch to the gated commit.
+      // A hook the install planted in its checkout's .git (podman masks it; the stand-in writes it all the same) never
+      // runs: the suites' checkout is a fresh clone.
       const hookMark = join(fixture, `hook-ran-${seq++}`);
       const hooked = await runSuites(base({ installs: ["server-portable"], suites: [SUITES[0]], container: async (args) => {
         if (args.includes("sh")) {

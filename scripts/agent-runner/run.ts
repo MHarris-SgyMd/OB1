@@ -22,7 +22,7 @@
 
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { existsSync, lstatSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, renameSync, rmSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
@@ -59,9 +59,9 @@ export type RunDeps = {
   /** One install of the base's packages in a directory of the clone (packages.ts `bunInstaller`); a test stands in. */
   install: InstallRun;
   /**
-   * The runner's own suites after the gate (suites.ts `runSuites`, SMD-4998): the checkout to make of the gated commit,
-   * the suites and the directories to install, and the step's deadline. The real one finds podman and its cache; a test
-   * stands in.
+   * The runner's own suites after the gate (suites.ts `runSuites`, SMD-4998): the two checkouts to make (the install's
+   * at the base, the suites' at the gated commit), the suites and the directories to install, and the step's deadline.
+   * The real one finds podman and its cache; a test stands in.
    */
   suites: (req: SuitesRequest) => Promise<SuitesOutcome>;
   /** Runs a worker session — the first run, or the resume when `req.resume` is set. */
@@ -514,14 +514,14 @@ export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
 }
 
 /**
- * The entries of `p` each pass of the cleanup's fallback acts on, as `find`'s arguments, `p` a name in the directory
- * find runs in (its `-execdir` runs a starting point's command in find's own directory: given an absolute path, a
- * tree's root was acted on as `./<name>` in the runner's working directory). A starting directory find can't read it
- * acts on nothing in, so removeWorkTrees opens each root itself first. Only those that need it, so a
+ * The entries of `p` each pass of the cleanup's fallback acts on, as `find`'s arguments: only those that need it, so a
  * pass starts a process for those alone. Run in every directory holding an entry, as `-execdir` must, a round took
  * about 260 s over 20,000 directories; selected, about 3 s (measured, SMD-4998). Locks and ACLs only on directories and
  * entries with one link, so a file with a second link (perhaps outside) is left as it is; access given back to
- * directories alone.
+ * directories alone. `p` is a name in the directory find runs in (its `-execdir` runs a starting point's command in
+ * find's own directory: given an absolute path, a tree's root was acted on as `./<name>` in the runner's working
+ * directory). A starting directory find can't read it acts on nothing in, so removeWorkTrees opens each root itself
+ * first.
  */
 export function fallbackSelections(p: string): { unflagged: string[]; unacled: string[]; opened: string[] } {
   const single = ["(", "-type", "d", "-o", "-links", "1", ")"];
@@ -544,10 +544,10 @@ export const CLEANUP_ROUNDS = 8;
  * locked inside locked ones; at most `CLEANUP_ROUNDS`. Nothing reaches outside: no walk follows a link; a file with a
  * second link (perhaps outside) is left as it is; each command runs from the entry's own directory on `./name`
  * (`-execdir`, find run in the run's directory on the tree's name), with `-h` on macOS, so a directory swapped for a
- * symbolic link meanwhile is acted on as the link, not
- * followed (the runner runs on macOS; GNU chmod before coreutils 9.5 has no `-h`, and the self-check runs on Linux
- * too). Every pass shares the one bound, `timeoutMs`: a first delete that takes it all leaves the tree. A problem, not
- * a throw, if it still can't: the run is settled all the same, the tree left and said so.
+ * symbolic link meanwhile is acted on as the link, not followed (the runner runs on macOS; GNU chmod before coreutils
+ * 9.5 has no `-h`, and the self-check runs on Linux too). Every pass shares the one bound, `timeoutMs`: a first delete
+ * that takes it all leaves the tree. A problem, not a throw, if it still can't: the run is settled all the same, the
+ * tree left and said so.
  */
 export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): string | null {
   // Never a throw: at a run's end one would lose a run the gate passed before its publish, and step 0 would stop on it
@@ -793,7 +793,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       if (outcome !== null) r.endedAt = deps.now().toISOString();
       if (note) r.notes.push(note);
     });
-    // A tree left behind (a suite's directory it can't be written in) is said, not thrown: the run's outcome stands.
+    // A tree left behind (a directory the agent or the install locked) is said, not thrown: the run's outcome stands.
     const left = removeWorkTrees(dir);
     return { outcome, gatePassed, record: left === null ? record : updateRecord(dir, (r) => { r.notes.push(left); }), dir, publishable: null };
   };
