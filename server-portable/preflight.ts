@@ -708,6 +708,20 @@ const APPLY_139_144 = "Apply db/migrations/139_forget_thought.sql, then db/migra
  * every remedy that names 073 names 080 and 148 after it.
  */
 const THEN_080 = " Then apply db/migrations/080_recapture_keep.sql and db/migrations/148_update_thought_settles_tags.sql — they last define upsert_thought and update_thought, which 073 also holds, so 073 alone puts its 073 bodies back, which merge a capture-only key's re-capture into the row it lands on, answer an edit with no stamp, take no review lock for an unlink and settle no re-tag's tags row";
+/**
+ * 162 last defines six functions earlier files also hold (SMD-3339). Three of
+ * those files a remedy names: record_thought_entities (061's, on 141's body),
+ * ob1_thought_events_in_order (060's, on 095's) and ob1_audit_redacted_diff
+ * (139's). Any of the three applied by hand alone puts its body back — a
+ * writer that reads no mention role and gates no REST caller's names, an
+ * order that hands a fold the mentions events its projector refuses, a
+ * redaction that leaves a mentions event's entity names — so a remedy that
+ * names 060, 061 or 139 (042's names 060) names 162 last, where 162 stands
+ * (record_thought_mentions) and the ledger, if read, records it. No remedy
+ * names the other three's files (052's thought_changes; 016's, 056's and
+ * 141's merge_entities and apply_entity_type_gate).
+ */
+const THEN_162 = " Then apply db/migrations/162_thought_mentions.sql — it last defines record_thought_entities (on 141's body), ob1_thought_events_in_order (on 095's) and ob1_audit_redacted_diff (on 139's), which 061, 060 and 139 also hold, so one of those applied alone puts back a writer that reads no mention role and gates no REST caller's names, an order that hands a fold the mentions events its projector refuses, or a redaction that leaves a mentions event's entity names";
 const APPLY_046 = "Apply db/migrations/046_thought_audit_event_shape.sql.";
 const APPLY_055 = "Apply db/migrations/055_capture_event_payload.sql.";
 const APPLY_060 = "Apply db/migrations/060_append_then_project.sql.";
@@ -1973,7 +1987,9 @@ if (configFailed) {
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_thought_body') AS has144,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'thought_audit_refuse_mutation'
-                            AND p.prosrc LIKE '%ob1:audit-amend-redacts-forgotten-only%') AS gate139`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean }[];
+                            AND p.prosrc LIKE '%ob1:audit-amend-redacts-forgotten-only%') AS gate139,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'record_thought_mentions') AS has162`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean }[];
         /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
         const gateBehind = laterFiles.has139 && !laterFiles.gate139;
         /**
@@ -2011,16 +2027,23 @@ if (configFailed) {
           // records it (review pass 1: by the ledger alone, an unread one
           // named them on a brain at 053, where 073's guard refuses).
           const writers = byHand("073") && laterFiles.has073;
-          const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget)
-            : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget)
+          // 162 last, after any remedy naming 060, 061 or 139 (SMD-3339): it last
+          // defines a function each holds. 046's and 055's remedies name 060.
+          const last162 = laterFiles.has162 && byHand("162") ? [THEN_162] : [];
+          const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162)
+            : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
             // 055 re-applied by hand over 060 reads as a brain before 060, and
             // 060 holds no refusal trigger: where the gate is from before 139,
             // 060's remedy names 139 and 144 too, or, followed by hand, it
             // leaves every forget failing (SMD-5098). 055 put its stamps back
             // with its gate, so the 073 sentence says so, as after 055 (review
             // pass 2).
-            : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget)
-            : (migration === "060" || migration === "061") && byHand("073") ? chain(THEN_073)
+            : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
+            : (migration === "060" || migration === "061") && (byHand("073") || last162.length > 0) ? chain(...(byHand("073") ? [THEN_073] : []), ...last162)
+            : migration === "139" && last162.length > 0 ? chain(...last162)
+            // 042's delete-signature remedy names 060 after it (THEN_060_DELETE), and
+            // 060 holds ob1_thought_events_in_order (review pass 4).
+            : migration === "042" && last162.length > 0 ? chain(...last162)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
             : migration === "073" && byHand("080") ? chain(THEN_080) : apply;

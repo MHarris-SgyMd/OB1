@@ -242,7 +242,7 @@ export interface paths {
         };
         /**
          * What Changed
-         * @description List what changed in the brain — every capture, edit and deletion, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. Start from `since`: an ISO-8601 time with Z or an offset (2026-09-22T08:00:00Z), a date (read as UTC midnight), or the cursor a previous call ended with (its last line) to continue where you left off with no repeats; leave it out for the most recent changes. `others_only` leaves out this key's own writes — what everyone else did while you were away.
+         * @description List what changed in the brain — every capture, edit and deletion, and each statement of a thought's entity mentions, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. Start from `since`: an ISO-8601 time with Z or an offset (2026-09-22T08:00:00Z), a date (read as UTC midnight), or the cursor a previous call ended with (its last line) to continue where you left off with no repeats; leave it out for the most recent changes. `others_only` leaves out this key's own writes — what everyone else did while you were away.
          */
         get: operations["thought_changes"];
         put?: never;
@@ -2763,7 +2763,7 @@ export interface operations {
                 since?: string;
                 others_only?: boolean;
                 agent?: string;
-                actions?: ("capture" | "update" | "delete")[];
+                actions?: ("capture" | "update" | "delete" | "mentions")[];
                 limit?: number;
             };
             header?: never;

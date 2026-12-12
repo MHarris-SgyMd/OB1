@@ -3281,6 +3281,21 @@ console.log("\n[16f] A prose value holds each string to the shape its field prom
     assert(listed.cursor === lc && padded.cursor === null && changes.after === null,
       `structuredContent: a list cursor passes at \`cursor\` as given, and is null padded or at \`after\` (${listed.cursor === lc}, ${padded.cursor}, ${changes.after})`);
   }
+  {
+    // SMD-3339: migration 162's fourth action. The store reads a mentions row, refuses a fifth word, and the tool says
+    // who stated the thought's mentions and which of its lists moved, under the thought's current text.
+    const { normaliseChange } = await import("./store.ts");
+    const { renderThoughtChanges: rc } = await import("./render.ts");
+    const raw = (action: string, changed: string[] | null) => ({ id: "00000000-0000-4000-8000-000000003339", created_at: "2026-12-11T18:00:00.000Z", action, thought_id: "00000000-0000-4000-8000-000000000162",
+      actor_name: "gmail-repair", actor_kind: "agent", origin: "rest", source: "mcp", present: true, head: "Email from Ana to Ben", changed, metadata_keys: null, supersedes_before: null, supersedes_after: null, derivation: false });
+    const m = normaliseChange(raw("mentions", ["changed", "removed"]));
+    const fifth = (() => { try { normaliseChange(raw("mention", null)); return "no throw"; } catch (e) { return (e as Error).message; } })();
+    assert(m.action === "mentions" && m.changed.join() === "changed,removed" && /unknown action "mention"/.test(fifth),
+      `normaliseChange reads a mentions row and refuses a fifth word (${m.action}; ${fifth})`);
+    const text = rc({ ok: true, value: { changes: [m, normaliseChange(raw("mentions", ["added"]))], more: false, bounded: true, since: null, after: null, agent: null, notAgent: null, actions: ["mentions"], cursor: null } } as never).content[0].text;
+    assert(/— mentions stated by gmail-repair \(agent\) — ID: 00000000-0000-4000-8000-000000000162\n   entity mentions changed, removed on: "Email from Ana to Ben"/.test(text) && /entity mentions added on: "Email from Ana to Ben"/.test(text) && !/edited|deleted|restated/.test(text),
+      `the tool says who stated the mentions and which lists moved, never an edit or a delete (${text.replace(/\n/g, " ⏎ ").slice(0, 300)})`);
+  }
 }
 
 console.log("\n[16g] The read side of trust: the By: line's trust, the ingested notice in every body tool, the field beside it, ChatGPT's in-band marks, and the hint (SMD-1724)");

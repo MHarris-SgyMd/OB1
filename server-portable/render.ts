@@ -1387,7 +1387,8 @@ function renderChange(c: AuditChange, n: number): string {
   const declined = c.action === "update" && c.changed.includes("restamp_declined");
   // 086's (SMD-2744): the operator reset such a label.
   const reset = c.action === "update" && c.changed.includes("restamp_reset");
-  const verb = c.action === "capture" ? "captured" : c.action === "update" ? (reset ? "reset" : restamped || declined ? "re-captured" : marksOnly ? "marked" : "edited") : "deleted";
+  const verb = c.action === "capture" ? "captured" : c.action === "update" ? (reset ? "reset" : restamped || declined ? "re-captured" : marksOnly ? "marked" : "edited")
+    : c.action === "mentions" ? "mentions stated" : "deleted";
   const gone = c.action !== "delete" && !c.present ? " (deleted since)" : "";
   const lines = [`${n}. ${when} — ${verb} ${who} — ID: ${c.thoughtId}${gone}`];
   const text = c.head === null ? null : snipText(c.head, 200);
@@ -1397,6 +1398,13 @@ function renderChange(c: AuditChange, n: number): string {
   // is in its delete row, not gone (both caught: cold-read, pass 1).
   if (c.action === "capture") lines.push(text === null ? "   (the text is in its delete row)" : `   now: "${text}"`);
   if (c.action === "delete" && text !== null) lines.push(`   was: "${text}"`);
+  // 162 (SMD-3339): a caller stated the thought's entity mentions; the row is
+  // unmoved, so the head is the thought's current text, and the lists the
+  // event holds say what moved (the entities themselves are in its diff).
+  if (c.action === "mentions") {
+    const moved = ([["added", "added"], ["changed", "changed"], ["removed", "removed"]] as const).filter(([k]) => c.changed.includes(k)).map(([, w]) => w);
+    lines.push(`   entity mentions ${moved.length ? moved.join(", ") : "stated"}${text === null ? "" : ` on: "${text}"`}`);
+  }
   if (reset) {
     const keys = c.metadataKeys.filter((k) => ACTOR_MARKS.has(k));
     lines.push(`   the capture-only key's label ${keys.length ? `restored (metadata: ${keys.join(", ")})` : "unsettled"}: the next re-capture by a classified key that can read is weighed again`);
