@@ -76,9 +76,14 @@ function fn(text: string, name: string): string {
 type Run = { child: ChildProcess; out: string; done: Promise<{ code: number | null; signal: string | null }> };
 let runs = 0;
 const started: Run[] = [];
-/** This process's environment less PARITY_NEAR: as a ci-parity row the suite inherits the run's near-limit file, which its cases are not to touch. */
+/**
+ * This process's environment less the run's near-limit file's names: as a ci-parity row the suite inherits PARITY_NEAR,
+ * and would inherit NEAR_MADE were main() to export it, and its stop_lanes cases run drop_lanes, which removes the file
+ * NEAR_MADE names (SMD-4882 review pass 1).
+ */
 const OWN_ENV: Record<string, string | undefined> = { ...process.env };
 delete OWN_ENV.PARITY_NEAR;
+delete OWN_ENV.NEAR_MADE;
 /** /bin/bash (bash 3.2 on the Mac, as ci-parity.sh runs there), else the first bash on PATH, running SCRIPT after the lane functions, in a process group of its own. */
 function bash(script: string): Run {
   const out = join(SCRATCH, `run-${++runs}.out`);

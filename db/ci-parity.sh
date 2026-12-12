@@ -76,7 +76,9 @@ export OB1_BACKGROUND_SLOTS=off
 # verdict) is also written to the file PARITY_NEAR names, which main() makes
 # and every lane writes to, so the run's last lines name it (near_limit,
 # SMD-4788). Only while that file is there: a lane left running after main
-# has gone (a hangup) writes nothing and leaves nothing.
+# has gone (a hangup) writes nothing, but for a row that ends in the instant
+# between main's removal and its own check, whose write leaves the file
+# behind in PARITY_TMP.
 row() {
   local name="$2" verdict="$3" colour=32 mark=✓ secs
   [ "$1" = ok ] || colour=31 mark=✗

@@ -39200,8 +39200,8 @@ if (want("51")) {
     // recipes/thought-enrichment's backfill-type and backfill-sensitivity as one db/ script (SMD-3318 PR 3a), driven as
     // deployed: `bun db/backfill-metadata.ts` with DATABASE_URL alone. Raw inserts plant every case; the importer's row goes
     // through upsert_thought under a key classified ingested, so its trust is the database's own stamp. The first phase
-    // reads a brain without schemas/enhanced-thoughts' columns, the second adds them (this shard's last section: they
-    // stay, as [29] leaves them in the rest).
+    // reads a brain without schemas/enhanced-thoughts' columns, the second adds them, and they stay: [52], after it in
+    // its shard, reads sensitivity_tier, as [19b]'s column is left in a full run (SMD-4882 review pass 1).
     const sql = new SQL({ url: URL_, max: 2 });
     const scratch = mkdtempSync(join(tmpdir(), "ob1-live-3318-backfill-"));
     const env = (extra: Record<string, string>) => ({ PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...extra });
