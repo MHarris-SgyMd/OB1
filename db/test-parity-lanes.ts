@@ -494,9 +494,9 @@ try {
     const out = read(r.out);
     const listed = out.slice(out.indexOf("LISTED"), out.indexOf("END"));
     assert(out.includes("a row of 539 s") && listed.includes("within a tenth of the 600 s limit")
-      && listed.includes("a row of 540 s, 540 s") && listed.includes("a typecheck, 580 s")
+      && listed.includes("a row of 540 s, 540 s") && listed.includes("a typecheck (tsc --noEmit), 580 s")
       && !listed.includes("539") && !listed.includes("a failed row") && !listed.includes("no seconds"),
-      "rows that passed in 540 s or more of a 600 s limit are listed, each with its seconds; a 539 s row, a failed one and one with no seconds are not", out);
+      "rows that passed in 540 s or more of a 600 s limit are listed, each with its seconds and a typecheck with what it ran; a 539 s row, a failed one and one with no seconds are not", out);
     // With no file to write to, as a lane run by hand: the row prints, nothing
     // is listed; and a file main has removed (a hangup) is not made again.
     const gone = join(SCRATCH, "near-gone");

@@ -80,7 +80,7 @@ export OB1_BACKGROUND_SLOTS=off
 # instant before main removes it, whose write then makes it again, left
 # behind in PARITY_TMP.
 row() {
-  local name="$2" verdict="$3" colour=32 mark=✓ secs
+  local name="$2" verdict="$3" colour=32 mark=✓ secs what
   [ "$1" = ok ] || colour=31 mark=✗
   printf "  \033[%sm%s\033[0m %-48s %s\n" "$colour" "$mark" "$name" "$verdict"
   LAST_ROW="$name $mark"
@@ -88,7 +88,11 @@ row() {
   secs=${secs% s}
   if [ "$1" = ok ] && [ -n "${PARITY_NEAR:-}" ] && [ -f "$PARITY_NEAR" ] \
     && [[ "$secs" =~ ^[0-9]+$ ]] && [ $((secs * 10)) -ge $((ROW_LIMIT * 9)) ]; then
-    printf '%s, %s s\n' "$name" "$secs" >> "$PARITY_NEAR"
+    # What the row ran, where its name alone does not say: a typecheck's
+    # "tsc --noEmit" beside its directory; a suite's tally is left off.
+    what=${verdict% · *}
+    case "$what" in *" assertions: "* | "exit 0") what='' ;; esac
+    printf '%s%s, %s s\n' "$name" "${what:+ ($what)}" "$secs" >> "$PARITY_NEAR"
   fi
   return 0
 }
@@ -97,16 +101,16 @@ row() {
 # would fail the run with no failed assertion (SMD-4788).
 near_limit() {
   [ -s "${PARITY_NEAR:-}" ] || return 0
-  echo "  … passed, but within a tenth of the $ROW_LIMIT s limit, so the next to cut or move (test-live.ts's SHARDS for a shard):"
-  sed 's/^/      /' "$PARITY_NEAR"
+  echo "  … these rows passed within a tenth of the $ROW_LIMIT s limit, which would stop them with no failed assertion; shorten or split each before it does (a test-live shard: move sections between shards in test-live.ts's SHARDS):"
+  LC_ALL=C sort "$PARITY_NEAR" | sed 's/^/      /'
 }
 
 # Every row has a time limit (SMD-3647): ROW_LIMIT seconds, CI's 600 for its
 # pair legs. The slowest honest row here under the lanes' load, the longest
 # test-live shard, took 501-556 s in SMD-4440's runs, so it was near the limit
 # (SMD-4472), until SMD-4882 moved sections so that every shard ended in
-# 405-434 s here at a load of 5; OB1_PARITY_ROW_LIMIT sets another. A test-live shard that nears
-# it is cut or its sections moved, in test-live.ts's SHARDS, rather than the
+# 405-434 s here at a load of 5; OB1_PARITY_ROW_LIMIT sets another. A
+# test-live shard that nears it is cut or its sections moved, in test-live.ts's SHARDS, rather than the
 # limit raised, which would hide the next growth: the rest ran 515-578 s and
 # was stopped in seven runs of twenty before claims took [10] from it
 # (SMD-4366). A row that passes within a tenth of the limit is named in the
@@ -896,16 +900,8 @@ main() {
   FAILED=0
   LOAD_AT_START=$(load_now)
   echo "  … load average (1, 5, 15 min) at the start: ${LOAD_AT_START:-not read}"
-  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
+  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES='' NEAR_MADE=''
   FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
-  # The rows near their limit, from every lane (row, near_limit): exported
-  # before BASE_ENV is read, so no row's name carries it as a setting.
-  PARITY_NEAR=$(mktemp "$PARITY_TMP/ci-parity-near.XXXXXX") || PARITY_NEAR=''
-  # Not exported, even when the caller's shell exported the name (drop_lanes).
-  NEAR_MADE=$PARITY_NEAR
-  export -n NEAR_MADE
-  export PARITY_NEAR
-  BASE_ENV=$(env | LC_ALL=C sort)
   # A closed terminal's hangup reaches every process of this script's group,
   # the lanes and their with-postgres.sh runs among them, and limit's trap
   # ends each row's own group; so main() only exits, since stopping the lanes
@@ -921,6 +917,16 @@ main() {
   trap 'exit 129' HUP
   trap 'stop_lanes; exit 130' INT QUIT TERM
   trap drop_lanes EXIT
+  # The rows near their limit, from every lane (row, near_limit): made once
+  # the traps are set, so any exit removes it, and exported before BASE_ENV is
+  # read, so no row's name carries it as a setting. NEAR_MADE, the name
+  # drop_lanes removes it by, is not exported, even when the caller's shell
+  # exported the name.
+  PARITY_NEAR=$(mktemp "$PARITY_TMP/ci-parity-near.XXXXXX") || PARITY_NEAR=''
+  NEAR_MADE=$PARITY_NEAR
+  export -n NEAR_MADE
+  export PARITY_NEAR
+  BASE_ENV=$(env | LC_ALL=C sort)
   for dir in server-portable rest-client mcp-server db evals jev deploy/auth integrations scripts dashboard; do install "$dir"; done
 
   # Every other lane starts now, beside this one (SMD-3688): the six test-live

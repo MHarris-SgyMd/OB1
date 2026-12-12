@@ -187,17 +187,18 @@ if (!URL_) {
  * went to the rest.
  * SMD-4882 and SMD-4788: by the medians of main's runs 48854444836,
  * 48857443455 and 48872192110 sweep was the longest cell, ~517 s of
- * sections ([38p] 349 of them), and 506-529 s on this laptop with nothing
- * else running; the rest, ~427 s, grew most under ci-parity's load, to 588 s
+ * sections ([38p] 349 of them), and 506-529 s on this laptop quiet (loads
+ * 3-6); the rest, ~427 s, grew most under ci-parity's load, to 588 s
  * at a load of 34. So [38s] (128 s), the scheduler's sweep, most of it its
  * clock, runs in the rest again; [38t] (64 s) in extract, [29] (59 s) in
  * long, and four short sections that ran on the rest's CPU, [8], [37], [41]
  * and [48] (~25 s), in sweep. On those runs' section times sweep ~413 s, the
  * rest ~408, claims ~422, sleep ~420, long ~411 and extract ~390; on this
  * laptop at a load of 5 every shard ended in 405-434 s.
- * A new section goes to the shard with the most room by main's CI section
- * times (each header's timestamp in a cell's log to the next one's), the
- * rest keeping some over the others since it grows most here under load.
+ * A new section is listed here under the shard with the most room by main's
+ * CI section times (each header's timestamp in a cell's log to the next
+ * one's), the rest keeping some over the others since it grows most here
+ * under load; one left unlisted runs in the rest.
  * ci-parity.sh names a row that passes within a tenth of its limit in the
  * run's last lines, so the next shard to outgrow it is seen first.
  * Each shard's count is published to the wiki's Test-counts page on a push to
