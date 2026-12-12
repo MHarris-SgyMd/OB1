@@ -84,7 +84,6 @@ process.env.OB1_METADATA_MODEL = "stub-meta";
 // while proving the opposite of what it says.
 process.env.OB1_AGENT_CACHE_TTL_MS = "0";
 delete process.env.OPENROUTER_API_KEY;
-delete process.env.SUPABASE_URL;
 
 const worker = await mcpUnderTest();
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");

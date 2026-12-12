@@ -30,9 +30,7 @@ export type Env = {
   MCP_ACCESS_KEY?: string;
   /** The data layer: "sql", the only one, or unset; "postgrest" is refused (SMD-3152). */
   OB1_STORE?: string;
-  /** Holding a postgres:// URL, the SQL store's connection string (store.ts:databaseUrl). */
-  SUPABASE_URL?: string;
-  /** The SQL store's connection string — required unless SUPABASE_URL holds one. */
+  /** The SQL store's connection string — required. */
   DATABASE_URL?: string;
   /**
    * The SQL store's connection pool size; default 10. Read from the process's

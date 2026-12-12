@@ -145,7 +145,10 @@
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
  *      fragmentProblems, which the release step runs too; the file's name,
- *      title and line cap are check 15's
+ *      title and line cap are check 15's. A record's review table is headed
+ *      `| Pass | Finding | Caught | Fix |`, and its Caught cells take the
+ *      words of a commit's `(caught: …)` tag, but in the 87 tables that said
+ *      otherwise before that was held, which fragments.ts names (SMD-5025)
  *  17. CHANGELOG.md follows Keep a Changelog 1.1.0 (Unreleased first, versions
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
@@ -301,8 +304,9 @@
  *      maintenance script becomes a client of the REST core through
  *      rest-client/ since the SQL shim retired (SMD-3216 PR 1), three
  *      retire), and
- *      POSTGREST_EXCEPTIONS counts the eighteen files with a call site
- *      (two more reach the gateway through a lib; twenty-eight until
+ *      POSTGREST_EXCEPTIONS counts the sixteen files with a call site
+ *      (two more reach the gateway through a lib; eighteen until
+ *      provenance-chains retired with its schema (SMD-2142); twenty-eight until
  *      obsidian-vault-import and local-ollama-embeddings retired (SMD-2137,
  *      SMD-2138), brain-backup, lint-sweep and thought-enrichment's three
  *      moved onto the SQL shim (SMD-2144, SMD-2139; brain-backup's,
@@ -450,7 +454,13 @@
  *      there that a workflow runs, that names no suite or that gives no
  *      reason is reported too. db/test-weekly-digest.ts and
  *      server-portable/test-jobs.ts had passed unrun for weeks; `eval-*`
- *      files are measurements, not suites, and are not read
+ *      files are measurements, not suites, and are not read. A suite in the
+ *      background is run only as a leg of .github/ci/legs.sh whose group a
+ *      step of its job collects after it; one the step's text sends to the
+ *      background otherwise (after a lone `&`, inside a compound command a
+ *      `&` ends, a `coproc` or a process substitution), or a leg nothing
+ *      collects, is reported, since nothing reads its code (SMD-4722); a
+ *      suite passed to a function that backgrounds it is not seen
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -724,6 +734,28 @@
  *      line naming oven/bun, and a `run` of the stock image from a script
  *      or a workflow; its comment lists what else it leaves, each item
  *      weighed (SMD-4887)
+ *  61. a migration numbered after 161 names `--baseline` nowhere, a comment
+ *      included (SMD-4737): the migrator has refused the flag since SMD-3325,
+ *      yet the hint of the prerequisite guard, pasted from file to file,
+ *      asked "adopted with --baseline?" through 161. The guard stays; its
+ *      hint names --reapply alone. The files through 161 are hashed and stay
+ *      as written. Not held: a plugin's migrations, numbered from 001 again
+ *      and carrying no guard, and the flag written in parts
+ *  62. the claim rule's core is one text, and its reference covers every
+ *      code and named section (SMD-5061): CLAUDE.md's and AGENTS.md's
+ *      "Claim your work" sections are the same, and docs/work-claims.md
+ *      has a heading, outside a fenced block, for each reply code a claim
+ *      tool can give, read from the exported `…Code` types and every
+ *      `Outcome<…>` (list_claims' has no type of its own) in
+ *      server-portable/core/claims.ts, and for each section
+ *      server-portable/render.ts's replies name by a literal, its
+ *      claimRulesPointer("…") calls. Each call passes a literal or r.code,
+ *      each literal 1 to 80 characters with no quote, the shape the
+ *      session hook's CLAIM_RULES_TAIL_RE keeps whole, whose text this
+ *      check holds too. Not held: a code the server's words give that
+ *      neither names (a type left unexported, or imported from another
+ *      file), the hook's own marker codes, and whether a section's
+ *      handling is right
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -736,10 +768,11 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
-import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
+import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
+import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
-import { RECORD_HEADINGS, fragmentProblems, fragmentRecord, parseFragment, recordTitle } from "./fragments.ts";
+import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
+import { MECHANISMS } from "./commit-grammar.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -1508,8 +1541,13 @@ function checkOneClaudeSpawn() {
 // this is what keeps them from coming back.
 //
 // The owned set is READ from db/migrations/ — every `CREATE [OR REPLACE]
-// FUNCTION` at the start of a line, comments stripped, with the file that last
-// defines it — never typed, so it cannot lag the next migration. A hit is any
+// FUNCTION` at the start of a line, with the file that last defines it —
+// never typed, so it cannot lag the next migration. It is read off one
+// left-to-right pass that blanks comments, literals and dollar-quoted bodies
+// in the order they open (db/config.mjs's sqlMasked): a CREATE inside a DO
+// block is no definition, and a `$tag$` in a comment hides nothing after it.
+// Read bodies first, 108's "105's DO $touch$ block" in a comment hid its
+// CREATE of ob1_rebuild_source_gate_for_types (SMD-3330). A hit is any
 // CREATE FUNCTION, DROP FUNCTION, ALTER FUNCTION or COMMENT ON FUNCTION naming
 // an owned function at the start of a line (a header comment quoting one
 // begins with `--`; prose naming one is not a statement) — COMMENT because 028
@@ -1555,7 +1593,31 @@ const CORE_FUNCTION_PROBES: [string, string][] = [
   ["match_thoughts", '  DROP FUNCTION IF EXISTS public."match_thoughts"(vector, float, int, jsonb);'],
   ["update_thought", "> CREATE PROCEDURE update_thought(p_id uuid)"],
   ["renew_claims", "DROP ROUTINE renew_claims;"],
+  // 108 defines it after a `$touch$` in a comment, which the bodies-first strip read as a body's start (SMD-3330).
+  ["ob1_rebuild_source_gate_for_types", "CREATE OR REPLACE FUNCTION ob1_rebuild_source_gate_for_types(p_types text[])"],
 ];
+/**
+ * A migration the owned sets must read as written (SMD-3330): a `$tag$` in a comment or a literal opens no body, so
+ * the definition after it is owned; a CREATE or COMMENT inside a DO body is not the file's; nor is one in a comment.
+ * Read bodies first, the header's `$t$` ran to `DO $t$`, the literal's `$v$` to c1's body and the comment's `$c$` to
+ * e1's: a1, c1 and e1 hidden, the DO block's b1 and f1 read as the file's.
+ */
+const OWNED_READ_PROBE = [
+  "-- 105's DO $t$ block, quoted in a header",
+  "CREATE FUNCTION a1() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;",
+  "DO $t$",
+  "BEGIN",
+  "CREATE FUNCTION b1() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "COMMENT ON COLUMN thoughts.f1 IS 'in a body';",
+  "END",
+  "$t$;",
+  "SELECT 'a $v$ in a literal';",
+  "CREATE OR REPLACE FUNCTION public.c1() RETURNS int LANGUAGE sql AS $v$ SELECT 1 $v$;",
+  "/* CREATE FUNCTION d1() in a comment */",
+  "-- a $c$ before a column comment",
+  "COMMENT ON COLUMN thoughts.e1 IS $c$x$c$;",
+  "",
+].join("\n");
 /** Ordinary lines the rule must not catch. */
 const CORE_FUNCTION_NON_PROBES = [
   "CREATE OR REPLACE FUNCTION update_updated_at_column()",
@@ -1601,6 +1663,10 @@ const columnCommentsIn = (text: string) => namedIn(OWNED_COLUMN_COMMENTS, coreCo
 
 function checkCoreFunctions() {
   if (OWNED_FUNCTIONS.size === 0) return fail(SELF, "no migration under db/migrations defines a function — the owned set is empty and check 7 would pass everything");
+  const readFns = [...ownedFunctionsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
+  const readCols = [...ownedColumnCommentsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
+  if (readFns !== "a1,c1" || readCols !== "e1")
+    fail(SELF, `check 7's owned sets misread their probe migration: functions ${readFns || "none"}, not a1,c1; column comments ${readCols || "none"}, not e1 — a \`$tag$\` in a comment or a literal opens no body, and a CREATE or COMMENT inside a DO body or a comment is not the file's; read one left-to-right pass (db/config.mjs's sqlMasked), not bodies first (SMD-3330)`);
   for (const [fn, probe] of CORE_FUNCTION_PROBES) {
     if (!OWNED_FUNCTIONS.has(fn)) fail(SELF, `core-function probe names '${fn}', which no migration defines — the probe or the owned set is stale`);
     else if (!coreStatementsIn(probe).has(fn)) fail(SELF, `core-function rule no longer catches its probe for '${fn}': ${probe}`);
@@ -4612,6 +4678,17 @@ const KAC_HEADINGS = new Set(["Added", "Changed", "Deprecated", "Removed", "Fixe
  * to a file (SMD-1917). A path to another fragment is not: the cut numbers every
  * fragment and rewrites no mention, so a fragment names a change by its ticket, or
  * pins the path to a commit (SMD-2047).
+ *
+ * A record's review table (SMD-5025): changes/README.md gives its header and the
+ * words of its Caught column since SMD-4874, and review alone held them. Of the
+ * 18 tables written with that page in their tree when this was built (main at
+ * 5f993955), 17 were in its words; the other, smd-4867's, passed a second
+ * review pass and a tidy read. fragmentProblems
+ * reads the tables too now (reviewTables), but for those REVIEW_TABLE_ENTRIES
+ * names, by their fragment and their own mark: the 87 that said otherwise when
+ * it began to, which keep their own words. The rule's probes are below, and the
+ * list's (reviewTableListProblems, below): an entry whose file is in changes/
+ * without its table, or with it as the page gives it, comes off.
  */
 
 function checkFragments() {
@@ -4681,10 +4758,197 @@ function checkFragments() {
   if (!fragmentProblems(longRun).some((p) => p.includes("changes/smd-2-pr-3.md"))) fail(SELF, "check 16 no longer finds a path to a fragment after 200,000 digits that only open as one (its own probe)");
   if (performance.now() - began > 2_000) fail(SELF, `check 16 took ${Math.round(performance.now() - began)} ms to read past 200,000 digits that only open as a fragment's path: the path rule repeats within a repeat (its own probe)`);
 
+  // The review table's rule (SMD-5025). T is a record with one table under the lead. Each text's why says the one
+  // thing about it. A text to refuse gives words of each problem it must get, in order, and gets no other.
+  const H = "| Pass | Finding | Caught | Fix |", OLD = "| Pass | Finding | Caught by | Fix |", FOUND = "| Pass | Found | Caught by | Fixed |", D = "| --- | --- | --- | --- |";
+  const table = (header: string, ...rows: string[]) => `${header}\n${D}\n${rows.join("\n")}\n`;
+  const T = (header: string, ...rows: string[]) => `A title (SMD-1)\n\n**Review passes.**\n\n${table(header, ...rows)}`;
+  const row = (caught: string) => `| 1 | a finding | ${caught} | a fix |`, oldRow = "| 1 | a finding | cold read | a fix |";
+  const headed = (h: string) => `its review table is headed \`${h}\`, where`, ledTo = (h: string) => `its review table, the first table under its \`**Review passes\` lead, is headed \`${h}\`, where`;
+  const says = (...cells: string[]) => `its review table says ${cells.join(", ")} under Caught, where`;
+  const FENCE = "```", OTHER = "| Mutant | Row |\n| --- | --- |\n| a | cold read |\n";
+  for (const [body, why] of [
+    [T(H, row("cold-read")), "a table as the page gives it"],
+    [T(H, ...MECHANISMS.map(row), row("cold-read, run-it"), row("run-it, mutant, walkthrough")), "each of the five words, and two and three with a comma and a space between"],
+    [T("|Pass|Finding|Caught|Fix|", row("mutant")).replace(D, "|:--|---|--:|:-:|"), "the header by its cells, whatever its spacing"],
+    [T(H, "| tidy | a sentence | cold-read | reworded |", "| 2 | `a \\| b` read as two | run-it | 0123abc |", "| 3 | a backslash, `a\\\\` | mutant | |"), "a pass that is no number, a pipe written `\\|` in a cell, a commit for a fix, and a Fix left empty"],
+    ["A title (SMD-1)\n\n**Why.** No pass found anything.\n", "no table at all"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes, and neither changed the mechanism.\n\n**Not taken.**\n\n${OTHER}`, "the lead with prose under it, and a table of another kind under the next lead"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n### Measured\n\n${OTHER}\n**Review passes.** Again.\n\n###### Measured\n\n${OTHER}`, "a heading between the lead and a table of another kind, of the third level and of the sixth"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n- **Measured after:**\n\n  ${OTHER.replace(/\n(?=.)/g, "\n  ")}`, "a bold lead in a bullet between the lead and a table of another kind"],
+    [`A title (SMD-1)\n\n**Review pass 1.** A reader.\n\n${OTHER}\n**Review.** Another.\n\n${OTHER}\n**Review passing is not the point.**\n\n${OTHER}\nSee **Review passes** below.\n\n${OTHER}\n**Review passesby.**\n\n${OTHER}`, "leads worded otherwise than `**Review passes`, the words in a line's middle and the words run on, each over a table of another kind"],
+    [`A title (SMD-1)\n\n**Why.**\n\n| Item | Passes | Finding it |\n| --- | --- | --- |\n| a | 2 | b |\n\n**Review passes.**\n\n${table(H, row("automated"))}\n| File | Read as |\n| --- | --- |\n| a | cold read |\n`, "tables that are no review table before the lead and after its own"],
+    ["A title (SMD-1)\n\n**Measured after.**\n\n| Pass | Seconds |\n| --- | --- |\n| 1 | 12 |\n\n| Finding | Rows |\n| --- | --- |\n| a | cold read |\n", "a table with a Pass cell and no Finding cell, and one with a Finding cell and no Pass cell, under no Review passes lead"],
+    [`A title (SMD-1)\n\nThe old shape, quoted:\n\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n`, "a table of the old shape quoted in a fence"],
+    [`A title (SMD-1)\n\n- The old shape, quoted under a bullet:\n\n  ${FENCE}\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n~~~\n${table(OLD, oldRow)}~~~\n`, "the old shape in a fence set in under a bullet, and in a fence of tildes"],
+    [`A title (SMD-1)\n\n${FENCE}${FENCE[0]}\n${FENCE}markdown\n${table(OLD, oldRow)}${FENCE}\n${table(OLD, oldRow)}${FENCE}${FENCE[0]}\n`, "the old shape in a fence of four backticks, around lines of three"],
+    [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}js\n${table(OLD, oldRow)}`, "the old shape in a fence that is never closed: a line with backticks in its middle, and one of three with a word after them, close none"],
+    [`A title (SMD-1)\n\n${FENCE}\n~~~\n${table(OLD, oldRow)}`, "the old shape in a fence of backticks that is never closed: a line of tildes closes none"],
+    [`A title (SMD-1)\n\n~~~ a \`code\` word\n${table(OLD, oldRow)}~~~\n\n- ${FENCE}sh\n  ${OLD}\n  ${D}\n  ${oldRow}\n  ${FENCE}\n\n${table(H, row("mutant"))}`, "the old shape in a fence of tildes whose opener holds a backtick, and in one opened on a list item's own line; the page's table after them is read and passes"],
+    [T(H, row("run-it")) + "### Measured\n> a quotation\n", "a heading right under the table's last row, which ends it"],
+    [T(H, row("run-it")) + "> a quotation | of two cells\n", "a quotation right under the table's last row, which ends it"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n- **Not taken.** A list item right under the table's last row ends it.\n\n${table(H, row("mutant"))}1. so does a numbered one\n\n${table(H, row("run-it"))}---\n\n${table(H, row("automated"))}* * *\n`, "a list item or a rule right under a table's last row, which ends it as GitHub does"],
+    [`A title (SMD-1)\n\n${["***", "___", "_ _ _", "-- -", "1) an item numbered with a bracket", "-", "1.", "10. a tenth item", "-\ta bullet with a tab after its marker", "+ a bullet under a plus", "#\ta heading with a tab after its mark", "123456789. an item numbered with nine digits", "_\t_\t_", "#", "###### a heading of the sixth level"].map((end) => `${table(H, row("mutant"))}${end}\n\n`).join("")}`, "each other line that ends a table right under its last row: a rule of asterisks, of underscores, of underscores apart and of hyphens unevenly apart; an item numbered with a bracket, a marker alone of either kind, an item numbered ten, a bullet with a tab after its marker or under a plus; a heading with a tab after its mark; an item numbered with nine digits, a rule of underscores with tabs between, a heading's mark alone, and a heading of the sixth level"],
+    [`A title (SMD-1)\n\n${FENCE}\n- ${FENCE}\n${table(OLD, oldRow)}${FENCE}\n\n~~~\n1. ~~~\n${table(OLD, oldRow)}~~~\n\n-\t${FENCE}sh\n\t${OLD}\n\t${D}\n\t${oldRow}\n\t${FENCE}\n`, "the old shape in a fence that holds a line of a list marker and the fence's own characters, which closes none, of backticks and of tildes; and in a fence opened on the line of a bullet with a tab after its marker"],
+    [`A title (SMD-1)\n\n**Review passes.** Two passes.\n\n#\tMeasured\n\n${OTHER}\n**Review passes.** Again.\n\n###\n\n${OTHER}`, "a heading with a tab after its mark, and a heading's mark alone on its line, between the lead and a table of another kind"],
+    [T(H, "| 1 | the pattern `a\\\\|b`, and a \\\\| b | cold-read | a fix |"), "a pipe after two backslashes, in a code span and out of one: GitHub ends no cell at a pipe with a backslash right before it"],
+    ["A title (SMD-1)\n\n| a | b |\n" + FENCE + "\nquoted\n" + FENCE + "\n\nThe last line has a pipe and nothing under it:\n\n| a | b |", "a line with pipes right above a fence, and one that is the text's last"],
+    [T(H, row("run-it")) + `${FENCE}\nquoted\n${FENCE}\n${oldRow}\n`, "a fence right under the table's last row, which ends it: a line with pipes after the fence is no row"],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${H}\n  ${D}\n  ${row("walkthrough")}\n`, "a table set in under a bullet"],
+    [`A title (SMD-1)\n\nIt was headed so, a line of prose with no delimiter row under it:\n\n${OLD}\n\nand is not now.\n`, "a line with pipes and no delimiter row under it"],
+    [`A title (SMD-1)\n\n**Review passes.**\n\n${OLD}\n| --- | --- | --- |\n${oldRow}\n\n${OLD}\n| | | | |\n${oldRow}\n\n${OLD}\n|:|:|:|:|\n${oldRow}\n\n${OLD}\n| x- | - | - | - |\n${oldRow}\n\n${OLD}\n| - | - | - | -x |\n${oldRow}\n\nPass and Finding\n---\n\n**Review passes.**\n\n| Pass and Finding |\n---\n`, "lines GitHub shows as no table: a delimiter row of another count of cells, one of empty cells, one of colons alone, one with a letter in its first cell or its last, and a line with no pipe, or one cell between pipes, over a bare rule"],
+  ] as const) if (reviewTableProblems(body).length) fail(SELF, `check 16 refuses ${why}: ${reviewTableProblems(body).join("; ")} (its own non-probe, SMD-5025)`);
+  for (const [body, why, want] of [
+    [T(OLD, oldRow), "a column headed `Caught by`: told so once, its rows not read", [headed(OLD)]],
+    [T("| pass | finding | caught | fix |", row("cold-read")), "a header in lower case", [headed("| pass | finding | caught | fix |")]],
+    [`A title (SMD-1)\n\n${table("| PASS | finding | caught | fix |", row("cold-read"))}`, "a header in capitals and in lower case under no lead: its Pass and Finding cells make it a review table in any case", [headed("| PASS | finding | caught | fix |")]],
+    [`A title (SMD-1)\n\n${table("| **Pass** | **Finding** | **Caught** | **Fix** |", row("cold-read"))}`, "a header in bold under no lead", [headed("| **Pass** | **Finding** | **Caught** | **Fix** |")]],
+    [`A title (SMD-1)\n\n${table("| _Pass_ | \`Finding\` | Caught by | Fix |", row("cold-read"))}`, "a header with a cell in italics and one in a code span under no lead", [headed("| _Pass_ | `Finding` | Caught by | Fix |")]],
+    [`A title (SMD-1)\n\n${table(OLD, row("cold-read"))}`, "a table under no lead whose header has Pass and Finding: the header alone makes it one", [headed(OLD)]],
+    [T("| Pass | Finding | Caught | Fix commit |", row("cold-read")), "a column headed `Fix commit`", [headed("| Pass | Finding | Caught | Fix commit |")]],
+    [T("| Pass | Finding | Fix | Caught |", "| 1 | a finding | a fix | cold-read |"), "the last two columns the other way round", [headed("| Pass | Finding | Fix | Caught |")]],
+    [T("| PR | Pass | Finding | Caught | Fix |", "| 2 | 1 | a finding | cold-read | a fix |").replace(D, D + " --- |"), "a fifth column before the four", [headed("| PR | Pass | Finding | Caught | Fix |")]],
+    [T("| Pass | Finding | Caught | Fix | Commit |", "| 1 | a finding | cold-read | a fix | 0123abc |").replace(D, D + " --- |"), "a fifth column after the four", [headed("| Pass | Finding | Caught | Fix | Commit |")]],
+    [T("| Pass | Finding | Caught |").replace(D, "| --- | --- | --- |"), "three columns and no row", [headed("| Pass | Finding | Caught |")]],
+    [T("| Round | Finding | Caught | Fix |", row("cold-read")), "a first column headed otherwise, which the lead alone makes a review table", [ledTo("| Round | Finding | Caught | Fix |")]],
+    [T(FOUND, row("cold-read")), "a table under the lead whose header has no Finding cell: the lead alone makes it a review table", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n- **Review passes.**\n\n  ${FOUND}\n  ${D}\n  ${row("cold-read")}\n`, "the same under the lead in a bullet", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n*   **Review passes.**\n\n    ${FOUND}\n    ${D}\n    ${row("cold-read")}\n\n1. + **Review passes.**\n\n     ${FOUND}\n     ${D}\n     ${row("cold-read")}\n`, "the same under the lead in a bullet of another marker with spaces after it, and in a bullet in a numbered item: each told, and which of the two", ["its review table 1 of 2, the first table under its `**Review passes` lead, is headed", "its review table 2 of 2, the first table under its `**Review passes` lead, is headed"]],
+    [`A title (SMD-1)\n\n- ${OLD}\n  ${D}\n  ${oldRow}\n`, "the old shape with its header on a list item's own line", [headed(OLD)]],
+    [`A title (SMD-1)\n\n**REVIEW PASSES**, three:\n\n${table(FOUND, row("cold-read"))}`, "the same under the lead in capitals, with words after it", [ledTo(FOUND)]],
+    [`A title (SMD-1)\n\n**Review passes.** Two.\n#x is no heading\n\n${table(FOUND, row("cold-read"))}`, "the same with a line between that begins `#x`, which is no heading and ends no lead", [ledTo(FOUND)]],
+    [T(H, row("cold-read")) + `\n**Review passes of the second pull request.**\n\n${table(OLD, row("mutant"))}`, "a second review table, headed otherwise than the first: told which of the two", [`its review table 2 of 2 is headed \`${OLD}\`, where`]],
+    [T(H, row("cold read")) + `\n**Review passes of the second pull request.**\n\n${table(H, row("mutant"), "| 2 | a finding |")}\n**Review passes of the third.**\n\n${table(H, row("CI"))}`, "three review tables, the first and the third with a wrong word and the second with a short row: each told, and which of the three", ["its review table 1 of 3 says `cold read` (row 1) under Caught, where", "row 2 of its review table 2 of 3 has fewer cells than the header's four", "its review table 3 of 3 says `CI` (row 1) under Caught, where"]],
+    [T(OLD, oldRow).replace(D, "| :-- | :-: | --: | --- |"), "the old shape over a delimiter row with colons, which is a table all the same", [headed(OLD)]],
+    [`A title (SMD-1)\n\nPass | Finding | Caught by | Fix\n--- | --- | --- | ---\n1 | a finding | cold read | a fix\n`, "the old shape with no pipe at its lines' ends, which GitHub shows as a table", [headed("Pass | Finding | Caught by | Fix")]],
+    [T(OLD, oldRow).replace(D, "| --- | --- | --- | ---"), "the old shape over a delimiter row with no closing pipe", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}\nquoted\n${FENCE}\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape between two fences", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~~\nquoted\n~~~ \n\n${FENCE}\nquoted\n${FENCE}${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence of tildes closed by tildes with a space after them, and one of backticks closed by a longer run", [headed(OLD)]],
+    [`A title (SMD-1)\n\n~~struck~~ and \`\`code\`\` open no fence:\n\n~~x~~ y\n\n\`\`x\`\` y\n\n${table(OLD, oldRow)}`, "the old shape after lines that begin with two tildes and with two backticks, which open no fence", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}--flag${FENCE} is the switch.\n\n${table(OLD, oldRow)}\n${FENCE}\nquoted\n${FENCE}\n`, "the old shape after a line that begins with a code span of three backticks, which opens no fence", [headed(OLD)]],
+    [`A title (SMD-1)\n\n${FENCE}\nx ${FENCE} y\n${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence whose inside has a line with backticks in its middle, which closes none", [headed(OLD)]],
+    [T(H, row("cold read")), "`cold read`, as the page had it until SMD-4874", [says("`cold read` (row 1)")]],
+    [T(H, row("cold read, run-it")), "one wrong word beside a right one", [says("`cold read, run-it` (row 1)")]],
+    [T(H, row("CI")), "`CI`, which is `automated`", [says("`CI` (row 1)")]],
+    [T(H, row("cold-read; run-it")), "two words with a semicolon between", [says("`cold-read; run-it` (row 1)")]],
+    [T(H, row("cold-read,run-it")), "two words with a comma and no space", [says("`cold-read,run-it` (row 1)")]],
+    [T(H, row("cold-read,\trun-it")), "two words with a comma and a tab", [says("`cold-read,\trun-it` (row 1)")]],
+    [T(H, row("cold-read, cold-read")), "a word twice", [says("`cold-read, cold-read` (row 1)")]],
+    [T(H, row("Cold-read")), "a word with a capital", [says("`Cold-read` (row 1)")]],
+    [T(H, row("`cold-read`")), "a word in a code span", [says("``cold-read`` (row 1)")]],
+    [T(H, row("cold-read (second reviewer)")), "a word with a note after it", [says("`cold-read (second reviewer)` (row 1)")]],
+    [T(H, row("cold\\-read")), "a word with an escaped hyphen, which keeps its backslash", [says("`cold\\-read` (row 1)")]],
+    [T(H, row("")), "an empty Caught cell", [says("`` (row 1)")]],
+    [T(H, row("mutant"), row("mutants"), row("run-it"), row("mutants"), row("cold read")), "two wrong words in five rows, each with its rows", [says("`mutants` (row 2, 4)", "`cold read` (row 5)")]],
+    [T(H, row("cold-read"), "| 2 | `a | b` read as two | run-it | a fix |"), "a row that a pipe in a code span splits into five cells", ["row 2 of its review table has more cells than the header's four: a `|` inside a cell splits it"]],
+    [T(H, row("cold-read"), "| 2 | a finding | run-it | a fix ||"), "a row with a cell after its fourth", ["row 2 of its review table has more cells than the header's four"]],
+    [T(H, "| 1 | a finding | cold-read |"), "a row of three cells", ["row 1 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "**Not taken.** A line of prose right under the table is a row of it.\n", "a line of prose with no blank line between it and the table, which GitHub shows as a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "#x | y\n", "a line that begins `#x` right under the table, which is no heading and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, "| 1 | a cell that ends in a backslash \\\\| cold-read | a fix |"), "a cell that ends in two backslashes before its pipe, which GitHub does not end there: the row is of three cells", ["row 1 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "1234567890. a number of ten digits\n", "a line that begins with a number of ten digits right under the table, which opens no list item and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "--\n", "two hyphens right under the table, which are no rule and are a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "--- and words\n", "three hyphens and then words right under the table, which are no rule and are a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [T(H, row("cold-read")) + "####### seven marks\n", "a line that begins with seven `#` right under the table, which is no heading and is a row", ["row 2 of its review table has fewer cells than the header's four"]],
+    [`A title (SMD-1)\n\n${FENCE}\n* ${FENCE}\n${table(H, row("mutant"))}${FENCE}\n\n${table(OLD, oldRow)}`, "the old shape after a fence that holds a line of a list marker and three backticks, which closes none: the page's table in the fence is not read, and the one after the fence is", [headed(OLD)]],
+    [`${T(H, row("cold-read"))}- **Review passes of the second pull request.**\n\n  ${FOUND}\n  ${D}\n  ${row("cold-read")}\n`, "a lead in a list item right under a table's last row, which ends the table and is read as a lead: the table under it told, and which of the two", ["its review table 2 of 2, the first table under its `**Review passes` lead, is headed"]],
+    [`A title (SMD-1)\n\n-\t**Review passes.**\n\n\t${FOUND}\n\t${D}\n\t${row("cold-read")}\n`, "a table under the lead in a bullet with a tab after its marker", [ledTo(FOUND)]],
+    [T(H, "| 1 | a finding |", "| 2 | `a | b` | run-it | a fix |", row("cold read")), "a short row, a split row and a wrong word in one table, each told", ["row 1 of its review table has fewer cells", "row 2 of its review table has more cells", says("`cold read` (row 3)")]],
+  ] as [string, string, string[]][]) {
+    const got = reviewTableProblems(body);
+    if (got.length !== want.length || want.some((w, k) => !got[k].includes(w))) fail(SELF, `check 16 no longer reads ${why}, in a review table, as written: it said ${JSON.stringify(got)}, where each of ${JSON.stringify(want)} is to be in one problem, in that order, and no other problem given (its own probe, SMD-5025)`);
+  }
+  // …and each problem's words whole, so that what it tells its reader to do is held too.
+  const GIVEN = '`| Pass | Finding | Caught | Fix |`', WORDS = "where changes/README.md gives the words a commit's `(caught: …)` tag takes — cold-read, run-it, mutant, walkthrough, automated — one or more of them, each once, with a comma and a space between; CI is `automated`";
+  for (const [body, want] of [
+    [T(OLD, oldRow), `its review table is headed \`${OLD}\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so; its rows are not read until it is`],
+    [T(FOUND, oldRow), `its review table, the first table under its \`**Review passes\` lead, is headed \`${FOUND}\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so, or put the review table first under that lead; its rows are not read until it is`],
+    [T(H, "| 1 | a finding | cold-read |"), "row 1 of its review table has fewer cells than the header's four: a line right under a table's last row is a row of it, as GitHub shows it — leave a blank line above what is none; and a `|` with a backslash right before it ends no cell"],
+    [T(H, "| 1 | `a | b` | run-it | a fix |"), "row 1 of its review table has more cells than the header's four: a `|` inside a cell splits it, in a code span too — write it `\\|`"],
+    [T(H, row("cold read")), `its review table says \`cold read\` (row 1) under Caught, ${WORDS}`],
+    [T(`| Pass | Finding | Caught by | ${"x".repeat(200)} |`, oldRow), `its review table is headed \`${`| Pass | Finding | Caught by | ${"x".repeat(200)} |`.slice(0, 120)}…\`, where changes/README.md ("The shape of the record") gives ${GIVEN} — head it so; its rows are not read until it is`],
+    [T(H, row("y".repeat(200))), `its review table says \`${"y".repeat(120)}…\` (row 1) under Caught, ${WORDS}`],
+  ] as const) if (JSON.stringify(reviewTableProblems(body)) !== JSON.stringify([want])) fail(SELF, `check 16 no longer words a review table's problem as written: it said ${JSON.stringify(reviewTableProblems(body))}, not ${JSON.stringify([want])} (its own probe, SMD-5025)`);
+  // …and the tables that are not read (REVIEW_TABLES_BEFORE), here a list of the probe's own: a table it names
+  // under its fragment's name keeps its words, in a row added later too, and no other table does — the same
+  // table under another name or none, another table in the named fragment, a later fragment under the name.
+  const FM = (n: number) => `---\ntype: added\nbump: minor\ntickets: [SMD-${n}]\n---\n\n## Changelog\nx (SMD-${n})\n\n## Record\n`;
+  const frag = (n: number, record: string) => ({ name: `smd-${n}.md`, text: FM(n) + record.replace("(SMD-1)", `(SMD-${n})`) });
+  const oldTable = T(OLD, oldRow), newTable = T(H, row("cold-read")), markOf = (record: string) => reviewTables(record)[0].print;
+  const before = new Map([["smd-1.md", [markOf(oldTable)]]]);
+  const tableProblems = (text: string, name?: string) => fragmentProblems(text, name, before).filter((p) => p.includes("review table"));
+  for (const [text, name, n, why] of [
+    [frag(1, oldTable).text, "smd-1.md", 0, "a table the list names under its fragment's name"],
+    [frag(1, oldTable + row("cold read") + "\n").text, "smd-1.md", 0, "that table with a row added under it in its own words"],
+    [frag(1, oldTable).text, "smd-2.md", 1, "the same table under a name the list does not give it"],
+    [frag(1, oldTable).text, undefined, 1, "the same table in a fragment given with no name"],
+    [frag(1, T(OLD, "| 1 | another finding | cold read | a fix |")).text, "smd-1.md", 1, "another table of the old shape under the named fragment's name, as a later fragment that takes the name has"],
+    [frag(1, oldTable + `\n**Review passes of the second pull request.**\n\n${table(OLD, "| 1 | a later finding | cold read | a fix |")}`).text, "smd-1.md", 1, "a second table of the old shape added to the named fragment: the named one kept, the other told"],
+    [frag(3, oldTable + `\n**Review passes of the second pull request.**\n\n${table("| pass | finding | caught | fix |", oldRow)}`).text, "smd-3.md", 2, "two tables of old shapes in a fragment the list does not name: each told"],
+  ] as [string, string | undefined, number, string][]) if (tableProblems(text, name).length !== n) fail(SELF, `check 16 no longer reads ${why} as written: ${n} problem(s) of its review tables, where it said ${JSON.stringify(tableProblems(text, name))} (its own probe, SMD-5025)`);
+  // …a table's mark: of its header line and its first row, whatever stands under them, by its code points.
+  for (const [got, want, why] of [
+    [tablePrint(OLD, "| 1 | x | cold read | y |"), "55a5d687", "the mark of a header and a first row"],
+    [markOf(T(OLD, "| 1 | x | cold read | y |", row("mutant"))), "55a5d687", "the mark of a table with a second row, which is its header's and its first row's"],
+    [tablePrint("| Pass | Fix \u{1F642} |", ""), "a97c54bd", "the mark of a header with a character past the basic plane and no row"],
+  ] as const) if (got !== want) fail(SELF, `check 16 no longer marks a review table as written: ${why} is ${got}, not ${want} — every entry of REVIEW_TABLE_ENTRIES is such a mark (its own probe, SMD-5025)`);
+  // …and the list itself: no entry that exempts nothing, or that need exempt nothing.
+  const M = markOf(oldTable), OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+  const listSays = (x: { name: string; problem: string; onDisk: boolean }) => [x.onDisk ? `changes/${x.name}` : "scripts/fragments.ts", `${x.onDisk ? "" : `\`${x.name}\`: `}${x.problem}`] as const; // where a problem of the list is filed, and its words
+  const listed = reviewTableListProblems(
+    [frag(1, oldTable), frag(2, newTable), frag(3, T(OLD, "| 1 | another finding | cold read | a fix |")), frag(5, oldTable), frag(6, oldTable), frag(7, newTable), frag(8, oldTable)],
+    [["smd-1.md", [M]], ["smd-2.md", [markOf(newTable)]], ["smd-3.md", [M]], ["smd-4.md", [M]], ["notes.md", []], ["smd-5.md", []], ["smd-6.md", ["0123abcg", M, M.toUpperCase(), M.slice(1), `${M}0`, M]], ["smd-1.md", [M]], ["smd-9.md", ["xyz"]], ["smd-10.md", []]],
+  ).map((x) => listSays(x).join(": "));
+  const wantListed = [
+    `changes/smd-2.md: its review table marked ${markOf(newTable)} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`,
+    `changes/smd-3.md: no review table of it has the mark ${M}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`,
+    "scripts/fragments.ts: `notes.md`: is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named",
+    "changes/smd-5.md: is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off",
+    `changes/smd-6.md: \`0123abcg\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M.toUpperCase()}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M.slice(1)}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: \`${M}0\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    `changes/smd-6.md: the mark ${M} is given twice — ${OFF}`,
+    "changes/smd-1.md: is named twice in REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the later entry alone is read — give the fragment one entry with all its marks",
+    `scripts/fragments.ts: \`smd-9.md\`: \`xyz\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`,
+    "scripts/fragments.ts: `smd-10.md`: is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off",
+  ];
+  if (JSON.stringify(listed) !== JSON.stringify(wantListed)) fail(SELF, `check 16 no longer holds its list of the tables it does not read as written: it said ${JSON.stringify(listed)}, not ${JSON.stringify(wantListed)} — of ten entries, the first's table is there and differs (kept), the second's is as the page gives, the third's is not in its file, the fourth has no file (passed over), the fifth is no fragment's name and is told that alone, the sixth has no mark, the seventh has four marks of no mark's shape and one twice beside a good one, the eighth is the first's name again, the ninth has no file and a mark of no mark's shape, and the tenth has no file and no mark; two more fragments are not the list's, whatever their tables say (SMD-5025)`);
+
   // Numbered files and stray names are check 15's; one definition of a fragment's name (changes-index.ts).
-  for (const f of changesOnDisk().fragments) for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} (SMD-1804)`);
+  for (const f of changesOnDisk().fragments) {
+    const ofTables = new Set(reviewTableProblems(parseFragment(f.text)?.body ?? "", new Set(REVIEW_TABLES_BEFORE.get(f.name))));
+    for (const p of fragmentProblems(f.text, f.name)) fail(`changes/${f.name}`, `${p} ${ofTables.has(p) ? "(check 16, SMD-5025)" : "(SMD-1804)"}`);
+  }
+  for (const x of reviewTableListProblems(changesOnDisk().fragments, REVIEW_TABLE_ENTRIES)) fail(listSays(x)[0], `${listSays(x)[1]} (check 16, SMD-5025)`);
 }
 checkFragments();
+
+/** What is wrong with the list of the review tables that are not read (REVIEW_TABLE_ENTRIES), given the fragments on disk, in the list's order: a name that is no fragment's, which would be passed over as a file not there; a name given twice, of which a Map keeps the later alone; a name with no table's mark, with one that is not eight hex digits in lower case, or with one twice; and, where the name's file is there, a mark that no review table of it has (the table's header or first row has changed, or a later fragment has taken the name) or a mark whose table is as the page gives it. Each is an entry that exempts nothing, or need exempt nothing. A name with no file is passed over, once its shape is read: not merged yet, or numbered by a release. `onDisk` says whether the problem is of the fragment's file or of the list alone. */
+function reviewTableListProblems(fragments: { name: string; text: string }[], entries: readonly (readonly [string, readonly string[]])[]): { name: string; problem: string; onDisk: boolean }[] {
+  const out: { name: string; problem: string; onDisk: boolean }[] = [], OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+  const seen = new Set<string>();
+  for (const [name, marks] of entries) {
+    const f = fragments.find((x) => x.name === name), say = (problem: string) => out.push({ name, problem, onDisk: f !== undefined });
+    if (!FRAGMENT_NAME.test(name)) { say("is no fragment's name, and REVIEW_TABLE_ENTRIES (scripts/fragments.ts) names it: a name that is no file in changes/ is passed over, so a slip here exempts nothing and says nothing — name the fragment as its file is named"); continue; }
+    if (seen.has(name)) say("is named twice in REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the later entry alone is read — give the fragment one entry with all its marks");
+    seen.add(name);
+    if (marks.length === 0) say("is named in REVIEW_TABLE_ENTRIES (scripts/fragments.ts) with no table's mark, so it exempts nothing — take the name off");
+    const good = marks.filter((m, k) => {
+      if (!/^[0-9a-f]{8}$/.test(m)) { say(`\`${m}\` is no table's mark (eight hex digits in lower case, as tablePrint gives) — give it so, or ${OFF}`); return false; }
+      if (marks.indexOf(m) !== k) { say(`the mark ${m} is given twice — ${OFF}`); return false; }
+      return true;
+    });
+    if (f === undefined) continue;
+    const tables = reviewTables(parseFragment(f.text)?.body ?? f.text);
+    for (const m of good) {
+      const t = tables.find((x) => x.print === m);
+      if (t === undefined) say(`no review table of it has the mark ${m}, which REVIEW_TABLE_ENTRIES gives it: the table's header or its first row has changed, or this is a later fragment under an earlier one's name — ${OFF}; the table is read`);
+      else if (t.problems.length === 0) say(`its review table marked ${m} in REVIEW_TABLE_ENTRIES is as changes/README.md gives it, and needs no place there — ${OFF}, so that a later edit of the table is read`);
+    }
+  }
+  return out;
+}
 
 /**
  * 17a: CHANGELOG.md is Keep a Changelog 1.1.0 — Unreleased first, released
@@ -6940,8 +7204,9 @@ checkWorkflowPins();
 // that says it posts to `/rest/v1/rpc/…` is making a claim about itself), a
 // `rest/v1` path in any string, a supabase-py import or `create_client(`
 // (Python and shell alone), or a `@supabase/postgrest-js` specifier is a hit.
-// POSTGREST_EXCEPTIONS counts the eighteen files with a call site (two
-// more reach the gateway through a lib; twenty-eight until the two retirements,
+// POSTGREST_EXCEPTIONS counts the sixteen files with a call site (two
+// more reach the gateway through a lib; eighteen until provenance-chains'
+// two retired with its schema — SMD-2142; twenty-eight until the two retirements,
 // obsidian-vault-import and local-ollama-embeddings — SMD-2137 and SMD-2138 —
 // the first five ports: brain-backup and lint-sweep — SMD-2144 — and
 // thought-enrichment's three — SMD-2139; its two backfills since one db/ script,
@@ -7082,8 +7347,6 @@ const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/atomizer/re-atomize-gmail-thought.mjs", POSTGREST(`${REST_CLIENT}, its thought writes through upsert_thought and delete_thought`, "SMD-2140", 2)],
   ["recipes/authorship-edges/lib/author-edges.mjs", POSTGREST(`${REST_CLIENT} (backfill-authorship.mjs reaches the gateway through it)`, "SMD-2141", 2)],
   ["recipes/typed-edge-classifier/classify-edges.mjs", POSTGREST(REST_CLIENT, "SMD-2141", 1)],
-  ["recipes/provenance-chains/backfill.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
-  ["recipes/provenance-chains/eval.mjs", POSTGREST(REST_CLIENT, "SMD-2142", 1)],
   ["recipes/wiki-synthesis/scripts/synthesize-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
   ["recipes/wiki-synthesis/scripts/backfill-gmail-wikis.mjs", POSTGREST(`${REST_CLIENT}, its page deletes through delete_thought`, "SMD-2143", 1)],
   ["recipes/entity-wiki/generate-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
@@ -7261,7 +7524,7 @@ const REST_IMPORTS = new Map<string, "*" | ReadonlySet<string>>([
   ["../auth.ts", "*"], ["../tools.ts", "*"], ["../jobs.ts", "*"], ["../sse.ts", "*"], ["../version.ts", "*"],
   ["../agents.ts", new Set(["AgentOutcome"])],
   ["../core/index.ts", "*"],
-  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode"])],
+  ["../core/refusal.ts", new Set(["failure", "ok", "refusalValue", "Refusal", "RefusalCode", "RETRY_AFTER_SECONDS"])],
   // A bearer token's shape and the 503's wait (SMD-2382), and the token check's type (SMD-2286): authorization, as auth.ts is.
   ["../oauth-edge.ts", new Set(["JWT_SHAPE", "UNREACHABLE_RETRY_AFTER_SECONDS"])],
   ["../oauth-token.ts", new Set(["TokenCheck"])],
@@ -7795,48 +8058,7 @@ checkHealthcheckStarts();
  */
 const STAR_READ_DIRS = ["server-portable", "mcp-server", "dashboard", "plugins", "db", "deploy"];
 type SchemaNames = { functions: ReadonlySet<string>; relations: ReadonlySet<string> };
-/** A character that can open a SQL comment (`--`, `/*`), literal (`'`, `$tag$`) or quoted name: sqlMasked copies the text between them whole. */
-const SQL_SPECIAL = /[-\/'"$]/g;
-/** `s` with each SQL comment, string literal (plain, E'…') and dollar-quoted body blanked — a literal left as `''` — in one left-to-right pass; quoted identifiers kept. Length and newlines kept. */
-function sqlMasked(s: string): string {
-  const blank = (x: string) => x.replace(/[^\n]/g, " ");
-  let out = "", i = 0;
-  while (i < s.length) {
-    const c = s[i], d = s[i + 1];
-    let stop = -1, literal = false;
-    if (c === "-" && d === "-") { const e = s.indexOf("\n", i); stop = e < 0 ? s.length : e; }
-    else if (c === "/" && d === "*") {
-      let depth = 0, j = i;
-      for (; j < s.length; j++) {
-        if (s[j] === "/" && s[j + 1] === "*") { depth++; j++; }
-        else if (s[j] === "*" && s[j + 1] === "/") { j++; if (--depth === 0) { j++; break; } }
-      }
-      stop = Math.min(j, s.length);
-    } else if (c === "'") {
-      const escapes = /[Ee]/.test(s[i - 1] ?? "") && !/[\w$]/.test(s[i - 2] ?? "");
-      let j = i + 1;
-      for (; j < s.length; j++) {
-        if (escapes && s[j] === "\\") { j++; continue; }
-        if (s[j] === "'") { if (s[j + 1] === "'") { j++; continue; } break; }
-      }
-      stop = Math.min(j + 1, s.length); literal = true;
-    } else if (c === '"') { const e = s.indexOf('"', i + 1); out += s.slice(i, e < 0 ? s.length : e + 1); i = e < 0 ? s.length : e + 1; continue; }
-    else if (c === "$" && !/[\w$]/.test(s[i - 1] ?? "")) {
-      const tag = /^\$(?:[A-Za-z_]\w*)?\$/.exec(s.slice(i, i + 64))?.[0];
-      if (tag) { const e = s.indexOf(tag, i + tag.length); stop = e < 0 ? s.length : e + tag.length; literal = true; }
-    }
-    if (stop < 0) {
-      // Up to the next character that can open a comment, literal or quote, in one copy.
-      SQL_SPECIAL.lastIndex = i + 1;
-      const next = SQL_SPECIAL.exec(s)?.index ?? s.length;
-      out += s.slice(i, next); i = next; continue;
-    }
-    const body = blank(s.slice(i, stop));
-    out += literal && body.length >= 2 ? "''" + body.slice(2) : body;
-    i = stop;
-  }
-  return out;
-}
+// The masking pass is db/config.mjs's sqlMasked, which check 7's owned sets read too (SMD-3330).
 /** Every function, table and view the core's and the plugins' migrations create, by bare name, lowercased — read off the masked text, so a body's CREATE (a DO block's) or a `$tag$` in a comment changes nothing. */
 function schemaNamesIn(files: [string, string][]): SchemaNames {
   const functions = new Set<string>(), relations = new Set<string>();
@@ -10415,7 +10637,20 @@ checkBunPins();
 // inside `sh -c "…"`, or only through `bun run` and a package script, reads as
 // unrun, which is the loud direction. What no workflow should run is named in
 // SUITES_NOT_RUN with why, and an entry there that a workflow does run is
-// stale.
+// stale. A suite run in the background fails nothing unless a step after it
+// reads its code: three jobs kept a harness each for that, and portable-server's
+// started its two as raw `( … ) &` subshells, so a third suite added that way
+// would have run with nobody reading its code (SMD-4722). So a background
+// suite counts as run only as a leg of .github/ci/legs.sh (`legs.sh start GROUP
+// … -- bun test-x.ts`, the suite on the call) whose GROUP a step of its job
+// collects after it. That collect's failure must fail the job: it is not
+// swallowed, not itself sent to the background, and in a step whose `if:`
+// skips it only on a run that already fails (collectsAlways). A suite the
+// step's text sends to the background otherwise (backgrounded() has which
+// shapes), or a leg no such collect reads, is reported. A suite passed to a
+// function that backgrounds it is not seen: the text shows a call, not a `&`
+// (review pass 2). A script that is no suite (a server a step starts with
+// `&`) is not held to it.
 const SUITE_WORKFLOW = ".github/workflows/brain-checks.yml";
 const SUITES_NOT_RUN: Record<string, string> = {
   "db/test-support.ts": "the db/ suites' shared helpers, imported by them; it runs nothing itself",
@@ -10436,8 +10671,181 @@ const SHELL_CD = /\bcd\s+([^\s;&|()<>'"`]+)/g;
 const SHELL_ASSIGNS = /^\s*((?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|()<>'"`]*\s+)*)/;
 /** A script a step runs, at one path it can resolve to, and the step. */
 type SuiteRun = { path: string; where: string };
-/** A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the environment the step and the command give it, and where. */
-type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string };
+/**
+ * A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the
+ * environment the step and the command give it, and where. Where its failure fails nothing though the step's would
+ * (a suite in the background, SMD-4722), `unheld` says why, and check 34 reports it. Checks 35 and 44 read every
+ * run, held or not (review pass 2).
+ */
+type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string; unheld?: string };
+/**
+ * A `legs.sh start` call in a run text whose quoted strings are blanked, a quoted string naming legs.sh kept as
+ * `"legs.sh"` (so `bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start …` is read too, review pass 1). A call through
+ * a variable that holds the path is not seen.
+ */
+const LEGS_START_CALL = /\blegs\.sh"?\s+start\b/;
+/** A leg's start, and what stands where its group goes: a name, or `""` or `$G`, which check 34 cannot read. */
+const LEGS_START = /\blegs\.sh"?\s+start\s+(?:--stamp\s+)?(\S*)/;
+/** A group's name as legs.sh takes it. */
+const LEGS_GROUP = /^[A-Za-z0-9][\w.-]*$/;
+/** A collect of a group's legs by .github/ci/legs.sh, and the group. */
+const LEGS_COLLECT = /\blegs\.sh"?\s+collect\s+([A-Za-z0-9][\w.-]*)(?![\w.-])/g;
+/**
+ * Whether a collect in a step reads its legs' codes on every run that would pass without them: whether the step is
+ * skipped only on a run that already fails. So no `if:`, or one whose every part, joined by `&&`, is `success()`,
+ * `!cancelled()`, `always()`, or a matrix comparison check 34 decides for the cell (`matrix.<key> == '<value>'`, in
+ * a job whose matrix it reads; a cell where it is false runs no step to ask about). A step under `failure()`, an
+ * event's name or a step's outcome is skipped on some runs that pass (review pass 3), and so is one whose matrix
+ * part check 34 cannot decide (review pass 4): a comparison with a boolean or number value too, which GitHub
+ * compares as numbers, so `true == 'true'` is false (boyscout).
+ */
+function collectsAlways(step: unknown, cell: Record<string, unknown>): boolean {
+  const cond = isMapping(step) ? step.if : undefined;
+  if (cond === undefined) return true;
+  if (typeof cond !== "string" || matrixIfHolds(cond, cell) === "unread") return false;
+  const expr = cond.replace(/^\s*\$\{\{([^]*)\}\}\s*$/, "$1");
+  const decided = (part: string) => Object.keys(cell).length > 0 && MATRIX_IF.test(part);
+  return topLevelParts(expr, "||").length === 1 && topLevelParts(expr, "&&").every((part) => decided(part) || /^\s*(?:success\(\)|!\s*cancelled\(\)|always\(\))\s*$/.test(part));
+}
+/** A quoted string blanked, but one naming legs.sh kept as `"legs.sh"`, so a quoted path to it is still a call. */
+const blankQuoted = (q: string): string => (/legs\.sh/.test(q) ? '"legs.sh"' : '""');
+/** The compound commands a run text may open at a command's start, each with its closer (review pass 1). */
+const SHELL_OPENERS = new Set(["if", "for", "while", "until", "select", "case", "{"]);
+const SHELL_CLOSERS = new Set(["fi", "done", "esac", "}"]);
+/** The words after which a command starts: a condition's, a clause's body, a negation's. */
+const SHELL_COMMAND_AFTER = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "time", "{"]);
+/**
+ * Whether the shell runs the command ending at `at` of a run text (quoted strings and comments blanked) in the
+ * background: its and-or list ended by a lone `&` (not `&&`, nor a redirect's `>&`, `<&`, `&>` or `|&`, nor a case
+ * item's `;&`), or a compound command around it so ended — a `( … )`, a `{ …; }`, an `if … fi`, a loop's `… done`
+ * or a `case … esac` (review pass 1: a loop or an if sent to the background was read as run); or a `coproc`'s
+ * command, named or not, or one in a process substitution, `<( … )` or `>( … )` (review passes 2 and 3). A word opens
+ * or closes one only where a command starts, so `${x}` and an `echo … for …` do not; in a case, a pattern is read
+ * as a pattern, so `done)` closes nothing, and only `esac` ends the case there (review pass 3); `$( … )` and
+ * `$(( … ))` open and close alike. A closer nothing opened counts for nothing. What the text does not show is not
+ * read: a suite passed to a function or a script that runs it in the background (data-layer's `leg()` before
+ * SMD-4722) reads as run in the foreground.
+ */
+function backgrounded(text: string, at: number): boolean {
+  // The compound commands open at the scan's place: "(", "<(" (a process substitution), the word that opened one,
+  // or a case's state: "case:head" before its `in`, "case:pat" in a pattern, "case:body" in an item's list.
+  const stack: string[] = [];
+  const top = () => stack[stack.length - 1];
+  // target: the depth of the and-or list holding the command, once the scan is past the command (-1 before).
+  // skipping: the scan is in the rest of a compound command whose inner list ended in the foreground; the compound
+  // command's own end decides.
+  let target = -1;
+  let skipping = false;
+  let commandStart = true;
+  // The depth of a `coproc` whose command the scan is in, until its list ends (review pass 2); -1 for none.
+  let coproc = -1;
+  // Whether the last word was `coproc`, whose next word may name it (`coproc NAME { …; }`, review pass 3).
+  let afterCoproc = false;
+  // A list's end at depth `stack.length` ends a coproc's command begun there.
+  const listEnds = () => { if (coproc >= 0 && stack.length <= coproc) coproc = -1; };
+  const closed = () => {
+    if (stack.length) stack.pop();
+    if (target >= 0 && stack.length < target) { target = stack.length; skipping = false; }
+  };
+  // A list's end at depth `target`: a `;` or a newline (false: the list ran in the foreground, unless a compound
+  // command around it was sent away) or a lone `&` (true).
+  const ends = (bg: boolean): boolean | undefined => {
+    if (target < 0 || skipping || stack.length > target) return undefined;
+    if (bg) return true;
+    if (target === 0) return false;
+    skipping = true;
+    return undefined;
+  };
+  let i = 0;
+  while (i < text.length) {
+    if (target < 0 && i >= at) {
+      // A coproc's command, or one inside a process substitution, runs beside the step's shell, which reads no code of it.
+      if (coproc >= 0 || stack.includes("<(")) return true;
+      target = stack.length;
+    }
+    const c = text[i];
+    if (c === " " || c === "\t") { i++; continue; }
+    let said: boolean | undefined;
+    if (c === "\n" || c === ";") {
+      // `;;`, `;&` and `;;&` end a case item, and are one terminator; the next pattern follows.
+      const item = c === ";" && (text[i + 1] === ";" || text[i + 1] === "&");
+      i++;
+      while (text[i] === ";" || text[i] === "&") i++;
+      commandStart = true;
+      afterCoproc = false;
+      listEnds();
+      said = ends(false);
+      if (item && top() === "case:body") stack[stack.length - 1] = "case:pat";
+    } else if (c === "&") {
+      const after = text[i + 1];
+      const before = i > 0 ? text[i - 1] : "";
+      afterCoproc = false;
+      if (after === "&") { i += 2; commandStart = true; continue; }
+      i++;
+      if (after === ">" || before === ">" || before === "<") continue;
+      commandStart = true;
+      if (before === "|") continue;
+      listEnds();
+      said = ends(true);
+    } else if (c === "|") {
+      i += text[i + 1] === "|" ? 2 : 1;
+      commandStart = true;
+      afterCoproc = false;
+      continue;
+    } else if (c === "(") {
+      i++;
+      afterCoproc = false;
+      // A pattern's own opening `(` opens nothing.
+      if (top() === "case:pat") continue;
+      // `<( … )` and `>( … )`: a process substitution, its command run beside the one that reads it.
+      stack.push(i > 1 && (text[i - 2] === "<" || text[i - 2] === ">") ? "<(" : "(");
+      commandStart = true;
+      continue;
+    } else if (c === ")") {
+      // A pattern's `)` starts its item's list; any other `)` closes what `(` opened.
+      if (top() === "case:pat") stack[stack.length - 1] = "case:body";
+      else closed();
+      i++;
+      commandStart = true;
+      afterCoproc = false;
+      continue;
+    } else if (c === "<" || c === ">") {
+      i++;
+      commandStart = false;
+      afterCoproc = false;
+      continue;
+    } else {
+      const start = i;
+      while (i < text.length && !/[\s;&|()<>]/.test(text[i])) i++;
+      const word = text.slice(start, i);
+      const state = top();
+      if (state === "case:head") {
+        // The case's subject, then `in`, after which its patterns come.
+        if (word === "in") stack[stack.length - 1] = "case:pat";
+        commandStart = false;
+        continue;
+      }
+      if (state === "case:pat") {
+        // A pattern, whatever its word; only `esac` ends the case here.
+        if (word === "esac") { closed(); commandStart = false; }
+        continue;
+      }
+      // After `coproc`, a word followed by a compound command is the coproc's name, and the command still to come.
+      const named: boolean = afterCoproc && !SHELL_OPENERS.has(word) && /^[ \t]*(?:\{|(?:if|for|while|until|select|case)(?![\w-]))/.test(text.slice(i));
+      afterCoproc = commandStart && word === "coproc";
+      if (afterCoproc && coproc < 0) coproc = stack.length;
+      if (commandStart && SHELL_OPENERS.has(word)) stack.push(word === "case" ? "case:head" : word);
+      else if (commandStart && SHELL_CLOSERS.has(word)) closed();
+      // An assignment before a command leaves the command still to come, as do the words after which one starts.
+      commandStart = named || (commandStart && (SHELL_COMMAND_AFTER.has(word) || word === "coproc" || /^[A-Za-z_]\w*=/.test(word)));
+      continue;
+    }
+    if (said !== undefined) return said;
+  }
+  return false;
+}
+/** A comment after a command: a `#` that starts a word, to the end of its line, once quoted strings are blanked. */
+const SHELL_TRAILING_COMMENT = /(^|[ \t])#.*$/gm;
 /** A quoted string in a run line, read as nothing. */
 const SHELL_QUOTED = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g;
 /** What follows a command that swallows its failure, up to the end of its line or a `;`. */
@@ -10542,7 +10950,7 @@ function matrixIfHolds(cond: unknown, cell: Record<string, unknown>): boolean | 
   });
   return decided.includes(false) ? false : decided.includes("unread") ? "unread" : true;
 }
-/** Every script a parsed workflow's steps run by bun or node whose failure fails the job (checks 34 and 35); each step running one whose matrix `if:` it cannot decide goes in `unread`, its where, and is read as run. */
+/** Every script a parsed workflow's steps run by bun or node, in a step whose failure fails the job (checks 34 and 35); a run whose own failure fails nothing (a suite in the background) says why in `unheld`. Each step running one whose matrix `if:` it cannot decide goes in `unread`, its where, and is read as run. */
 function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()): ScriptRun[] {
   const out: ScriptRun[] = [];
   const wdOf = (v: unknown): string | undefined => {
@@ -10564,15 +10972,30 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
       const fill = (env: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(env).map(([k, v]) => [k, fillText(v)]));
       const cellName = inCell ? ` (${Object.values(cell).map(matrixText).join(", ")})` : "";
       const jobEnv = fill({ ...topEnv, ...envOf(def) });
+      // Each step's run text as the shell reads it, or undefined where the step does not run in this cell or its
+      // failure is ignored. GitHub fills it in before the shell sees it. Then continued lines are joined, comment
+      // lines dropped and quoted strings blanked (one naming legs.sh kept as its name), and last a comment after a
+      // command dropped (review pass 3).
+      const texts = steps.map((step) =>
+        !isMapping(step) || typeof step.run !== "string" || failureIgnored(step) || matrixIfHolds(step.if, cell) === false
+          ? undefined
+          : fillText(step.run).replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(SHELL_QUOTED, blankQuoted).replace(SHELL_TRAILING_COMMENT, "$1"));
+      // Whether a step from the i-th on, after `from` in the i-th, collects a group's legs (.github/ci/legs.sh,
+      // SMD-4722), in a collect whose failure is not swallowed (`|| true`, review pass 1) nor sent to the background
+      // (review pass 2), in a step skipped only on a run that already fails (collectsAlways, review passes 3 and 4);
+      // with anyIf, whatever the step's `if:`, so a leg whose only collect is in a step its `if:` may skip is told so
+      // (review pass 4).
+      const collected = (group: string, i: number, from: number, anyIf = false): boolean =>
+        texts.some((t, j) => t !== undefined && j >= i && (anyIf || collectsAlways(steps[j], cell)) && [...t.matchAll(LEGS_COLLECT)].some((c) =>
+          c[1] === group && (j > i || c.index! > from) && !SHELL_SWALLOWED.test(t.slice(c.index! + c[0].length)) && !backgrounded(t, c.index! + c[0].length)));
       steps.forEach((step, i) => {
-        if (!isMapping(step) || typeof step.run !== "string" || failureIgnored(step)) return;
+        const text = texts[i];
+        if (!isMapping(step) || text === undefined) return;
         const stepName = typeof step.name === "string" ? JSON.stringify(step.name) : i + 1;
         const runs = matrixIfHolds(step.if, cell);
-        if (runs === false) return;
         const runsBefore = out.length;
-        // GitHub fills the run text and the directory before the shell sees them.
+        // GitHub fills the directory before the shell sees it.
         const wd = posix.normalize(typeof step["working-directory"] === "string" ? fillText(step["working-directory"]) : jobWd);
-        const text = fillText(step.run).replace(/\\\n/g, " ").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(SHELL_QUOTED, '""');
         const dirs = [wd, ...[...text.matchAll(SHELL_CD)].map((m) => posix.normalize(posix.join(wd, m[1])))];
         const where = `${rel}: job ${job}${cellName}, step ${stepName}`;
         const stepEnv = { ...jobEnv, ...fill(envOf(step)) };
@@ -10583,7 +11006,18 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
           const before = text.slice(0, m.index!);
           const segment = before.slice(Math.max(...["\n", ";", "&", "|", "("].map((c) => before.lastIndexOf(c))) + 1);
           const inline = Object.fromEntries((SHELL_ASSIGNS.exec(segment)?.[1] ?? "").trim().split(/\s+/).filter(Boolean).map((a) => [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]));
-          out.push({ dirs, script: m[1], args: m[2].trim().split(/\s+/).filter(Boolean).join(" "), env: { ...stepEnv, ...inline }, job, where });
+          // A leg of legs.sh is held where a step collects its group after it; a suite the shell runs in the
+          // background any other way, nowhere: nothing reads its code (check 34, SMD-4722).
+          // A leg whose group is quoted or a variable cannot be matched to a collect, so it is reported (review pass 1).
+          const leg = LEGS_START_CALL.test(segment) ? LEGS_START.exec(segment)?.[1] ?? "" : undefined;
+          const unheld = leg !== undefined
+            ? !LEGS_GROUP.test(leg)
+              ? `starts ${m[1]} as a leg whose group check 34 cannot read (${JSON.stringify(leg)}), so whether a step collects it is unknown — write the group out as a name of letters, digits, '.', '_' and '-'`
+              : collected(leg, i, m.index!) ? undefined
+              : collected(leg, i, m.index!, true) ? `starts ${m[1]} as a leg of ${leg}, whose collect after it is in a step whose \`if:\` skips it on some runs that pass, so on those its failure fails nothing — a collect counts in a step with no \`if:\`, or one of \`success()\`, \`!cancelled()\`, \`always()\` and \`matrix.<key> == '<value>'\` joined by \`&&\``
+              : `starts ${m[1]} as a leg of ${leg}, which no step of job ${job} collects after it (\`.github/ci/legs.sh collect ${leg} TITLE\`, its failure not swallowed), so its failure fails nothing`
+            : backgrounded(text, m.index! + m[0].length) ? `starts ${m[1]} in the background, where nothing reads its exit code, so its failure fails nothing — start it with \`.github/ci/legs.sh start\` and collect its group in a step after it` : undefined;
+          out.push({ dirs, script: m[1], args: m[2].trim().split(/\s+/).filter(Boolean).join(" "), env: { ...stepEnv, ...inline }, job, where, ...(unheld ? { unheld } : {}) });
         }
         if (runs === "unread" && out.length > runsBefore) unread.add(`${rel}: job ${job}, step ${stepName}`);
       });
@@ -10591,9 +11025,16 @@ function scriptRunsIn(rel: string, doc: unknown, unread: Set<string> = new Set()
   }
   return out;
 }
-/** Every script a parsed workflow's steps run whose failure fails the job, at every path it can resolve to (check 34). */
-function suitesRunIn(rel: string, doc: unknown, unread?: Set<string>): SuiteRun[] {
-  return scriptRunsIn(rel, doc, unread).flatMap((r) => r.dirs.map((d) => ({ path: posix.normalize(posix.join(d, r.script)), where: r.where })));
+/**
+ * Every script a parsed workflow's steps run whose failure fails the job, at every path it can resolve to (check 34);
+ * each suite run in the background whose failure fails nothing goes in `unheld`, its where and why, and is not read
+ * as run. A script that is no suite (deploy-stack's forwarder self-check, started with `&`) is not held to it.
+ */
+function suitesRunIn(rel: string, doc: unknown, unread?: Set<string>, unheld: [where: string, detail: string][] = []): SuiteRun[] {
+  return scriptRunsIn(rel, doc, unread).flatMap((r) => {
+    if (r.unheld && SUITE_FILE.test(r.script)) { unheld.push([r.where, r.unheld]); return []; }
+    return r.dirs.map((d) => ({ path: posix.normalize(posix.join(d, r.script)), where: r.where }));
+  });
 }
 /** What check 34 reports: a suite nothing runs and nothing excuses, an excused suite a workflow runs, an excuse for no suite. */
 function suiteProblems(suites: string[], run: SuiteRun[], notRun: Record<string, string>): [where: string, detail: string][] {
@@ -10615,7 +11056,7 @@ const SUITE_RUN_PROBES: [string, string, string[]][] = [
   ["a step's working-directory", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: bun test-a.ts\n`, ["db/test-a.ts"]],
   ["a path from the root, and node", `jobs:\n  a:\n    steps:\n      - run: bun recipes/x/test-b.mjs\n      - run: node y/test-c.mjs\n`, ["recipes/x/test-b.mjs", "y/test-c.mjs"]],
   ["the job's default working-directory, and the workflow's", `defaults:\n  run:\n    working-directory: w\njobs:\n  a:\n    defaults:\n      run:\n        working-directory: server-portable\n    steps:\n      - run: bun test-d.ts\n  b:\n    steps:\n      - run: bun test-e.ts\n`, ["server-portable/test-d.ts", "w/test-e.ts"]],
-  ["a cd in a subshell, behind a timeout", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          (cd ../server-portable && exec timeout --kill-after=10s "$limit" bun test-f.ts) > "$RUNNER_TEMP/f.log" 2>&1 &\n`, ["db/test-f.ts", "server-portable/test-f.ts"]],
+  ["a cd in a subshell, behind a timeout", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          (cd ../server-portable && exec timeout --kill-after=10s "$limit" bun test-f.ts) > "$RUNNER_TEMP/f.log" 2>&1\n`, ["db/test-f.ts", "server-portable/test-f.ts"]],
   ["flags, and two runs in one line", `jobs:\n  a:\n    steps:\n      - run: bun --smol x/test-g.ts && bun x/test-h.ts --self-check\n`, ["x/test-g.ts", "x/test-h.ts"]],
   ["a comment line and an echo run nothing", `jobs:\n  a:\n    steps:\n      - run: |\n          # bun x/test-i.ts\n          echo "x/test-j.ts failed"\n          echo "::error::bun x/test-k.tsx"\n`, []],
   ["an echo that names bun on a suite runs nothing (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: |\n          echo "bun x/test-l.ts failed"\n          printf '%s\\n' 'run bun x/test-m.ts by hand'\n`, []],
@@ -10623,6 +11064,16 @@ const SUITE_RUN_PROBES: [string, string, string[]][] = [
   ["a failure swallowed by || true or || : (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: |\n          bun x/test-o.ts > "$RUNNER_TEMP/o.log" 2>&1 || true\n          bun x/test-p.ts && echo ok || :\n          bun x/test-q.ts || { echo "q failed"; exit 1; }\n          bun x/test-r.ts; false || true\n`, ["x/test-q.ts", "x/test-r.ts"]],
   ["a swallow on a continued line, and a package script (review pass 2)", `jobs:\n  a:\n    steps:\n      - run: |\n          bun x/test-y.ts \\\n            --flag || true\n          bun x/test-z.ts \\\n            --flag\n      - working-directory: s\n        run: bun run test:sql\n`, ["x/test-z.ts"]],
   ["continue-on-error or if: false on a step or a job (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: bun x/test-s.ts\n        continue-on-error: true\n      - run: bun x/test-t.ts\n        continue-on-error: \${{ matrix.experimental }}\n      - run: bun x/test-u.ts\n        if: false\n      - run: bun x/test-v.ts\n        if: \${{ !cancelled() }}\n        continue-on-error: false\n  b:\n    continue-on-error: true\n    steps:\n      - run: bun x/test-w.ts\n  c:\n    if: false\n    steps:\n      - run: bun x/test-x.ts\n`, ["x/test-v.ts"]],
+];
+/**
+ * [what, workflow YAML, the paths it runs, deduplicated and sorted, then each run in the background whose failure
+ * fails nothing as `where|script`, sorted] (SMD-4722).
+ */
+const SUITE_UNHELD_PROBES: [string, string, string[], string[]][] = [
+  ["a raw ( … ) & leg, as portable-server's were, beside suites in the foreground piped and redirected, and a server in the background, which is no suite", `jobs:\n  a:\n    steps:\n      - working-directory: s\n        run: |\n          (\n            rc=0\n            timeout 5s bun test-a.ts > "$RUNNER_TEMP/test-a.log" 2>&1 || rc=$?\n            echo "$rc" > "$RUNNER_TEMP/test-a.rc"\n          ) < /dev/null > /dev/null 2>&1 &\n          bun test-b.ts 2>&1 |& tee b.log; bun test-c.ts &> c.log && bun test-d.ts\n          bun /srv.ts > srv.log 2>&1 &\n`, ["s/srv.ts", "s/test-b.ts", "s/test-c.ts", "s/test-d.ts"], ["probe.yml: job a, step 1|test-a.ts"]],
+  ["a run in the background waited on by its pid, as db-schema's were, and one in a group in the background", `jobs:\n  a:\n    steps:\n      - run: |\n          timeout 5s bun x/test-e.ts > e.log 2>&1 &\n          pid=$!\n          wait "$pid"\n          { (cd y && bun test-f.ts; echo done) > f.log; } &\n          case $x in a) bun x/test-g.ts ;; esac\n`, ["x/test-g.ts", "y/x/test-g.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job a, step 1|x/test-e.ts"]],
+  ["legs.sh: legs collected in a later step or after them in theirs, from a cd and stamped; one no step collects, one collected before it starts, one whose collect cannot fail the job (under continue-on-error, after || true, or itself in the background, review passes 1 and 2), one collected only in an earlier step, one whose collect runs on failure() alone and one whose runs on !cancelled() (review pass 3), one whose collect's if: is a boolean matrix value, a matrix comparison in a cell it is false in or in a job with no matrix, or a step's outcome, and one whose is success() (review pass 4), one by a quoted path, one whose group is a variable", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: |\n          bash ../.github/ci/legs.sh start g 300 test-d -- bun test-d.ts\n          (cd ../s && X=1 bash ../.github/ci/legs.sh start --stamp g 300 test-e -- bun test-e.ts)\n          bash ../.github/ci/legs.sh start --stamp h 300 test-f -- bun test-f.ts\n          bash ../.github/ci/legs.sh collect hh "T"\n      - run: bash .github/ci/legs.sh collect g "T"\n  b:\n    steps:\n      - run: |\n          bash .github/ci/legs.sh collect m "T"\n          bash .github/ci/legs.sh start m 9 test-h -- bun x/test-h.ts\n          bash .github/ci/legs.sh start n 9 test-i -- bun x/test-i.ts\n          bash .github/ci/legs.sh collect n "T"\n  c:\n    steps:\n      - run: bash .github/ci/legs.sh start p 9 test-j -- bun x/test-j.ts\n      - run: bash .github/ci/legs.sh collect p "T"\n        continue-on-error: true\n  d:\n    steps:\n      - run: |\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start q 9 test-k -- bun x/test-k.ts\n          bash .github/ci/legs.sh start "$G" 9 test-l -- bun x/test-l.ts\n          bash .github/ci/legs.sh start r 9 test-m -- bun x/test-m.ts\n          bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" start --stamp s 9 test-n -- bun x/test-n.ts\n      - run: bash .github/ci/legs.sh collect r "T" || true\n      - run: bash "$GITHUB_WORKSPACE/.github/ci/legs.sh" collect s "T"\n  e:\n    steps:\n      - run: bash .github/ci/legs.sh start t 9 test-o -- bun x/test-o.ts\n      - run: bash .github/ci/legs.sh collect t "T" &\n  f:\n    steps:\n      - run: echo padding the collect past the start's place in its own step; bash .github/ci/legs.sh collect u T\n      - run: bash .github/ci/legs.sh start u 9 test-p -- bun x/test-p.ts\n  g:\n    steps:\n      - run: bash .github/ci/legs.sh start v 9 test-q -- bun x/test-q.ts\n      - if: \${{ failure() }}\n        run: bash .github/ci/legs.sh collect v "T"\n  h:\n    steps:\n      - run: bash .github/ci/legs.sh start w 9 test-r -- bun x/test-r.ts\n      - if: \${{ !cancelled() }}\n        run: bash .github/ci/legs.sh collect w "T"\n  i:\n    strategy:\n      matrix:\n        s: [a, b]\n        c: [true]\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-s -- bun x/test-s.ts\n      - if: \${{ matrix.c }}\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-t -- bun x/test-t.ts\n      - if: \${{ !cancelled() && matrix.s == 'a' }}\n        run: bash .github/ci/legs.sh collect z "T"\n      - run: bash .github/ci/legs.sh start q 9 test-x -- bun x/test-x.ts\n      - if: matrix.c == 'true'\n        run: bash .github/ci/legs.sh collect q "T"\n  j:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-u -- bun x/test-u.ts\n      - if: matrix.s == 'a'\n        run: bash .github/ci/legs.sh collect y "T"\n  k:\n    steps:\n      - run: bash .github/ci/legs.sh start y 9 test-v -- bun x/test-v.ts\n      - if: success()\n        run: bash .github/ci/legs.sh collect y "T"\n      - run: bash .github/ci/legs.sh start z 9 test-w -- bun x/test-w.ts\n      - if: \${{ !cancelled() && steps.install.outcome == 'success' }}\n        run: bash .github/ci/legs.sh collect z "T"\n`, ["db/test-d.ts", "db/test-e.ts", "s/test-d.ts", "s/test-e.ts", "x/test-i.ts", "x/test-n.ts", "x/test-r.ts", "x/test-t.ts", "x/test-v.ts"], ["probe.yml: job a, step 1|test-f.ts", "probe.yml: job b, step 1|x/test-h.ts", "probe.yml: job c, step 1|x/test-j.ts", "probe.yml: job d, step 1|x/test-k.ts", "probe.yml: job d, step 1|x/test-l.ts", "probe.yml: job d, step 1|x/test-m.ts", "probe.yml: job e, step 1|x/test-o.ts", "probe.yml: job f, step 2|x/test-p.ts", "probe.yml: job g, step 1|x/test-q.ts", "probe.yml: job i (a, true), step 1|x/test-s.ts", "probe.yml: job i (a, true), step 5|x/test-x.ts", "probe.yml: job i (b, true), step 1|x/test-s.ts", "probe.yml: job i (b, true), step 3|x/test-t.ts", "probe.yml: job i (b, true), step 5|x/test-x.ts", "probe.yml: job j, step 1|x/test-u.ts", "probe.yml: job k, step 3|x/test-w.ts"]],
+  ["compound commands sent to the background — a loop, an if, a case, and an if whose body echoes done (review pass 1); a coproc's command, bare or a group, and one in a process substitution (review pass 2); a group after time or !, a subshell in a process substitution, a named coproc's group or loop, and a case whose patterns are keywords (review pass 3); and in the foreground a loop, an echo naming for beside ${x}, a case item's ;&, an if around a subshell, a suite after two process substitutions have closed, one whose comment holds an & (review pass 3), and — what check 34 does not see — a suite passed to a function that backgrounds it, as data-layer's leg() did", `jobs:\n  a:\n    steps:\n      - run: |\n          for i in 1; do bun x/test-k.ts > k.log 2>&1; done &\n          if true; then bun x/test-l.ts; fi &\n          case $x in a) bun x/test-m.ts ;; esac &\n          while false; do bun x/test-n.ts; done\n          echo waiting for \${x}; bun x/test-o.ts\n          case $x in a) bun x/test-p.ts ;& b) true ;; esac\n          if true; then (bun x/test-q.ts); fi > q.log 2>&1\n          if true; then echo done; bun x/test-r.ts; fi &\n          coproc bun x/test-s.ts\n          tee >(bun x/test-t.ts) < /dev/null\n          coproc { true; bun x/test-u.ts; }\n          diff <(echo a) <(echo b); bun x/test-w.ts\n          leg() { ( "$@" ) < /dev/null > /dev/null 2>&1 & }\n          leg bun x/test-v.ts\n          time { bun x/test-x.ts; } &\n          ! { bun x/test-y.ts; } &\n          diff <( (bun x/test-z.ts) ) f\n          coproc NAME { true; bun x/test-aa.ts; }\n          coproc NAME while true; do bun x/test-ad.ts; done\n          case $s in\n            done) bun x/test-ab.ts ;;\n            fi | then) true ;;\n          esac &\n          bun x/test-ac.ts # stdout & stderr together\n`, ["x/test-ac.ts", "x/test-n.ts", "x/test-o.ts", "x/test-p.ts", "x/test-q.ts", "x/test-v.ts", "x/test-w.ts"], ["probe.yml: job a, step 1|x/test-aa.ts", "probe.yml: job a, step 1|x/test-ab.ts", "probe.yml: job a, step 1|x/test-ad.ts", "probe.yml: job a, step 1|x/test-k.ts", "probe.yml: job a, step 1|x/test-l.ts", "probe.yml: job a, step 1|x/test-m.ts", "probe.yml: job a, step 1|x/test-r.ts", "probe.yml: job a, step 1|x/test-s.ts", "probe.yml: job a, step 1|x/test-t.ts", "probe.yml: job a, step 1|x/test-u.ts", "probe.yml: job a, step 1|x/test-x.ts", "probe.yml: job a, step 1|x/test-y.ts", "probe.yml: job a, step 1|x/test-z.ts"]],
 ];
 /** [what, suites, runs, not-run list, the wheres reported]. */
 const SUITE_PROBLEM_PROBES: [string, string[], string[], Record<string, string>, string[]][] = [
@@ -10669,6 +11120,15 @@ function checkSuitesRun() {
     const got = [...new Set(suitesRunIn("probe.yml", Bun.YAML.parse(yaml)).map((r) => r.path))].sort();
     if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 34 no longer reads exactly ${JSON.stringify(expected)} as run for its probe "${what}" (read ${JSON.stringify(got)})`);
   }
+  for (const [what, yaml, expectedRun, expectedUnheld] of SUITE_UNHELD_PROBES) {
+    const unheldProbe: [string, string][] = [];
+    const got = [...new Set(suitesRunIn("probe.yml", Bun.YAML.parse(yaml), undefined, unheldProbe).map((r) => r.path))].sort();
+    const gotUnheld = unheldProbe.map(([where, detail]) => `${where}|${detail.split(" ")[1]}`).sort();
+    if (JSON.stringify([got, gotUnheld]) !== JSON.stringify([expectedRun, expectedUnheld])) fail(SELF, `check 34 no longer reads exactly ${JSON.stringify(expectedRun)} as run and ${JSON.stringify(expectedUnheld)} as in the background unheld for its probe "${what}" (read ${JSON.stringify(got)} and ${JSON.stringify(gotUnheld)})`);
+    // A leg whose only collect its step's `if:` may skip is told so, not that nothing collects it (review pass 4).
+    const byIf = unheldProbe.find(([where]) => where === "probe.yml: job k, step 3");
+    if (what.startsWith("legs.sh:") && !byIf?.[1].includes("whose collect after it is in a step whose `if:` skips it")) fail(SELF, `check 34 no longer tells its probe's job k that the collect's \`if:\` is why its leg is unheld (said ${JSON.stringify(byIf?.[1] ?? null)})`);
+  }
   for (const [what, suites, run, notRun, expected] of SUITE_PROBLEM_PROBES) {
     const got = suiteProblems(suites, run.map((path) => ({ path, where: "probe.yml" })), notRun).map(([where]) => where);
     if (JSON.stringify(got) !== JSON.stringify(expected)) fail(SELF, `check 34 no longer reports exactly ${JSON.stringify(expected)} for its probe "${what}" (reported ${JSON.stringify(got)})`);
@@ -10684,8 +11144,10 @@ function checkSuitesRun() {
   if (JSON.stringify([...probeUnread]) !== JSON.stringify(['probe.yml: job a, step "b"'])) fail(SELF, `check 34 no longer reports exactly step "b" of its probe as a matrix if: it cannot decide (reported ${JSON.stringify([...probeUnread])})`);
   const run: SuiteRun[] = [];
   const unread = new Set<string>();
-  try { run.push(...suitesRunIn(SUITE_WORKFLOW, Bun.YAML.parse(readFileSync(join(ROOT, SUITE_WORKFLOW), "utf8")), unread)); } catch (e) { fail(SUITE_WORKFLOW, `does not parse, so check 34 cannot read what its steps run: ${(e as Error).message}`); }
+  const unheld: [string, string][] = [];
+  try { run.push(...suitesRunIn(SUITE_WORKFLOW, Bun.YAML.parse(readFileSync(join(ROOT, SUITE_WORKFLOW), "utf8")), unread, unheld)); } catch (e) { fail(SUITE_WORKFLOW, `does not parse, so check 34 cannot read what its steps run: ${(e as Error).message}`); }
   for (const where of unread) fail(where, "has an `if:` that reads the matrix in a shape check 34 cannot decide, so whether a cell runs the suite this step runs is unknown and it could run in none — write each part that reads the matrix as `matrix.<key> == '<value>'` (or `!=`) on a string value, joined to the rest by `&&` (check 34, SMD-3169)");
+  for (const [where, detail] of unheld) fail(where, `${detail} (check 34, SMD-4722)`);
   // test-schema.ts from a step's working-directory, test-preflight.ts from a cd:
   // were either missed, the reading is broken, not the tree clean.
   for (const known of ["db/test-schema.ts", "server-portable/test-preflight.ts"]) {
@@ -10937,6 +11399,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
+  "docs/work-claims.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text, the session hook's among them; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
   "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
   "integrations/openclaw-agent-memory/plugin/README.md": { by: ["integrations/openclaw-agent-memory/plugin/package.json"], why: "in the plugin's npm files list, which no job packs" },
   "jev/README.md": { by: ["db/consolidate.ts", "jev/test-jev.ts"], why: "named in messages" },
@@ -11767,7 +12230,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "server-portable/test-rest-sql.ts": names("has(\"changes\") reads a reply's key"),
   },
   "scripts/check-consistency.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; no CI job runs it"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
@@ -11780,9 +12243,10 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   ".github/ci/full-stack-up.sh": {},
   ".github/ci/auth-settings.sh": {},
   ".github/ci/held-cases.sh": {},
+  ".github/ci/legs.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
-    "db/ci-parity.sh": reads("the local mirror of CI runs it; no CI job runs ci-parity.sh"),
+    "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
   },
   ".github/workflows/release.yml": {
     ".github/workflows/release-steps.yml": names("the release's steps, naming the workflow that calls them"),
@@ -11793,7 +12257,11 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release.yml": reads("the release calls its steps; the aggregate's rules refuse a gated job calling a reusable workflow"),
   },
   ".github/workflows/ci-shift.yml": {},
-  "db/ci-parity.sh": {},
+  "db/ci-parity.sh": {
+    "db/parity-lock.sh": names("its header and messages name the script that sources it; it opens no file of it"),
+    "db/test-parity-lock.ts": reads("runs the script to its lock's wait, in replay-gate (SMD-4712)"),
+    "db/test-parity-lanes.ts": reads("reads its lane functions by name and runs them beside stand-ins, in replay-gate (SMD-5095)"),
+  },
 };
 /**
  * Not listed as namers: the map's own home, which names every pattern in
@@ -12213,8 +12681,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/infographic-generator/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/life-engine/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["recipes/life-engine/life-engine-skill.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/provenance-chains/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["recipes/provenance-chains/backfill.mjs", { fork: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
   ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
@@ -12237,8 +12703,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 5 } }],
   ["schemas/per-agent-identity/metadata.json", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/per-agent-identity/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/provenance-chains/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/provenance-chains/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/readwise-books/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["schemas/thought-audit/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
@@ -13356,6 +13820,7 @@ const SCRIPT_RUN_PROBES: [string, string, string[]][] = [
   ["the step's env, a command's own assignments on a continued line, and not a flag's =", `jobs:\n  a:\n    env:\n      J: "1"\n    steps:\n      - working-directory: db\n        env:\n          DATABASE_URL: postgres://x\n          S: two\n        run: |\n          timeout --kill-after=10s "$limit" bun test-s.ts > "$RUNNER_TEMP/d.log" 2>&1 &\n          OB1_W=768 OB1_M=n \\\n            timeout --kill-after=10s "$limit" bun test-s.ts > "$RUNNER_TEMP/n.log" 2>&1 &\n`, ['db|test-s.ts||{"DATABASE_URL":"postgres://x","J":"1","OB1_M":"n","OB1_W":"768","S":"two"}', 'db|test-s.ts||{"DATABASE_URL":"postgres://x","J":"1","S":"two"}']],
   ["a lowercase assignment opening the command (review pass 1)", `jobs:\n  a:\n    steps:\n      - run: limit=5 bun x/test-l.ts\n`, ['.|x/test-l.ts||{"limit":"5"}']],
   ["a cd's directory last", `jobs:\n  a:\n    steps:\n      - working-directory: db\n        run: (cd ../server-portable && exec bun test-p.ts) &\n`, ['server-portable|test-p.ts||{}']],
+  ["a leg of legs.sh: its suite on its call, from a cd, and the assignments before the call (SMD-4722)", `jobs:\n  a:\n    env:\n      DATABASE_URL: postgres://x\n    steps:\n      - working-directory: db\n        run: OB1_W=768 bash ../.github/ci/legs.sh start --stamp g 480 test-s-768 -- bun test-s.ts\n      - working-directory: db\n        run: (cd ../server-portable && OB1_P=first bash ../.github/ci/legs.sh start g 600 test-p -- bun test-p.ts)\n      - run: bash .github/ci/legs.sh collect g "T"\n`, ['db|test-s.ts||{"DATABASE_URL":"postgres://x","OB1_W":"768"}', 'server-portable|test-p.ts||{"DATABASE_URL":"postgres://x","OB1_P":"first"}']],
   ["a matrix read once a cell, its value filled into the job's env and the step's, a key it lacks empty (SMD-3169)", `jobs:\n  a:\n    strategy:\n      matrix:\n        shard: [rest, sleep]\n    env:\n      J: j-\${{ matrix.shard }}\n    steps:\n      - run: bun test-m.ts\n        env:\n          S: \${{ matrix.shard }}\n          N: \${{matrix.none}}\n`, ['.|test-m.ts||{"J":"j-rest","N":"","S":"rest"}', '.|test-m.ts||{"J":"j-sleep","N":"","S":"sleep"}']],
   ["a matrix's exclude, an include that extends cells, one that would change an axis value and so is a cell of its own, and numbers (SMD-3169)", `jobs:\n  a:\n    strategy:\n      matrix:\n        os: [l, m]\n        n: [1, 2]\n        exclude:\n          - os: m\n            n: 2\n        include:\n          - os: l\n            extra: e\n          - os: w\n    steps:\n      - run: bun test-x.ts\n        env:\n          V: \${{ matrix.os }}/\${{ matrix.n }}/\${{ matrix.extra }}\n`, ['.|test-x.ts||{"V":"l/1/e"}', '.|test-x.ts||{"V":"l/2/e"}', '.|test-x.ts||{"V":"m/1/"}', '.|test-x.ts||{"V":"w//"}']],
   ["a step's matrix if: read in the cells it runs in, ignoring case, inside ${{ }} or not; one no cell runs; one on a key no cell has (''), none; an && chain decided on its matrix part (SMD-3169, review passes 1-3)", `jobs:\n  a:\n    strategy:\n      matrix:\n        s: [a, b]\n    env:\n      S: \${{ matrix.s }}\n    steps:\n      - run: bun test-a.ts\n        if: matrix.s == 'A'\n      - run: bun test-b.ts\n        if: \${{ matrix.s != 'a' }}\n      - run: bun test-n.ts\n        if: matrix.s == 'rset'\n      - run: bun test-k.ts\n        if: matrix.other == 'x'\n      - run: bun test-c.ts\n        if: matrix.s == 'a' && github.event_name == 'push'\n`, ['.|test-a.ts||{"S":"a"}', '.|test-b.ts||{"S":"b"}', '.|test-c.ts||{"S":"a"}']],
@@ -14488,6 +14953,194 @@ function checkSetChanges() {
   for (const [, name, detail] of setChangeProblems(files)) fail(`db/migrations/${name}`, `${detail} (check 39, SMD-3160)`);
 }
 checkSetChanges();
+
+// ── 61: a migration after 161 names no retired --baseline (SMD-4737) ──
+//
+// SMD-3325 retired `migrate.ts --baseline`, which recorded every migration as
+// applied without running one; the migrator refuses it by name. Most
+// migrations open with a guard that refuses where the ledger records a file
+// whose objects the schema lacks, naming what the file needs, and
+// test-upgrade holds that refusal for each guarded one from 110 on, so the
+// guard stays. Its hint, pasted from file to file, asked "adopted with
+// --baseline?" through 161; a new one names --reapply alone. So a migration
+// numbered after 161 names the flag nowhere, a comment included: no new file
+// has a reason to. The files through 161 are hashed and stay as they are.
+const BASELINE_LAST = 161;
+const RETIRED_BASELINE = "--baseline";
+/** Each migration numbered after `after` (BASELINE_LAST unless a self-check asks) that names the retired flag, with the first line that does. */
+function retiredBaselineProblems(files: { name: string; text: string }[], after = BASELINE_LAST): [string, number][] {
+  const out: [string, number][] = [];
+  for (const { name, text } of files) {
+    const num = /^(\d+)_/.exec(name);
+    if (!num || Number(num[1]) <= after) continue;
+    const at = text.split("\n").findIndex((l) => l.includes(RETIRED_BASELINE));
+    if (at >= 0) out.push([name, at + 1]);
+  }
+  return out;
+}
+function checkRetiredBaseline() {
+  const OLD_HINT = "HINT = 'The ledger records the migrations but the schema is older (adopted with --baseline?). Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',\n";
+  const NEW_HINT = OLD_HINT.replace(" (adopted with --baseline?)", "");
+  // [why, name, text, the line reported, or none]
+  const probes: [string, string, string, number[]][] = [
+    ["the old hint, after the last file that may carry it", "162_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the old hint deep in the file, as a guard's sits", "162_x.sql", `${"SELECT 1;\n".repeat(200)}${OLD_HINT}`, [201]],
+    ["the hint naming --reapply alone", "162_x.sql", `-- x\n${NEW_HINT}`, []],
+    ["the word baseline in its plain sense", "162_x.sql", "-- against the baseline count\nSELECT 1;\n", []],
+    ["the flag in a comment only", "162_x.sql", "-- unlike `migrate.ts --baseline`, this\nSELECT 1;\n", [1]],
+    ["the old hint well after the last file that may carry it", "200_x.sql", `-- x\n${OLD_HINT}`, [2]],
+    ["the flag on two lines, the first reported", "162_x.sql", `-- --baseline, once\n${OLD_HINT}`, [1]],
+    ["the old hint in the last file that may carry it", "161_x.sql", OLD_HINT, []],
+  ];
+  const wrong = probes.filter(([, name, text, lines]) => JSON.stringify(retiredBaselineProblems([{ name, text }]).map(([, l]) => l)) !== JSON.stringify(lines)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 61 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4737)`);
+  // Every file is read, not just the first that names the flag.
+  const both = retiredBaselineProblems([{ name: "162_a.sql", text: OLD_HINT }, { name: "163_b.sql", text: OLD_HINT }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["162_a.sql", "163_b.sql"])) fail(SELF, `check 61 no longer reports each of two files that name the flag (reported ${JSON.stringify(both)}) (SMD-4737)`);
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
+  // The last file that may carry the hint does, read through the check's own reader one number lower: were it not found, the reading is broken, not the tree clean.
+  if (!retiredBaselineProblems(files, BASELINE_LAST - 1).some(([name]) => name.startsWith(`${BASELINE_LAST}_`))) fail(SELF, `check 61 does not find ${RETIRED_BASELINE} in migration ${BASELINE_LAST}, the last file whose guard's hint names it — the reading is broken, not the tree clean (SMD-4737)`);
+  for (const [name, line] of retiredBaselineProblems(files)) {
+    fail(`db/migrations/${name}:${line}`, `names ${RETIRED_BASELINE}, which migrate.ts refuses since SMD-3325; a migration after ${BASELINE_LAST} names it nowhere — a guard's hint names --reapply alone (db/README.md §4; check 61, SMD-4737)`);
+  }
+}
+checkRetiredBaseline();
+
+// ── 62: the claim rule's core is one text, its reference covers every code (SMD-5061) ──
+//
+// The claim rule (SMD-3596) lived in full in CLAUDE.md and AGENTS.md, about
+// 3,800 words each, kept in step by hand. Each now carries the same short
+// core, and docs/work-claims.md the rest, a section for each reply code a
+// session can meet. So the two cores are one text, and a code a claim tool
+// gains has a section before it ships.
+const CLAIM_CORE_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
+const CLAIM_CORE_HEADING = "### Claim your work\n";
+const CLAIMS_REFERENCE = "docs/work-claims.md";
+const CLAIMS_CORE_TS = "server-portable/core/claims.ts";
+/**
+ * The "Claim your work" section of an agent file: its heading to the next heading of its level or above, or null when
+ * it has none. A `#` line inside a fenced block is no heading (review pass 1: a shell comment there ended the section,
+ * and the text after it went uncompared).
+ */
+function claimCore(text: string): string | null {
+  // The heading on a line of its own (review pass 2: an index search found it inside a `####` heading too).
+  const found = /^### Claim your work\n/m.exec(text);
+  if (!found) return null;
+  const lines = text.slice(found.index + CLAIM_CORE_HEADING.length).split("\n");
+  let fenced = false;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*(```|~~~)/.test(lines[i])) fenced = !fenced;
+    else if (!fenced && /^#{1,3} /.test(lines[i])) { end = i; break; }
+  }
+  return CLAIM_CORE_HEADING + lines.slice(0, end).join("\n");
+}
+/** A reply code: capitals, digits and underscores, as claims.ts's codes are. */
+const CLAIM_CODE = /"([A-Z][A-Z0-9_]+)"/g;
+/**
+ * The reply codes a claim tool can give: every code an exported `…Code` type in claims.ts names, on one line or
+ * several, and every code anywhere inside an `Outcome<…>` there (list_claims' has no type of its own) (review pass 1:
+ * a union over several lines, a digit, or a generic first argument went unread).
+ */
+function claimCodes(ts: string): string[] {
+  const codes = new Set<string>();
+  for (const m of ts.matchAll(/^export type \w+Code\s*=\s*([^;]+);/gm)) for (const c of m[1].matchAll(CLAIM_CODE)) codes.add(c[1]);
+  // Every code anywhere inside an `Outcome<…>`, its brackets balanced and an arrow's `=>` no close (review pass 3: a
+  // pattern for its arguments missed a code beside a type name, `Outcome<R, ClaimWorkCode | "NEW">`, and a first
+  // argument nested two deep).
+  for (const m of ts.matchAll(/\bOutcome</g)) {
+    let depth = 0;
+    let end = m.index + "Outcome".length;
+    for (; end < ts.length; end++) {
+      if (ts[end] === "<") depth++;
+      else if (ts[end] === ">" && ts[end - 1] !== "=" && --depth === 0) break;
+    }
+    for (const c of ts.slice(m.index, end).matchAll(CLAIM_CODE)) codes.add(c[1]);
+  }
+  return [...codes].sort();
+}
+/** A Markdown text with its fenced blocks' lines dropped: a `#` line in a fence is no heading (review pass 3). */
+function unfencedLines(text: string): string {
+  let fenced = false;
+  return text.split("\n").filter((l) => {
+    if (/^\s*(```|~~~)/.test(l)) { fenced = !fenced; return false; }
+    return !fenced;
+  }).join("\n");
+}
+/** The codes with no heading of their own in the reference: a heading line holding the code alone, in backticks. */
+function claimCodesUncovered(codes: string[], reference: string): string[] {
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} `([A-Z][A-Z0-9_]+)`[ \t]*$/gm)].map((m) => m[1]));
+  return codes.filter((c) => !headed.has(c));
+}
+/** The render file whose replies point at the reference (SMD-5061 PR 2). */
+const CLAIMS_RENDER_TS = "server-portable/render.ts";
+/** The sections render.ts names by a literal: each `claimRulesPointer("…")` argument (a code's is r.code, read above). */
+function claimPointerSections(ts: string): string[] {
+  return [...new Set([...ts.matchAll(/\bclaimRulesPointer\(\s*"([^"\n]+)"\s*\)/g)].map((m) => m[1]))].sort();
+}
+/** Each claimRulesPointer argument that is neither a double-quoted literal nor `r.code`: a section check 62 can't read. */
+function claimPointersUnread(ts: string): string[] {
+  return [...ts.matchAll(/\bclaimRulesPointer\(([^)]*)\)/g)].map((m) => m[1].trim()).filter((a) => !/^"[^"\n]+"$/.test(a) && a !== "r.code");
+}
+/** The session hook keeps a pointer whole only for a section of 1 to 80 characters with no quote (its CLAIM_RULES_TAIL_RE). */
+const CLAIM_SECTION_SHAPE = /^[^"\n]{1,80}$/;
+/** The hook that measures a marker's words, and a refused stamp's, without a reply's pointers; and the text of its pattern's section class and bound, which CLAIM_SECTION_SHAPE copies, and of its two pointers at most. */
+const CLAIMS_HOOK_MJS = "recipes/session-capture-hook/lib/claims.mjs";
+const HOOK_TAIL_SHAPE = '"[^"\\n]{1,80}"\\)){1,2}$/';
+/** The sections with no heading of their own: a heading line holding the section alone, in backticks or plain. */
+function claimSectionsUncovered(sections: string[], reference: string): string[] {
+  const headed = new Set([...unfencedLines(reference).matchAll(/^#{2,4} (.+?)[ \t]*$/gm)].map((m) => m[1].replace(/^`([^`]+)`$/, "$1")));
+  return sections.filter((s) => !headed.has(s));
+}
+function checkClaimRule() {
+  // The readers, against probes: were one blind, the tree would pass for clean.
+  const ts = 'export type ACode = "X_ONE" | "X_TWO";\nexport type BCode = "X_TWO";\nexport async function f(): Promise<Outcome<R, "X_THREE">> {}\ntype NotACode = "X_FOUR";\n'
+    + 'export type CCode =\n  | "X_FIVE"\n  | "X_6";\nexport async function g(): Promise<Outcome<Page<Row>, "X_SEVEN">> {}\n'
+    + 'export async function h(): Promise<Outcome<Page<Row<X>>, BCode | "X_EIGHT">> { const k = "X_NINE"; }\n';
+  const read = JSON.stringify(claimCodes(ts));
+  if (read !== JSON.stringify(["X_6", "X_EIGHT", "X_FIVE", "X_ONE", "X_SEVEN", "X_THREE", "X_TWO"])) fail(SELF, `check 62 no longer reads a claim tool's codes as written — one line or several, a digit, a generic first argument at any depth, a code beside a type name, and nothing past the Outcome's close (read ${read}) (SMD-5061)`);
+  const ref = "## Reply codes\n### `X_ONE`\ntext naming `X_TWO`\n### `X_THREE` and more\n### `X_6`\n";
+  if (JSON.stringify(claimCodesUncovered(["X_ONE", "X_TWO", "X_THREE", "X_6"], ref)) !== JSON.stringify(["X_TWO", "X_THREE"])) fail(SELF, `check 62 no longer finds a code with no heading of its own (SMD-5061)`);
+  const doc = `# A\n## B\n${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore\n### Next\nafter\n`;
+  if (claimCore(doc) !== `${CLAIM_CORE_HEADING}core\n#### deeper\n\`\`\`sh\n# a shell comment\n\`\`\`\nmore`) fail(SELF, `check 62 no longer cuts a "Claim your work" section at the next heading of its level, past a fenced block's # line (SMD-5061)`);
+  if (claimCore(`# A\n#${CLAIM_CORE_HEADING}demoted\n`) !== null) fail(SELF, `check 62 reads a "#### Claim your work" heading as the core's (SMD-5061)`);
+  const sections = JSON.stringify(claimPointerSections('a claimRulesPointer("A b") b claimRulesPointer(r.code) c claimRulesPointer( "x_y" ) d claimRulesPointer("A b")'));
+  if (sections !== JSON.stringify(["A b", "x_y"])) fail(SELF, `check 62 no longer reads the sections render.ts names by a literal, once each, a code's argument passed over (read ${sections}) (SMD-5061)`);
+  const unread = JSON.stringify(claimPointersUnread('claimRulesPointer("A b") claimRulesPointer(r.code) claimRulesPointer(LAPSE) claimRulesPointer(\'x\') claimRulesPointer(`y`)'));
+  if (unread !== JSON.stringify(["LAPSE", "'x'", "`y`"])) fail(SELF, `check 62 no longer finds a pointer whose section it can't read (read ${unread}) (SMD-5061)`);
+  if (CLAIM_SECTION_SHAPE.test("x".repeat(81)) || !CLAIM_SECTION_SHAPE.test("A lapse and its revival")) fail(SELF, `check 62's section shape no longer matches the hook's: 1 to 80 characters, no quote (SMD-5061)`);
+  if (JSON.stringify(claimSectionsUncovered(["F g"], "```markdown\n## F g\n```\n")) !== JSON.stringify(["F g"])) fail(SELF, `check 62 counts a heading inside a fenced block as a section's (SMD-5061)`);
+  if (!readFileSync(join(ROOT, CLAIMS_HOOK_MJS), "utf8").includes(HOOK_TAIL_SHAPE)) fail(CLAIMS_HOOK_MJS, `its CLAIM_RULES_TAIL_RE no longer reads a section of 1 to 80 characters with no quote, two pointers at most, as check 62's CLAIM_SECTION_SHAPE holds render.ts's sections to; change both (check 62, SMD-5061)`);
+  const unheaded = JSON.stringify(claimSectionsUncovered(["A b", "x_y", "C d", "e"], "## A b\n### `x_y`\n#### C d and more\ntext naming e\n"));
+  if (unheaded !== JSON.stringify(["C d", "e"])) fail(SELF, `check 62 no longer finds a section a pointer names with no heading of its own, plain or in backticks (read ${unheaded}) (SMD-5061)`);
+  const codes = claimCodes(readFileSync(join(ROOT, CLAIMS_CORE_TS), "utf8"));
+  for (const known of ["WORK_CLAIMED", "CLAIM_UNATTRIBUTED", "REFUSED_CURSOR"]) {
+    if (!codes.includes(known)) fail(SELF, `check 62 does not read ${known} from ${CLAIMS_CORE_TS} — the reading is broken, not the tree clean (SMD-5061)`);
+  }
+  const cores = CLAIM_CORE_FILES.map((f) => [f, claimCore(readFileSync(join(ROOT, f), "utf8"))] as const);
+  for (const [f, core] of cores) if (core === null) fail(f, `has no "Claim your work" section (${CLAIM_CORE_HEADING.trim()}); the claim rule's core lives here (check 62, SMD-5061)`);
+  const [[firstFile, first], ...rest] = cores;
+  for (const [f, core] of rest) {
+    if (first !== null && core !== null && core !== first) fail(f, `its "Claim your work" section differs from ${firstFile}'s; the two carry the same core, word for word — change both (check 62, SMD-5061)`);
+  }
+  if (!existsSync(join(ROOT, CLAIMS_REFERENCE))) { fail(CLAIMS_REFERENCE, `is missing; the claim rule's core points every code and marker here (check 62, SMD-5061)`); return; }
+  for (const code of claimCodesUncovered(codes, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section for ${code}, a code ${CLAIMS_CORE_TS} gives a claim tool: add a heading "### \`${code}\`" under "Reply codes" saying what a session does on it (check 62, SMD-5061)`);
+  }
+  const renderTs = readFileSync(join(ROOT, CLAIMS_RENDER_TS), "utf8");
+  for (const arg of claimPointersUnread(renderTs)) {
+    fail(CLAIMS_RENDER_TS, `passes claimRulesPointer ${arg}, which check 62 can't read: name a section as a double-quoted literal (or r.code for a refusal's own), so its heading is held (check 62, SMD-5061)`);
+  }
+  const named = claimPointerSections(renderTs);
+  for (const section of named.filter((s) => !CLAIM_SECTION_SHAPE.test(s))) {
+    fail(CLAIMS_RENDER_TS, `names the section "${section}", which the session hook's marker cut can't keep whole: 1 to 80 characters, no quote (check 62, SMD-5061)`);
+  }
+  if (!named.includes("A lapse and its revival")) fail(SELF, `check 62 does not read "A lapse and its revival" from ${CLAIMS_RENDER_TS}'s pointers — the reading is broken, not the tree clean (SMD-5061)`);
+  for (const section of claimSectionsUncovered(named, readFileSync(join(ROOT, CLAIMS_REFERENCE), "utf8"))) {
+    fail(CLAIMS_REFERENCE, `has no section "${section}", which ${CLAIMS_RENDER_TS}'s replies point at: add its heading, or point those replies at a section that is there (check 62, SMD-5061)`);
+  }
+}
+checkClaimRule();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

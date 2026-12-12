@@ -627,6 +627,7 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
   const ended = ending.kind === "finished" || ending.kind === "no-result" ? out.ended : ending.kind;
   updateRecord(dir, (r) => {
     const entry: SessionCost = { role, turns, costUsd, ended };
+    if (out.refused.length) entry.refusedEdits = out.refused.length;
     let started = r.sessions.length - 1;
     while (started >= 0 && !(r.sessions[started].role === role && r.sessions[started].ended === SESSION_UNENDED)) started--;
     if (started >= 0) r.sessions[started] = entry;
@@ -780,7 +781,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   const { git } = deps;
   const branch = branchFor(ticket.identifier, ticket.title);
   const runName = runId(deps.now());
-  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch });
+  // The ceilings its sessions get, kept so the day's count and a report read the run by its own limits (SMD-4963).
+  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd } });
   const dir = runDir(state, runName);
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });

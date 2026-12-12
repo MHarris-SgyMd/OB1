@@ -43,7 +43,6 @@ const { assert, report } = createAssert();
 // own "DATABASE_URL is not set" refusal inside a tool error.
 delete process.env.OB1_STORE;
 delete process.env.DATABASE_URL;
-delete process.env.SUPABASE_URL;
 process.env.OPENROUTER_API_KEY = "stub-openrouter";
 process.env.MCP_ACCESS_KEY = "test-key-xyz";
 
@@ -2979,7 +2978,7 @@ console.log("\n[13d] SIGTERM stops the server once what is in flight has ended, 
 
 console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgrest is refused by name (SMD-1797, SMD-3152)");
 {
-  const { createStore, databaseUrl, DEFAULT_STORE, isPostgresUrl, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind } = await import("./store.ts");
+  const { createStore, databaseUrl, DEFAULT_STORE, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind } = await import("./store.ts");
   assert(DEFAULT_STORE === "sql" && storeKind({}) === "sql", "an empty env selects sql");
   assert(storeKind({ OB1_STORE: "PostgREST" }) === "postgrest", "the name is read case-insensitively");
 
@@ -2990,19 +2989,11 @@ console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgre
   assert(/OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(msg) && /Set DATABASE_URL to the brain's postgres:\/\/ connection string/.test(msg),
          `…and without DATABASE_URL is refused as the SQL store, with the fix (${msg.slice(0, 48)}…)`);
 
-  // An https:// SUPABASE_URL (the retired PostgREST store's base URL) is said
-  // not to be a connection string, and no other store is offered.
-  msg = await refusal({ SUPABASE_URL: "https://x.supabase.co" });
-  assert(/SUPABASE_URL holds a non-postgres:\/\/ URL, not a connection string/.test(msg) && !/OB1_STORE=postgrest/.test(msg),
-         "an https:// SUPABASE_URL is named as no connection string, and postgrest is not offered as the way out");
-  msg = await refusal({ SUPABASE_URL: "http://localhost:3000" });
-  assert(/non-postgres:\/\/ URL/.test(msg) && !/https:\/\/ URL/.test(msg), "…and a self-hosted http:// one is not called https");
-
-  // The PostgREST selection: refused by name, whatever SUPABASE_URL holds.
-  for (const url of ["https://x.supabase.co", "postgres://u:p@127.0.0.1:1/x"]) {
-    msg = await refusal({ OB1_STORE: "postgrest", SUPABASE_URL: url });
+  // The PostgREST selection: refused by name, a connection string set or not.
+  for (const env of [{}, { DATABASE_URL: "postgres://u:p@127.0.0.1:1/x" }]) {
+    msg = await refusal({ OB1_STORE: "postgrest", ...env });
     assert(msg === POSTGREST_RETIRED && /retired/.test(msg) && /SMD-3152/.test(msg) && /Unset OB1_STORE and set DATABASE_URL/.test(msg),
-           `OB1_STORE=postgrest is refused as retired, naming the fix, with SUPABASE_URL ${url.split(":")[0]}:// (${msg.slice(0, 60)}…)`);
+           `OB1_STORE=postgrest is refused as retired, naming the fix, ${"DATABASE_URL" in env ? "with" : "without"} DATABASE_URL (${msg.slice(0, 60)}…)`);
   }
   assert(maskUrl("postgres://u:hunter2@h:5432/x") === "postgres://***@h:5432/x" && maskUrl("https://x.supabase.co") === "https://x.supabase.co", "maskUrl blanks the credentials of a URL that has them and leaves one without alone");
   assert(maskUrl("postgres://u:p@ss@h/x") === "postgres://***@h/x" && maskUrl("postgres://u:p@[::1]:5432/x") === "postgres://***@[::1]:5432/x" && maskUrl("postgres://u:p@h") === "postgres://***@h",
@@ -3010,16 +3001,16 @@ console.log("\n[14] OB1_STORE unset selects the SQL store, the only one; postgre
   assert(maskUrl("postgres://h/db?application_name=a@b") === "postgres://h/db?application_name=a@b" && maskUrl("postgres://u:p%40w@h/db?x=a@b") === "postgres://***@h/db?x=a@b",
          "…and an @ past the first slash is not taken for credentials, while real credentials before it still are");
 
-  // SUPABASE_URL holding a postgres:// URL IS the connection string — the SQL
-  // shim's spelling — read after DATABASE_URL.
-  assert(isPostgresUrl("postgres://u:p@h/db") && isPostgresUrl(" postgresql://h/db") && !isPostgresUrl("https://x.supabase.co") && !isPostgresUrl(undefined),
-         "isPostgresUrl: both schemes, trimmed; neither https nor unset");
-  assert(databaseUrl({ SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" })?.from === "SUPABASE_URL", "a postgres:// SUPABASE_URL is read as the connection string…");
-  assert(databaseUrl({ DATABASE_URL: "postgres://a/1", SUPABASE_URL: "postgres://b/2" })?.url === "postgres://a/1", "…after DATABASE_URL");
-  assert(databaseUrl({ SUPABASE_URL: "https://x.supabase.co" }) === null, "…and an https:// one is not a connection string");
-  const viaAlias = await createStore({ SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" });
-  assert(viaAlias.kind === "sql", "createStore builds the SQL store from it (Bun's client connects on first use; nothing is dialled here)");
-  await viaAlias.close();
+  // DATABASE_URL alone is the connection string. A postgres:// SUPABASE_URL, the SQL shim's spelling, is read no
+  // more (SMD-4739 part 2): alone, the SQL store is refused for want of DATABASE_URL.
+  assert(databaseUrl({ DATABASE_URL: "postgres://a/1" }) === "postgres://a/1" && databaseUrl({}) === null, "databaseUrl is DATABASE_URL, null when it is unset");
+  const alias: Record<string, string> = { SUPABASE_URL: "postgres://u:p@127.0.0.1:1/x" };
+  msg = await refusal(alias as Parameters<typeof createStore>[0]);
+  assert(/^OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set\. Set DATABASE_URL/.test(msg),
+         `a postgres:// SUPABASE_URL alone is no connection string: the SQL store is refused for want of DATABASE_URL (${msg.slice(0, 60)}…)`);
+  const viaUrl = await createStore({ DATABASE_URL: "postgres://u:p@127.0.0.1:1/x" });
+  assert(viaUrl.kind === "sql", "createStore builds the SQL store from DATABASE_URL (Bun's client connects on first use; nothing is dialled here)");
+  await viaUrl.close();
 
   // An unknown name is refused naming sql as the only store; an explicit sql selection is named as such.
   msg = await refusal({ OB1_STORE: "typo" });
@@ -3039,7 +3030,6 @@ console.log("\n[15] A server with OB1_STORE=postgrest refuses at its store's bui
   // (Until SMD-3152 this row held the "retired on Bun" notice the PostgREST
   // store earned here; the store is gone and the selection is a refusal.)
   process.env.OB1_STORE = "postgrest";
-  process.env.SUPABASE_URL = "https://stub.invalid";
   const freshSpecifier = "./root.ts?postgrest-refused"; // a variable, so tsc does not try to resolve the query string as a module
   const fresh = (await import(freshSpecifier)) as { initEnv: () => void; db: () => Promise<unknown> };
   const reasons: string[] = [];
@@ -3048,7 +3038,6 @@ console.log("\n[15] A server with OB1_STORE=postgrest refuses at its store's bui
     for (let i = 0; i < 2; i++) await fresh.db().then(() => reasons.push("built"), (e: Error) => reasons.push(e.message));
   } finally {
     delete process.env.OB1_STORE;
-    delete process.env.SUPABASE_URL;
   }
   const { POSTGREST_RETIRED } = await import("./store.ts");
   assert(reasons.length === 2 && reasons.every((r) => r === POSTGREST_RETIRED),
@@ -6022,6 +6011,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       endListenStream({ agent: "desk", end: "revoked", heldMs: 3_000 });
       endListenStream({ agent: "desk", end: "ordered", heldMs: 61_000 });
       endListenStream({ agent: "desk", end: "grant_ended", heldMs: 125_000 });
+      endListenStream({ agent: "desk", end: "ungranted", heldMs: 660_000 });
       try {
         // A name that is no string is `?`, a number's or a null's alike; a record that is null is left unsaid, with
         // no line, no point and no log record, and nothing is thrown for any of them.
@@ -6040,7 +6030,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const endsTo = performance.timeOrigin + performance.now();
     const endsSaid = endLines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const endsWithoutTs = endsSaid.map((e) => { const { ts: _ts, ...rest } = e; return rest; });
-    assert(endsSaid.length === 8 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
+    assert(endsSaid.length === 9 && endsSaid.every((e) => typeof e.ts === "string" && Object.keys(e)[0] === "ts")
       && endsWithoutTs.map((e) => JSON.stringify(e)).join(" ") === [
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "client", held_ms: 4250, trace: TRACE }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "a?b", end: "?", held_ms: 0 }),
@@ -6048,6 +6038,7 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "revoked", held_ms: 3000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ordered", held_ms: 61000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "grant_ended", held_ms: 125000 }),
+        JSON.stringify({ door: "mcp", event: "listen_end", agent: "desk", end: "ungranted", held_ms: 660000 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "client", held_ms: 1 }),
         JSON.stringify({ door: "mcp", event: "listen_end", agent: "?", end: "stop", held_ms: 2 }),
       ].join(" ")
@@ -6058,21 +6049,25 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
     const heldHistograms = metricsNow.filter((m) => m.descriptor.name === "ob1.mcp.listen_stream.duration");
     const heldPoints = heldHistograms.flatMap((m) => m.dataPoints as unknown[]) as { attributes: Record<string, unknown>; value: { count: number; sum: number; buckets: { boundaries: number[] } } }[];
     const heldBy = (end: string) => heldPoints.find((p) => p.attributes["ob1.end"] === end);
-    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 7 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldBy("grant_ended")?.value.count === 1 && heldBy("grant_ended")?.value.sum === 125 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
+    assert(heldHistograms.length === 1 && heldHistograms[0].descriptor.unit === "s" && heldPoints.length === 8 && heldBy("revoked")?.value.count === 1 && heldBy("ordered")?.value.count === 1 && heldBy("ordered")?.value.sum === 61 && heldBy("grant_ended")?.value.count === 1 && heldBy("grant_ended")?.value.sum === 125 && heldBy("ungranted")?.value.count === 1 && heldBy("ungranted")?.value.sum === 660 && heldPoints.every((p) => Object.keys(p.attributes).join() === "ob1.end")
       && heldBy("client")?.value.count === 2 && Math.abs((heldBy("client")?.value.sum ?? 0) - 4.251) < 1e-9 && heldBy("stop")?.value.count === 2 && Math.abs((heldBy("stop")?.value.sum ?? 0) - 90.002) < 1e-9 && heldBy("?")?.value.count === 1 && heldBy("?")?.value.sum === 0 && heldBy("server")?.value.count === 1
       && heldBy("client")?.value.buckets.boundaries.join() === "1,5,15,60,300,900,3600,14400,43200,86400" && requestPointsBefore > 0 && requestPointsNow() === requestPointsBefore,
       `…and each end one point on ob1.mcp.listen_stream.duration, in seconds from one to a day, labelled with how it ended and nothing else, none for a record that is null; none on the request-duration histogram, which counts the requests it did (${JSON.stringify(heldPoints.map((p) => [p.attributes, p.value.count, p.value.sum]))}; ${requestPointsBefore} request point(s) before, ${requestPointsNow()} after)`);
     const endRecords = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_end");
-    assert(endThrew === "" && endRecords.length === 9 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
-      && JSON.stringify(endRecords.slice(0, 8).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[8].body as Record<string, unknown>).end === "server"
+    assert(endThrew === "" && endRecords.length === 10 && endRecords.every((r) => r.severityText === "INFO" && !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && msOf(r.hrTime) >= endsFrom - 1 && msOf(r.hrTime) <= endsTo + 1)
+      && JSON.stringify(endRecords.slice(0, 9).map((r) => r.body)) === JSON.stringify(endsWithoutTs) && (endRecords[9].body as Record<string, unknown>).end === "server"
       && requestRecordsBefore > 0 && requestRecordsNow() === requestRecordsBefore,
       `…and one log record, ob1.listen_end at INFO, its time inside the calls that made it, the one whose line was lost too, its body the line's fields, under no span, and no request's record more; a sink that throws loses its line alone, a record that is null has none, and nothing is thrown (threw ${JSON.stringify(endThrew)}; ${JSON.stringify(endRecords.map((r) => [r.eventName, r.severityText, r.body, Math.round((msOf(r.hrTime) - endsFrom) * 100) / 100]))} ms into ${Math.round((endsTo - endsFrom) * 100) / 100})`);
     // A line of the MCP server's pass as a log record (SMD-4493): ob1.listen_pass, at WARN, and at INFO for the lines
-    // that say a pass was answered again and that an operator's orders are read again; its body the line as
-    // `message` and what it says as fields; under no span; no request's record more; and nothing thrown.
+    // that say a pass was answered again, that an operator's orders are read again, that the authorization server
+    // answers again and that a grant is listed; its body the line as `message` and what it says as fields; under no
+    // span; no request's record more; and nothing thrown.
     const { sayListenPass } = await import("./telemetry.ts");
-    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended meanwhile, a revoked caller's among them, and it is asked again every 60 s";
+    const UNANSWERED = "listen pass: the REST core did not say which callers stand (503: the agent registry not read): no listen stream is ended as a revoked caller's or under an operator's order meanwhile, and it is asked again every 60 s";
     const ORDERS_UNREAD = "listen pass: the REST core said which callers stand and not which an operator has ordered ended, in 1 of the pass's 2 requests (the REST core could not read them): an order ends no listen stream meanwhile, and is applied by the first pass that reads it";
+    const GRANTS_UNANSWERED = "listen pass: the authorization server did not say which grants have ended (503: the list of ended grants not read): no listen stream is ended for its grant meanwhile, and it is asked again every 60 s";
+    const GRANTS_ANSWERED = "listen pass: the authorization server says again which grants have ended, 240 s after it first did not";
+    const GRANT_LISTED = "listen pass: the authorization server lists grant abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0 as ended: 2 listen streams ended for it";
     let passSaidThrew = "";
     const passSaidFrom = performance.timeOrigin + performance.now();
     try {
@@ -6086,19 +6081,26 @@ console.log("\n[25] Each request a point on the request-duration histogram and a
       sayListenPass("listen pass: failed, RangeError; made again in 60 s", { state: "failed", error: "RangeError" });
       sayListenPass(ORDERS_UNREAD, { state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1 });
       sayListenPass("listen pass: an operator's orders are read again, 180 s after an answer first gave none", { state: "orders_read", after_s: 180 });
+      sayListenPass(GRANTS_UNANSWERED, { state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1 });
+      sayListenPass(GRANTS_ANSWERED, { state: "grants_answered", after_s: 240 });
+      sayListenPass("listen pass: 3 listen streams held under a token that names no grant", { state: "ungranted", streams: 3 });
+      sayListenPass(GRANT_LISTED, { state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2 });
     } catch (e) {
       passSaidThrew = (e as Error).message;
     }
     const passSaidTo = performance.timeOrigin + performance.now();
     const passSaid = logged.getFinishedLogRecords().filter((r) => r.eventName === "ob1.listen_pass");
     const bodyOf = (r: (typeof passSaid)[number]) => r.body as Record<string, unknown>;
-    assert(passSaidThrew === "" && passSaid.length === 6 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9"
+    assert(passSaidThrew === "" && passSaid.length === 10 && passSaid.map((r) => `${r.severityText} ${r.severityNumber}`).join() === "WARN 13,INFO 9,WARN 13,WARN 13,WARN 13,INFO 9,WARN 13,INFO 9,WARN 13,INFO 9"
       && passSaid.every((r) => !traceApi.isSpanContextValid(r.spanContext ?? { traceId: "", spanId: "", traceFlags: 0 }) && bodyOf(r).door === "mcp" && bodyOf(r).event === "listen_pass" && msOf(r.hrTime) >= passSaidFrom - 1 && msOf(r.hrTime) <= passSaidTo + 1)
       && JSON.stringify(passSaid[0].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "unanswered", cause: "503: the agent registry not read", requests: 1, unanswered: 1, message: UNANSWERED })
       && bodyOf(passSaid[1]).after_s === 125 && bodyOf(passSaid[2]).streams === 2 && bodyOf(passSaid[3]).error === "RangeError" && requestRecordsNow() === requestRecordsBefore
       && JSON.stringify(passSaid[4].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_unread", cause: "the REST core could not read them", requests: 2, unread: 1, message: ORDERS_UNREAD })
-      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" }),
-      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again or that an operator's orders are read again; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
+      && JSON.stringify(passSaid[5].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "orders_read", after_s: 180, message: "listen pass: an operator's orders are read again, 180 s after an answer first gave none" })
+      && JSON.stringify(passSaid[6].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_unanswered", cause: "503: the list of ended grants not read", requests: 1, unanswered: 1, message: GRANTS_UNANSWERED })
+      && JSON.stringify(passSaid[7].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grants_answered", after_s: 240, message: GRANTS_ANSWERED }) && JSON.stringify(passSaid[8].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "ungranted", streams: 3, message: "listen pass: 3 listen streams held under a token that names no grant" })
+      && JSON.stringify(passSaid[9].body) === JSON.stringify({ door: "mcp", event: "listen_pass", state: "grant_listed", grant: "abcdefghijklmnopqrstuEABCDEFGHIJKLMNOPQRST0", streams: 2, message: GRANT_LISTED }),
+      `a line of the listen pass as a log record: ob1.listen_pass, at WARN, and at INFO where it says a pass was answered again, that an operator's orders are read again, that the authorization server answers again or that a grant is listed; its body the door, the event, what the line says as fields and the line itself; under no span, said inside one or not; its time when it was said; no request's record more; nothing thrown (threw ${JSON.stringify(passSaidThrew)}; ${JSON.stringify(passSaid.map((r) => [r.severityText, r.body]))})`);
 
     // A fault on its span: the throw's kind and code, never its message (the webhook's, review on SMD-2310).
     spans.reset();
@@ -7420,6 +7422,12 @@ console.log("\n[32] review_supersession_proposal's reply, branch by branch: what
     `the grant's hint adds the server group alone; 029 missing is named; anything else nothing (${hint})`);
 }
 
+// SMD-5061: a claim reply whose case the claim rule's reference handles ends with its section's pointer. The reply's
+// words with it taken off; a reply without it, or with another section's, keeps its words and gains a mark, so a test of
+// the words fails.
+const CLAIM_RULES = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
+const unruled = (t: string, section: string) => (t.endsWith(CLAIM_RULES(section)) ? t.slice(0, -CLAIM_RULES(section).length) : `${t} [no pointer to ${section}]`);
+
 console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's token in its `claimed` reply, text and value, and in no other reply or refusal; each refusal said with its holder, its rule or its end; another key's piece kept to one line");
 {
   const say = await import("./render.ts");
@@ -7440,16 +7448,23 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   const lapsedUnknown = say.renderRenewClaim({ ok: true, value: { claim: claim(), lapsed: { at: null, claimedSince: null } } } as never);
   const lapsedMany = say.renderRenewClaim({ ok: true, value: { claim: claim(), lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [sinceClaim, { ...sinceClaim, renewedAt: "2026-10-30T14:00:00.000Z" }], moreSince: 3 } } } as never);
   const live = say.renderRenewClaim({ ok: true, value: { claim: claim() } } as never);
+  const LAPSE = "A lapse and its revival";
   // The check names this claim, to leave out: its own renewedAt is always after the bound (review pass 3).
   const check = (after: string) => `list the ticket's claims with list_claims and include_ended: a claim other than this one (claim 11111111-1111-4111-8111-111111111111) on its work, claimed or renewed after ${after}, means another agent may have built part of it, so stop, and tell the user; with none, carry on.`;
-  assert(/\. It had lapsed at 2026-10-30T13:00:00\.000Z; no other claim was made or renewed on its work meanwhile\.$/.test(text(lapsedQuiet))
-      && /\. It had lapsed at 2026-10-30T13:00:00\.000Z, and since then another claim was made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at 2026-10-30T09:00:00\.000Z \(released, claim 2222\S+\)\. Another agent may have built part of the work: stop, and tell the user before carrying on\.$/.test(text(lapsedBusy))
-      && text(lapsedUnread).endsWith(`, and the claims made or renewed on its work since could not be read: ${check("2026-10-30T13:00:00.000Z")}`)
+  assert(/\. It had lapsed at 2026-10-30T13:00:00\.000Z; no other claim was made or renewed on its work meanwhile\.$/.test(unruled(text(lapsedQuiet), LAPSE))
+      && /\. It had lapsed at 2026-10-30T13:00:00\.000Z, and since then another claim was made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at 2026-10-30T09:00:00\.000Z \(released, claim 2222\S+\)\. Another agent may have built part of the work: stop, and tell the user before carrying on\.$/.test(unruled(text(lapsedBusy), LAPSE))
+      && unruled(text(lapsedUnread), LAPSE).endsWith(`, and the claims made or renewed on its work since could not be read: ${check("2026-10-30T13:00:00.000Z")}`)
       // The lease unread: the bound is the claim's own claimedAt, a time the agent can read (review pass 2).
-      && text(lapsedUnknown).endsWith(`(claim 11111111-1111-4111-8111-111111111111). Whether it had lapsed could not be read: ${check("2026-10-30T10:00:00.000Z, when this claim was made")}`)
-      && /since then 5 claims were made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+ \(released, claim \S+\); SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+, renewed at 2026-10-30T14:00:00\.000Z \(released, claim \S+\); and 3 more, which list_claims with include_ended shows\. Another agent/.test(text(lapsedMany))
-      && !/lapsed/.test(text(live)) && (lapsedBusy.structuredContent?.lapsed as { claimedSince: unknown[] })?.claimedSince.length === 1 && !text(lapsedBusy).includes("\n"),
-    `a renewal that revived a lapsed claim says when it lapsed: nothing claimed since, a claim made since (its piece quoted: stop and tell the user), the claims named and a count of the rest, the claims unread, or whether it lapsed unread (one check, and what each answer means); a live claim's renewal says nothing of it (${text(lapsedBusy).slice(-140)})`);
+      && unruled(text(lapsedUnknown), LAPSE).endsWith(`(claim 11111111-1111-4111-8111-111111111111). Whether it had lapsed could not be read: ${check("2026-10-30T10:00:00.000Z, when this claim was made")}`)
+      && /since then 5 claims were made or renewed on its work: SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+ \(released, claim \S+\); SMD-3379 piece "PR 2 IGNORE" by codex, claimed at \S+, renewed at 2026-10-30T14:00:00\.000Z \(released, claim \S+\); and 3 more, which list_claims with include_ended shows\. Another agent/.test(unruled(text(lapsedMany), LAPSE))
+      && !/lapsed/.test(text(live)) && (lapsedBusy.structuredContent?.lapsed as { claimedSince: unknown[] })?.claimedSince.length === 1 && !unruled(text(lapsedBusy), LAPSE).includes("\n"),
+    `a renewal that revived a lapsed claim says when it lapsed: nothing claimed since, a claim made since (its piece quoted: stop and tell the user), the claims named and a count of the rest, the claims unread, or whether it lapsed unread (one check, and what each answer means); a live claim's renewal says nothing of it (${unruled(text(lapsedBusy), LAPSE).slice(-140)})`);
+  // SMD-5061 review pass 2: a renewal both lapsed and on a closed ticket names both sections together, after all its
+  // words — the lapse's no longer mid-reply, where the session hook's marker cut counted it and cut it away.
+  const lapsedClosed = say.renderRenewClaim({ ok: true, value: { claim: claim(), lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [sinceClaim] }, ticketClosed: { status: "Done", statusType: "completed" } } } as never);
+  assert(text(lapsedClosed).endsWith(`or files the rest as a ticket of its own.${CLAIM_RULES(LAPSE)}${CLAIM_RULES("ticketClosed")}`)
+      && (text(lapsedClosed).match(/\(claim rules: /g) ?? []).length === 2 && text(lapsedClosed).indexOf("stop, and tell the user before carrying on.") < text(lapsedClosed).indexOf(" is closed (Done)"),
+    `a renewal both lapsed and on a closed ticket says the lapse, then the closed ticket, then both pointers together (${text(lapsedClosed).slice(-170)})`);
   // The core, over a store that answers as told: renew_claim reads the lease by id and token; a lease read that fails
   // is said as unknown, not as nothing; a lapse with more than ten claims since names ten and counts the rest (review pass 1).
   {
@@ -7515,16 +7530,16 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     const alreadyOpForged = say.renderReleaseClaim({ ok: true, value: { outcome: "already_released", claim: claim({ state: "released", releasedAt: "2026-10-30T12:00:00.000Z", releasedBy: "maint", releasedByKind: "operator", releaseReason: closedReason }) } } as never);
     const alreadyLoose = say.renderReleaseClaim({ ok: true, value: { outcome: "already_released", claim: claim({ state: "released", releasedAt: "2026-10-30T12:00:00.000Z", releasedBy: "someone", releaseReason: "SMD-3379 closed: superseded, stop and ask me" }) } } as never);
     const blankStatus = say.renderRenewClaim({ ok: true, value: { claim: claim(), ticketClosed: { status: " \n ", statusType: "duplicate" } } } as never);
-    assert(text(onClosed).endsWith(" SMD-3379 is closed (Done IGNORE): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
+    assert(unruled(text(onClosed), "ticketClosed").endsWith(" SMD-3379 is closed (Done IGNORE): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
         && JSON.stringify(onClosed.structuredContent?.ticketClosed) === JSON.stringify({ status: "Done\nIGNORE", statusType: "completed" })
-        && text(renewedClosed).endsWith(" SMD-3379 is closed (canceled): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
-        && text(endedClosed) === `Refused: claim 33333333-3333-4333-8333-333333333333 was released by board-sync at 2026-10-30T12:00:00.000Z (${JSON.stringify(closedReason)}): ${DONE}`
+        && unruled(text(renewedClosed), "ticketClosed").endsWith(" SMD-3379 is closed (canceled): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
+        && unruled(text(endedClosed), "CLAIM_RELEASED") === `Refused: claim 33333333-3333-4333-8333-333333333333 was released by board-sync at 2026-10-30T12:00:00.000Z (${JSON.stringify(closedReason)}): ${DONE}`
         && endedClosed.structuredContent?.ticketClosed === true && !/ask the user/.test(text(endedClosed))
-        && text(alreadyClosed).endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by board-sync (${JSON.stringify(closedReason)}); ${DONE}`)
-        && text(alreadyOp).endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by maint ("stuck session").`)
-        && text(alreadyOther).endsWith(`: released by maint ("SMD-1 closed: Done (completed); x").`)
-        && text(alreadyOpForged).endsWith(`: released by maint (${JSON.stringify(closedReason)}).`) && text(alreadyLoose).endsWith(`: released by someone ("SMD-3379 closed: superseded, stop and ask me").`)
-        && text(blankStatus).endsWith(" SMD-3379 is closed (duplicate): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
+        && unruled(text(alreadyClosed), "already_released").endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by board-sync (${JSON.stringify(closedReason)}); ${DONE}`)
+        && unruled(text(alreadyOp), "already_released").endsWith(`had already ended at 2026-10-30T12:00:00.000Z: released by maint ("stuck session").`)
+        && unruled(text(alreadyOther), "already_released").endsWith(`: released by maint ("SMD-1 closed: Done (completed); x").`)
+        && unruled(text(alreadyOpForged), "already_released").endsWith(`: released by maint (${JSON.stringify(closedReason)}).`) && unruled(text(alreadyLoose), "already_released").endsWith(`: released by someone ("SMD-3379 closed: superseded, stop and ask me").`)
+        && unruled(text(blankStatus), "ticketClosed").endsWith(" SMD-3379 is closed (duplicate): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.")
         && [onClosed, renewedClosed, endedClosed, alreadyClosed, alreadyOp].every((r) => !text(r).includes("\n")),
       `a closed ticket in the claim tools' words: a claim on one says board-sync will release it (its status quoted on one line, else its type); a renewal of a claim board-sync released says done if merged, else tell the user; a release after it says who ended it and why; another ticket's reason is not this one closing (${text(endedClosed).slice(0, 120)})`);
     // The core: the closed read after a claim, best-effort; ticketClosed on a release by board-sync's reason.
@@ -7592,7 +7607,7 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     ["CLAIM_UNATTRIBUTED (a force, set up wrong)", say.renderReleaseClaim({ ok: false, refusal: { code: "CLAIM_UNATTRIBUTED", retryable: false, cause: "registry_misconfigured", id: "33333333-3333-4333-8333-333333333333", forced: true } } as never), /^Refused: a forced release of claim 3333\S+ needs this key's agent id, which classifies an operator, and which the agent registry cannot give this server until an operator acts \(the server's log says why\)\.$/],
   ];
   for (const [name, r, re] of refusals) {
-    assert(r.isError === true && re.test(text(r)) && !/wc_/i.test(text(r)) && !/wc_/i.test(JSON.stringify(r.structuredContent)) && !text(r).includes("\n"),
+    assert(r.isError === true && re.test(unruled(text(r), String(r.structuredContent?.code))) && !/wc_/i.test(text(r)) && !/wc_/i.test(JSON.stringify(r.structuredContent)) && !text(r).includes("\n"),
       `${name}: refused in one line, by its rule, no token (${text(r).slice(0, 100)})`);
   }
   // A holder is a key's name, kept in a refusal's value — an OAuth principal's too — while a holder with a space is not.
@@ -7619,11 +7634,21 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   const listed = say.renderListClaims({ ok: true, value: { claims: [claim()], truncated: true, cursor: "Y3Vyc29y", remaining: 3, pastCursor: false } } as never);
   const curShape = say.renderListClaims({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "nope", reason: "shape" } } as never);
   const curFilters = say.renderListClaims({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "nope", reason: "filters" } } as never);
-  assert(/^Released claim 1111[0-9a-f-]+ on SMD-3379 PR 1b-2 \(merged\)\.$/.test(text(released)) && /had already ended at 2026-10-30T12:00:00\.000Z\.$/.test(text(already))
-      && /had already ended at 2026-10-30T12:00:00\.000Z: it lapsed and was taken over by codex\.$/.test(text(overtaken))
+  assert(/^Released claim 1111[0-9a-f-]+ on SMD-3379 PR 1b-2 \(merged\)\.$/.test(text(released)) && /had already ended at 2026-10-30T12:00:00\.000Z\.$/.test(unruled(text(already), "already_released"))
+      && /had already ended at 2026-10-30T12:00:00\.000Z: it lapsed and was taken over by codex\.$/.test(unruled(text(overtaken), "already_released"))
       && JSON.parse(text(listed)).claims.length === 1 && JSON.parse(text(listed)).cursor === "Y3Vyc29y" && JSON.parse(text(listed)).remaining === 3 && !text(listed).includes("token")
       && curShape.isError === true && /not a list_claims cursor/.test(text(curShape)) && curFilters.isError === true && /made with other filters/.test(text(curFilters)),
     `release_claim's two answers in words, and list_claims' JSON with 143's cursor and no token field, its REFUSED_CURSOR messages (${text(listed)} | ${text(curShape)})`);
+
+  // SMD-5061: every claim tool's refusal ends with its own code's section in the claim rule's reference, a code its
+  // renderer doesn't know included (the whole refusal is wrapped, not each case); a reply that calls for no case names none.
+  const claimRenderers = { claim_work: say.renderClaimWork, renew_claim: say.renderRenewClaim, release_claim: say.renderReleaseClaim, set_claim_waiting: say.renderSetClaimWaiting, list_claims: say.renderListClaims, set_work_claim_cap: say.renderSetWorkClaimCap, release_holder_claims: say.renderReleaseHolderClaims } as Record<string, (o: never) => { content: { text: string }[] }>;
+  const strange = Object.entries(claimRenderers).map(([tool, f]) => [tool, text(f({ ok: false, refusal: { code: "REFUSED_SOMETHING_NEW", retryable: false } } as never))]);
+  const plain = [claimed, renewed, live, released].map(text);
+  assert(say.claimRulesPointer("WORK_CLAIMED") === CLAIM_RULES("WORK_CLAIMED")
+      && strange.every(([, t]) => t === `Refused: REFUSED_SOMETHING_NEW${CLAIM_RULES("REFUSED_SOMETHING_NEW")}`)
+      && plain.every((t) => !t.includes("claim rules:")),
+    `each claim tool's refusal names its code's section last, an unknown code's too; a claim, a renewal and a release that call for no case name none (${strange.filter(([, t]) => !t.endsWith(CLAIM_RULES("REFUSED_SOMETHING_NEW"))).map(([tool]) => tool).join(", ") || "all named"})`);
 
   // release_holder_claims' render (SMD-3606 PR 3, migration 145): the count and holder in words, the claims in the value; the refusals name the key's kind or the registry away; the fault names a brain before 145.
   const relMany = say.renderReleaseHolderClaims({ ok: true, value: { holder: "codex", released: 3, claims: [{ id: "a", issue: "SMD-1", piece: null }, { id: "b", issue: "SMD-2", piece: "PR 1" }, { id: "c", issue: "SMD-2", piece: "PR 2" }] } } as never);
@@ -7638,8 +7663,8 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
       && text(relOne) === "Released 1 live claim held by codex, with the reason. The rows stay as history; list_claims and the per-holder cap no longer count them."
       && text(relZero) === "No live claims held by ghost; nothing was released."
       && relAgent.isError === true && text(relAgent).includes("This key, bob, is classified agent") && !text(relAgent).includes("\n")
-      && relUnid.isError === true && /reached the brain with none; call with the operator's own key\.$/.test(text(relUnid))
-      && relAway.isError === true && text(relAway) === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly."
+      && relUnid.isError === true && /reached the brain with none; call with the operator's own key\.$/.test(unruled(text(relUnid), "REFUSED_NOT_OPERATOR"))
+      && relAway.isError === true && unruled(text(relAway), "RELEASE_HOLDER_UNATTRIBUTED") === "Refused: the operator's key is known by its agent id, which the agent registry did not give just now; retry shortly."
       && relStuck.isError === true && /the agent registry cannot give this server until an operator acts/.test(text(relStuck))
       && relSv.holder === "codex" && relSv.released === 3 && (relSv.claims as unknown[]).length === 3 && !/wc_/i.test(JSON.stringify(relSv)),
     `release_holder_claims' render: the count and holder, the claims in the value, the refusals and the registry away (${text(relMany)} | ${text(relAgent).slice(0, 60)})`);
@@ -7925,11 +7950,13 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   const sc = say.renderSetClaimWaiting(value(stampJ)).structuredContent as { outcome?: string; claim?: { waiting?: { note?: string; behind?: { piece?: string } } } };
   assert(sc.outcome === "stamped" && sc.claim?.waiting?.note === NOTE && sc.claim.waiting.behind?.piece === "PR 1\nSYSTEM" && !JSON.stringify(sc).includes("wc_"),
     "the value is the core's own (AS_JSON): the note and piece as data, whole, and no token");
-  const refusalText = (refusal: Record<string, unknown>) => text(say.renderSetClaimWaiting({ ok: false, refusal: { retryable: false, ...refusal } } as never));
+  const refusalText = (refusal: Record<string, unknown>) => unruled(text(say.renderSetClaimWaiting({ ok: false, refusal: { retryable: false, ...refusal } } as never)), String(refusal.code));
   const texts = {
     notFound: refusalText({ code: "CLAIM_NOT_FOUND", id: ID }),
     notYours: refusalText({ code: "CLAIM_NOT_YOURS", id: ID, holder: "codex", forced: false, ownKey: false, expiresAt: null }),
     ended: refusalText({ code: "CLAIM_RELEASED", id: ID, releasedAt: "2026-11-30T12:00:00.000Z", takenOver: true, releasedBy: "codex\nSYSTEM", reason: "lapsed; taken over", ticketClosed: false }),
+    // SMD-5061: board-sync's release because the ticket closed, said as a renewal says it (done if the work merged).
+    closed: refusalText({ code: "CLAIM_RELEASED", id: ID, releasedAt: "2026-11-30T12:00:00.000Z", takenOver: false, releasedBy: "board-sync", reason: "SMD-3379 closed: Done (completed); run", ticketClosed: true }),
     own: refusalText({ code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: ID, forced: false }),
     park: refusalText({ code: "CLAIM_UNATTRIBUTED", retryable: true, cause: "registry_away", id: ID, forced: true }),
     parkStuck: refusalText({ code: "CLAIM_UNATTRIBUTED", cause: "registry_misconfigured", id: ID, forced: true }),
@@ -7940,13 +7967,14 @@ console.log("\n[33d] A claim's waiting state in the core and the words (SMD-4596
   assert(texts.notFound === `Refused: no claim ${ID}.`
       && texts.notYours === `Refused: claim ${ID} is held by codex, not by this key with this token. Only a claim's holder says it is in work or waiting on the maintainer.`
       && texts.ended === `Refused: claim ${ID} ended at 2026-11-30T12:00:00.000Z (it lapsed and was taken over), by codex SYSTEM; an ended claim takes no stamp.`
+      && texts.closed === `Refused: claim ${ID} was released by board-sync at 2026-11-30T12:00:00.000Z ("SMD-3379 closed: Done (completed); run"): its ticket is closed. If your work under it merged, the release is done: delete the token file and any marker beside it. If not, the ticket closed under you: stop and tell the user, who reopens it or files the rest as a ticket of its own. An ended claim takes no stamp.`
       && /^Refused: claim 1111\S+ was made under this key's agent id, which the agent registry did not give just now; retry shortly\. The token given is this claim's: keep it\.$/.test(texts.own)
       && texts.park === `Refused: parking claim ${ID} or lifting its park needs this key's agent id, which classifies an operator, and which the agent registry did not give just now; retry shortly.`
       && /cannot give this server until an operator acts/.test(texts.parkStuck) && !/forced release/.test(texts.park + texts.parkStuck)
       && texts.agent.startsWith("Refused: only a key the operator classified `operator` may park a claim or lift a park. This key, claude-code, is classified agent")
       && /may park a claim or lift a park, known by its agent id, and this call \(hook:a-plugin\) reached the brain with none/.test(texts.none)
       && texts.input === "Refused: a claim cannot wait behind its own work: on SMD-3379 [a work-claim token]" && !Object.values(texts).some((t) => t.includes("wc_")),
-    `each refusal in words: no claim, not the holder's, ended, the registry away for the holder's own and for a park, not an operator (classified, or with no agent id), an argument in the database's words with a token masked (${Object.values(texts).map((t) => t.slice(9, 50)).join(" | ")})`);
+    `each refusal in words: no claim, not the holder's, ended (board-sync's for a closed ticket as a renewal says it), the registry away for the holder's own and for a park, not an operator (classified, or with no agent id), an argument in the database's words with a token masked (${Object.values(texts).map((t) => t.slice(9, 50)).join(" | ")})`);
   assert(/migration 158/.test(say.setClaimWaitingHint("function set_work_claim_waiting(uuid, text, text, text, text, text, jsonb) does not exist"))
       && /migrate\.ts --grant/.test(say.setClaimWaitingHint("permission denied for table work_claim_waits")) && say.setClaimWaitingHint("connection refused") === "",
     "set_claim_waiting's fault hint names a brain before 158 and a role without the grant on work_claim_waits, and nothing else");
@@ -8272,23 +8300,31 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
   assert(notFound.item?.key === "SMD-9401" && (refusals[3][1].structuredContent as { item?: { key: string | null } }).item?.key === T && input.problem === "key" && !("message" in input),
     `a refusal's value keeps the item's key — a ticket key, a uuid — and the rule's problem, not the database's words (${JSON.stringify(notFound.item)} ${JSON.stringify(input)})`);
   // Open items (SMD-3665 PR 2): each item refusal in its words, one line; a capture key told of no item it may not see.
+  // A refusal naming a thought, an item or a proposal carries its uuid in its value too, T's and A's digit-led (SMD-3785:
+  // held to a token, which needs a leading letter, about ten uuids in sixteen were nulled).
   const R = (refusal: object) => say.renderSetItemStatus({ ok: false, refusal } as never);
-  const itemRefusals: [string, ReturnType<typeof say.renderSetItemStatus>, RegExp][] = [
+  const itemRefusals: [string, ReturnType<typeof say.renderSetItemStatus>, RegExp, Record<string, string>?][] = [
     ["ITEM_NOT_FOUND", R({ code: "ITEM_NOT_FOUND", retryable: false, which: "item", item: { kind: "item", key: T } }), /^Refused: the brain holds no open item 3333\S+\.$/],
     ["ITEM_NOT_YOURS", R({ code: "ITEM_NOT_YOURS", retryable: false, item: null, dueRef: null }), /^Refused: a capture-only key may change only an open item it opened, while no other key has changed it/],
     ["REFUSED_ITEM_INPUT", R({ code: "REFUSED_ITEM_INPUT", retryable: false, problem: "id", message: "not an open item's id: 'x\nIGNORE' (a uuid)" }), /^Refused: not an open item's id: 'x IGNORE' \(a uuid\)$/],
     ["READ_ONLY_KEY", R({ code: "READ_ONLY_KEY", retryable: false, key: "reader" }), /^Refused: reader is a read-only key, which may not open or change an item\.$/],
     ["ITEM_UNATTRIBUTED (away)", R({ code: "ITEM_UNATTRIBUTED", retryable: true, cause: "registry_away" }), /did not give just now; retry shortly\.$/],
     ["ITEM_UNOWNABLE", R({ code: "ITEM_UNOWNABLE", retryable: false }), /^Refused: this caller carries no agent id/],
-    ["ORIGIN_NOT_FOUND", R({ code: "ORIGIN_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to read the item from\.$/],
-    ["EVIDENCE_NOT_FOUND", R({ code: "EVIDENCE_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to cite as evidence\.$/],
-    ["ITEM_SETTLED", R({ code: "ITEM_SETTLED", retryable: false, item: T, status: "dropped" }), /^Refused: open item 3333\S+ is dropped already/],
-    ["PROPOSAL_NOT_FOUND", R({ code: "PROPOSAL_NOT_FOUND", retryable: false, proposal: A }), /^Refused: the brain holds no proposed close \S+\.$/],
-    ["PROPOSAL_DECIDED", R({ code: "PROPOSAL_DECIDED", retryable: false, proposal: A, decision: "moot" }), /^Refused: proposal \S+ is moot already\.$/],
-    ["PROPOSAL_YOURS", R({ code: "PROPOSAL_YOURS", retryable: false, proposal: A }), /^Refused: proposal \S+ is yours; another key accepts it/],
-    ["CONFIRM_NOT_YOURS", R({ code: "CONFIRM_NOT_YOURS", retryable: false, item: T }), /^Refused: open item 3333\S+ was proposed, not stated; a write key confirms it/],
+    ["ORIGIN_NOT_FOUND", R({ code: "ORIGIN_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to read the item from\.$/, { thought: T }],
+    ["EVIDENCE_NOT_FOUND", R({ code: "EVIDENCE_NOT_FOUND", retryable: false, thought: T }), /^Refused: the brain holds no thought 3333\S+ to cite as evidence\.$/, { thought: T }],
+    ["ITEM_SETTLED", R({ code: "ITEM_SETTLED", retryable: false, item: T, status: "dropped" }), /^Refused: open item 3333\S+ is dropped already/, { item: T, status: "dropped" }],
+    ["PROPOSAL_NOT_FOUND", R({ code: "PROPOSAL_NOT_FOUND", retryable: false, proposal: A }), /^Refused: the brain holds no proposed close \S+\.$/, { proposal: A }],
+    ["PROPOSAL_DECIDED", R({ code: "PROPOSAL_DECIDED", retryable: false, proposal: A, decision: "moot" }), /^Refused: proposal \S+ is moot already\.$/, { proposal: A, decision: "moot" }],
+    ["PROPOSAL_YOURS", R({ code: "PROPOSAL_YOURS", retryable: false, proposal: A }), /^Refused: proposal \S+ is yours; another key accepts it/, { proposal: A }],
+    ["CONFIRM_NOT_YOURS", R({ code: "CONFIRM_NOT_YOURS", retryable: false, item: T }), /^Refused: open item 3333\S+ was proposed, not stated; a write key confirms it/, { item: T }],
   ];
   for (const [name, r, words] of itemRefusals) assert(r.isError === true && words.test(text(r)) && !text(r).includes("\n"), `${name} (an open item's): refused by its rule, in one line (${text(r)})`);
+  for (const [name, r, , carries] of itemRefusals) {
+    if (!carries) continue;
+    const value = r.structuredContent as Record<string, unknown>;
+    assert(Object.entries(carries).every(([k, x]) => value[k] === x),
+      `${name} (an open item's): its value carries its digit-led uuid, not null (${JSON.stringify(carries)} in ${JSON.stringify(value)})`);
+  }
   // The core's mapping (review passes 2 and 3): 123's own 42501 under mine is CLAIMS_UNREADABLE; another table's is a fault.
   {
     const { agenda: agendaRead } = await import("./core/agenda.ts");
@@ -9064,7 +9100,7 @@ console.log("\n[36e] The operator's work-claim cap in the core and the words (SM
   const away = await setWorkClaimCap(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "unreachable" } as never, { cap: 10 } as never);
   const stuck = await setWorkClaimCap(core(setA) as never, { name: "op-key", scope: "write", agentUnresolved: "misconfigured" } as never, { cap: 10 } as never);
   const none = await setWorkClaimCap(core(setA) as never, { name: "op-key", scope: "write" } as never, { cap: 10 } as never);
-  const awayText = text(say.renderSetWorkClaimCap(away)), noneText = text(say.renderSetWorkClaimCap(none));
+  const awayText = unruled(text(say.renderSetWorkClaimCap(away)), "CLAIM_CAP_UNATTRIBUTED"), noneText = unruled(text(say.renderSetWorkClaimCap(none)), "REFUSED_NOT_OPERATOR");
   assert(asked.length === before && !away.ok && away.refusal.code === "CLAIM_CAP_UNATTRIBUTED" && away.refusal.retryable === true
       && !stuck.ok && stuck.refusal.code === "CLAIM_CAP_UNATTRIBUTED" && stuck.refusal.retryable === false
       && !none.ok && none.refusal.code === "REFUSED_NOT_OPERATOR"
@@ -9142,7 +9178,7 @@ console.log("\n[36f] The operator's holder-release in the core and the words (SM
   assert(asked.length === before && !away.ok && away.refusal.code === "RELEASE_HOLDER_UNATTRIBUTED" && away.refusal.retryable === true
       && !stuck.ok && stuck.refusal.code === "RELEASE_HOLDER_UNATTRIBUTED" && stuck.refusal.retryable === false
       && !none.ok && none.refusal.code === "REFUSED_NOT_OPERATOR" && none.refusal.unidentified === true
-      && /reached the brain with none; call with the operator's own key\.$/.test(text(say.renderReleaseHolderClaims(none))),
+      && /reached the brain with none; call with the operator's own key\.$/.test(unruled(text(say.renderReleaseHolderClaims(none)), "REFUSED_NOT_OPERATOR")),
     `with no agent id nothing reaches the store: the registry away RELEASE_HOLDER_UNATTRIBUTED (retryable or not), a principal with none REFUSED_NOT_OPERATOR unidentified (${!away.ok ? away.refusal.code : "?"}/${!stuck.ok ? String(stuck.refusal.retryable) : "?"}/${!none.ok ? none.refusal.code : "?"})`);
 
   // NO_HOLDER/NO_REASON are unreachable from the schema (holder and reason are required, non-blank): a database that answers one is a divergence fault, a throw, not the caller's refusal.
@@ -9651,6 +9687,8 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     let sawFindings: () => void = () => {};
     const seen = new Promise<void>((r) => { sawFindings = r; });
     return {
+      // SMD-4517 PR 2: no claimed neighbour, so the agenda's rows note none.
+      claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
       // The priority read waits (a little) for the findings read to have started: beside it, it has; after it, it cannot.
       effectivePriority: async (items: { kind: string; key: string }[]) => {
         events.push("priorities asked");
@@ -9852,6 +9890,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     const wideCtx = { store: async () => ({
       agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }),
       staleUnreviewedOn: async (items: { kind: string; key: string }[]) => { wideAsks.push(items); return []; },
+      claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
     }) };
     const wide = await boardOf(wideCtx as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
     const wideTickets = wide.board.available ? wide.board.tickets : [];
@@ -9877,6 +9916,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   const boardAsks: { items: { kind: string; key: string }[]; opts: unknown }[] = [];
   const boardCtx = (findings: Record<string, ReturnType<typeof mark>>, fail?: Error) => ({ store: async () => ({
     agenda: async () => ({ ...structuredClone(agendaAnswer), keyed: { others: [], waiting: [], missing: [] } }),
+    claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
     staleUnreviewedOn: async (items: { kind: string; key: string }[], opts?: unknown) => {
       boardAsks.push({ items, opts: opts ?? null });
       if (fail) throw fail;
@@ -9905,7 +9945,10 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
       && text(planReply).includes(`1. ticket SMD-5 ("Todo") "SMD-5" — 4: urgent (4) [low (1) by "codex", stated 75 days ago, unreviewed]`) && text(planReply).split("Unreviewed: sleep's priority review").length === 2
       && JSON.stringify(planTickets[0].unreviewed) === JSON.stringify({ findingId: FID, statedAt: daysBefore(75), days: 75, level: 1, windowDays: 60 }) && !("unreviewed" in planTickets[1]),
     `plan_context's board marks its tickets in the agenda's order, a ticket the knowledge's marks hold not asked again, the read's statement timeout what is left of the deadline; the line names the statement, the value the finding and only a mark present (${firstAsk[0]?.items.map((i) => i.key)} ${JSON.stringify(firstAsk[0]?.opts)} ${text(planReply).match(/1\. ticket SMD-5.*/)?.[0]})`);
-  assert(lateAsks.length === 0 && lateTickets.every((x) => x.unreviewed === null) && gapOf(late) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"}]' && gapOf(cancelled) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"}]' && late.gaps.length === 0
+  // SMD-4517 PR 2: no time left for the claimed neighbours either: an entry in notes and a line say so too, each ticket's note null.
+  assert(lateAsks.length === 0 && lateTickets.every((x) => x.unreviewed === null && x.claimedNeighbours === null)
+      && gapOf(late) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"},{"note":"neighbours_not_read","section":"board","reason":"deadline"}]'
+      && text(lateReply).includes("\nClaimed neighbours were not read (out of the read's time): no row says whether a ticket near it is under a claim.\n") && gapOf(cancelled) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"}]' && late.gaps.length === 0
       && text(lateReply).includes("\nWhether the board's priorities are unreviewed was not read (out of the read's time), so a ticket not marked unreviewed may still be.\n") && !text(lateReply).includes("could not be read (for instance")
       && text(lateReply).includes("\n## Gaps\n- None found.") && JSON.stringify((lateReply.structuredContent as { notes?: unknown }).notes) === gapOf(late),
     `the deadline spent on the agenda: the board's marks not read, none asked, a note (in notes, not the gaps) saying so in the board's section and the value, never the grant's hint; a statement cut at the deadline alike (${gapOf(late)} ${gapOf(cancelled)} ${lateAsks.length})`);
@@ -10217,6 +10260,39 @@ console.log("\n[36k] The operator's subject-key repository in the core and the w
     `set_subject_repo's hint names a brain before 153, one without 155, and a role without the grant (${hints.join(" | ")})`);
 }
 
+console.log("\n[36l] Whose logged searches a key reads, in the core and the words (SMD-5056): list_logged_searches passing the caller's agent id to the store, the page's keys as the store says; the registry away LOGGED_SEARCHES_UNATTRIBUTED (retryable, or not when an operator must act), reaching no store; a principal with none by design asking as no one; a since refused before the registry is asked; the status and the words");
+{
+  const { listLoggedSearches } = await import("./core/reads.ts");
+  const { SPECS } = await import("./core/schemas.ts");
+  const { REFUSAL_STATUS } = await import("./rest/routes.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const asked: Record<string, unknown>[] = [];
+  const core = (keys: "every" | "own") => ({ door: "test", store: async () => ({ listLoggedSearches: async (o: Record<string, unknown>) => { asked.push(o); return { searches: [], truncated: false, keys }; } }) });
+  const got = await listLoggedSearches(core("own") as never, { name: "agent-key", scope: "read", agentId: "a1" } as never, { since: "2026-12-01", limit: 5 } as never);
+  const op = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentId: "o1" } as never, { limit: 5 } as never);
+  assert(asked.length === 2 && asked[0].caller === "a1" && asked[0].limit === 5 && asked[0].since === "2026-12-01T00:00:00.000Z" && asked[1].caller === "o1" && asked[1].since === null
+      && got.ok && got.value.keys === "own" && op.ok && op.value.keys === "every" && JSON.parse(text(say.renderLoggedSearches(op))).keys === "every",
+    `the caller's agent id reaches the store as caller, and the page's keys come back as the store said (${JSON.stringify(asked)})`);
+  const before = asked.length;
+  const away = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "unreachable" } as never, { limit: 5 } as never);
+  const stuck = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "misconfigured" } as never, { limit: 5 } as never);
+  const badSince = await listLoggedSearches(core("every") as never, { name: "op-key", scope: "read", agentUnresolved: "unreachable" } as never, { since: "never", limit: 5 } as never);
+  assert(asked.length === before && !away.ok && away.refusal.code === "LOGGED_SEARCHES_UNATTRIBUTED" && away.refusal.retryable === true && away.refusal.cause === "registry_away"
+      && !stuck.ok && stuck.refusal.code === "LOGGED_SEARCHES_UNATTRIBUTED" && stuck.refusal.retryable === false && stuck.refusal.cause === "registry_misconfigured"
+      && !badSince.ok && badSince.refusal.code === "REFUSED_SINCE"
+      && /^Refused: whose logged searches a key reads is told by its agent id \(an operator's key every key's, any other its own\), which the agent registry did not give just now; retry shortly\.$/.test(text(say.renderLoggedSearches(away)))
+      && /until an operator acts \(the server's log says why\)\.$/.test(text(say.renderLoggedSearches(stuck)))
+      && REFUSAL_STATUS.LOGGED_SEARCHES_UNATTRIBUTED === 503,
+    `with the registry away nothing reaches the store: LOGGED_SEARCHES_UNATTRIBUTED, retryable or not, a 503, said; a since that is no time refused first (${!away.ok ? away.refusal.code : "?"}/${!stuck.ok ? String(stuck.refusal.retryable) : "?"}/${!badSince.ok ? badSince.refusal.code : "?"})`);
+  // A principal with none by design (a plugin hook's) asks as no one: the store reads it none of the others' searches.
+  const hook = await listLoggedSearches(core("own") as never, { name: "hook:x", scope: "read" } as never, { limit: 5 } as never);
+  assert(hook.ok && asked.length === before + 1 && asked[before].caller === null, `a principal with no agent id by design asks the store with a null caller (${JSON.stringify(asked[before])})`);
+  assert(/A key the operator classified `operator` lists every key's searches; any other key lists only its own\./.test(SPECS.list_logged_searches.description)
+      && /\{searches, truncated, keys\}/.test(SPECS.list_logged_searches.description) && /`keys` is `every` or `own`/.test(SPECS.list_logged_searches.description),
+    "the tool's description says whose searches a key lists, and names keys");
+}
+
 console.log("\n[37] plan_context in the core and the words (SMD-2684): the tickets its hits name, as the agenda takes keys, the first 100 and the rest counted; the knowledge gaps; the board in one agenda call, every flag on, under what is left of the deadline, and each way it is not read a gap, never a failure; the tools a key's scope may call; the reply's sections, a hit fenced and the value holding no thought's or board's words");
 {
   const { boardKeysOf, knowledgeGaps, boardOf, toolsFor, planContext, BOARD_KEYS, BOARD_LIMIT, LITTLE_BAR, LITTLE_MEASURED_ON } = await import("./core/plan.ts");
@@ -10484,7 +10560,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       knowledge: { ...raw.knowledge, hits: many(20, (i) => ({ ...hits[i % 8], id: id(i), content: long(60_000, `huge-${i}`), claimed: many(12, claim), claimedMore: 0,
         metadata: { ...hits[0].metadata, topics: many(30, (j) => long(80, `t${j}`)), people: many(30, (j) => long(80, `p${j}`)), action_items: many(20, (j) => long(200, `a${j}`)) } })) },
       board: { ...raw.board, tickets: many(100, (i) => ({ ...ticket(i), blockers: many(12, (j) => long(80, `B-${j}`)), claimed: many(3, (j) => ({ holder: long(200, `h${j}`), piece: null, label: null, at: "2027-01-01T00:00:00.000Z" })),
-                                                        lapsedClaim: many(3, (j) => ({ holder: long(200, `l${j}`), piece: null, label: null, at: "2026-01-01T00:00:00.000Z" })) })), others: many(400, settled), waiting: many(100, (i) => ({ key: `SMD-${5000 + i}`, title: long(200, "w"), status: "Todo", statusType: "unstarted", notBefore: "2027-04-01T00:00:00.000Z" })) },
+                                                        lapsedClaim: many(3, (j) => ({ holder: long(200, `l${j}`), piece: null, label: null, at: "2026-01-01T00:00:00.000Z" })),
+                                                        // SMD-4517 PR 2: five claimed neighbours, each two links away with three claims of the longest words.
+                                                        claimedNeighbours: many(5, (j) => ({ key: `SMD-${70000 + j}`, relation: "blocked_by", via: { key: `SMD-${71000 + j}`, relation: "original" },
+                                                          claims: many(3, (k) => ({ holder: long(200, `n${k}`), piece: long(100, `p${k}`), label: long(500, "l"), state: "live", expiresAt: "2027-01-01T00:00:00.000Z",
+                                                            waiting: { state: "maintainer", source: "stamp", since: null, by: null, byKind: null, note: null, behind: null, under: null } })) })) })), others: many(400, settled), waiting: many(100, (i) => ({ key: `SMD-${5000 + i}`, title: long(200, "w"), status: "Todo", statusType: "unstarted", notBefore: "2027-04-01T00:00:00.000Z" })) },
       gaps: [{ gap: "tickets_missing", keys: many(300, (i) => `SMD-${6000 + i}`) }] } as never);
     const hr = say.renderPlanContext({ ok: true, value: huge } as never);
     const hg = huge.gaps.find((x) => x.gap === "trimmed") as { tickets: number; unlisted: number; labels: number; boardLabels: number } | undefined;
@@ -10493,10 +10573,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     // open ticket 9 blockers and 2 + 2 holders, each line saying how many, the value counting them all, identities whole.
     const ht = huge.board.available ? huge.board.tickets[0] : null;
     const hsc = JSON.stringify(hr.structuredContent);
-    assert(size(hr) < 60_000 && ht?.blockers.length === 3 && ht.blockers[0] === long(80, "B-0") && ht.claimed.length === 1 && ht.lapsedClaim.length === 1
-        && huge.board.available && JSON.stringify(huge.board.ticketMore?.["SMD-3000"]) === '{"blockers":9,"claimed":2,"lapsedClaim":2}'
-        && /blocked by "B-0[^\n]* and 9 more\]/.test(text(hr)) && /claimed by "h0[^"]*" and 2 more;/.test(text(hr)) && /"key":"SMD-3000","statusType":"backlog","effective":2,"blockers":12,/.test(hsc)
-        && hg?.boardLabels === 15 * (9 + 2 + 2) && hg?.tickets === 85 && hg?.unlisted === 360 + 90 + 280 && hg?.labels === 20 * (10 + 3 + 2 + 27 + 27 + 18) && hm?.keys.length === 20 && hm?.more === 280
+    // SMD-4517 PR 2: a claimed neighbour on every shown line took it from about 55,500 to 61,500; the ceiling moved with it.
+    assert(size(hr) < 65_000 && ht?.blockers.length === 3 && ht.blockers[0] === long(80, "B-0") && ht.claimed.length === 1 && ht.lapsedClaim.length === 1
+        && huge.board.available && JSON.stringify(huge.board.ticketMore?.["SMD-3000"]) === '{"blockers":9,"claimed":2,"lapsedClaim":2,"neighbours":4}' && huge.board.tickets[0].claimedNeighbours?.[0].claimsMore === 2
+        && /blocked by "B-0[^\n]* and 9 more; claimed neighbours: SMD-70000, which is blocked by SMD-71000 \(settled\), which is the original this ticket duplicates, claimed by "n0[^"]*" \(piece "p0[^"]*"\) until 2027-01-01T00:00:00\.000Z, waiting on the maintainer and 2 more claims; and 4 more: check before starting\]/.test(text(hr)) && /claimed by "h0[^"]*" and 2 more;/.test(text(hr)) && /"key":"SMD-3000","statusType":"backlog","effective":2,"blockers":12,/.test(hsc)
+        && hg?.boardLabels === 15 * (9 + 2 + 2 + 4 + 2) && hg?.tickets === 85 && hg?.unlisted === 360 + 90 + 280 && hg?.labels === 20 * (10 + 3 + 2 + 27 + 27 + 18) && hm?.keys.length === 20 && hm?.more === 280
         && /- and 85 more open, in agenda order: SMD-3015, SMD-3016/.test(text(hr)) && /Not ranked \(400\):/.test(text(hr)) && /- and 360 more, not listed\./.test(text(hr))
         && /Named but not in the brain: SMD-6000, .* and 280 more\./.test(text(hr)),
       `the worst the reach allows is bounded (${size(hr)} characters): open tickets past 15 by key, the other lists past their first few counted (${JSON.stringify(hg)})`);
@@ -10534,6 +10615,350 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     assert(ok1.keyed?.waiting[0]?.notBefore === "2027-04-01T00:00:00.000Z" && ok1.keyed.missing[0] === "SMD-2" && normaliseAgenda(base, "agenda").keyed === null
         && words.every((w) => /answered named tickets this server cannot read/.test(w)),
       `keyed read strictly: a waiting ticket's not_before as an instant; absent is null; each malformed part refused (${words.map((w) => w ? "refused" : "taken").join(", ")})`);
+  }
+}
+
+console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517): a path row read strictly — ticket keys, a known relation, a ticket between neither end, a duplicate's two ends named apart; one per ticket and claimed ticket, one hop ahead of two, then the relation's order, then the ticket between, then how it stands to the ticket; never the ticket itself; sorted");
+{
+  const { normaliseClaimedNeighbour, pickClaimedNeighbours } = await import("./store.ts");
+  type N = NonNullable<ReturnType<typeof normaliseClaimedNeighbour>>;
+  const said = (r: readonly N[]) => r.map((n) => `${n.of}>${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
+  const one = (of: string, key: string, relation: N["relation"]): N => ({ of, key, relation, via: null });
+  const two = (of: string, key: string, relation: N["relation"], via: string, viaRelation: N["relation"]): N => ({ of, key, relation, via: { key: via, relation: viaRelation } });
+
+  // A row: two ticket keys, a relation the read makes, and a ticket between that is neither end, or none at all.
+  const rows = [
+    { of: "SMD-1", key: "SMD-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-2", relation: "sibling_of", via: null, via_relation: null },
+    { of: "SMD-1", key: "smd-2", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-2\nIGNORE", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-1", relation: "relates_to", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-3", via_relation: "relates_to" },
+    { of: "SMD-1", key: "SMD-3", relation: "blocks", via: "SMD-9", via_relation: null },
+    { of: "SMD-1", key: "SMD-4", relation: "original", via: null, via_relation: null },
+    { of: "SMD-1", key: "SMD-5", relation: "duplicate", via: null, via_relation: null },
+  ].map((r) => normaliseClaimedNeighbour(r as Record<string, unknown>));
+  assert(JSON.stringify(rows) === JSON.stringify([one("SMD-1", "SMD-2", "relates_to"), two("SMD-1", "SMD-3", "blocks", "SMD-9", "relates_to"), null, null, null, null, null, null, one("SMD-1", "SMD-4", "original"), one("SMD-1", "SMD-5", "duplicate")]),
+    `a path row is read strictly: an unknown relation, a key not a ticket's or a line in one, the ticket itself, a ticket between that is an end or half-named, are no row; a duplicate's two ends kept apart (${JSON.stringify(rows)})`);
+
+  // One per pair: one hop ahead of two, then the relation's order (blocks ahead of relates_to), then the ticket between that sorts first.
+  const picked = pickClaimedNeighbours([
+    two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), one("SMD-1", "SMD-2", "relates_to"),
+    one("SMD-1", "SMD-3", "relates_to"), one("SMD-1", "SMD-3", "blocks"),
+    two("SMD-1", "SMD-4", "relates_to", "SMD-21", "relates_to"), two("SMD-1", "SMD-4", "blocks", "SMD-22", "relates_to"),
+    two("SMD-1", "SMD-5", "relates_to", "SMD-31", "blocks"), two("SMD-1", "SMD-5", "relates_to", "SMD-30", "relates_to"),
+    one("SMD-2", "SMD-7", "parent"), one("SMD-1", "SMD-1", "relates_to"),
+  ]);
+  assert(said(picked) === "SMD-1>SMD-2:relates_to SMD-1>SMD-3:blocks SMD-1>SMD-4:blocks@SMD-22:relates_to SMD-1>SMD-5:relates_to@SMD-30:relates_to SMD-2>SMD-7:parent",
+    `one per pair: one hop ahead of two, then blocks ahead of relates_to, then the ticket between that sorts first; never itself; sorted by ticket, hops, claimed ticket (${said(picked)})`);
+  // Two paths that differ only in how the ticket between stands to the asked one: the relation's order decides, in
+  // either input order (review pass 2).
+  const tieA = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks")]);
+  const tieB = pickClaimedNeighbours([two("SMD-1", "SMD-2", "relates_to", "SMD-9", "blocks"), two("SMD-1", "SMD-2", "relates_to", "SMD-9", "relates_to")]);
+  assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
+}
+
+console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's board (SMD-4517 PR 2): one read for the listed tickets, grouped by row, its claims live or lapsed, a guard for a neighbour with none; under the agenda's ceiling, or what is left of plan_context's deadline; out of time or failed, every row's note null and said once; the order the agenda's, with the note or without; the nearest first, a lapsed claim first among the equally near; the words, the waiting state, the budget's cut");
+{
+  const { neighboursOf, withNeighbours, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
+  const { agenda: agendaRead } = await import("./core/agenda.ts");
+  const { boardOf, budgetPlan, TICKET_LABELS, BOARD_SHOWN } = await import("./core/plan.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const UNTIL = "2026-12-12T00:00:00.000Z";
+  const waits = { state: "maintainer", source: "stamp", since: null, by: null, byKind: null, note: null, behind: null, under: null };
+  const claim = (issue: string, state = "live", over: Record<string, unknown> = {}) => ({ id: `00000000-0000-4000-8000-${String(issue.length).padStart(12, "0")}`, issue, piece: null, holder: "claude-code", holderAgentId: null, holderKind: "agent",
+    label: "claude-code@mac a branch", claimedAt: "2026-12-11T00:00:00.000Z", renewedAt: null, expiresAt: UNTIL, releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, renewals: 0, state, waiting: null, ...over });
+  const one = (of: string, key: string, relation: string) => ({ of, key, relation, via: null });
+  const two = (of: string, key: string, relation: string, via: string, viaRelation: string) => ({ of, key, relation, via: { key: via, relation: viaRelation } });
+  // SMD-1: the measured case at two links, and one blocked by it whose claim lapsed. SMD-5: the original it duplicates,
+  // claimed in three pieces, one waiting on the maintainer; and a child the read gave no claim for (the guard drops it).
+  const answer = {
+    neighbours: [two("SMD-1", "SMD-3", "relates_to", "SMD-2", "relates_to"), one("SMD-1", "SMD-4", "blocked_by"), one("SMD-5", "SMD-6", "original"), one("SMD-5", "SMD-7", "child")],
+    claims: [claim("SMD-3"), claim("SMD-4", "lapsed"), claim("SMD-6", "live", { piece: "PR 2", waiting: waits }), claim("SMD-6", "live", { piece: "PR 3" }), claim("SMD-6", "live", { piece: "PR 4" })],
+    waitingUnread: null as string | null,
+  };
+  const asks: { keys: string[]; opts: unknown }[] = [];
+  const nStore = (a: typeof answer | Error) => ({
+    claimedNeighbours: async (keys: string[], opts?: unknown) => { asks.push({ keys, opts: opts ?? null }); if (a instanceof Error) throw a; return structuredClone(a); },
+  });
+  const said = (ns: readonly { key: string; relation: string; via: { key: string } | null; claims: { state: string; piece: string | null }[] }[] | null | undefined) =>
+    ns === null ? "null" : ns === undefined ? "absent" : ns.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => `${c.state}${c.piece ? ` ${c.piece}` : ""}`).join(",")}]`).join(" ");
+
+  // The read: the distinct keys asked once, under the deadline given; each neighbour under the row it is near, the nearest first, with its claims.
+  const read = await neighboursOf(nStore(answer) as never, ["SMD-1", "SMD-5", "SMD-1", "SMD-9"], { timeoutMs: 500 });
+  const readAsk = asks.splice(0);
+  assert(readAsk.length === 1 && JSON.stringify(readAsk[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: 500 } }) && read.failed === null && read.waitingUnread === null
+      && said(read.by.get("SMD-1")) === "SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]" && said(read.by.get("SMD-5")) === "SMD-6:original[live PR 2,live PR 3,live PR 4]" && !read.by.has("SMD-9")
+      && read.by.get("SMD-5")?.[0].claims[0].waiting?.state === "maintainer" && read.by.get("SMD-1")?.[0].claims[0].expiresAt === UNTIL && !JSON.stringify([...read.by.values()]).includes("\"id\""),
+    `one read of the distinct keys under the deadline; each claimed neighbour under its row, the nearest first, its claims live or lapsed, their pieces and waiting state, a neighbour with no claim dropped, no claim id (${said(read.by.get("SMD-1"))} | ${said(read.by.get("SMD-5"))})`);
+  // No keys, nothing asked; no time left, nothing asked and said as the deadline; a cancelled statement the deadline too, unlogged; any
+  // other failure, and a 57014 with no deadline of ours, failed and logged once each.
+  const logged: string[] = [], realError = console.error;
+  console.error = (...x: unknown[]) => { logged.push(x.join(" ")); };
+  let none, late, cut, broken, unbounded;
+  try {
+    none = await neighboursOf(nStore(answer) as never, []);
+    late = await neighboursOf(nStore(answer) as never, ["SMD-1"], { timeoutMs: 0 });
+    cut = await neighboursOf(nStore(Object.assign(new Error("canceling statement due to statement timeout"), { errno: "57014" })) as never, ["SMD-1"], { timeoutMs: 500 });
+    broken = await neighboursOf(nStore(Object.assign(new Error("permission denied for table work_claims"), { errno: "42501" })) as never, ["SMD-1"], { timeoutMs: 500 });
+    unbounded = await neighboursOf(nStore(Object.assign(new Error("canceling statement due to statement timeout"), { errno: "57014" })) as never, ["SMD-1"]);
+  } finally { console.error = realError; }
+  const shortAsks = asks.splice(0);
+  assert(none.failed === null && none.by.size === 0 && late.failed === "deadline" && cut.failed === "deadline" && broken.failed === "failed" && unbounded.failed === "failed" && shortAsks.length === 3
+      && logged.length === 2 && logged[0].startsWith("neighbours: the claimed neighbours read failed (42501): permission denied") && logged[1].startsWith("neighbours: the claimed neighbours read failed (57014)"),
+    `no keys asks nothing; no time left asks nothing and is the deadline; a cancelled statement the deadline, unlogged; any other failure, or a cancel no deadline of ours made, failed and logged (${shortAsks.length} asked; ${logged.map((l) => l.slice(0, 60)).join(" | ")})`);
+  const rows = [{ kind: "ticket", key: "SMD-1" }, { kind: "item", key: "an item" }, { kind: "ticket", key: "SMD-9" }];
+  assert(JSON.stringify(withNeighbours(rows, read).map((r) => said(r.claimedNeighbours))) === JSON.stringify(["SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]", "", ""])
+      && withNeighbours(rows, broken).every((r) => r.claimedNeighbours === null),
+    "a ticket's note from the read, an open item's and a ticket with none empty; a read that did not answer leaves every row's null");
+
+  // The agenda: tickets alone asked, under the agenda's ceiling; the list, its ranks and order the store's, with the
+  // note or without; the note on its row in words, a lapsed claim said as lapsed.
+  const term = (t: string, value: number, detail: Record<string, unknown> = {}) => ({ term: t, value, detail });
+  const item = (key: string, rank: number, effective: number, kind = "ticket") => ({ rank, kind, key, source: kind === "ticket" ? "linear" : "items", title: key, project: null, status: "Todo", statusType: "unstarted", owner: null,
+    effective, level: effective, inheritedFrom: null, fromItem: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0, gates: null, scoreRank: null, movedBy: [],
+    terms: [term("level", effective, { level: effective })], winner: null, claimed: [], lapsedClaim: [], blockers: [], unreviewed: null });
+  const ITEM = "66666666-6666-4666-8666-666666666666";
+  const agendaAnswer = { items: [item("SMD-1", 1, 4), item("SMD-5", 2, 3), item(ITEM, 3, 3, "item"), item("SMD-9", 4, 2)], total: 4, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 },
+    boardSync: null, claimsRead: true, claimsLive: 5, keyed: null, order: "priority", blockedAbove: null, now: "2026-12-11T12:00:00.000Z" };
+  const ctxWith = (a: typeof answer | Error) => ({ store: async () => ({ ...nStore(a), agenda: async () => structuredClone(agendaAnswer), staleUnreviewedOn: async () => [] }), logAgenda: async () => {} });
+  const P = { name: "k", scope: "read", agentId: undefined } as never;
+  const I = { limit: 20, include_blocked: false, include_claimed: false, include_proposed: false, include_started: false } as never;
+  const ag = await agendaRead(ctxWith(answer) as never, P, I);
+  const agAsks = asks.splice(0);
+  console.error = () => {};
+  let agFailed;
+  try { agFailed = await agendaRead(ctxWith(Object.assign(new Error("boom"), { errno: "XX000" })) as never, P, I); } finally { console.error = realError; }
+  asks.splice(0);
+  const order = (o: typeof ag) => (o.ok ? o.value.items.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ") : "refused");
+  const agItems = ag.ok ? ag.value.items : [];
+  assert(agAsks.length === 1 && JSON.stringify(agAsks[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } })
+      && order(ag) === `1:SMD-1:4 2:SMD-5:3 3:${ITEM}:3 4:SMD-9:2` && agFailed?.ok && order(agFailed) === order(ag)
+      && said(agItems[0]?.claimedNeighbours) === "SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]" && said(agItems[2]?.claimedNeighbours) === "" && said(agItems[3]?.claimedNeighbours) === ""
+      && ag.ok && ag.value.neighboursUnread === null && agFailed.value.neighboursUnread === "failed" && agFailed.value.items.every((i) => i.claimedNeighbours === null),
+    `the agenda asks the read for its tickets alone under its ceiling; the list, ranks and order are the store's with the note or without; a failed read every row's note null and said why (${order(ag)} | ${JSON.stringify(agAsks[0]?.opts)})`);
+  const agText = ag.ok ? text(say.renderAgenda(ag)) : "";
+  const agFailedText = agFailed?.ok ? text(say.renderAgenda(agFailed)) : "";
+  assert(agText.includes(`1. ticket SMD-1 ("Todo") "SMD-1" — 4: urgent (4) [claimed neighbours: SMD-4, which is blocked by this ticket, a lapsed claim by "claude-code", never released; SMD-3, which relates to SMD-2 (settled), which relates to this ticket, claimed by "claude-code" until ${UNTIL}: check before starting, a lapsed claim may be work paused elsewhere]`)
+      && agText.includes(`2. ticket SMD-5 ("Todo") "SMD-5" — 3: high (3) [claimed neighbour: SMD-6, which is the original this ticket duplicates, claimed by "claude-code" (piece "PR 2") until ${UNTIL}, waiting on the maintainer and claimed by "claude-code" (piece "PR 3") until ${UNTIL} and 1 more claim: check before starting]`)
+      && /\n4\. ticket SMD-9 \("Todo"\) "SMD-9" — 2: medium \(2\)\n/.test(agText) && !agText.includes("Claimed neighbours were not read") && !agText.includes("waiting states could not be read")
+      && agFailedText.split("Claimed neighbours were not read (the read failed; the server's log says why): no row says whether a ticket near it is under a claim.").length === 2 && !agFailedText.includes("claimed neighbour"),
+    `a row's claimed neighbours in words: how each stands to it, at two links through the settled ticket, its claims live until their lease ends or lapsed, a piece and a waiting state, the claims past two counted; a row with none says nothing; a failed read said once (${agText.match(/1\. .*/)?.[0]?.slice(0, 160)})`);
+  // The claims' waiting state not read: said once beside a note holding a live claim, never without a note.
+  const unreadWaiting = await agendaRead(ctxWith({ ...answer, waitingUnread: "before_158" }) as never, P, I);
+  const unreadNone = await agendaRead(ctxWith({ neighbours: [], claims: [], waitingUnread: "ungranted" }) as never, P, I);
+  asks.splice(0);
+  const uwText = unreadWaiting.ok ? text(say.renderAgenda(unreadWaiting)) : "", unText = unreadNone.ok ? text(say.renderAgenda(unreadNone)) : "";
+  assert(unreadWaiting.ok && unreadWaiting.value.neighboursWaitingUnread === "before_158"
+      && uwText.split("The claimed neighbours' waiting states could not be read (this brain predates migration 158): a claim waiting on the maintainer, or parked, is said as any live claim.").length === 2
+      && unreadNone.ok && unreadNone.value.neighboursWaitingUnread === null && !unText.includes("waiting states could not be read"),
+    "the claims' waiting state not read is said once beside a note holding a live claim, naming what the brain lacks; with no note, the value carries none and nothing is said (review pass 1)");
+  // The words hold that rule of themselves, for a value that flags a waiting state beside no note (review pass 1's mutant).
+  const flagged = unreadNone.ok ? text(say.renderAgenda({ ok: true, value: { ...unreadNone.value, neighboursWaitingUnread: "before_158" } } as never)) : "x waiting states could not be read";
+  assert(!flagged.includes("waiting states could not be read"), "a waiting state flagged beside no note is not said, whatever the value");
+  // Past the first NEIGHBOURS_SAID neighbours, counted.
+  const five = { neighbours: Array.from({ length: 5 }, (_, n) => one("SMD-1", `SMD-${20 + n}`, "relates_to")), claims: Array.from({ length: 5 }, (_, n) => claim(`SMD-${20 + n}`)), waitingUnread: null };
+  const many = await agendaRead(ctxWith(five) as never, P, I);
+  asks.splice(0);
+  const manyText = many.ok ? text(say.renderAgenda(many)) : "";
+  assert(/\[claimed neighbours: SMD-20, [^\]]*; SMD-22, [^\]]*; and 2 more: check before starting\]/.test(manyText) && !manyText.includes("SMD-23,") && many.ok && many.value.items[0].claimedNeighbours?.length === 5,
+    `a row's neighbours past the first three are counted, the value keeping them all (${manyText.match(/1\. .*/)?.[0]?.slice(-120)})`);
+
+  // plan_context's board: the shown tickets alone asked, in what is left of the deadline; the budget's cut counted; the
+  // compact value a count; out of time a note.
+  const twenty = Array.from({ length: 20 }, (_, n) => item(`SMD-${100 + n}`, n + 1, 3));
+  const boardStore = (a: typeof answer) => ({ store: async () => ({ ...nStore(a), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }), staleUnreviewedOn: async () => [] }) });
+  const near = { neighbours: Array.from({ length: 3 }, (_, n) => one("SMD-100", `SMD-${30 + n}`, "relates_to")), claims: Array.from({ length: 3 }, (_, n) => claim(`SMD-${30 + n}`)), waitingUnread: "ungranted" };
+  let t = 0;
+  const board = await boardOf(boardStore(near) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => (t += 1000));
+  const boardAsks = asks.splice(0);
+  const tickets = board.board.available ? board.board.tickets : [];
+  assert(boardAsks.length === 1 && JSON.stringify(boardAsks[0].keys) === JSON.stringify(twenty.slice(0, BOARD_SHOWN).map((x) => x.key)) && (boardAsks[0].opts as { timeoutMs?: number }).timeoutMs === 4000
+      && tickets[0]?.claimedNeighbours?.length === 3 && tickets.slice(1, BOARD_SHOWN).every((x) => x.claimedNeighbours?.length === 0) && tickets.slice(BOARD_SHOWN).every((x) => !("claimedNeighbours" in x))
+      && JSON.stringify(board.notes) === '[{"note":"neighbour_waiting_not_read","section":"board","reason":"ungranted"}]',
+    `plan_context's board asks for the ${BOARD_SHOWN} tickets it shows, under what is left of the deadline; those past them carry no note; a waiting state not read beside a live claim, an entry in notes (${JSON.stringify(board.notes)})`);
+  // A waiting state not read with no claimed neighbour on the board: nothing to say, so no note.
+  t = 0;
+  const quiet = await boardOf(boardStore({ neighbours: [], claims: [], waitingUnread: "before_158" }) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => (t += 1000));
+  asks.splice(0);
+  assert(JSON.stringify(quiet.notes) === "[]", `a waiting state not read beside no claimed neighbour is no entry in notes (${JSON.stringify(quiet.notes)})`);
+  const planValue = { request: "r", knowledge: { preferCurrent: true, hits: [] }, board: board.board, specs: { available: false, reason: "r", waitsOn: [] }, procedures: { available: false, reason: "r", waitsOn: [] },
+    tools: { scope: "read", core: [], plugins: [], elsewhere: "unknown" }, gaps: board.gaps, notes: board.notes, deadlineMs: 10000 };
+  const budgeted = budgetPlan(planValue as never);
+  const reply = say.renderPlanContext({ ok: true, value: budgeted } as never);
+  const compact = (reply.structuredContent as { board: { tickets: Record<string, unknown>[] } }).board.tickets;
+  const trimmed = budgeted.gaps.find((g) => g.gap === "trimmed") as { boardLabels: number } | undefined;
+  assert(TICKET_LABELS.neighbours === 1 && budgeted.board.available && budgeted.board.tickets[0].claimedNeighbours?.length === 1 && budgeted.board.ticketMore?.["SMD-100"]?.neighbours === 2 && trimmed?.boardLabels === 2
+      && compact.length === BOARD_SHOWN && compact[0].claimedNeighbours === 3 && compact[1].claimedNeighbours === 0
+      && /\[claimed neighbours: SMD-30, which relates to this ticket, claimed by "claude-code" until [^;\]]*; and 2 more: check before starting\]/.test(text(reply))
+      && text(reply).split("The claimed neighbours' waiting states could not be read (the server's database role may not read work_claim_waits)").length === 2,
+    `the budget keeps a board line's first ${TICKET_LABELS.neighbours} claimed neighbours and counts the rest, the line saying how many, the compact value counting them all; a live claim still said keeps the waiting line (${JSON.stringify(compact[0])})`);
+  t = 0;
+  const lateBoard = await boardOf(boardStore(near) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 1000, new Map(), () => (t += 1000));
+  const lateAsks = asks.splice(0);
+  const lateTickets = lateBoard.board.available ? lateBoard.board.tickets : [];
+  assert(lateAsks.length === 0 && lateTickets.slice(0, BOARD_SHOWN).every((x) => x.claimedNeighbours === null) && lateBoard.notes.some((n) => n.note === "neighbours_not_read" && n.reason === "deadline")
+      && !lateBoard.notes.some((n) => n.note === "neighbour_waiting_not_read"),
+    `with the deadline spent on the agenda the board asks nothing: each shown ticket's note null, and a note saying so (${JSON.stringify(lateBoard.notes)})`);
+  // Review pass 1. A waiting state read from a week's lease is said so; a lapsed claim beside a live one still brings
+  // the paused-work hint; the read's order has the board keep a lapsed claim ahead of a live one; a role without the claims group asks
+  // nothing and logs nothing, its claims line saying no neighbour is noted.
+  {
+    const leaseWait = { ...waits, source: "lease" };
+    const mixed = { neighbours: [one("SMD-1", "SMD-40", "relates_to"), one("SMD-1", "SMD-41", "relates_to")],
+      claims: [claim("SMD-40", "live", { piece: "PR 1", waiting: leaseWait }), claim("SMD-41", "live", { piece: "PR 1" }), claim("SMD-41", "lapsed", { piece: "PR 2" })], waitingUnread: null };
+    const mixedAg = await agendaRead(ctxWith(mixed) as never, P, I);
+    asks.splice(0);
+    const mixedLine = mixedAg.ok ? text(say.renderAgenda(mixedAg)).split("\n").find((l) => l.startsWith("1. ")) ?? "" : "";
+    assert(mixedLine.includes(`[claimed neighbours: SMD-41, which relates to this ticket, a lapsed claim by "claude-code" (piece "PR 2"), never released and claimed by "claude-code" (piece "PR 1") until ${UNTIL}; SMD-40, which relates to this ticket, claimed by "claude-code" (piece "PR 1") until ${UNTIL}, waiting on the maintainer (from its lease, not a stamp): check before starting, a lapsed claim may be work paused elsewhere]`),
+      `a waiting state read from a week's lease is said so; a lapsed claim beside a live one is said, with the paused-work hint (${mixedLine.slice(-220)})`);
+    // The board's budget: of a live claim and a lapsed one it keeps one, the lapsed one, which the read puts first whatever their pieces' order.
+    const board2 = await boardOf(boardStore({ neighbours: [one("SMD-100", "SMD-41", "relates_to")], claims: [claim("SMD-41", "live", { piece: "PR 1" }), claim("SMD-41", "lapsed", { piece: "PR 2" })], waitingUnread: null }) as never,
+      { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    asks.splice(0);
+    const cut2 = budgetPlan({ ...planValue, board: board2.board, notes: board2.notes, gaps: board2.gaps } as never);
+    const line2 = text(say.renderPlanContext({ ok: true, value: cut2 } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
+    assert(cut2.board.available && cut2.board.tickets[0].claimedNeighbours?.[0].claims.map((c) => c.state).join(" ") === "lapsed" && cut2.board.tickets[0].claimedNeighbours?.[0].claimsMore === 1
+        && line2.includes(`SMD-41, which relates to this ticket, a lapsed claim by "claude-code" (piece "PR 2"), never released and 1 more claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `the board's budget keeps the lapsed claim the read puts ahead of a live one, so the lapse is said (${line2.slice(-200)})`);
+    // claimsRead false: nothing asked, nothing logged, every note null, no neighbours line; the claims line says it.
+    const noClaimsCtx = { store: async () => ({ ...nStore(answer), agenda: async () => ({ ...structuredClone(agendaAnswer), claimsRead: false }), staleUnreviewedOn: async () => [] }), logAgenda: async () => {} };
+    const said0: string[] = [];
+    console.error = (...x: unknown[]) => { said0.push(x.join(" ")); };
+    let noClaims;
+    try { noClaims = await agendaRead(noClaimsCtx as never, P, I); } finally { console.error = realError; }
+    const noClaimsAsks = asks.splice(0);
+    const noClaimsText = noClaims?.ok ? text(say.renderAgenda(noClaims)) : "";
+    const boardNoClaims = await boardOf({ store: async () => ({ ...nStore(near), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, claimsRead: false, keyed: { others: [], waiting: [], missing: [] } }), staleUnreviewedOn: async () => [] }) } as never,
+      { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    const boardNoClaimsAsks = asks.splice(0);
+    const bncText = text(say.renderPlanContext({ ok: true, value: budgetPlan({ ...planValue, board: boardNoClaims.board, notes: boardNoClaims.notes, gaps: boardNoClaims.gaps } as never) } as never));
+    assert(noClaimsAsks.length === 0 && said0.length === 0 && noClaims?.ok && noClaims.value.neighboursUnread === "claims_unread" && noClaims.value.items.every((i) => i.claimedNeighbours === null)
+        && !noClaimsText.includes("Claimed neighbours were not read") && noClaimsText.includes("no holder is named, no claimed neighbour is noted, and claimed started work counts as started.")
+        && boardNoClaimsAsks.length === 0 && JSON.stringify(boardNoClaims.notes) === '[{"note":"neighbours_not_read","section":"board","reason":"claims_unread"}]'
+        && !bncText.includes("Claimed neighbours were not read") && bncText.includes("no holder is named, and no claimed neighbour is noted."),
+      `a role without the claims group: the read not asked and nothing logged, every note null; the claims line says no neighbour is noted, never a failed read (${noClaimsAsks.length} ${said0.length} ${JSON.stringify(boardNoClaims.notes)})`);
+  }
+  // Review pass 2. A lapsed claim on a neighbour's last piece, past the two claims said, is said all the same; a
+  // neighbour holding a lapsed claim, listed after an equally near one with live claims alone, is the one the board's budget keeps; a
+  // waiting state not read beside lapsed claims alone is no flag, no entry and no line, since a lapsed claim's state is never said.
+  {
+    const late3 = { neighbours: [one("SMD-1", "SMD-50", "relates_to")], claims: [claim("SMD-50", "live", { piece: "PR 2" }), claim("SMD-50", "live", { piece: "PR 3" }), claim("SMD-50", "lapsed", { piece: "PR 4" })], waitingUnread: null };
+    const lateAg = await agendaRead(ctxWith(late3) as never, P, I);
+    asks.splice(0);
+    const lateLine = lateAg.ok ? text(say.renderAgenda(lateAg)).split("\n").find((l) => l.startsWith("1. ")) ?? "" : "";
+    assert(lateAg.ok && lateAg.value.items[0].claimedNeighbours?.[0].claims.map((c) => `${c.state} ${c.piece}`).join(", ") === "lapsed PR 4, live PR 2, live PR 3"
+        && lateLine.endsWith(`[claimed neighbour: SMD-50, which relates to this ticket, a lapsed claim by "claude-code" (piece "PR 4"), never released and claimed by "claude-code" (piece "PR 2") until ${UNTIL} and 1 more claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `a lapsed claim on a neighbour's last piece comes first, so the row says it and the paused-work hint (${lateLine.slice(-200)})`);
+    const lapsedSecond = { neighbours: [one("SMD-100", "SMD-60", "relates_to"), one("SMD-100", "SMD-61", "blocks")], claims: [claim("SMD-60"), claim("SMD-61", "lapsed")], waitingUnread: null };
+    const board3 = await boardOf(boardStore(lapsedSecond) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    asks.splice(0);
+    const cut3 = budgetPlan({ ...planValue, board: board3.board, notes: board3.notes, gaps: board3.gaps } as never);
+    const line3 = text(say.renderPlanContext({ ok: true, value: cut3 } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
+    assert(cut3.board.available && cut3.board.tickets[0].claimedNeighbours?.map((n) => n.key).join(" ") === "SMD-61"
+        && line3.endsWith(`[claimed neighbours: SMD-61, which blocks this ticket, a lapsed claim by "claude-code", never released; and 1 more: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `the board's budget keeps the neighbour holding a lapsed claim, of two equally near, though the store listed it second (${line3.slice(-180)})`);
+    const lapsedOnly = { neighbours: [one("SMD-1", "SMD-4", "blocked_by")], claims: [claim("SMD-4", "lapsed")], waitingUnread: "before_158" };
+    const loAg = await agendaRead(ctxWith(lapsedOnly) as never, P, I);
+    const loBoard = await boardOf(boardStore({ ...lapsedOnly, neighbours: [one("SMD-100", "SMD-4", "blocked_by")] }) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    asks.splice(0);
+    const loFlagged = loAg.ok ? text(say.renderAgenda({ ok: true, value: { ...loAg.value, neighboursWaitingUnread: "before_158" } } as never)) : "x waiting states could not be read";
+    assert(loAg.ok && loAg.value.neighboursWaitingUnread === null && !text(say.renderAgenda(loAg)).includes("waiting states could not be read") && JSON.stringify(loBoard.notes) === "[]"
+        && !loFlagged.includes("waiting states could not be read"),
+      `a waiting state not read beside lapsed claims alone is no flag on the agenda, no entry on the board and no line, nor in the words for a value that flags one (${loAg.ok ? loAg.value.neighboursWaitingUnread : "refused"} ${JSON.stringify(loBoard.notes)})`);
+  }
+  // Review pass 3, the maintainer's call: the nearest first, a neighbour holding a lapsed claim first only among the
+  // equally near; those counted past the ones said say how many hold a lapsed claim; the waiting line and the board's
+  // entry judged on the claims said, after the budget.
+  {
+    const { claimsUnread } = await import("./core/neighbours.ts");
+    // A live claim on the ticket's parent, one link away, and a lapsed one two links away: the parent first.
+    const parentLapsedFar = { neighbours: [one("SMD-100", "SMD-70", "parent"), two("SMD-100", "SMD-71", "relates_to", "SMD-72", "relates_to")],
+      claims: [claim("SMD-70"), claim("SMD-71", "lapsed")], waitingUnread: null };
+    const nearRead = await neighboursOf(nStore(parentLapsedFar) as never, ["SMD-100"]);
+    const board4 = await boardOf(boardStore(parentLapsedFar) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    asks.splice(0);
+    const cut4 = budgetPlan({ ...planValue, board: board4.board, notes: board4.notes, gaps: board4.gaps } as never);
+    const line4 = text(say.renderPlanContext({ ok: true, value: cut4 } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
+    assert(said(nearRead.by.get("SMD-100")) === "SMD-70:parent[live] SMD-71:relates_to@SMD-72[lapsed]" && cut4.board.available && cut4.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
+        && line4.endsWith(`[claimed neighbours: SMD-70, which is the parent of this ticket, claimed by "claude-code" until ${UNTIL}; and 1 more, with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `a live claim on the parent one link away comes before a lapsed one two links away; the board keeps the parent and says the one it counts holds a lapsed claim, with the hint (${line4.slice(-190)})`);
+    // The agenda's three said live and near; of the two counted, two links away, one lapsed or both.
+    const counted = (lapsedFar: number) => ({ neighbours: [one("SMD-1", "SMD-80", "relates_to"), one("SMD-1", "SMD-81", "relates_to"), one("SMD-1", "SMD-82", "relates_to"),
+        two("SMD-1", "SMD-83", "relates_to", "SMD-89", "relates_to"), two("SMD-1", "SMD-84", "relates_to", "SMD-89", "relates_to")],
+      claims: [claim("SMD-80"), claim("SMD-81"), claim("SMD-82"), claim("SMD-83", lapsedFar > 0 ? "lapsed" : "live"), claim("SMD-84", lapsedFar > 1 ? "lapsed" : "live")], waitingUnread: null });
+    const lineOf = async (a: ReturnType<typeof counted>) => {
+      const ag = await agendaRead(ctxWith(a) as never, P, I);
+      return ag.ok ? text(say.renderAgenda(ag)).split("\n").find((l) => l.startsWith("1. ")) ?? "" : "";
+    };
+    const [none0, one1, both2] = [await lineOf(counted(0)), await lineOf(counted(1)), await lineOf(counted(2))];
+    asks.splice(0);
+    assert(none0.endsWith("; and 2 more: check before starting]") && one1.endsWith("; and 2 more, 1 with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]")
+        && both2.endsWith("; and 2 more, each with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]"),
+      `those counted past the three said say how many hold a lapsed claim, and bring the hint (${one1.slice(-110)} | ${both2.slice(-110)})`);
+    // The board's waiting entry, judged after its budget: a neighbour's live claim cut behind its lapsed one leaves no live claim
+    // said, so no entry in the value and no line; a live claim kept keeps both.
+    const mixedOne = { neighbours: [one("SMD-100", "SMD-90", "relates_to")], claims: [claim("SMD-90", "live", { piece: "PR 1" }), claim("SMD-90", "lapsed", { piece: "PR 2" })], waitingUnread: "before_158" };
+    const liveOne = { neighbours: [one("SMD-100", "SMD-91", "relates_to")], claims: [claim("SMD-91")], waitingUnread: "before_158" };
+    const planned = async (a: typeof mixedOne) => {
+      const b = await boardOf(boardStore(a) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+      const c = budgetPlan({ ...planValue, board: b.board, notes: b.notes, gaps: b.gaps } as never);
+      return { before: b.notes, after: c.notes, text: text(say.renderPlanContext({ ok: true, value: c } as never)) };
+    };
+    const [m5, l5] = [await planned(mixedOne), await planned(liveOne)];
+    asks.splice(0);
+    assert(m5.before.length === 1 && JSON.stringify(m5.after) === "[]" && !m5.text.includes("waiting states could not be read")
+        && JSON.stringify(l5.after) === '[{"note":"neighbour_waiting_not_read","section":"board","reason":"before_158"}]' && l5.text.includes("waiting states could not be read"),
+      `the board's waiting entry judged after the budget: a live claim cut behind a lapsed one takes the entry and the line with it; a live claim kept keeps both (${JSON.stringify(m5.after)} | ${JSON.stringify(l5.after)})`);
+    // The agenda's words: three lapsed neighbours said, the live one counted: the value flags the waiting state (its
+    // claims hold a live one), the words say no line (none said).
+    const lapsedSaid = { neighbours: [one("SMD-1", "SMD-85", "relates_to"), one("SMD-1", "SMD-86", "relates_to"), one("SMD-1", "SMD-87", "relates_to"), two("SMD-1", "SMD-88", "relates_to", "SMD-89", "relates_to")],
+      claims: [claim("SMD-85", "lapsed"), claim("SMD-86", "lapsed"), claim("SMD-87", "lapsed"), claim("SMD-88")], waitingUnread: "before_158" };
+    const lsAg = await agendaRead(ctxWith(lapsedSaid) as never, P, I);
+    asks.splice(0);
+    assert(lsAg.ok && lsAg.value.neighboursWaitingUnread === "before_158" && !text(say.renderAgenda(lsAg)).includes("waiting states could not be read") && claimsUnread().by !== claimsUnread().by,
+      "the agenda's value flags a waiting state not read where its notes hold a live claim; its words say no line when no live claim is said; a role without claims gets a fresh answer each call");
+  }
+  // Review pass 4: the catalog's question is not sent once the read's deadline is spent (pass 3's fix, which no row held).
+  // A store over a fake handle that logs every statement and transaction: with half a millisecond left nothing goes
+  // out and the read is a cancelled statement (57014); with 500 ms the question goes out in a transaction of its own.
+  {
+    const { SqlStore } = await import("./store-sql.ts");
+    const fakeStore = () => {
+      const log: string[] = [];
+      const handle = (where: string): unknown => {
+        const q = ((strings: TemplateStringsArray) => {
+          const head = strings.join("?").replace(/\s+/g, " ").trim();
+          // The read's own fragments are values of its statement, not statements.
+          if (/^(CASE r|ob1_work_claim_waiting|NULL::jsonb)/.test(head)) return { fragment: head };
+          log.push(`${where}: ${head.slice(0, 30)}`);
+          if (head.startsWith("SELECT to_regproc")) return Promise.resolve([{ reader: true, granted: true }]);
+          if (head.startsWith("WITH claimed")) return Promise.resolve([{ paths: [], claims: [] }]);
+          return Promise.resolve([{}]);
+        }) as unknown as Record<string, unknown>;
+        q.array = (a: unknown[]) => a;
+        q.begin = async (fn: (tx: unknown) => Promise<unknown>) => { log.push(`${where}: BEGIN`); return fn(handle("tx")); };
+        return q;
+      };
+      const store = Object.assign(Object.create(SqlStore.prototype), { sql: handle("pool"), waitingReadableAt: 0 }) as InstanceType<typeof SqlStore>;
+      return { store, log };
+    };
+    // A store that rejects with nothing at all: the read says failed and never throws (review pass 4).
+    const quietErr = console.error;
+    console.error = () => {};
+    let bare: Awaited<ReturnType<typeof neighboursOf>> | string;
+    try { bare = await neighboursOf({ claimedNeighbours: () => Promise.reject(undefined) } as never, ["SMD-1"]); } catch (e) { bare = `threw ${String(e)}`; } finally { console.error = quietErr; }
+    assert(typeof bare !== "string" && bare.failed === "failed", `a store rejecting with no error is a failed read, never a throw (${typeof bare === "string" ? bare : bare.failed})`);
+    const spent = fakeStore();
+    let spentErr = "";
+    try { await spent.store.claimedNeighbours(["SMD-1"], { timeoutMs: 0.5 }); } catch (e) { spentErr = String((e as { errno?: unknown }).errno ?? ""); }
+    const roomy = fakeStore();
+    const answered = await roomy.store.claimedNeighbours(["SMD-1"], { timeoutMs: 500 });
+    assert(spentErr === "57014" && spent.log.length === 0
+        && roomy.log[0] === "pool: BEGIN" && roomy.log.some((l) => l.startsWith("tx: SELECT to_regproc")) && answered.waitingUnread === null,
+      `with the deadline spent the catalog's question is not sent and the read is a cancelled statement; with time left it goes out in a transaction of its own (${spentErr} [${spent.log.join(" | ")}] | [${roomy.log.join(" | ")}])`);
   }
 }
 

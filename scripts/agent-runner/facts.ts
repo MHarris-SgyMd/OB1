@@ -12,6 +12,7 @@
  */
 
 import { strict, type Gql } from "../../db/linear-api.ts";
+import type { Limits } from "./gates.ts";
 import { CLAIMS_LIMIT, DEFAULT_BRANCH, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type OpenPr, type Ticket, type Worktree } from "./select.ts";
 
 /** Runs a command and answers its exit code and output: dry-run.ts's spawner, or a stub in the self-check. */
@@ -43,6 +44,11 @@ export type Config = {
   mainCheckout: string;
   /** The stable brain's REST core, as the host reaches it (its proxy's /api route); null until it is reachable. */
   restUrl: string | null;
+  /**
+   * The spending limits (SMD-4963): a run's ceilings and the day's caps, the file's optional `limits` over today's
+   * values (gates.ts `parseLimits`). Always whole once read: a key the file leaves out holds its default.
+   */
+  limits: Limits;
 };
 
 /** Linear issues are read this many at a time: a page with its relations and history stays under Linear's query complexity cap. */

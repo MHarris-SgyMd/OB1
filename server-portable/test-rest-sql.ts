@@ -34,6 +34,12 @@ import { INFER_PROMPT, INFER_PROMPT_VERSION } from "./priority-infer.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { checkerOver, subjectHash, tokenSettings } from "./oauth-token.ts";
 
+// SMD-5061: a claim reply whose case the claim rule's reference handles ends with its section's pointer. The reply's
+// words with it taken off; a reply without it, or with another section's, keeps its words and gains a mark, so a test of
+// the words fails.
+const CLAIM_RULES = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
+const unruled = (t: string, section: string) => (t.endsWith(CLAIM_RULES(section)) ? t.slice(0, -CLAIM_RULES(section).length) : `${t} [no pointer to ${section}]`);
+
 const URL_ = process.env.DATABASE_URL;
 if (!URL_) {
   console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-rest-sql.ts");
@@ -88,7 +94,6 @@ process.env.OB1_LLM_BASE_URL = STUB_BASE;
 process.env.OB1_LLM_LOCAL = "1";
 process.env.OPENROUTER_API_KEY = "stub";
 delete process.env.OB1_STORE;
-delete process.env.SUPABASE_URL;
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 process.env.MCP_ACCESS_KEY = "legacy-raw"; // the legacy single key: full write, named MCP_ACCESS_KEY
 delete process.env.OB1_QUERY_LOG; // off: a read through one door must leave nothing the other door's read would see
@@ -168,10 +173,14 @@ const ids: string[] = [];
 // Data each comparison has something to say about: two logged searches, a
 // pending supersession proposal, failed rows in two pools and two stale leases.
 const proposalIds: string[] = [];
+// The writer's agent id, which its captures above registered: the logged searches are its own, since a key that is no
+// operator's lists only the searches logged under its agent id (SMD-5056).
+const writerAgentId = (await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`)[0]?.id as string | undefined;
+assert(writerAgentId !== undefined, "the writer's key has its agent id, for the searches it logged");
 {
   for (const q of ["seeded search one", "seeded search two"]) {
-    await sql`INSERT INTO query_log (kind, tool, query, match_count, threshold, recency_weight, filter, result_ids, result_scores, arm)
-              VALUES ('search', 'search_thoughts', ${q}, 10, 0, 0, '{}'::jsonb, ARRAY[${ids[0]}::uuid], ARRAY[0.9::real], 'hybrid')`;
+    await sql`INSERT INTO query_log (kind, tool, agent_id, query, match_count, threshold, recency_weight, filter, result_ids, result_scores, arm)
+              VALUES ('search', 'search_thoughts', ${writerAgentId ?? null}::uuid, ${q}, 10, 0, 0, '{}'::jsonb, ARRAY[${ids[0]}::uuid], ARRAY[0.9::real], 'hybrid')`;
   }
   proposalIds.push(String((await sql`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[1]}::uuid, 'conflict_undirected', 0.7, 'a seeded reason', 0.9, 'consolidate:stub@p2', NULL) AS pid`)[0].pid));
   // SMD-3249: a second, under another pass, so a page of one has a next page to list.
@@ -207,7 +216,10 @@ const CORE_OP: Record<string, keyof typeof direct> = {
 };
 const directly = async (tool: string, args: Record<string, unknown>): Promise<{ ok: boolean; value?: unknown }> => {
   const input = z.object(SPECS[tool as keyof typeof SPECS].inputSchema as z.ZodRawShape).parse(args);
-  return (direct[CORE_OP[tool]] as unknown as (p: unknown, i: unknown) => Promise<{ ok: boolean; value?: unknown }>)(writer, input);
+  // The REST core resolves the key's agent id; the in-process principal has none, so whose logged searches it reads
+  // (SMD-5056) is given it as the registry gives the door.
+  const principal = tool === "list_logged_searches" ? { ...writer, agentId: writerAgentId } : writer;
+  return (direct[CORE_OP[tool]] as unknown as (p: unknown, i: unknown) => Promise<{ ok: boolean; value?: unknown }>)(principal, input);
 };
 
 console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST answer, text and structuredContent");
@@ -1358,7 +1370,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   try {
     const ingested = await rest("POST", "/v1/claims", { ticket: "SMD-9304" }, KEYS.rival);
     const ingestedMcp = await mcp("claim_work", { ticket: "SMD-9304" }, KEYS.rival);
-    assert(ingested.status === 403 && ingested.body.code === "REFUSED_CLAIM_KEY" && ingestedMcp.isError && /^Refused: rival is an ingested \(importer's\) key, which cannot claim work\.$/.test(ingestedMcp.text),
+    assert(ingested.status === 403 && ingested.body.code === "REFUSED_CLAIM_KEY" && ingestedMcp.isError && /^Refused: rival is an ingested \(importer's\) key, which cannot claim work\.$/.test(unruled(ingestedMcp.text, "REFUSED_CLAIM_KEY")),
       `a key the registry calls ingested: claim_work refused 403 REFUSED_CLAIM_KEY over REST, in words over MCP (${ingested.status} ${ingested.body.code} | ${ingestedMcp.text})`);
   } finally {
     await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'rival'`;
@@ -1407,7 +1419,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
     const lapsedRenew = await rest("POST", `/v1/claims/${lapsedOwnId}/renew`, { token: lapsedOwnToken }, KEYS.writer);
     const [lapsedRow] = await rowsOf(lapsedOwnId);
     assert(unattributed(lapsedClaim, false) && lapsedClaim.body.id === lapsedOwnId && !JSON.stringify(lapsedClaim.body).includes(lapsedOwnToken)
-        && lapsedClaimMcp.isError && /^Refused: claim \S+ was made under this key's agent id, which the agent registry cannot give this server until an operator acts.*The token given is this claim's: keep it\. It had lapsed at \S+, and stays lapsed until a renewal lands, so a claim on exactly its work can take it over meanwhile: list the ticket's claims with list_claims and include_ended: .* so stop, and tell the user; with none, carry on\. Either way, tell the user: it can't be renewed until an operator acts\.$/.test(lapsedClaimMcp.text) && !lapsedClaimMcp.text.includes(lapsedOwnToken)
+        && lapsedClaimMcp.isError && /^Refused: claim \S+ was made under this key's agent id, which the agent registry cannot give this server until an operator acts.*The token given is this claim's: keep it\. It had lapsed at \S+, and stays lapsed until a renewal lands, so a claim on exactly its work can take it over meanwhile: list the ticket's claims with list_claims and include_ended: .* so stop, and tell the user; with none, carry on\. Either way, tell the user: it can't be renewed until an operator acts\.$/.test(unruled(lapsedClaimMcp.text, "CLAIM_UNATTRIBUTED")) && !lapsedClaimMcp.text.includes(lapsedOwnToken)
         && lapsedClaim.body.lapsedAt === lapsedLeaseEnd && lapsedClaimMcp.sc.lapsedAt === lapsedLeaseEnd
         && unattributed(lapsedRenew, false) && lapsedRenew.body.id === lapsedClaim.body.id && lapsedRenew.body.cause === lapsedClaim.body.cause && lapsedRenew.body.lapsedAt === lapsedClaim.body.lapsedAt
         && lapsedRow?.released_at === null && lapsedRow.release_reason === null && await claimsOn("pr 1") === 1,
@@ -1436,7 +1448,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
     const away = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token }, KEYS.writer);
     const awayMcp = await mcp("renew_claim", { id: String(mine?.id), token });
     assert(away.status === 503 && away.body.code === "CLAIM_UNATTRIBUTED" && away.body.cause === "registry_away" && away.body.retryable === true && away.headers.get("retry-after") !== null
-        && awayMcp.isError && /did not give just now; retry shortly\. The token given is this claim's: keep it\.$/.test(awayMcp.text),
+        && awayMcp.isError && /did not give just now; retry shortly\. The token given is this claim's: keep it\.$/.test(unruled(awayMcp.text, "CLAIM_UNATTRIBUTED")),
       `the registry unreachable: the holder's own renew answers 503 CLAIM_UNATTRIBUTED registry_away, retryable, with Retry-After, "retry shortly" over MCP (${away.status} ${away.body.cause} ${away.body.retryable} ${away.headers.get("retry-after")} | ${awayMcp.text.slice(0, 80)})`);
     const lapsedAway = await rest("POST", "/v1/claims", { ticket: "SMD-9318", piece: "PR 1", token: lapsedOwnToken }, KEYS.writer);
     const lapsedAwayMcp = await mcp("claim_work", { ticket: "SMD-9318", piece: "PR 1", token: lapsedOwnToken });
@@ -1444,7 +1456,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
     const [awayRow] = await rowsOf(lapsedOwnId);
     assert(lapsedAway.status === 503 && lapsedAway.body.code === "CLAIM_UNATTRIBUTED" && lapsedAway.body.cause === "registry_away" && lapsedAway.body.retryable === true && lapsedAway.body.forced === false
         && lapsedAway.body.id === lapsedOwnId && lapsedAway.headers.get("retry-after") !== null
-        && lapsedAwayMcp.isError && /did not give just now; retry shortly\. The token given is this claim's: keep it\. It had lapsed at \S+, and stays lapsed until a renewal lands/.test(lapsedAwayMcp.text) && /with none, carry on\.$/.test(lapsedAwayMcp.text) && lapsedAwayMcp.sc.lapsedAt === lapsedLeaseEnd
+        && lapsedAwayMcp.isError && /did not give just now; retry shortly\. The token given is this claim's: keep it\. It had lapsed at \S+, and stays lapsed until a renewal lands/.test(lapsedAwayMcp.text) && /with none, carry on\.$/.test(unruled(lapsedAwayMcp.text, "CLAIM_UNATTRIBUTED")) && lapsedAwayMcp.sc.lapsedAt === lapsedLeaseEnd
         && lapsedAway.body.lapsedAt === lapsedLeaseEnd && lapsedAwayRenew.status === 503 && lapsedAwayRenew.body.cause === "registry_away" && lapsedAwayRenew.body.id === lapsedOwnId && lapsedAwayRenew.body.lapsedAt === lapsedAway.body.lapsedAt
         && awayRow?.released_at === null && await claimsOn("pr 1") === 1,
       `SMD-3705: the registry unreachable, the same claim_work answers 503 CLAIM_UNATTRIBUTED registry_away with Retry-After, as renew_claim does, its lapse check ending "carry on" with no operator's "either way"; still no takeover (${lapsedAway.status} ${lapsedAway.body.cause} ${lapsedAway.headers.get("retry-after")} | ${lapsedAwayRenew.status} ${lapsedAwayRenew.body.cause} | ${lapsedAwayMcp.text.slice(0, 80)})`);
@@ -1485,8 +1497,8 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   const overtakenMcp = await mcp("renew_claim", { id: shortId, token: shortToken });
   const lateRelease = await mcp("release_claim", { id: shortId, token: shortToken, reason: "merged" });
   assert(taker.status === 200 && overtaken.status === 409 && overtaken.body.code === "CLAIM_RELEASED" && overtaken.body.takenOver === true
-      && /lapsed and was taken over by rival at .*: stop work on it; list_claims shows the claim that holds the work now\.$/.test(overtakenMcp.text)
-      && !lateRelease.isError && /had already ended at .*: it lapsed and was taken over by rival\.$/.test(lateRelease.text),
+      && /lapsed and was taken over by rival at .*: stop work on it; list_claims shows the claim that holds the work now\.$/.test(unruled(overtakenMcp.text, "CLAIM_RELEASED"))
+      && !lateRelease.isError && /had already ended at .*: it lapsed and was taken over by rival\.$/.test(unruled(lateRelease.text, "already_released")),
     `a lapsed claim taken over: the old holder's renew answers CLAIM_RELEASED takenOver, "stop work on it", and its release says who took it (${overtaken.status} ${overtaken.body.takenOver} | ${overtakenMcp.text.slice(0, 90)} | ${lateRelease.text.slice(-60)})`);
   // claim_work with that token says the same, and makes no new claim (review pass 3: 115 made one without a word).
   const writersBefore = await sql`SELECT count(*)::int AS n FROM work_claims WHERE issue = 'SMD-9308' AND holder_name = 'writer'`;
@@ -1519,7 +1531,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   const busyLapse = busyMcp.sc.lapsed as { claimedSince?: { id: string; holder: string; state: string; ownKey: boolean }[] } | undefined;
   assert(meanwhile.status === 200 && otherPiece.status === 200 && !busyMcp.isError && busyLapse?.claimedSince?.length === 1 && busyLapse.claimedSince[0].id === meanwhileId && busyLapse.claimedSince[0].holder === "rival"
       && busyLapse.claimedSince[0].state === "released" && busyLapse.claimedSince[0].ownKey === false
-      && /^Renewed your claim on SMD-9309 PR 1 until \S+ \(claim [0-9a-f-]{36}\)\. It had lapsed at \S+, and since then another claim was made or renewed on its work: SMD-9309 by rival, claimed at \S+ \(released, claim [0-9a-f-]{36}\)\. Another agent may have built part of the work: stop, and tell the user before carrying on\.$/.test(busyMcp.text)
+      && /^Renewed your claim on SMD-9309 PR 1 until \S+ \(claim [0-9a-f-]{36}\)\. It had lapsed at \S+, and since then another claim was made or renewed on its work: SMD-9309 by rival, claimed at \S+ \(released, claim [0-9a-f-]{36}\)\. Another agent may have built part of the work: stop, and tell the user before carrying on\.$/.test(unruled(busyMcp.text, "A lapse and its revival"))
       && !busyMcp.text.includes(lapsesToken) && !JSON.stringify(busyMcp.sc).includes("wrong ticket"),
     `a lapsed claim renewed after another key claimed its work meanwhile names that claim — its holder, time and state, not its reason or label — and says stop; a claim on another piece is no overlap (${busyMcp.text.slice(-170)})`);
   // claim_work with the token renews too, and says the same.
@@ -1549,7 +1561,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   await rest("POST", `/v1/claims/${lapsesId}/release`, { token: lapsesToken, reason: "done" }, KEYS.writer);
   // A plain release's refusal asks the user before claiming again (SMD-3654: it said "claim it again").
   const releasedRenew = await mcp("renew_claim", { id: lapsesId, token: lapsesToken });
-  assert(releasedRenew.isError && /was released by writer at \S+ \("done"\); if the work is still yours to do, ask the user before claiming it again: a release may be an operator's, made on purpose\.$/.test(releasedRenew.text),
+  assert(releasedRenew.isError && /was released by writer at \S+ \("done"\); if the work is still yours to do, ask the user before claiming it again: a release may be an operator's, made on purpose\.$/.test(unruled(releasedRenew.text, "CLAIM_RELEASED")),
     `a renewal of a released claim says to ask the user before claiming it again (${releasedRenew.text.slice(-120)})`);
   const releasedClaim = await rest("POST", "/v1/claims", { ticket: "SMD-9309", piece: "PR 1", token: lapsesToken }, KEYS.writer);
   const releasedClaimMcp = await mcp("claim_work", { ticket: "SMD-9309", piece: "PR 1", token: lapsesToken });
@@ -1571,7 +1583,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   const pieceInTicket = await mcp("claim_work", { ticket: "SMD-9307 PR 4" });
   const cut = await rest("GET", "/v1/claims?limit=1");
   const whole = await rest("GET", "/v1/claims?limit=100");
-  assert(idForToken.isError && /that is a claim id; the token is the wc_ value claim_work returned$/.test(idForToken.text) && pieceInTicket.isError && /pass the ticket's key as `ticket` and the rest \(e\.g\. `PR 4`\) as `piece`$/.test(pieceInTicket.text)
+  assert(idForToken.isError && /that is a claim id; the token is the wc_ value claim_work returned$/.test(unruled(idForToken.text, "REFUSED_CLAIM_INPUT")) && pieceInTicket.isError && /pass the ticket's key as `ticket` and the rest \(e\.g\. `PR 4`\) as `piece`$/.test(unruled(pieceInTicket.text, "REFUSED_CLAIM_INPUT"))
       && cut.body.truncated === true && (cut.body.claims as unknown[]).length === 1 && whole.body.truncated === false && (whole.body.claims as unknown[]).length > 1,
     `a claim id for the token and a piece in the ticket are refused with a hint; list_claims' truncated true when the limit cut it, false when not (${idForToken.text.slice(-60)} | ${pieceInTicket.text.slice(-60)} | ${cut.body.truncated} ${whole.body.truncated})`);
   // The writer releases its own over MCP with its token; again from anyone: already_released.
@@ -1841,7 +1853,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   const onOpen = await mcp("claim_work", { ticket: "SMD-9501" });
   const doneId = String((onDone.sc.claim as Claim | undefined)?.id), doneToken = String(onDone.sc.token ?? "");
   assert(!onDone.isError && JSON.stringify(onDone.sc.ticketClosed) === JSON.stringify({ status: "Done", statusType: "completed" })
-      && /SMD-9500 is closed \(Done\): board-sync releases every claim on a closed ticket at its next pass, this one included\. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own\.$/.test(onDone.text)
+      && /SMD-9500 is closed \(Done\): board-sync releases every claim on a closed ticket at its next pass, this one included\. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own\.$/.test(unruled(onDone.text, "ticketClosed"))
       && onDoneRest.status === 200 && JSON.stringify(onDoneRest.body.ticketClosed) === JSON.stringify({ status: "Done", statusType: "completed" })
       && !onOpen.isError && onOpen.sc.ticketClosed === undefined && !/is closed/.test(onOpen.text),
     `a claim on a Done ticket says board-sync will release it, in the text and as ticketClosed through both doors; one on an open ticket says nothing (${onDone.text.slice(-120)})`);
@@ -1856,7 +1868,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   const released = await mcp("release_claim", { id: doneId, token: doneToken, reason: "merged" });
   const reason = "SMD-9500 closed: Done (completed); test-rest-sql";
   assert(renewed.isError && renewed.sc.code === "CLAIM_RELEASED" && renewed.sc.ticketClosed === true
-      && renewed.text === `Refused: claim ${doneId} was released by board-sync at ${String(renewed.sc.releasedAt)} (${JSON.stringify(reason)}): its ticket is closed. If your work under it merged, the release is done: delete the token file and any marker beside it. If not, the ticket closed under you: stop and tell the user, who reopens it or files the rest as a ticket of its own.`
+      && unruled(renewed.text, "CLAIM_RELEASED") === `Refused: claim ${doneId} was released by board-sync at ${String(renewed.sc.releasedAt)} (${JSON.stringify(reason)}): its ticket is closed. If your work under it merged, the release is done: delete the token file and any marker beside it. If not, the ticket closed under you: stop and tell the user, who reopens it or files the rest as a ticket of its own.`
       && renewedRest.status === 409 && renewedRest.body.ticketClosed === true
       && reclaimed.isError && reclaimed.sc.code === "CLAIM_RELEASED" && reclaimed.sc.ticketClosed === true && /its ticket is closed\. If your work under it merged, the release is done/.test(reclaimed.text),
     `once board-sync's release ends it, a renewal through either door, and claim_work with its token, say the ticket closed — done if the work merged, else tell the user — not to ask about claiming again (${renewed.text.slice(0, 160)})`);
@@ -1868,7 +1880,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   const openId = String((onOpen.sc.claim as Claim | undefined)?.id);
   await mcp("release_claim", { id: openId, token: onOpen.sc.token, reason: "dropped" });
   const twice = await mcp("release_claim", { id: openId, token: onOpen.sc.token });
-  assert(!twice.isError && /had already ended at \S+: released by writer \("dropped"\)\.$/.test(twice.text) && !/closed/.test(twice.text),
+  assert(!twice.isError && /had already ended at \S+: released by writer \("dropped"\)\.$/.test(unruled(twice.text, "already_released")) && !/closed/.test(twice.text),
     `a claim its holder released, released again: by whom and why, nothing of a closed ticket (${twice.text.slice(-80)})`);
 
   // A key's own row relabelled the board's by a patch: refused too, the row unmoved (review pass 2).
@@ -2736,6 +2748,83 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
     `a long note's text is cut to its head (${cutHit?.content.length} of ${longText.length}), the trimmed gap counts it, the MCP text says how to read the whole, and fetch returns it all (${JSON.stringify(trimmed)})`);
 }
 
+console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the ticket's measured case — a ticket related to a Done one, which a claimed ticket also relates to — names that claim and the link through the Done one on the agenda's row and plan_context's board line, over REST and MCP; a ticket with none carries none; a released claim gives none; a lapsed one is said as lapsed; the agenda's order the same with the note and without");
+{
+  const PN = "Agenda rest [17c]";
+  const ticket = async (issue: string, st: string, links: [string, string][] = []) => {
+    const content = `${issue} — [17c] ${issue}`;
+    const [{ id }] = await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: st, status_type: st, project: PN })}::text)::jsonb) RETURNING id`;
+    await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+    if (links.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
+  };
+  // The measured case (SMD-4515, SMD-4468, SMD-4495): A relates to B, Done; C, claimed, relates to B too.
+  await ticket("SMD-99581", "backlog", [["relates_to", "SMD-99582"]]);
+  await ticket("SMD-99582", "completed");
+  await ticket("SMD-99583", "started", [["relates_to", "SMD-99582"]]);
+  // No neighbour at all; a neighbour whose claim was released; one whose claim lapsed, never released.
+  await ticket("SMD-99584", "backlog");
+  await ticket("SMD-99585", "backlog", [["relates_to", "SMD-99586"]]);
+  await ticket("SMD-99586", "started");
+  await ticket("SMD-99587", "backlog", [["blocks", "SMD-99588"]]);
+  await ticket("SMD-99588", "started");
+  const levels = [await rest("POST", "/v1/priorities/ticket/SMD-99581", { level: 3 }), await rest("POST", "/v1/priorities/ticket/SMD-99587", { level: 2 })];
+  const claimOn = (t: string, piece?: string) => rest("POST", "/v1/claims", { ticket: t, ...(piece ? { piece } : {}), label: "test-rest-sql [17c]", lease_seconds: 3600 });
+  const idOf = (c: Answer) => String((c.body as { claim?: { id: string } }).claim?.id);
+  const tokenOf = (c: Answer) => (c.body as { token?: string }).token;
+  // Every claim the section makes, kept as it is made and released in `finally` whatever fails first (review passes 1
+  // and 2); a release of one already released is refused, and harmless.
+  const made: Answer[] = [];
+  const claimed = async (t: string, piece?: string) => { const c = await claimOn(t, piece); made.push(c); return c; };
+  try {
+    const held = await claimed("SMD-99583", "PR 2");
+    const gone = await claimed("SMD-99586");
+    const lapsing = await claimed("SMD-99588");
+    const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17c] released" });
+    await sql`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${idOf(lapsing)}::uuid`;
+    const q = `/v1/agenda?project=${encodeURIComponent(PN)}`;
+    const [r, m] = [await rest("GET", q), await mcp("agenda", { project: PN })];
+    type Claim = { holder: string; piece: string | null; state: string; expiresAt: string };
+    type Near = { key: string; relation: string; via: { key: string; relation: string } | null; claims: Claim[] };
+    type Row = { key: string; rank: number; effective: number; claimedNeighbours?: Near[] | null };
+    const items = (r.body.items ?? []) as Row[];
+    const row = (k: string) => items.find((i) => i.key === k);
+    const a = row("SMD-99581")?.claimedNeighbours?.[0];
+    assert(levels.every((l) => l.status === 200) && held.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.neighboursUnread === null
+        && row("SMD-99581")?.claimedNeighbours?.length === 1 && a?.key === "SMD-99583" && a.relation === "relates_to" && same(a.via, { key: "SMD-99582", relation: "relates_to" })
+        && a.claims.length === 1 && a.claims[0].holder === "writer" && a.claims[0].piece === "PR 2" && a.claims[0].state === "live"
+        && same(row("SMD-99584")?.claimedNeighbours, []) && same(row("SMD-99585")?.claimedNeighbours, [])
+        && row("SMD-99587")?.claimedNeighbours?.[0]?.key === "SMD-99588" && row("SMD-99587")?.claimedNeighbours?.[0]?.relation === "blocked_by" && row("SMD-99587")?.claimedNeighbours?.[0]?.claims[0]?.state === "lapsed"
+        && !JSON.stringify(r.body).includes("wc_") && !m.isError && same({ ...m.sc, now: null }, { ...r.body, now: null }),
+      `REST and MCP give one agenda: the measured case names C's claim through the Done B; a ticket with no neighbour, and one whose neighbour's claim was released, carry none; a lapsed claim, never released, is said as lapsed; no token (${items.map((i) => `${i.key}:${(i.claimedNeighbours ?? []).map((n) => n.key)}`).join(" ")})`);
+    assert(m.text.includes(`ticket SMD-99581 ("backlog") "SMD-99581 — [17c] SMD-99581" — 3: high (3) [claimed neighbour: SMD-99583, which relates to SMD-99582 (settled), which relates to this ticket, claimed by "writer" (piece "PR 2") until `)
+        && /ticket SMD-99587 \("backlog"\) [^\n]*\[claimed neighbour: SMD-99588, which is blocked by this ticket, a lapsed claim by "writer", never released: check before starting, a lapsed claim may be work paused elsewhere\]/.test(m.text)
+        && !/ticket SMD-9958[45] [^\n]*claimed neighbour/.test(m.text),
+      `the MCP text names the claim and the link on the row, a lapsed claim as lapsed, and no note where there is none (${m.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 200)})`);
+    // The order with the note and without: the same rows, ranks and scores once C's claim is released.
+    const withOrder = items.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ");
+    const heldRelease = await rest("POST", `/v1/claims/${idOf(held)}/release`, { token: tokenOf(held), reason: "test-rest-sql [17c] the note's order" });
+    const without = await rest("GET", q);
+    const withoutItems = (without.body.items ?? []) as Row[];
+    assert(heldRelease.status === 200 && without.status === 200 && withoutItems.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ") === withOrder
+        && same(withoutItems.find((i) => i.key === "SMD-99581")?.claimedNeighbours, []),
+      `the agenda's order is the same with the note and without: releasing C's claim drops the note and moves no row (${withOrder})`);
+    // plan_context's board line for the same ticket: claim it again, name A in a thought, and ask.
+    const again = await claimed("SMD-99583", "PR 2");
+    const note = await rest("POST", "/v1/thoughts", { content: '[17c] "quill neighbour gamma" starts SMD-99581' });
+    const request = 'how do I build "quill neighbour gamma"';
+    const [pr, pm] = [await rest("POST", "/v1/plan-context", { request }), await mcp("plan_context", { request })];
+    const board = pr.body.board as { available: boolean; tickets: Row[] } | undefined;
+    const pa = board?.tickets.find((t) => t.key === "SMD-99581");
+    const out = rendered((v) => say.renderPlanContext(ok(v)), pr.body);
+    assert(again.status === 200 && note.status === 201 && pr.status === 200 && board?.available === true && pa?.claimedNeighbours?.[0]?.key === "SMD-99583" && pa.claimedNeighbours[0].via?.key === "SMD-99582"
+        && !pm.isError && out.content[0].text === pm.text && pm.text.includes(`[claimed neighbour: SMD-99583, which relates to SMD-99582 (settled), which relates to this ticket, claimed by "writer" (piece "PR 2") until `)
+        && (pm.sc as { board?: { tickets?: { key: string; claimedNeighbours?: number }[] } }).board?.tickets?.find((t) => t.key === "SMD-99581")?.claimedNeighbours === 1,
+      `plan_context's board line names the same claim and link over REST and MCP, its compact value a count (${pm.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 160)})`);
+  } finally {
+    for (const c of made) if (c.status === 200) await rest("POST", `/v1/claims/${idOf(c)}/release`, { token: tokenOf(c), reason: "test-rest-sql [17c] done" });
+  }
+}
+
 console.log("\n[18] Judged relations through both doors (SMD-2726; SMD-3306 PR 7a-2b): a thought's standing judged relations from both sides, strongest first — related, evolves, duplicate and distinct, each word as it reads from its side, the confidence, a relation edited since judged marked stale, the other thought superseded — paged by its cursor and filtered by word; a work thread's edge and a closed relation never shown; the labels on search_thoughts, search_thoughts_keyword, list_thoughts and fetch (none on search), the first five on a page and the rest counted, twenty on a fetch; no title in MCP's value; null when they cannot be read; each refusal by its rule");
 {
   const caseIds: string[] = [];
@@ -3553,7 +3642,7 @@ console.log("\n[22] The per-holder claim cap through both doors (SMD-3606, migra
         && first.status === 200 && first.body.outcome === "claimed"
         && second.status === 409 && second.body.code === "CLAIM_LIMIT" && second.body.cap === 1 && second.body.held === 1 && !("token" in second.body) && !JSON.stringify(second.body).includes(firstToken)
         && secondMcp.isError && secondMcp.sc.code === "CLAIM_LIMIT" && secondMcp.sc.cap === 1 && secondMcp.sc.held === 1
-        && /^Refused: you hold 1 live claim, at the cap of 1, so SMD-9352 is not claimed\. Release one you have finished \(list_claims shows yours\), or ask an operator to raise the cap with set_work_claim_cap\.$/.test(secondMcp.text)
+        && /^Refused: you hold 1 live claim, at the cap of 1, so SMD-9352 is not claimed\. Release one you have finished \(list_claims shows yours\), or ask an operator to raise the cap with set_work_claim_cap\.$/.test(unruled(secondMcp.text, "CLAIM_LIMIT"))
         && renew.status === 200 && (renew.body.claim as Claim)?.id === (first.body.claim as Claim)?.id && !("token" in renew.body),
       `the cap of 1: the holder's first claim taken, its second refused 409 CLAIM_LIMIT (cap 1, held 1, no token) over REST and in words over MCP, its own renewal taken (${first.status} ${second.status}/${second.body.code} ${secondMcp.sc.code} renew ${renew.status})`);
   } finally {
@@ -4262,7 +4351,7 @@ console.log("\n[30] set_claim_waiting through both doors (SMD-4596 PR 2, migrati
         && ![stolen, noToken, behindWork, behindSelf, noId, noClaim, parkByAgent].some((r) => JSON.stringify(r.body).includes(token)) && !parkByAgentMcp.text.includes(token),
       `the refusals: another key with the token 403 CLAIM_NOT_YOURS; a holder's state with no token, something to wait behind on a work stamp and its own work 400 REFUSED_CLAIM_INPUT; a state or note the schema refuses 400; no such claim 404; a read or capture key 403; an agent key's park 403 REFUSED_NOT_OPERATOR; no token in any (${[stolen, noToken, behindWork, behindSelf, badState, longNote, noId, noClaim, byReader, byHook, parkByAgent].map((r) => r.status).join(" ")})`);
     const refusedMcp = await mcp("set_claim_waiting", { id, state: "work", token, behind_piece: "PR 1" }, KEYS.rival);
-    assert(refusedMcp.isError && refusedMcp.sc.code === "REFUSED_CLAIM_INPUT" && refusedMcp.text === "Refused: only a claim waiting on the maintainer waits behind other work; the state given is work",
+    assert(refusedMcp.isError && refusedMcp.sc.code === "REFUSED_CLAIM_INPUT" && unruled(refusedMcp.text, "REFUSED_CLAIM_INPUT") === "Refused: only a claim waiting on the maintainer waits behind other work; the state given is work",
       `a raise of 158's keeps the database's words over MCP (${refusedMcp.text})`);
 
     // The operator parks, with no token; the park stands over the holder's next stamp, which is kept beneath; a lift shows it again.
@@ -4295,7 +4384,7 @@ console.log("\n[30] set_claim_waiting through both doors (SMD-4596 PR 2, migrati
     const ended = await rest("POST", waitingUrl, { state: "maintainer", token }, KEYS.rival);
     const endedMcp = await mcp("set_claim_waiting", { id, state: "parked" });
     assert(released.status === 200 && ended.status === 409 && ended.body.code === "CLAIM_RELEASED" && endedMcp.isError && endedMcp.sc.code === "CLAIM_RELEASED"
-        && new RegExp(`^Refused: claim ${id} ended at \\S+, by rival; an ended claim takes no stamp\\.$`).test(endedMcp.text),
+        && new RegExp(`^Refused: claim ${id} ended at \\S+, by rival; an ended claim takes no stamp\\.$`).test(unruled(endedMcp.text, "CLAIM_RELEASED")),
       `an ended claim takes no stamp, the holder's or an operator's: 409 CLAIM_RELEASED (${ended.status} | ${endedMcp.text})`);
   } finally {
     await sql`UPDATE work_claims SET released_at = now(), released_by = 'test-rest-sql', release_reason = '[30]' WHERE issue = 'SMD-9601' AND released_at IS NULL`;

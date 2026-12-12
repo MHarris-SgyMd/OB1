@@ -542,8 +542,13 @@ export const TEXT_PAGE = 1000;
  * `truncated` is whether more searches matched the window than were returned —
  * a log-sourced replay is bounded (two search calls per row), so the whole log
  * is never streamed; a window is the unit.
+ *
+ * `keys` says whose searches the page holds (SMD-5056): `every` key's for a key
+ * the registry classifies `operator`, by its agent id, or only the caller's
+ * `own` (the rows logged under its agent id) for any other. A brain before
+ * SMD-5056 sends no `keys`, and its page holds every key's.
  */
-export type LoggedSearchPage = { searches: LoggedSearchRow[]; truncated: boolean };
+export type LoggedSearchPage = { searches: LoggedSearchRow[]; truncated: boolean; keys: "every" | "own" };
 
 /**
  * One background-work pool's state (SMD-2131) — the counts the workers compute over
@@ -992,6 +997,87 @@ export function normaliseThreadMember(r: Record<string, unknown>): ThreadMember 
 export function normaliseThreadLink(r: Record<string, unknown>): ThreadLink | null {
   const relation = (THREAD_LINK_RELATIONS as readonly unknown[]).includes(r.relation) ? r.relation as ThreadLinkRelation : null;
   return relation === null || typeof r.other !== "string" ? null : { key: `ticket:${r.other}`, relation, total: Number(r.total) };
+}
+
+/**
+ * How a linked ticket stands to another (SMD-4517): a thread link's relations, and a duplicate link's two ends — the
+ * `duplicate` (the ticket marked a duplicate) and the `original` it duplicates.
+ */
+export type NeighbourRelation = ThreadLinkRelation | "duplicate" | "original";
+export const NEIGHBOUR_RELATIONS = [...THREAD_LINK_RELATIONS, "duplicate", "original"] as const satisfies readonly NeighbourRelation[];
+/** The relations a two-hop path is made of, at each hop (SMD-4517, the maintainer's call): relates_to and blocks, either way. */
+export const NEIGHBOUR_TWO_HOP = ["relates_to", "blocks", "blocked_by"] as const satisfies readonly NeighbourRelation[];
+/**
+ * The most Linear keys a settled ticket may link to and still join two others (SMD-4517, the maintainer's call,
+ * 2026-12-11): every key its followed links name, either way, whether or not the board holds a ticket for it. On the
+ * canary's board that day, two hops through any settled ticket noted 55 of the agenda's top 100, every extra one
+ * through a hub (a Done epic of 65 or 91 links); at 20, 23, the measured case (a middle of 14) among them.
+ */
+export const NEIGHBOUR_HUB_LINKS = 20;
+/** A Linear ticket's key, as board-sync writes one. */
+export const TICKET_KEY_RE = /^[A-Z][A-Z0-9]*-[0-9]+$/;
+/**
+ * A claimed ticket near one asked (SMD-4517): `key` holds an unreleased claim. At one hop `key` stands to `of` as
+ * `relation` says, and `via` is null. At two, `via` is the settled ticket between: `via.relation` is how it stands to
+ * `of`, `relation` how `key` stands to it.
+ */
+export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRelation; via: { key: string; relation: NeighbourRelation } | null };
+/**
+ * claimedNeighbours' answer: the claimed tickets near the ones asked, the unreleased claims they hold, and why 158's
+ * waiting state is absent from those claims when it could not be read (null when it was), as ClaimPage says.
+ */
+export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null };
+/**
+ * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
+ * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.
+ */
+export type NeighbourClaim = { holder: string; piece: string | null; label: string | null; state: "live" | "lapsed"; expiresAt: string; waiting: ClaimWaiting | null };
+/**
+ * A claimed ticket near an agenda row (SMD-4517 PR 2), as claimedNeighbours finds it: `key` stands to the row's ticket
+ * as `relation` says at one hop; at two, `via` is the settled ticket between, `relation` how `key` stands to it and
+ * `via.relation` how it stands to the row's ticket. `claims`, the unreleased claims `key` holds.
+ */
+export type AgendaNeighbour = {
+  key: string; relation: NeighbourRelation; via: { key: string; relation: NeighbourRelation } | null; claims: NeighbourClaim[];
+  /** How many of its claims a reply's budget left out (plan_context's board), present only then. */
+  claimsMore?: number;
+};
+
+/** A path row of claimedNeighbours' read → ClaimedNeighbour, or null for a key or a relation the read does not make. */
+export function normaliseClaimedNeighbour(r: Record<string, unknown>): ClaimedNeighbour | null {
+  const rel = (v: unknown) => ((NEIGHBOUR_RELATIONS as readonly unknown[]).includes(v) ? v as NeighbourRelation : null);
+  const key = (v: unknown) => (typeof v === "string" && TICKET_KEY_RE.test(v) ? v : null);
+  const of = key(r.of), claimed = key(r.key), relation = rel(r.relation);
+  if (of === null || claimed === null || relation === null || of === claimed) return null;
+  if (r.via == null && r.via_relation == null) return { of, key: claimed, relation, via: null };
+  const via = key(r.via), viaRelation = rel(r.via_relation);
+  if (via === null || viaRelation === null || via === of || via === claimed) return null;
+  return { of, key: claimed, relation, via: { key: via, relation: viaRelation } };
+}
+
+/**
+ * The claimed neighbours to say, from every path the read found (SMD-4517): one per asked ticket and claimed ticket —
+ * one hop ahead of two, then the first relation in NEIGHBOUR_RELATIONS' order, then the ticket between that sorts
+ * first, then the first relation that ticket stands in to the asked one — ordered by the asked ticket, the hops and
+ * the claimed ticket.
+ */
+export function pickClaimedNeighbours(paths: readonly ClaimedNeighbour[]): ClaimedNeighbour[] {
+  const rank = (r: NeighbourRelation) => NEIGHBOUR_RELATIONS.indexOf(r);
+  // The last tie broken on how the ticket between stands to the asked one (review pass 2): two paths that differ only
+  // there gave whichever the read listed first.
+  const better = (a: ClaimedNeighbour, b: ClaimedNeighbour) =>
+    (a.via === null) !== (b.via === null) ? a.via === null
+      : rank(a.relation) !== rank(b.relation) ? rank(a.relation) < rank(b.relation)
+        : (a.via?.key ?? "") !== (b.via?.key ?? "") ? (a.via?.key ?? "") < (b.via?.key ?? "")
+          : rank(a.via?.relation ?? "relates_to") < rank(b.via?.relation ?? "relates_to");
+  const best = new Map<string, ClaimedNeighbour>();
+  for (const p of paths) {
+    if (p.key === p.of) continue;
+    const at = `${p.of}\u0000${p.key}`, had = best.get(at);
+    if (had === undefined || better(p, had)) best.set(at, p);
+  }
+  return [...best.values()].sort((a, b) =>
+    a.of !== b.of ? (a.of < b.of ? -1 : 1) : (a.via === null) !== (b.via === null) ? (a.via === null ? -1 : 1) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 /** threadPlaces' row → ThreadPlace: a neighbour only where the row names one. */
@@ -2260,6 +2346,14 @@ export type AgendaItem = {
   unreviewed: UnreviewedMark;
   /** The items among its marks, its own and its sources', past the read's reach, not checked (review pass 3), present when any. */
   unreviewedUnchecked?: { kind: string; key: string }[];
+  /**
+   * The claimed tickets near it (SMD-4517 PR 2), a note that never moves its place: the core reads it beside the
+   * agenda (core/neighbours.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not
+   * answer (out of time, failed, or not asked where claims cannot be read); absent from the store's own answer, and
+   * from a board ticket past the reply's first 15. The nearest come first, one link ahead of two; among the equally
+   * near, one holding a lapsed claim first; and a lapsed claim first among a neighbour's claims (review pass 3).
+   */
+  claimedNeighbours?: AgendaNeighbour[] | null;
 };
 /** An agenda (migrations 123 and 124): the first `limit` items, how many passed the filters, how many carry no priority, what was left out and why, board-sync's last heartbeat, and the live claims the brain records. */
 export type AgendaResult = {
@@ -3033,8 +3127,11 @@ export interface ThoughtStore {
    * log-sourced cross-brain replay (SMD-2245). `since` bounds the window; `limit`
    * caps it (one extra row is read to set `truncated`). Empty when the log is off
    * or the window holds none. Telemetry only — no thought content, no keys.
+   * `caller` is the asking key's agent id: a key the registry classifies
+   * `operator` by it reads every key's searches, any other only those logged
+   * under it, and null reads none (SMD-5056).
    */
-  listLoggedSearches(opts: { since: string | null; limit: number }): Promise<LoggedSearchPage>;
+  listLoggedSearches(opts: { since: string | null; limit: number; caller: string | null }): Promise<LoggedSearchPage>;
 
   /**
    * The background-work pools' state (SMD-2131), one row per `work_type` over
@@ -3307,6 +3404,19 @@ export interface ThoughtStore {
    * `waiting` (158), read in the same statement; null where the brain is before 158 or the role lacks the grant.
    */
   unreleasedClaimsOn(issues: string[], limit: number): Promise<WorkClaim[]>;
+  /**
+   * The claimed tickets near each ticket `keys` names (SMD-4517): a ticket holding an unreleased claim (live, or
+   * lapsed and never released) that Linear's links put at one hop, or at two through a settled ticket (Done, Canceled
+   * or a Duplicate) linked to at most NEIGHBOUR_HUB_LINKS Linear keys, over relates_to or blocks at each hop. The
+   * links followed are 053's link facets of parent/child, blocks, relates and duplicate, read at both ends; a
+   * description's mention (`references`) is not one. Read from the claimed tickets inward, so its cost follows the
+   * claims, not the board; one statement, `timeoutMs` its deadline, as the agenda's, which also bounds the catalog's
+   * question before it. It runs a second time, without 158's waiting state, where that state was remembered readable
+   * and has gone since (a grant revoked, withWaiting): the second run has what is left of `timeoutMs`, and none left
+   * rejects as a cancelled statement (57014). With the paths picked (pickClaimedNeighbours), the unreleased claims
+   * those tickets hold. Never a token.
+   */
+  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
   closedTicket(issue: string): Promise<ClosedTicket | null>;
   /**
@@ -3751,14 +3861,7 @@ export interface ThoughtStore {
 export type PluginSql = <R = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<R[]>;
 
 export type StoreEnv = {
-  /**
-   * Holding a postgres:// URL, the SQL store's connection string (see
-   * databaseUrl): the SQL shim (retired with SMD-3216) read a Postgres URL
-   * from this name for every vendored server migrated onto it, so a box
-   * running one of those beside this server set one variable, not two.
-   */
-  SUPABASE_URL?: string;
-  /** The SQL store's connection string. Read before SUPABASE_URL. */
+  /** The SQL store's connection string. */
   DATABASE_URL?: string;
   /** "sql", the only store, or unset. `postgrest` is refused by name (SMD-3152). */
   OB1_STORE?: string;
@@ -3774,37 +3877,24 @@ export function storeKind(env: StoreEnv): string {
   return (env.OB1_STORE ?? DEFAULT_STORE).toLowerCase();
 }
 
-/** A libpq-style connection string — what the SQL store dials. */
-export function isPostgresUrl(value: string | undefined): boolean {
-  return typeof value === "string" && /^postgres(ql)?:\/\//i.test(value.trim());
-}
-
 /**
- * The SQL store's connection string and which variable supplied it:
- * DATABASE_URL first; else SUPABASE_URL when it holds a postgres:// URL — the
- * spelling the SQL shim took (retired with SMD-3216), so a deployment of a
- * shim-migrated vendored server beside this one set that name once and both
- * read it. An https:// SUPABASE_URL is never dialled as Postgres
- * (missingDatabaseUrl says so).
+ * The SQL store's connection string, DATABASE_URL; null when it is unset. A
+ * postgres:// SUPABASE_URL was read after it, the SQL shim's spelling, until
+ * the alias went with the shim (SMD-4739 part 2).
  */
-export function databaseUrl(env: StoreEnv): { url: string; from: "DATABASE_URL" | "SUPABASE_URL" } | null {
-  if (env.DATABASE_URL) return { url: env.DATABASE_URL, from: "DATABASE_URL" };
-  if (isPostgresUrl(env.SUPABASE_URL)) return { url: env.SUPABASE_URL!.trim(), from: "SUPABASE_URL" };
-  return null;
+export function databaseUrl(env: StoreEnv): string | null {
+  return env.DATABASE_URL || null;
 }
 
 /**
  * Why the SQL store with no connection string is refused — one message for
  * createStore's throw and preflight's DATABASE_URL check, so the two cannot
- * disagree about what to set. Says so when SUPABASE_URL holds a URL that is
- * not a connection string (an https:// one, the retired PostgREST store's
- * base URL), so the alias is not taken for set.
+ * disagree about what to set.
  */
 export function missingDatabaseUrl(env: StoreEnv): { problem: string; fix: string } {
   const selected = env.OB1_STORE === undefined ? "OB1_STORE is unset, which selects the SQL store" : `OB1_STORE=${env.OB1_STORE} selects the SQL store`;
-  const otherUrl = Boolean(env.SUPABASE_URL) && !isPostgresUrl(env.SUPABASE_URL);
   return {
-    problem: `${selected}, and DATABASE_URL is not set${otherUrl ? " — SUPABASE_URL holds a non-postgres:// URL, not a connection string" : ""}`,
+    problem: `${selected}, and DATABASE_URL is not set`,
     fix: "Set DATABASE_URL to the brain's postgres:// connection string.",
   };
 }
@@ -3841,7 +3931,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
@@ -3890,7 +3980,7 @@ export async function createStore(env: StoreEnv): Promise<ThoughtStore> {
     }
     const { SqlStore } = await import("./store-sql.ts");
     // Plugins' SQL logs in as the plugin login role (SMD-2310), never as this connection's role.
-    return tracedStore(new SqlStore(conn.url, { pluginPassword: env.OB1_PLUGIN_DB_PASSWORD }));
+    return tracedStore(new SqlStore(conn, { pluginPassword: env.OB1_PLUGIN_DB_PASSWORD }));
   }
 
   if (kind === "postgrest") throw new Error(POSTGREST_RETIRED);

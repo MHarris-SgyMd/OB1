@@ -75,17 +75,18 @@ HOLDS_THE_CUT="scripts/check-consistency.ts .github/ci/changes.sh"
 # read a record, and over main's runs its list never held one, so it ran for
 # every pull request with a record and read none of them.
 CHARGES="changes/*	deploy-stack db-schema:list
-scripts/check-consistency.ts	data-layer
+scripts/check-consistency.ts	data-layer replay-gate:list
 .github/ci/typecheck.sh	portable-server
 .github/ci/full-stack-up.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/auth-settings.sh	deploy-stack deploy-stack-brains deploy-stack-auth deploy-stack-observability
 .github/ci/held-cases.sh	deploy-stack
+.github/ci/legs.sh	portable-server db-schema data-layer
 .github/ci/changes.sh
-.github/ci/test-counts-page.ts
+.github/ci/test-counts-page.ts	replay-gate:list
 .github/workflows/release.yml
 .github/workflows/release-steps.yml
 .github/workflows/ci-shift.yml
-db/ci-parity.sh	"
+db/ci-parity.sh	replay-gate"
 
 # The lists the record of main's reads may skip a job by (PR 3b-2): a job's
 # name, or job.cell for each cell of a matrix job, as reads.sh names its
@@ -653,8 +654,10 @@ self_check() {
   MODE=100755 check true pull_request .github/workflows/brain-checks.yml
   MODE=120000 check true pull_request .github/workflows/brain-checks.yml
   # The CHARGES map (PR 3a): each path charges its jobs, together the union; a path off the map runs every job.
-  CHARGED=data-layer check partial pull_request scripts/check-consistency.ts
+  CHARGED='data-layer replay-gate:list' check partial pull_request scripts/check-consistency.ts
+  CHARGED=replay-gate check partial pull_request db/ci-parity.sh
   CHARGED='deploy-stack deploy-stack-auth deploy-stack-brains deploy-stack-observability' check partial pull_request .github/ci/full-stack-up.sh
+  CHARGED='data-layer db-schema portable-server' check partial pull_request .github/ci/legs.sh
   CHARGED='db-schema:list deploy-stack portable-server' check partial pull_request changes/smd-1.md .github/ci/typecheck.sh docs/a.md
   CHARGED='db-schema:list deploy-stack' check partial pull_request changes/smd-1.md .github/workflows/brain-checks.yml
   check true pull_request changes/smd-1.md server-portable/api.ts

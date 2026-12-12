@@ -154,7 +154,7 @@ async function migrate(args: string[], env: Record<string, string | undefined> =
   return runScript(["bun", join(HERE, "..", "db", "migrate.ts"), ...args], { env: clean, cwd: join(HERE, "..", "db") });
 }
 
-const NO_DB = { DATABASE_URL: undefined, SUPABASE_URL: undefined };
+const NO_DB = { DATABASE_URL: undefined };
 
 if (SHARD !== undefined) console.log(`  shard: ${SHARD} (OB1_PREFLIGHT_SHARD)\n`);
 
@@ -176,40 +176,27 @@ if (want("1")) {
   assert(d.code === 1, "OB1_STORE unset without DATABASE_URL exits 1");
   assert(/store selection\s+OB1_STORE unset — sql, the only store/.test(d.out), "…the store selection line says unset means sql, the only store");
   assert(/DATABASE_URL\s+OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(d.out), "…the DATABASE_URL line says which selection wants it");
-  assert(!/SUPABASE_URL\s+not set/.test(d.out), "…and SUPABASE_URL is not asked for");
 
-  // An https:// SUPABASE_URL (the retired PostgREST store's base URL) is said
-  // not to be a connection string; no other store is offered (SMD-3152).
-  const h = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: undefined, SUPABASE_URL: "https://x.supabase.co" });
-  assert(h.code === 1, "an https:// SUPABASE_URL under the default exits 1");
-  assert(/SUPABASE_URL holds a non-postgres:\/\/ URL, not a connection string/.test(h.out) && !/OB1_STORE=postgrest/.test(h.out), "…said to be no connection string, with no other store offered");
-  assert(!/set but unused/.test(h.out), "…and not, two lines later, called unused beside the fail line it is part of");
-
-  // SUPABASE_URL holding a postgres:// URL is the connection string: the
-  // configuration passes, masked and attributed, and the run fails only at the
-  // unreachable database — the same failure [4] asserts for DATABASE_URL.
+  // A postgres:// SUPABASE_URL, the SQL shim's spelling, is no connection string since SMD-4739 part 2: DATABASE_URL
+  // alone is asked for, and the run stops at the configuration, the database never dialled.
   const a = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: undefined, SUPABASE_URL: "postgres://u:hunter2@127.0.0.1:1/x" });
-  assert(/DATABASE_URL\s+postgres:\/\/\*\*\*@127\.0\.0\.1:1\/x \(from SUPABASE_URL, which holds a postgres:\/\/ URL; DATABASE_URL is unset\)/.test(a.out),
-         "a postgres:// SUPABASE_URL is read as the connection string, masked, and said to be");
-  assert(!/hunter2/.test(a.out), "…with its password masked too");
-  assert(!/SUPABASE_URL\s+set but unused/.test(a.out), "…and not called unused");
-  // The ✗ glyph and the absence of the config-skip text are the teeth: with the
-  // alias ignored, DATABASE_URL fails and this line reads `·  schema  skipped —
-  // fix the configuration above first`, which a bare /schema/ also matched.
-  assert(a.code === 1 && /✗\s+schema\s+/.test(a.out) && !/skipped — fix the configuration/.test(a.out) && !/store selection\s+OB1_STORE=/.test(a.out),
-         "…so the run reaches the database and fails THERE (✗ schema, not the config skip), under the default selection");
-  // The direct-connection block dialled the alias: its first check carries the
-  // refused connection. Gated on env.DATABASE_URL by name — the first
-  // version — the block is skipped whole and this line is absent.
-  assert(/vector extension\s+could not verify/.test(a.out), "…and the direct-connection block dialled it too (vector extension carries the refused connection)");
+  assert(a.code === 1 && /✗\s+DATABASE_URL\s+OB1_STORE is unset, which selects the SQL store, and DATABASE_URL is not set/.test(a.out)
+         && /skipped — fix the configuration/.test(a.out) && !/hunter2/.test(a.out),
+         "a postgres:// SUPABASE_URL alone is not read: DATABASE_URL fails, the database is never dialled, and its password is not printed");
+  // …and is said to be read by none of the brain's servers, alone or beside DATABASE_URL, so an upgrade knows what
+  // changed (review pass 1).
+  const both = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: undefined, DATABASE_URL: "postgres://u:hunter2@127.0.0.1:1/x", SUPABASE_URL: "postgres://v:hunter3@127.0.0.1:1/y" });
+  assert([a, both].every((r) => /SUPABASE_URL\s+set, and read by none of the brain's servers: their connection string is DATABASE_URL alone/.test(r.out)) && !/hunter3/.test(both.out)
+         && /→ Set DATABASE_URL/.test(fix(a.out, "SUPABASE_URL")) && !/DATABASE_URL/.test(fix(both.out, "SUPABASE_URL")),
+         "a set SUPABASE_URL is said to be read by none of the brain's servers, DATABASE_URL set or not, its fix asking for DATABASE_URL only when it is unset, and its password not printed");
 
   // The PostgREST store is retired (SMD-3152): its selection fails the
-  // configuration by name, with store.ts's refusal as the fix, whatever
-  // SUPABASE_URL holds, and the store is never built.
-  for (const url of ["https://stub.invalid", "postgres://u:hunter2@127.0.0.1:1/x"]) {
-    const m = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "postgrest", SUPABASE_URL: url });
+  // configuration by name, with store.ts's refusal as the fix, a connection
+  // string set or not, and the store is never built.
+  for (const env of [{}, { DATABASE_URL: "postgres://u:hunter2@127.0.0.1:1/x" }]) {
+    const m = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "postgrest", ...env });
     assert(m.code === 1 && /✗\s+store selection\s+OB1_STORE=postgrest — the PostgREST store, retired/.test(m.out),
-           `OB1_STORE=postgrest fails the store selection row, exit 1, with SUPABASE_URL ${url.split(":")[0]}:// (${row(m.out, "store selection").trim()})`);
+           `OB1_STORE=postgrest fails the store selection row, exit 1, ${"DATABASE_URL" in env ? "with" : "without"} DATABASE_URL (${row(m.out, "store selection").trim()})`);
     assert(fix(m.out, "store selection").trim() === `→ ${POSTGREST_RETIRED}`, `…with store.ts's refusal as its fix line (${fix(m.out, "store selection").trim().slice(0, 80)})`);
     assert(/data layer\s+skipped — fix the configuration/.test(m.out) && !/hunter2/.test(m.out), "…the store never built, and no password printed");
   }
@@ -748,7 +735,7 @@ else {
   assert(withProv.code === 0 && /provenance.*present/s.test(withProv.out), "…and reports it present once applied, the database healthy again");
   // …but 025 re-applied put 025's trace_provenance — the per-path recursive
   // walk 026 replaced — back over 026's, with no error. The same statement the
-  // vendored provenance-chains schema carries (SMD-1250). A warning naming 026.
+  // upstream provenance-chains schema carried (SMD-1250). A warning naming 026.
   assert(/provenance\s+trace_provenance and find_derivatives present, but trace_provenance's body is not 026's/.test(withProv.out) && /Apply db\/migrations\/026_trace_provenance_bounded\.sql\./.test(withProv.out),
          "…and, 025 re-applied over 026, says trace_provenance's body is not 026's, naming 026");
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("026") });
@@ -3228,8 +3215,10 @@ else {
   // since 021 re-applied leaves its 8-argument update_thought beside 046's
   // (asserted further down too) and 046 is the file whose DROP chain reaches
   // it — 032's reaches only 8 and 7 and would leave its own 9-argument form
-  // beside the shipped one (SMD-1730).
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("021") || f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+  // beside the shipped one (SMD-1730). This restore and each below that
+  // re-applies 046 or 055 ends with 139 and 144: 046's and 055's gates refuse
+  // every forget, which the audit events check says (SMD-5098).
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("021") || f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
   const restored = await run(SQL_ENV);
   assert(restored.code === 0 && new RegExp(`vector models\\s+no vector is known to be at ${rx(EMBEDDING_MODEL)}: 4 unlabelled \\(model unknown\\)`).test(restored.out) && /the pass takes every row nothing vouches for/.test(restored.out),
          `021 re-applied: the column is back, its labels gone — and a corpus with no vector known to be at its model is a warning with the pass as the remedy, not an ok (exit ${restored.code}: ${restored.out.split("\n").filter((l) => /vector models|fail/.test(l)).join(" | ").trim()})`);
@@ -3364,6 +3353,15 @@ else {
          "025 re-applied over 060 keeps 022's rule and 025's envelope and loses the lock, and the start warns naming 060 — the cause hedged, since this schema has no ledger to say whether 035 was ever applied — with the 2-argument body, still 060's, not mentioned");
   assert(/!  audit events\s+the columns are there but the audit trigger's body is from before 046 \(025 or an earlier file re-applied by hand\): every write records an unknown kind, no door and no event/.test(reapplied025.out) && /Apply db\/migrations\/046_thought_audit_event_shape\.sql\./.test(reapplied025.out),
          "…and 025 re-applied put 025's audit trigger back over 046's: the event check warns — writes go through, the kind and the event are not recorded — naming 046 (SMD-1730)");
+  // …and with no ledger 046's remedy names what 046 alone reverts, after it:
+  // 055 and 060, the writers' last definers, then 139 and 144 (SMD-5098: it
+  // said 055 last defined the refusal trigger and named nothing after 060).
+  const audit046Fix = fix(reapplied025.out, "audit events");
+  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144"
+      && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
+      && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
+      && !/055 last defines/.test(audit046Fix),
+    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144 (${audit046Fix.trim().slice(0, 600)})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") });
   // 046 re-applied over 055 puts 046's audit trigger back: the event shape is
   // whole, the payload is not — a warning naming 055 (SMD-2115); 055
@@ -3371,6 +3369,59 @@ else {
   const pre055 = await run(SQL_ENV);
   assert(/!  audit events\s+046's event shape present and every key classified, but the audit trigger's body is from before 055 \(migration 055 not yet applied, or 046 re-applied by hand\): a capture records no content and an update no key move/.test(pre055.out) && /Apply db\/migrations\/055_capture_event_payload\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines the audit trigger 055 also holds/.test(pre055.out),
          "…046 re-applied over 055 puts a trigger back that records no payload: the event check warns beside the census — the kind and the event are recorded, the content is not — naming 055 then 060 and both causes (SMD-2115, SMD-2116)");
+  // The files a remedy line names, in its order, by number. 046 and 055 each
+  // hold the refusal trigger, which 139 last defines, and 055 holds 073's
+  // stamp functions: their remedies name the writers' last definers and the
+  // refusal trigger's after 060, then 144, which last defines the forget
+  // 139 also holds (SMD-5098: the 055 remedy stopped at 060, and the 046
+  // remedy said 055 last defined the refusal trigger, so either followed by
+  // hand put back a gate that refuses every forget).
+  const namedFiles = (line: string) => [...line.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ");
+  const audit055Fix = fix(pre055.out, "audit events");
+  assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144"
+      && /— 139 last defines the refusal trigger \(055's, with the arm under which a forget redacts a forgotten thought's audit rows\), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails; and 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit055Fix)
+      && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply/.test(audit055Fix)
+      && audit055Fix.split("bun migrate.ts --reapply").length === 2,
+    `…and with no ledger the 055 remedy names 060, the writers' last definers with 073's stamps, then 139 and 144, saying the order once (${audit055Fix.trim().slice(0, 600)})`);
+  // 046's gate refuses the redaction every forget makes, and 139's table
+  // stands: the row says every forget fails (SMD-5098).
+  assert(/!  audit events\s+[^\n]*; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails/.test(pre055.out),
+    `…and the row says the refusal trigger is from before 139, so every forget fails (${row(pre055.out, "audit events").trim().slice(0, 500)})`);
+  // The same brain under a ledger that stops before 073: the migrator
+  // applies 073 in its turn, and the remedy names no hand apply its guard
+  // could refuse. 139 and 144 are named by what the schema holds, not the
+  // ledger: an unread ledger cannot say which brain this is.
+  const underLedger = async (names: string[]) => {
+    const led = new SQL({ url: LIVE, max: 1 });
+    await led.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+    for (const n of names) await led.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${n}', 'test')`);
+    try { return await run(SQL_ENV); } finally { await led.unsafe(`DROP TABLE schema_migrations`); await led.close(); }
+  };
+  const at060Audit = fix((await underLedger(["046_thought_audit_event_shape.sql", "060_append_then_project.sql"])).out, "audit events");
+  assert(namedFiles(at060Audit) === "055 060 139 144" && /→ Apply db\/migrations\/055_capture_event_payload\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines the audit trigger 055 also holds, so 055 alone puts its 055 body back\. Then apply db\/migrations\/139_forget_thought\.sql and /.test(at060Audit),
+    `…a ledger stopping at 060 is told 055, 060, then 139 and 144, the migrator applying 073 and the writers after them (${at060Audit.trim().slice(0, 400)})`);
+  // Without 144's renamed body, 139 is named alone; without 139's table,
+  // neither, and the row says nothing of the gate (each put back after).
+  const schemaHeld = async (hold: string, giveBack: string) => {
+    const s = new SQL({ url: LIVE, max: 1 });
+    await s.unsafe(hold);
+    try { return await run(SQL_ENV); } finally { await s.unsafe(giveBack); await s.close(); }
+  };
+  const no144 = await schemaHeld("ALTER FUNCTION ob1_forget_thought_body(uuid, jsonb, boolean) RENAME TO ob1_forget_thought_body_held", "ALTER FUNCTION ob1_forget_thought_body_held(uuid, jsonb, boolean) RENAME TO ob1_forget_thought_body");
+  const no144Fix = fix(no144.out, "audit events");
+  assert(namedFiles(no144Fix) === "055 060 073 080 148 139" && /Then apply db\/migrations\/139_forget_thought\.sql — 139 last defines the refusal trigger [^\n]* and every forget fails \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(no144Fix),
+    `…a brain without 144's renamed body is told 139 alone after the writers (${no144Fix.trim().slice(0, 600)})`);
+  const no139 = await schemaHeld("ALTER TABLE thought_forgotten RENAME TO thought_forgotten_held", "ALTER TABLE thought_forgotten_held RENAME TO thought_forgotten");
+  const no139Fix = fix(no139.out, "audit events");
+  assert(namedFiles(no139Fix) === "055 060 073 080 148" && !/before 139/.test(row(no139.out, "audit events")),
+    `…and one without 139's table is told neither, the row saying nothing of the gate (${no139Fix.trim().slice(0, 400)})`);
+  // Without 073's ob1_declared_trust, as on a brain at 053 whose ledger this
+  // role cannot read, no 073, 080 or 148: 073's guard would refuse a hand
+  // apply there (review pass 1).
+  const no073 = await schemaHeld("ALTER FUNCTION ob1_declared_trust(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust_held", "ALTER FUNCTION ob1_declared_trust_held(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust");
+  const no073Fix = fix(no073.out, "audit events");
+  assert(namedFiles(no073Fix) === "055 060 139 144",
+    `…and one without 073's ob1_declared_trust is told no 073, 080 or 148 (${no073Fix.trim().slice(0, 400)})`);
   // 046 re-applied over 060 puts 046's WRITERS back too: the row written first,
   // the trigger deriving the event after it. The capture pair, the edit and
   // the delete signature each say so, naming 060 (SMD-2116); the delete
@@ -3385,7 +3436,17 @@ else {
   const pre060 = await run(SQL_ENV);
   assert(/!  audit events\s+046's event shape present and every key classified, 055's payload in the capture event, but the audit trigger's body is from before 060 \(migration 060 not yet applied, or 055 re-applied by hand\): it derives the event after the write and checks no projected row against its event/.test(pre060.out) && /Apply db\/migrations\/060_append_then_project\.sql\./.test(pre060.out),
          "…055 re-applied over 060 puts a trigger back that checks nothing: the event check warns, naming 060 (SMD-2116)");
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") });
+  // …and 055's gate with it, which refuses every forget's redaction: the row
+  // says so, and 060's remedy, though 060 holds no refusal trigger, names
+  // 139 and 144 after the writers — before SMD-5098 it named the writers
+  // alone, and followed by hand left every forget failing.
+  const pre060Fix = fix(pre060.out, "audit events");
+  assert(/; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(row(pre060.out, "audit events"))
+      && namedFiles(pre060Fix) === "060 073 080 148 139 144"
+      && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply db\/migrations\/139_/.test(pre060Fix),
+    `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers (${pre060Fix.trim().slice(0, 400)})`);
+  // Restored with 139 and 144 too: 055 re-applied put its gate back.
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("139") || f.startsWith("144") });
   const shippedPair = await run(SQL_ENV);
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped — the 3-argument body \(080's\) carries 022's rule, so a re-capture's windows stay only while the label vouches for them, 025's provenance envelope, the fingerprint lock, so a capture and an edit of one text are serialised, and writes provenance on a first capture only, so no capture can close a supersession loop, and both carry the write event \(046\) and append it first, projecting the row from it \(060\); the 3-argument body records the tags' lineage with the write \(061\); both stamp the trust the write declares, never above the key \(073\); every form leaves a row a capture-only key re-captures as it is, but for a vector it lacks \(080\); the 2-argument body \(080's\) refuses a non-object payload \(005\) and takes the lock\s*$/m.test(shippedPair.out),
          "…and 060, 061, 073 then 080 re-applied is the shipped pair again, said as such");
@@ -3466,14 +3527,8 @@ else {
   // The same capture state — 060 re-applied by hand, so both capture bodies
   // are 060's — under three ledgers (SMD-2539 review pass 1): the cause names
   // only what the ledger does not record, and the remedy is a file whose
-  // guard passes on that brain.
+  // guard passes on that brain (underLedger, above).
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") });
-  const underLedger = async (names: string[]) => {
-    const led = new SQL({ url: LIVE, max: 1 });
-    await led.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
-    for (const n of names) await led.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${n}', 'test')`);
-    try { return await run(SQL_ENV); } finally { await led.unsafe(`DROP TABLE schema_migrations`); await led.close(); }
-  };
   // A brain at 079 — 060, 061 and 073 recorded, 080 not: 073's stamp and
   // fold are there, so 080 is the remedy, and the cause does not call 061
   // or 073 unapplied.
@@ -3659,7 +3714,7 @@ else {
   // the line says so rather than reporting the log as complete.
   assert(/query log\s+present; .*Cite rows \(a write naming a returned id as its source, SMD-1719\) need migration 035's upsert_thought and will NOT be logged on this brain/.test(reapplied033.out) && /!  query log/.test(reapplied033.out),
          "…and the query-log line warns that cite rows will not be logged under the pre-035 body");
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
   const shippedAgain = await run(SQL_ENV);
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped/.test(shippedAgain.out), "…and 060 after it is the shipped pair again");
   assert(/✓  query log\s+present; /.test(shippedAgain.out) && !/will NOT be logged/.test(shippedAgain.out), "…and the query-log line is ok again, without the cite warning");
@@ -3674,7 +3729,7 @@ else {
   assert(reapplied035.code === 0 && /atomic capture\s+the 2- and 3-argument upsert_thought present, and the 3-argument body carries 022's rule, 025's envelope, the fingerprint lock and writes provenance on a first capture only, but it is from before migration 046 \(migrations 046, 060, 061, 073 and 080 are not yet applied, or 035 was re-applied by hand\): the write event a capture declares — stance, cites, the valid window, trust — is dropped silently, so no audit row carries it.*; and the 2-argument body is not 080's either — it is from before migration 046 \(migrations 046, 060, 061, 073 and 080 are not yet applied, or 033 or 035 was re-applied by hand\): it sets no write event beside the actor/.test(reapplied035.out) && /Apply db\/migrations\/073_thought_trust_on_the_row\.sql, then db\/migrations\/080_recapture_keep\.sql and db\/migrations\/148_update_thought_settles_tags\.sql\./.test(reapplied035.out),
          "035 re-applied over 060 is a warning naming 060 for both bodies: neither sets the write event, and a capture's declaration would be dropped silently (SMD-1730, sixth review pass)");
   assert(/✓  edit signature/.test(reapplied035.out), "…and the edit signature is untouched by it — 035 defines no update_thought");
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped/.test((await run(SQL_ENV)).out), "…and 060 after it is the shipped pair again");
   // The 2-argument form from before 005 — what the getting-started guide, the
   // fingerprint recipe's Step 2 and upstream's enhanced-thoughts schema all
@@ -3700,7 +3755,7 @@ else {
   const fiveAlone = await run(SQL_ENV);
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, but the 3-argument body is from before migration 022 .*; and the 2-argument body is not 080's either — it is from before migration 033 \(migrations 033, 035, 046, 060, 061, 073 and 080 are not yet applied, or 005 was re-applied by hand\): it takes no fingerprint lock/.test(fiveAlone.out) && /Apply db\/migrations\/073_thought_trust_on_the_row\.sql, then db\/migrations\/080_recapture_keep\.sql and db\/migrations\/148_update_thought_settles_tags\.sql — the last definer/.test(fiveAlone.out),
          "…and 005 re-applied alone leaves a pre-022 3-argument body and a 2-argument body with the guard and no lock, said as such");
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped/.test((await run(SQL_ENV)).out), "…and 060 after it is the shipped pair again");
   // The 3-argument form gone from a 035 database: the remedy is the last
   // definer, not 004, 022 or 025 — whose bodies would drop 005's guard, 008's
@@ -3710,7 +3765,7 @@ else {
   const noThree = await run(SQL_ENV);
   assert(noThree.code === 1 && /atomic capture\s+2 upsert_thought overload\(s\) — the 3-argument form, the atomic capture, is missing/.test(noThree.out) && /Apply db\/migrations\/073_thought_trust_on_the_row\.sql, then db\/migrations\/080_recapture_keep\.sql and db\/migrations\/148_update_thought_settles_tags\.sql — the last definer of both forms/.test(noThree.out) && !/Apply db\/migrations\/00[24]_/.test(noThree.out) && !/Apply db\/migrations\/02[25]_/.test(noThree.out),
          "the 3-argument form missing is a refusal whose remedy is 061, the last definer — not 004, 022 or 025");
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
   assert((await run(SQL_ENV)).code === 0, "…which 060 re-applied performs");
   // A database whose update_thought predates 032: 018's form alone, then
   // 021's alone — each named by its signature, 032 the remedy.
@@ -3768,7 +3823,7 @@ else {
   // (022, 025, 033 or 035 alone would leave the later ones' out, warnings
   // above) — 032 and 033 first, so the 9-argument update_thought 046 drops is
   // there to drop, the ACL crossing as it did at the upgrade.
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("026") || f.startsWith("032") || f.startsWith("033") || f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("026") || f.startsWith("032") || f.startsWith("033") || f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
   const restoredAll = await run(SQL_ENV);
   assert(/provenance\s+trace_provenance and find_derivatives present; trace_provenance's body is 026's, the walk bounded/.test(restoredAll.out),
          "…and trace_provenance is 026's again: every 025 re-applied above was followed by 026, so no later healthy run carries the provenance warn");
@@ -3780,6 +3835,17 @@ else {
   const unclassified = await run(SQL_ENV);
   assert(unclassified.code === 0 && /!  audit events\s+1 key\(s\) with no kind \(unclassified-key\) and 0 audit row\(s\) naming a key with no kind — every write through an unclassified key is recorded with actor_kind and trust unknown/.test(unclassified.out) && /SELECT set_agent_kind\('<label>', '<operator \| agent \| ingested>'\); then, as the owner \(the pass amends thought_audit and locks ob1_agents\), SELECT backfill_thought_audit_events\(\);/.test(unclassified.out),
          "a resolved key nobody has classified is a warning naming it, with set_agent_kind and the backfill as the remedy (SMD-1730)");
+  // The same census with the gate alone stale — 139's body with its sentinel
+  // renamed, every other body shipped: the clause rides the census line, and
+  // its remedy names 139 then 144 after the backfill (SMD-5098). The body
+  // is put back from its own definition.
+  const [{ def: gateDef }] = (await claims`SELECT pg_get_functiondef('thought_audit_refuse_mutation()'::regprocedure) AS def`) as { def: string }[];
+  await claims.unsafe(gateDef.replaceAll("ob1:audit-amend-redacts-forgotten-only", "ob1:audit-amend-held-for-a-test"));
+  const censusGate = await run(SQL_ENV);
+  await claims.unsafe(gateDef);
+  assert(/!  audit events\s+1 key\(s\) with no kind \(unclassified-key\)[^\n]*; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(censusGate.out)
+      && /SELECT backfill_thought_audit_events\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\.\s*$/.test(fix(censusGate.out, "audit events")),
+    `…and with the gate alone stale the census line says every forget fails, its remedy naming 139 then 144 after the backfill (${fix(censusGate.out, "audit events").trim().slice(0, 400)})`);
   await claims.unsafe(`SELECT set_agent_kind('unclassified-key', 'agent')`);
   assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and classified, the check is ok again");
   // A key retired through revoke_agent_key (010) can never write again: its
@@ -3819,6 +3885,14 @@ else {
   const payloadWaiting = await run(SQL_ENV);
   assert(payloadWaiting.code === 0 && /!  audit events\s+046's event shape present and every key classified, but 2 capture event\(s\) carry no content \(written before migration 055, or under a re-applied 046\), 1 of them with nothing to derive from — the thought gone without a tombstone — 1 of them the payload backfill fills; the log alone cannot rebuild those thoughts until it runs/.test(payloadWaiting.out) && /SELECT backfill_thought_payloads\(\);/.test(payloadWaiting.out),
          "two capture rows without content: a warning counting both, saying which the pass fills and which nothing derives for, with the pass as the remedy (SMD-2115)");
+  // …and with the gate alone stale beside them, the clause rides the payload
+  // line and 139 then 144 follow the pass in its remedy (review pass 3).
+  await claims.unsafe(gateDef.replaceAll("ob1:audit-amend-redacts-forgotten-only", "ob1:audit-amend-held-for-a-test"));
+  const payloadGate = await run(SQL_ENV);
+  await claims.unsafe(gateDef);
+  assert(/!  audit events\s+046's event shape present and every key classified, but 2 capture event\(s\) carry no content[^\n]*until it runs; and the refusal trigger's body is from before 139 [^\n]*every forget fails/.test(payloadGate.out)
+      && /^\s*→ As the owner \(the pass amends thought_audit\), SELECT backfill_thought_payloads\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\.\s*$/.test(fix(payloadGate.out, "audit events")),
+    `…and with the gate alone stale beside them, the payload line says every forget fails, its remedy naming 139 then 144 after the pass (${fix(payloadGate.out, "audit events").trim().slice(0, 400)})`);
   const [{ r: payloadPass }] = (await claims`SELECT backfill_thought_payloads() AS r`) as { r: { rows: number; from_row: number; unrecoverable: number; awaiting: number } }[];
   assert(payloadPass.rows === 1 && payloadPass.from_row === 1 && payloadPass.unrecoverable === 1 && payloadPass.awaiting === 1, `the pass fills the row whose thought stands (from the live row) and reports the other as unrecoverable (${JSON.stringify(payloadPass)})`);
   const payloadAfter = await run(SQL_ENV);
@@ -3837,8 +3911,36 @@ else {
   const pre046 = await run(SQL_ENV);
   assert(pre046.code === 0 && /!  audit events\s+thought_audit lacks 1 of 046's eight columns \(backfilled_at\) — the brain predates migration 046: writes go through, and every row records no kind, trust, door or event until it is applied/.test(pre046.out) && /Apply db\/migrations\/046_thought_audit_event_shape\.sql\./.test(pre046.out),
          "…while the same column missing under 025's trigger — a brain before 046 — is a warning that writes go through, naming 046");
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
-  assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and 046, 055 then 060 re-applied put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116)");
+  // Under a ledger that stops at 060 the 046 remedy names no 073, which the
+  // migrator applies in its turn, and still names 139 and 144, whose table
+  // and renamed body stand (SMD-5098).
+  const pre046At060 = fix((await underLedger(["060_append_then_project.sql"])).out, "audit events");
+  assert(namedFiles(pre046At060) === "046 055 060 139 144",
+    `…and under a ledger stopping at 060 the 046 remedy names 055 and 060, then 139 and 144, and not 073 (${pre046At060.trim().slice(0, 300)})`);
+  // The remedy followed as printed: each file it names, one at a time in its
+  // order, puts the column, both triggers and the writers back — the refusal
+  // trigger 139's, with the redact arm, and forget_thought 144's wrapper
+  // (SMD-5098: the files the remedy named before it left 055's gate, which
+  // refuses every forget's redaction).
+  const pre046Files = fix(pre046.out, "audit events").match(/db\/migrations\/\d{3}_\w+\.sql/g) ?? [];
+  for (const f of pre046Files) await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (g) => `db/migrations/${g}` === f });
+  const [{ gate, definer }] = (await claims`SELECT (SELECT prosrc FROM pg_proc WHERE proname = 'thought_audit_refuse_mutation') AS gate,
+                                                   (SELECT prosecdef FROM pg_proc WHERE proname = 'forget_thought') AS definer`) as { gate: string; definer: boolean }[];
+  const afterRemedy = await run(SQL_ENV);
+  assert(pre046Files.length === 8 && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
+    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 144's, run as its owner (SMD-5098; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+  // 055 re-applied, then what 060's remedy named before SMD-5098 — 060, 073,
+  // 080 and 148: every body but the gate is shipped, and the row, which read
+  // ok here before, warns that every forget fails, naming 139 then 144;
+  // followed as printed, it is ok again.
+  for (const f of ["055", "060", "073", "080", "148"]) await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (g) => g.startsWith(`${f}_`) });
+  const gateOnly = await run(SQL_ENV);
+  const gateOnlyFix = fix(gateOnly.out, "audit events");
+  assert(/!  audit events\s+046's event shape present and every key classified, 055's payload in every capture event and 060's check on every projected row, but the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails/.test(gateOnly.out)
+      && /→ Apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\.\s*$/.test(gateOnlyFix),
+    `…and with every body but 055's gate shipped, the row warns that every forget fails, naming 139 then 144 (${row(gateOnly.out, "audit events").trim().slice(0, 300)} ${gateOnlyFix.trim().slice(0, 300)})`);
+  for (const f of gateOnlyFix.match(/db\/migrations\/\d{3}_\w+\.sql/g) ?? []) await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (g) => `db/migrations/${g}` === f });
+  assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and 139 then 144, applied as printed, are the shipped gate again");
   await claims.unsafe("UPDATE thoughts SET embedding = NULL");
 
   // 093's kept windows hang off the claims (SMD-2694): a brain before 015 has neither.
@@ -4403,7 +4505,7 @@ else {
       const pre046Agents = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
       assert(/write privileges\s+ob1_pf_capture holds the capture path's privileges/.test(pre046Agents.out) && !/ob1_agents/.test(writeLine(pre046Agents.out)),
              `under 025's audit trigger the same role holds the capture set — SELECT on ob1_agents is required only while the body that reads it is installed (exit ${pre046Agents.code})`);
-      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") });
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") || f.startsWith("055") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("139") || f.startsWith("144") });
       // 046 re-applied requires the SELECT again, and grants it to nobody: the
       // grant is the operator's, by the convention every privilege has landed
       // under — a ROLE_GRANTS row, this check naming what is missing, --grant

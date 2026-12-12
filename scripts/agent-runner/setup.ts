@@ -2,11 +2,11 @@
  * setup.ts — place and check the runner's identities (SMD-4089): the agent-kind brain key, the Linear key, the
  * Anthropic API key, the GitHub App's private key, and an optional GitHub read token for the dry run's lookups, each in
  * its own 0600 file under the runner's directory. Creating the accounts and minting the keys is the maintainer's, on
- * the brain host (CLAUDE.md, "Keys"); this tool only writes a minted secret into the right file, by the key's own
- * shape, without ever printing it, and verifies it through the runner's own owner-only read (dry-run.ts) — so a value
- * it accepts is one the runner will read. Rotation is the same two steps: install the new value, then verify. The
- * secret is read from the clipboard (pbpaste) or, with --stdin, from stdin; it never passes on the command line, and
- * no command here echoes it.
+ * the brain host (docs/work-claims.md, "Keys"); this tool only writes a minted secret into the right file, by the key's
+ * own shape, without ever printing it, and verifies it through the runner's own owner-only read (dry-run.ts) — so a
+ * value it accepts is one the runner will read. Rotation is the same two steps: install the new value, then verify.
+ * The secret is read from the clipboard (pbpaste) or, with --stdin, from stdin; it never passes on the command line,
+ * and no command here echoes it.
  *
  *   bun scripts/agent-runner/setup.ts dirs                       # make the directory (0700), idempotent
  *   bun scripts/agent-runner/setup.ts install linear            # copy the key to the clipboard first; this reads it
@@ -54,12 +54,13 @@ import { KEY_FILES, KEY_SHAPES, noRedirect, parseConfig, privateDirProblem, read
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } from "./facts.ts";
 import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, botLogin, canSign, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { isDefaultLimits, limitsText, limitsWarnings } from "./gates.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, stampReport } from "./install.ts";
 import { STATE_DIR, ensureBareRepo, gitRunner, installDir, lockBareRepo } from "./live-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { jobReport, schedule, unschedule, type Launchctl } from "./schedule.ts";
-import { PROFILE_FILES, sha256Hex } from "./profile.ts";
+import { PLAIN_PATH, PROFILE_FILES, sha256Hex } from "./profile.ts";
 
 /** The Anthropic key isn't one the runner reads (Claude Code reads it through apiKeyHelper), so it isn't in KEY_FILES; it lives beside the others. */
 const ANTHROPIC = { file: "anthropic.key", shape: /^sk-ant-[A-Za-z0-9_-]{16,}$/ } as const;
@@ -110,6 +111,24 @@ export function verifyOne(dir: string, which: Which): { ok: boolean; detail: str
     return { ok: true, detail: `present · 0600 · owner-only · ${spec(which).label}` };
   } catch (e) {
     return { ok: false, detail: (e as Error).message };
+  }
+}
+
+/**
+ * `verify`'s line for the config: whether it reads, and the spending limits a run and the day are held to (SMD-4963),
+ * so a change to its `limits` shows before the next tick. A config that is missing or refused is ✗, with why. A limit
+ * at ten times its default or more is a warning (gates.ts `limitsWarnings`): said, not a failure, since it is used.
+ */
+export function configFinding(dir: string, home: string): { ok: boolean; text: string; warnings: string[] } {
+  const path = join(dir, "config.json");
+  try {
+    const text = readOwnedFile(path, false);
+    if (text === null) return { ok: false, text: `config.json: missing (${path})`, warnings: [] };
+    const cfg = parseConfig(text, home);
+    if ("error" in cfg) return { ok: false, text: `config.json: ${cfg.error}`, warnings: [] };
+    return { ok: true, text: `config.json: reads · limits ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"}`, warnings: limitsWarnings(cfg.limits) };
+  } catch (e) {
+    return { ok: false, text: `config.json: ${(e as Error).message}`, warnings: [] };
   }
 }
 
@@ -239,6 +258,67 @@ export function excludeMayReach(pattern: string, fence: keyof typeof COVERS): bo
   // A release tag is refs/tags/v<digit>…: the literal reaches one if it starts one, or one could start with it.
   if ("refs/tags/v".startsWith(literal)) return true;
   return /^refs\/tags\/v[0-9]/.test(literal);
+}
+
+/** Where macOS keeps the automounter's master map. */
+export const AUTO_MASTER = "/etc/auto_master";
+/** The program that lists the live mounts, run with no shell and no argument. */
+export const MOUNT = "/sbin/mount";
+/** The remedy for a host map, wherever it is found. */
+const AUTOMOUNT_REMEDY = "comment its line out in /etc/auto_master (or remove it from the directory service's auto_master), then run `sudo automount -vc`";
+
+/**
+ * The automounter's map file, judged for the runner's host (SMD-5021). A `-hosts` map (macOS's default `/net` line)
+ * makes automountd look up any name under its mount point as a host. Claude Code checks a file tool's path before any
+ * hook runs, and any command the sandbox runs that stats such a path makes automountd act outside the sandbox, so a
+ * worker's `/net/<data>.example/x` would carry `<data>` out by DNS whatever the guard decides. The host keeps no such
+ * line: comment it out in /etc/auto_master, then `sudo automount -vc`. A line mounting `/net` (or its Data-volume
+ * form, with or without a trailing slash, in any case) with another map is refused too, as is a map that couldn't be
+ * read. A line ending in a backslash goes on in the next, as automount reads it. This reads the file alone: a map
+ * that `+auto_master` brings in from the directory service, and a change not yet applied, show only in the live
+ * mounts (`mountsFinding`). Pure: given the file's text, or null when it couldn't be read.
+ */
+export function automountFinding(text: string | null): { ok: boolean; text: string } {
+  if (text === null) return { ok: false, text: `automount: ${AUTO_MASTER} couldn't be read, so whether a host map (/net) is active is unknown (SMD-5021)` };
+  const active = text
+    .replace(/\\\r?\n/g, " ")
+    .split("\n")
+    .map((l) => l.replace(/#.*$/, "").trim())
+    .filter((l) => l !== "")
+    .map((l) => l.split(/\s+/));
+  const isNet = (point: string) => ["/net", "/system/volumes/data/net"].includes(point.replace(/\/+$/, "").toLowerCase());
+  const hostLines = active.filter((f) => f[1] === "-hosts" || isNet(f[0] ?? ""));
+  if (hostLines.length === 0) return { ok: true, text: `automount: ${AUTO_MASTER} has no host map and doesn't mount /net (SMD-5021)` };
+  const lines = hostLines.map((f) => `${said(f[0] ?? "", 60)} ${said(f[1] ?? "", 30)}`).join(", ");
+  return { ok: false, text: `automount: ${AUTO_MASTER} maps ${lines}, so a worker's file tool or command could send a name out by DNS: ${AUTOMOUNT_REMEDY} (SMD-5021)` };
+}
+
+/**
+ * The live mounts, judged for the runner's host (SMD-5021): `/sbin/mount`'s output, where an automounted map shows as
+ * `map -hosts on /net (autofs, automounted, nobrowse)`. A mount of the `-hosts` map fails, naming its mount point: the
+ * map file can say otherwise when a change wasn't applied (`sudo automount -vc`), or when the directory service's
+ * `+auto_master` brings the map in. Pure: given the output, or null when the program couldn't be run.
+ */
+export function mountsFinding(text: string | null): { ok: boolean; text: string } {
+  if (text === null) return { ok: false, text: `automount: ${MOUNT} couldn't be run, so whether a host map is mounted is unknown (SMD-5021)` };
+  const points = text
+    .split("\n")
+    .map((l) => /^map\s+(\S+)\s+on\s+(.+?)\s+\([^()]*\)\s*$/.exec(l.trim()))
+    .filter((m): m is RegExpExecArray => m !== null && m[1] === "-hosts")
+    .map((m) => said(m[2] ?? "", 60));
+  if (points.length === 0) return { ok: true, text: `automount: ${MOUNT} shows no host map mounted (SMD-5021)` };
+  return { ok: false, text: `automount: ${MOUNT} shows the host map mounted on ${points.join(", ")}, so a worker's file tool or command could send a name out by DNS: ${AUTOMOUNT_REMEDY} (SMD-5021)` };
+}
+
+/**
+ * The runner's own directories, judged plain (SMD-5021): letters, digits and `_ . @ + -` alone, as `profile.ts` holds
+ * a session's paths. The guard refuses any path past printable ASCII, so a session under a directory that held one
+ * could do nothing, and `profile.ts` refuses to start it; this says so before a run. Pure: given each directory by name.
+ */
+export function plainDirsFinding(dirs: Record<string, string>): { ok: boolean; text: string } {
+  const bad = Object.entries(dirs).filter(([, d]) => !PLAIN_PATH.test(d));
+  if (bad.length === 0) return { ok: true, text: `paths: ${Object.keys(dirs).join(", ")} are plain (letters, digits and _ . @ + - alone) (SMD-5021)` };
+  return { ok: false, text: `paths: ${bad.map(([name, d]) => `${name} (${said(d, 80)})`).join(", ")} ${bad.length === 1 ? "isn't" : "aren't"} plain: the guard refuses a path past printable ASCII and profile.ts one with a space or shell character, so move ${bad.length === 1 ? "it" : "them"} to a plain path (SMD-5021)` };
 }
 
 /**
@@ -873,6 +953,29 @@ export function selfCheck(): number {
       ok(!noConfig.ok && noConfig.lines[0].startsWith("✗"), "with no config it says so and makes nothing");
     });
 
+    section("verify's config line: whether it reads, and the limits a run and the day are held to (SMD-4963)", () => {
+      const dir = join(root, "config-line");
+      mkdirSync(dir, { mode: 0o700 });
+      const write = (extra: Record<string, unknown>): void => writeFileSync(join(dir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: "00000000-0000-4000-8000-000000000000", mainCheckout: "/x", ...extra }), { mode: 0o600 });
+      const missing = configFinding(join(root, "no-config-line"), root);
+      ok(!missing.ok && missing.text.includes("missing"), "no config: ✗, missing");
+      write({});
+      const plain = configFinding(dir, root);
+      ok(plain.ok && plain.text.includes("$10 a worker and $3 a review") && plain.text.includes("3 run(s) and $40 a day") && plain.text.endsWith("(the defaults)"), `no limits: ✓, today's, said as the defaults (${plain.text})`);
+      write({ limits: { runsPerDay: 6, usdPerDay: 80 } });
+      const set = configFinding(dir, root);
+      ok(set.ok && set.text.includes("6 run(s) and $80 a day") && set.text.endsWith("(set in config.json)"), "limits set: ✓, the new ones, said as the config's");
+      ok(set.warnings.length === 0 && plain.warnings.length === 0, "limits under ten times their defaults: no warning");
+      write({ limits: { runsPerDay: 29 } });
+      ok(configFinding(dir, root).warnings.length === 0, "a limit under ten times its default: no warning");
+      write({ limits: { runsPerDay: 40 } });
+      const high = configFinding(dir, root);
+      ok(high.ok && high.text.includes("40 run(s)") && high.warnings.length === 1 && high.warnings[0].includes("limits.runsPerDay is 40"), "a limit past ten times its default: ✓ all the same, used, with a warning naming it (no failure)");
+      write({ limits: { runsPerDay: 0 } });
+      const bad = configFinding(dir, root);
+      ok(!bad.ok && bad.text.includes("limits.runsPerDay"), "a bad limit: ✗, naming it");
+    });
+
     section("the App's key: installed as GitHub's download carries it, refused when it can't sign, and written whole or not at all", () => {
       const dir = join(root, "app-key");
       const crlf = APP_PEM.trim().replace(/\n/g, "  \r\n");
@@ -1069,6 +1172,37 @@ export function selfCheck(): number {
       ok(texts(stampReport(state, install, host)).includes("its bytes changed"), "a binary whose bytes are not the probed ones is said");
     });
 
+    section("the automounter's map: no host map on the runner's host (automountFinding, SMD-5021)", () => {
+      const macDefault = "#\n# Automounter master map\n#\n+auto_master\t\t# Use directory service\n/net\t\t\t-hosts\t\t-nobrowse,hidefromfinder,nosuid\n/home\t\t\tauto_home\t-nobrowse,hidefromfinder\n/Network/Servers\t-fstab\n/-\t\t\t-static\n";
+      const commented = macDefault.replace("\n/net", "\n#/net");
+      const d = automountFinding(macDefault);
+      ok(!d.ok && d.text.includes("/net -hosts") && d.text.includes("sudo automount -vc"), "macOS's default map, /net on -hosts, is ✗, naming the line and the remedy");
+      ok(automountFinding(commented).ok, "the same map with the /net line commented out is ✓ (/home's auto_home, /Network/Servers' -fstab and -static are no host map)");
+      ok(!automountFinding("/Volumes/hosts -hosts\n").ok && !automountFinding("  /NET   auto_net\n").ok, "a -hosts map at another mount point, or /net mounted with another map, is ✗");
+      ok(!automountFinding(null).ok && automountFinding(null).text.includes("couldn't be read"), "a map that couldn't be read is ✗, saying so");
+      ok(automountFinding("/home auto_home # /net -hosts\n").ok, "a /net line after a # on another line's end is a comment");
+      ok(["/net/ auto_net\n", "/net// auto_net\n", "/System/Volumes/Data/net auto_net\n", "/system/volumes/data/NET/ auto_net\n"].every((t) => !automountFinding(t).ok), "/net with a trailing slash, and its Data-volume form in any case, mounted with another map, is ✗");
+      ok(!automountFinding("/Volumes/h \\\n\t-hosts -nobrowse\n").ok && automountFinding("/home auto_home \\\n\t-nobrowse,hidefromfinder\n").ok, "a line ending in a backslash goes on in the next: a -hosts map so split is ✗, an auto_home line so split is ✓");
+      ok(automountFinding("/netx auto_x\n").ok && automountFinding("/Volumes/net auto_x\n").ok, "a mount point that only starts like /net, or holds net deeper, is no /net line");
+    });
+
+    section("the runner's directories are plain paths (plainDirsFinding, SMD-5021)", () => {
+      ok(plainDirsFinding({ "the state directory": "/Users/someone/.local/share/open-brain/agent-runner", "the install": "/Users/someone/.local/share/open-brain/agent-runner/install" }).ok, "ASCII paths of letters, digits, dots and dashes pass");
+      const accented = plainDirsFinding({ "the state directory": `/Users/ren${String.fromCodePoint(0xe9)}/.local/share/x`, "the install": "/Users/a/b" });
+      ok(!accented.ok && accented.text.includes("the state directory") && !accented.text.includes("the install ("), "a directory past ASCII fails, naming it alone");
+      ok(!plainDirsFinding({ "the runner's directory": "/Users/a b/.config" }).ok, "a directory with a space fails");
+    });
+
+    section("the live mounts: no host map mounted (mountsFinding, SMD-5021)", () => {
+      const thisMac = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\ndevfs on /dev (devfs, local, nobrowse)\n/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)\nmap auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)\n";
+      ok(mountsFinding(thisMac).ok, "the runner's host as measured, auto_home alone automounted, is ✓");
+      const hosts = mountsFinding(`${thisMac}map -hosts on /net (autofs, automounted, nobrowse)\n`);
+      ok(!hosts.ok && hosts.text.includes("mounted on /net") && hosts.text.includes("sudo automount -vc"), "a -hosts map mounted on /net is ✗, naming the mount point and the remedy");
+      ok(!mountsFinding("map -hosts on /Volumes/my hosts (autofs, nobrowse)\n").ok, "a -hosts map mounted elsewhere, at a point with a space, is ✗");
+      ok(mountsFinding("").ok, "no mount listed is ✓");
+      ok(!mountsFinding(null).ok && mountsFinding(null).text.includes("couldn't be run"), "output that couldn't be had is ✗, saying so");
+    });
+
     section("install rewrites the mode of an existing world-readable file to 0600", () => {
       const dir = join(root, "fix-mode");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -1138,10 +1272,28 @@ if (import.meta.main) {
       console.log(`${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? " (optional)" : ""}`);
       if (!r.ok && !optionalMissing) failed++;
     }
+    // The config, and the limits a run and the day are held to (SMD-4963).
+    const config = configFinding(RUNNER_DIR, homedir());
+    console.log(`${config.ok ? "✓" : "✗"} ${config.text}`);
+    for (const w of config.warnings) console.log(`! ${w}`);
+    if (!config.ok) failed++;
     // The probe stamp's binary and install, as they are now: what a run from this checkout would be refused for (SMD-4491).
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
     failed += report.lines.filter((l) => !l.ok).length;
+    // The host's automounter: no host map, live or in the map file, so no path a worker names sends a name out by DNS (SMD-5021).
+    const listed = spawnSync(MOUNT, [], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 4 << 20 });
+    let autoMaster: string | null = null;
+    try {
+      autoMaster = readFileSync(AUTO_MASTER, "utf8");
+    } catch {
+      autoMaster = null;
+    }
+    const dirs = plainDirsFinding({ "the runner's directory": RUNNER_DIR, "the state directory": STATE_DIR, "the install": installDir() });
+    for (const finding of [mountsFinding(listed.error || listed.status !== 0 ? null : listed.stdout), automountFinding(autoMaster), dirs]) {
+      console.log(`${finding.ok ? "✓" : "✗"} ${finding.text}`);
+      if (!finding.ok) failed++;
+    }
     // The schedule's job (cut 3c-3), optional: one that would be refused, wouldn't start, or runs something else fails.
     const job = jobReport({ home: homedir(), state: STATE_DIR, runnerDir: RUNNER_DIR, uid: process.getuid?.() ?? -1, launchctl: realLaunchctl });
     console.log(`${job.ok === null ? "·" : job.ok ? "✓" : "✗"} ${job.text}`);

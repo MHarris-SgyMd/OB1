@@ -623,28 +623,81 @@ const APPLY_075 = "Apply db/migrations/075_min_trust_hybrid.sql, then 077_refere
 const APPLY_021 = "Apply db/migrations/021_embedding_model_per_row.sql.";
 const APPLY_042 = "Apply db/migrations/042_thought_citations.sql.";
 /**
- * 046 also holds the audit trigger and the refusal trigger, which 055 last
- * defines (SMD-2115): 046 applied by hand alone puts their 046 bodies back —
- * no payload in the capture event, no payload arm in the amendment gate — so
- * every remedy that names 046 names 055 after it (cold read, SMD-2115's first
- * review pass; `migrate.ts --reapply` runs every file in order and is the
- * remedy that cannot get this wrong).
+ * The "then apply" sentences below are chained, each a sentence with no
+ * closing period, and the chain ends once with IN_ORDER (ledgerRemedy):
+ * `migrate.ts --reapply` runs every file in order and is the remedy that
+ * cannot get this wrong.
  */
-const THEN_055 = " Then apply db/migrations/055_capture_event_payload.sql and db/migrations/060_append_then_project.sql — 055 last defines the refusal trigger and 060 the audit trigger and the three write functions 046 also holds, so 046 alone puts their 046 bodies back (bun migrate.ts --reapply runs every file in order).";
+const IN_ORDER = " (bun migrate.ts --reapply runs every file in order).";
+/**
+ * 046 also holds the audit trigger and the refusal trigger (SMD-2115): 046
+ * applied by hand alone puts their 046 bodies back — no payload in the
+ * capture event, no payload arm in the amendment gate — so every remedy that
+ * names 046 names 055 and 060 after it (cold read, SMD-2115's first review
+ * pass). 060 last defines the audit trigger; the refusal trigger's last
+ * definer is 139 (THEN_139), and 046's upsert_thought and update_thought
+ * are 080's and 148's (THEN_073), each named after these: 073's files
+ * where 073 stands and the ledger lets a hand apply pass its guard, 139's
+ * and 144's where the schema holds what each made (ledgerRemedy). Before
+ * SMD-5098 this sentence said 055 last defined the refusal trigger and named
+ * nothing after 060, so a remedy followed by hand put back a gate that
+ * refuses every forget.
+ */
+const THEN_055 = " Then apply db/migrations/055_capture_event_payload.sql and db/migrations/060_append_then_project.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm";
 /**
  * 055 also holds the audit trigger, which 060 last defines (SMD-2116): 055
  * applied by hand alone puts its row-first body back — no check under
- * ob1.projecting — so every remedy that names 055 names 060 after it.
+ * ob1.projecting — so every remedy that names 055 names 060 after it. 055
+ * holds the refusal trigger and 073's three stamp functions too, so 073's
+ * files and then 139 and 144 follow, as after 046 (SMD-5098).
  */
-const THEN_060 = " Then apply db/migrations/060_append_then_project.sql — it last defines the audit trigger 055 also holds, so 055 alone puts its 055 body back (bun migrate.ts --reapply runs every file in order).";
+const THEN_060 = " Then apply db/migrations/060_append_then_project.sql — it last defines the audit trigger 055 also holds, so 055 alone puts its 055 body back";
 /**
  * 060 and 061 also hold the write functions, which 148 (update_thought, on
  * 099's and 088's body and so 073's) and 080 (upsert_thought) last define (SMD-1724,
  * SMD-2539, SMD-2744, SMD-3045, SMD-2298): either applied by hand alone puts its bodies
  * back, which stamp no declared trust on the row — so every remedy that names
- * 060 or 061 names 073, 080 and 148 after it.
+ * 060 or 061 names 073, 080 and 148 after it, and so does every remedy that
+ * names 046 or 055, which name 060, where 073 stands (SMD-5098).
  */
-const THEN_073 = " Then apply db/migrations/073_thought_trust_on_the_row.sql, db/migrations/080_recapture_keep.sql and db/migrations/148_update_thought_settles_tags.sql — 148 last defines update_thought (on 099's and 088's body, and so 073's) and 080 upsert_thought, which 060 and 061 also hold, so one of them applied alone puts its bodies back, which stamp no declared trust (bun migrate.ts --reapply runs every file in order).";
+const THEN_073 = " Then apply db/migrations/073_thought_trust_on_the_row.sql, db/migrations/080_recapture_keep.sql and db/migrations/148_update_thought_settles_tags.sql — 148 last defines update_thought (on 099's and 088's body, and so 073's) and 080 upsert_thought, which 060 and 061 also hold, so one of them applied alone puts its bodies back, which stamp no declared trust";
+/**
+ * After 055, and after 060 while the gate is behind, the same files and one
+ * reason more: 073 last defines ob1_actor_stamp, ob1_actor_stamp_kept and
+ * ob1_stamp_actor, which 055 also holds with bodies that write no trust
+ * (SMD-1724, SMD-5098).
+ */
+const THEN_073_AFTER_055 = `${THEN_073}; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust`;
+/**
+ * 139 last defines the refusal trigger (SMD-1723): 055's body with a third
+ * named amendment, the redact arm, under which forget_thought redacts a
+ * forgotten thought's audit rows. 008, 046 and 055 also hold it, and any of
+ * them applied by hand alone puts back a gate that refuses that UPDATE — so
+ * every forget fails, in one transaction, until 139 is applied again. 139
+ * holds forget_thought and ob1_forgetting too, which 144 last defines: the
+ * first as a SECURITY DEFINER wrapper over 139's body (SMD-1723 PR 2), the
+ * second with a cast that cannot raise, where 139's raised 22P02 on an empty
+ * setting in every guard that asks (review pass 1). 139 alone puts back a
+ * forget that runs as its caller and that reading, so 144 follows it —
+ * written to run again after 139, it renames 139's function to its body and
+ * builds the wrapper again. Where the schema holds no body 144 renamed, 144
+ * was never applied, and the migrator applies it in its turn: the sentence
+ * (THEN_139_ALONE) names 139 alone (SMD-5098).
+ */
+const FORGET_GATE_WHY = "139 last defines the refusal trigger (055's, with the arm under which a forget redacts a forgotten thought's audit rows), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails";
+const THEN_139 = ` Then apply db/migrations/139_forget_thought.sql and db/migrations/144_forget_thought_definer.sql — ${FORGET_GATE_WHY}; and 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks`;
+const THEN_139_ALONE = ` Then apply db/migrations/139_forget_thought.sql — ${FORGET_GATE_WHY}`;
+/**
+ * The audit events check's finding where 139's table stands and the refusal
+ * trigger lacks 139's redact arm (its sentinel), and its remedy: 139, then
+ * 144 where 144's renamed body stands (SMD-5098). 055 re-applied by hand
+ * reads as a brain before 060, and 060 holds no refusal trigger, so its
+ * remedy named none; and a gate put back with every other body shipped read
+ * as healthy before this.
+ */
+const PRE139 = "the refusal trigger's body is from before 139 (055, 046 or an earlier file re-applied by hand): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails";
+const APPLY_139 = "Apply db/migrations/139_forget_thought.sql.";
+const APPLY_139_144 = "Apply db/migrations/139_forget_thought.sql, then db/migrations/144_forget_thought_definer.sql — 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks.";
 /**
  * 073 also holds upsert_thought, which 080 last defines (SMD-2539), and
  * update_thought, which 148 last defines (SMD-2744, SMD-3045, SMD-2298): 073 applied by hand
@@ -654,7 +707,7 @@ const THEN_073 = " Then apply db/migrations/073_thought_trust_on_the_row.sql, db
  * no review lock and a re-tag that came out the same settles no tags row — so
  * every remedy that names 073 names 080 and 148 after it.
  */
-const THEN_080 = " Then apply db/migrations/080_recapture_keep.sql and db/migrations/148_update_thought_settles_tags.sql — they last define upsert_thought and update_thought, which 073 also holds, so 073 alone puts its 073 bodies back, which merge a capture-only key's re-capture into the row it lands on, answer an edit with no stamp, take no review lock for an unlink and settle no re-tag's tags row (bun migrate.ts --reapply runs every file in order).";
+const THEN_080 = " Then apply db/migrations/080_recapture_keep.sql and db/migrations/148_update_thought_settles_tags.sql — they last define upsert_thought and update_thought, which 073 also holds, so 073 alone puts its 073 bodies back, which merge a capture-only key's re-capture into the row it lands on, answer an edit with no stamp, take no review lock for an unlink and settle no re-tag's tags row";
 const APPLY_046 = "Apply db/migrations/046_thought_audit_event_shape.sql.";
 const APPLY_055 = "Apply db/migrations/055_capture_event_payload.sql.";
 const APPLY_060 = "Apply db/migrations/060_append_then_project.sql.";
@@ -1506,10 +1559,7 @@ if (configuredIn(env.COMPOSE_PROFILES)) {
   }
 }
 
-// The connection string comes from DATABASE_URL, or from SUPABASE_URL when it
-// holds a postgres:// URL (store.ts:databaseUrl — the SQL shim's spelling, so a
-// box that ran a shim-migrated vendored server beside this one set one name; the
-// shim retired with SMD-3216, and the alias is SMD-4739's).
+// The connection string, DATABASE_URL (store.ts:databaseUrl).
 // Read here once and reused by every direct-connection check below, so the
 // checks cannot dial a different database from the one the store was built on.
 const conn = store === "sql" ? databaseUrl(env) : null;
@@ -1518,18 +1568,21 @@ if (store === "sql") {
     const { problem, fix } = missingDatabaseUrl(env);
     add("DATABASE_URL", "fail", problem, fix);
   } else {
-    add("DATABASE_URL", "ok",
-        maskUrl(conn.url) + (conn.from === "SUPABASE_URL" ? " (from SUPABASE_URL, which holds a postgres:// URL; DATABASE_URL is unset)" : ""));
+    add("DATABASE_URL", "ok", maskUrl(conn));
   }
-  // The "unused" warns only once the connection string is in hand: with no
-  // DATABASE_URL the fail line above is the one to act on (first review pass).
-  if (conn && env.SUPABASE_URL && conn.from !== "SUPABASE_URL") {
-    add("SUPABASE_URL", "warn", "set but unused with the SQL store",
-        "Remove SUPABASE_URL: the server reads it only as the connection string, and only while DATABASE_URL is unset.");
-  }
+  // SUPABASE_SERVICE_ROLE_KEY's "unused" warns only once the connection string is in
+  // hand: with no DATABASE_URL the fail line above is the one to act on (first review pass).
   if (conn && env.SUPABASE_SERVICE_ROLE_KEY) {
     add("SUPABASE_SERVICE_ROLE_KEY", "warn", "set but unused with the SQL store",
         "Remove SUPABASE_SERVICE_ROLE_KEY: it was the retired PostgREST store's (SMD-3152).");
+  }
+  // A postgres:// SUPABASE_URL was read in DATABASE_URL's place, the SQL shim's spelling, until the alias went with the
+  // shim (SMD-4739 part 2): one set now is read by none of the brain's servers, said so on an upgrade, DATABASE_URL set or
+  // not (review pass 1).
+  if (env.SUPABASE_URL) {
+    add("SUPABASE_URL", "warn", "set, and read by none of the brain's servers: their connection string is DATABASE_URL alone (SMD-4739)",
+        conn ? "Remove SUPABASE_URL, unless something else on this host reads it."
+             : "Set DATABASE_URL to the brain's postgres:// connection string, and remove SUPABASE_URL unless something else on this host reads it.");
   }
 }
 
@@ -1576,9 +1629,6 @@ if (configFailed) {
       add("schema", "ok", `thoughts table reachable, ${n} row(s)`);
     } catch (e) {
       const msg = (e as Error).message;
-      // The migrator takes the connection string by name; say the variable
-      // that holds it here (the alias included).
-      const urlArg = conn ? `$${conn.from}` : "<the brain's postgres:// connection string>";
       /** GRANT CONNECT for the connection string's database and user, each as the server reads it (no case folding); placeholders where the URL names none. */
       const connectGrant = (url: string) => {
         let db = "<the database>", user = "<the role>";
@@ -1625,7 +1675,7 @@ if (configFailed) {
       if (conn && (errno === "42P01" || errno === "42501")) {
         try {
           const { SQL } = await import("bun");
-          const probe = new SQL({ url: conn.url, max: 1 });
+          const probe = new SQL({ url: conn, max: 1 });
           try {
             // The policies a SELECT by this role meets: FOR SELECT or ALL, TO
             // PUBLIC or a role whose privileges it has.
@@ -1702,7 +1752,7 @@ if (configFailed) {
                   }
                 : {
                     detail: `thoughts resolves to ${r.resolved}, another tool's table; the brain's public.thoughts does not exist`,
-                    remedy: `Apply the migrations, which build in public: cd db && bun migrate.ts --url ${urlArg}  and ${putAhead}: the server reads the first thoughts on the path.`,
+                    remedy: `Apply the migrations, which build in public: cd db && bun migrate.ts --url $DATABASE_URL  and ${putAhead}: the server reads the first thoughts on the path.`,
                   };
             } else if (r?.resolved && errno === "42501" && r.canSelect === false) {
               // --grant takes the name raw, so it goes to the shell quoted.
@@ -1748,17 +1798,17 @@ if (configFailed) {
             // exist under trust auth — under a password, 28P01 hides that — it
             // may not log in, or pg_hba.conf has no line for it).
             : conn && errno === "3D000"
-            ? `Correct the database name in $${conn.from} — or, for a new brain, create it (CREATE DATABASE, as a role that may) and apply the migrations: cd db && bun migrate.ts --url ${urlArg}`
+            ? `Correct the database name in $DATABASE_URL — or, for a new brain, create it (CREATE DATABASE, as a role that may) and apply the migrations: cd db && bun migrate.ts --url $DATABASE_URL`
             : conn && errno === "28000"
-            ? `Check the role in $${conn.from}: the server refused it before any query — it must exist, be allowed to log in (LOGIN), and be admitted by pg_hba.conf from this host.`
+            ? `Check the role in $DATABASE_URL: the server refused it before any query — it must exist, be allowed to log in (LOGIN), and be admitted by pg_hba.conf from this host.`
             : conn && errno === "42501" && probeErrno === "42501"
-            ? `The server refused this role at connection, before any query: grant it CONNECT on the database (${connectGrant(conn.url)}  as its owner), take out a setting $${conn.from} makes that the role may not (a parameter, or -c in options=), or, on PostgreSQL 17, see the login event triggers.`
+            ? `The server refused this role at connection, before any query: grant it CONNECT on the database (${connectGrant(conn)}  as its owner), take out a setting $DATABASE_URL makes that the role may not (a parameter, or -c in options=), or, on PostgreSQL 17, see the login event triggers.`
             // A query's refusal the probe could not explain (it failed, or
             // opened no connection): the table's privilege, or a policy.
             : conn && errno === "42501"
             ? `Grant this role SELECT on public.thoughts — or, for the server's role, every privilege the capture path needs, as the tables' owner: cd db && bun migrate.ts --url <the owner's connection string> --grant <the role> — or, if it holds that, fix the row-level security policy on thoughts that refuses it.`
             : errno === "42P01" || /does not exist|relation/i.test(msg)
-            ? `Apply the migrations: cd db && bun migrate.ts --url ${urlArg}`
+            ? `Apply the migrations: cd db && bun migrate.ts --url $DATABASE_URL`
             : "Check credentials and network reachability to the database.");
     }
 
@@ -1769,7 +1819,7 @@ if (configFailed) {
     if (conn) {
       try {
         const { SQL } = await import("bun");
-        const sql = new SQL({ url: conn.url, max: 1 });
+        const sql = new SQL({ url: conn, max: 1 });
 
         // Before anything reads the schema: can this connection resolve the
         // bare `vector` type at all? pgvector installed into a schema off the
@@ -1898,6 +1948,35 @@ if (configFailed) {
             ? "schema_migrations does not resolve for this role"
             : `schema_migrations could not be read: ${ledgerUnread.message}`;
         /**
+         * What the later files named in the 046, 055 and 060 remedies made,
+         * read once for ledgerRemedy and the audit events check: 139's table of
+         * forgotten thoughts (a table, not a view of that name); the body 144
+         * renamed 139's forget_thought to when it made the function a wrapper
+         * run as its owner; and whether the refusal trigger carries 139's
+         * redact arm, by its sentinel — where the table stands and it does
+         * not, an earlier file re-applied by hand put a gate back that refuses
+         * every forget (SMD-5098). Read from the catalogs, never through
+         * to_regclass or to_regprocedure, which raise for a role with no USAGE
+         * on public — a state the checks after this one name, and must reach.
+         * And 073's ob1_declared_trust: the 046 and 055 remedies, and the 060
+         * remedy while the gate is behind, name 073, 080 and 148 only where
+         * 073 stands, since 073's guard refuses a hand apply on a brain before
+         * 061 and 080's and 148's need 073 — a brain at 053 whose ledger this
+         * role cannot read was told 073 (review pass 1).
+         */
+        const [laterFiles] = (await sql`
+          SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_declared_trust') AS has073,
+                 EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                          WHERE n.nspname = 'public' AND c.relname = 'thought_forgotten' AND c.relkind IN ('r', 'p')) AS has139,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_thought_body') AS has144,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'thought_audit_refuse_mutation'
+                            AND p.prosrc LIKE '%ob1:audit-amend-redacts-forgotten-only%') AS gate139`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean }[];
+        /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
+        const gateBehind = laterFiles.has139 && !laterFiles.gate139;
+        /**
          * The remedy for a migration a check finds absent: recorded in the
          * ledger, the migrator's re-run (a plain run skips a recorded file);
          * not recorded, or no ledger, apply it; the ledger unreadable to this
@@ -1911,18 +1990,40 @@ if (configFailed) {
           // file and the remedy is the re-run alone (cold read, fourth review
           // pass: the sentence rode the apply text and the re-run lost it).
           if (ledger.has(migration)) return reapplied ? `${REAPPLY} ${reapplied}` : REAPPLY;
-          // 046 applied by hand alone puts 046's audit and refusal bodies back
-          // over 055's (SMD-2115): every remedy that names 046 names 055 after
-          // it — before the "or, if the ledger…" clause, which is the whole
-          // re-apply and needs no second step (second review pass).
-          const applied = migration === "046" ? `${apply}${THEN_055}` : migration === "055" ? `${apply}${THEN_060}`
-            // Not on a brain whose ledger stops before 073: the migrator applies
-            // 073 after the file named anyway, and 073's guard would refuse a
-            // hand apply ahead of 061 for the wrong reason (first review pass).
-            : (migration === "060" || migration === "061") && !(ledgerRead && !ledger.has("073")) ? `${apply}${THEN_073}`
+          // A later file is named for a hand apply unless the ledger is read
+          // and stops before it: the migrator applies it after the file named
+          // anyway, and its guard would refuse a hand apply ahead of the files
+          // it needs, for the wrong reason (first review pass).
+          const byHand = (file: string) => !(ledgerRead && !ledger.has(file));
+          const chain = (...then: string[]) => `${apply}${then.join(".")}${IN_ORDER}`;
+          // 046 and 055 applied by hand alone each put back their bodies of
+          // functions later files last define (SMD-2115, SMD-5098): every
+          // remedy that names 046 names 055 and 060 after it, one that names
+          // 055 names 060, and both name the writers' last definers and the
+          // refusal trigger's after those — before the "or, if the ledger…"
+          // clause, which is the whole re-apply and needs no second step
+          // (second review pass). 139 and 144 are named where the schema
+          // holds what each made (laterFiles), as APPLY_067_PARTS names 151:
+          // on a brain before 139 its guard would refuse a hand apply, and an
+          // unread ledger cannot say which brain this is.
+          const forget = laterFiles.has139 ? [laterFiles.has144 ? THEN_139 : THEN_139_ALONE] : [];
+          // 073's files likewise where 073 stands, and the ledger, if read,
+          // records it (review pass 1: by the ledger alone, an unread one
+          // named them on a brain at 053, where 073's guard refuses).
+          const writers = byHand("073") && laterFiles.has073;
+          const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget)
+            : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget)
+            // 055 re-applied by hand over 060 reads as a brain before 060, and
+            // 060 holds no refusal trigger: where the gate is from before 139,
+            // 060's remedy names 139 and 144 too, or, followed by hand, it
+            // leaves every forget failing (SMD-5098). 055 put its stamps back
+            // with its gate, so the 073 sentence says so, as after 055 (review
+            // pass 2).
+            : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget)
+            : (migration === "060" || migration === "061") && byHand("073") ? chain(THEN_073)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
-            : migration === "073" && !(ledgerRead && !ledger.has("080")) ? `${apply}${THEN_080}` : apply;
+            : migration === "073" && byHand("080") ? chain(THEN_080) : apply;
           return ledgerRead || !ledgerPresent
             ? applied
             : `${applied} — or, if the ledger already records ${migration} (${whyUnread}): ${REAPPLY.charAt(0).toLowerCase()}${REAPPLY.slice(1)}${reapplied ? ` ${reapplied}` : ""}`;
@@ -2639,13 +2740,21 @@ if (configFailed) {
             const THEN_APPLY_055 = ` Then, ${apply055.charAt(0).toLowerCase()}${apply055.slice(1)}`;
             const apply060 = ledgerRemedy("060", APPLY_060);
             const THEN_APPLY_060 = ` Then, ${apply060.charAt(0).toLowerCase()}${apply060.slice(1)}`;
+            // 139's redact arm (SMD-5098): where 139's table stands and the
+            // refusal trigger lacks it, every forget fails. Said beside every
+            // finding, as 055's and 060's rungs are. The 055 and 060 remedies
+            // name 139 already (ledgerRemedy), so only the arms whose remedy
+            // names neither add 139's own (apply139).
+            const GATE = gateBehind ? `; and ${PRE139}` : "";
+            const apply139 = ledgerRemedy("139", laterFiles.has144 ? APPLY_139_144 : APPLY_139);
+            const THEN_APPLY_139 = gateBehind ? ` Then, ${apply139.charAt(0).toLowerCase()}${apply139.slice(1)}` : "";
             if (unclassified > 0 || awaiting > 0) {
               const needsKinds = unclassified > 0 || Boolean(census.unnamed);
               // The payload census's finding — or the pre-055 body — rides the
               // same line, message AND remedy (cold read, first review pass: the
               // first draft appended the remedy and dropped the clause).
               add("audit events", "warn",
-                  `${unclassified} key(s) with no kind${unclassified ? ` (${census.labels})` : ""} and ${awaiting} audit row(s) naming a key with no kind${census.unnamed ? ` (names: ${census.unnamed})` : ""}${fillable ? `, ${fillable} of them naming a key classified since — waiting only on the backfill` : ""} — every write through an unclassified key is recorded with actor_kind and trust unknown, which every read built on them will say${pre055 ? `; and ${PRE055}` : pre060 ? `; and ${PRE060}${payload > 0 ? `; and ${payloadClause}` : ""}` : payload > 0 ? `; and ${payloadClause}` : ""}`,
+                  `${unclassified} key(s) with no kind${unclassified ? ` (${census.labels})` : ""} and ${awaiting} audit row(s) naming a key with no kind${census.unnamed ? ` (names: ${census.unnamed})` : ""}${fillable ? `, ${fillable} of them naming a key classified since — waiting only on the backfill` : ""} — every write through an unclassified key is recorded with actor_kind and trust unknown, which every read built on them will say${pre055 ? `; and ${PRE055}` : pre060 ? `; and ${PRE060}${payload > 0 ? `; and ${payloadClause}` : ""}` : payload > 0 ? `; and ${payloadClause}` : ""}${GATE}`,
                   // The backfill is the owner's call: its pass holds a share lock on
                   // ob1_agents, which needs UPDATE there (seventh review pass: the
                   // remedy read as a plain SELECT and a connector role following it
@@ -2655,18 +2764,22 @@ if (configFailed) {
                     ? "For each name: SELECT set_agent_kind('<label>', '<operator | agent | ingested>'); then, as the owner (the pass amends thought_audit and locks ob1_agents), SELECT backfill_thought_audit_events(); fills the rows already written (db/README.md)."
                     : "As the owner (the pass amends thought_audit and locks ob1_agents), SELECT backfill_thought_audit_events(); fills them — every key they name is classified (db/README.md).")
                   + (/(^|, )agent [0-9a-f-]{36}/.test(String(census.unnamed ?? "")) ? " A name shaped `agent <uuid>` is an id the registry has no row for: set_agent_kind cannot reach those rows, and they stay unknown." : "")
-                  + (pre055 ? THEN_APPLY_055 : pre060 ? `${THEN_APPLY_060}${payloadFinding ? ` ${PAYLOAD_REMEDY_THEN}` : ""}` : payloadFinding ? ` ${PAYLOAD_REMEDY_THEN}` : ""));
+                  + (pre055 ? THEN_APPLY_055 : pre060 ? `${THEN_APPLY_060}${payloadFinding ? ` ${PAYLOAD_REMEDY_THEN}` : ""}` : `${payloadFinding ? ` ${PAYLOAD_REMEDY_THEN}` : ""}${THEN_APPLY_139}`));
             } else if (pre055) {
-              add("audit events", "warn", `046's event shape present and every key classified, but ${PRE055}`, ledgerRemedy("055", APPLY_055));
+              add("audit events", "warn", `046's event shape present and every key classified, but ${PRE055}${GATE}`, ledgerRemedy("055", APPLY_055));
             } else if (pre060) {
-              add("audit events", "warn", `046's event shape present and every key classified, 055's payload in the capture event, but ${PRE060}${payloadFinding ? `; and ${payloadClause}` : ""}`,
+              add("audit events", "warn", `046's event shape present and every key classified, 055's payload in the capture event, but ${PRE060}${payloadFinding ? `; and ${payloadClause}` : ""}${GATE}`,
                   `${ledgerRemedy("060", APPLY_060)}${payloadFinding ? ` ${PAYLOAD_REMEDY_THEN}` : ""}`);
             } else if (payloadFinding) {
               // Every key classified, and captures the log cannot rebuild yet
               // (SMD-2115): the pass is the remedy, and it says what it filled.
               add("audit events", "warn",
-                  `046's event shape present and every key classified, but ${payloadClause}; the log alone cannot rebuild those thoughts until it runs`,
-                  PAYLOAD_REMEDY);
+                  `046's event shape present and every key classified, but ${payloadClause}; the log alone cannot rebuild those thoughts until it runs${GATE}`,
+                  `${PAYLOAD_REMEDY}${THEN_APPLY_139}`);
+            } else if (gateBehind) {
+              add("audit events", "warn",
+                  `046's event shape present and every key classified, 055's payload in every capture event and 060's check on every projected row, but ${PRE139}`,
+                  apply139);
             } else {
               add("audit events", "ok", `046's event shape present — the columns, the trigger that derives the kind from the key, the one lawful amendment — and every key classified; 055's payload in every capture event${payload > 0 ? ` that has one — ${payload} with nothing to derive it from (the thought gone without a tombstone; the fold names them)` : ""}; 060's check on every projected row`);
             }
@@ -5864,7 +5977,7 @@ if (configFailed) {
         // unknown name is the plugins row's.
         if (pluginNames(env.OB1_PLUGINS).length > 0 && pluginProblem(env.OB1_PLUGINS) === null) {
           try {
-            const problems = await pluginTableProblems(sql, pluginNames(env.OB1_PLUGINS), conn.url, env.OB1_PLUGIN_DB_PASSWORD);
+            const problems = await pluginTableProblems(sql, pluginNames(env.OB1_PLUGINS), conn, env.OB1_PLUGIN_DB_PASSWORD);
             if (problems.length)
               add("plugin tables", "fail", problems.join("; "),
                   "Apply them: the compose migrator reads OB1_PLUGINS and OB1_PLUGIN_DB_PASSWORD from deploy/.env (docker compose run --rm migrate); by hand, cd db && OB1_PLUGINS=<the same names> OB1_PLUGIN_DB_PASSWORD=<the same secret> bun migrate.ts --url $DATABASE_URL (--dry-run lists them).");

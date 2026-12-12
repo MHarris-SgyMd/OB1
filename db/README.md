@@ -109,10 +109,20 @@ refused by name, exit 2, before the run reads anything.
 To record a single migration you applied by hand, insert its one
 `schema_migrations` row; `--dry-run` prints the `sha256` to use beside each name.
 
-Fifty-two migrations between 030 and 111 open with a guard that refuses, naming what the file needs
-and `--reapply`, where the ledger records a file the schema lacks. That was the
-state `--baseline` left; their hint still asks "adopted with --baseline?", the
-files being hashed. A new migration does not paste the guard.
+Ninety-eight migrations between 030 and 161 open with a guard that refuses,
+naming what the file needs and `--reapply`, where the ledger records a file
+whose objects the schema lacks: the state `--baseline` left, or a body removed
+from outside the migrations (§5). `db/test-upgrade.ts` holds the refusal for
+each of them from 110 on. Their hint still asks "adopted with --baseline?", the
+files being hashed. A new migration that needs an earlier one's objects
+carries the guard, and its hint names `--reapply` alone:
+
+```sql
+HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
+```
+
+`scripts/check-consistency.ts` check 61 fails a migration numbered after 161
+that names `--baseline` anywhere, a comment included (SMD-4737).
 
 ### 5. Re-applying what the ledger already records
 
@@ -2779,8 +2789,11 @@ Copies outside the brain (sleep dumps, posted Linear comments, digest files,
 extraction dumps, earlier backups) are named, not reached. Each role that writes
 thoughts is granted SELECT on the ledger. The operation over REST and MCP came
 with 144; the other brains are PR 3. Needs 016, 034, 053, 055, 060, 064, 067, 116, 117,
-123 and 134; a re-apply keeps the ledger. test-schema [129], test-upgrade
-[20cg].
+123 and 134; a re-apply keeps the ledger. 008, 046 or 055 re-applied by hand
+puts back a refusal trigger with no redact arm, under which every forget fails:
+preflight's `audit events` row says so where the ledger stands, and its
+remedies naming 046, 055 or 060 go on to name 139 and then 144 (SMD-5098).
+test-schema [129], test-upgrade [20cg].
 
 Migration 138 has the priority writers name every statement they closed (SMD-4238).
 Since 133 a ticket and its own rows are one item to the writers, so a key's new
@@ -3472,7 +3485,6 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | function `thought_edges_upsert(uuid, uuid, text, numeric, integer, text, timestamptz, timestamptz, jsonb)` (schemas/typed-reasoning-edges; `REVOKE`d `FROM PUBLIC`) | `EXECUTE` |
 | | `crm_persons`, `crm_person_mentions` (schemas/crm-person-tiers) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `readwise_books` (schemas/readwise-books — upstream granted the table nothing; its integration wrote it through Supabase's default privileges) | `SELECT, INSERT, UPDATE, DELETE` |
-| | functions `merge_thought_provenance_metadata(uuid, jsonb)`, `merge_thought_eval_metadata(uuid, jsonb)` (schemas/provenance-chains; SECURITY DEFINER, `REVOKE`d `FROM PUBLIC`) | `EXECUTE` |
 | **recipes** — the five recipe SQL files a brain applies as a schema (tables or views; `CONTRIB_SCHEMA_FILES` in `db/test-support.ts`), applied by hand as each README says (SMD-1810). Upstream granted most of these to `service_role` (lint-sweep's views nothing), enabled RLS on most with policies on `auth.uid()`; all cut. No function is `REVOKE`d from PUBLIC (none is SECURITY DEFINER, and there is no PostgREST here to expose one), so EXECUTE stays PUBLIC's and no function row is needed; ob-graph, repo-learning-coach and work-operating-model-activation retired (SMD-2920, SMD-2923), and adaptive-capture-classification's four tables went with its move to the adaptive-capture plugin (SMD-3320). Every id is a `uuid` or text: no sequences. The privileges are upstream's own for its roles | views `ops_source_volume_24h`, `ops_recent_thoughts`, `ops_enrichment_gaps`, `ops_type_distribution`, `ops_sensitivity_distribution`, `ops_stalled_entity_queue`, `ops_graph_coverage` (recipes/brain-health-monitoring, its `ops-views.sql`; the last two exist only where entity-extraction is applied, and are skipped until then; the ingestion summary retired with schemas/smart-ingest, SMD-2690) | `SELECT` |
 | | `chatgpt_conversations` (recipes/chatgpt-conversation-import; `user_id` is a plain nullable `uuid` now — upstream's referenced `auth.users`) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `life_engine_habits`, `life_engine_habit_log`, `life_engine_checkins`, `life_engine_briefings`, `life_engine_evolution`, `life_engine_state` (recipes/life-engine) | `SELECT, INSERT, UPDATE, DELETE` |
@@ -8782,7 +8794,9 @@ they reach the two brains over HTTP, never Postgres (SMD-2875). `--from` and
 `--compare` reads one (`--from-key`/`--to-key`, else a connector's own header or
 a URL's `?key=`, else `OB1_COMPARE_KEY`, which then goes to both brains).
 Stable's logged searches (`list_logged_searches`: the window `--since` names — a
-time with its zone or a date, as the brain reads it — else the most recent page) run on both brains, each on the arm that ran it and each
+time with its zone or a date, as the brain reads it — else the most recent page;
+every key's when `--from`'s key is one stable classifies `operator`, else that
+key's own, which the report's source then says, SMD-5056) run on both brains, each on the arm that ran it and each
 query and arm once, and the ids the two return are diffed: the measured per-PR
 **"what moved"**, in place of the hand-written control run. Each brain embeds its
 own query, so the hybrid and current arms need no model here. A search both
@@ -9394,6 +9408,8 @@ bun test-engines.ts                         # the engines (migrate.ts, extract-e
 bun test-worker-bootstrap.ts                # every claim worker's egress and identity bootstrap, and the outage rules and probe, through worker-bootstrap.ts — no database
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database
+bun test-parity-lock.ts                     # ci-parity.sh's lock, one per user (parity-lock.sh): one run at a time, a waiter naming its holder, kill -9 and Ctrl-C leaving no lock (SMD-4712) — no database
+bun test-parity-lanes.ts                    # ci-parity.sh's lanes record their own exit status, and a lane's verdict is that status, not bash's wait's (SMD-5095); a stop during a lane's container removal leaves no container, with-postgres.sh trying again a removal a TERM cut short (SMD-4774) — no database
 bunx tsc --noEmit                           # every .ts here, strict, against the server's exports — no database
 ```
 

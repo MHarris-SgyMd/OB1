@@ -23,6 +23,10 @@ import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, U
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
+import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
+// A type alone: a value from core/neighbours.ts would bring reads.ts, and through it zod, into the import graph of
+// every db/ and evals/ file that imports this one (the boyscout's first try; test-server's dependency row).
+import type { NeighboursUnread } from "./core/neighbours.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
@@ -86,9 +90,14 @@ const TOKEN = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const EMBEDDING_ID = /^[@A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,119}@[0-9]{1,6}$/;
 /** A key's name, as a claim's holder: printable, no space, bounded. */
 const HOLDER = /^[!-~]{1,200}$/;
-/** A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token. */
+/**
+ * A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token.
+ * The open items' refusals name their thought, item and proposal by its uuid alone (SMD-3785: held to a token, which
+ * needs a leading letter, a digit-led uuid was nulled); ITEM_NOT_FOUND's and ITEM_NOT_YOURS's `item` is an object,
+ * whose `key` its own rule holds.
+ */
 const TIME_KEY = /(?:At|_at)$|^(?:since|oldest|newest|notBefore)$/;
-const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey)$|Ids?$/;
+const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey|thought|item|proposal)$|Ids?$/;
 /** A sha256 in hex, as forget_thought's evidence names the record a thought was ingested as (139): no sentence fits. */
 const SHA256 = /^[0-9a-f]{64}$/;
 
@@ -1460,9 +1469,13 @@ export const changesHint = (msg: string): string =>
 export const renderThoughtIds = (o: Outcome<ThoughtIdPage>): Reply =>
   render(o, (v) => JSON.stringify(v), (r) => (r.code === "REFUSED_CURSOR" ? "Error: `after` must be a thought id (a uuid) — pass the previous page's `cursor`." : unknownRefusal(r)), AS_JSON);
 
-/** list_logged_searches: the page itself is the text. */
+/** list_logged_searches: the page itself is the text, its `keys` saying whose searches it holds (SMD-5056). */
 export const renderLoggedSearches = (o: Outcome<LoggedSearchPage>): Reply =>
-  render(o, (v) => JSON.stringify(v), (r) => (r.code === "REFUSED_SINCE" ? "Error: `since` must be an ISO-8601 time with its zone (e.g. 2026-09-24T00:00:00Z) or a date (2026-09-24); a clock with no Z or offset is refused." : unknownRefusal(r)), AS_JSON);
+  render(o, (v) => JSON.stringify(v), (r) =>
+    r.code === "REFUSED_SINCE" ? "Error: `since` must be an ISO-8601 time with its zone (e.g. 2026-09-24T00:00:00Z) or a date (2026-09-24); a clock with no Z or offset is refused."
+    : r.code === "LOGGED_SEARCHES_UNATTRIBUTED"
+      ? `Refused: whose logged searches a key reads is told by its agent id (an operator's key every key's, any other its own), which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
+    : unknownRefusal(r), AS_JSON);
 
 export const loggedSearchesHint = (msg: string): string =>
   /query_log/.test(msg) && /does not exist|could not find/i.test(msg)
@@ -2142,6 +2155,17 @@ export function renderSetPriorityWeights(o: Outcome<WeightsSet, WeightsSetCode>)
   (v) => ({ changed: v.changed, weights: v.weights, previous: v.previous, setAt: v.setAt, setBy: v.setBy }));
 }
 
+// ── The claim rule's reference (SMD-5061) ────────────────────────────────────
+// The claim rule's full text is docs/work-claims.md, a section for each reply code and for each case a reply calls
+// for. A claim tool's refusal, and a reply that calls for one of those cases, names its section last, after all its
+// own words, a reply that calls for two naming both together (okPointers): a session meets the handling where it meets
+// the case. Last, so the session hook's patterns, which read a reply from its start, read it as before.
+
+/** The pointer to the reference's section `section`: a reply code, or a case's heading. */
+export const claimRulesPointer = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
+/** A claim tool's refusal in its own words, then the pointer to its code's section. */
+const claimRefusal = (words: (r: Refusal) => string) => (r: Refusal) => `${words(r)}${claimRulesPointer(r.code)}`;
+
 // ── set_work_claim_cap (SMD-3606 PR 1b, migration 140) ───────────────────────
 export function renderSetWorkClaimCap(o: Outcome<CapSet, CapSetCode>): Reply {
   return render(o, (v) => {
@@ -2149,12 +2173,12 @@ export function renderSetWorkClaimCap(o: Outcome<CapSet, CapSetCode>): Reply {
     if (!v.changed) return `Unchanged: the per-holder cap on live work claims is already ${now}${v.cap !== null && v.setAt ? ` (set ${v.setAt}${v.setBy ? ` by ${snipText(v.setBy, 80)}` : ""})` : ""}. Nothing was written.`;
     const before = v.previous === null ? "the built-in cap (50)" : `${v.previous}`;
     return `${v.cap === null ? "Cleared" : "Set"} the per-holder cap on live work claims to ${now}: a new claim past it is refused CLAIM_LIMIT, a renewal of the holder's own never. Before: ${before}. brain_info shows the setting; null clears it.`;
-  }, (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+  }, claimRefusal((r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may set the work-claim cap, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may set the work-claim cap.")
     : r.code === "CLAIM_CAP_UNATTRIBUTED"
       ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
-    : unknownRefusal(r),
+    : unknownRefusal(r)),
   (v) => ({ changed: v.changed, cap: v.cap, previous: v.previous, setAt: v.setAt, setBy: v.setBy }));
 }
 
@@ -2173,12 +2197,12 @@ export function renderReleaseHolderClaims(o: Outcome<HolderRelease, HolderReleas
     if (v.released === 0) return `No live claims held by ${who}; nothing was released.`;
     const tickets = new Set(v.claims.map((c) => c.issue)).size;
     return `Released ${v.released} live claim${v.released === 1 ? "" : "s"} held by ${who}${tickets > 1 ? ` across ${tickets} tickets` : ""}, ${v.released === 1 ? "with the reason" : "each with the reason"}. The rows stay as history; list_claims and the per-holder cap no longer count them.`;
-  }, (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
+  }, claimRefusal((r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may release a holder's claims, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may release a holder's claims.")
     : r.code === "RELEASE_HOLDER_UNATTRIBUTED"
       ? `Refused: the operator's key is known by its agent id, which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
-    : unknownRefusal(r),
+    : unknownRefusal(r)),
   (v) => ({ holder: v.holder, released: v.released, claims: v.claims }));
 }
 
@@ -2534,7 +2558,7 @@ function claimedWords(claimed: readonly ClaimedOn[] | null | undefined, more = 0
  * every time, its rulings keyed on facts the line states — the claim id, its holder, live or lapsed — so no reading
  * depends on which claims a page happens to hold. Passes 1 to 3 built per-result sentences from the kinds present, and
  * each combination left a case unsaid or misread (an own key's lapsed claim, another key's live one, a subagent's
- * caller's). AGENTS.md's "Claim your work" rules, in words a client without it can follow.
+ * caller's). The claim rule's step 1 (docs/work-claims.md), in words a client without it can follow.
  */
 const CLAIMED_KEY = "How to read a `⚠ Claimed` line: a claim whose id is in your worktree's .work-claims/, or that your task names, is yours — renew a lapsed one with the token file's lease and read the renewal's reply, unless a .ended.json or .blocked.json sits beside its token file (a subagent tells its caller instead). Any other live claim holds its work, another session's of your own key included, or this one's if it lost its token: leave that work alone and tell the user its label or claim id. Any other lapsed claim, never released, may be work paused elsewhere unless its PR merged or closed (the branch in its label; with none, ask): ask the user before starting that work. A result without the line says nothing either way: check the brain's list_claims and the ticket's branches and PRs before starting work.";
 /** fetch's thought marked as search's result is: `[ingested]`, then who holds a ticket it names (SMD-3599), before its title; an ingested row's notice before its text. */
@@ -2609,24 +2633,30 @@ const notYours = (r: Extract<Refusal, { code: "CLAIM_NOT_YOURS" }>) =>
 const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.ticketClosed
   ? ` ${v.claim.issue} is closed (${oneLine(snipText(v.ticketClosed.status ?? "", 60)) || v.ticketClosed.statusType}): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.`
   : "";
+/**
+ * A claim or renewal's pointers to the reference, together after all its words (review pass 2: the lapse's, said
+ * after its own sentence, sat mid-reply, where the session hook's marker cut counted it and cut it away).
+ */
+const okPointers = (v: { lapsed?: ClaimLapse; ticketClosed?: ClosedTicket }) =>
+  `${v.lapsed ? claimRulesPointer("A lapse and its revival") : ""}${v.ticketClosed ? claimRulesPointer("ticketClosed") : ""}`;
 export const renderClaimWork = (o: Outcome<ClaimWorkResult, ClaimWorkCode>): Reply => render(o, (v) =>
   v.outcome === "claimed"
-    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${closedText(v)}`
-    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}`,
-(r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
+    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${closedText(v)}${okPointers(v)}`
+    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
+claimRefusal((r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
   // Its own ended claim's token, refused before 115 made a new claim of it (review pass 3), in renew_claim's words.
   : r.code === "CLAIM_RELEASED" ? endedText(r)
   : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
-  : r.code === "REFUSED_CLAIM_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))} is an ingested (importer's) key, which cannot claim work.` : unknownRefusal(r), AS_JSON);
+  : r.code === "REFUSED_CLAIM_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))} is an ingested (importer's) key, which cannot claim work.` : unknownRefusal(r)), AS_JSON);
 
 export const renderRenewClaim = (o: Outcome<RenewClaimResult, RenewClaimCode>): Reply => render(o,
-  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}`,
-  (r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
+  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
+  claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
     : r.code === "CLAIM_RELEASED" ? endedText(r)
     : r.code === "WORK_CLAIMED" ? `${inTheWay(r, OWN_KEY_RENEWING)} Your claim lapsed before another covered its work.`
-    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 /** Who ended a claim already ended, and why (review pass 1): taken over; released because its ticket closed — done if the work merged, else tell the user; or released, by whom and for what. */
 const endedBy = (c: WorkClaim) => {
@@ -2639,11 +2669,11 @@ const endedBy = (c: WorkClaim) => {
 export const renderReleaseClaim = (o: Outcome<ReleaseClaimResult, ReleaseClaimCode>): Reply => render(o,
   (v) => v.outcome === "released"
     ? `Released claim ${v.claim.id} on ${workText(v.claim.issue, v.claim.piece)}${v.claim.releaseReason ? ` (${oneLine(snipText(v.claim.releaseReason, 200))})` : ""}.`
-    : `Claim ${v.claim.id} on ${workText(v.claim.issue, v.claim.piece)} had already ended${v.claim.releasedAt ? ` at ${v.claim.releasedAt}` : ""}${endedBy(v.claim)}`,
-  (r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
+    : `Claim ${v.claim.id} on ${workText(v.claim.issue, v.claim.piece)} had already ended${v.claim.releasedAt ? ` at ${v.claim.releasedAt}` : ""}${endedBy(v.claim)}${claimRulesPointer("already_released")}`,
+  claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
-    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 // ── set_claim_waiting (SMD-4596, migration 158) ──────────────────────────────
 // A stamp's note, the piece it waits behind and its key's name are another key's words: each quoted or cut to one
@@ -2675,17 +2705,21 @@ export const renderSetClaimWaiting = (o: Outcome<SetClaimWaitingResult, SetClaim
       ? `Stamped ${work}. It now reads: ${now}. A stamp is not a renewal: no lease moved.`
       : `Unchanged: your last stamp on ${work} said the same, so nothing was written. It reads: ${now}.`;
   },
-  (r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
+  claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? `${notYours(r)} Only a claim's holder says it is in work or waiting on the maintainer.`
     : r.code === "CLAIM_UNATTRIBUTED"
       ? (r.forced
         ? `Refused: parking claim ${r.id} or lifting its park needs this key's agent id, which classifies an operator, and which ${r.cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}.`
         : unattributedText(r))
+    // Board-sync's release because the ticket closed is said as a renewal says it, done if the work merged: the stamp a
+    // merged PR's hand-back makes meets it most (SMD-5061 review pass 1: the bare "ended" hid what the reference
+    // branches on).
+    : r.code === "CLAIM_RELEASED" && r.ticketClosed ? `${endedText(r)} An ended claim takes no stamp.`
     : r.code === "CLAIM_RELEASED" ? `Refused: claim ${r.id} ended${r.releasedAt ? ` at ${r.releasedAt}` : ""}${r.takenOver ? " (it lapsed and was taken over)" : ""}${r.releasedBy ? `, by ${oneLine(snipText(r.releasedBy, 80))}` : ""}; an ended claim takes no stamp.`
     : r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may park a claim or lift a park, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may park a claim or lift a park.")
-    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r), AS_JSON);
+    : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 /** set_claim_waiting's fault: a database before 158 has no such function, or the server's role lacks the grant. */
 export const setClaimWaitingHint = (msg: string): string =>
@@ -2696,11 +2730,11 @@ export const setClaimWaitingHint = (msg: string): string =>
     : "";
 
 export const renderListClaims = (o: Outcome<ListClaimsResult>): Reply =>
-  render(o, (v) => JSON.stringify(v), (r) => (r.code === "REFUSED_CURSOR"
+  render(o, (v) => JSON.stringify(v), claimRefusal((r) => (r.code === "REFUSED_CURSOR"
     ? (r.reason === "filters"
         ? "Error: `after` was made with other filters — page with the same `ticket`, `holder` and `include_ended` it was made for."
         : "Error: `after` is not a list_claims cursor — pass the previous page's `cursor`, as it was given.")
-    : unknownRefusal(r)), AS_JSON);
+    : unknownRefusal(r))), AS_JSON);
 
 // ── Priority assertions (SMD-3664, migration 116) ────────────────────────────
 // Each reply's value is its JSON (AS_JSON): a statement's reason and its maker's name are data, which the guard would
@@ -3119,8 +3153,84 @@ function blockedAboveLines(b: AgendaBlockedAbove | null | undefined, shown: numb
     return `- ${what} ${quoted(i.title)} — ${i.effective}, ${level}${i.overdue ? ", OVERDUE" : i.dueAt ? `, due ${dueText(i.dueAt)}` : ""}: ${start}${held}${stuck} [blocked by ${i.blockers.slice(0, 10).map((k) => quoted(k, 80)).join(", ")}${more(i.blockers.length - 10)}${claimed}]`;
   })];
 }
+/** How one ticket stands to `b`, in words (SMD-4517 PR 2): the verb phrase after the ticket's key. */
+const standsWords = (rel: NeighbourRelation, b: string): string => {
+  switch (rel) {
+    case "parent": return `is the parent of ${b}`;
+    case "child": return `is a child of ${b}`;
+    case "blocks": return `blocks ${b}`;
+    case "blocked_by": return `is blocked by ${b}`;
+    case "relates_to": return `relates to ${b}`;
+    case "duplicate": return `duplicates ${b}`;
+    case "original": return `is the original ${b} duplicates`;
+  }
+};
+/**
+ * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, and its state
+ * when it waits on the maintainer or is parked. Its holder and piece are other keys' words, quoted.
+ */
+const neighbourClaimWords = (c: NeighbourClaim): string => {
+  // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
+  const piece = c.piece ? ` (piece ${quoted(c.piece, 40)})` : "";
+  // Where the state comes from, as the claimed label says it (review pass 1: a week's lease, every open PR's, read as
+  // waiting with no stamp behind it).
+  const w = c.waiting;
+  const waits = w?.state === "maintainer" || w?.state === "parked" ? `, ${WAITING_WORDS[w.state]}${w.source === "lease" ? " (from its lease, not a stamp)" : ""}` : "";
+  return c.state === "lapsed"
+    ? `a lapsed claim by ${quoted(c.holder, 80)}${piece}, never released`
+    : `claimed by ${quoted(c.holder, 80)}${piece} until ${c.expiresAt}${waits}`;
+};
+/** At most this many claims said for one neighbour, and this many neighbours for one row, the rest counted. */
+const NEIGHBOUR_CLAIMS_SAID = 2;
+const NEIGHBOURS_SAID = 3;
+/**
+ * The lines a list of rows takes when its claimed neighbours' notes were not read (SMD-4517 PR 2): out of time or
+ * failed, every row's note is null (none where claims could not be read, which the claims line says); or read without
+ * their claims' waiting state, said only where a row says a live claim (saidClaims).
+ */
+function neighbourNotes(unread: NeighboursUnread | null | undefined, waitingUnread: WaitingUnread | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
+  // Claims not readable: the claims line says it, and that no neighbour is noted.
+  if (unread === "claims_unread") return [];
+  if (unread) {
+    return [`Claimed neighbours were not read (${unread === "deadline" ? "out of the read's time" : "the read failed; the server's log says why"}): no row says whether a ticket near it is under a claim.`];
+  }
+  // Only where a row says a live claim (review passes 2 and 3): a lapsed claim's state is never said, nor a claim's
+  // past the first few, so with no live claim said no waiting state was missed.
+  if (waitingUnread && rows.some((r) => saidClaims(r.claimedNeighbours).some((c) => c.state === "live"))) {
+    return [`The claimed neighbours' waiting states could not be read (${waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer, or parked, is said as any live claim.`];
+  }
+  return [];
+}
+/** The claims a row's note says: the first NEIGHBOUR_CLAIMS_SAID of each of its first NEIGHBOURS_SAID neighbours. */
+const saidClaims = (ns: readonly AgendaNeighbour[] | null | undefined): NeighbourClaim[] =>
+  (ns ?? []).slice(0, NEIGHBOURS_SAID).flatMap((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID));
+/**
+ * A row's claimed neighbours as one note (SMD-4517 PR 2): each neighbour, how it stands to this ticket (at two links,
+ * through the settled ticket between), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
+ * NEIGHBOURS_SAID neighbours said and the rest counted, with `more` the ones a reply's budget already left out and
+ * `moreLapsed` how many of those hold a lapsed claim. Those counted say how many hold a lapsed claim (the maintainer's
+ * call, review pass 3), and any lapsed claim, said or counted, brings the paused-work hint. Keys are ticket keys (the
+ * read holds them to the shape), not quoted.
+ */
+function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more = 0, moreLapsed = 0): string | null {
+  if (!ns?.length) return null;
+  const one = (n: AgendaNeighbour) => {
+    const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
+    const claims = n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID).map(neighbourClaimWords).join(" and ");
+    // Past those said, and those a reply's budget already left out (its `claimsMore`).
+    const rest = Math.max(0, n.claims.length - NEIGHBOUR_CLAIMS_SAID) + (n.claimsMore ?? 0);
+    return `${n.key}, which ${how}, ${claims}${rest > 0 ? ` and ${rest} more claim${rest === 1 ? "" : "s"}` : ""}`;
+  };
+  const left = Math.max(0, ns.length - NEIGHBOURS_SAID) + more;
+  const leftLapsed = ns.slice(NEIGHBOURS_SAID).filter((n) => n.claims.some((c) => c.state === "lapsed")).length + moreLapsed;
+  const counted = left === 0 ? "" : `; and ${left} more${leftLapsed === 0 ? "" : leftLapsed === left ? `, ${left === 1 ? "with" : "each with"} a lapsed claim` : `, ${leftLapsed} with a lapsed claim`}`;
+  // The paused-work hint wherever a lapsed claim is said, or counted (review passes 1 and 3).
+  const lapsed = leftLapsed > 0 || saidClaims(ns).some((c) => c.state === "lapsed");
+  return `claimed neighbour${ns.length + more === 1 ? "" : "s"}: ${ns.slice(0, NEIGHBOURS_SAID).map(one).join("; ")}${counted}: ${lapsed ? "check before starting, a lapsed claim may be work paused elsewhere" : "check before starting"}`;
+}
+
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */
-function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
+function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number; neighbours?: number; neighboursLapsed?: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
   // `more`: what plan_context's budget left out of this line (SMD-4191), said as "and N more"; the agenda's own lines pass none.
   const and = (n: number) => (n > 0 ? ` and ${n} more` : "");
   // A ticket's status is its board's word (124): quoted and cut, as a title is.
@@ -3141,6 +3251,8 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     // SMD-3671 PR 3: sleep's pending stale finding on it, a mark: its place above is unchanged.
     markText(i.unreviewed),
     i.unreviewedUnchecked?.length ? uncheckedWords(i.unreviewedUnchecked.length) : null,
+    // SMD-4517 PR 2: the claimed tickets near it, a note: its place above is unchanged.
+    neighbourNote(i.claimedNeighbours, more.neighbours ?? 0, more.neighboursLapsed ?? 0),
   ].filter(Boolean);
   // A level's source carries its own mark (SMD-3671 PR 3 review pass 2), said on the term that names it.
   return `${i.rank}. ${what} ${quoted(i.title)} — ${i.effective}: ${i.terms.map((t) => sourcedTerm(i, t, agendaTerm(t))).join("; ")}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
@@ -3168,9 +3280,10 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   lines.push(...blockedAboveLines(v.blockedAbove, v.items.length));
   if (v.total) lines.push(v.unknown ? `${v.unknown} of ${v.total} carry no priority, stated or inherited (read as medium, not low).` : "Every item listed carries a priority.");
   lines.push(...unreviewedNotes(markFacts(itemGroups(v.items))));
+  lines.push(...neighbourNotes(v.neighboursUnread, v.neighboursWaitingUnread, v.items));
   // The heartbeat's time is its last stamp (a pass running or idle stamps it too), so its outcome is said beside it.
   lines.push(v.boardSync ? `Board-sync last stamped ${v.boardSync.at}${typeof v.boardSync.outcome === "string" ? `, its last pass ${quoted(v.boardSync.outcome, 40)}` : ""}.` : "No board-sync heartbeat: tickets may be missing or stale.");
-  if (!v.claimsRead) lines.push("Claims could not be read (the server's database role lacks the claims group): nothing was left out for a claim, no holder is named, and claimed started work counts as started.");
+  if (!v.claimsRead) lines.push("Claims could not be read (the server's database role lacks the claims group): nothing was left out for a claim, no holder is named, no claimed neighbour is noted, and claimed started work counts as started.");
   else if (v.claimsLive === 0) lines.push("This brain records no live claim, so none left anything out: work claimed through another brain is not seen here.");
   return lines.join("\n");
 }, (r) => r.code === "CLAIMS_UNREADABLE" ? "Refused: holder mine needs the claims this server's database role cannot read (the claims group); ask without holder"
@@ -3263,7 +3376,7 @@ const gapWords = (g: PlanGap): string => {
     case "trimmed": return `Cut to keep this reply readable: ${[
       g.hitText ? `${g.hitText} hit${g.hitText === 1 ? "'s" : "s'"} text to its head (fetch the id for the whole)` : null,
       g.labels ? `${g.labels} label${g.labels === 1 ? "" : "s"} or metadata item${g.labels === 1 ? "" : "s"} past a hit's first few (list_claims, relations and fetch read them)` : null,
-      g.boardLabels ? `${g.boardLabels} blocker${g.boardLabels === 1 ? "" : "s"} or holder${g.boardLabels === 1 ? "" : "s"} past a board line's first few, each line saying how many (list_claims and the ticket read them)` : null,
+      g.boardLabels ? `${g.boardLabels} blocker${g.boardLabels === 1 ? "" : "s"}, holder${g.boardLabels === 1 ? "" : "s"}, claimed neighbour${g.boardLabels === 1 ? "" : "s"} or their claims past a board line's first few, each line saying how many (list_claims, the agenda and the ticket read them)` : null,
       g.tickets ? `${g.tickets} open ticket${g.tickets === 1 ? "" : "s"} past the board's first 15, listed by key alone` : null,
       g.titles ? `${g.titles} title${g.titles === 1 ? "" : "s"} shortened or left off` : null,
       g.unlisted ? `${g.unlisted} settled, not yet startable or unknown ticket${g.unlisted === 1 ? "" : "s"} past the lists, counted and not named` : null,
@@ -3330,10 +3443,15 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
       if (b.othersMore) out.push(`- and ${b.othersMore} more, not listed.`);
     }
     out.push(b.boardSync ? `Board-sync last stamped ${b.boardSync.at}${typeof b.boardSync.outcome === "string" ? `, its last pass ${quoted(b.boardSync.outcome, 40)}` : ""}.` : "No board-sync heartbeat: tickets may be missing or stale.");
-    if (b.claimsRead === false) out.push("Claims could not be read (the server's database role lacks the claims group): no holder is named.");
+    if (b.claimsRead === false) out.push("Claims could not be read (the server's database role lacks the claims group): no holder is named, and no claimed neighbour is noted.");
     else if (b.claimsLive === 0) out.push("This brain records no live claim: work claimed through another brain is not seen here.");
     // The board's marks not read are its note's to say (deadline or failed), not the grant's hint.
     out.push(...unreviewedNotes({ ...markFacts(itemGroups(b.tickets)), failed: false }).filter((n) => !knowledgeMarkNotes.includes(n)));
+    // SMD-4517 PR 2: the board's claimed neighbours not read, or their waiting states, as the agenda says them.
+    type Note = PlanContextResult["notes"][number];
+    const nNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbours_not_read" }> => n.note === "neighbours_not_read");
+    const wNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbour_waiting_not_read" }> => n.note === "neighbour_waiting_not_read");
+    out.push(...neighbourNotes(nNote?.reason, wNote?.reason, b.tickets));
     if (bNote) out.push(`Whether the board's priorities are unreviewed was not read (${bNote.reason === "deadline" ? "out of the read's time" : "its read failed; the server's log says why"}), so a ticket not marked unreviewed may still be.`);
   }
   out.push(`\n## Specs and deliverables: not available here (${v.specs.reason}; waits on ${v.specs.waitsOn.join(", ")}).`);
@@ -3363,6 +3481,10 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
         // Counts as the ticket has them, not as the budget listed them (review pass 3).
         tickets: v.board.tickets.map((i) => ({ rank: i.rank, key: i.key, statusType: i.statusType, effective: i.effective, blockers: i.blockers.length + ((v.board.available && v.board.ticketMore?.[i.key]?.blockers) || 0),
                                               claimed: i.claimed.length > 0, lapsedClaim: i.lapsedClaim.length > 0,
+                                              // SMD-4517 PR 2: how many claimed neighbours, counted as the ticket
+                                              // has them; null when not read, absent past the first 15.
+                                              ...(i.claimedNeighbours === undefined ? {} : { claimedNeighbours: i.claimedNeighbours === null ? null
+                                                : i.claimedNeighbours.length + ((v.board.available && v.board.ticketMore?.[i.key]?.neighbours) || 0) }),
                                               // SMD-3671 PR 3: only a mark present; marks not read are the board note's.
                                               ...unreviewedField(i.unreviewed), ...uncheckedField(i.unreviewedUnchecked),
                                               // A level's source's mark, present alone, as the compact value carries the item's (review pass 3).

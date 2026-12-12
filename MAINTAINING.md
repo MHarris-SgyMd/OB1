@@ -271,13 +271,59 @@ dimension mismatch. Every suite now drops `thought_chunks` first, and
 ```
 
 runs them in CI's order on one shared database, test-live's shards and
-test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717). Use it
-before pushing. Beside them it runs the suites and self-checks of CI's jobs
+test-upgrade/preflight on their own, as CI's jobs run them (SMD-4717).
+Beside them it runs the suites and self-checks of CI's jobs
 with no database (`DATABASE_URL` unset, as in CI) and every typecheck
 (SMD-3638), shared between two workers (`OB1_PARITY_FREE_WORKERS` sets 1 to 9,
 SMD-4440). Check 35 holds it to the workflow, both ways: a script a step
 runs, from the same directory, with the same flags and environment, or an
 excuse with its reason (SMD-2903).
+
+**Let a draft pull request's Brain Checks run the suites; run ci-parity to
+reproduce a failure, not before every push (SMD-5058).** A push with no pull
+request runs no CI: `brain-checks.yml` runs on a push to `main`, on a pull
+request and by hand. On a pull request, Brain Checks runs each row of
+ci-parity's unless the change cannot affect it (SMD-2435, below). Each job has
+a runner of its own with no other load, and the repo is public, so its minutes
+cost nothing. A local run holds a load average of about 14 on the
+maintainer's 18 cores, and under that load other sessions' timing rows can
+fail (SMD-4712). So:
+
+- **Before a work-in-progress push,** run the suites for the folders the change
+  touches, or nothing.
+- **Before asking for review or a merge,** push, open the pull request as a
+  draft, and read Brain Checks for the commit you pushed.
+- **Run `./db/ci-parity.sh` locally** to reproduce or debug a CI failure,
+  where a failing row can be rerun without a CI round trip, or before review
+  instead of a draft pull request, when you would rather not open one yet.
+- **Before a local run,** read the load (`uptime`) and wait until it is low:
+  other load slows the timing rows too. A run from a tree that has SMD-4712's
+  lock waits for another such run by itself (below), but one from a tree
+  older than the lock takes no lock and is waited for by nothing: look for it
+  with `pgrep -fl ci-parity.sh` (a waiting run shows there too, and a run as
+  many processes).
+
+**One run at a time on a machine (SMD-4712).** A run takes a lock, one per
+user, `~/.cache/ob1-ci-parity/lock`, before it starts anything, and gives it
+back when it ends, however it ends: a run under another account, or another
+`HOME`, has a lock of its own. `OB1_PARITY_LOCK_DIR` puts it elsewhere, as on
+a file system with no `flock` (a network home), where the run refuses rather
+than wait. A second session's run waits, naming the run
+it waits on (its pid, worktree and start), and says so again once a minute;
+waiting counts toward no row's limit, and a Ctrl-C while waiting leaves no
+lock behind. A holder killed with `kill -9` leaves no lock either (it is the
+kernel's), but its run goes on: the next run waits for that run to end, then
+says it took the lock over (bar an instant at the run's start, before the
+holder has written its run's pid). To stop such a run, `kill` its main pid,
+which the waiting line names. A TERM, INT, QUIT or HUP sent to the holder
+alone is passed on as a TERM to its run's main process, which stops its lanes
+as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
+and its summary says it ran unlocked. A lane run by hand
+(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest` or `--live`)
+takes no lock: run one on a quiet machine. The summary gives the load
+average at the start and the end: quote it in a flake report.
+Overlapping runs had pushed the load past 25 on 18 cores, and every such run
+failed a timing row that then passed alone.
 
 **Two linters run on every PR (SMD-1808).** `commit-lint` holds each commit to the
 house grammar (`[core] … (SMD-NNNN)`, and `(caught: …)` on a review pass's finding
@@ -353,16 +399,19 @@ Checks passed", until SMD-3765; `scripts/ci-step-times.ts` reads main's runs
 under either name, so a CI shift's window spans the rename.
 
 **"Schema migrations" runs `test-schema.ts` twice at once (SMD-2092).** One
-step runs the suite at the default width and at 768 in the background, each to
-its own log, and waits on both; nothing prints until both have exited. A
-passing run's log is folded under its width; a failing one is printed open
-under an error annotation naming the width. The two lines at the end of the
-step, each run's `N assertions: …` line, are the first thing to read. "No
-summary line" means the run died before its report, and its log says where;
-exit 124 means it hung past its 15-minute limit (137, that it ignored the stop
-and was killed, or ran out of memory). The self-checks after it run whether it
-passes or fails. `db/ci-parity.sh` runs both widths, one after the other; to
-reproduce a 768-only failure on its own:
+step runs the suite in the background at two widths, the default and 768. Each
+run is a leg with its own log, and the step waits on both. Nothing prints until
+both have exited. A passing run's log is folded under its leg's name
+(`test-schema-default`, `test-schema-768`). A failing run's log is printed
+open, under an error annotation that names the leg. Read the two lines at the
+end of the step first: each run's `N assertions: …` line. "No summary line"
+means the run died before its report, and its log says where. Exit 124 means it
+hung past its 480-second limit. With 137, it ignored the stop and was killed,
+or ran out of memory. The self-checks after the schema step run whether
+it passes or fails. Portable-server and data-layer start and print their
+background suites the same way, through `.github/ci/legs.sh` (SMD-4722). That
+script's header says how a leg runs and what it refuses. `db/ci-parity.sh` runs
+both widths, one after the other. To reproduce a 768-only failure on its own:
 
 ```bash
 cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bun test-schema.ts

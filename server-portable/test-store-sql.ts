@@ -85,7 +85,7 @@ console.log("[1] The factory selects and validates");
 
   threw = "";
   try {
-    await createStore({ OB1_STORE: "postgrest", SUPABASE_URL: "https://x.invalid" });
+    await createStore({ OB1_STORE: "postgrest" });
   } catch (e) {
     threw = (e as Error).message;
   }
@@ -484,28 +484,51 @@ console.log("\n[5c] listThoughtIds — the id set, its digest and keyset paging 
   assert(zero.ids.length === 0 && zero.cursor === null, "limit 0 yields no ids and a null cursor (not undefined)");
 }
 
-console.log("\n[5d] listLoggedSearches — the search rows of query_log, windowed and bounded (SMD-2245)");
+console.log("\n[5d] listLoggedSearches — the search rows of query_log, windowed and bounded (SMD-2245); an operator's key reads every key's, any other only its own (SMD-5056)");
 {
   const raw = new SQL({ url: URL_, max: 1 });
   try {
     await raw`DELETE FROM query_log`; // isolate this section
-    await raw`INSERT INTO query_log (kind, tool, query, arm, match_count, threshold, recency_weight, filter, tier, logged_at) VALUES
-      ('search','search_thoughts_keyword','older query','keyword',25,NULL,NULL,'{}'::jsonb,'stable', now() - interval '2 hours'),
-      ('search','search_thoughts','newer query','hybrid',10,0.5,0.25,'{"type":"note"}'::jsonb,NULL, now() - interval '1 hour')`;
-    await raw`INSERT INTO query_log (kind, tool, target_id) VALUES ('action','fetch', gen_random_uuid())`; // an action row — excluded by kind='search'
-    const all = await store.listLoggedSearches({ since: null, limit: 100 });
-    assert(all.searches.length === 2 && !all.truncated, `two search rows — the action row is excluded (${all.searches.length})`);
+    // Three keys by their agent ids: one the registry classifies operator, two agents.
+    const idOf = async (label: string, kind: string) => String((await raw`SELECT (set_agent_kind(${label}, ${kind}))->>'agent_id' AS id`)[0].id);
+    const op = await idOf("op-5d", "operator");
+    const mine = await idOf("agent-5d-a", "agent");
+    const theirs = await idOf("agent-5d-b", "agent");
+    await raw`INSERT INTO query_log (kind, tool, agent_id, query, arm, match_count, threshold, recency_weight, filter, tier, logged_at) VALUES
+      ('search','search_thoughts_keyword',${mine}::uuid,'older query','keyword',25,NULL,NULL,'{}'::jsonb,'stable', now() - interval '2 hours'),
+      ('search','search_thoughts',${mine}::uuid,'newer query','hybrid',10,0.5,0.25,'{"type":"note"}'::jsonb,NULL, now() - interval '1 hour'),
+      ('search','search',${theirs}::uuid,'their query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '30 minutes'),
+      ('search','search',${op}::uuid,'the operator query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '20 minutes'),
+      ('search','search',NULL,'an unattributed query','hybrid',10,NULL,NULL,'{}'::jsonb,NULL, now() - interval '10 minutes')`;
+    await raw`INSERT INTO query_log (kind, tool, agent_id, target_id) VALUES ('action','fetch', ${mine}::uuid, gen_random_uuid())`; // an action row — excluded by kind='search'
+    const all = await store.listLoggedSearches({ since: null, limit: 100, caller: mine });
+    assert(all.searches.length === 2 && !all.truncated && all.keys === "own", `an agent's key reads its own two search rows, keys own — the action row and the other keys' searches excluded (${all.searches.length}, ${all.keys})`);
     assert(all.searches[0].query === "newer query" && all.searches[0].arm === "hybrid", "most recent first");
     assert(all.searches[0].matchCount === 10 && all.searches[0].threshold === 0.5 && all.searches[0].recencyWeight === 0.25, "the search's arguments come back");
     assert(JSON.stringify(all.searches[0].filter) === JSON.stringify({ type: "note" }), "the filter is an object, not a string");
     assert(all.searches[1].query === "older query" && all.searches[1].tier === "stable", "the older row, with its tier");
     assert(all.searches.every((s) => s.loggedAt !== null && ISO_RE.test(s.loggedAt)), "loggedAt is ISO on each");
-    const one = await store.listLoggedSearches({ since: null, limit: 1 });
+    const one = await store.listLoggedSearches({ since: null, limit: 1, caller: mine });
     assert(one.searches.length === 1 && one.truncated === true && one.searches[0].query === "newer query", "limit 1 returns the newest and flags truncated");
-    const recent = await store.listLoggedSearches({ since: new Date(Date.now() - 90 * 60 * 1000).toISOString(), limit: 100 });
+    const recent = await store.listLoggedSearches({ since: new Date(Date.now() - 90 * 60 * 1000).toISOString(), limit: 100, caller: mine });
     assert(recent.searches.length === 1 && recent.searches[0].query === "newer query", "since excludes the two-hour-old row");
-    const emptySince = await store.listLoggedSearches({ since: "", limit: 100 });
+    const emptySince = await store.listLoggedSearches({ since: "", limit: 100, caller: mine });
     assert(emptySince.searches.length === 2, "an empty since is no window, not a ''::timestamptz cast error (review pass 2)");
+    // Whose (SMD-5056): the operator's key every key's, the unattributed row among them; the other agent its own; an
+    // agent id the registry does not hold and a null caller read none of the others'.
+    const every = await store.listLoggedSearches({ since: null, limit: 100, caller: op });
+    assert(every.keys === "every" && every.searches.map((s) => s.query).join("|") === "an unattributed query|the operator query|their query|newer query|older query",
+      `an operator's key reads every key's searches, the unattributed one included, keys every (${every.keys}: ${every.searches.map((s) => s.query).join("|")})`);
+    const other = await store.listLoggedSearches({ since: null, limit: 100, caller: theirs });
+    assert(other.keys === "own" && other.searches.map((s) => s.query).join("|") === "their query", `the other agent's key reads its one search (${other.searches.map((s) => s.query).join("|")})`);
+    const stranger = await store.listLoggedSearches({ since: null, limit: 100, caller: "00000000-0000-4000-8000-0000000005d0" });
+    const nobody = await store.listLoggedSearches({ since: null, limit: 100, caller: null });
+    assert(stranger.keys === "own" && stranger.searches.length === 0 && nobody.keys === "own" && nobody.searches.length === 0,
+      `an agent id the registry does not hold, and no caller, read none (${stranger.searches.length}, ${nobody.searches.length})`);
+    // The kind is read at the call: the operator's key reclassified agent reads only its own.
+    await raw`SELECT set_agent_kind('op-5d', 'agent')`;
+    const demoted = await store.listLoggedSearches({ since: null, limit: 100, caller: op });
+    assert(demoted.keys === "own" && demoted.searches.map((s) => s.query).join("|") === "the operator query", `a key reclassified agent reads only its own (${demoted.keys}: ${demoted.searches.length})`);
     await raw`DELETE FROM query_log`;
   } finally {
     await raw.close();
@@ -2307,6 +2330,148 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
     assert(code === "57014" && later === 12 && !shown.has("54321ms"),
       `a 1 ms deadline cancels the agenda's statement (57014); the twelve calls after, with none, all answer; a committed call's deadline stays in its transaction (${code || "no error"}, ${later}, ${[...shown]})`);
   } finally {
+    await admin.close();
+  }
+}
+
+console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's tickets (SMD-4517): a ticket holding an unreleased claim at one hop, each as it stands to the page's ticket, read from either end; at two only through a settled ticket of at most 20 linked keys over relates_to or blocks; never an open middle, a hub of 21, siblings through a parent, a removed link, a released claim or the ticket itself; a lapsed claim counts; duplicates from both ends; the claims those tickets hold; a deadline");
+{
+  const admin = new SQL({ url: URL_, max: 1 });
+  const actor = { name: "smd-4517-store", via: "test" } as never;
+  const made: Awaited<ReturnType<typeof store.claimWork>>[] = [];
+  try {
+    /** A board ticket's row as board-sync writes one, its links recorded as 053 records them. */
+    const ticket = async (issue: string, statusType: string, links: [string, string][] = []) => {
+      const content = `${issue} — [25] ${issue}`;
+      const [{ id }] = await admin`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: statusType, status_type: statusType })}::text)::jsonb) RETURNING id`;
+      await admin`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+      if (links.length) await admin`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
+      return String(id);
+    };
+    const claim = async (issue: string) => { const c = await store.claimWork({ issue, actor }); made.push(c); return c; };
+    // The measured case: A relates to B, Done; C, claimed, relates to B too.
+    await ticket("SMD-9971", "backlog", [["relates_to", "SMD-9972"]]);
+    await ticket("SMD-9972", "completed");
+    await ticket("SMD-9973", "started", [["relates_to", "SMD-9972"]]);
+    // One hop, read from the page ticket's own row: it blocks the claimed one.
+    await ticket("SMD-9982", "backlog", [["blocks", "SMD-9983"]]);
+    await ticket("SMD-9983", "started");
+    // An open middle joins nothing at two hops; at one hop the claimed ticket is its neighbour.
+    await ticket("SMD-9974", "backlog", [["relates_to", "SMD-9975"]]);
+    await ticket("SMD-9975", "backlog");
+    await ticket("SMD-9976", "started", [["relates_to", "SMD-9975"]]);
+    // A settled hub of 21 linked tickets joins nothing; one of exactly 20 does.
+    await ticket("SMD-9990", "completed");
+    await ticket("SMD-9991", "backlog", [["relates_to", "SMD-9990"]]);
+    await ticket("SMD-9992", "started", [["relates_to", "SMD-9990"]]);
+    for (let i = 0; i < 19; i++) await ticket(`SMD-99${100 + i}`, "backlog", [["relates_to", "SMD-9990"]]);
+    await ticket("SMD-9995", "completed");
+    await ticket("SMD-9996", "backlog", [["relates_to", "SMD-9995"]]);
+    await ticket("SMD-9997", "started", [["relates_to", "SMD-9995"]]);
+    for (let i = 0; i < 18; i++) await ticket(`SMD-99${200 + i}`, "backlog", [["relates_to", "SMD-9995"]]);
+    // Siblings under a settled parent: a parent link is no path to two hops.
+    await ticket("SMD-9977", "completed");
+    await ticket("SMD-9978", "backlog", [["child_of", "SMD-9977"]]);
+    await ticket("SMD-9979", "started", [["child_of", "SMD-9977"]]);
+    // Each hop must be relates_to or blocks: a parent link at the page's hop, or at the claimed ticket's, joins nothing.
+    await ticket("SMD-99300", "completed");
+    await ticket("SMD-99301", "started", [["relates_to", "SMD-99300"]]);
+    await ticket("SMD-99302", "backlog", [["child_of", "SMD-99300"]]);
+    await ticket("SMD-99303", "completed");
+    await ticket("SMD-99304", "started", [["child_of", "SMD-99303"]]);
+    await ticket("SMD-99305", "backlog", [["relates_to", "SMD-99303"]]);
+    // One settled ticket reached by two claimed ones, by relates_to and by a parent link: only the first is a path.
+    await ticket("SMD-99306", "completed");
+    await ticket("SMD-99307", "started", [["relates_to", "SMD-99306"]]);
+    await ticket("SMD-99308", "started", [["child_of", "SMD-99306"]]);
+    await ticket("SMD-99309", "backlog", [["relates_to", "SMD-99306"]]);
+    // A page ticket linked to the ticket between twice, as its child and by relates_to: the path is the relates_to
+    // link's, and says so, never the parent link's (review pass 2).
+    await ticket("SMD-99311", "completed");
+    await ticket("SMD-99310", "backlog", [["child_of", "SMD-99311"], ["relates_to", "SMD-99311"]]);
+    await ticket("SMD-99312", "started", [["relates_to", "SMD-99311"]]);
+    // A duplicate, from both ends; a removed link; a released claim; a lapsed one never released.
+    await ticket("SMD-9984", "backlog", [["duplicate_of", "SMD-9985"]]);
+    await ticket("SMD-9985", "backlog");
+    const removed = await ticket("SMD-9980", "backlog", [["relates_to", "SMD-9981"]]);
+    await ticket("SMD-9981", "started");
+    await admin`SELECT record_source_links(${removed}::uuid, 'linear', '[]'::jsonb)`;
+    await ticket("SMD-9986", "backlog", [["relates_to", "SMD-9987"]]);
+    await ticket("SMD-9987", "started");
+    await ticket("SMD-9988", "backlog", [["relates_to", "SMD-9989"]]);
+    await ticket("SMD-9989", "started");
+    for (const k of ["SMD-9973", "SMD-9983", "SMD-9976", "SMD-9992", "SMD-9979", "SMD-9984", "SMD-9985", "SMD-9981", "SMD-9987", "SMD-9989", "SMD-99301", "SMD-99304", "SMD-99307", "SMD-99308", "SMD-99312"]) await claim(k);
+    // A ticket claimed in two pieces, one released: only the live piece is listed.
+    const pieceLive = await store.claimWork({ issue: "SMD-9997", piece: "PR 1", actor });
+    const pieceDone = await store.claimWork({ issue: "SMD-9997", piece: "PR 2", actor });
+    made.push(pieceLive, pieceDone);
+    await store.releaseClaim({ id: String(pieceDone.claim?.id), token: String(pieceDone.token), reason: "done", actor });
+    const done = made.find((m) => m.claim?.issue === "SMD-9987");
+    await store.releaseClaim({ id: String(done?.claim?.id), token: String(done?.token), reason: "done", actor });
+    const lapsed = made.find((m) => m.claim?.issue === "SMD-9989");
+    await admin`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${String(lapsed?.claim?.id)}::uuid`;
+
+    const page = ["SMD-9971", "SMD-9982", "SMD-9974", "SMD-9975", "SMD-9991", "SMD-9996", "SMD-9978", "SMD-9984", "SMD-9985", "SMD-9980", "SMD-9986", "SMD-9988", "SMD-9973", "SMD-99302", "SMD-99305", "SMD-99309", "SMD-99310", "not a key"];
+    const got = await store.claimedNeighbours(page);
+    const of = (k: string) => got.neighbours.filter((n) => n.of === k).map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
+    assert(of("SMD-9971") === "SMD-9973:relates_to@SMD-9972:relates_to", `the measured case: the claimed ticket through the Done one between (${of("SMD-9971")})`);
+    assert(of("SMD-9982") === "SMD-9983:blocked_by", `one hop, as the claimed ticket stands to this one: blocked by it (${of("SMD-9982")})`);
+    assert(of("SMD-9974") === "" && of("SMD-9975") === "SMD-9976:relates_to", `an open middle joins nothing at two hops; its own claimed neighbour at one (${of("SMD-9974")} | ${of("SMD-9975")})`);
+    assert(of("SMD-9991") === "" && of("SMD-9996") === "SMD-9997:relates_to@SMD-9995:relates_to", `a settled hub of 21 linked tickets joins nothing; one of exactly 20 does (${of("SMD-9991")} | ${of("SMD-9996")})`);
+    assert(of("SMD-9978") === "", `a sibling under a settled parent is no neighbour (${of("SMD-9978")})`);
+    assert(of("SMD-99302") === "" && of("SMD-99305") === "", `a parent link at either hop joins nothing at two (${of("SMD-99302")} | ${of("SMD-99305")})`);
+    assert(of("SMD-99310") === "SMD-99312:relates_to@SMD-99311:relates_to",
+      `a page ticket linked to the ticket between as its child and by relates_to: the path, and its label, are the relates_to link's (${of("SMD-99310")})`);
+    assert(of("SMD-99309") === "SMD-99307:relates_to@SMD-99306:relates_to", `a settled ticket reached by relates_to and by a parent link joins only the first (${of("SMD-99309")})`);
+    assert(of("SMD-9984") === "SMD-9985:original" && of("SMD-9985") === "SMD-9984:duplicate", `a duplicate from both ends, each as the other stands to it (${of("SMD-9984")} | ${of("SMD-9985")})`);
+    assert(of("SMD-9980") === "" && of("SMD-9986") === "", `a removed link and a released claim give nothing (${of("SMD-9980")} | ${of("SMD-9986")})`);
+    assert(of("SMD-9988") === "SMD-9989:relates_to", `a lapsed claim never released counts (${of("SMD-9988")})`);
+    assert(of("SMD-9973") === "" && !got.neighbours.some((n) => n.of === n.key || n.of === "not a key"), "never the ticket itself, and a key not a ticket's is not asked");
+    const claimIssues = [...new Set(got.claims.map((c) => c.issue))].sort().join(" ");
+    const lapsedClaim = got.claims.find((c) => c.issue === "SMD-9989");
+    const pieces = got.claims.filter((c) => c.issue === "SMD-9997").map((c) => `${c.piece}:${c.state}`).join(" ");
+    assert(claimIssues === "SMD-99307 SMD-99312 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && got.claims.every((c) => c.waiting != null) && got.waitingUnread === null && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
+      `the unreleased claims named neighbours hold, a lapsed one said as lapsed, a released piece not listed, no token (${claimIssues} | ${lapsedClaim?.state} | ${pieces})`);
+
+    const under = await store.claimedNeighbours(page, { timeoutMs: 5000 });
+    const none = await store.claimedNeighbours([]);
+    // A deadline the read cannot meet cancels its one statement (review pass 2: nothing showed the ceiling held).
+    let code = "";
+    try { await store.claimedNeighbours(page, { timeoutMs: 1 }); } catch (e) { code = String((e as { errno?: unknown }).errno ?? ""); }
+    assert(JSON.stringify(under.neighbours) === JSON.stringify(got.neighbours) && none.neighbours.length === 0 && none.claims.length === 0,
+      "under a loose deadline the same answer; no keys, nothing read");
+    // Its own assertion (review pass 3): were a runner ever fast enough to beat 1 ms, this alone would fail.
+    assert(code === "57014", `a 1 ms deadline cancels the statement (57014) (${code || "no error"})`);
+
+    // PR 2 review pass 1: the waiting state gone from under a store that remembered it readable (a grant revoked). The
+    // read under a deadline runs again without it, in what is left of that one deadline, and answers the same notes,
+    // each claim's state null and the answer saying why; no real-Postgres row met this path before.
+    const { grantStatements } = await import("../db/config.mjs");
+    await admin.unsafe(`DROP ROLE IF EXISTS smd4517_neighbour_reader`);
+    await admin.unsafe(`CREATE ROLE smd4517_neighbour_reader LOGIN PASSWORD 'neighbour'`);
+    // The cleanup opens as the role is made (PR 2 review pass 4): a grant that fails still drops it.
+    let reader: SqlStore | null = null;
+    try {
+      await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4517_neighbour_reader`);
+      for (const st of grantStatements("smd4517_neighbour_reader", { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
+      reader = new SqlStore(URL_!.replace(/\/\/[^@]*@/, "//smd4517_neighbour_reader:neighbour@"), { max: 1 });
+      const readable = await reader.claimedNeighbours(page, { timeoutMs: 5000 });
+      await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4517_neighbour_reader`);
+      let gone: Awaited<ReturnType<SqlStore["claimedNeighbours"]>> | string;
+      try { gone = await reader.claimedNeighbours(page, { timeoutMs: 5000 }); } catch (e) { gone = `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 120)}`; }
+      assert(readable.waitingUnread === null && readable.claims.every((c) => c.waiting != null) && typeof gone !== "string"
+          && gone.waitingUnread === "ungranted" && gone.claims.length === readable.claims.length && gone.claims.every((c) => c.waiting === null)
+          && JSON.stringify(gone.neighbours) === JSON.stringify(readable.neighbours),
+        `the waiting state's grant gone under a store that had read it: the read under its deadline runs again without it and answers the same notes, each state null, saying ungranted (${typeof gone === "string" ? gone : gone.waitingUnread})`);
+    } finally {
+      await reader?.close();
+      await admin.unsafe(`DROP OWNED BY smd4517_neighbour_reader`);
+      await admin.unsafe(`DROP ROLE smd4517_neighbour_reader`);
+    }
+  } finally {
+    for (const m of made) {
+      try { await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "[25] done", actor }); } catch { /* released already */ }
+    }
     await admin.close();
   }
 }
