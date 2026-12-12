@@ -16,8 +16,9 @@
  *   * **The hours** (`inHours`): a run starts on a weekday from 09:00 to 16:00 Central, so one started at 16:00
  *     ends by 17:00.
  *   * **The day's runs and spend** (`dayUse`, `dayAdmits`): at most 3 runs a day, and a run starts only if the day's
- *     spend plus its ceilings fits within $40. Both are read from the run records started on the Central day: the
- *     spend is each session's reported cost, and a role the record can't vouch for counts at no less than its ceiling.
+ *     spend plus its ceilings fits within $40, by default; config.json's `limits` sets them (`parseLimits`, SMD-4963).
+ *     Both are read from the run records started on the Central day: the spend is each session's reported cost, and a
+ *     role the record can't vouch for counts at no less than the ceiling it ran under.
  *   * **Outages** (`noteOutage`, `clearOutages`): a tick that ends because GitHub or Linear doesn't answer is counted
  *     in `outages.json`, and three in a row turn the kill switch on, with the reasons; so does one while the count
  *     can't be kept.
@@ -196,16 +197,122 @@ export function inHours(now: Date): { ok: true } | { ok: false; why: string } {
   return { ok: true };
 }
 
-// ── The day's runs and spend ────────────────────────────────────────────────────────────────────────────────────
-
-/** The day's caps (decision 6 and 7): runs started, and dollars spent, on one Central day. */
-export const DAY_LIMITS = { runs: 3, usd: 40 } as const;
+// ── The limits ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * A run's ceilings, the sessions' `--max-budget-usd` (live-run.ts RUN_LIMITS): what a role is counted at, at least,
- * when its record can't vouch for it (`runSpend`).
+ * The runner's spending limits (decisions 6 and 7; docs, "Limits"): a run's two ceilings, the worker's and the
+ * review's `--max-budget-usd` over both their sessions, and the day's caps, the runs started and the dollars spent on
+ * one Central day. DEFAULT_LIMITS are the values; config.json's optional `limits` sets any of them (SMD-4963,
+ * `parseLimits`), read at each tick and each run, so a change needs no move of the install.
+ */
+export type Limits = { workerUsd: number; reviewUsd: number; runsPerDay: number; usdPerDay: number };
+export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({ workerUsd: 10, reviewUsd: 3, runsPerDay: 3, usdPerDay: 40 });
+/**
+ * The least a run's ceiling may be: the $1 the worker's resume and the review's second read each need left (live-run.ts
+ * RUN_LIMITS `resumeMinUsd`, `secondReviewMinUsd`). A ceiling below it would give a session a budget the resume rule
+ * never uses.
+ */
+export const SESSION_MIN_USD = 1;
+/**
+ * Where each limit reads as unusually high: ten times its default. A value at it or past it is taken and used, never
+ * refused (the maintainer, 2026-12-11: a refusal would make going past it a change to the code, which the settings exist
+ * to spare), but `setup.ts verify`, `live-run.ts --plan` and each tick say it (`limitsWarnings`), since it is more
+ * likely a slip of the keyboard than a choice. A slip of one zero lands on it exactly ($400 for $40), so it is warned of
+ * at the value itself (review pass 2). The Anthropic Console's workspace limit is the ceiling past all of these.
+ */
+export const LIMITS_HIGH: Readonly<Limits> = Object.freeze({ workerUsd: 100, reviewUsd: 30, runsPerDay: 30, usdPerDay: 400 });
+const LIMIT_KEYS = Object.keys(DEFAULT_LIMITS) as (keyof Limits)[];
+
+/**
+ * config.json's `limits`, today's value for each left out (absent, the defaults whole). Refused, naming the setting at
+ * fault: anything but an object of the four keys; an amount that isn't a finite number of whole cents (`toCents`), of
+ * at least SESSION_MIN_USD for a ceiling (above 0 for the day's dollars); `runsPerDay` not a whole number from 1; or a
+ * run's two ceilings together over `usdPerDay`, in cents, when no run could ever start. A value at or past LIMITS_HIGH
+ * is taken, and warned of (`limitsWarnings`).
+ */
+export function parseLimits(given: unknown): { limits: Limits } | { error: string } {
+  if (given === undefined) return { limits: { ...DEFAULT_LIMITS } };
+  if (typeof given !== "object" || given === null || Array.isArray(given)) return { error: `limits must be an object of ${LIMIT_KEYS.join(", ")}, each optional` };
+  const raw = given as Record<string, unknown>;
+  const unknown = Object.keys(raw).filter((k) => !(LIMIT_KEYS as string[]).includes(k));
+  if (unknown.length) return { error: `limits has ${unknown.length} key(s) the runner doesn't know (it knows ${LIMIT_KEYS.join(", ")})` };
+  const out: Limits = { ...DEFAULT_LIMITS };
+  for (const key of LIMIT_KEYS) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    if (key === "runsPerDay") {
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return { error: "limits.runsPerDay must be a whole number from 1" };
+    } else {
+      const day = key === "usdPerDay";
+      const floor = day ? "above $0" : `at least $${SESSION_MIN_USD}, what a resume or a second read needs left`;
+      const fits = typeof v === "number" && Number.isFinite(v) && (day ? v > 0 : v >= SESSION_MIN_USD);
+      if (!fits) return { error: `limits.${key} must be a number of dollars ${floor}` };
+      // To the cent, so what verify and --plan show is what a session is given (review pass 2: $10.005 read $10.01).
+      if (toCents(v) / 100 !== v) return { error: `limits.${key} must be whole cents (it has ${String(v)})` };
+    }
+    out[key] = v;
+  }
+  if (toCents(out.workerUsd) + toCents(out.reviewUsd) > toCents(out.usdPerDay)) return { error: `limits.usdPerDay (${usd(out.usdPerDay)}) is less than a run's two ceilings (${usd(out.workerUsd)} + ${usd(out.reviewUsd)}), so no run could ever start` };
+  return { limits: out };
+}
+
+/**
+ * Dollars as whole cents, for a comparison binary fractions can't tip: 1.1 + 2.2 is 3.3000000000000003, which a plain
+ * `>` reads as past 3.3 (review pass 2). NaN and Infinity stay as they are, so a comparison with one still refuses.
+ */
+export const toCents = (n: number): number => Math.round(n * 100);
+
+/** Dollars as the runner says them: whole ones bare, others to the cent (so $1.10 + $2.20 reads $3.30). */
+export const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+
+/** The limits in words, for --plan, `setup.ts verify` and the day gate's refusal. */
+export const limitsText = (l: Limits): string =>
+  `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day`;
+
+/**
+ * Each limit at or past LIMITS_HIGH, in words, for `setup.ts verify`, `live-run.ts --plan` and each tick to say: taken
+ * and used, but more likely a slip than a choice. None when every limit is under it.
+ */
+export function limitsWarnings(l: Limits): string[] {
+  return LIMIT_KEYS.filter((k) => l[k] >= LIMITS_HIGH[k]).map((k) => {
+    const say = (n: number): string => (k === "runsPerDay" ? String(n) : usd(n));
+    return `limits.${k} is ${say(l[k])}, ten times its default (${say(DEFAULT_LIMITS[k])}) or more: it is used as given, so check it isn't a slip`;
+  });
+}
+
+/** Whether `l` holds today's values, so a reader can say the config sets none. */
+export const isDefaultLimits = (l: Limits): boolean => LIMIT_KEYS.every((k) => l[k] === DEFAULT_LIMITS[k]);
+
+// ── The day's runs and spend ────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A run's ceilings, the sessions' `--max-budget-usd` (the limits' `workerUsd` and `reviewUsd`): what a role is counted
+ * at, at least, when its record can't vouch for it (`runSpend`).
  */
 export type Ceilings = { workerUsd: number; reviewUsd: number };
+
+/** A run's ceilings under `l`. */
+export const ceilingsOf = (l: Limits): Ceilings => ({ workerUsd: l.workerUsd, reviewUsd: l.reviewUsd });
+
+/**
+ * The ceilings a run whose record keeps none ran under: the defaults, since every such record was written before
+ * SMD-4963 made the limits settings, when they were fixed at these (review pass 1: the limits now would count a run
+ * from before a lowered limit at less than it may have spent).
+ */
+export const UNRECORDED_CEILINGS: Readonly<Ceilings> = Object.freeze(ceilingsOf(DEFAULT_LIMITS));
+
+/**
+ * The ceilings a record says its run ran under (record.ts `ceilings`), when each is an amount a config could have
+ * given (`parseLimits`: at least SESSION_MIN_USD); else null. A record is JSON from disk, so its ceilings may be
+ * anything, a hand-edited $0 among them (review pass 1).
+ */
+const recordCeilings = (r: RunRecord): Ceilings | null => {
+  const c: unknown = r.ceilings;
+  if (typeof c !== "object" || c === null) return null;
+  const { workerUsd, reviewUsd } = c as Record<string, unknown>;
+  const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= SESSION_MIN_USD;
+  return amount(workerUsd) && amount(reviewUsd) ? { workerUsd, reviewUsd } : null;
+};
 
 /**
  * What a run spent, as its record says (docs, "Limits"): each role's reported costs (run.ts records a resume's and a
@@ -216,8 +323,12 @@ export type Ceilings = { workerUsd: number; reviewUsd: number };
  * held to its ceiling (the resume and the second read get only what the first left), so the ceiling bounds what an
  * unvouched role spent unless it overshot, which a reported cost shows and counts whole. A session killed after it
  * overshot, before its end was recorded, counts at the ceiling: short by that one overshoot (review passes 1 to 4).
+ * The ceiling is the one the run ran under, as its record keeps it (SMD-4963), so limits changed since count it by its
+ * own sessions' budgets. A record written before records kept them ran under the defaults (UNRECORDED_CEILINGS), and
+ * one whose ceilings aren't amounts a config could give is read the same way.
  */
-export function runSpend(r: RunRecord, c: Ceilings): number {
+export function runSpend(r: RunRecord): number {
+  const c = recordCeilings(r) ?? UNRECORDED_CEILINGS;
   let usd = 0;
   for (const role of ["worker", "review"] as const) {
     let reported = 0;
@@ -248,7 +359,7 @@ export type DayUse = { day: string; runs: string[]; usd: number };
  * a record's, is a problem, not a run left out, and so is a runs directory that is there but can't be read: the caps
  * can't be checked without them. No runs directory yet is a day with no runs.
  */
-export function dayUse(state: string, now: Date, c: Ceilings): { ok: true; use: DayUse } | { ok: false; problem: string } {
+export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { ok: false; problem: string } {
   const day = central(now).day;
   if (markerAt(runsDir(state)) === "none") return { ok: true, use: { day, runs: [], usd: 0 } };
   const listed = listRuns(state);
@@ -272,18 +383,25 @@ export function dayUse(state: string, now: Date, c: Ceilings): { ok: true; use: 
     if (started > now.getTime() + FUTURE_SLACK_MS) return { ok: false, problem: `the run record ${shownText(name, 60)} started at ${r.startedAt}, more than a day after now: the clock was wrong when it was written, so mend its start or remove it before the day's runs can be counted` };
     if (started <= now.getTime() && central(new Date(started)).day !== day) continue;
     runs.push(name);
-    usd += runSpend(r, c);
+    usd += runSpend(r);
   }
   return { ok: true, use: { day, runs, usd } };
 }
 
-/** Whether the day admits another run: fewer than 3 started, and the day's spend plus a run's ceilings within $40. */
-export function dayAdmits(use: DayUse, c: Ceilings): { ok: true } | { ok: false; why: string } {
-  if (![c.workerUsd, c.reviewUsd].every((v) => Number.isFinite(v) && v >= 0)) return { ok: false, why: "a run's ceilings aren't amounts, so the day's spend can't be checked" };
-  if (use.runs.length >= DAY_LIMITS.runs) return { ok: false, why: `${use.runs.length} run(s) started on ${use.day} already, and the day's cap is ${DAY_LIMITS.runs}` };
-  const ceiling = c.workerUsd + c.reviewUsd;
-  // Written so a figure that isn't a number refuses: NaN compares false either way.
-  if (!(use.usd + ceiling <= DAY_LIMITS.usd)) return { ok: false, why: `${use.day}'s spend is $${use.usd.toFixed(2)}, and a run's ceilings ($${ceiling.toFixed(2)}) on top would pass the day's $${DAY_LIMITS.usd}` };
+/**
+ * Whether the day admits another run under `l`: fewer than `runsPerDay` started, and the day's spend plus a run's
+ * ceilings within `usdPerDay`. A refusal names the limits it used, so a changed limit shows in the tick's line.
+ */
+export function dayAdmits(use: DayUse, l: Limits): { ok: true } | { ok: false; why: string } {
+  if (![l.workerUsd, l.reviewUsd].every((v) => Number.isFinite(v) && v >= 0)) return { ok: false, why: "a run's ceilings aren't amounts, so the day's spend can't be checked" };
+  if (!(Number.isSafeInteger(l.runsPerDay) && l.runsPerDay >= 1 && Number.isFinite(l.usdPerDay))) return { ok: false, why: "the day's caps aren't a count and an amount, so the day can't be checked" };
+  const under = `(the limits: ${limitsText(l)})`;
+  if (use.runs.length >= l.runsPerDay) return { ok: false, why: `${use.runs.length} run(s) started on ${use.day} already, and the day's cap is ${l.runsPerDay} ${under}` };
+  const ceiling = l.workerUsd + l.reviewUsd;
+  // Written so a figure that isn't a number refuses: NaN compares false either way. Compared in whole cents, so a sum
+  // binary fractions push a hair over ($0.10 + $0.20 + $13 against $13.30) isn't read as past it; a spend within half a
+  // cent of the day's dollars is read as at them (review pass 2).
+  if (!(toCents(use.usd + ceiling) <= toCents(l.usdPerDay))) return { ok: false, why: `${use.day}'s spend is $${use.usd.toFixed(2)}, and a run's ceilings ($${ceiling.toFixed(2)}) on top would pass the day's ${usd(l.usdPerDay)} ${under}` };
   return { ok: true };
 }
 
@@ -297,14 +415,15 @@ export type Gate = "kill switch" | "hours" | "day";
  * the tick quietly with its reason; a day that can't be counted refuses too. Whether GitHub and Linear answer is the
  * tick's to read (an outage, `noteOutage`), after these.
  */
-export function checkGates(a: { runnerDir: string; state: string; now: Date; ceilings: Ceilings }): { open: true; use: DayUse } | { open: false; gate: Gate; why: string } {
+export function checkGates(a: { runnerDir: string; state: string; now: Date; limits: Limits }): { open: true; use: DayUse } | { open: false; gate: Gate; why: string } {
   const sw = killSwitch(a.runnerDir);
   if (sw.on) return { open: false, gate: "kill switch", why: `the kill switch is on: ${sw.reason}` };
   const hours = inHours(a.now);
   if (!hours.ok) return { open: false, gate: "hours", why: hours.why };
-  const use = dayUse(a.state, a.now, a.ceilings);
+  // Each run counted by its own ceilings, not the limits now: a.limits judge only the run to come (dayAdmits).
+  const use = dayUse(a.state, a.now);
   if (!use.ok) return { open: false, gate: "day", why: use.problem };
-  const admits = dayAdmits(use.use, a.ceilings);
+  const admits = dayAdmits(use.use, a.limits);
   if (!admits.ok) return { open: false, gate: "day", why: admits.why };
   return { open: true, use: use.use };
 }
