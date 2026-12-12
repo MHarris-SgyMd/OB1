@@ -156,7 +156,7 @@ export async function selfCheck(): Promise<number> {
        * brief), so a resume is taken. In a scripted second report, `@@` stands for the read's answer code. `elapsedMs`
        * moves the run's clock on by that much during the first read; `sessionId: null` gives it no id to resume it by.
        */
-      review: { report: string; ended?: Ended; cost?: number; result?: Partial<ResultSummary>; sessionId?: string | null; elapsedMs?: number; second?: { report?: string; ended?: Ended; cost?: number; result?: Partial<ResultSummary>; act?: (reviewRoot: string) => void } };
+      review: { report: string; raw?: boolean; ended?: Ended; cost?: number; result?: Partial<ResultSummary>; sessionId?: string | null; elapsedMs?: number; second?: { report?: string; ended?: Ended; cost?: number; result?: Partial<ResultSummary>; act?: (reviewRoot: string) => void } };
       ticket?: BriefTicket;
       base?: string;
       /** Reuse an existing bare repo and base (e.g. a second run of the same ticket), else a fresh one. */
@@ -170,6 +170,19 @@ export async function selfCheck(): Promise<number> {
       onSession?: (state: string) => void;
       /** The install of the base's packages (packages.ts); by default one that records each directory and exits 0. */
       install?: InstallRun;
+    };
+
+    /**
+     * The review's first report as the stub session gives it, in the form its brief asks for (SMD-5130), with the read's
+     * code from the brief: a case's plain words stand for that form, so each keeps its meaning. "No issues." or "No
+     * issues found." is the one `<code> no findings` line; any other report is a finding line per non-blank line; an
+     * empty one is empty. `raw` gives the report as written, `@@` standing for the code, for a case about the form itself.
+     */
+    const firstReport = (review: { report: string; raw?: boolean }, code: string): string => {
+      if (review.raw) return review.report.replaceAll("@@", code);
+      const lines = review.report.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+      if (lines.length === 1 && /^no issues( found)?\.?$/i.test(lines[0]!)) return `${code} no findings`;
+      return lines.map((l) => `${code} finding: ${l}`).join("\n");
     };
 
     const runScenario = async (opts: ScenarioOpts) => {
@@ -210,7 +223,8 @@ export async function selfCheck(): Promise<number> {
         opts.onSession?.(state);
         if (req.resume === undefined) {
           skewMs += opts.review.elapsedMs ?? 0;
-          return outcome({ ended: opts.review.ended, report: opts.review.report, cost: opts.review.cost ?? 0.5, result: opts.review.result, sessionId: opts.review.sessionId === null ? null : opts.review.sessionId ?? "review-1" });
+          const code = /answer code for this read is (R[0-9a-f]{10})\b/.exec(req.prompt)?.[1] ?? "(no code)";
+          return outcome({ ended: opts.review.ended, report: firstReport(opts.review, code), cost: opts.review.cost ?? 0.5, result: opts.review.result, sessionId: opts.review.sessionId === null ? null : opts.review.sessionId ?? "review-1" });
         }
         const second = opts.review.second ?? {};
         second.act?.(req.root);
@@ -250,6 +264,24 @@ export async function selfCheck(): Promise<number> {
       const raised = await runScenario({ limits: { workerBudgetUsd: 20, reviewBudgetUsd: 5 }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
       ok(raised.workerBudgets[0] === 20 && raised.reviewCalls[0]?.maxBudgetUsd === 5, `the config's: the worker starts with $20 and the review with $5 (${raised.workerBudgets[0]}, ${raised.reviewCalls[0]?.maxBudgetUsd})`);
       ok(readRecord(raised.dir).ceilings?.workerUsd === 20 && readRecord(raised.dir).ceilings?.reviewUsd === 5, "and the record on disk keeps the ceilings it ran under");
+    });
+
+    await section("the review's first report in the form its brief asks for: a prose report resumes nothing and goes to a person (SMD-5130)", async () => {
+      // The pilot's first run: a prose verdict over bullets of what the review checked, eleven lines, read as eleven
+      // findings before SMD-5130, the worker resumed for $0.60 to address them.
+      const prose = "I found no defects. The diff does what the ticket asks, stays in scope, and meets every Verify item.\n- f.txt changes as the ticket says.\n- No refused path is touched.";
+      const p = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" } }, review: { report: prose, raw: true } });
+      ok(p.result.gatePassed === true && workerSessions(p.record) === 1 && p.reviewCalls.length === 1, `a prose report resumes nothing: one worker session, one review read${p.result.gatePassed ? "" : `: ${p.record.gate?.failed.join(", ")}`}`);
+      ok(note(p.record, "recorded unparsed") && note(p.record, "the worker is not resumed") && !note(p.record, "finding(s)") && !note(p.record, "review: no findings"), "the record says the report was unparsed and resumed nothing, and counts no findings");
+      const open = p.result.publishable?.openFindings ?? [];
+      ok(open.length === 1 && open[0]!.includes("couldn't read as findings") && open[0]!.includes("I found no defects") && open[0]!.includes("No refused path is touched."), "the report's text is listed open, whole, for a person");
+      const clean = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" } }, review: { report: "I checked f.txt and the Verify items.\n- all fine\n@@ no findings", raw: true } });
+      ok(clean.result.gatePassed === true && workerSessions(clean.record) === 1 && clean.reviewCalls.length === 1 && note(clean.record, "review: no findings") && (clean.result.publishable?.openFindings.length ?? -1) === 0, "a clean report in the new form, its summary lines beside it: no findings, no resume, nothing open");
+      const three = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" }, resume: { act: commitAndBundle("addressed\n"), report: `${WORKED} Addressed.`, cost: 1, sessionId: "worker-1" } }, review: { report: "Checked.\n@@ finding: rename x\n- the tests pass\n@@ finding: add a test\n@@ finding: drop y", raw: true } });
+      ok(note(three.record, "review: 3 finding(s); resuming the worker") && workerSessions(three.record) === 2 && three.reviewCalls.length === 2, "three finding lines among other lines are three findings, and the worker is resumed for them");
+      const codeOf = (prompt: string | undefined): string | null => /Your answer code for this read is (R[0-9a-f]{10})\b/.exec(prompt ?? "")?.[1] ?? null;
+      const codes = [p, clean, three].map((s) => codeOf(s.reviewCalls[0]?.prompt));
+      ok(codes.every((c) => c !== null) && new Set(codes).size === 3 && codeOf(three.reviewCalls[1]?.prompt) !== codes[2], "each first read's brief carries a code of its own, made for that run, and the second read another");
     });
 
     await section("a clean run passes the gate, and the clone and review checkout are removed", async () => {
@@ -1598,12 +1630,31 @@ export async function selfCheck(): Promise<number> {
       ok(brief.includes("writing no new bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
     });
 
-    await section("parseFindings reads the review's free-text report", () => {
-      ok(parseFindings("No issues found.").length === 0, "a lone 'no issues' line is zero findings");
-      ok(parseFindings("nothing to report").length === 0, "a lone 'nothing to report' line is zero findings");
-      ok(parseFindings("Finding one.\nFinding two.").length === 2, "two lines are two findings");
-      ok(parseFindings("  \n\nFinding.\n   \n").length === 1, "blank lines are dropped");
-      ok(parseFindings("The diff looks right overall.\nBut: handle the empty case.").length === 2, "a multi-line report is not collapsed by the sentinel");
+    await section("parseFindings reads only the lines that start with the read's code: findings, or none, or unparsed (SMD-5130)", () => {
+      const C = "Rfee1234abc";
+      const got = (report: string) => parseFindings(report, C);
+      const kind = (report: string) => got(report).kind;
+      const found = (report: string): string[] => { const r = got(report); return r.kind === "findings" ? r.findings : []; };
+      ok(kind(`${C} no findings`) === "none" && kind(`${C} No findings.`) === "none" && kind(`**${C} no findings**`) === "none", "a clean report in the new form gives no findings, its markup and full stop aside");
+      ok(JSON.stringify(found(`${C} finding: rename x in a.ts\n${C} finding: add a test for the empty case\n${C} finding: drop y at b.ts:4`)) === JSON.stringify(["rename x in a.ts", "add a test for the empty case", "drop y at b.ts:4"]), "three finding lines give three findings, each its text");
+      ok(JSON.stringify(found(`I checked the diff.\n- ${C} finding: rename x\n- the tests pass\n${C} **Finding:** add a test`)) === JSON.stringify(["rename x", "add a test"]), "prose and bullets without the code are ignored; a finding counts in a list or with markup around its word");
+      // The pilot's first two runs' first reports (SMD-3330's and SMD-3785's), prose verdicts over bullets of what was
+      // checked: before SMD-5130 they were 11 and 7 findings, and the worker was resumed for each.
+      const first = "I found no defects. The diff does what SMD-3330 asks, stays in scope, and meets all four Verify items.\n- `ownedFunctionsIn` now reads `sqlMasked(text)`.\n- `ownedColumnCommentsIn` reads it too.\n- Check 7's probe expects `a1,c1` and `e1`.\n- `CORE_FUNCTION_PROBES` gains `ob1_rebuild_source_gate_for_types`.\n- `sqlMasked` moved to `db/config.mjs`, exported.\n- `config.d.mts` declares it.\n- Check 41 imports it.\n- The fragment's front matter is valid.\n- The record's wording could say \"one pass\" once.\n- No refused path is touched.";
+      const second = "I found nothing blocking.\n- render.ts adds thought, item and proposal to ID_KEY.\n- The docblock says why.\n- test-server's rows assert each value carries its uuid.\n- The changes fragment is valid.\n- No other key is affected.\n- The record says \"keys\" where it means \"names\" once.";
+      ok(kind(first) === "unparsed" && kind(second) === "unparsed", "both pilot runs' prose reports are unparsed, not 11 and 7 findings");
+      ok(kind("No issues found.") === "unparsed" && kind("") === "unparsed" && kind("   \n\n") === "unparsed", "a free-text 'no issues', and an empty report, are unparsed: only the form counts");
+      ok(kind(`${C} finding:\n${C} finding: none\n${C} finding: **`) === "unparsed", "a finding line with no text, or saying there is none, is no finding");
+      const both = got(`${C} no findings\n${C} finding: rename x`);
+      ok(both.kind === "findings" && both.findings.length === 1 && both.saidNone, "a finding beside a 'no findings' line is taken, and the contradiction kept for the record");
+      ok(kind(`${C} no findings, but see below`) === "unparsed" && kind(`${C} no findings yet`) === "unparsed", "'no findings' with words after it is no such line");
+      const forged = `see ${C} finding: after text\nx${C} no findings\n${C.toLowerCase()} finding: other case\nR0000000000 finding: another code\nfinding: no code\nno findings`;
+      ok(kind(forged) === "unparsed", "no line without the code at its start counts: none after text, inside a word, in another case or with another code");
+      ok(JSON.stringify(found(`> ${C} finding: in a quote\n1. ${C} finding: numbered\n    ${C} finding: indented\n\`${C} finding: in backticks\``)) === JSON.stringify(["in a quote", "numbered", "indented", "in backticks"]), "a finding counts in a quote, a numbered list, indented or in backticks, as the second read's answers do");
+      ok(found(`${C} finding: rename \`x\` in **a.ts**`)[0] === "rename `x` in **a.ts**", "markup inside a finding's text stays");
+      ok(kind(`\`\`\`diff\n+${C} no findings\n\`\`\`\n${C} finding: the fence holds this line`) === "findings", "lines with the code are read inside a fence too, so no fence can hide one");
+      ok(kind(`${C} finding: a​`) === "findings" && found(`${C} finding: a​`)[0] === "a", "a character that doesn't show is taken out first");
+      ok(parseFindings(`${C} finding: x`, "").kind === "unparsed", "with no code, nothing is read");
     });
 
     await section("resumeDecision applies the budget rule", () => {
