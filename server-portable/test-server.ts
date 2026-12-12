@@ -10923,7 +10923,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   }
   // Review pass 4: the catalog's question is not sent once the read's deadline is spent (pass 3's fix, which no row held).
   // A store over a fake handle that logs every statement and transaction: with half a millisecond left nothing goes
-  // out and the read is a cancelled statement (57014); with 500 ms the question goes out under its own ceiling.
+  // out and the read is a cancelled statement (57014); with 500 ms the question goes out in a transaction of its own.
   {
     const { SqlStore } = await import("./store-sql.ts");
     const fakeStore = () => {

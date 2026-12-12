@@ -23,7 +23,10 @@ import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, U
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
-import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation } from "./store.ts";
+import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
+// A type alone: a value from core/neighbours.ts would bring reads.ts, and through it zod, into the import graph of
+// every db/ and evals/ file that imports this one (the boyscout's first try; test-server's dependency row).
+import type { NeighboursUnread } from "./core/neighbours.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
@@ -3185,7 +3188,7 @@ const NEIGHBOURS_SAID = 3;
  * failed, every row's note is null (none where claims could not be read, which the claims line says); or read without
  * their claims' waiting state, said only where a row says a live claim (saidClaims).
  */
-function neighbourNotes(unread: "deadline" | "failed" | "claims_unread" | null | undefined, waitingUnread: "before_158" | "ungranted" | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
+function neighbourNotes(unread: NeighboursUnread | null | undefined, waitingUnread: WaitingUnread | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
   // Claims not readable: the claims line says it, and that no neighbour is noted.
   if (unread === "claims_unread") return [];
   if (unread) {

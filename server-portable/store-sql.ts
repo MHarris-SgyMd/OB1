@@ -1149,6 +1149,9 @@ export class SqlStore implements ThoughtStore {
    * What it costs: nothing while "readable" is remembered; where the state cannot be read, one small catalog read at
    * each listing and each labelled page, never a failed statement and its ERROR line in the Postgres log. Once the
    * brain is fixed (the migration, `migrate.ts --grant`) the next read carries the state.
+   *
+   * `timeoutMs`, a caller's deadline (claimedNeighbours, SMD-4517 PR 2): the question runs under it, and under 1 ms
+   * left it is not asked and the call rejects as a cancelled statement (57014).
    */
   private async waitingUnreadNow(timeoutMs?: number): Promise<WaitingUnread | null> {
     if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
