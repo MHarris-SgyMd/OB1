@@ -236,20 +236,46 @@ export function resolveHead(git: GitRun, bareRepo: string, branch: string): stri
   return commitAt(git, bareRepo, refOf(branch));
 }
 
-/** A lone "nothing found" review report, in the one line the review brief asks for. */
-const NOTHING_FOUND = /^(no (findings|issues|problems|concerns)|nothing (found|to report|of note|wrong)|looks good|lgtm|all (good|clear))\b/i;
+/**
+ * What the review's first read said (`parseFindings`): its findings; that it found none; or a report in neither form
+ * the brief asks for, which the run can't read as either (SMD-5130).
+ */
+export type ReviewReading = { kind: "findings"; findings: string[]; saidNone: boolean } | { kind: "none" } | { kind: "unparsed" };
 
 /**
- * The review's findings from its report: each non-blank line is one finding, unless the whole report is a single
- * "nothing found" line. Best-effort over free text — the review brief asks for one finding per line, and the gate only
- * needs each listed finding to carry text (a fenced summary for the PR body). A structured findings format is a later
- * refinement (SMD-4087 follow-up).
+ * The review's first report (brief.ts buildReviewBrief), read in the form its brief asks for (SMD-5130). The run reads
+ * only lines that start with this read's code (`code`, made after the worker ended, so nothing in the diff can hold
+ * it), after markup alone, as `parseSecondReview` does; every other line is ignored, so a prose verdict and the bullets
+ * of what was checked are never taken for findings, as they were in the pilot's first two runs.
+ * - `<code> finding: what is wrong, and where` is one finding; one with no text, or saying there is none, is no line.
+ * - `<code> no findings`, its markup and full stop aside, says it found none.
+ * A report with a finding line has those findings, a "no findings" line beside them notwithstanding (`saidNone`, for
+ * the record): a finding is never dropped on the review's word. One with a "no findings" line alone found none. One
+ * with neither is `unparsed`: no finding is taken from it and the worker is not resumed, and the run lists its text
+ * open for a person instead.
  */
-export function parseFindings(report: string): string[] {
-  const lines = report.split("\n").map((l) => l.trim()).filter((l) => l !== "");
-  if (lines.length === 0) return [];
-  if (lines.length === 1 && NOTHING_FOUND.test(lines[0])) return [];
-  return lines;
+export function parseFindings(report: string, code: string): ReviewReading {
+  if (code === "") return { kind: "unparsed" };
+  const findings: string[] = [];
+  let saidNone = false;
+  for (const raw of report.split(LINE_END)) {
+    const line = raw.replace(FORMAT_CHARS, "").trimEnd();
+    const at = line.indexOf(code);
+    if (at < 0 || !CODE_LEAD.test(line.slice(0, at))) continue;
+    const opened = openedWith(line.slice(0, at));
+    const after = line.slice(at + code.length);
+    const f = FINDING_TAIL.exec(after);
+    if (f !== null) {
+      // `**finding:** text` closes its label's markup after the colon: that run goes, and markup in the text stays.
+      const said = unwrapped(opened, f[1]!).replace(/^[*_]+\s+/, "");
+      const trimmed = trimMarkup(said);
+      if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) findings.push(said);
+      continue;
+    }
+    if (BARE_NO_FINDINGS.test(bareOf(after))) saidNone = true;
+  }
+  if (findings.length > 0) return { kind: "findings", findings, saidNone };
+  return saidNone ? { kind: "none" } : { kind: "unparsed" };
 }
 
 /** Whether to resume the worker, and with what budget: only with findings to address and at least `resumeMinUsd` of the worker's budget left after its first run (docs, "Limits"). */
@@ -287,6 +313,10 @@ const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
 const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
 /** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
 const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
+/** What follows the code on a first read's finding: `finding`, markdown allowed around it, a colon and the finding (SMD-5130). */
+const FINDING_TAIL = /^[*_`]*\s+[*_`]*finding[*_`]*\s*:(.*)$/i;
+/** A first read's line saying it found none, once its markup and trailing punctuation are off (bareOf). */
+const BARE_NO_FINDINGS = /^no findings$/i;
 /** The one answer that counts a finding as addressed, once its markup and trailing punctuation are off (bareOf). */
 const BARE_ADDRESSED = /^addressed$/i;
 /** A new problem's text saying there is none: it lists nothing. */
@@ -709,7 +739,10 @@ export async function run(input: RunInput): Promise<RunResult> {
   const review = reviewCheckout(dir);
   const rc = prepareReviewCheckout(git, bareRepo, base, review);
   if (!rc.ok) return finish("review", "work-failure", `the review checkout failed: ${rc.problem}`, false);
-  const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review });
+  // The first read's answer code (SMD-5130), made now, after the worker ended: nothing in its diff can hold it, so no
+  // line of the diff the review quotes can be read as a finding or as "no findings".
+  const reviewCode = answerCode();
+  const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review, code: reviewCode });
   const reviewStarted = deps.now().getTime();
   startSession(dir, "review");
   const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs });
@@ -718,8 +751,14 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Only a review that finished has findings. An error result's text is the API's or Claude Code's, not the review's
   // (SMD-4490): parsed, "Invalid API key" would be one finding, the worker resumed to address it.
   const reviewed = revEnd.kind === "finished";
-  const findings = reviewed ? parseFindings(rev.report) : [];
+  const reading: ReviewReading | null = reviewed ? parseFindings(rev.report, reviewCode) : null;
+  const findings = reading?.kind === "findings" ? reading.findings : [];
+  // A report in neither form (SMD-5130) gives no findings and resumes nothing: its text is listed open on the PR for a
+  // person, as the review's own words, since the run can't tell its findings from its prose.
+  const unparsed = reading?.kind === "unparsed" ? rev.report.trim() : null;
   if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); no findings taken, the worker is not resumed`); });
+  else if (unparsed !== null) updateRecord(dir, (r) => { r.notes.push(`review: its report has no line in the form its brief asks for (a finding or "no findings" after the read's code), so it is recorded unparsed: no findings taken, the worker is not resumed, and its text is listed open for a person`); });
+  else if (reading?.kind === "findings" && reading.saidNone) updateRecord(dir, (r) => { r.notes.push(`review: its report says "no findings" beside ${findings.length} finding line(s); the findings are taken`); });
 
   // The one resume (docs step 6): with findings, at least resumeMinUsd of the worker's budget left, and room for the
   // review's second read, resume the worker to address them. The review session, resumed, then reads the resume's own
@@ -810,14 +849,16 @@ export async function run(input: RunInput): Promise<RunResult> {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open, the worker not resumed: no second read could follow (${unread})`); });
   } else if (findings.length > 0) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (no budget to resume: $${decision.leftover.toFixed(2)} left)`); });
-  } else if (reviewed) {
+  } else if (reading?.kind === "none") {
     updateRecord(dir, (r) => { r.notes.push("review: no findings"); });
   }
   // The review's own findings, each addressed only as its second read said, an open one with that read's answer
-  // (`not a finding` included, so a person sees it); then the second read's new ones, open.
+  // (`not a finding` included, so a person sees it); then the second read's new ones, open; and an unparsed report's
+  // text, open, so a person reads what the review said (SMD-5130).
   const reviewFindings = [
     ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
     ...added.map((summary) => ({ summary, fixed: false })),
+    ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${unparsed}`, fixed: false }] : []),
   ];
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
