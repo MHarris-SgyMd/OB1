@@ -26,7 +26,8 @@ export type { AgendaResult };
  * The agenda's answer: the store's, and the weights the call passed (SMD-4193), null for the defaults. With the
  * claimed neighbours' notes (SMD-4517 PR 2): `neighboursUnread`, why no row's note was read, if none was (out of
  * time, failed, or `claims_unread` where `claimsRead` is false); and `neighboursWaitingUnread`, where the notes hold a
- * live claim, why their claims carry no waiting state (a brain before 158, or a role without SELECT on work_claim_waits).
+ * live claim, why their claims carry no waiting state (a brain before 158, or a role without SELECT on
+ * work_claim_waits).
  */
 export type AgendaAnswer = AgendaResult & {
   weights: Partial<PriorityWeights> | null;
@@ -80,8 +81,8 @@ export async function agenda(ctx: Ctx, principal: Principal, input: Input<"agend
     r.claimsRead === false ? claimsUnread() : neighboursOf(store, ticketKeys(r.items), { timeoutMs: NEIGHBOURS_CEILING_MS }),
   ]);
   return ok({ ...r, items: withNeighbours(marked.items, near), weights: weights ?? null, neighboursUnread: near.failed,
-    // Where the value's notes hold a live claim alone (review passes 1 and 2): a lapsed claim's state is never said, so
+    // Only where the value's notes hold a live claim (review passes 1 and 2): a lapsed claim's state is never said, so
     // with none no waiting state was missed. plan_context judges its entry on the claims its budget keeps; the agenda
-    // has no budget, and its words judge their line on the claims they say.
+    // has no budget, and its words judge their line on the claims they say (render.ts neighbourNotes).
     neighboursWaitingUnread: namesLiveClaim(near.by.values()) ? near.waitingUnread : null });
 }

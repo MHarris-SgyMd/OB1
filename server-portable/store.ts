@@ -2351,7 +2351,7 @@ export type AgendaItem = {
    * agenda (core/neighbours.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not
    * answer (out of time, failed, or not asked where claims cannot be read); absent from the store's own answer, and
    * from a board ticket past the reply's first 15. The nearest come first, one link ahead of two; among the equally
-   * near, a neighbour holding a lapsed claim; and a lapsed claim first among a neighbour's claims (review pass 3).
+   * near, one holding a lapsed claim first; and a lapsed claim first among a neighbour's claims (review pass 3).
    */
   claimedNeighbours?: AgendaNeighbour[] | null;
 };
@@ -3413,8 +3413,8 @@ export interface ThoughtStore {
    * claims, not the board; one statement, `timeoutMs` its deadline, as the agenda's, which also bounds the catalog's
    * question before it. It runs a second time, without 158's waiting state, where that state was remembered readable
    * and has gone since (a grant revoked, withWaiting): the second run has what is left of `timeoutMs`, and none left
-   * rejects as a cancelled statement (57014). With the
-   * paths picked (pickClaimedNeighbours), the unreleased claims those tickets hold. Never a token.
+   * rejects as a cancelled statement (57014). With the paths picked (pickClaimedNeighbours), the unreleased claims
+   * those tickets hold. Never a token.
    */
   claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */

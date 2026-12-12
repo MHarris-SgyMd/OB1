@@ -1152,8 +1152,9 @@ export class SqlStore implements ThoughtStore {
    */
   private async waitingUnreadNow(timeoutMs?: number): Promise<WaitingUnread | null> {
     if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
-    // Under the caller's deadline when it has one (SMD-4517 PR 2 review pass 2: claimedNeighbours' question ran unbounded),
-    // and not asked once it is spent (review pass 3: underCeiling raises any timeout to 1 ms, so it would still go out).
+    // Under the caller's deadline when it has one (SMD-4517 PR 2 review pass 2: claimedNeighbours' question ran
+    // unbounded), and not asked once it is spent (review pass 3: underCeiling raises any timeout to 1 ms, so it would
+    // still go out).
     if (timeoutMs !== undefined && timeoutMs < 1) throw Object.assign(new Error("canceling statement due to statement timeout (the caller's deadline spent before the catalog was asked)"), { errno: "57014" });
     const ask = (q: typeof this.sql) => q`
       SELECT to_regproc('ob1_work_claim_waiting') IS NOT NULL AS reader,
@@ -1320,9 +1321,9 @@ export class SqlStore implements ThoughtStore {
                          FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
-    // for the whole read (PR 2 review passes 1 and 2): the catalog's question runs under what is left of it, and so do
-    // both of withWaiting's runs, so its second run gets what is left; none left is a cancelled statement, as Postgres
-    // says one.
+    // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what
+    // is left of it, so a second run gets only what the first left; none left is a cancelled statement, as Postgres
+    // says one, and the catalog is then not asked (review pass 3).
     const started = performance.now();
     const left = () => (opts.timeoutMs === undefined ? undefined : opts.timeoutMs - (performance.now() - started));
     const within = (waiting: boolean) => {

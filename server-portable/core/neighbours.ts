@@ -16,7 +16,8 @@ export const NEIGHBOURS_CEILING_MS = 2_000;
 
 /**
  * One read's notes by the row's ticket key, and why it read nothing, if it did not: out of time, failed, or not asked
- * because the role may not read claims (`claims_unread`: the agenda's `claimsRead` false, which its own line says).
+ * because the role may not read claims (`claims_unread`: the agenda's `claimsRead` false, which its own line says);
+ * and, where it read, why its claims carry no waiting state, if they do not (`waitingUnread`).
  */
 export type NeighboursRead = { by: Map<string, AgendaNeighbour[]>; failed: NeighboursUnread | null; waitingUnread: WaitingUnread | null };
 export type NeighboursUnread = "deadline" | "failed" | "claims_unread";
@@ -28,9 +29,9 @@ export type NeighboursUnread = "deadline" | "failed" | "claims_unread";
 export const claimsUnread = (): NeighboursRead => ({ by: new Map(), failed: "claims_unread", waitingUnread: null });
 
 /**
- * The claimed tickets near these tickets, read once (store.claimedNeighbours) under `timeoutMs` when given: none asked
- * for no tickets, and none with no time left. A statement past the deadline reads as `deadline`, any other failure as
- * `failed` and its line in the server's log. It never throws.
+ * The claimed tickets near these tickets, read once (store.claimedNeighbours) under `timeoutMs` when given: nothing is
+ * asked for no tickets, nor with no time left (`deadline`). A statement past the deadline reads as `deadline`, any
+ * other failure as `failed` and its line in the server's log. It never throws.
  */
 export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours">, keys: readonly string[], opts: { timeoutMs?: number } = {}): Promise<NeighboursRead> {
   const by = new Map<string, AgendaNeighbour[]>();
@@ -57,8 +58,8 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
     }
     // The nearest first, one link ahead of two as the store's pick orders them; among the equally near, a neighbour
     // holding a lapsed claim ahead of one with live claims alone, each kind in the read's order (the maintainer's call,
-    // 2026-12-11, review pass 3: pass 2's lapsed-first-however-far put a paused claim two links away ahead of a live one
-    // on the ticket's parent). The words say the first few, and how many of those past them hold a lapsed claim.
+    // 2026-12-11, review pass 3: pass 2's lapsed-first-however-far put a paused claim two links away ahead of a live
+    // one on the ticket's parent). The words say the first few, and how many of those past them hold a lapsed claim.
     const near = (n: AgendaNeighbour) => n.via === null;
     for (const [of, list] of by) {
       by.set(of, [...list.filter((n) => near(n) && holdsLapsed(n)), ...list.filter((n) => near(n) && !holdsLapsed(n)),
@@ -79,8 +80,9 @@ export const holdsLapsed = (n: AgendaNeighbour) => n.claims.some((c) => c.state 
 const lapsedFirst = (cs: NeighbourClaim[]) => [...cs.filter((c) => c.state === "lapsed"), ...cs.filter((c) => c.state !== "lapsed")];
 /**
  * Whether the notes hold a live claim, the only kind whose waiting state is said (review pass 2: a lapsed one says
- * none): the agenda's `neighboursWaitingUnread` is a fact of the claims its value carries; whether its words say the
- * line is a fact of the claims they say (render.ts neighbourNotes).
+ * none): the agenda's `neighboursWaitingUnread` is a fact of the claims its value carries, and plan_context's
+ * `neighbour_waiting_not_read` one of the claims its budget kept (plan.ts budgetPlan, review pass 3); whether either's
+ * words say the line is a fact of the claims they say (render.ts neighbourNotes).
  */
 export const namesLiveClaim = (notes: Iterable<readonly AgendaNeighbour[]>) => [...notes].some((ns) => ns.some((n) => n.claims.some((c) => c.state === "live")));
 

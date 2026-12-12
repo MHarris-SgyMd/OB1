@@ -3162,7 +3162,10 @@ const standsWords = (rel: NeighbourRelation, b: string): string => {
     case "original": return `is the original ${b} duplicates`;
   }
 };
-/** A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, and its state when it waits on the maintainer or is parked. Its holder and piece are other keys' words, quoted. */
+/**
+ * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, and its state
+ * when it waits on the maintainer or is parked. Its holder and piece are other keys' words, quoted.
+ */
 const neighbourClaimWords = (c: NeighbourClaim): string => {
   // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
   const piece = c.piece ? ` (piece ${quoted(c.piece, 40)})` : "";
@@ -3179,7 +3182,8 @@ const NEIGHBOUR_CLAIMS_SAID = 2;
 const NEIGHBOURS_SAID = 3;
 /**
  * The lines a list of rows takes when its claimed neighbours' notes were not read (SMD-4517 PR 2): out of time or
- * failed, every row's note is null; or read without their claims' waiting state, said only where a live claim is.
+ * failed, every row's note is null (none where claims could not be read, which the claims line says); or read without
+ * their claims' waiting state, said only where a row says a live claim (saidClaims).
  */
 function neighbourNotes(unread: "deadline" | "failed" | "claims_unread" | null | undefined, waitingUnread: "before_158" | "ungranted" | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
   // Claims not readable: the claims line says it, and that no neighbour is noted.
@@ -3187,8 +3191,8 @@ function neighbourNotes(unread: "deadline" | "failed" | "claims_unread" | null |
   if (unread) {
     return [`Claimed neighbours were not read (${unread === "deadline" ? "out of the read's time" : "the read failed; the server's log says why"}): no row says whether a ticket near it is under a claim.`];
   }
-  // Beside a live claim said alone (review passes 2 and 3): a lapsed claim's state is never said, nor a claim's past
-  // the first few, so with none said none was missed.
+  // Only where a row says a live claim (review passes 2 and 3): a lapsed claim's state is never said, nor a claim's
+  // past the first few, so with no live claim said no waiting state was missed.
   if (waitingUnread && rows.some((r) => saidClaims(r.claimedNeighbours).some((c) => c.state === "live"))) {
     return [`The claimed neighbours' waiting states could not be read (${waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer, or parked, is said as any live claim.`];
   }
@@ -3199,10 +3203,11 @@ const saidClaims = (ns: readonly AgendaNeighbour[] | null | undefined): Neighbou
   (ns ?? []).slice(0, NEIGHBOURS_SAID).flatMap((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID));
 /**
  * A row's claimed neighbours as one note (SMD-4517 PR 2): each neighbour, how it stands to this ticket (at two links,
- * through the settled ticket between), and its claims, the first NEIGHBOURS_SAID said and the rest counted, with
- * `more` the ones a reply's budget already left out and `moreLapsed` how many of those hold a lapsed claim. Those
- * counted say how many hold a lapsed claim (the maintainer's call, review pass 3), and any lapsed claim, said or
- * counted, brings the paused-work hint. Keys are ticket keys (the read holds them to the shape), not quoted.
+ * through the settled ticket between), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
+ * NEIGHBOURS_SAID neighbours said and the rest counted, with `more` the ones a reply's budget already left out and
+ * `moreLapsed` how many of those hold a lapsed claim. Those counted say how many hold a lapsed claim (the maintainer's
+ * call, review pass 3), and any lapsed claim, said or counted, brings the paused-work hint. Keys are ticket keys (the
+ * read holds them to the shape), not quoted.
  */
 function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more = 0, moreLapsed = 0): string | null {
   if (!ns?.length) return null;
@@ -3216,7 +3221,7 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
   const left = Math.max(0, ns.length - NEIGHBOURS_SAID) + more;
   const leftLapsed = ns.slice(NEIGHBOURS_SAID).filter((n) => n.claims.some((c) => c.state === "lapsed")).length + moreLapsed;
   const counted = left === 0 ? "" : `; and ${left} more${leftLapsed === 0 ? "" : leftLapsed === left ? `, ${left === 1 ? "with" : "each with"} a lapsed claim` : `, ${leftLapsed} with a lapsed claim`}`;
-  // Wherever a lapsed claim is said, or counted (review passes 1 and 3).
+  // The paused-work hint wherever a lapsed claim is said, or counted (review passes 1 and 3).
   const lapsed = leftLapsed > 0 || saidClaims(ns).some((c) => c.state === "lapsed");
   return `claimed neighbour${ns.length + more === 1 ? "" : "s"}: ${ns.slice(0, NEIGHBOURS_SAID).map(one).join("; ")}${counted}: ${lapsed ? "check before starting, a lapsed claim may be work paused elsewhere" : "check before starting"}`;
 }
@@ -3473,7 +3478,8 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
         // Counts as the ticket has them, not as the budget listed them (review pass 3).
         tickets: v.board.tickets.map((i) => ({ rank: i.rank, key: i.key, statusType: i.statusType, effective: i.effective, blockers: i.blockers.length + ((v.board.available && v.board.ticketMore?.[i.key]?.blockers) || 0),
                                               claimed: i.claimed.length > 0, lapsedClaim: i.lapsedClaim.length > 0,
-                                              // SMD-4517 PR 2: how many claimed neighbours, counted as the ticket has them; null not read, absent past the first 15.
+                                              // SMD-4517 PR 2: how many claimed neighbours, counted as the ticket
+                                              // has them; null when not read, absent past the first 15.
                                               ...(i.claimedNeighbours === undefined ? {} : { claimedNeighbours: i.claimedNeighbours === null ? null
                                                 : i.claimedNeighbours.length + ((v.board.available && v.board.ticketMore?.[i.key]?.neighbours) || 0) }),
                                               // SMD-3671 PR 3: only a mark present; marks not read are the board note's.
