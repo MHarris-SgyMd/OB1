@@ -1474,7 +1474,7 @@ export async function selfCheck(): Promise<number> {
       const sp = await runScenario({ worker: { first: { act: touch("server-portable/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(sp.result.gatePassed === true && sp.suitesCalls.length === 1, "a run that passes the gate asks the seam once");
       const req = sp.suitesCalls[0];
-      ok(req?.suites.map(suitePath).join() === SUITES.map(suitePath).join() && req.suites.length === 9 && req.installs.join() === "server-portable,mcp-server,rest-client,jev,integrations", "with every listed suite, and every directory they need");
+      ok(req?.suites.map(suitePath).join() === SUITES.map(suitePath).join() && req.suites.length === 9 && req.installs.join() === "server-portable,mcp-server,rest-client,deploy/auth,jev,integrations", "with every listed suite, and every directory they need");
       ok(req?.head === sp.record.head && req.base === sp.base && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit and its base, its branch, a checkout of the run's own, from the bare repository");
       ok(req !== undefined && req.deadline >= before + 47_000 && req.deadline <= Date.now() + 47_000, "within the step's time: suitesMs (47 s here, a value no other limit has) from when the step began");
       ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 9 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
@@ -1782,7 +1782,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("installsFor (SMD-4998)", () => {
-      ok(installsFor(SUITES).join() === "server-portable,mcp-server,rest-client,jev,integrations", "every directory the suites need, each once, in SUITES' order");
+      ok(installsFor(SUITES).join() === "server-portable,mcp-server,rest-client,deploy/auth,jev,integrations", "every directory the suites need, each once, in SUITES' order");
       ok(installsFor([SUITES[7], SUITES[8]]).length === 0 && installsFor([]).length === 0, "none for suites that need none");
     });
 

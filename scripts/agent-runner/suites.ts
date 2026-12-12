@@ -60,14 +60,16 @@ export type Suite = { file: string; dir: string; needs: string[]; starts?: strin
  * 127.0.0.1, and none needs a database server. Measured passing in a container with no network on main at 5f993955
  * (SMD-4998), each alone with its own installs. Each needs every directory whose files it reaches import a package
  * (run-check.ts holds that over the imports Bun's own scanner reads, from its file, its `starts`, and the code files it
- * names): test-server starts the MCP server, which imports the REST client; test-auth's auditor server imports it too.
+ * names): test-server starts the MCP server, which imports the REST client; test-auth's auditor server imports it too;
+ * test-mcp serves the authorization server's admin listener, whose `target.ts` imports `parseurl` (deploy/auth, since
+ * SMD-4493's PR 4b-3).
  */
 export const SUITES: Suite[] = [
   { file: "test-thoughts.ts", dir: "server-portable", needs: ["server-portable"], expectS: 23 },
   { file: "test-rest.ts", dir: "server-portable", needs: ["server-portable"], expectS: 24 },
   { file: "test-server.ts", dir: "server-portable", needs: ["server-portable", "mcp-server", "rest-client"], starts: ["server-portable/api.ts", "mcp-server/index.ts"], expectS: 86 },
   { file: "test-client.ts", dir: "rest-client", needs: ["rest-client", "server-portable"], expectS: 4 },
-  { file: "test-mcp.ts", dir: "mcp-server", needs: ["mcp-server", "rest-client", "server-portable"], expectS: 80 },
+  { file: "test-mcp.ts", dir: "mcp-server", needs: ["mcp-server", "rest-client", "server-portable", "deploy/auth"], expectS: 80 },
   { file: "test-jev.ts", dir: "jev", needs: ["jev"], expectS: 2 },
   { file: "test-auth.ts", dir: "integrations", needs: ["integrations", "rest-client", "server-portable"], expectS: 4 },
   { file: "recipes/_shared/test-gmail.mjs", dir: ".", needs: [], expectS: 2 },
@@ -86,7 +88,8 @@ export const suitePath = (s: Suite): string => (s.dir === "." ? s.file : `${s.di
 
 /**
  * The directories to install: every directory the suites need, each once, in SUITES' order; one suite's need another
- * shares is installed once. The warm install of all five takes 22 seconds, a cold one 63 (measured).
+ * shares is installed once. The warm install of all five took 22 seconds, a cold one 63; of all six, with deploy/auth,
+ * 33 warm and 34 cold (measured).
  */
 export const installsFor = (suites: Suite[]): string[] => [...new Set(suites.flatMap((s) => s.needs))];
 
