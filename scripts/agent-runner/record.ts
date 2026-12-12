@@ -209,6 +209,13 @@ export type RunRecord = {
    * reached the install, or was made before it was built.
    */
   packages?: { ok: boolean; installed: string[]; failed: string | null };
+  /**
+   * The suites the runner ran itself after the gate, in containers with no network (SMD-4998, suites.ts): each suite's
+   * path, whether it passed (null: no exit), its time and the runner's note on an ending not an exit; or why the step
+   * didn't run. The outputs' tails go to the PR body, not here. A record without the field never passed the gate, or was
+   * made before it was built.
+   */
+  suites?: { kind: "ran"; results: { suite: string; ok: boolean | null; ms: number; note: string | null }[] } | { kind: "not-run"; why: string };
   /** Each session's turns and cost. */
   sessions: SessionCost[];
   /**
@@ -245,6 +252,10 @@ export const runDir = (state: string, run: string): string => join(runsDir(state
 export const recordFile = (dir: string): string => join(dir, "record.json");
 export const clonePath = (dir: string): string => join(dir, "clone");
 export const reviewCheckout = (dir: string): string => join(dir, "review");
+/** The checkout of the gated commit the runner's container suites run in (SMD-4998, suites.ts): deleted with the clone. */
+export const suitesCheckout = (dir: string): string => join(dir, "suites");
+/** The install's own checkout, at the base (SMD-4998, suites.ts): only its node_modules leave it; deleted with the clone. */
+export const suitesInstallCheckout = (dir: string): string => join(dir, "suites-install");
 export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
 /** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */

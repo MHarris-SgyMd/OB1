@@ -32,6 +32,7 @@ import type { Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { PrecheckAnswer } from "./precheck.ts";
 import type { CheckRun, ResumeKind } from "./run.ts";
+import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
@@ -72,6 +73,8 @@ export type PrBodyInput = {
   checks: CheckRun[];
   /** How many earlier checks the cap left out. */
   checksOmitted: number;
+  /** The suites the runner ran itself after the gate, in containers with no network (run.ts, SMD-4998): each one's ending is the runner's reading, a failure's output tail the branch's code's text. */
+  suites: SuitesOutcome;
 };
 
 /** GitHub's cap on a PR title, in characters. */
@@ -158,6 +161,25 @@ function fenced(text: string): string {
   return `${f}\n${text}\n${f}`;
 }
 
+/**
+ * Text cut to its last `max` code points, a line the cut splits dropped and the cut marked at the top: a suite's tail,
+ * whose end (its failures, its summary) matters most.
+ */
+function lastOf(text: string, max: number): string {
+  const cps = [...text];
+  if (cps.length <= max) return text;
+  const kept = cps.slice(-max).join("");
+  const whole = kept.indexOf("\n");
+  return `…[cut to its last ${max} characters]\n${whole === -1 ? kept : kept.slice(whole + 1)}`;
+}
+
+/** Text as an inline code span delimited by more backticks than any run inside it, so the text can't close it. */
+function codeSpan(text: string): string {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const d = "`".repeat(longest + 1);
+  return `${d} ${text} ${d}`;
+}
+
 /** Cut text to a cap on code points, marking where it was cut; never splits inside a surrogate pair. */
 function cap(text: string, max: number): string {
   const cps = [...text];
@@ -193,6 +215,50 @@ export function unreviewedLine(sessions: SessionCost[]): string | null {
 /** The most of one check's command the PR body shows. */
 export const CHECK_COMMAND_CAP = 200;
 
+/** The most of the failed suites' output tails the PR body shows, in all: each tail gets an even share of it (its fence and its name's line besides). */
+export const SUITE_TAILS_CAP = 6_000;
+
+/**
+ * The suites the runner ran itself, for the PR body (SMD-4998): each one's ending and time, in the runner's words (a
+ * suite it didn't start says so and why, with no time), then the tail of each that didn't pass, under its own name
+ * outside its fence. A tail is the output of the branch's own code (or, for a container that didn't start, Bun's or
+ * podman's error), so it is fenced, each line shown with hidden code points named, masked of tokens, cut to its even
+ * share of SUITE_TAILS_CAP, and all of them withheld if the scanner flags any. With the step not run, the runner says why.
+ */
+function suitesSection(outcome: SuitesOutcome, scanSecrets: ScanSecrets): string {
+  const heading = "### Suites the runner ran in a container";
+  if (outcome.kind === "not-run") {
+    // The reason can carry an install's or podman's own words (a URL among them): fenced and scanned, not prose.
+    const why = cap(maskTokens(shownText(outcome.why, 600)), 600);
+    return scanSecrets(why).length > 0
+      ? `${heading}\n\nNot run; its reason is withheld (the secret scanner flagged it). CI runs these suites on this PR.`
+      : `${heading}\n\nNot run (CI runs these suites on this PR):\n\n${fenced(why)}`;
+  }
+  const NOT_RUN = "not run: ";
+  const started = (r: SuiteResult) => !(r.note ?? "").startsWith(NOT_RUN);
+  const ending = (r: SuiteResult) => (r.ok === true ? "passed" : r.ok === false ? "did not pass" : "no result");
+  // The note is the runner's own fixed text; the tails below are what the containers printed.
+  const lines = outcome.results.map((r) => (started(r)
+    ? `${ending(r).padEnd(12)} ${r.suite} (${Math.round(r.ms / 1000)} s)${r.note !== null ? `: ${r.note}` : ""}`
+    : `${"not run".padEnd(12)} ${r.suite}: ${(r.note ?? "").slice(NOT_RUN.length)}`)).join("\n");
+  const intro = outcome.results.some(started)
+    ? "_The runner ran these itself after the gate, each in a container with no network, where a suite's own stub servers work and nothing outside it is reachable: the suites the worker's sandbox can't run. A failure doesn't stop this PR; CI runs every suite again._"
+    : "_The runner started none of its container suites (each line says why); CI runs every suite on this PR._";
+  const failed = outcome.results.filter((r) => r.ok !== true && r.tail.trim() !== "");
+  if (failed.length === 0) return `${heading}\n\n${intro}\n\n${fenced(lines)}`;
+  // Masked whole before each line is cut, and the scanner reads the uncut text too, so a token the cut splits is caught.
+  const share = Math.floor(SUITE_TAILS_CAP / failed.length);
+  const tails = failed.map((r) => {
+    const masked = maskTokens(r.tail);
+    return { r, masked, shown: lastOf(masked.split("\n").map((l) => shownText(l, 300)).join("\n"), share) };
+  });
+  const found = scanSecrets(tails.map((t) => t.masked).join("\n\n"));
+  const flagged = found.length > 0 ? found : scanSecrets(tails.map((t) => t.shown).join("\n\n"));
+  if (flagged.length > 0) return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\n_The output of those that didn't pass is withheld: the secret scanner flagged it (${flagged.length} finding(s)). CI's run of the same suites shows it._`;
+  const parts = tails.map(({ r, shown }) => `${codeSpan(shownText(r.suite, 120))}${r.note === "the container didn't start" ? " (the error starting its container, Bun's or podman's words)" : ""}:\n\n${fenced(shown)}`);
+  return `${heading}\n\n${intro}\n\n${fenced(lines)}\n\nThe output's tail of each that didn't pass, as its container printed it (not the runner's words), the end of each kept, each up to ${share} characters:\n\n${parts.join("\n\n")}`;
+}
+
 /**
  * The checks the worker ran, for the PR body (SMD-4973): the runner's reading of its calls, each line saying whether
  * the command passed, where it ran and the command itself. The commands are the worker's text, so they are fenced,
@@ -208,7 +274,7 @@ function checksSection(checks: CheckRun[], omitted: number, scanSecrets: ScanSec
   if (found.length > 0) return `${heading}\n\n_Withheld: the secret scanner flagged the commands (${found.length} finding(s)); the worker's transcript, kept with the run's record, has them._`;
   const before = checks.some((c) => c.resumed) && checks.some((c) => !c.resumed) ? " Those not marked (resume) ran before the resume, on the commit the review read." : "";
   const earlier = omitted > 0 ? ` The latest ${checks.length} are listed; ${omitted} earlier ${omitted === 1 ? "check is" : "checks are"} left out.` : "";
-  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them.${before}${earlier}_\n\n${fenced(lines)}`;
+  return `${heading}\n\n_The runner's reading of the worker's Bash calls: whether each passed, where it ran, and the command as the worker gave it. The sandbox can't run the suites that need a database or a local server; CI runs them, and the runner runs the local-server ones it knows (below).${before}${earlier}_\n\n${fenced(lines)}`;
 }
 
 /** The facts section, the checks the worker ran and the diff stat — the runner's own computed output, with no model text but the worker's commands in the checks (fenced and scanned, checksSection) and the branch's file names in the diff stat (fenced). */
@@ -240,6 +306,7 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   );
   parts.push(facts.join("  \n"));
   parts.push(checksSection(input.checks, input.checksOmitted, scanSecrets));
+  parts.push(suitesSection(input.suites, scanSecrets));
   const sess = input.sessions
     .map((s) => `- ${s.role}: ${s.turns ?? "?"} turns${s.costUsd !== null ? `, $${s.costUsd.toFixed(2)}` : ""}${s.ended !== "result" ? ` (ended ${s.ended})` : ""}`)
     .join("\n");

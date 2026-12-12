@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
 import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
+import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
 
 const DAY = 86_400;
@@ -54,6 +54,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     installed: ["scripts", "server-portable"],
     checks: [],
     checksOmitted: 0,
+    suites: { kind: "not-run", why: "podman isn't there" },
     ...over,
   };
 }
@@ -245,7 +246,7 @@ export async function selfCheck(): Promise<number> {
     const ran = buildPrBody(body({ checks }), clean);
     const listed = ran.slice(ran.indexOf("### Checks the worker ran"));
     ok(/passed\s+in scripts: bunx tsc --noEmit\n/.test(listed) && /did not pass\s+in server-portable: bun test-thoughts\.ts\n/.test(listed) && /no result\s+\(resume\) in \.: bun x\.ts\n/.test(listed), "each check: how it ended, the resume's marked, where it ran, and the command");
-    ok(/```\npassed/.test(listed) && listed.includes("CI runs them.") && !listed.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
+    ok(/```\npassed/.test(listed) && listed.includes("CI runs them, and the runner runs the local-server ones it knows (below).") && !listed.includes("left out"), "the commands sit in a fenced block under the runner's note, which says nothing was left out when nothing was");
     ok(listed.includes("Those not marked (resume) ran before the resume, on the commit the review read.") && !buildPrBody(body({ checks: checks.filter((c) => !c.resumed) }), clean).includes("Those not marked"), "with a resume's checks beside them, the unmarked are said to predate it; alone, nothing is said");
     const capped = buildPrBody(body({ checks, checksOmitted: 7 }), clean);
     ok(capped.includes("The latest 3 are listed; 7 earlier checks are left out._") && buildPrBody(body({ checks, checksOmitted: 1 }), clean).includes("1 earlier check is left out._"), "checks the cap left out are counted, so the list doesn't read as whole");
@@ -253,6 +254,48 @@ export async function selfCheck(): Promise<number> {
     ok(hidden.includes("<U+202E>") && hidden.includes("a<U+200B>b") && !hidden.includes("\u202e") && !hidden.includes("f".repeat(20)) && !hidden.includes("x".repeat(250)), "a hidden code point is named, a token masked, and a long command cut");
     const flagged = buildPrBody(body({ checks: [{ command: "bun a.ts SECRETMARK", dir: ".", ok: true, resumed: false }] }), scanFor("SECRETMARK"));
     ok(flagged.includes("_Withheld: the secret scanner flagged the commands (1 finding(s))") && !flagged.includes("SECRETMARK"), "commands the scanner flags are withheld");
+  });
+
+  await section("buildPrBody: the suites the runner ran in a container, their endings in its words, a failure's tail fenced and scanned (SMD-4998)", () => {
+    const heading = "### Suites the runner ran in a container";
+    ok(buildPrBody(body({}), clean).includes(`${heading}\n\nNot run (CI runs these suites on this PR):`), "not run (the default here): said so, with why");
+    const notRun = buildPrBody(body({ suites: { kind: "not-run", why: `podman doesn't answer wc_${"a".repeat(64)}` } }), clean);
+    ok(notRun.includes(`${heading}\n\nNot run (CI runs these suites on this PR):\n\n\`\`\`\npodman doesn't answer wc_…\n\`\`\``), "not run: why, fenced, a token masked, and that CI runs them");
+    const linked = buildPrBody(body({ suites: { kind: "not-run", why: "the install in a container exited 1: error: GET http://attacker.example/x - 404 @octocat" } }), clean);
+    ok(/```\nthe install in a container exited 1: error: GET http:\/\/attacker\.example\/x - 404 @octocat\n```/.test(linked), "a reason carrying an install's words (a URL, a mention) sits in a fence, so nothing links or notifies");
+    ok(buildPrBody(body({ suites: { kind: "not-run", why: "SECRETMARK in the words" } }), scanFor("SECRETMARK")).includes("Not run; its reason is withheld (the secret scanner flagged it)"), "a flagged reason is withheld");
+    const passed = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "server-portable/test-thoughts.ts", ok: true, ms: 21_400, note: null, tail: "PASS" }] } }), clean);
+    const ps = passed.slice(passed.indexOf(heading));
+    ok(/```\npassed\s+server-portable\/test-thoughts\.ts \(21 s\)\n```/.test(ps) && ps.includes("in a container with no network") && ps.includes("A failure doesn't stop this PR") && !ps.includes("PASS"), "each suite passed, with its time, fenced; a passing suite's output not shown");
+    const results = [
+      { suite: "server-portable/test-rest.ts", ok: false, ms: 3000, note: null, tail: `✗ boom \u202e\n@octocat ${"`".repeat(5)}` },
+      { suite: "mcp-server/test-mcp.ts", ok: null, ms: 300_000, note: "stopped at the step's time limit", tail: "slow" },
+      { suite: "jev/test-jev.ts", ok: true, ms: 2000, note: null, tail: "PASS" },
+      { suite: "integrations/test-auth.ts", ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" },
+    ];
+    const failed = buildPrBody(body({ suites: { kind: "ran", results } }), clean);
+    const fs = failed.slice(failed.indexOf(heading));
+    ok(/did not pass\s+server-portable\/test-rest\.ts \(3 s\)\n/.test(fs) && /no result\s+mcp-server\/test-mcp\.ts \(300 s\): stopped at the step's time limit\n/.test(fs) && /not run\s+integrations\/test-auth\.ts: the step's time ran out first\n/.test(fs), "did not pass; no result, with the runner's note; not run, with why and no time");
+    ok(fs.includes("` server-portable/test-rest.ts `:\n\n") && fs.includes("✗ boom <U+202E>") && /` mcp-server\/test-mcp\.ts `:\n\n```\nslow\n```/.test(fs) && !fs.includes("` jev/test-jev.ts `") && !fs.includes("` integrations/test-auth.ts `") && fs.includes("as its container printed it (not the runner's words), the end of each kept, each up to 3000 characters"), "the tail of each that didn't pass and printed something, under its name outside its own fence, hidden code points named, its share of the cap said");
+    ok(/(`{6,})\n✗ boom/.test(fs) && fs.includes("@octocat"), "inside a fence longer than any run of backticks in it, so a mention doesn't render");
+    const long = buildPrBody(body({ suites: { kind: "ran", results: Array.from({ length: 9 }, (_, i) => ({ suite: `s${i}`, ok: false, ms: 1, note: null, tail: Array.from({ length: 20 }, () => "x".repeat(100)).join("\n") })) } }), clean);
+    ok((long.match(/…\[cut to its last 666 characters\]/g) ?? []).length === 9 && long.includes("` s8 `:") && long.length < 40_000, `each of nine tails gets its share of ${SUITE_TAILS_CAP} characters, the last one shown too`);
+    // The end of a tail is kept (the failures, the summary), the cut marked at its top, a line the cut splits dropped.
+    const summary = buildPrBody(body({ suites: { kind: "ran", results: Array.from({ length: 9 }, (_, i) => ({ suite: `s${i}`, ok: false, ms: 1, note: null, tail: `${Array.from({ length: 11 }, (_, j) => `  at frame ${j} (${"x".repeat(90)})`).join("\n")}\n2 pass, 1 fail` })) } }), clean);
+    ok((summary.match(/2 pass, 1 fail/g) ?? []).length === 9 && !summary.includes("at frame 0 (") && /…\[cut to its last 666 characters\]\n *at frame/.test(summary), "each tail cut from its start: its summary line kept, the cut marked at its top, no split line");
+    // A suite's name in its heading can't close its code span, whatever backticks it holds.
+    const odd = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "a``b @octocat", ok: false, ms: 1, note: null, tail: "x" }] } }), clean);
+    ok(odd.includes("``` a``b @octocat ```:"), "a name holding backticks sits in a span delimited by more of them");
+    const threw = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "jev/test-jev.ts", ok: null, ms: 1000, note: "the container didn't start", tail: "spawn ~/podman ENOENT" }] } }), clean);
+    ok(threw.includes("` jev/test-jev.ts ` (the error starting its container, Bun's or podman's words):"), "a container that didn't start: its tail said to be the error starting it");
+    const none = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "a", ok: null, ms: 0, note: "not run: the gated commit has no such file", tail: "" }] } }), clean);
+    ok(none.includes("_The runner started none of its container suites (each line says why); CI runs every suite on this PR._") && !none.includes("The runner ran these itself"), "none started: said so, not that it ran them");
+    const flagged = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: "SECRETMARK" }] } }), scanFor("SECRETMARK"));
+    ok(flagged.includes("_The output of those that didn't pass is withheld: the secret scanner flagged it (1 finding(s))") && !flagged.includes("SECRETMARK") && /did not pass\s+a/.test(flagged), "a flagged tail is withheld, the endings still listed");
+    const straddled = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `${"x".repeat(294)} wc_${"a".repeat(64)}` }] } }), clean);
+    ok(!straddled.includes("wc_a") && straddled.includes("wc_…"), "a token the line cap would split is masked before the cut, so none of it shows");
+    const cutMark = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `${"x".repeat(296)}SECRETMARK` }] } }), scanFor("SECRETMARK"));
+    ok(cutMark.includes("the secret scanner flagged it"), "a secret the line cap would split is still found: the scanner reads the uncut text");
   });
 
   await section("buildPrBody: ciCheckFiles are capped so the facts block can't dominate", () => {

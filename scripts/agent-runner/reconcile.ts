@@ -38,11 +38,14 @@ import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } 
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, clonePath, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, reviewCheckout, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
-import { cleanup } from "./run.ts";
+import { bundleFile, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { removeWorkTrees } from "./run.ts";
 import { maskTokens } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql } from "../../db/linear-api.ts";
+
+/** Moved to run.ts, which deletes a run's trees at its end too (SMD-4998); step 0 and its self-check use it from here. */
+export { removeWorkTrees };
 
 /** One process as `ps -axo pid=,ppid=,pgid=,command=` lists it. */
 export type Proc = { pid: number; ppid: number; pgid: number; command: string };
@@ -102,7 +105,7 @@ export type ReconcileDeps = {
    * held: its claim renewed, nothing written to its ticket, until a tick that reads GitHub (cut 3b-3d review pass 1).
    */
   github?: PublishedGitHub;
-  /** Delete a run's clone and review checkout, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
+  /** Delete a run's clone, review checkout and the suites' two checkouts, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
   removeWorkTrees?: (dir: string) => string | null;
   /**
    * The publish's own wiring, the live run's (live.ts LivePublish: the App's client, the check before a publish bound to
@@ -254,36 +257,6 @@ export async function endStrays(p: ProcessDeps, runs: string | string[], claude:
   for (const t of targets.filter(alive)) send(t, "SIGKILL");
   const said = (t: number): string => (t < 0 ? `group ${-t}` : `pid ${t}`);
   return { ended: targets.filter((t) => accepted.has(t)).map(said), refused: targets.filter((t) => !accepted.has(t)).map(said), problem: null };
-}
-
-/**
- * Delete a dead run's clone and review checkout (run.ts cleanup). The agent may have set a user flag (`uchg`, `uappnd`)
- * on a file there, or left a directory it can't be written in, which `rm` can't pass: then the flags are cleared
- * (macOS's `chflags -R`) and write access given back (`chmod -R u+w`), neither following a link, and the delete tried
- * once more. A problem, not a throw, if it still can't: the run is settled all the same, its clone left and said so.
- */
-export function removeWorkTrees(dir: string): string | null {
-  try {
-    cleanup(dir);
-    return null;
-  } catch (first) {
-    for (const p of [clonePath(dir), reviewCheckout(dir)]) {
-      if (!existsSync(p)) continue;
-      for (const cmd of [["/usr/bin/chflags", "-R", "nouchg,nouappnd", p], ["/bin/chmod", "-R", "u+w", p]]) {
-        try {
-          Bun.spawnSync(cmd, { stdout: "ignore", stderr: "ignore" });
-        } catch {
-          // Not there (chflags is macOS's): the retry below says what's left.
-        }
-      }
-    }
-    try {
-      cleanup(dir);
-      return null;
-    } catch {
-      return `its clone couldn't be deleted (${maskTokens(String((first as Error)?.message ?? first)).slice(0, 160)}), so it is left in the run's directory`;
-    }
-  }
 }
 
 /** A PublishResult's fields that stopWords doesn't read, for one rebuilt from a record's `stop`. */

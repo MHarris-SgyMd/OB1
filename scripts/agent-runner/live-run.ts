@@ -61,6 +61,7 @@ import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
+import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -673,11 +674,12 @@ export function installDir(): string {
 /**
  * The per-run limits (docs, "Limits"), by default: the worker's $10 over both its runs, the review's $3 over both its
  * reads, the $1 the resume and the review's second read each need, the prepare phase's 5 minutes (the clone and the
- * installs), and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover
- * both its reads, the second needing 5 of them). The two budgets are config.json's to set (`runLimitsOf`, SMD-4963).
+ * installs), the container suites' 5 minutes after the gate (SMD-4998), and the session time caps (about an hour a run,
+ * split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). The two
+ * budgets are config.json's to set (`runLimitsOf`, SMD-4963).
  */
 export const RUN_LIMITS: Readonly<RunLimits> = Object.freeze({
-  workerBudgetUsd: DEFAULT_LIMITS.workerUsd, reviewBudgetUsd: DEFAULT_LIMITS.reviewUsd, resumeMinUsd: SESSION_MIN_USD, secondReviewMinUsd: SESSION_MIN_USD, prepareMs: 5 * 60_000,
+  workerBudgetUsd: DEFAULT_LIMITS.workerUsd, reviewBudgetUsd: DEFAULT_LIMITS.reviewUsd, resumeMinUsd: SESSION_MIN_USD, secondReviewMinUsd: SESSION_MIN_USD, prepareMs: 5 * 60_000, suitesMs: SUITES_MS,
   workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
 });
 
@@ -738,6 +740,8 @@ export type ExecCtx = {
   /** The package cache the clone's installs share (packages.ts CACHE_DIR), and the empty home they run with (HOME_DIR), under the state directory. */
   installCache: string;
   installHome: string;
+  /** The containers' Linux package cache (suites.ts LINUX_CACHE_DIR), under the state directory (SMD-4998). */
+  suitesCache: string;
 };
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
@@ -796,6 +800,7 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
     install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
+    suites: suitesRunner(ctx),
     runWorker: makeRunSession(ctx, "worker"),
     runReview: makeRunSession(ctx, "review"),
     workerTmp: ctx.workerTmp,
@@ -803,6 +808,28 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
     scanSecrets,
     now: () => new Date(),
   };
+}
+
+/**
+ * The container suites' seam (SMD-4998): podman found and answering, else said as not run (no machine up is no failure
+ * of the run), then suites.ts `runSuites` with the runner's git, podman, the Linux cache and a name of the run's own.
+ */
+function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
+  return async (req) => {
+    const podman = findPodman();
+    if (podman === null) return { kind: "not-run", why: `there is no podman at ${PODMAN_PATHS.join(", ")}` };
+    const problem = podmanProblem(podman, ctx.home);
+    if (problem) return { kind: "not-run", why: problem };
+    return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}`, home: ctx.home });
+  };
+}
+
+/** The plan's word on the container suites (SMD-4998): podman there and answering, or what isn't. */
+function suitesPlanLine(): string {
+  const podman = findPodman();
+  if (podman === null) return `not run — no podman at ${PODMAN_PATHS.join(", ")}: every PR body would say the container suites didn't run (this blocks nothing)`;
+  const problem = podmanProblem(podman, homedir());
+  return problem === null ? `podman at ${podman}, answering: all ${SUITES.length} container suites run after the gate` : `not run — ${problem} (this blocks nothing)`;
 }
 
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
@@ -842,6 +869,8 @@ export type Io = {
   stateDir?: string;
   /** The process table step 0 ends a dead run's leftovers through (reconcile.ts REAL_PROCESSES unless the self-check gives its own; cut 3b-3d). */
   processes?: ProcessDeps;
+  /** The plan's word on the container suites (suitesPlanLine, which asks podman, unless the self-check gives its own; SMD-4998). */
+  suitesPlan?: () => string;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -925,6 +954,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if (!took.ok) { io.err(`live-run: ${took.message}`); return took.code; }
   const { built, branch, agentReady, publishLines } = took.taken;
 
+  // The plan's podman question (up to 30 s when its machine hangs) is asked before the bare repository's lock is taken.
+  const suitesLine = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
+
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
   // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
   const lock = lockBareRepo(bareRepo);
@@ -959,6 +991,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+        // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
+        `  suites:   ${suitesLine}`,
         ...publishLines,
         ...openRunLines(state, io.runnerDir),
         "",
@@ -1228,7 +1262,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     install, bun: process.execPath, devGit, runnerGit: io.git,
     pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
     user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR),
+    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
   };
   const deps = runDepsFor(ctx, scanSecrets);
   const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });
