@@ -25911,7 +25911,7 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
   }
 }
 
-console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; the row and the supersession lock held; no aliases from a caller, nor its spelling; a withdrawal of a mention taken over from the extraction re-queues the recorded key's succeeded claim, and nothing else does; a merge keeps the caller's row over an extraction's, and a re-gate reaches a caller's names; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
+console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; the row and the supersession lock held; no aliases from a caller, nor its spelling; a withdrawal re-queues the recorded key's succeeded claim, and nothing else; a merge takes an emptied key's lineage row; a merge keeps the caller's row over an extraction's, and a re-gate reaches a caller's names; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
 {
   type J = Record<string, any>;
   const file = files.find((f) => /^\d{3}_thought_mentions\.sql$/.test(f)) ?? "no NNN_thought_mentions.sql";
@@ -26187,17 +26187,18 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       const took = await rtm(t6, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }, { name: "[147] Only Caller", type: "person" }]);
       const tookEv = (await events(t6)).filter((x) => x.action === "mentions").at(-1)!.diff;
       const tookRows = await mentionRows(t6);
-      // The caller-only mention withdrawn: no re-queue.
+      // A withdrawal re-queues the recorded key's succeeded claim, the retired key's left (review pass 7: whatever the
+      // mention's history, as nothing kept tells one the extraction named from one only the caller held).
       const callerOnly = await rtm(t6, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
-      const afterCallerOnly = await claimOf("extract:m@p147");
-      // The taken-over mention withdrawn: the recorded key's row back in the pool, the retired key's left.
+      const afterCallerOnly = await claimOf("extract:m@p147"), oldAfter = await claimOf("extract:old@p1");
+      // A claim already pending is not touched again: the second withdrawal re-queues nothing.
       const withdrawn = await rtm(t6, "gmail-header", []);
-      const claim = await claimOf("extract:m@p147"), old = await claimOf("extract:old@p1");
+      const claim = await claimOf("extract:m@p147");
       assert(took.added === 2 && took.took_over === 1 && took.requeued === 0 && tookRows.find((r) => r.name === "[147] Ana")?.key === "source:api:gmail-header"
           && tookEv.added.find((x: J) => x.name === "[147] Ana")?.took_over === "extract:m@p147" && !("took_over" in tookEv.added.find((x: J) => x.name === "[147] Only Caller"))
-          && callerOnly.removed === 1 && callerOnly.requeued === 0 && afterCallerOnly?.s === "succeeded"
-          && withdrawn.removed === 1 && withdrawn.requeued === 1 && claim?.s === "pending" && old?.s === "succeeded" && (await mentionRows(t6)).length === 0,
-        `a statement taking the extraction's row over says so (took_over); withdrawing a mention only the caller held re-queues nothing, and withdrawing the one it took over sends the recorded key's claim back to the pool, the retired key's left (${JSON.stringify([took.took_over, callerOnly.requeued, withdrawn.requeued, claim, old])})`);
+          && callerOnly.removed === 1 && callerOnly.requeued === 1 && afterCallerOnly?.s === "pending" && oldAfter?.s === "succeeded"
+          && withdrawn.removed === 1 && withdrawn.requeued === 0 && claim?.s === "pending" && (await mentionRows(t6)).length === 0,
+        `a statement taking the extraction's row over says so (took_over); a withdrawal sends the recorded key's succeeded claim back to the pool, the retired key's left, and one already pending is not touched (${JSON.stringify([took.took_over, callerOnly.requeued, withdrawn.requeued, afterCallerOnly, oldAfter, claim])})`);
       // A failed claim is the operator's to return: a withdrawal leaves it.
       await db.query(`UPDATE thought_work_claims SET status = 'failed', attempt_count = 3, last_error = 'boom', finished_at = now() WHERE thought_id = $1::uuid AND work_type = 'extract:m@p147'`, [t6]);
       await rte(t6, "extract:m@p147", [{ name: "[147] Ana", type: "person" }]);
@@ -26206,10 +26207,36 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       const failed = await claimOf("extract:m@p147");
       assert(again.removed === 1 && again.requeued === 0 && failed?.s === "failed" && failed.a === 3,
         `a withdrawal leaves a failed claim failed, its attempts counted (${JSON.stringify([again.requeued, failed])})`);
+      // Review pass 7: the caller first, the extraction after — its Ana dropped under 053's rule — then the withdrawal:
+      // the extraction finished after the add, so it may hold Ana, and goes back to the pool.
+      const t8 = await thought("[147] Ana wrote first, extracted after");
+      ids.push(t8);
+      await rtm(t8, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
+      await rte(t8, "extract:m@p147", [{ name: "[147] Ana", type: "person" }, { name: "[147] Launch", type: "project" }]);
+      await db.query(`INSERT INTO thought_work_claims (thought_id, work_type, status, finished_at) VALUES ($1::uuid, 'extract:m@p147', 'succeeded', clock_timestamp())
+                      ON CONFLICT (thought_id, work_type) DO UPDATE SET status = 'succeeded', finished_at = clock_timestamp(), ttl_expires_at = NULL`, [t8]);
+      const late = await rtm(t8, "gmail-header", []);
+      const lateClaim = (await db.query<{ s: string }>(`SELECT status AS s FROM thought_work_claims WHERE thought_id = $1::uuid AND work_type = 'extract:m@p147'`, [t8])).rows[0];
+      assert(late.removed === 1 && late.requeued === 1 && lateClaim?.s === "pending",
+        `a withdrawal after an extraction that ran while the caller held the entity re-queues it, whichever wrote first (review pass 7) (${JSON.stringify([late.requeued, lateClaim])})`);
     } finally {
       if (keyWas === null) await db.exec(`DELETE FROM ob1_config WHERE key = 'entity_extraction_key'`);
       else await db.query(`UPDATE ob1_config SET value = $1 WHERE key = 'entity_extraction_key'`, [keyWas]);
     }
+
+    // A merge takes a key's lineage row with its last row on the thought, whatever the key (review pass 7).
+    const t9 = await thought("[147] Bob and Robert, two sources");
+    ids.push(t9);
+    await rtm(t9, "gmail-header", [{ name: "[147] Bob Builder", type: "person" }]);
+    await rtm(t9, "cal", [{ name: "[147] Robert Builder", type: "person" }]);
+    const keysOn = async () => (await db.query<{ k: string }>(`SELECT produced_by AS k FROM derivations WHERE artifact_kind = 'entities' AND artifact_id = $1::uuid ORDER BY 1`, [t9])).rows.map((r) => r.k).join();
+    const lineageWas = await keysOn();
+    const robertId = (await db.query<{ id: string }>(`SELECT id::text FROM ob1_entities WHERE name = '[147] Robert Builder'`)).rows[0].id;
+    const bobId = (await db.query<{ id: string }>(`SELECT id::text FROM ob1_entities WHERE name = '[147] Bob Builder'`)).rows[0].id;
+    await db.query(`SELECT merge_entities($1::uuid, $2::uuid)`, [robertId, bobId]);
+    const lineageNow = await keysOn();
+    assert(lineageWas === "source:api:cal,source:api:gmail-header" && lineageNow === "source:api:cal" && (await mentionRows(t9)).map((r) => r.key).join() === "source:api:cal",
+      `a merge dropping a source's last row on a thought takes that key's lineage row with it (${lineageWas} → ${lineageNow})`);
 
     // A caller's pass adds no alias to a shared entity, its spelling included (review pass 6).
     const aliasesOf = async (name: string) => (await db.query<{ a: string[] }>(`SELECT aliases AS a FROM ob1_entities WHERE name = $1`, [name])).rows[0]?.a ?? null;

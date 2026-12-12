@@ -57,7 +57,10 @@
 --      confidence. An identical repeat appends nothing, unless a merge of
 --      one of its entities commits during the call: the event then shows the
 --      merged entity removed and the survivor added (review pass 3; a merge
---      takes no thought lock, so the row lock does not hold it off).
+--      takes no thought lock, so the row lock does not hold it off) — or
+--      unless another source that held an entity this source names
+--      (held_elsewhere) has withdrawn it since: the repeat then records it,
+--      one row standing per (thought, entity) (review pass 7).
 --      THE LOCK ORDER (review pass 3). The writer holds the thought's row
 --      while record_thought_entities locks entities. forget_thought locks
 --      the entities a forgotten thought mentions (rebuild_derived) before it
@@ -74,10 +77,13 @@
 --      in the call, the supersession lock's and the entities' too, and a
 --      wait that runs out rolls the call back whole, its locks with it). A
 --      caller naming an entity the extraction found takes over its row, and
---      the event's added entry says so (took_over); withdrawing one it took
---      over sends the thought's succeeded claim under the recorded
---      extraction key back to the pool, as that row is gone. A mention only
---      the caller held costs no re-extraction.
+--      the event's added entry says so (took_over). A withdrawal sends the
+--      thought's succeeded claim under the recorded extraction key back to
+--      the pool, as the extraction may have named the entity and its row is
+--      gone with the caller's: taken over, or dropped because a structured
+--      row held the entity when it ran (review pass 7: tying the re-queue to
+--      a takeover lost the second kind, and nothing kept tells them apart).
+--      So a withdrawal costs one re-extraction of the thought.
 --      A caller states no aliases, and a `source:api:` pass adds none to an
 --      entity, its spelling included: they would fold into the shared
 --      entity, recorded in no event, and outlive a forget. A machine backfill
@@ -718,28 +724,20 @@ BEGIN
           JOIN jsonb_array_elements(v_before) b(e) ON b.e->'entity_id' = a.e->'entity_id'
          WHERE b.e->'role' IS DISTINCT FROM a.e->'role' OR b.e->'confidence' IS DISTINCT FROM a.e->'confidence';
 
-        -- A withdrawal of a mention this source took over from the extraction
-        -- sends the thought's extraction back to the pool (review passes 5 and
-        -- 6): the row the extraction wrote is gone with it, and its lineage
-        -- row once that key holds nothing. The latest event that added the
-        -- entity under this key says whether it took one over; a mention only
-        -- the caller ever held costs no model call. The recorded key's row
-        -- only (ob1_config.entity_extraction_key, as 016's trigger and
-        -- rebuild_derived re-queue), and only a succeeded one: a claimed row
-        -- is a worker's live lease, and a failed one is the operator's to
-        -- return (015, --retry-failed). Where the caller may.
+        -- Any withdrawal sends the thought's extraction back to the pool (review
+        -- passes 5 to 7): the extraction may have named the entity, and its row
+        -- is gone with the caller's — taken over by this source, or dropped
+        -- under 053's rule because a structured row held the entity when the
+        -- extraction ran, whichever source's. What the brain keeps cannot tell
+        -- a mention only the caller held from one the extraction named too (a
+        -- dropped statement is kept nowhere), so a withdrawal costs one
+        -- re-extraction of the thought. The recorded key's row only
+        -- (ob1_config.entity_extraction_key, as 016's trigger and
+        -- rebuild_derived re-queue), and only a succeeded one: a claimed row is
+        -- a worker's live lease, and a failed one is the operator's to return
+        -- (015, --retry-failed). Where the caller may.
         IF v_removed <> '[]'::jsonb
-           AND has_table_privilege('thought_work_claims', 'UPDATE') AND has_table_privilege('ob1_config', 'SELECT')
-           AND EXISTS (
-             SELECT 1 FROM jsonb_array_elements(v_removed) r(e)
-              CROSS JOIN LATERAL (
-                SELECT x.e AS added
-                  FROM thought_audit au
-                 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(au.diff->'added') = 'array' THEN au.diff->'added' ELSE '[]'::jsonb END) x(e)
-                 WHERE au.thought_id = p_thought AND au.action = 'mentions' AND au.diff->>'key' = v_key
-                   AND x.e->'entity_id' = r.e->'entity_id'
-                 ORDER BY au.seq DESC LIMIT 1) l
-              WHERE l.added ? 'took_over') THEN
+           AND has_table_privilege('thought_work_claims', 'UPDATE') AND has_table_privilege('ob1_config', 'SELECT') THEN
           WITH back AS (
             UPDATE thought_work_claims c
                SET status = 'pending', ttl_expires_at = NULL, attempt_count = 0,
@@ -787,7 +785,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) IS
-  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, role?} as record_thought_entities reads it (no aliases, which would fold into the shared entity, recorded in no event), at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The supersession advisory lock is taken first (as forget_thought, delete_thought and an acceptance take it: a forget locks entities before the thoughts it touches, so a statement holding a thought''s row while it waits for an entity deadlocked against it), then the thought''s row FOR NO KEY UPDATE, as update_thought locks it; every lock wait in the call is a second at most (the caller''s lock_timeout where shorter), and one that runs out rolls the call back whole, its locks with it, and answers BUSY; statements of mentions are serialised with one another and with those writers. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role, confidence} (a change''s role and confidence each {before, after}: another role or confidence for an entity already stated is a change; an added entry that took over a pass''s row also took_over, that pass''s key), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, took_over (added entries that took over a pass''s row), requeued (1 when a withdrawn mention was one this source took over and the thought''s succeeded claim under the recorded extraction key went back to the pool, where the caller may; else 0), event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND (with id) | BUSY (with id), message}. A merge of one of its entities committing during the call shows in the event as that entity removed and its survivor added. SECURITY INVOKER: the caller needs the capture group and the extraction group (a plain migrate.ts --grant issues both). Migration 162 / SMD-3339.';
+  'A caller''s statement of one thought''s entity mentions from one source (SMD-3339): p_mentions the whole set, each {name, type, confidence?, role?} as record_thought_entities reads it (no aliases, which would fold into the shared entity, recorded in no event), at most 200; recorded under the key source:api:<p_source> (a structured pass: a set, kept from extraction, the same set twice writing nothing, unless another source holding one of its entities has withdrawn it since, when the repeat records it; its names gated as an extraction''s), so naming fewer removes the rest under that source and an empty set clears them. The supersession advisory lock is taken first (as forget_thought, delete_thought and an acceptance take it: a forget locks entities before the thoughts it touches, so a statement holding a thought''s row while it waits for an entity deadlocked against it), then the thought''s row FOR NO KEY UPDATE, as update_thought locks it; every lock wait in the call is a second at most (the caller''s lock_timeout where shorter), and one that runs out rolls the call back whole, its locks with it, and answers BUSY; statements of mentions are serialised with one another and with those writers. When the set moved, one thought_audit event, action mentions, is appended under p_actor (008''s envelope): diff {key, added, removed, changed}, each entry {entity_id, type, name, role, confidence} (a change''s role and confidence each {before, after}: another role or confidence for an entity already stated is a change; an added entry that took over a pass''s row also took_over, that pass''s key), a list present only when it holds one. Answers {ok: true, id, source, key, added, removed, changed (counts), mentions (standing under the key), held_elsewhere (named, but another source''s row on the entity stands), new_entities, refused, retyped (the gate), pruned_entities, took_over (added entries that took over a pass''s row), requeued (1 when the call withdrew a mention and the thought''s succeeded claim under the recorded extraction key went back to the pool, where the caller may: the extraction may have named the entity, and its row is gone with the caller''s; else 0), event (the audit id, or null when nothing moved)}; {ok: false, error: BAD_SOURCE | BAD_MENTIONS (with index) | NOT_FOUND (with id) | BUSY (with id), message}. A merge of one of its entities committing during the call shows in the event as that entity removed and its survivor added. SECURITY INVOKER: the caller needs the capture group and the extraction group (a plain migrate.ts --grant issues both). Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 5. ob1_thought_events_in_order — 095's body, the mentions events left out
@@ -1090,7 +1088,20 @@ BEGIN
   DELETE FROM ob1_entity_edges WHERE from_entity_id = p_loser OR to_entity_id = p_loser;
   -- The mentions the survivor already had, which did not move. Explicit, since
   -- the entity key restricts rather than cascades.
-  DELETE FROM thought_entities WHERE entity_id = p_loser;
+  -- 162 (SMD-3339, review pass 7): the loser's rows left on a thought, which
+  -- did not move, take any lineage row whose key then holds nothing there
+  -- with them, under any key, as record_thought_entities aligns it; before,
+  -- only a displaced extraction's did, and preflight's lineage check read
+  -- the rest as orphans. When the role may delete there.
+  WITH gone AS (DELETE FROM thought_entities WHERE entity_id = p_loser RETURNING thought_id, extraction_key)
+  SELECT COALESCE(array_agg(g.thought_id), '{}'), COALESCE(array_agg(g.extraction_key), '{}') INTO v_gone_t, v_gone_k FROM gone g;
+  IF cardinality(v_gone_t) > 0 AND has_table_privilege('derivations', 'DELETE') THEN
+    DELETE FROM derivations d
+     USING unnest(v_gone_t, v_gone_k) AS g(thought_id, k)
+     WHERE d.artifact_kind = 'entities' AND d.artifact_id = g.thought_id AND d.produced_by = g.k
+       AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.thought_id = g.thought_id AND m.extraction_key = g.k)
+       AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges e WHERE e.thought_id = g.thought_id AND e.extraction_key = g.k);
+  END IF;
 
   UPDATE ob1_entities
      SET aliases = (SELECT ARRAY(SELECT DISTINCT a FROM unnest(aliases || v_l.aliases || ARRAY[v_l.name]) a WHERE a <> name ORDER BY a)),
@@ -1114,7 +1125,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION merge_entities(uuid, uuid) IS
-  'Merge one entity into another of the same type: mentions and edges move to the survivor (duplicates and self-joins dropped), the loser''s name and aliases become aliases, its normalised name joins merged_from so later extractions resolve to the survivor, and the loser is deleted. Since 136 the loser''s open priority statements are restated on the survivor by the same maker, matched as 116''s is_maker matches one (the loser''s closed as replaced by the restatement; where the maker''s latest word on the survivor is later, a statement replaces the loser''s and a clear clears it), counted as priorities_moved; a restatement is the survivor''s newest within its tier. Since 141 each open statement whose due reference names the loser is restated to name the survivor, counted as priority_refs_moved (ob1_priority_merge_entity does both). A role that could not restate, or a transaction above READ COMMITTED, moves none, and the loser''s close as deleted. Both rows are locked first, in id order. The one resolution step that is a human''s to take. Migration 016; priorities, migration 136 / SMD-3711; due references, migration 141 / SMD-4241. Since 162, where the loser''s row on a thought is a structured pass''s (a `source:` key, a REST caller''s included) and the survivor''s an extraction''s, the structured row stands: the extraction''s row is dropped and the loser''s moves, with its key and mention role, a lineage row left holding nothing removed. Migration 162 / SMD-3339.';
+  'Merge one entity into another of the same type: mentions and edges move to the survivor (duplicates and self-joins dropped), the loser''s name and aliases become aliases, its normalised name joins merged_from so later extractions resolve to the survivor, and the loser is deleted. Since 136 the loser''s open priority statements are restated on the survivor by the same maker, matched as 116''s is_maker matches one (the loser''s closed as replaced by the restatement; where the maker''s latest word on the survivor is later, a statement replaces the loser''s and a clear clears it), counted as priorities_moved; a restatement is the survivor''s newest within its tier. Since 141 each open statement whose due reference names the loser is restated to name the survivor, counted as priority_refs_moved (ob1_priority_merge_entity does both). A role that could not restate, or a transaction above READ COMMITTED, moves none, and the loser''s close as deleted. Both rows are locked first, in id order. The one resolution step that is a human''s to take. Migration 016; priorities, migration 136 / SMD-3711; due references, migration 141 / SMD-4241. Since 162, where the loser''s row on a thought is a structured pass''s (a `source:` key, a REST caller''s included) and the survivor''s an extraction''s, the structured row stands: the extraction''s row is dropped and the loser''s moves, with its key and mention role, a lineage row left holding nothing removed. Migration 162 / SMD-3339. Since 162 (review pass 7) the loser''s rows left on a thought take any lineage row whose key then holds nothing there with them, under any key.';
 
 -- ---------------------------------------------------------------------------
 -- 9. apply_entity_type_gate — 141's body, a caller's mention shielding no
@@ -1242,7 +1253,20 @@ BEGIN
     UPDATE thought_entities m SET entity_id = v_target
      WHERE m.entity_id = r.id
        AND NOT EXISTS (SELECT 1 FROM thought_entities s WHERE s.thought_id = m.thought_id AND s.entity_id = v_target);
-    DELETE FROM thought_entities WHERE entity_id = r.id;
+    -- 162 (SMD-3339, review pass 7): the loser's rows left on a thought, which
+    -- did not move, take any lineage row whose key then holds nothing there
+    -- with them, under any key, as record_thought_entities aligns it; before,
+    -- only a displaced extraction's did, and preflight's lineage check read
+    -- the rest as orphans. When the role may delete there.
+    WITH gone AS (DELETE FROM thought_entities WHERE entity_id = r.id RETURNING thought_id, extraction_key)
+    SELECT COALESCE(array_agg(g.thought_id), '{}'), COALESCE(array_agg(g.extraction_key), '{}') INTO v_gone_t, v_gone_k FROM gone g;
+    IF cardinality(v_gone_t) > 0 AND has_table_privilege('derivations', 'DELETE') THEN
+      DELETE FROM derivations d
+       USING unnest(v_gone_t, v_gone_k) AS g(thought_id, k)
+       WHERE d.artifact_kind = 'entities' AND d.artifact_id = g.thought_id AND d.produced_by = g.k
+         AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.thought_id = g.thought_id AND m.extraction_key = g.k)
+         AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges e WHERE e.thought_id = g.thought_id AND e.extraction_key = g.k);
+    END IF;
     WITH moved AS (
       SELECT g.thought_id, g.relation, g.confidence, g.extraction_key, g.canonical_agent_id, g.extracted_at,
              CASE WHEN g.from_entity_id = r.id THEN v_target ELSE g.from_entity_id END AS f,
@@ -1287,4 +1311,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION apply_entity_type_gate() IS
-  'Applies entity_type_gate() to the entities already written (056), each judged on its name; an entity a structured pass names or a human curated (a non-empty merged_from) is left as it stands. A refused entity''s edges, mentions and row are deleted; a retyped one merges into the entity of its new type the writer would resolve its name to (the one a human merged the name into, else the one of that name) by merge_entities'' steps — the mentions it lacks moved, edges re-pointed, aliases and seen-at folded — or moves when there is none. Idempotent. Returns {ok, refused_entities, dropped_mentions, dropped_edges, moved_entities, merged_entities, priorities_moved, priority_refs_moved}; the first run''s is kept in ob1_config under entity_name_gate_056. SMD-1935. Since 141 a merge moves the retyped entity''s priority statements, and the due references naming it, as merge_entities does (ob1_priority_merge_entity), counted as priorities_moved and priority_refs_moved; a refused entity''s close as deleted (136). Migration 141 / SMD-4241. Since 162 a REST caller''s mention (`source:api:`) shields no entity from the gate, its names having been gated as an extraction''s; and a retyped entity''s merge keeps the structured row where the target''s on a thought is an extraction''s, as merge_entities does. Migration 162 / SMD-3339.';
+  'Applies entity_type_gate() to the entities already written (056), each judged on its name; an entity a structured pass names or a human curated (a non-empty merged_from) is left as it stands. A refused entity''s edges, mentions and row are deleted; a retyped one merges into the entity of its new type the writer would resolve its name to (the one a human merged the name into, else the one of that name) by merge_entities'' steps — the mentions it lacks moved, edges re-pointed, aliases and seen-at folded — or moves when there is none. Idempotent. Returns {ok, refused_entities, dropped_mentions, dropped_edges, moved_entities, merged_entities, priorities_moved, priority_refs_moved}; the first run''s is kept in ob1_config under entity_name_gate_056. SMD-1935. Since 141 a merge moves the retyped entity''s priority statements, and the due references naming it, as merge_entities does (ob1_priority_merge_entity), counted as priorities_moved and priority_refs_moved; a refused entity''s close as deleted (136). Migration 141 / SMD-4241. Since 162 a REST caller''s mention (`source:api:`) shields no entity from the gate, its names having been gated as an extraction''s; and a retyped entity''s merge keeps the structured row where the target''s on a thought is an extraction''s, as merge_entities does. Migration 162 / SMD-3339. Since 162 (review pass 7) a merged entity''s rows left on a thought take any lineage row whose key then holds nothing there with them, under any key.';
