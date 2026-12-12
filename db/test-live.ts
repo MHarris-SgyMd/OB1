@@ -184,7 +184,7 @@ if (!URL_) {
  * [38b], the other scheduler section, claims 378 s on that run (SMD-4538).
  * SMD-2298 PR 4b-3's [38t], re-tag under the scheduler, 75 s run alone
  * on this laptop with the migrations' apply after its seven review passes,
- * is the rest's.
+ * went to the rest.
  * SMD-4882 and SMD-4788: by the medians of main's runs 48854444836,
  * 48857443455 and 48872192110 sweep was the longest cell, ~517 s of
  * sections ([38p] 349 of them), and 506-529 s on this laptop with nothing

@@ -76,8 +76,8 @@ export OB1_BACKGROUND_SLOTS=off
 # verdict) is also written to the file PARITY_NEAR names, which main() makes
 # and every lane writes to, so the run's last lines name it (near_limit,
 # SMD-4788). Only while that file is there: a lane left running after main
-# has gone (a hangup) writes nothing, but for a row that ends in the instant
-# between main's removal and its own check, whose write leaves the file
+# has gone (a hangup) writes nothing, but for a row that finds the file an
+# instant before main removes it, whose write then makes it again, left
 # behind in PARITY_TMP.
 row() {
   local name="$2" verdict="$3" colour=32 mark=✓ secs
@@ -103,8 +103,9 @@ near_limit() {
 
 # Every row has a time limit (SMD-3647): ROW_LIMIT seconds, CI's 600 for its
 # pair legs. The slowest honest row here under the lanes' load, the longest
-# test-live shard, took 501-556 s in SMD-4440's runs, so it is near the limit
-# (SMD-4472); OB1_PARITY_ROW_LIMIT sets another. A test-live shard that nears
+# test-live shard, took 501-556 s in SMD-4440's runs, so it was near the limit
+# (SMD-4472), until SMD-4882 moved sections so that every shard ended in
+# 405-434 s here at a load of 5; OB1_PARITY_ROW_LIMIT sets another. A test-live shard that nears
 # it is cut or its sections moved, in test-live.ts's SHARDS, rather than the
 # limit raised, which would hide the next growth: the rest ran 515-578 s and
 # was stopped in seven runs of twenty before claims took [10] from it
@@ -900,7 +901,9 @@ main() {
   # The rows near their limit, from every lane (row, near_limit): exported
   # before BASE_ENV is read, so no row's name carries it as a setting.
   PARITY_NEAR=$(mktemp "$PARITY_TMP/ci-parity-near.XXXXXX") || PARITY_NEAR=''
+  # Not exported, even when the caller's shell exported the name (drop_lanes).
   NEAR_MADE=$PARITY_NEAR
+  export -n NEAR_MADE
   export PARITY_NEAR
   BASE_ENV=$(env | LC_ALL=C sort)
   # A closed terminal's hangup reaches every process of this script's group,

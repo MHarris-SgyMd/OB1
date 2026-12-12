@@ -519,6 +519,21 @@ try {
     const e3 = await ended(r3);
     assert(e3?.code === 0 && read(r3.out).includes("END") && existsSync(kept) && !existsSync(made),
       "drop_lanes leaves a near-limit file it only inherited, and removes the one its run made", read(r3.out));
+    // A tenth of the limit, not a fixed margin: at 470 s, 423 s is listed and
+    // 422 s is not (a margin of 60 s would list from 410 s). And a run with
+    // no row near its limit, its file there but empty, prints no heading
+    // (SMD-4882 review pass 2).
+    const n470 = join(SCRATCH, "near-470"), empty = join(SCRATCH, "near-empty");
+    writeFileSync(n470, "");
+    writeFileSync(empty, "");
+    const r4 = bash(`ROW_LIMIT=470 PARITY_NEAR="${n470}"; row ok "a row of 422 s" "exit 0 · 422 s"; row ok "a row of 423 s" "exit 0 · 423 s"; ` +
+      `echo LISTED; near_limit; echo EMPTY; PARITY_NEAR="${empty}"; near_limit; echo END`);
+    await ended(r4);
+    const out4 = read(r4.out);
+    const at470 = out4.slice(out4.indexOf("LISTED"), out4.indexOf("EMPTY")), atEmpty = out4.slice(out4.indexOf("EMPTY"), out4.indexOf("END"));
+    assert(at470.includes("within a tenth of the 470 s limit") && at470.includes("a row of 423 s, 423 s") && !at470.includes("422")
+      && out4.includes("END") && !atEmpty.includes("within a tenth"),
+      "at a 470 s limit a row of 423 s is listed and one of 422 s is not; a file with no row in it prints no heading", out4);
   }
 } finally {
   cleanUp();
