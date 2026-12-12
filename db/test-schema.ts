@@ -25911,7 +25911,7 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
   }
 }
 
-console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; the row and the supersession lock held; a merge keeps the caller's row over an extraction's, and a re-gate reaches a caller's names; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
+console.log("\n[147] Migration 162: a thought's entity mentions take a role, and a caller who states them goes on the thought's log — thought_entities.mention_role (four roles, NULL a plain mention) and record_thought_entities reading an entity's role: an unknown one refused before anything is written, an entity named twice keeping the higher confidence then the first role, a structured pass re-roling its own row, the same set twice writing nothing; record_thought_mentions records a caller's set under source:api:<source> (a set: fewer removes the rest; an extraction never replaces it; another source's row stands; the names gated), locks the row, and appends one mentions event under the caller only when the set moved; its refusals; the action CHECK admits the four; the fold's order leaves the events out (095's body re-applied lets one in and the replay raises), a replay rebuilds the row; the row and the supersession lock held; no aliases from a caller; a withdrawal re-queues the extraction; a merge keeps the caller's row over an extraction's, and a re-gate reaches a caller's names; a forget's redaction turns their names into the marker (139's body re-applied leaves them); thought_changes lists and filters them; the shape; a re-apply a no-op (SMD-3339)");
 {
   type J = Record<string, any>;
   const file = files.find((f) => /^\d{3}_thought_mentions\.sql$/.test(f)) ?? "no NNN_thought_mentions.sql";
@@ -26039,6 +26039,8 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       [await rtm(t1, "gmail-header", [{ name: "X", type: "animal" }]), "BAD_MENTIONS", 0],
       [await rtm(t1, "gmail-header", [{ name: "X", type: "person", confidence: "high" }]), "BAD_MENTIONS", 0],
       [await rtm(t1, "gmail-header", [{ name: "X", type: "person", aliases: [1] }]), "BAD_MENTIONS", 0],
+      // Review pass 5: no aliases at all — they would fold into the shared entity, recorded in no event.
+      [await rtm(t1, "gmail-header", [SET[0], { name: "X", type: "person", aliases: ["Y"] }]), "BAD_MENTIONS", 1],
       [await rtm(t1, "gmail-header", ["X"]), "BAD_MENTIONS", 0],
       [await rtm(t1, "gmail-header", Array.from({ length: 201 }, (_, i) => ({ name: `P${i}`, type: "person" }))), "BAD_MENTIONS", undefined],
       [await rtm("00000000-0000-4000-8000-000000000147", "gmail-header", SET), "NOT_FOUND", undefined],
@@ -26129,7 +26131,9 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       await db.exec("BEGIN");
       const again = await rtm(t3, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
       mine = again.added === 0 && again.changed === 0
-        ? (await db.query<{ m: boolean }>(`SELECT xmax = pg_current_xact_id()::xid AS m FROM thoughts WHERE id = $1::uuid`, [t3])).rows[0].m
+        // The lock is taken in a subtransaction (the bounded wait's EXCEPTION block, review pass 5), so the row is marked
+        // by its id: at or above this transaction's own, where an earlier transaction's lock is below it.
+        ? (await db.query<{ m: boolean }>(`SELECT xmax::text::bigint >= pg_current_xact_id()::xid::text::bigint AS m FROM thoughts WHERE id = $1::uuid`, [t3])).rows[0].m
         : `the repeat wrote: ${JSON.stringify(again)}`;
       // Review pass 3: the supersession lock, which forget_thought and delete_thought take first, held too.
       // One connection, so every advisory lock listed is this transaction's (PGlite lists them with no pid).
@@ -26166,6 +26170,20 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       `apply_entity_type_gate refuses a name a caller's mention held (2031) and leaves one a source system's holds (2032) (${left2}; ${JSON.stringify(gated)})`);
     await db.query(`DELETE FROM thought_entities WHERE thought_id = $1::uuid`, [t5]);
     await db.exec(`DELETE FROM ob1_entities WHERE name = '2032' AND entity_type = 'topic'`);
+
+    // A withdrawal re-queues the extraction (review pass 5): the caller's statement took the extraction's row over,
+    // and withdrawing it deleted that row and, its key then holding nothing, its lineage.
+    const t6 = await thought("[147] Ana's note, extracted");
+    ids.push(t6);
+    await db.query(`INSERT INTO thought_work_claims (thought_id, work_type, status, finished_at) VALUES ($1::uuid, 'extract:m@p147', 'succeeded', now())`, [t6]);
+    await rte(t6, "extract:m@p147", [{ name: "[147] Ana", type: "person" }]);
+    const took = await rtm(t6, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
+    const tookRows = await mentionRows(t6);
+    const withdrawn = await rtm(t6, "gmail-header", []);
+    const claim = (await db.query<{ s: string; a: number }>(`SELECT status AS s, attempt_count AS a FROM thought_work_claims WHERE thought_id = $1::uuid AND work_type = 'extract:m@p147'`, [t6])).rows[0];
+    assert(took.added === 1 && took.requeued === 0 && tookRows.length === 1 && tookRows[0].key === "source:api:gmail-header"
+        && withdrawn.removed === 1 && withdrawn.requeued === 1 && claim?.s === "pending" && (await mentionRows(t6)).length === 0,
+      `a caller's statement takes the extraction's row over, and its withdrawal sends the thought's extraction back to the pool, so the worker writes it again (${JSON.stringify(took)}; ${JSON.stringify(withdrawn)}; ${JSON.stringify(claim)})`);
 
     // A re-apply is a no-op: the column, one action CHECK, the functions, every row and event as they were.
     const state = async () => JSON.stringify([(await db.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'thought_audit'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ 'capture'`)).rows,

@@ -214,11 +214,14 @@ written for templates, read to cover a `bun` sink too).
 
 **The entity tables.** Four scripts — atomizer's, authorship-edges', entity-wiki's,
 typed-edge-classifier's — assume upstream's `schemas/entity-extraction` tables; on a migrated
-brain `thought_entities` is migration 016's (a uuid `entity_id` to `ob1_entities`, no
-`mention_role`), so the schema's `CREATE TABLE IF NOT EXISTS` is a no-op there and a write of
-`mention_role` fails with 42703 whatever the transport (change 093 recorded the shared name
-for grants; the third review pass measured the write). Each port reads 016's shape and writes
-mentions through Daemonic Brain's `record_thought_entities`, or its ticket says why not;
+brain `thought_entities` is migration 016's (a uuid `entity_id` to `ob1_entities`), so the
+schema's `CREATE TABLE IF NOT EXISTS` is a no-op there and its writes fail whatever the
+transport: before migration 162 a write of `mention_role` with 42703, and since 162, which
+adds the column held to author, recipient, cc and participant (SMD-3339), one of upstream's
+`mentioned` with the CHECK's 23514, and its `source` and `evidence` with 42703 (change 093
+recorded the shared name for grants; the third review pass measured the write). Each port
+reads 016's shape and records mentions through Daemonic Brain's `record_thought_mentions`
+under its own source, or its ticket says why not;
 `thought_edges` (`schemas/typed-reasoning-edges`) is its own name and applies.
 
 **Smoke harnesses and retirements.** A **smoke harness** has its own ticket: `brain-smoke-test`

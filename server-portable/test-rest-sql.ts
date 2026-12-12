@@ -228,6 +228,25 @@ const directly = async (tool: string, args: Record<string, unknown>): Promise<{ 
   const [m] = await sql`SELECT record_thought_mentions(${ids[0]}::uuid, 'rest-sql', ${JSON.stringify([{ name: "Ana Probe", type: "person", role: "author" }])}::text::jsonb,
                                                    ${JSON.stringify({ name: "rest-sql writer", via: "rest" })}::text::jsonb) AS r`;
   assert(m.r.ok === true && m.r.added === 1 && typeof m.r.event === "string", `a statement of mentions on the first thought appends one mentions event (${JSON.stringify(m.r)})`);
+  // Review pass 5: a statement waits for a row another transaction holds a second at most, then answers BUSY, nothing
+  // written — it holds the supersession lock meanwhile, which every delete, forget and acceptance on the brain takes.
+  const holder = new SQL({ url: URL_, max: 1 }), caller = new SQL({ url: URL_, max: 1 });
+  try {
+    await holder.unsafe("BEGIN");
+    await holder.unsafe(`SELECT 1 FROM thoughts WHERE id = '${ids[1]}'::uuid FOR NO KEY UPDATE`);
+    await caller.unsafe("SET statement_timeout = '10s'");
+    const t0 = performance.now();
+    const [b] = await caller`SELECT record_thought_mentions(${ids[1]}::uuid, 'rest-sql', ${JSON.stringify([{ name: "Ben Probe", type: "person" }])}::text::jsonb,
+                                                        ${JSON.stringify({ name: "rest-sql writer", via: "rest" })}::text::jsonb) AS r`;
+    const ms = performance.now() - t0;
+    await holder.unsafe("ROLLBACK");
+    const wrote = Number((await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ${ids[1]}::uuid AND extraction_key = 'source:api:rest-sql'`)[0].n);
+    assert(b.r.ok === false && b.r.error === "BUSY" && ms >= 900 && ms < 5000 && wrote === 0,
+      `a statement on a thought another transaction holds answers BUSY after about a second, nothing written (${JSON.stringify(b.r)}, ${Math.round(ms)} ms)`);
+  } finally {
+    await holder.unsafe("ROLLBACK").catch(() => {});
+    await holder.close(); await caller.close();
+  }
 }
 
 console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST answer, text and structuredContent");
