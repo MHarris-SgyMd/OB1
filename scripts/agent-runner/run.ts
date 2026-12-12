@@ -555,7 +555,7 @@ export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): st
   try {
     return removeWorkTreesOrThrow(dir, timeoutMs);
   } catch (e) {
-    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(oneLine(String((e as Error)?.message ?? e), 160))}), so it is left in the run's directory`;
+    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${oneLine(maskTokens(String((e as Error)?.message ?? e)), 160)}), so it is left in the run's directory`;
   }
 }
 
