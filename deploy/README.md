@@ -2947,10 +2947,12 @@ A client that has stopped asking (above) leaves a `client` end with no
 session; another session of that key asks under the same name. A client that
 closed its stream and left reads the same, and its other requests tell the
 two apart: one that gave up and works on still writes lines under its name
-with no listen among them, and one that left writes none. A session of
-Claude Code that answers its own calls (below, of a caller whose grant
-ended) writes none either, though it is still there: it is told from one
-that left by the two 401 lines it wrote last. Against a probe,
+with no listen among them, and one that left writes none. Two cases of a
+caller whose grant ended read otherwise (below). A session of Claude Code
+that has cleared its tokens works on under no name: its requests are 401
+lines that nothing joins to it. And one that answers its own calls writes
+no line at all, though it is still there: its last are the 401 lines by
+which it came to that. Against a probe,
 the requests a client that had given up went on sending were its
 `tools/call`s, and no `tools/list` (measured, SMD-4493).
 
@@ -2969,37 +2971,50 @@ client asks again under a token of it, listen lines whose `outcome` is
 served until that token lapses, where its client still sends it.
 
 What Claude Code does then was measured headless, at 2.1.345 and 2.1.346
-(`../docs/mcp-client-refresh.md`); an interactive session, and what its
-`/mcp` does, was not run. Refused its listen for the grant, it asked three
-times and no more: the way back to a stream is a sign-in again and then a
-new session. Its calls stop before its token lapses. This client asks for
-a new token before a request once under five minutes are left on its
-token; under an ended grant it is refused one, and clears what it had
-stored. The request it was about to send goes under the token it has, and
-each one after goes with no token: a 401 line under no name, and for a
-call the model is told to sign in. Where that request was the listen it
-sent after the stream's end, which is so of a grant revoked five to ten
-minutes after its session's last refresh, the lines are one
-`LISTEN_GRANT_ENDED` and then 401s, and its calls stop there (seen once).
-Where the stream had outlived its token, an idle session not refreshing,
-its three listens are 401 lines under no name, and there is no
-`LISTEN_GRANT_ENDED` line (seen once).
+(`../docs/mcp-client-refresh.md`, its section of 2026-12-11, which has how
+the client comes to each picture below). An interactive session, and what
+its `/mcp` does, was not run. What to tell the session's user is the same
+in each: sign in again with `claude mcp login`, completing it within five
+minutes, and then start a new session. A sign-in again made before any
+call was refused was not run.
 
-After a sign-in again from another terminal such a session's calls were
-served, and it had no stream (four sessions); a call sent within some
-seconds of its last refused one was still refused. But where a call met
-that refused request for a new token after its token had lapsed, the
-session answered its later calls itself, "needs authentication", and sent
-the server nothing, in the 21 minutes one was watched after the sign-in
-again (three sessions). The last lines such a session leaves are a
-`tools/call` answered 401 and a `server/discover` answered 401, a tenth of
-a second apart, under no name. That state is not this refusal's doing: a
-revoked grant's session came to it against a server that holds no stream
-(once). A new session, after the sign-in again, had its stream at once,
-and its call served: have the user start one. A `claude mcp login` leaves
-lines of its own as it starts, a `server/discover` answered 401 and three
-requests with no method answered 200, under no name: they are no refusal
-of the sign-in. Left open five minutes, that login gave up (seen once),
+After the `grant_ended` end, by how long the session's token had left at
+it:
+
+| The token at the stream's end | The session's listens after it | Its calls |
+| --- | --- | --- |
+| Eight minutes or more left (four sessions) | Three, refused, `LISTEN_GRANT_ENDED`, under its name, and none after | Served, under its name, while more than five minutes are left on the token (two sessions). The first call after that is served too where the token is still good, and each later one is a 401 under no name (one session). Where the token has lapsed by that call, it is a 401 under no name, and the session sends no call after it (two sessions; below) |
+| Under five minutes left (one session) | One refused, `LISTEN_GRANT_ENDED`, under its name, then two answered 401, under no name | Each a 401 under no name from the stream's end on, though the token is still good |
+| Lapsed: an idle session does not refresh (one session) | Three answered 401, under no name, and no `LISTEN_GRANT_ENDED` line | Each a 401 under no name |
+
+A token with between five and eight minutes left at the end was not run.
+How long a session's token had left is not in any line: the picture is
+told by the lines. A 401 line under no name has nothing that joins it to a
+caller, and with more than one client it is placed by its time alone.
+
+After a sign-in again from another terminal, a session whose calls were
+401 lines had them served again, under its name, and had no stream (three
+sessions, and a fourth whose store a sign-in had emptied); a call sent
+within some seconds of its last refused one was still refused. One case
+does not come back. Where a call is the first request to find the client's
+own request for a new token refused, and its token has lapsed by then, as
+in the first row's last case, the session from then on answers its calls
+itself, "needs authentication", and sends the server nothing: three
+sessions, one of them watched 21 minutes after the sign-in again. The last
+lines such a session writes are a `tools/call` answered 401 and a
+`server/discover` answered 401, each followed by a `GET` line with no
+`rpc` answered 200, the four within a tenth of a second and under no name.
+That state is not this refusal's doing: a revoked grant's session came to
+it against a server that holds no stream (once). A new session, after the
+sign-in again, had its stream at once (four sessions) and its call served
+(two): none of them was both after a session in that state, on a server
+that holds streams, and sent a call.
+
+A `claude mcp login` leaves lines of its own as it starts, under no name:
+from an install with no token stored, a `server/discover` answered 401 and
+three `GET` lines with no `rpc` answered 200; from one still signed in,
+two such `GET` lines (seen once). They are no refusal of the sign-in. Left
+open five minutes, that login gave up (seen once, with `--no-browser`),
 having signed out as it began: the install is then signed out, and pages
 completed later sign nobody in, and leave a row on the page of grants
 that no client holds.
