@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 163: two helpers carry a function's grants across a change of its
+-- Migration 166: two helpers carry a function's grants across a change of its
 --                signature — ob1_capture_function_acl and
 --                ob1_replay_function_acl — and ob1_function_forms, which
 --                records which migration made each form the replay is
@@ -97,7 +97,7 @@
 -- SAFETY
 --   One table and two functions added. No other table, column or function
 --   is touched, and no row is written but the replay's own. MINOR under
---   MAINTAINING.md's versioning: new objects. test-schema [148].
+--   MAINTAINING.md's versioning: new objects. test-schema [151].
 --
 -- Prerequisites
 --   None: pg_proc, pg_type, aclexplode and to_regprocedure are Postgres's
@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS ob1_function_forms (
 );
 
 COMMENT ON TABLE ob1_function_forms IS
-  'Which migration made each function form that ob1_replay_function_acl was called on: the name, the argument types each by schema and internal name (pg_catalog.int4, public.vector), and the migration''s number. ob1_capture_function_acl reads it to tell a file applied again on its own under a later change of a signature from a list that misses the form that stands. Forms made before migration 163 have no row. Written only by the replay. Migration 163 (SMD-4742).';
+  'Which migration made each function form that ob1_replay_function_acl was called on: the name, the argument types each by schema and internal name (pg_catalog.int4, public.vector), and the migration''s number. ob1_capture_function_acl reads it to tell a file applied again on its own under a later change of a signature from a list that misses the form that stands. Forms made before migration 166 have no row. Written only by the replay. Migration 166 (SMD-4742).';
 
 CREATE OR REPLACE FUNCTION ob1_capture_function_acl(p_migration integer, p_name text, p_signatures text[])
 RETURNS text
@@ -252,7 +252,7 @@ REVOKE ALL ON FUNCTION ob1_capture_function_acl(integer, text, text[]) FROM PUBL
 REVOKE ALL ON FUNCTION ob1_replay_function_acl(regprocedure, text) FROM PUBLIC;
 
 COMMENT ON FUNCTION ob1_capture_function_acl(integer, text, text[]) IS
-  'Before a migration drops a function''s old form to change its signature: what to carry, as text — {"migration", "form", "acl"}, for ob1_replay_function_acl. p_migration is the calling file''s number, p_name a plain lower-case function name, p_signatures argument types, the new form''s first, then each earlier form''s, newest first. The acl is '''' when the new form stands (CREATE OR REPLACE keeps its grants) or no function of that name stands; else the first earlier form''s proacl, '''' where it holds the default grants. Where a function of that name stands in no listed form: the acl is '''' when ob1_function_forms says a form that stands was made by a later migration (a file applied again on its own under a later change of the signature); otherwise it raises (22023), so a mistyped or missing signature cannot lose the grants unsaid. The migrator''s: EXECUTE is not PUBLIC''s. Migration 163 (SMD-4742).';
+  'Before a migration drops a function''s old form to change its signature: what to carry, as text — {"migration", "form", "acl"}, for ob1_replay_function_acl. p_migration is the calling file''s number, p_name a plain lower-case function name, p_signatures argument types, the new form''s first, then each earlier form''s, newest first. The acl is '''' when the new form stands (CREATE OR REPLACE keeps its grants) or no function of that name stands; else the first earlier form''s proacl, '''' where it holds the default grants. Where a function of that name stands in no listed form: the acl is '''' when ob1_function_forms says a form that stands was made by a later migration (a file applied again on its own under a later change of the signature); otherwise it raises (22023), so a mistyped or missing signature cannot lose the grants unsaid. The migrator''s: EXECUTE is not PUBLIC''s. Migration 166 (SMD-4742).';
 
 COMMENT ON FUNCTION ob1_replay_function_acl(regprocedure, text) IS
-  'After a migration creates a function''s new form: replays what ob1_capture_function_acl returned onto it. Refuses (22023) a capture missing or malformed, and a target that is not the form the capture named as new. Records the target in ob1_function_forms under the capture''s migration; with an acl of '''' does nothing more. Otherwise revokes every grant the target holds, PUBLIC''s included, then grants each EXECUTE item to its grantee (PUBLIC for grantee 0), WITH GRANT OPTION where the item held one. Runs as its caller, the migrator, which owns the target. EXECUTE is not PUBLIC''s. Migration 163 (SMD-4742).';
+  'After a migration creates a function''s new form: replays what ob1_capture_function_acl returned onto it. Refuses (22023) a capture missing or malformed, and a target that is not the form the capture named as new. Records the target in ob1_function_forms under the capture''s migration; with an acl of '''' does nothing more. Otherwise revokes every grant the target holds, PUBLIC''s included, then grants each EXECUTE item to its grantee (PUBLIC for grantee 0), WITH GRANT OPTION where the item held one. Runs as its caller, the migrator, which owns the target. EXECUTE is not PUBLIC''s. Migration 166 (SMD-4742).';

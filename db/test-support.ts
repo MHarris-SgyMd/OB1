@@ -63,7 +63,7 @@ const TABLES = [
   "ob1_agent_keys",
   "ob1_agents",
   "schema_migrations",
-  // 163's record of which migration made a function's form (SMD-4742): no foreign key either way.
+  // 166's record of which migration made a function's form (SMD-4742): no foreign key either way.
   "ob1_function_forms",
   "ob1_config",
   // 034's opt-in query log (SMD-1295): no foreign key either way, so its place
@@ -638,7 +638,7 @@ const FUNCTIONS = [
   "ob1_listen_order_least_seconds()",
   "ob1_listen_stream_orders_guard()",
   "order_listen_streams_end(text, text, jsonb)",
-  // 163 (SMD-4742): the migrator's helpers that carry a function's grants across a change of its signature.
+  // 166 (SMD-4742): the migrator's helpers that carry a function's grants across a change of its signature.
   "ob1_capture_function_acl(integer, text, text[])",
   "ob1_replay_function_acl(regprocedure, text)",
 ];

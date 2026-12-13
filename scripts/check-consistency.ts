@@ -774,8 +774,8 @@
  *      held, among others: a file the code reads at run time by a path it
  *      builds, an import whose specifier is computed, a macro import, what
  *      any RUN but the step does, and the emitters pipelines.json names
- *  64. a migration numbered after 163 carries a function's grants across
- *      a change of its argument list through 163's helpers (SMD-4742).
+ *  64. a migration numbered after 166 carries a function's grants across
+ *      a change of its argument list through 166's helpers (SMD-4742).
  *      Outside its `--` comments and any redefinition of a helper, it names
  *      no aclitem (148's hand-written replay casts the captured text back);
  *      sets an `ob1.acl_` setting only from a value that calls
@@ -785,7 +785,7 @@
  *      records the form it makes under it); replays a capture only as read
  *      back from a setting that a capture earlier in the same file set; and
  *      captures a function before it drops or creates it. The files through
- *      163 are hashed and stay as written. Not held: a plugin's migrations;
+ *      166 are hashed and stay as written. Not held: a plugin's migrations;
  *      a rule's mark after a `--` inside a string on its line; a ladder or
  *      replay written with neither mark (a setting name built by format()
  *      or spelt E'…', a capture kept in a plpgsql variable or a temporary
@@ -15908,7 +15908,7 @@ async function checkRunnerImage() {
 }
 await checkRunnerImage();
 
-// ── 64: a migration after 163 carries a function's grants through the helpers (SMD-4742) ──
+// ── 64: a migration after 166 carries a function's grants through the helpers (SMD-4742) ──
 //
 // A migration that changes a function's argument list drops the old form and
 // creates the new one, which starts with the default grants. 18 files from
@@ -15916,8 +15916,8 @@ await checkRunnerImage();
 // ladder over the old signatures read them into an `ob1.acl_<fn>` setting,
 // and a DO block ran aclexplode over that text cast back to aclitem[]. A
 // signature mistyped in a ladder lost the grants with no error. Migration
-// 163's ob1_capture_function_acl raises on that, and ob1_replay_function_acl
-// is the DO block. So a migration numbered after 163, outside its `--`
+// 166's ob1_capture_function_acl raises on that, and ob1_replay_function_acl
+// is the DO block. So a migration numbered after 166, outside its `--`
 // comments and outside a redefinition of either helper:
 //   1. names no aclitem. A hand-written replay casts the captured text back
 //      to aclitem[], however it is spelt. An aclexplode over a catalog's own
@@ -15941,9 +15941,9 @@ await checkRunnerImage();
 //      nothing. The rule reads by name, not by overload, so DDL of another
 //      form of the name before the capture is reported too: a file captures
 //      at its top.
-// The files through 163 are hashed and stay as written; 163 is the helpers'
+// The files through 166 are hashed and stay as written; 166 is the helpers'
 // own.
-const ACL_HELPERS_AT = 163;
+const ACL_HELPERS_AT = 166;
 type AclRule = "replay" | "ladder" | "number" | "orphan" | "order";
 /** Each migration numbered after `after` (ACL_HELPERS_AT unless a self-check asks) and each rule it breaks, with the line. */
 function handAclProblems(files: { name: string; text: string }[], after = ACL_HELPERS_AT): [string, number, AclRule][] {
@@ -16016,46 +16016,46 @@ function checkHandAcl() {
   const HELPERS = MIGRATION_TEXTS.find(([n]) => n.startsWith(`${ACL_HELPERS_AT}_`))?.[1] ?? "";
   // [why, name, text, the lines and rules reported, or none]
   const probes: [string, string, string, string[]][] = [
-    ["148's replay, after the helpers' file", "164_x.sql", `DO $acl$\nBEGIN\n${REPLAY}END\n$acl$;\n`, ["3 replay"]],
-    ["148's ladder with the helper's replay", "164_x.sql", `${LADDER}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, ["1 ladder"]],
-    ["the helpers, called with the file's number", "164_x.sql", `${capture("164")}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
-    ["the capture called with another file's number", "165_x.sql", capture("164"), ["1 number"]],
-    ["the capture called with a number as text", "164_x.sql", capture("'164'"), ["1 number"]],
-    ["the capture called with the number in a leading-zero spelling", "164_x.sql", capture("0164"), []],
-    ["a table's grants mirrored, as 160 does", "164_x.sql", MIRROR, []],
-    ["a function's grants read from the catalog, as 144 does", "164_x.sql", "SELECT a.grantee FROM pg_proc p, aclexplode(p.proacl) AS a;\n", []],
-    ["another case and spacing in the replay", "164_x.sql", "SELECT * FROM ACLEXPLODE ( x :: ACLITEM [ ] );\n", ["1 replay"]],
-    ["the replay over the setting itself", "164_x.sql", "SELECT aclexplode(current_setting('ob1.acl_f', true)::aclitem[]);\n", ["1 replay"]],
-    ["the replay through CAST", "164_x.sql", "SELECT aclexplode(CAST(v_acl AS aclitem[]));\n", ["1 replay"]],
-    ["the capture wrapped in COALESCE", "164_x.sql", "SELECT set_config('ob1.acl_f', COALESCE(ob1_capture_function_acl(164, 'f', ARRAY['int']), ''), false);\n", []],
-    ["a statement naming the capture, not calling it", "164_x.sql", "COMMENT ON FUNCTION ob1_capture_function_acl(integer, text, text[]) IS 'x';\nREVOKE ALL ON FUNCTION public.ob1_capture_function_acl(integer, text, text[]) FROM PUBLIC;\n", []],
-    ["163's helpers redefined by a later file", "170_x.sql", HELPERS, []],
+    ["148's replay, after the helpers' file", "167_x.sql", `DO $acl$\nBEGIN\n${REPLAY}END\n$acl$;\n`, ["3 replay"]],
+    ["148's ladder with the helper's replay", "167_x.sql", `${LADDER}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, ["1 ladder"]],
+    ["the helpers, called with the file's number", "167_x.sql", `${capture("167")}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
+    ["the capture called with another file's number", "168_x.sql", capture("167"), ["1 number"]],
+    ["the capture called with a number as text", "167_x.sql", capture("'164'"), ["1 number"]],
+    ["the capture called with the number in a leading-zero spelling", "167_x.sql", capture("0167"), []],
+    ["a table's grants mirrored, as 160 does", "167_x.sql", MIRROR, []],
+    ["a function's grants read from the catalog, as 144 does", "167_x.sql", "SELECT a.grantee FROM pg_proc p, aclexplode(p.proacl) AS a;\n", []],
+    ["another case and spacing in the replay", "167_x.sql", "SELECT * FROM ACLEXPLODE ( x :: ACLITEM [ ] );\n", ["1 replay"]],
+    ["the replay over the setting itself", "167_x.sql", "SELECT aclexplode(current_setting('ob1.acl_f', true)::aclitem[]);\n", ["1 replay"]],
+    ["the replay through CAST", "167_x.sql", "SELECT aclexplode(CAST(v_acl AS aclitem[]));\n", ["1 replay"]],
+    ["the capture wrapped in COALESCE", "167_x.sql", "SELECT set_config('ob1.acl_f', COALESCE(ob1_capture_function_acl(167, 'f', ARRAY['int']), ''), false);\n", []],
+    ["a statement naming the capture, not calling it", "167_x.sql", "COMMENT ON FUNCTION ob1_capture_function_acl(integer, text, text[]) IS 'x';\nREVOKE ALL ON FUNCTION public.ob1_capture_function_acl(integer, text, text[]) FROM PUBLIC;\n", []],
+    ["166's helpers redefined by a later file", "170_x.sql", HELPERS, []],
     ["the capture's old form dropped by a later file", "170_x.sql", "DROP FUNCTION IF EXISTS ob1_capture_function_acl(integer, text, text[]);\nDROP FUNCTION IF EXISTS public.ob1_replay_function_acl(regprocedure, text);\n", []],
-    ["a replay of a setting the file never captured", "164_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n", ["1 orphan"]],
-    ["a replay before its capture", "164_x.sql", `SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n${capture("164")}`, ["1 orphan"]],
-    ["a replay of another function's setting than the one captured", "164_x.sql", `${capture("164")}SELECT ob1_replay_function_acl('g(int)'::regprocedure, current_setting('ob1.acl_g', true));\n`, ["2 orphan"]],
-    ["the recipe in order", "164_x.sql", `${capture("164")}DROP FUNCTION IF EXISTS f(int);\nCREATE OR REPLACE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\nSELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
-    ["the capture after the DROP", "164_x.sql", `DROP FUNCTION IF EXISTS f(int);\n${capture("164")}`, ["2 order"]],
-    ["the capture after the CREATE", "164_x.sql", `CREATE OR REPLACE FUNCTION public.f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("164")}`, ["2 order"]],
-    ["another function created before the capture", "164_x.sql", `CREATE OR REPLACE FUNCTION g(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("164")}`, []],
-    ["functions whose names hold the captured one, created before it", "164_x.sql", `CREATE FUNCTION f_old(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\nCREATE FUNCTION xf(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("164")}`, []],
-    ["the capture after a plain DROP", "164_x.sql", `DROP FUNCTION f(int);\n${capture("164")}`, ["2 order"]],
-    ["the capture after a plain CREATE", "164_x.sql", `CREATE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("164")}`, ["2 order"]],
-    ["the capture after another overload's CREATE, which the rule reads by name", "164_x.sql", `CREATE OR REPLACE FUNCTION f(a text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("164")}`, ["2 order"]],
-    ["the capture written into the replay's call", "164_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, ob1_capture_function_acl(164, 'f', ARRAY['int, text', 'int']));\n", ["1 orphan"]],
-    ["a ladder for one setting, then a capture into another", "164_x.sql", `${LADDER}SELECT set_config('ob1.acl_g', ob1_capture_function_acl(164, 'g', ARRAY['int']), false);\n`, ["1 ladder"]],
+    ["a replay of a setting the file never captured", "167_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n", ["1 orphan"]],
+    ["a replay before its capture", "167_x.sql", `SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n${capture("167")}`, ["1 orphan"]],
+    ["a replay of another function's setting than the one captured", "167_x.sql", `${capture("167")}SELECT ob1_replay_function_acl('g(int)'::regprocedure, current_setting('ob1.acl_g', true));\n`, ["2 orphan"]],
+    ["the recipe in order", "167_x.sql", `${capture("167")}DROP FUNCTION IF EXISTS f(int);\nCREATE OR REPLACE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\nSELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
+    ["the capture after the DROP", "167_x.sql", `DROP FUNCTION IF EXISTS f(int);\n${capture("167")}`, ["2 order"]],
+    ["the capture after the CREATE", "167_x.sql", `CREATE OR REPLACE FUNCTION public.f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["another function created before the capture", "167_x.sql", `CREATE OR REPLACE FUNCTION g(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, []],
+    ["functions whose names hold the captured one, created before it", "167_x.sql", `CREATE FUNCTION f_old(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\nCREATE FUNCTION xf(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, []],
+    ["the capture after a plain DROP", "167_x.sql", `DROP FUNCTION f(int);\n${capture("167")}`, ["2 order"]],
+    ["the capture after a plain CREATE", "167_x.sql", `CREATE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["the capture after another overload's CREATE, which the rule reads by name", "167_x.sql", `CREATE OR REPLACE FUNCTION f(a text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["the capture written into the replay's call", "167_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, ob1_capture_function_acl(167, 'f', ARRAY['int, text', 'int']));\n", ["1 orphan"]],
+    ["a ladder for one setting, then a capture into another", "167_x.sql", `${LADDER}SELECT set_config('ob1.acl_g', ob1_capture_function_acl(167, 'g', ARRAY['int']), false);\n`, ["1 ladder"]],
     ["a replay beside a later file's redefinition of the helpers", "170_x.sql", `${HELPERS}${REPLAY}`, [`${HELPERS.split("\n").length} replay`]],
-    ["the replay in a comment only", "164_x.sql", "-- 148 ran aclexplode(v_acl::aclitem[]) by hand\nSELECT 1;\n", []],
-    ["the ladder after code on a line, in its comment", "164_x.sql", "SELECT 1; -- set_config('ob1.acl_f', CASE ...\n", []],
-    ["the replay in the helpers' own file", "163_x.sql", REPLAY, []],
+    ["the replay in a comment only", "167_x.sql", "-- 148 ran aclexplode(v_acl::aclitem[]) by hand\nSELECT 1;\n", []],
+    ["the ladder after code on a line, in its comment", "167_x.sql", "SELECT 1; -- set_config('ob1.acl_f', CASE ...\n", []],
+    ["the replay in the helpers' own file", "166_x.sql", REPLAY, []],
     ["the replay well after the helpers' file", "300_x.sql", REPLAY, ["1 replay"]],
   ];
   if (!/\bCREATE OR REPLACE FUNCTION ob1_replay_function_acl\(/.test(HELPERS) || !/\baclitem\b/.test(HELPERS)) fail(SELF, `check 64 finds no migration ${ACL_HELPERS_AT} defining the helpers, so its redefinition probes read nothing (SMD-4742)`);
   const wrong = probes.filter(([, name, text, want]) => JSON.stringify(handAclProblems([{ name, text }]).map(([, l, r]) => `${l} ${r}`)) !== JSON.stringify(want)).map(([why]) => why);
   if (wrong.length) fail(SELF, `check 64 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4742)`);
   // Every file is read, not just the first that breaks a rule.
-  const both = handAclProblems([{ name: "164_a.sql", text: REPLAY }, { name: "165_b.sql", text: LADDER }]).map(([name]) => name);
-  if (JSON.stringify(both) !== JSON.stringify(["164_a.sql", "165_b.sql"])) fail(SELF, `check 64 no longer reports each of two files that break its rules (reported ${JSON.stringify(both)}) (SMD-4742)`);
+  const both = handAclProblems([{ name: "167_a.sql", text: REPLAY }, { name: "168_b.sql", text: LADDER }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["167_a.sql", "168_b.sql"])) fail(SELF, `check 64 no longer reports each of two files that break its rules (reported ${JSON.stringify(both)}) (SMD-4742)`);
   const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
   // 148 holds the last hand-written ladder and replay. Read from 147 on through the check's own reader, it must show both: were either missing, the reading is broken, not the tree clean.
   const at148 = handAclProblems(files, 147).filter(([name]) => name.startsWith("148_")).map(([, , rule]) => rule);
