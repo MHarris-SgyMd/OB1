@@ -8899,6 +8899,58 @@ The table's utilization is the rate over the rows `query_log` would hold for the
 - `--draw` rebuilds the request file from the same Linear listings and held keys. It holds board titles, so it stays out of the repo, as do the runs, the rows, the sheets and the labels.
 - `bun eval-little.ts --self-check` holds the rules on hand-known answers, in CI.
 
+## What a compaction hands the next window that has gone stale or is another session's (SMD-5185 PR 1)
+
+When a Claude Code session grows long, it replaces its context with a prose summary. The session-capture hook already writes each episode to the brain at that point (SMD-2012, SMD-2013), but nothing reads it back, so the next window starts from the summary alone. SMD-5185 asks whether the brain should restore context, and how, and it measures first. `compaction-census.ts` reads the summaries already on disk and checks what they name against records: GitHub's merge and close times for PRs, and the brain's claim history for claims. It prints counts, never a transcript's text. Its definitions were registered on SMD-5185 before any measured run, and the changes made while building were posted there before the first run too.
+
+**How it reads.**
+- **The frame:** every compaction summary in one repository's transcripts (its checkout and worktrees) written before a cut, plus the `MEMORY.md` index. Entries at or after the cut aren't read, so a census of transcripts still being written gives the same answer twice.
+- **A reference:** a PR the summary names (`OB1 PR N`, `PR N` or `#N` from three digits, `/pull/N`), a claim named by the first eight hex digits of exactly one claim's id, and for measure 3 a ticket some claim is on.
+- **The times:** T_o is the last entry before the summary that names the reference; T_r, the restore, is the first entry after it; T_e is the next summary, else the transcript's last entry.
+- **The measures:**
+  1. **stale at restore:** the state at T_o differs from the state at T_r, which a restore that re-runs each reference's query would correct;
+  2. **goes stale in the window:** a change between T_r and T_e, which only a check at the moment of use corrects;
+  3. **foreign at restore:** a ticket named in the summary, or in a named PR's branch, has a claim live at T_r whose label names another worktree;
+  4. **the memory index:** an index line's PR or claim has changed since its linked file was last modified;
+  5. **a recall proxy:** in the first 50 tool calls after T_r, Reads of a file the transcript read before the summary.
+
+**Result.** The census covered 417 summaries in 79 transcripts, from 2026-09-11 to the cut at 2026-12-13T05:00Z: 924 PR references, 380 claim references, and 1,046 ticket references in the 256 summaries restored after claims began. The inputs were taken at about 04:48Z. Two runs on a snapshot gave byte-identical output.
+
+| Measure | Count | Summaries with any |
+|---|---|---|
+| 1. Stale at restore | PRs 3 of 923, claims 0 of 380 | 3 of 417 (0.7%) |
+| 1, T_o from tool results only | PRs 7 of 903, claims 0 of 379 | 6 of 417 |
+| 2. Goes stale in the window | PRs 40 of 924, claims 83 of 380 | 90 of 417 (21.6%) |
+| 2, changes not on the session's own work¹ | PRs 15, claims 27 | 36 of 417 (8.6%) |
+| 3. Foreign at restore | 125 of 1,046 tickets in another worktree; 47 held by a claim naming no worktree | 80 of 256 (31.3%) |
+| 3, sessions in a worktree only¹ | 121 of 998 | 76 of 245 (31.0%) |
+| 4. Memory index, as registered | 6 of the 12 lines naming a PR or claim | — |
+| 4, read by hand | 0 of 12 | — |
+| 5. Recall proxy | 745 of 1,364 Reads after a restore re-read a file read before it | 186 of 417 |
+
+¹ Added after the first run, before which neither was registered.
+
+- **At restore, a summary is current.** It's written from the context the session just saw, so a restore that re-runs each reference's query would have corrected 3 PRs in 417 summaries.
+- **Staleness accrues during the window.** Most changes in the window are to the session's own work: a PR it merged, a claim it released. The rest, changes by another hand, reach 1 summary in 12. Of all the window's changes, 90 of 123 come 1 to 24 hours after the restore, so no restore could catch them, only a check when the item is used.
+- **Ownership is the largest exposure.** Almost a third of summaries name a ticket another worktree holds under a live claim, and nothing in the summary marks it as another's. Restricting to sessions working in a worktree, where the comparison is cleanest, gives the same share. Whether a session then treated such a ticket as its own is exposure, not yet an error: SMD-5185's PR 3 labels a sample.
+- **Measure 4, as registered, was wrong by construction.** It dated each index line by its linked file's `modified`, but sessions update an index line at a merge without touching the file. All 6 lines it flagged already say MERGED or DONE. Read by hand on the same snapshot, all 12 lines stated what was true at the cut. The index is kept current by the sessions that own its lines. What goes stale is each session's copy, loaded at its start or after a compaction, and that copy carries no owner.
+- **The incident, re-read.** When the session answered "what next" at about 04:20Z, PR 1049 was still open. It merged at 04:26, a race. The SMD-4446 lines were true. The error was ownership: it offered another session's held work as its own options.
+- **The recall proxy can't be read on its own.** More than half the Reads after a restore re-read a file read before it, in 45% of summaries. Some of that is detail the summary dropped. Some is the session re-checking a file before editing it, which is sound.
+
+**What this moves.** Re-running each reference's query at restore (arm B) is not worth building on this evidence. Marking each restored item's owner (arm C), and a claim check at the moment work is recommended (as in SMD-5137), address the exposure that is there. The maintainer decides on SMD-5185.
+
+**Caveats.**
+- **One maintainer's transcripts, one repository**, and one compactor, Claude Code's, at the versions these sessions ran.
+- **T_o counts any entry that names a reference**, an earlier summary included, so a reference carried from summary to summary reads as observed recently. That undercounts measure 1. The tool-results row bounds it.
+- **A claim row keeps only its last lease**, so a lapse later revived by a renewal isn't seen. GitHub keeps only a PR's current draft flag and last close, so draft and reopen aren't seen.
+- **Worktrees are compared by name**: a claim whose label names no worktree is counted apart. So is a session in the main checkout, in the split.
+- **Measure 2's "own"** reads a PR as the session's when its branch is the session's, or when a claim in the session's worktree holds its ticket. A PR the session merged for another session reads as not its own.
+
+**Reproduce.**
+- The inputs stay out of the repo: the transcripts, `gh pr list --state all --limit 2000 --json number,state,createdAt,mergedAt,closedAt,headRefName`, a claims dump with ended claims (what `db/claim-report.ts --from` reads), and a copy of the memory directory.
+- `bun compaction-census.ts --transcripts ~/.claude/projects --projects <the repository's project-directory prefix> --prs prs.json --claims claims.json --memory memory/MEMORY.md --before <cut> --now <when the dumps were taken>`
+- `bun compaction-census.ts --self-check` holds the rules on hand-known answers, in CI.
+
 ## Related
 
 - `../SETUP.md` — the two decisions these evals inform
