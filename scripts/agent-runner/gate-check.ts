@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
-  CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
+  CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
   SCAN_WHERE, ciCheckSet, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
@@ -22,8 +22,14 @@ import {
 } from "./record.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { FILE_CAP, GROWTH_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
+import type { HostPath } from "./text.ts";
 
 const BOT = { name: "Agent Runner Bot", email: "bot@agent-runner.invalid" };
+/** The host's paths the gate's input names (SMD-5199): a home, the run's directory under it, and a run's temp directory. */
+const FAKE_HOME = "/Users/host-fixture-5199";
+const FAKE_RUN = `${FAKE_HOME}/.local/share/open-brain/agent-runner/runs/R1`;
+const FAKE_TMP = "/private/tmp/obr-0123abcd";
+const HOST_PATHS: HostPath[] = [[FAKE_HOME, "~"], [FAKE_RUN, "<run>"], [FAKE_TMP, "<tmp>"]];
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -137,7 +143,7 @@ export async function selfCheck(): Promise<number> {
       bareRepo: bare, base, branch: "agent/smd-9-x", bot: BOT,
       ticket: { identifier: "SMD-9", verify: ["the change is in feature.txt"] },
       workerReport: "I added the change to feature.txt and checked it.", reviewFindings: [{ summary: "a nit", fixed: true }],
-      sizeCapBytes: 1_000_000, deps: deps(), ...over,
+      sizeCapBytes: 1_000_000, hostPaths: HOST_PATHS, deps: deps(), ...over,
     });
 
     await section("the gate passes a clean branch", async () => {
@@ -478,6 +484,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("blob")), "each commit's changes read", "content couldn't be read"), "a blob whose content can't be read is a failed read");
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("commit")), MESSAGE_CHECK, "couldn't be read"), "a commit object that can't be read is a failed check");
       await ok(() => readFails(failing((a) => a.includes("show")), "no secret in the commits, messages or report", "couldn't be read"), "a commit's changes the secret scan can't read fail it");
+      await ok(() => gate(input({ deps: failing((a) => a.includes("show")) })).checks.find((c) => c.name === HOST_PATH_CHECK)?.pass === true, "and the host-path check, whose detail names only paths found, doesn't call an unread commit a host path (SMD-5199 review pass 1)");
       await ok(() => readFails(failing((a) => a.includes("ls-tree")), "each commit's changes read", "the names in"), "a tree whose names can't be listed (for the case check) is a failed read");
       await ok(() => { const r = checkDiff(input(), [{ hash: base, parents: 2, an: "", ae: "", cn: "", ce: "", sign: "N" }]); return r.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("2 parents") === true; }, "a commit of two parents (which diff-tree prints nothing for) is a failed read, not a clean one");
       await ok(() => checkDiff(input(), []).checks.find((c) => c.name === "each commit's changes read")?.pass === false, "no commits to read is a failed read");
@@ -638,6 +645,61 @@ export async function selfCheck(): Promise<number> {
       await ok(() => rawMessage(fake(`tree ${id}\n${who}\nencoding in the body is fine\n`), "r", "h")?.problem === null, "an 'encoding' line in the message body, not the header, is no problem");
       await ok(() => rawMessage(fake(`tree ${id}\nparent ${"b".repeat(40)}\nparent hidden text\n${who}\n[core] x (SMD-9)\n`), "r", "h")?.problem?.includes("beyond tree") === true && rawMessage(fake(`tree ${id}\nparent ${"b".repeat(40)}\n${who}\n[core] x (SMD-9)\n`), "r", "h")?.problem === null, "a parent line must hold an id alone, wherever it stands; one that does passes");
       await ok(() => rawMessage(fake(`tree ${id}\n${who}\n[core] x (SMD-9)\n\nbody\n\nmore\n`), "r", "h")?.message.startsWith("[core] x (SMD-9)\n") === true, "the message starts at the header's end, the first blank line, not a later one");
+    });
+
+    await section("the gate's host-path check: a host path in a commit's message or added lines fails it, its place recorded, never the path (SMD-5199)", async () => {
+      /** A branch of the given commits from base, each a map of files to write (null: remove) and its message. */
+      const branchOf = (name: string, commits: { files: Record<string, string | null>; msg: string }[]): void => {
+        const w = join(fixture, `work-${name.replace(/\W+/g, "-")}`);
+        git(["clone", "-q", bare, w], fixture);
+        git(["switch", "-q", "-c", name], w);
+        for (const c of commits) {
+          for (const [f, t] of Object.entries(c.files)) {
+            if (t === null) git(["rm", "-q", f], w);
+            else {
+              mkdirSync(join(w, f, ".."), { recursive: true });
+              writeFileSync(join(w, f), t);
+              git(["add", f], w);
+            }
+          }
+          git(["commit", "-q", "-m", c.msg], w);
+        }
+        git(["push", "-q", "origin", name], w);
+      };
+      const hostCheck = (r: GateResult) => r.checks.find((c) => c.name === HOST_PATH_CHECK);
+      const named = (r: GateResult): string => hostCheck(r)?.detail ?? "";
+      await ok(() => { const r = gate(input()); return r.pass && hostCheck(r)?.pass === true; }, "a clean branch passes the host-path check");
+
+      branchOf("agent/smd-9-msgpath", [{ files: { "m.txt": "m\n" }, msg: `[core] the fix, tried at ${FAKE_HOME}/scratch (SMD-9)` }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msgpath" })); const d = named(r); return !r.pass && hostCheck(r)?.pass === false && /^[0-9a-f]{8}'s message \(~\)$/.test(d) && !d.includes(FAKE_HOME); }, "a commit message holding the home fails, its detail naming the commit's message and ~, not the path");
+
+      branchOf("agent/smd-9-linepath", [{ files: { "notes.md": `run it from ${FAKE_RUN}/clone\nand ${FAKE_TMP}/x\n` }, msg: "[core] notes (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-linepath" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, notes\.md \(<run>, <tmp>\)$/.test(d) && !d.includes(FAKE_HOME) && !d.includes("obr-0123abcd"); }, "an added line holding the run's directory and a temp directory fails, naming the file and <run>, <tmp>: the run's directory not also as ~");
+
+      branchOf("agent/smd-9-addremovepath", [{ files: { "p.txt": `${FAKE_HOME}\n` }, msg: "[core] wip (SMD-9)" }, { files: { "p.txt": null }, msg: "[core] tidy (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-addremovepath" })); return !r.pass && /, p\.txt \(~\)$/.test(named(r)); }, "a path added in one commit and removed in the next still fails: the push carries every commit");
+
+      // Only this host's paths: a fixture naming some other run's temp directory, or a home like it, is no leak of this one.
+      branchOf("agent/smd-9-otherpath", [{ files: { "fixture.ts": `const tmp = "/private/tmp/obr-deadbeef";\nconst home = "/Users/someone-else";\nconst near = "${FAKE_HOME}x/a";\n` }, msg: "[core] a fixture (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-otherpath" })); return r.pass && hostCheck(r)?.pass === true; }, "a path that is not this host's own passes, one that only starts like the home among them");
+
+      // A file whose name holds the path, as Claude Code spells a directory after it: the detail shows the name with
+      // the path replaced (review passes 1, 3).
+      const encodedHome = FAKE_HOME.replace(/[^A-Za-z0-9]/g, "-");
+      branchOf("agent/smd-9-namedpath", [{ files: { [`notes/${encodedHome}-x.txt`]: "out\n" }, msg: "[core] a file (SMD-9)" }]);
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-namedpath", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] }))); return /, notes\/~-x\.txt \(~\)$/.test(d) && !d.includes("host-fixture-5199"); }, "a file whose name holds the path is named with the path replaced, so the detail holds no path");
+      // Review passes 3 and 4: the home's text in a URL's lowercase route, or Claude Code's spelling in another case
+      // inside a word, is no path of this host's.
+      branchOf("agent/smd-9-inword", [{ files: { "u.ts": `fetch("https://api.example.com${FAKE_HOME.replace("/Users/", "/users/")}/repos");\nconst id = "list${encodedHome.toLowerCase()}alpha";\n` }, msg: "[core] a url (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inword", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] })); return r.pass && hostCheck(r)?.pass === true; }, "a URL's lowercase route holding the home's text, or Claude Code's spelling in another case inside a word, passes");
+
+      // Many places: the first HOST_PATH_PLACES named, the rest counted.
+      const files: Record<string, string> = {};
+      for (let i = 0; i < HOST_PATH_PLACES + 3; i++) files[`f${String(i).padStart(2, "0")}.txt`] = `${FAKE_HOME}\n`;
+      branchOf("agent/smd-9-manypaths", [{ files, msg: "[core] many (SMD-9)" }]);
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-manypaths" }))); return d.split("; ").length === HOST_PATH_PLACES + 1 && d.endsWith("; and 3 more"); }, `past ${HOST_PATH_PLACES} places, the rest are counted`);
+
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msgpath", hostPaths: [] })); return r.pass; }, "with no host paths given, the check finds none (the live run gives them: live-run.ts hostPathsFor)");
     });
 
     await section("the gate's secret, size, work and CI-file checks", async () => {

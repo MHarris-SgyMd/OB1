@@ -190,6 +190,7 @@ export async function selfCheck(): Promise<number> {
       ok(brief.includes("/runs/R1/review"), "names the review checkout");
       ok(/do not edit, commit|not edit, commit or push/i.test(brief) || /you do not edit/i.test(brief), "tells the reviewer it does not edit, commit or push");
       ok(/Read, Grep and Glob/i.test(brief), "names the read-only tools");
+      ok(brief.includes("No absolute path of this machine in an added line"), "asks for a host path in an added line, which the gate fails (SMD-5199 review pass 1)");
       // Both untrusted blocks (ticket, diff) are fenced; the diff's own ``` can't close the fence.
       ok(brief.includes(fence(diff)), "the diff is wrapped in a fence longer than any backtick run inside it");
       const fences = [...brief.matchAll(/^(`{3,})$/gm)].map((m) => m[1].length);
