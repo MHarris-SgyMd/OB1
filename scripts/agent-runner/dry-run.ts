@@ -342,8 +342,11 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: cfg.maintainerLinearId };
   const candidates = board.tickets.filter((t) => firstReasons(t, rules).length === 0).map((t) => t.identifier);
   const { facts: work, claimsNote } = await readWorkFacts(cfg, { run: deps.run, fetch: deps.fetch, brainKey: deps.keys.brain, githubToken: deps.keys.github }, candidates);
-  const near = claimsNote === null ? await readNeighbours(deps.fetch, cfg, deps.keys.brain, candidates) : null;
-  const facts: Facts = near ? { ...work, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } } : work;
+  // Only a ticket its own work leaves clear can be taken, so only those are asked (review pass 1). Claims that can't be
+  // read hold every ticket, so then none is asked, and readNeighbours sends nothing for none.
+  const clear = candidates.filter((id) => workReasons(id, work).length === 0);
+  const near = await readNeighbours(deps.fetch, cfg, deps.keys.brain, clear);
+  const facts: Facts = { ...work, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } };
   const verdicts = select(board.tickets, facts, rules);
   return { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
 }
@@ -807,8 +810,9 @@ async function selfCheck(): Promise<number> {
     await ok(() => unread.take && unread.notes?.join() === "the neighbour check did not run: the neighbours were not read", "facts with no neighbour read take the ticket, saying the check didn't run");
     const firstFails = v({ notRun: "x" }, ticket({ assigneeId: "u" }));
     await ok(() => firstFails.reasons.join() === "assigned to someone" && firstFails.notes?.length === 0, "a ticket failing the label or board checks is not held to the neighbour check, and carries no note");
-    const both = select([ticket()], facts({ neighbours: () => ({ known: true, neighbours: [near()] }) }, { claims: [claim()], truncated: false }), RULES)[0];
-    await ok(() => both.reasons.length === 2 && both.reasons[0].startsWith("a live claim by codex") && both.reasons[1].startsWith("a live claim on its neighbour"), "its own claims' reasons come first, then its neighbours'");
+    const asked: string[] = [];
+    const own = select([ticket()], facts({ neighbours: (id) => { asked.push(id); return { known: true, neighbours: [near()] }; } }, { claims: [claim()], truncated: false }), RULES)[0];
+    await ok(() => own.reasons.length === 1 && own.reasons[0].startsWith("a live claim by codex") && own.notes?.length === 0 && asked.length === 0, "a ticket its own work holds is not held to the neighbour check, and carries no note (review pass 1)");
     const seen: string[] = [];
     select([ticket({ identifier: "SMD-1" }), ticket({ identifier: "SMD-2", assigneeId: "u" })], facts({ neighbours: (id) => { seen.push(id); return { known: true, neighbours: [] }; } }), RULES);
     await ok(() => seen.join() === "SMD-1", "the neighbours are asked only for a ticket past the label and board checks");
@@ -1037,6 +1041,7 @@ async function selfCheck(): Promise<number> {
       [{ tier: "stable", database: { workers: {} } }, "carries no worker heartbeats"], [{ tier: "stable" }, "carries no worker heartbeats"], [brainOf([]), "no board-sync heartbeat"],
       [brainOf([{ ...FRESH, worker: "sleep" }]), "no board-sync heartbeat"], [brainOf([{ ...FRESH, stale: true }]), "is stale"], [brainOf([{ ...FRESH, stale: undefined }]), "is stale"],
       [brainOf([{ ...FRESH, ended: true }]), "has stopped"], [brainOf([{ ...FRESH, outcome: "failed" }]), "last pass failed"],
+      [brainOf([{ ...FRESH, outcome: null }]), "finished no pass"], [brainOf([{ ...FRESH, outcome: "stopped" }]), "finished no pass"],
     ].every(([b, has]) => (boardSyncStale(b) ?? "").includes(has as string)), "board-sync stale, stopped, failed, absent or unread is said, and never read as current");
     const none: { url: string }[] = [];
     const quiet = brain(brainOf(), () => json(neighboursOf({})), none);
@@ -1053,6 +1058,17 @@ async function selfCheck(): Promise<number> {
     const routeless: { url: string }[] = [];
     const noRoute = await nr(brain(brainOf(), () => json({ message: "no route" }, 404), routeless), ["SMD-1", "SMD-2"]);
     await ok(() => notRun(noRoute).includes("no claimed_neighbours route") && notRun(noRoute, "SMD-2").includes("no claimed_neighbours route") && routeless.filter((x) => x.url.includes("/neighbours")).length === 1, "no route (a release before SMD-5137): asked once, every ticket says the check didn't run");
+    const LIVE = [{ key: "SMD-9", relation: "blocks", via: null, claims: [{ holder: "codex", piece: null, state: "live", expiresAt: "2026-12-20T00:00:00.000Z" }] }];
+    const lateMissing = await nr(brain(brainOf(), (t) => (t === "SMD-1" ? json(neighboursOf({ neighbours: LIVE })) : json({}, 404))), ["SMD-1", "SMD-2"]);
+    await ok(() => JSON.stringify(lateMissing.get("SMD-1")) === JSON.stringify({ known: true, neighbours: LIVE }) && notRun(lateMissing, "SMD-2") === "claimed_neighbours answered 404", "a 404 after a ticket was read is that ticket's alone, and never erases a live claim read before it (review pass 1)");
+    const hung: { url: string }[] = [];
+    const ended = await nr(async (u, init) => { hung.push({ url: u }); if (u.endsWith("/v1/brain")) return json(brainOf()); void init; throw Object.assign(new Error("t"), { name: "TimeoutError" }); }, ["SMD-1", "SMD-2", "SMD-3"]);
+    await ok(() => notRun(ended).endsWith("(no answer in 20 s)") && notRun(ended, "SMD-3") === "an earlier claimed_neighbours read failed (the request failed (no answer in 20 s)), so this one wasn't asked" && hung.filter((x) => x.url.includes("/neighbours")).length === 1, "a request that throws ends the reads: the rest say so and aren't asked, so a hung brain costs one time limit (review pass 1)");
+    const oddThrow = await nr(async (u) => { if (u.endsWith("/v1/brain")) return json(brainOf()); throw null; });
+    await ok(() => notRun(oddThrow) === "claimed_neighbours: the request failed (an error)", "a thrown value that is no Error is a check that didn't run too (review pass 1)");
+    const nullKnown = await nr(brain(brainOf(), () => json(neighboursOf({ known: null }))));
+    const newWord = await nr(brain(brainOf(), () => json(neighboursOf({ neighbours: [{ ...LIVE[0], relation: "follows-up2" }] }))));
+    await ok(() => JSON.stringify(nullKnown.get("SMD-1")) === JSON.stringify({ known: null, neighbours: [] }) && (newWord.get("SMD-1") as { neighbours: Neighbour[] }).neighbours[0]?.relation === "follows-up2", "an explicit known: null reads as one left out, which holds; a relation word the rule doesn't know is read, its claims with it (review pass 1)");
     const mixed = await nr(brain(brainOf(), (t) => (t === "SMD-1" ? json({}, 500) : json(neighboursOf({})))), ["SMD-1", "SMD-2"]);
     await ok(() => notRun(mixed) === "claimed_neighbours answered 500" && !("notRun" in (mixed.get("SMD-2") as NeighboursRead)), "a failed read is that ticket's alone: the next is read");
     const silent = await nr(brain(brainOf(), () => json({ ticket: "SMD-1", neighbours: [], waitingRead: true })));
@@ -1111,11 +1127,11 @@ async function selfCheck(): Promise<number> {
       if (u.startsWith(`${GH}?state=all&per_page=100&head=`)) return json([]);
       if (u === "http://127.0.0.1:8010/api/v1/brain") return json({ tier: "stable", database: { workers: { heartbeats: [{ worker: "board-sync", stale: false, ended: false, outcome: "ok" }] } } });
       // SMD-5137: SMD-10's neighbour holds only a lapsed claim, SMD-18's a live one, SMD-19 the brain doesn't hold, and
-      // SMD-16's read fails.
+      // SMD-12's read fails.
       if (u.startsWith("http://127.0.0.1:8010/api/v1/claims/neighbours?ticket=")) {
         const t = decodeURIComponent(u.slice(u.indexOf("=") + 1));
         const held = (state: string) => [{ key: "SMD-90", relation: "blocks", via: null, claims: [{ holder: "codex", piece: null, label: "x", state, expiresAt: "2026-12-20T00:00:00.000Z", waiting: null }] }];
-        if (t === "SMD-16") return json({}, 500);
+        if (t === "SMD-12") return json({}, 500);
         return json({ ticket: t, known: t !== "SMD-19", neighbours: t === "SMD-10" ? held("lapsed") : t === "SMD-18" ? held("live") : [], waitingRead: true });
       }
       if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=")) return json({ claims: u.includes("ticket=SMD-14&") ? [claim({ issue: "SMD-14", state: "lapsed", label: "codex@laptop michaelharris/smd-14-x" })] : u.includes("ticket=SMD-13&") ? [claim({ issue: "SMD-13", piece: "PR 2", state: "lapsed", label: "codex@laptop michaelharris/smd-13-piece" })] : [], truncated: false });
@@ -1138,17 +1154,17 @@ async function selfCheck(): Promise<number> {
     await ok(() => ["smd-12-merged", "smd-13-local", "smd-11-wip", "feature-x", "michaelharris/smd-14-x"].every((b) => sent.some((s) => s.url === lookup(b))), "each branch or worktree naming a candidate, and each claim's labelled branch, is looked up with state=all and the owner");
     await ok(() => sent.filter((s) => s.url.includes("pulls?state=open")).map((s) => s.url).join() === `${GH}?state=open&per_page=100&page=1,${GH}?state=open&per_page=100&page=2`, "the open PRs are listed with state=open, 100 a page, and a full first page brings the second");
     const nearUrls = sent.filter((s) => s.url.includes("/v1/claims/neighbours"));
-    await ok(() => nearUrls.length === 9 && nearUrls.every((s) => /^http:\/\/127\.0\.0\.1:8010\/api\/v1\/claims\/neighbours[?]ticket=SMD-1[0-46-9]$/.test(s.url) && hdr(s)["x-brain-key"] === SENTINEL), "each candidate's neighbours are asked, by the brain key in its header, and none for a ticket past which the board checks failed");
+    await ok(() => nearUrls.map((s) => s.url.slice(s.url.indexOf("=") + 1)).join() === "SMD-10,SMD-12,SMD-14,SMD-18,SMD-19" && nearUrls.every((s) => hdr(s)["x-brain-key"] === SENTINEL), "the neighbours are asked, by the brain key in its header, only for the candidates their own work leaves clear: none for a ticket a worktree, branch, PR or claim holds, or the board checks fail (review pass 1)");
     await ok(() => result.taken === "SMD-10" && verdict("SMD-10").notes?.length === 0, "a lapsed claim on a neighbour leaves the ticket taken, with no note");
     await ok(() => verdict("SMD-18").reasons.join() === "a live claim on its neighbour SMD-90 (blocks it) by codex, until 2026-12-20T00:00:00.000Z", "a live claim on a neighbour holds its ticket");
     await ok(() => verdict("SMD-19").reasons.join() === "the brain holds no row of its own for it (board-sync has not taken it in yet), so whether a ticket near it is claimed is not known", "a ticket the brain doesn't hold is held");
-    await ok(() => verdict("SMD-16").reasons.join() === "open PR 999 by MHarris-SgyMd" && verdict("SMD-16").notes?.join() === "the neighbour check did not run: claimed_neighbours answered 500", "a neighbour read that fails holds nothing and leaves a note beside the verdict");
+    await ok(() => verdict("SMD-12").reasons.join() === "a run takes one ticket, and SMD-10 comes first" && verdict("SMD-12").notes?.join() === "the neighbour check did not run: claimed_neighbours answered 500" && verdict("SMD-16").notes?.length === 0, "a neighbour read that fails holds nothing and leaves a note beside the verdict; a ticket held by its own work has none");
     const lsRemotes = commands.filter((c) => c.cmd.includes("ls-remote"));
     await ok(() => lsRemotes.length === 1 && lsRemotes[0].cmd.includes("https://github.com/MHarris-SgyMd/OB1.git") && lsRemotes[0].cwd === "/", "ls-remote reads this repo, where the App's branches are too, from outside any repository");
     const local = (verb: string) => commands.find((c) => c.cmd.includes(verb));
     await ok(() => commands.every((c) => c.cmd[0] === "git" && c.cmd.slice(1, 1 + GIT_SAFE.length).join(" ") === GIT_SAFE.join(" ")) && local("for-each-ref")?.cmd.slice(1 + GIT_SAFE.length).join(" ") === "-C /home/x/src/repo for-each-ref --format=%(objectname) %(refname:lstrip=2) refs/heads" && local("worktree")?.cmd.slice(1 + GIT_SAFE.length).join(" ") === "-C /home/x/src/repo worktree list --porcelain", "every git call starts with the safe arguments, and the main checkout's branches, named whole, and worktrees are read there");
     const text = render(result, cfg);
-    await ok(() => text.includes("      - open PR 999 by MHarris-SgyMd\n      note: the neighbour check did not run: claimed_neighbours answered 500"), "the text gives each note under the verdict's reasons");
+    await ok(() => text.includes("      - a run takes one ticket, and SMD-10 comes first\n      note: the neighbour check did not run: claimed_neighbours answered 500"), "the text gives each note under the verdict's reasons");
     await ok(() => text.includes("A run would take SMD-10.") && text.includes("  SMD-13     skip  t\n      - branch smd-13-local (no PR)") && text.includes("reads only"), "the text names the ticket a run would take, and lists each skip with its reasons");
     await ok(() => render({ tickets: 1, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [{ identifier: "SMD-1", title: "t", take: false, reasons: ["x"] }] }, cfg).endsWith("A run would take nothing: every ticket has a reason above.") && render({ tickets: 0, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [] }, cfg).endsWith("A run would take nothing."), "with nothing taken, the last line says why: every ticket has a reason, or there is none");
     const before = sent.length;

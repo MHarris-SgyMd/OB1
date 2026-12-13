@@ -302,7 +302,7 @@ const neighbourWords = (n: Neighbour): string => (n.via ? `${n.key} (${standsWor
  * `known` false holds the ticket, and so does an answer that doesn't say (`known` null, the maintainer's call of
  * 2026-12-13). A check that could not run (no route on the brain before the release carrying it, a failed read,
  * board-sync stale or stopped) holds nothing: the ticket is taken, and a note says the check did not run (the
- * maintainer's call of 2026-12-13).
+ * maintainer's call of 2026-12-13). It is asked only of a ticket the label, board and work checks leave clear.
  */
 export function neighbourReasons(identifier: string, facts: Facts): { reasons: string[]; notes: string[] } {
   const read = facts.neighbours?.(identifier) ?? { notRun: "the neighbours were not read" };
@@ -334,15 +334,17 @@ export const takenFirst = (taken: string): string => `a run takes one ticket, an
 
 /**
  * Every ticket's verdict, in the order a run considers them. A ticket that fails the label or board checks is
- * skipped for those; one that passes them is held to the work checks and the neighbour check, whose notes it carries.
+ * skipped for those; one that passes them is held to the work checks, and one those leave clear to the neighbour check,
+ * whose notes it carries (the dry run reads the neighbours of those alone, review pass 1).
  * The first that passes everything is taken, and each later one that does is skipped for that reason alone.
  */
 export function select(tickets: Ticket[], facts: Facts, rules: Rules): Verdict[] {
   let taken: string | null = null;
   return [...tickets].sort(byPriorityThenAge).map((t) => {
     const first = firstReasons(t, rules);
-    const near = first.length ? { reasons: [], notes: [] } : neighbourReasons(t.identifier, facts);
-    const reasons = first.length ? first : [...workReasons(t.identifier, facts), ...near.reasons];
+    const work = first.length ? [] : workReasons(t.identifier, facts);
+    const near = first.length || work.length ? { reasons: [], notes: [] } : neighbourReasons(t.identifier, facts);
+    const reasons = first.length ? first : [...work, ...near.reasons];
     if (reasons.length === 0 && taken !== null) reasons.push(takenFirst(taken));
     const take = reasons.length === 0;
     if (take) taken = t.identifier;

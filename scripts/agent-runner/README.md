@@ -174,7 +174,7 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
   * a neighbour's claim in a state the rule doesn't know holds it; a lapsed one never released doesn't;
   * the brain holds the ticket's own row (`known`); an answer that doesn't say holds it.
 
-  A check that can't run holds nothing: the ticket is taken, and the dry run's `note:` line says why. It can't run with no route on the brain (a release before SMD-5137), a read that fails or answers in a shape the runner doesn't read, or board-sync stale, stopped or failing on its last pass.
+  A check that can't run holds nothing: the ticket is taken, and the dry run's `note:` line and the tick's `note on <ticket>` line say why. It can't run with no route on the brain (a release before SMD-5137), a read that fails or answers in a shape the runner doesn't read, or board-sync stale, stopped, failing on its last pass or with no pass finished since it started. Only a ticket the other checks leave clear is asked.
 
   **Limits.** The links are board-sync's copy. A link made on the board since its last pass is unseen, and board-sync reads each ticket's parent but not its children, so a claimed child it never takes in is no neighbour of its parent (SMD-5218).
 
