@@ -21,7 +21,7 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
+import { childPort, createAssert, guarded, resetSchema } from "../db/test-support.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
@@ -185,10 +185,23 @@ assert(writerAgentId !== undefined, "the writer's key has its agent id, for the 
   proposalIds.push(String((await sql`SELECT record_supersession_proposal(${ids[0]}::uuid, ${ids[1]}::uuid, 'conflict_undirected', 0.7, 'a seeded reason', 0.9, 'consolidate:stub@p2', NULL) AS pid`)[0].pid));
   // SMD-3249: a second, under another pass, so a page of one has a next page to list.
   await sql`SELECT record_supersession_proposal(${ids[1]}::uuid, ${ids[2]}::uuid, 'newer_supersedes_older', 0.6, 'a second seeded reason', 0.9, 'consolidate:stub@p3', NULL)`;
+  // SMD-4446 PR 3a: two settled parts, each under a pass of its own, so the parts' listing has a page, a next page and
+  // a key to select by. Each quote is its thought's own words.
+  for (const [o, n, statement, shown, key] of [[ids[0], ids[1], "the first thought through REST", "the second thought through REST", "consolidate:stub+writer@p4d6"],
+                                               [ids[1], ids[2], "the second thought through REST", "the third thought through REST", "consolidate:other+writer@p4d6"]]) {
+    const [{ r }] = await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'a seeded part', ${key},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${o}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${n}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+    assert((r as { action?: string }).action === "recorded", `a settled part is seeded (${JSON.stringify(r)})`);
+  }
   // Judged ahead of every read, so brain_info's oldest pending age is 0 s at
   // both doors: each door rounds its own read's age, and two reads either side
   // of a half second answered 0 and 1 (SMD-3195 review pass 2, under load).
   await sql`UPDATE supersession_proposals SET judged_at = now() + interval '1 hour' WHERE status = 'pending'`;
+  // The settled parts likewise, for brain_info's Settled parts row (SMD-4446 PR 3a-3), each an hour on from its own
+  // time so their order stands. A part keeps its judgement (151's trigger refuses a judged_at that moves), so the
+  // fixture sets that trigger aside for this one statement.
+  await sql.unsafe("ALTER TABLE settled_parts DISABLE TRIGGER settled_parts_keep_judgement");
+  try { await sql`UPDATE settled_parts SET judged_at = judged_at + interval '1 hour' WHERE status = 'pending'`; } finally { await sql.unsafe("ALTER TABLE settled_parts ENABLE TRIGGER settled_parts_keep_judgement"); }
   await sql`INSERT INTO thought_work_claims (thought_id, work_type, status, worker_id, finished_at, last_error) VALUES
     (${ids[0]}::uuid, 'extract:rest@p1', 'failed', 'w', now(), 'boom'),
     (${ids[1]}::uuid, 'extract:mcp@p1', 'failed', 'w', now(), 'boom')`;
@@ -210,7 +223,7 @@ const writer = authenticate(KEYS.writer, { MCP_ACCESS_KEYS: process.env.MCP_ACCE
 assert(writer !== null, "the writer's key authenticates in process");
 const CORE_OP: Record<string, keyof typeof direct> = {
   search: "search", fetch: "fetch", search_thoughts: "searchThoughts", search_thoughts_keyword: "searchThoughtsKeyword", list_thoughts: "listThoughts",
-  list_thought_ids: "listThoughtIds", list_logged_searches: "listLoggedSearches", list_supersession_proposals: "listSupersessionProposals",
+  list_thought_ids: "listThoughtIds", list_logged_searches: "listLoggedSearches", list_supersession_proposals: "listSupersessionProposals", list_settled_parts: "listSettledParts",
   thought_stats: "thoughtStats", thought_changes: "thoughtChanges", worker_status: "workerStatus", task_status: "taskStatus",
   capture_thought: "capture", update_thought: "updateThought", delete_thought: "deleteThought",
 };
@@ -263,6 +276,16 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
   // Each case names what makes its page non-empty, so no comparison is two empty pages.
   type Case = [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown, render: (v: never) => say.Reply, filled: (v: Record<string, unknown>) => boolean];
   const has = (key: string) => (v: Record<string, unknown>) => Array.isArray(v[key]) && (v[key] as unknown[]).length > 0;
+  // The settled parts' page as the REST document names it, for the case that reads the page's keys: the names of the
+  // answer's first clause, before a part's fields, and the first name of each clause between the sentence on whose
+  // words a value carries and the refusals. Six names: the reading is test-server [38]'s, which holds the document
+  // to them. (Review pass 7: this was a cut of the answer from that sentence to its end, the refusals too, so it
+  // named nine, `after`, `made` and `list` among them.)
+  const { openApiDocument } = await import("./rest/openapi.ts");
+  const partsAnswer = String((openApiDocument() as { paths: Record<string, { get?: { responses?: Record<string, { description?: unknown }> } }> }).paths["/v1/settled-parts"]?.get?.responses?.["200"]?.description ?? "");
+  const partsNamed = (clause: string) => [...clause.matchAll(/`([A-Za-z_]+)`/g)].map((m) => m[1]);
+  const partsClause = (from: string, to: string) => { const at = partsAnswer.indexOf(from), end = partsAnswer.indexOf(to, at); return at < 0 || end < 0 ? "" : partsAnswer.slice(at, end); };
+  const PARTS_PAGE_NAMES = [...partsNamed(partsClause("A page (SMD-4446):", "each with its")), ...partsClause("never directions. ", " A cursor that is none").split("; ").flatMap((c) => partsNamed(c).slice(0, 1))];
   const cases: Case[] = [
     ["search", { query: "alpha" }, "POST", "/v1/search/compat", { query: "alpha" }, (v) => say.renderSearch(ok(v)), has("results")],
     ["fetch", { id: ids[1] }, "GET", `/v1/thoughts/${ids[1]}`, undefined, (v) => say.renderFetch(ok(v)), (v) => v.id === ids[1]],
@@ -276,6 +299,16 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     // SMD-3248: one pass's proposals by its judge key (109), the key echoed in the value beside each row's.
     ["list_supersession_proposals", { status: "all", judge_key: "consolidate:stub@p2" }, "GET", "/v1/proposals?status=all&judge_key=consolidate%3Astub%40p2", undefined, (v) => say.renderSupersessionProposals(ok(v)),
       (v) => v.judgeKey === "consolidate:stub@p2" && Array.isArray(v.proposals) && v.proposals.length > 0 && (v.proposals as { judgeKey: string }[]).every((p) => p.judgeKey === "consolidate:stub@p2")],
+    // SMD-4446 PR 3a: the settled parts' listing (163), every status, and one pass's by its judge key, the key's + encoded.
+    ["list_settled_parts", { status: "all" }, "GET", "/v1/settled-parts?status=all", undefined, (v) => say.renderSettledParts(ok(v)), has("parts")],
+    ["list_settled_parts", { judge_key: "consolidate:stub+writer@p4d6" }, "GET", "/v1/settled-parts?judge_key=consolidate%3Astub%2Bwriter%40p4d6", undefined, (v) => say.renderSettledParts(ok(v)),
+      // SMD-4446 PR 3a-2, review pass 6: the part read by `?.` (it was indexed behind a test of the page's length, inside
+      // assert's argument, where a page that held a null ended the suite), and the page's keys as this value has them:
+      // six, each named in the page's own clauses of the REST document, which test-server [38] holds to six names.
+      // Review pass 7: the page's keys are those six names and no other. The clause asked for six keys that were
+      // each named somewhere in a cut that named nine, so the core's page with its sixth key named `made` passed.
+      (v) => v.judgeKey === "consolidate:stub+writer@p4d6" && Array.isArray(v.parts) && v.parts.length === 1 && (v.parts as ({ judgeKey?: string } | null)[])[0]?.judgeKey === "consolidate:stub+writer@p4d6"
+        && PARTS_PAGE_NAMES.length === 6 && [...Object.keys(v)].sort().join() === [...PARTS_PAGE_NAMES].sort().join()],
     ["thought_stats", {}, "GET", "/v1/stats", undefined, (v) => say.renderThoughtStats(ok(v)), (v) => typeof v.total === "number" && v.total > 0],
     ["thought_changes", { limit: 10, actions: ["capture"] }, "GET", "/v1/changes?limit=10&actions=capture", undefined, (v) => say.renderThoughtChanges(ok(v)), has("changes")],
     // SMD-3339 (migration 162): a caller's statement of a thought's mentions, the fourth action, through both doors.
@@ -316,6 +349,11 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
   const providerOf = (v: unknown) => (((v as { value?: unknown })?.value ?? v) as { provider?: { status?: string; by?: string } }).provider;
   assert(providerOf(b.body)?.status === "answering" && providerOf(b.body)?.by === "call" && providerOf(m.sc)?.status === "answering" && /^Provider:\s+answering \(an embedding call answered /m.test(m.text),
     `…and the REST core's provider state answering, by a call, after the searches above, through either door (${JSON.stringify(providerOf(b.body))} | ${JSON.stringify(providerOf(m.sc))})`);
+  // The settled parts' queue (SMD-4446 PR 3a-3): the two seeded parts, both pending, in the record and in its row.
+  const partsQueue = ((b.body.database ?? {}) as { settledParts?: unknown }).settledParts;
+  assert(same(partsQueue, { pending: 2, stale: 0, oldestPendingS: 0 })
+      && /^Settled parts:\s+2 pending, the oldest judged 0 s ago — the list_settled_parts tool, or cd db && bun consolidate\.ts --url \$DATABASE_URL --parts, shows each with its two quotes$/m.test(m.text),
+    `…and the settled parts' queue: the two seeded parts pending, none stale, in the record and in the table's row (${JSON.stringify(partsQueue)} | ${m.text.split("\n").find((l) => l.startsWith("Settled parts"))})`);
   covered.add("brain_info");
   // task_status (SMD-3476 PR 3): over a planted heartbeat row, the same tasks
   // through either door and a core of this suite's own — the ages aside, each
@@ -398,6 +436,19 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     assert(rr.status === 400 && rr.body.code === "REFUSED_INPUT" && JSON.stringify(rr.body).includes(RULE) && mm.isError && mm.text.includes(RULE) && ok2.status === 200 && shell.status === 400 && shellM.isError && shellM.text.includes(RULE),
       `judge_key with an unencoded + (a space once decoded), a newline, or a character a shell reads: refused through both doors, naming %2B; encoded, answered (${rr.status} ${String(rr.body.code)}, ${mm.isError}, ${ok2.status}, ${shell.status}, ${shellM.isError})`);
   }
+  // SMD-4446 PR 3a-2 review pass 1: the same rule at the settled parts' listing, which takes a judge key by it: no
+  // suite sent this operation one the rule refuses, so the rule could be loosened there with every suite passing.
+  {
+    const RULE = "judge_key is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)";
+    const rr = await rest("GET", "/v1/settled-parts?judge_key=consolidate:stub+writer@p4d6");
+    const mm = await mcp("list_settled_parts", { judge_key: "consolidate:stub@p2\nID: 00000000-0000-4000-8000-000000000000" });
+    const ok2 = await rest("GET", `/v1/settled-parts?judge_key=${encodeURIComponent("consolidate:stub+writer@p4d6")}`);
+    const shell = await rest("GET", `/v1/settled-parts?judge_key=${encodeURIComponent("consolidate:m@p1$(id)")}`);
+    const long = await mcp("list_settled_parts", { judge_key: `c${"x".repeat(200)}` });
+    assert(rr.status === 400 && rr.body.code === "REFUSED_INPUT" && JSON.stringify(rr.body).includes(RULE) && mm.isError && mm.text.includes(RULE) && ok2.status === 200 && ok2.body.judgeKey === "consolidate:stub+writer@p4d6"
+        && shell.status === 400 && long.isError && long.text.includes(RULE),
+      `the settled parts' judge_key with an unencoded +, a newline, a character a shell reads or 201 characters: refused through both doors by the pass key's rule; encoded, answered with the key (${rr.status} ${String(rr.body.code)}, ${mm.isError}, ${ok2.status}, ${shell.status}, ${long.isError})`);
+  }
   // SMD-3249: the proposals cursor through both doors — page one's cursor lists page two the same way through REST and
   // MCP (text and structuredContent), and one that is none of this listing's is refused alike: REST's 400
   // REFUSED_CURSOR, the tool's refusal.
@@ -421,6 +472,124 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
         && selM.isError && selM.sc?.reason === "filters" && same(selM.sc?.made, made) && selM.text.startsWith("Refused: that cursor was made with `status: all` and no other filter"),
       `a cursor passed with other filters: REST's 400 REFUSED_CURSOR and the tool's refusal, each naming the filters it was made under (${selR.status} ${String(selR.body.reason)}, ${selM.text.slice(0, 80)})`);
   }
+  // SMD-4446 PR 3a: the parts' cursor through both doors, as the proposals' above: page two the same through REST and
+  // MCP, and a cursor that is none of this listing's, the proposals' own among them, or made under other filters,
+  // refused alike. REST's answer carries the quotes and their contexts, which the tool's value leaves to its text.
+  {
+    const p1 = await rest("GET", "/v1/settled-parts?status=all&limit=1");
+    const cur = String(p1.body.cursor);
+    const r2 = await rest("GET", `/v1/settled-parts?status=all&limit=1&after=${encodeURIComponent(cur)}`);
+    const m2 = await mcp("list_settled_parts", { status: "all", limit: 1, after: cur });
+    const out2 = rendered((v) => say.renderSettledParts(ok(v as never)), r2.body);
+    const first = (p1.body.parts as { statement: { text: string; inText: boolean; before: string | null; after: string | null; moreBefore: boolean; moreAfter: boolean }; older: { head: string; trust: string | null; supersededBy: string | null }; whole: unknown }[] | undefined)?.[0];
+    // The proposals' own cursor, and that it is one (review pass 4: read through String(), a page with nothing to
+    // follow sent the text "null", which is refused in the same words, and the row passed with no cursor sent).
+    const proposalsPage = (await rest("GET", "/v1/proposals?status=all&limit=1")).body.cursor;
+    const proposalsCur = String(proposalsPage);
+    const badR = await rest("GET", `/v1/settled-parts?after=${encodeURIComponent(proposalsCur)}`);
+    const badM = await mcp("list_settled_parts", { after: proposalsCur });
+    guarded(assert)(() => p1.status === 200 && typeof p1.body.cursor === "string" && typeof proposalsPage === "string" && proposalsPage !== cur && p1.body.remaining === 1 && r2.status === 200 && r2.body.cursor === null && out2.content[0].text === m2.text && same(out2.structuredContent, m2.sc)
+        && first?.statement.text === "the first thought through REST" && first.statement.inText === true && first.statement.before === "alpha: " && first.statement.after === "" && first.older.head === "alpha: the first thought through REST"
+        // Review pass 1: whether the text goes on beyond each context, and what the listing says of a side, as data.
+        && first.statement.moreBefore === false && first.statement.moreAfter === false && first.older.supersededBy === null && (first.whole as { status?: unknown; byPass?: unknown } | null)?.status === "pending" && (first.whole as { byPass?: unknown }).byPass === false
+        // Review pass 3 of PR 3a-1: a whole carries the settle's note, null for a proposal the pass did not settle.
+        && (first.whole as { note?: unknown }).note === null
+        && badR.status === 400 && badR.body.code === "REFUSED_CURSOR" && badM.isError && badM.text.startsWith("Refused: `after` is not a list_settled_parts cursor"),
+      `the parts' page two by page one's cursor, the same through REST and MCP; REST's answer gives each quote with its context and the thought's first words; the proposals' cursor refused alike (${r2.status}, ${badR.status} ${String(badR.body.code)}, ${JSON.stringify(first?.statement ?? null)}; ${JSON.stringify({ ...(first?.older ?? {}), head: undefined })}; whole ${JSON.stringify(first?.whole ?? null).slice(0, 80)})`);
+    const selR = await rest("GET", `/v1/settled-parts?limit=1&after=${encodeURIComponent(cur)}`);
+    const selM = await mcp("list_settled_parts", { limit: 1, after: cur });
+    const made = { list: "parts", status: "all", judgeKey: null };
+    assert(selR.status === 400 && selR.body.code === "REFUSED_CURSOR" && selR.body.reason === "filters" && same(selR.body.made, made)
+        && selM.isError && selM.sc?.reason === "filters" && same(selM.sc?.made, made) && selM.text.startsWith("Refused: that cursor was made with `status: all` and no other filter"),
+      `a parts cursor passed with other filters: REST's 400 REFUSED_CURSOR and the tool's refusal, each naming the filters it was made under (${selR.status} ${String(selR.body.reason)}, ${selM.text.slice(0, 80)})`);
+    // Review pass 5. The operation is a read key's: asked with one it lists, through both doors, and a capture-only
+    // key is refused. Its scope was one line of the manifest, from which every per-scope expectation in the suites
+    // is made: with that line saying "write" a read key lost the listing and every suite passed.
+    const [asReader, asReaderMcp, asHook] = await Promise.all([rest("GET", "/v1/settled-parts?status=all", undefined, KEYS.reader), mcp("list_settled_parts", { status: "all" }, KEYS.reader).catch((e: unknown) => ({ isError: true, text: `the tool call threw: ${String(e)}` }) as unknown as Awaited<ReturnType<typeof mcp>>),
+      rest("GET", "/v1/settled-parts?status=all", undefined, KEYS.hook)]);
+    guarded(assert)(() => asReader.status === 200 && Array.isArray(asReader.body.parts) && asReader.body.parts.length === 2 && asReaderMcp.isError !== true && asReaderMcp.text.startsWith("2 settled part(s), oldest judged first.")
+        && asHook.status === 403 && asHook.body.code === "FORBIDDEN",
+      `a read key lists the settled parts through REST and through the tool; a capture-only key is refused (${asReader.status} ${asHook.status} ${String(asHook.body.code)})`);
+  }
+  // SMD-4446 PR 3a-2 review pass 3: an empty or blank `after` is no cursor for this listing either. It is refused
+  // through both doors, never answered with the first page again (list_thoughts' row, above: no suite sent this
+  // listing one, and the read's `after === undefined` could have become a test of truthiness with every suite passing).
+  for (const blank of ["", "  "]) {
+    const rr = await rest("GET", `/v1/settled-parts?limit=1&after=${encodeURIComponent(blank)}`);
+    const mm = await mcp("list_settled_parts", { limit: 1, after: blank });
+    assert(rr.status === 400 && rr.body.code === "REFUSED_CURSOR" && rr.body.reason === "shape" && mm.isError && mm.text.startsWith("Refused: `after` is not a list_settled_parts cursor"),
+      `list_settled_parts after=${JSON.stringify(blank)}: refused through both doors, not the first page (${rr.status} ${String(rr.body.code)} ${String(rr.body.reason)}, ${mm.text.slice(0, 70)})`);
+  }
+  // SMD-4446 PR 3a-2 review pass 7: `after` is 512 characters at most at either listing, one input that the spec names
+  // once for both (a cursor made under a judge key of 200 characters, the longest a key can be, was 392 characters
+  // at the parts' listing and 424 at the proposals'). No row sent one longer: with the bound let go a longer text
+  // was still refused, as no cursor of the listing's, and every behaviour row passed. One of 513 characters is the
+  // schema's refusal through both doors, naming the input; one of 512 that is no cursor is the listing's own.
+  {
+    const asked: string[] = [], told: string[] = [];
+    for (const [route, tool] of [["/v1/settled-parts", "list_settled_parts"], ["/v1/proposals", "list_supersession_proposals"]]) for (const n of [513, 512]) {
+      const r = await rest("GET", `${route}?after=${"x".repeat(n)}`);
+      const m = await mcp(tool, { after: "x".repeat(n) });
+      asked.push(`${r.status} ${String(r.body.code)}, ${r.body.code === "REFUSED_INPUT" ? `naming ${String((r.body.issues as { path?: unknown }[] | undefined)?.[0]?.path)}` : String(r.body.reason)}`);
+      told.push(!m.isError ? "answered" : m.text.startsWith(`Refused: \`after\` is not a ${tool} cursor`) ? "refused as no cursor" : /\bafter\b/.test(m.text) && /\b512\b/.test(m.text) ? "refused, naming after and 512" : `another error: ${m.text.slice(0, 60)}`);
+    }
+    const SCHEMA = "400 REFUSED_INPUT, naming after", NO_CURSOR = "400 REFUSED_CURSOR, shape";
+    assert(asked.join("; ") === [SCHEMA, NO_CURSOR, SCHEMA, NO_CURSOR].join("; ") && told.join("; ") === ["refused, naming after and 512", "refused as no cursor", "refused, naming after and 512", "refused as no cursor"].join("; "),
+      `an \`after\` of 513 characters is the schema's refusal at the parts' listing and at the proposals', through both doors, and one of 512 that is no cursor is the listing's own (${asked.join("; ")}; the tools: ${told.join("; ")})`);
+  }
+  // SMD-4446 PR 3a-2 review pass 2: a page of either listing is 1 to 200 rows, one rule the spec names once. No row
+  // asked a listing for a page past it: with the bound let go, the store's own cap answered and every suite passed.
+  {
+    const asked: string[] = [];
+    for (const route of ["/v1/settled-parts", "/v1/proposals"]) for (const limit of [0, 201, 1.5, 200]) {
+      const r = await rest("GET", `${route}?limit=${limit}`);
+      asked.push(r.status === 200 ? "200" : `${r.status} ${String(r.body.code)}`);
+    }
+    // Review pass 3: the row said "through both doors" and sent the tool 201 alone, read by `isError`. Each bound goes
+    // through the tool too, and the refusal is the schema's: it names the limit, and is no fault of the listing's.
+    const told: string[] = [];
+    for (const tool of ["list_settled_parts", "list_supersession_proposals"]) for (const limit of [0, 201, 1.5, 200]) {
+      const m = await mcp(tool, { limit });
+      told.push(!m.isError ? "answered" : /limit/.test(m.text) && !/does not exist|permission denied/.test(m.text) ? "refused, naming the limit" : `another error: ${m.text.slice(0, 60)}`);
+    }
+    const REFUSED = "refused, naming the limit";
+    assert(asked.join(", ") === "400 REFUSED_INPUT, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 200, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 200"
+        && told.join(", ") === [REFUSED, REFUSED, REFUSED, "answered", REFUSED, REFUSED, REFUSED, "answered"].join(", "),
+      `a page of 0, of 201 or of 1.5 rows is the schema's refusal at the parts' listing and at the proposals', through both doors, and one of 200 is answered (${asked.join(", ")}; the tools: ${told.join(", ")})`);
+  }
+  // SMD-4446 PR 3c: fetch through both doors on a thought an accepted part stands on. REST's answer is the core's
+  // value: each part with its statement, the words that show it and the thought they are from. The tool's reply is
+  // that value marked, the same whether the tool renders it or this suite renders REST's. The part is this block's
+  // own, on the first two seeded thoughts, and is removed after, so the parts the other rows count are as seeded.
+  {
+    // Review pass 5: the part is recorded and accepted inside the try, and only an answer that says `recorded` is
+    // taken. The store answers `stands`, with that part's id, where a part of the same statement already stands on
+    // the pair: the block would have accepted that part, shown it and deleted it after, with the row printing a pass.
+    let partId: string | null = null;
+    try {
+      const [{ r }] = await sql`SELECT record_settled_part(${ids[0]}::uuid, ${ids[1]}::uuid, 'older', 'first thought', 'second thought', 'updates', 'a part for fetch', 'consolidate:third+writer@p4d6',
+          (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[0]}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[1]}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+      const recorded = r as { action?: string; id?: string };
+      if (recorded.action !== "recorded" || !recorded.id) throw new Error(`the block's own part was not recorded: ${JSON.stringify(recorded)}`);
+      partId = recorded.id;
+      const [{ d }] = await sql`SELECT review_settled_part(${partId}::uuid, 'accept', 'seeded', ${{ name: "rest-reviewer", via: "test" }}::jsonb) AS d`;
+      const fr = await rest("GET", `/v1/thoughts/${ids[0]}`), fm = await mcp("fetch", { id: ids[0] });
+      const out = rendered((v) => say.renderFetch(ok(v as never)), fr.body);
+      const settled = fr.body.settled as { id: string; group: string; word: string; statement: string; shownBy: string; otherIs: string; by: { id: string; title: string; supersededBy: string | null }; acceptedAt: string | null; editedSince: boolean; shownByInText: boolean }[] | undefined;
+      const bare = await rest("GET", `/v1/thoughts/${ids[2]}`);
+      assert((d as { ok?: boolean }).ok === true && fr.status === 200 && settled?.length === 1 && settled[0].id === partId && settled[0].statement === "first thought" && settled[0].shownBy === "second thought"
+          && settled[0].group === "done_or_settled" && settled[0].word === "updates" && settled[0].otherIs === "newer" && settled[0].by.id === ids[1] && settled[0].by.title.endsWith(" - beta: the second thought through REST")
+          && typeof settled[0].acceptedAt === "string" && settled[0].editedSince === false && settled[0].shownByInText === true && !String(fr.body.title).includes("settled")
+          && out.content[0].text === fm.text && same(out.structuredContent, fm.sc) && String((fm.sc as { title?: string } | undefined)?.title).startsWith("[settled in part: 1] ")
+          && bare.status === 200 && !("settled" in bare.body),
+        `fetch on a thought an accepted part stands on: REST's value gives the part whole, its statement, the words that show it and the thought they are from; the tool's reply is that value with its title marked, the same rendered here from REST's answer; a thought with no part carries no such field (${fr.status}; ${JSON.stringify(settled?.[0])?.slice(0, 150)}; ${String((fm.sc as { title?: string } | undefined)?.title).slice(0, 40)})`);
+    } catch (e) {
+      // Review pass 3: a throw here is this row's failure, not the suite's end (the try had a finally and no catch).
+      assert(false, `fetch on a thought an accepted part stands on ran to its end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
+    } finally {
+      if (partId !== null) await sql`DELETE FROM settled_parts WHERE id = ${partId}::uuid`;
+    }
+  }
   // A limit is a whole number of thoughts, 1 to 1000: 0, -1, 1.5 and 1001 are the schema's refusal, not an empty page (review pass 1).
   // A `days` past a thousand years is the schema's refusal (review pass 2: a larger one put `since` past timestamptz's
   // range, a 500); below the schema, the store keeps such a cast error from reading as the cursor's (test-store-sql [4b]).
@@ -433,7 +602,7 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     const r = await rest("GET", `/v1/thoughts?limit=${bad}`);
     assert(r.status === 400 && r.body.code === "REFUSED_INPUT", `list_thoughts limit=${bad}: REST's 400 REFUSED_INPUT (${r.status} ${String(r.body.code)})`);
   }
-  const reads = ["search", "fetch", "search_thoughts", "search_thoughts_keyword", "list_thoughts", "list_thought_ids", "list_logged_searches", "list_supersession_proposals", "thought_stats", "thought_changes", "worker_status", "task_status", "brain_info"];
+  const reads = ["search", "fetch", "search_thoughts", "search_thoughts_keyword", "list_thoughts", "list_thought_ids", "list_logged_searches", "list_supersession_proposals", "list_settled_parts", "thought_stats", "thought_changes", "worker_status", "task_status", "brain_info"];
   assert(reads.every((t) => covered.has(t)), "every read operation but the job pair is compared here; the job pair is [4]");
 }
 
@@ -907,7 +1076,14 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
 {
   const missing = "00000000-0000-4000-8000-000000000000";
   const filter = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${i}`, "v"]));
+  const NUL = String.fromCharCode(0);
   const cases: [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown][] = [
+    // SMD-2534: text jsonb cannot hold in an edit's metadata_patch, deep in a value or as a key, refused as capture's
+    // metadata is, naming the top-level key when it has a metadata key's shape — none where that key is itself the text,
+    // or is any other raw input — where it was jsonb's 500.
+    ["update_thought", { id: ids[2], metadata_patch: { note: { deep: [`a${NUL}b`] } } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { note: { deep: [`a${NUL}b`] } } }],
+    ["update_thought", { id: ids[2], metadata_patch: { [`k${NUL}`]: 1 } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { [`k${NUL}`]: 1 } }],
+    ["update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } }],
     ["fetch", { id: missing }, "GET", `/v1/thoughts/${missing}`, undefined],
     ["thought_changes", { since: "not-a-time" }, "GET", "/v1/changes?since=not-a-time", undefined],
     ["list_thought_ids", { after: "not-a-uuid" }, "GET", "/v1/thought-ids?after=not-a-uuid", undefined],
@@ -994,6 +1170,37 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
     assert(out.content[0].text === m.text && same(out.structuredContent, m.sc) && out.isError === m.isError,
       `…and render.ts makes of it the MCP reply (${out.content[0].text === m.text ? "same text" : `REST→ ${out.content[0].text.slice(0, 80)} | MCP ${m.text.slice(0, 80)}`}; first difference: ${firstDiff(out.structuredContent, m.sc)})`);
   }
+
+  // SMD-2534: what was a 500 quoting the caller's text — an if_unchanged_since that is no time with its zone, which
+  // reached the ::timestamptz cast, and a NUL in a capture's or an edit's content, which reached the write after the
+  // model calls — is the schema's 400 REFUSED_INPUT naming the field, and over MCP the tool's refusal; neither door
+  // says the text back.
+  const shapes: [why: string, tool: string, args: Record<string, unknown>, method: string, path: string, body: Record<string, unknown>, field: string][] = [
+    ["an if_unchanged_since that is no time", "update_thought", { id: ids[2], metadata_patch: { a: 1 }, if_unchanged_since: "not-a-time-smd2534" }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "not-a-time-smd2534" }, "if_unchanged_since"],
+    ["an if_unchanged_since that is a date alone", "update_thought", { id: ids[2], metadata_patch: { a: 1 }, if_unchanged_since: "2026-01-01" }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "2026-01-01" }, "if_unchanged_since"],
+    ["an if_unchanged_since whose day is none", "update_thought", { id: ids[2], content: "smd2534 never written", if_unchanged_since: "2026-02-30T00:00:00Z" }, "PATCH", `/v1/thoughts/${ids[2]}`, { content: "smd2534 never written", if_unchanged_since: "2026-02-30T00:00:00Z" }, "if_unchanged_since"],
+    ["a NUL in a capture's content", "capture_thought", { content: `smd2534 never written${NUL}` }, "POST", "/v1/thoughts", { content: `smd2534 never written${NUL}` }, "content"],
+    ["a NUL in an edit's content", "update_thought", { id: ids[2], content: `smd2534 never written${NUL}` }, "PATCH", `/v1/thoughts/${ids[2]}`, { content: `smd2534 never written${NUL}` }, "content"],
+  ];
+  for (const [why, tool, args, method, path, body, field] of shapes) {
+    const r = await rest(method, path, body);
+    const m = await mcp(tool, args);
+    const issues = (r.body.issues ?? []) as { path: string; message: string }[];
+    const said = JSON.stringify(r.body) + m.text;
+    assert(r.status === 400 && r.body.code === "REFUSED_INPUT" && issues.some((i) => i.path === field) && m.isError && !/FAILED|invalid input syntax|invalid byte sequence|timestamp|0x00/.test(said) && !said.includes("not-a-time-smd2534") && !said.includes(NUL),
+      `${tool}, ${why}: REST's 400 REFUSED_INPUT naming ${field}, MCP's refusal, neither the store's words nor the text back (${r.status} ${String(r.body.code)} ${JSON.stringify(issues).slice(0, 120)} | ${m.text.slice(0, 80)})`);
+  }
+  // A patch key without a metadata key's shape is the caller's raw input: named in neither door's facts nor said back.
+  const unshapedR = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  const unshapedM = await mcp("update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  assert(unshapedR.status === 400 && unshapedR.body.code === "REFUSED_METADATA_SHAPE" && unshapedR.body.problem === "bad_text" && !("key" in unshapedR.body) && unshapedM.sc !== undefined && !("key" in unshapedM.sc)
+      && !(JSON.stringify(unshapedR.body) + unshapedM.text).includes("Not A Key"),
+    `a NUL under a patch key of no metadata key's shape: 400 bad_text, the key in neither door's facts nor text (${JSON.stringify(unshapedR.body)} | ${unshapedM.text.slice(0, 80)})`);
+  const [written] = await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE 'smd2534 never written%'`;
+  assert(written.n === 0, `…and nothing was written (${written.n})`);
+  // A time with its zone past what the cast reads (+16:00) is read by its instant, never the cast's 500: here a stale one.
+  const far = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "2020-01-01T12:00:00+16:00" });
+  assert(far.status === 409 && far.body.code === "REFUSED_STALE_READ", `an if_unchanged_since at +16:00 is read as its instant: stale, 409 (${far.status} ${String(far.body.code)})`);
 }
 
 console.log("\n[6] test-auth's cases against REST: a read key cannot write, a capture key cannot read, a wrong or revoked key is a 401");
@@ -2865,6 +3072,68 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
   }
 }
 
+console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET /v1/claims/neighbours and MCP's claimed_neighbours give one value for one ticket — [17c]'s measured case, the claimed ticket through the Done one; a lapsed claim said as lapsed, a released one not listed; the ticket read upper-cased; none an empty list; a read key reads it, a capture-only key does not; no ticket refused 400; a ticket that is no key refused over both doors; the server's reading of a key equal to 115's ob1_work_claim_issue on this database, input for input");
+{
+  const PN = "Neighbours rest [17d]";
+  const ticket = async (issue: string, st: string, links: [string, string][] = []) => {
+    const content = `${issue} — [17d] ${issue}`;
+    const [{ id }] = await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: st, status_type: st, project: PN })}::text)::jsonb) RETURNING id`;
+    await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+    if (links.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
+  };
+  // A relates to B, Done; C, claimed, relates to B; D blocks A, its claim lapsed; E relates to A, its claim released;
+  // F has no link (the empty answer).
+  await ticket("SMD-99691", "backlog", [["relates_to", "SMD-99692"]]);
+  await ticket("SMD-99692", "completed");
+  await ticket("SMD-99693", "started", [["relates_to", "SMD-99692"]]);
+  await ticket("SMD-99694", "started", [["blocks", "SMD-99691"]]);
+  await ticket("SMD-99695", "started", [["relates_to", "SMD-99691"]]);
+  await ticket("SMD-99696", "backlog");
+  const claimOn = (t: string) => rest("POST", "/v1/claims", { ticket: t, label: "test-rest-sql [17d]", lease_seconds: 3600 });
+  const idOf = (c: Answer) => String((c.body as { claim?: { id: string } }).claim?.id);
+  const tokenOf = (c: Answer) => (c.body as { token?: string }).token;
+  const made: Answer[] = [];
+  const claimed = async (t: string) => { const c = await claimOn(t); made.push(c); return c; };
+  try {
+    const live = await claimed("SMD-99693");
+    const lapsing = await claimed("SMD-99694");
+    const gone = await claimed("SMD-99695");
+    const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17d] released" });
+    await sql`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${idOf(lapsing)}::uuid`;
+    const [r, m] = [await rest("GET", "/v1/claims/neighbours?ticket=smd-99691"), await mcp("claimed_neighbours", { ticket: "smd-99691" })];
+    type Near = { key: string; relation: string; via: { key: string; relation: string } | null; claims: { holder: string; state: string }[] };
+    const ns = (r.body.neighbours ?? []) as Near[];
+    const said = ns.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}[${n.claims.map((c) => `${c.holder} ${c.state}`).join(",")}]`).join(" ");
+    assert(live.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.ticket === "SMD-99691" && r.body.waitingRead === true
+        && said === "SMD-99694:blocks[writer lapsed] SMD-99693:relates_to@SMD-99692:relates_to[writer live]" && !JSON.stringify(r.body).includes("wc_")
+        && !m.isError && same(m.sc, r.body),
+      `REST and MCP give one value: the ticket read upper-cased, the lapsed blocker one link away first, the claimed ticket through the Done one after it, the released claim not listed, no token (${said})`);
+    const out = rendered((v) => say.renderClaimedNeighbours(ok(v)), r.body);
+    assert(out.content[0].text === m.text && m.text.startsWith("SMD-99691 has 2 claimed neighbours, the nearest first:\n- SMD-99694, which blocks this ticket: a lapsed claim by \"writer\", never released\n- SMD-99693, which relates to SMD-99692 (settled), which relates to this ticket: claimed by \"writer\" until ")
+        && m.text.endsWith("\nCheck each before starting: a lapsed claim, never released, may be work paused elsewhere."),
+      `the MCP text is the REST answer rendered, each neighbour as the agenda says it (${m.text.split("\n")[0]})`);
+    const [none, reader, hook] = [await rest("GET", "/v1/claims/neighbours?ticket=SMD-99696"), await rest("GET", "/v1/claims/neighbours?ticket=SMD-99691", undefined, KEYS.reader), await rest("GET", "/v1/claims/neighbours?ticket=SMD-99691", undefined, KEYS.hook)];
+    const missing = await rest("GET", "/v1/claims/neighbours");
+    assert(none.status === 200 && same(none.body.neighbours, []) && reader.status === 200 && same(reader.body.neighbours, r.body.neighbours) && hook.status === 403 && missing.status === 400,
+      `a ticket with no claimed neighbour answers an empty list; a read key reads the same; a capture-only key is refused; no ticket is refused 400 (${none.status} ${reader.status} ${hook.status} ${missing.status})`);
+    // Review pass 1: a ticket that is no key is refused over both doors, never answered "none"; and the server's own
+    // reading of a key is migration 115's (ob1_work_claim_issue), input for input, on this database.
+    const [badRest, badMcp] = [await rest("GET", `/v1/claims/neighbours?ticket=${encodeURIComponent("SMD-99691 PR 1")}`), await mcp("claimed_neighbours", { ticket: "SMD-99691 PR 1" })];
+    const { claimTicketKey } = await import("./core/neighbours.ts");
+    const inputs = ["SMD-3379", " smd-3379 ", "smd-3379\u200B", "SMD\u00AD-3379", "\tSMD-3379\n", "\u017Fmd-3379", "SMD-03379", "S-1", "SMD-3379 PR 1", "SMD 3379", "", "   ", `SMD-${"9".repeat(11)}`, "AB12345678901234Z-1", "ABCDEFGHIJKLMNOP-1", "smd-3379\uFEFF\u2060", `${" ".repeat(196)}SMD-3379`.slice(0, 201), `${" ".repeat(192)}SMD-3379`, "SMD-3379\u200E", "\u200FSMD-3379", "SMD-33\u200C79", "SMD-33\u200D79", "SMD-3379\u2028", "\u2029SMD-3379", "SMD-3379\u0085", "\u009FSMD-3379", "SMD-3379\u00A0", "\u3000SMD-3379", "\u202FSMD-3379\u205F", "\uFF33MD-3379", "\u0131md-3379", "\u{1F600}SMD-3379", "S\u0301MD-3379", "SMD-3379\u180E", "\u1680SMD-3379", "SMD-3379\u000B", "SMD-3379\u000C"];
+    const mismatches: string[] = [];
+    for (const x of inputs) {
+      let db: string | null;
+      try { db = String((await sql`SELECT ob1_work_claim_issue(${x}::text) AS k`)[0].k); } catch { db = null; }
+      if (db !== claimTicketKey(x)) mismatches.push(`${JSON.stringify(x)}: database ${db}, server ${claimTicketKey(x)}`);
+    }
+    assert(badRest.status === 400 && badRest.body.code === "REFUSED_CLAIM_INPUT" && badRest.body.problem === "ticket" && badMcp.isError && /^Refused: not a ticket key: "SMD-99691 PR 1"/.test(badMcp.text) && mismatches.length === 0,
+      `a ticket that is no key is refused 400 REFUSED_CLAIM_INPUT over REST and said over MCP; the server reads a key as 115's ob1_work_claim_issue does, for each of ${inputs.length} inputs (${badRest.status} ${badRest.body.code} | ${mismatches.join("; ") || "no mismatch"})`);
+  } finally {
+    for (const c of made) if (c.status === 200) await rest("POST", `/v1/claims/${idOf(c)}/release`, { token: tokenOf(c), reason: "test-rest-sql [17d] done" });
+  }
+}
+
 console.log("\n[18] Judged relations through both doors (SMD-2726; SMD-3306 PR 7a-2b): a thought's standing judged relations from both sides, strongest first — related, evolves, duplicate and distinct, each word as it reads from its side, the confidence, a relation edited since judged marked stale, the other thought superseded — paged by its cursor and filtered by word; a work thread's edge and a closed relation never shown; the labels on search_thoughts, search_thoughts_keyword, list_thoughts and fetch (none on search), the first five on a page and the rest counted, twenty on a fetch; no title in MCP's value; null when they cannot be read; each refusal by its rule");
 {
   const caseIds: string[] = [];
@@ -4135,7 +4404,10 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     assert(marked.rest.every((r) => days(on(r, STALE)?.unreviewed) === 75 && (on(r, STALE)?.unreviewed as { findingId?: string }).findingId === found.id && days(on(r, MIRROR)?.unreviewed) === "none"
         && days(r?.priority?.find((p) => p.self)?.unreviewed) === 70),
       `every read's REST answer marks the stale ticket stated 75 days ago (the newer statement's, not the 90), with its finding; board-sync's ticket not, a pending disagreement on it no mark; the note's own 70 (${marked.rest.map((r) => `${days(on(r, STALE)?.unreviewed)}/${days(on(r, MIRROR)?.unreviewed)}/${days(r?.priority?.find((p) => p.self)?.unreviewed)}`).join(" ")})`);
-    assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
+    // The mirrored ticket's own segment, to its semicolon or its line's end. The pattern ran on past the line (SMD-4446
+    // PR 3c-1, the second merge of main): on the search page it reached the next result's Priority line, and whether
+    // that one says "unreviewed" before a semicolon follows which thought ranks second among the equal matches.
+    assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;\\n]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))
         && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed; and 1 more] `))

@@ -33,17 +33,26 @@ export type RelationsHit = { relations: RelationShown[]; relationsMore: number }
 /** The `relations` read: the thought, how many relations stand under the word asked for, the page, and the cursor past it (null at the end). */
 export type RelationsResult = { id: string; relation: RelationWord | null; total: number; relations: RelationShown[]; cursor: string | null };
 
+/** A trust as one of the brain's words, or none: a word this server does not know is not given. Read by otherThought alone, which both labels build from (review pass 4: it was exported for a reader that never was). */
 const trustWord = (t: string | null): Trust | null => ((TRUST as readonly string[]).includes(t ?? "") ? t as Trust : null);
+/**
+ * Another thought as a label shows it: its id, its title where `words` (its text, or the head of it) are given, its
+ * trust as one of the brain's words, its time and the thought superseding it. The relations label's `other` and the
+ * settled label's `by` (core/settled.ts) are both made here: one shape, so the two cannot drift (SMD-4446 PR 3c-1's
+ * review pass 3: the settled label kept its own copy of the type and of this).
+ */
+export function otherThought(o: { id: string; created_at: string | null; trust: string | null }, supersededBy: string | undefined, words: string): RelatedThought & { title: string };
+export function otherThought(o: { id: string; created_at: string | null; trust: string | null }, supersededBy: string | undefined, words?: string): RelatedThought;
+export function otherThought(o: { id: string; created_at: string | null; trust: string | null }, supersededBy: string | undefined, words?: string): RelatedThought {
+  return { id: o.id, ...(words === undefined ? {} : { title: thoughtTitle(words, o.created_at) }), trust: trustWord(o.trust), created_at: o.created_at, supersededBy: supersededBy ?? null };
+}
 
 /** The pages as the reads show them: each other thought's trust and the thought superseding it (one read for all), and its title when `titles`. */
 async function shown(store: Pick<ThoughtStore, "supersededAmong">, pages: readonly RelationsOf[], titles: boolean): Promise<RelationShown[][]> {
   const superseded = await store.supersededAmong([...new Set(pages.flatMap((p) => p.edges.map((e) => e.other.id)))]);
   return pages.map((p) => p.edges.map((e: RelationEdge) => ({
     id: e.id, relation: e.relation, otherIs: e.otherIs,
-    other: {
-      id: e.other.id, ...(titles ? { title: thoughtTitle(e.other.content, e.other.created_at) } : {}), trust: trustWord(e.other.trust),
-      created_at: e.other.created_at, supersededBy: superseded[e.other.id] ?? null,
-    },
+    other: otherThought(e.other, superseded[e.other.id], titles ? e.other.content : undefined),
     confidence: e.confidence, judgedAt: e.judgedAt, stale: e.stale,
   })));
 }
