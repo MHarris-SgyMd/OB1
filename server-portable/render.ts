@@ -1798,12 +1798,18 @@ export const partsHint = (msg: string): string => {
  * whose queue the listing reads — fails naming that form (`p_lineage` was
  * PostgREST's word for it, before SMD-3152); the driver's message is the same
  * either way, so one hint names both files (cold read, first and fourth review
- * passes).
+ * passes). SMD-4632: the listing runs as the caller, so a role without the
+ * server group's SELECT on supersession_proposals (SMD-2680) is denied the
+ * table on a brain that holds every migration — that denial names the group,
+ * as reviewHint's does, and the migrations' hint is kept for a message that
+ * names the function or relation missing.
  */
 export const proposalsHint = (msg: string): string =>
-  /list_supersession_proposals|supersession_proposals|p_lineage/.test(msg)
-    ? " — the migrations through 110 are not applied (029, db/migrations/029_supersession_proposals.sql, creates the queue; 110, db/migrations/110_listing_pages.sql, its current listing)"
-    : "";
+  /permission denied for (table|relation) supersession_proposals/.test(msg)
+    ? " — this server's database role may not read the proposal queue: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on supersession_proposals since SMD-2680"
+    : /list_supersession_proposals|supersession_proposals|p_lineage/.test(msg) && /does not exist|could not find/i.test(msg)
+      ? " — the migrations through 110 are not applied (029, db/migrations/029_supersession_proposals.sql, creates the queue; 110, db/migrations/110_listing_pages.sql, its current listing)"
+      : "";
 
 export function renderThoughtStats(o: Outcome<ThoughtStats>): Reply {
   return render(o, ({ total, oldest, newest, types, topics, people, aggregated }) => {
