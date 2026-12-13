@@ -345,7 +345,7 @@ export const UNSHOWN = /[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u061c\u200e\u200f\
 /**
  * Untrusted text on one line: every LINE_BREAK a space, cleanForDisplay's
  * controls and UNSHOWN's dropped, whitespace collapsed (SMD-2510's rule; `\s`
- * matches none of NEL, FS, GS and RS). render.ts's snipText cuts it for a
+ * matches none of NEL, FS, GS and RS). snipText, below, cuts it for a
  * reply, and parseJudgement for the row it stores (SMD-2536).
  */
 export function oneLine(text: string): string {
@@ -368,6 +368,23 @@ export function cutByCodePoint(t: string, max: number): string {
     n++;
   }
   return t;
+}
+
+/**
+ * Untrusted text — a thought's, a citation's, a judge's reason — on one line
+ * of a reply: oneLine's cleaner, whitespace collapsed, cut with an ellipsis
+ * past `max` characters, counted by code point. One spelling for every place
+ * a reply quotes a thought. Every break fenceText splits on is a space here,
+ * NEL and FS/GS/RS among them (`\s` matches none of the four), and what
+ * fenceText drops from a line is dropped (SMD-2510). It lived in render.ts,
+ * which the core does not import: here since SMD-4446 PR 3c-2's review pass
+ * 5, so plan_context's kept statement is cut by the line's own function
+ * (core/plan.ts) and not by a copy of it. render.ts exports it as before.
+ */
+export function snipText(text: string, max: number): string {
+  const t = oneLine(text);
+  const cut = cutByCodePoint(t, max);
+  return cut === t ? t : cut + "…";
 }
 
 /** Where parseJudgement cuts the judge's reason, in code points. */
