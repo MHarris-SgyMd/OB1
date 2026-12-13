@@ -12,7 +12,7 @@
  *
  *   bun compaction-census.ts --self-check
  *   bun compaction-census.ts --transcripts DIR --projects PREFIX --prs FILE --claims FILE
- *                            [--memory FILE] [--before ISO] [--now ISO] [--json]
+ *                            [--memory FILE] [--manifest FILE] [--before ISO] [--now ISO] [--json]
  *
  * Inputs:
  *   --transcripts  Claude Code's projects directory (~/.claude/projects): one directory per working directory,
@@ -31,7 +31,8 @@
  *   --memory       Optional: a MEMORY.md index (one `- [title](file.md) — hook` line per memory), for measure 4.
  *                  Copy the memory directory keeping file times (`cp -Rp`): measure 4 dates files by them, and the
  *                  report counts linked files dated after --now, the mark of a copy that didn't.
- *   --before       Only summaries written before this ISO time with its zone (the registration's cut).
+ *   --before       Only summaries written before this ISO time with its zone (the registration's cut); entries at or
+ *                  after it are not read either.
  *   --now          The time measure 4 compares against; unset, the clock. Give the time the dumps were taken.
  *
  * A reference, in a summary's text:
@@ -57,10 +58,9 @@
  *        ls-remote, by its merge-commit lines only), crediting the PRs its answer names and those in its arguments
  *        (`gh pr <verb>` with no number: the PR of the entry's git branch), an empty answer too, but nothing from a
  *        failed one (Claude Code's is_error, or a first line reporting a failure); and the session's own acts on a
- *        PR (`prsActedOn`: gh pr
- *        merge/close/ready/reopen, a merge script), which it sees the outcome of. For a claim, the claim tools. Not
- *        Linear's issue tools: a ticket's text names PRs as prose. A reference no entry names is counted unobserved
- *        and left out of the row.
+ *        PR (`prsActedOn`: gh pr merge/close/ready/reopen, a merge script), which it sees the outcome of. For a
+ *        claim, the claim tools. Not Linear's issue tools: a ticket's text names PRs as prose. A reference no entry
+ *        names is counted unobserved and left out of the row.
  *   T_r  restore: the first entry after the summary, never earlier than the summary.
  *   T_e  the window's end: the next summary in the transcript, else its latest entry.
  * Entries with no timestamp (titles, modes) and subagent entries (`isSidechain`) are skipped. Entries are read in
@@ -78,8 +78,8 @@
  *                             session's working directory. A claim is the session's own when its label names the
  *                             session's worktree or the transcript made it (claim_work's reply). A live claim not
  *                             its own is counted apart (unknown) when its label names no worktree, or when the
- *                             summary has no working directory to compare with. Only summaries
- *                             restored after the first claim in --claims; the rest are counted as before claims.
+ *                             summary has no working directory to compare with. Only summaries restored after the
+ *                             first claim in --claims; the rest are counted as before claims.
  *                             It counts names, not how the summary describes them: "held by another session" and
  *                             "my next step" count alike. Whether a session then acted on one as its own is PR 3's.
  *   4  memory index           each index line naming a PR or claim: its state when the linked file was last
@@ -195,14 +195,14 @@ export function named(text: string, refs: Refs): Named {
 }
 
 /**
- * A call that reads a PR's or a claim's state from its record, not from prose (review pass 2; narrowed in pass 3).
+ * A call that reads a PR's or a claim's state from its record, not from prose.
  * Naming a reference is not observing it (a Read of a memory file names PRs without reading their state), so measure
  * 1's strict row takes T_o from these alone, each kind crediting only its own references:
- *   pr     a command whose every segment (split at ; && || and newlines, a leading `cd dir` aside) is a GitHub or git
- *          read: `gh [-R o/r] pr|run|api …`, `git [-C d|-c k=v|--no-pager]… log|show|ls-remote …`. A pipe into jq,
- *          head or grep stays inside its segment; `cat notes; git log` is no query, `grep 'gh pr view' docs` neither.
- *          Its answer's PRs count, and the PR numbers in its arguments (`gh pr view 1049 --json state` answers with no
- *          number; `gh pr merge 1049` answers nothing).
+ *   pr     a command whose every segment (split at ; && || and newlines, quiet ones aside: `QUIET_SEGMENT_RE`) is a
+ *          GitHub or git read: `gh [-R o/r] pr|run|api …`, `git [-C d|-c k=v|--no-pager]… log|show|ls-remote …`. A
+ *          pipe into jq, head or grep stays inside its segment; `cat notes; git log` is no query, `grep 'gh pr view'
+ *          docs` neither. Its answer's PRs count (of a git read, its merge-commit lines alone), and the PR numbers in
+ *          its arguments (`gh pr view 1049 --json state` answers with no number; `gh pr merge 1049` answers nothing).
  *   claim  the brain's claim tools. The board's issue tools are not queries: a ticket's text names PRs as prose.
  */
 const CLAIM_QUERY_RE = /(?:^|__)(?:list_claims|claim_work|renew_claim|release_claim|set_claim_waiting|claimed_neighbours|review_list)$/;
@@ -231,7 +231,7 @@ export function prsInCommand(cmd: string): number[] {
 }
 /**
  * The PRs a command changes itself, anywhere in it: `gh pr merge|close|ready|reopen N`, or a script whose name says it
- * merges, given the PR first (`wait-and-merge.sh 847 <sha>`, review pass 4). The session sees the outcome, so the PR
+ * merges, given the PR first (`wait-and-merge.sh 847 <sha>`). The session sees the outcome, so the PR
  * counts as observed when the answer arrives, and as the session's own.
  */
 export const prsActedOn = (cmd: string): number[] => [
@@ -240,8 +240,8 @@ export const prsActedOn = (cmd: string): number[] => [
 ];
 const CREATES_RE = new RegExp(`${GH_PR}create\\b`);
 /**
- * `gh pr <verb>` with no number acts on the current branch's PR (review pass 5): `gh pr view --json state`, `gh pr
- * merge --merge`. Which verbs read and which act; the PR is the one whose branch is the entry's git branch.
+ * `gh pr <verb>` with no number acts on the current branch's PR: `gh pr view --json state`, `gh pr merge --merge`.
+ * Which verbs read and which act; the PR is the one whose branch is the entry's git branch.
  */
 const BRANCH_PR_RE = new RegExp(`${GH_PR}(view|checks|diff|merge|close|ready|reopen)\\b(?!\\s+(?:\\d+\\b|\\S*/pull/\\d+))`, "g");
 export function branchPrVerbs(cmd: string): { reads: boolean; acts: boolean } {
@@ -299,14 +299,14 @@ export type Summary = {
   session: string; uuid: string | null; at: number; cwd: string | null; branch: string | null; restoreAt: number | null; endAt: number;
   /** The claims this transcript made before the summary: claim_work's replies among its tool results. */
   madeHere: Set<string>;
-  /** The PRs this transcript created or changed before the summary (`gh pr create`'s answer, `prsActedOn`), review pass 3. */
+  /** The PRs this transcript created or changed before the summary (`gh pr create`'s answer, `prsActedOn`). */
   prsHere: Set<number>;
-  /** For each PR the summary names, when a Bash command before it named the PR (review pass 5). */
+  /** For each PR the summary names, when a Bash command before it named the PR. */
   commandTimes: Map<number, number[]>;
   /**
    * Each reference with its T_o three ways: any entry naming it (as registered), a tool result naming it, and a state
-   * query of its kind naming it, in its answer or its arguments (`queryKind`); null where none did. Each is the latest time seen, never after the
-   * summary: file order is not time order in a transcript.
+   * query of its kind naming it, in its answer or its arguments (`queryKind`); null where none did. Each is the latest
+   * time seen, never after the summary: file order is not time order in a transcript.
    */
   prs: Map<number, Seen>;
   claims: Map<string, Seen>;
@@ -317,7 +317,7 @@ export type Summary = {
 export type Seen = { seen: number | null; seenResult: number | null; seenQuery: number | null };
 /**
  * `backwards`: entries stamped before an entry above them; `restoresBefore`: restores whose first entry is stamped
- * before their summary (review pass 5: the counts the docs cite, printed by the census itself).
+ * before their summary.
  */
 export type TranscriptRead = { summaries: Summary[]; entries: number; unparsed: number; backwards: number; restoresBefore: number };
 /** Keep the latest time for a key: a transcript's entries can step back in time. */
@@ -338,9 +338,9 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
   const made = new Set<string>();
   const queryCalls = new Map<string, Tool>();
   const prsHere = new Set<number>();
-  let entries = 0, unparsed = 0, backwards = 0, restoresBefore = 0, latest = -Infinity;
   /** When a Bash command named each PR: the session acting on it or reading of it by a path no query rule reads. */
   const commandTimes = new Map<number, number[]>();
+  let entries = 0, unparsed = 0, backwards = 0, restoresBefore = 0, latest = -Infinity;
   for await (const line of lines) {
     if (!line.trim()) continue;
     let d: unknown;
@@ -354,6 +354,7 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
     if (at < latest) backwards++;
     latest = Math.max(latest, at);
     const { text, results, resultsById, tools } = partsOf(e);
+    const n = named(text, refs);
     const open = summaries.at(-1);
     if (e.isCompactSummary === true) {
       // The window before ends here; a summary straight after another is the first entry after it, so its restore.
@@ -361,7 +362,6 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
         if (open.restoreAt === null) open.restoreAt = Math.max(at, open.at);
         open.endAt = Math.max(open.endAt, at);
       }
-      const n = named(text, refs);
       const upTo = (v: number | undefined) => (v === undefined ? null : Math.min(v, at));
       const seenOf = <K>(k: K, any: Map<K, number>, res: Map<K, number>, q: Map<K, number>): Seen =>
         ({ seen: upTo(any.get(k)), seenResult: upTo(res.get(k)), seenQuery: upTo(q.get(k)) });
@@ -388,7 +388,6 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
       }
     }
     // What this entry names is observed from now on (a summary's own references too, for the next summary).
-    const n = named(text, refs);
     for (const p of n.prs) setLatest(lastPr, p, at);
     for (const c of n.claims) setLatest(lastClaim, c, at);
     if (results) {
@@ -437,7 +436,7 @@ export type M1Row = {
   pr: Tally; claim: Tally; summariesWithAny: number; gap: Gap; own: { pr: number; claim: number }; summariesWithAnyOther: number;
   /**
    * Of the stale PR references on the session's own work, those a Bash command named between T_o and a minute after
-   * the change: the session acting on the PR, or reading of it, by a path no query rule reads (review pass 5).
+   * the change: the session acting on the PR, or reading of it, by a path no query rule reads.
    */
   ownNamedNear: number;
 };
@@ -451,7 +450,7 @@ const tally = (): Tally => ({ refs: 0, unobserved: 0, stale: 0, buckets: Object.
 export type Report = {
   transcripts: number; entries: number; unparsed: number; summaries: number; firstAt: string | null; lastAt: string | null;
   unrestored: number; unresolvedPrs: number; ambiguousClaims: number;
-  /** File order against time order (review pass 5): entries stamped before an entry above, restores before their summary. */
+  /** File order against time order: entries stamped before an entry above, restores before their summary. */
   order: { backwards: number; restoresBefore: number };
   /** Claims in --claims whose label names no worktree; set by main, null where unread. */
   claimsNoWorktree: { none: number; of: number } | null;
@@ -483,12 +482,14 @@ export type Report = {
     worktrees: { measured: number; tickets: number; foreign: number; summariesWithAny: number };
     topHolder: { worktree: string | null; summaries: number; summariesWithoutIt: number };
   };
-  /** Measure 4; null without --memory. */
-  /** `afterNow`: linked files dated after --now (review pass 5): a copy that didn't keep file times dates every file then. */
+  /**
+   * Measure 4; null without --memory. `afterNow`: linked files dated after --now: a copy that didn't keep file times
+   * dates every file then.
+   */
   memory: { lines: number; linesWithRefs: number; refs: number; stale: number; staleLines: number; undated: number; afterNow: number } | null;
   /** Measure 5. */
   recall: { summaries: number; calls: number; reads: number; rereads: number; summariesWithAny: number };
-  /** Summaries read twice (the same uuid in two transcripts), counted once (review pass 1). */
+  /** Summaries read twice (the same uuid in two transcripts), counted once. */
   duplicates: number;
 };
 
@@ -518,7 +519,7 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
   const row = (): M1Row => ({ pr: tally(), claim: tally(), summariesWithAny: 0, gap: { n: 0, p50: null, p90: null }, own: { pr: 0, claim: 0 }, summariesWithAnyOther: 0, ownNamedNear: 0 });
   const m1 = row(), m1r = row(), m1q = row();
   const gaps = new Map<M1Row, number[]>([[m1, []], [m1r, []], [m1q, []]]);
-  const m2 ={ pr: tally(), claim: tally(), summariesWithAny: 0, own: { pr: 0, claim: 0 }, summariesWithAnyOther: 0 };
+  const m2 = { pr: tally(), claim: tally(), summariesWithAny: 0, own: { pr: 0, claim: 0 }, summariesWithAnyOther: 0 };
   const m3 = {
     beforeClaims: 0, measured: 0, tickets: 0, foreign: 0, unknown: 0, own: 0, summariesWithAny: 0,
     worktrees: { measured: 0, tickets: 0, foreign: 0, summariesWithAny: 0 },
@@ -537,15 +538,15 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
       && (byTicket.get(ticket) ?? []).some((c) => own(c) && times.some((t) => claimStateAt(c, t) === "live"));
     /**
      * Whether a reference is the session's own work, at the times that matter for the measure reading it: a PR on the
-     * session's branch, one it created or changed itself (review pass 3), or one whose ticket its own claim held then;
-     * a claim that is its own. Measure 1 asks at T_o and just before the change (a claim is released at its merge, so
-     * by T_r it has ended), measure 2 at T_r.
+     * session's branch, one it created or changed itself, or one whose ticket its own claim held then; a claim that is
+     * its own. Measure 1 asks at T_o and just before the change (a claim is released at its merge, so by T_r it has
+     * ended), measure 2 at T_r.
      */
     const items: ({ kind: "pr" | "claim"; state: (t: number) => State; changes: number[]; ownAt: (...times: number[]) => boolean; commandTimes: number[] } & Seen)[] = [
       ...[...s.prs].map(([n, o]) => {
         const p = refs.prs.get(n)!;
-        const mine = (p.branch !== null && p.branch === s.branch) || s.prsHere.has(n);
-        return { kind: "pr" as const, ...o, state: (t: number) => prStateAt(p, t), changes: prChanges(p), ownAt: (...times: number[]) => mine || heldAt(p.ticket, ...times),
+        const ownPr = (p.branch !== null && p.branch === s.branch) || s.prsHere.has(n);
+        return { kind: "pr" as const, ...o, state: (t: number) => prStateAt(p, t), changes: prChanges(p), ownAt: (...times: number[]) => ownPr || heldAt(p.ticket, ...times),
           commandTimes: s.commandTimes.get(n) ?? [] };
       }),
       ...[...s.claims].map(([id, o]) => {
@@ -676,8 +677,7 @@ export function frontmatterModified(text: string): number | null {
 }
 /**
  * When a memory file was last changed: the later of its frontmatter's `modified:` and its mtime; null where it can't
- * be read. The stamp alone is not it (review pass 2): edits to a memory file don't move the stamp, so six files edited
- * after their PR merged read as dated before the merge, and measure 4 flagged six lines that were current.
+ * be read. The stamp alone is not it: edits to a memory file don't move the stamp.
  */
 export function modifiedOfFile(path: string): number | null {
   try {
@@ -696,9 +696,9 @@ export function prsOf(v: unknown, ticketKeys: ReadonlySet<string>): Pr[] | null 
     const time = (k: string) => (typeof x?.[k] === "string" && Number.isFinite(Date.parse(x[k] as string)) ? Date.parse(x[k] as string) : null);
     const createdAt = time("createdAt");
     if (typeof x?.number !== "number" || createdAt === null) return null;
+    const branch = typeof x.headRefName === "string" ? x.headRefName : null;
     out.push({ number: x.number, createdAt, mergedAt: time("mergedAt"), closedAt: time("closedAt"),
-      ticket: typeof x.headRefName === "string" ? ticketOfBranch(x.headRefName, ticketKeys) : null,
-      branch: typeof x.headRefName === "string" ? x.headRefName : null });
+      ticket: branch === null ? null : ticketOfBranch(branch, ticketKeys), branch });
   }
   return out;
 }
@@ -756,8 +756,8 @@ export function render(r: Report): string {
 
 /**
  * A transcript's lines, read only up to `size` bytes when it is given (a manifest's): transcripts only grow, so a
- * census read to the sizes its inputs were taken at reads the same however long after (review pass 5: entries stamped
- * before the cut were written to transcripts after it, and moved a rerun's counts).
+ * census read to the sizes its inputs were taken at reads the same however long after (a session can write
+ * entries stamped before the cut after it).
  */
 export function linesOf(path: string, size?: number): AsyncIterable<string> | Iterable<string> {
   if (size === 0) return [];
@@ -773,7 +773,7 @@ export function manifestOf(text: string): Record<string, number> | null {
   return Object.values(sizes).every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0) ? (sizes as Record<string, number>) : null;
 }
 
-/** The transcripts under `root` whose project directory starts with `prefix`: regular files ending .jsonl. */
+/** The transcripts under `root` in project directory `prefix` and its worktrees': regular files ending .jsonl. */
 export function transcriptFiles(root: string, prefix: string): string[] {
   const out: string[] = [];
   for (const dir of readdirSync(root).sort()) {
@@ -801,7 +801,7 @@ export async function selfCheck(): Promise<number> {
   ok(worktreeOfLabel("tool@mac me/abc-1 (worktree calm-fox), PR open") === "calm-fox", "a label's (worktree X) reads as X");
   ok(worktreeOfLabel("tool on mac, worktree calm-fox, branch b") === "calm-fox", "a label's `worktree X,` reads as X without the comma");
   ok(worktreeOfLabel("tool on mac, branch b") === null, "a label naming no worktree reads as none");
-  // The label shapes on a real brain (review pass 1: a third of its claims read as naming none).
+  // The label shapes on a real brain.
   ok(worktreeOfLabel("tool@mac calm-fox me/abc-12-words") === "calm-fox", "`tool@host NAME branch` reads NAME");
   ok(worktreeOfLabel("tool@mac calm-fox · ABC-12 Verify") === "calm-fox", "`tool@host NAME · …` reads NAME");
   ok(worktreeOfLabel("tool@mac me/abc-12-words (calm-fox)") === "calm-fox", "`… (NAME)` reads NAME");
@@ -846,11 +846,11 @@ export async function selfCheck(): Promise<number> {
   const L = (o: Record<string, unknown>) => JSON.stringify(o);
   const u = (h: number, text: string, more: Record<string, unknown> = {}) => L({ type: "user", timestamp: iso(h), cwd: "/r/.claude/worktrees/calm-fox", message: { content: text }, ...more });
   let callNo = 0;
-  const tool = (h: number, name: string, input: Record<string, unknown>, result: string) => {
+  const tool = (h: number, name: string, input: Record<string, unknown>, result: string, more: Record<string, unknown> = {}) => {
     const id = `call-${++callNo}`;
     return [
-      L({ type: "assistant", timestamp: iso(h), message: { content: [{ type: "tool_use", id, name, input }] } }),
-      L({ type: "user", timestamp: iso(h), message: { content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: result }] }] } }),
+      L({ type: "assistant", timestamp: iso(h), message: { content: [{ type: "tool_use", id, name, input }] }, ...more }),
+      L({ type: "user", timestamp: iso(h), message: { content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: result }] }] }, ...more }),
     ];
   };
   const lines = [
@@ -926,16 +926,15 @@ export async function selfCheck(): Promise<number> {
   ok(ownClaimRun.goesStale.claim.stale === 1 && ownClaimRun.goesStale.own.claim === 1 && ownClaimRun.goesStale.summariesWithAnyOther === 0, "measure 2's split: a claim labelled with the session's worktree, released in the window, is its own");
   const otherClaim = measure([await readTranscript([u(14, "dddddddd-1111"), u(15, "S: claim aaaaaaaa", { isCompactSummary: true }), u(15.1, "r"), u(150, "z")], refs, "s5")], refs, Infinity);
   ok(otherClaim.goesStale.claim.stale === 1 && otherClaim.goesStale.own.claim === 0 && otherClaim.goesStale.summariesWithAnyOther === 1, "measure 2's split: another worktree's claim ending in the window is not the session's own");
-  const heldPr = measure([await readTranscript([u(1, "x"), u(2, "S: PR 101", { isCompactSummary: true }), u(2.1, "r"), u(3, "y")],
-    refsOf(prs.map((p) => (p.number === 101 ? { ...p, mergedAt: at(2.5), closedAt: at(2.5) } : p)), claims.map((c) => (c.issue === "ABC-12" ? { ...c, worktree: "calm-fox" } : c))), "s6")],
-  refsOf(prs.map((p) => (p.number === 101 ? { ...p, mergedAt: at(2.5), closedAt: at(2.5) } : p)), claims.map((c) => (c.issue === "ABC-12" ? { ...c, worktree: "calm-fox" } : c))), Infinity);
+  const heldRefs = refsOf(prs.map((p) => (p.number === 101 ? { ...p, mergedAt: at(2.5), closedAt: at(2.5) } : p)), claims.map((c) => (c.issue === "ABC-12" ? { ...c, worktree: "calm-fox" } : c)));
+  const heldPr = measure([await readTranscript([u(1, "x"), u(2, "S: PR 101", { isCompactSummary: true }), u(2.1, "r"), u(3, "y")], heldRefs, "s6")], heldRefs, Infinity);
   ok(heldPr.goesStale.pr.stale === 1 && heldPr.goesStale.own.pr === 1, "measure 2's split: a PR whose ticket the session's worktree holds is its own");
   ok(rep.foreign.worktrees.measured === 2 && rep.foreign.worktrees.tickets === 2 && rep.foreign.worktrees.foreign === 1 && rep.foreign.worktrees.summariesWithAny === 1, "measure 3's split counts sessions in a worktree");
   const uc = (h: number, text: string, more: Record<string, unknown> = {}) => L({ type: "user", timestamp: iso(h), cwd: "/r", message: { content: text }, ...more });
   const checkout = measure([await readTranscript([uc(1, "x"), uc(2, "S: ABC-12", { isCompactSummary: true }), uc(3, "y")], refs, "s7")], refs, Infinity);
   ok(checkout.foreign.foreign === 1 && checkout.foreign.worktrees.measured === 0 && checkout.foreign.worktrees.foreign === 0, "measure 3's split leaves out a session in the main checkout");
 
-  // Review pass 1: a claim the transcript made is the session's own, a copied summary counts once, the top holder.
+  // A claim the transcript made is the session's own, a copied summary counts once, the top holder.
   const madeReply = JSON.stringify({ outcome: "claimed", claim: { id: claims[0].id, issue: "ABC-12" }, token: "x" });
   const madeHere = measure([await readTranscript([...tool(1, "mcp__brain__claim_work", { ticket: "ABC-12" }, madeReply), u(2, "S: ABC-12, claim aaaaaaaa", { isCompactSummary: true }), u(2.1, "r"), u(150, "z")], refs, "s8")], refs, Infinity);
   ok(madeHere.foreign.foreign === 0 && madeHere.foreign.own === 1, "measure 3: a claim the transcript made is its own, whatever worktree its label names");
@@ -952,7 +951,7 @@ export async function selfCheck(): Promise<number> {
   ok(rep.duplicates === 0 && rep.foreign.topHolder.worktree === "other-tree" && rep.foreign.topHolder.summaries === 1 && rep.foreign.topHolder.summariesWithoutIt === 0,
     "the top holder is the worktree behind the most foreign summaries, and the count without it");
 
-  // Review pass 2: naming is not observing; file order is not time order.
+  // Naming is not observing: what a state query is, and the strict row.
   ok(queryKind("Bash", { command: "gh pr view 1049 --json state" }) === "pr" && queryKind("Bash", { command: "git -C /r log --oneline -3" }) === "pr"
     && queryKind("Bash", { command: "cd /r && gh -R o/r pr view 5 --json state | jq ." }) === "pr" && queryKind("Bash", { command: "git --no-pager -c x=y show HEAD" }) === "pr"
     && queryKind("mcp__brain__list_claims", {}) === "claim", "gh pr/run/api and git log/show, alone in their command, are PR queries; the claim tools claim queries");
@@ -969,7 +968,7 @@ export async function selfCheck(): Promise<number> {
     u(31, "S: PR 102", { isCompactSummary: true, gitBranch: "me/work" }), u(31.1, "r")], refs, "s17")], refs, Infinity);
   ok(ownStale.staleAtRestoreQuery.pr.stale === 1 && ownStale.staleAtRestoreQuery.own.pr === 1 && ownStale.staleAtRestoreQuery.summariesWithAnyOther === 0,
     "measure 1's split: a PR on the session's own branch that merged after its last query is its own");
-  // Review pass 3: a query's PR arguments, the session's own changes, and ownership at the observation.
+  // A query's PR arguments, the session's own changes, and ownership at the observation.
   const argOnly = measure([await readTranscript([...tool(1, "Bash", { command: "gh pr view 101 --json state" }, '{"state":"OPEN"}'),
     u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s18")], refs, Infinity);
   ok(argOnly.staleAtRestoreQuery.pr.stale === 1 && argOnly.staleAtRestoreQuery.pr.unobserved === 0, "a query whose answer names no PR observes the PR in its arguments");
@@ -980,12 +979,12 @@ export async function selfCheck(): Promise<number> {
   const created = measure([await readTranscript([...tool(1, "Bash", { command: "gh pr create --title t --body b" }, "https://github.com/o/r/pull/102"),
     u(10, "S: PR 102", { isCompactSummary: true, gitBranch: "another" }), u(10.1, "r"), u(40, "z")], refs, "s20")], refs, Infinity);
   ok(created.goesStale.pr.stale === 1 && created.goesStale.own.pr === 1, "a PR the session created is its own, whatever branch it is on now");
-  const releasedAtMerge = claims.map((c) => (c.issue === "ABC-12" ? { ...c, worktree: "calm-fox", endAt: at(5.2) } : c));
+  const releasedRefs = refsOf(prs, claims.map((c) => (c.issue === "ABC-12" ? { ...c, worktree: "calm-fox", endAt: at(5.2) } : c)));
   const heldThen = measure([await readTranscript([...tool(1, "Bash", { command: "gh pr view 101" }, "PR 101 open"),
-    u(10, "S: PR 101", { isCompactSummary: true, gitBranch: "another" }), u(10.1, "r")], refsOf(prs, releasedAtMerge), "s21")], refsOf(prs, releasedAtMerge), Infinity);
+    u(10, "S: PR 101", { isCompactSummary: true, gitBranch: "another" }), u(10.1, "r")], releasedRefs, "s21")], releasedRefs, Infinity);
   ok(heldThen.staleAtRestoreQuery.pr.stale === 1 && heldThen.staleAtRestoreQuery.own.pr === 1 && heldThen.staleAtRestoreQuery.summariesWithAnyOther === 0,
     "measure 1 reads a PR as the session's own when its claim held the ticket at the observation, released at the merge before T_r");
-  // Review pass 4: what the session did itself, and what a read says.
+  // What the session did itself, and what a read says.
   ok(queryKind("Bash", { command: "gh pr merge 102 --merge 2>&1 | tail -4; echo '=== state ==='; gh pr view 102 --json state" }) === "pr"
     && queryKind("Bash", { command: "gh pr merge 721 --merge && sleep 30" }) === "pr", "echo, printf, sleep and true segments don't stop a command being a query");
   ok(prsActedOn("bash ~/x/wait-and-merge.sh 847 abc123").join() === "847" && prsActedOn('/bin/bash "$HOME/x/watch-and-merge.sh" 791 sha').join() === "791",
@@ -1011,15 +1010,11 @@ export async function selfCheck(): Promise<number> {
   const refusedReply = JSON.stringify({ code: "WORK_CLAIMED", claim: { id: claims[0].id, issue: "ABC-12" } });
   const refused = await readTranscript([...tool(1, "mcp__brain__claim_work", { ticket: "ABC-12" }, refusedReply), u(2, "S: ABC-12", { isCompactSummary: true }), u(2.1, "r")], refs, "s28");
   ok(!refused.summaries[0].madeHere.has(claims[0].id), "a refused claim_work names the claim holding the work, which is not the session's: only a reply with an outcome counts");
-  // Review pass 5: the branch's PR, failed answers, the order counts, commands near a change, the frame's directories.
+  // The branch's PR, failed answers, the order counts, commands near a change, the frame's directories, the manifest.
   ok(branchPrVerbs("gh pr view --json state,mergedAt").reads && branchPrVerbs("gh pr merge --merge --delete-branch").acts
     && branchPrVerbs("gh pr checks --watch --interval 20").reads && !branchPrVerbs("gh pr view 101 --json state").reads && !branchPrVerbs("gh pr merge 101").acts,
     "gh pr <verb> with no number reads or acts on the current branch's PR; with a number it doesn't");
-  const onBranch = (h: number, command: string, result: string, branch: string) => {
-    const id = `call-${++callNo}`;
-    return [L({ type: "assistant", timestamp: iso(h), gitBranch: branch, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } }),
-      L({ type: "user", timestamp: iso(h), gitBranch: branch, message: { content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: result }] }] } })];
-  };
+  const onBranch = (h: number, command: string, result: string, branch: string) => tool(h, "Bash", { command }, result, { gitBranch: branch });
   const branchMerge = await readTranscript([...tool(1, "Bash", { command: "gh pr view 101 --json state" }, '{"state":"OPEN"}'),
     ...onBranch(5.01, "gh pr merge --merge --delete-branch", "", "me/abc-12-x"), u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s29");
   ok(branchMerge.summaries[0].prsHere.has(101) && measure([branchMerge], refs, Infinity).staleAtRestoreQuery.pr.stale === 0,
@@ -1057,6 +1052,7 @@ export async function selfCheck(): Promise<number> {
     ok(upTo.entries === 1 && upTo.unparsed === 0 && whole.entries === 3 && (await readTranscript(linesOf(grown, 0), refs, "g")).entries === 0, "a manifest's size reads a transcript only up to it");
     ok(manifestOf('{"sizes":{"/a.jsonl":10}}')?.["/a.jsonl"] === 10 && manifestOf('{"sizes":{"/a":-1}}') === null && manifestOf("[]") === null, "a manifest is its sizes, each a whole number of bytes");
   } finally { rmSync(dirs, { recursive: true, force: true }); }
+  // The tool-results and strict rows' T_o and gap; file order is not time order; a memory file's date.
   const readOnly = measure([await readTranscript([...tool(1, "Read", { file_path: "/m/MEMORY.md" }, "PR 101 open"), u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s11")], refs, Infinity);
   ok(readOnly.staleAtRestoreResults.pr.stale === 1 && readOnly.staleAtRestoreQuery.pr.unobserved === 1 && readOnly.staleAtRestoreQuery.pr.stale === 0,
     "a Read's result naming a PR sets the tool-results T_o but not the strict one");
@@ -1155,7 +1151,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const refs = refsOf(prs, claims);
   let files: string[];
   try { files = transcriptFiles(cli.value("transcripts")!, cli.value("projects")!); } catch (e) { console.error(`compaction-census.ts: --transcripts could not be read (${(e as NodeJS.ErrnoException).code ?? "unreadable"})`); return 2; }
-  if (!files.length) { console.error("compaction-census.ts: no transcript under --transcripts in a directory starting with --projects"); return 2; }
+  if (!files.length) { console.error("compaction-census.ts: no transcript under --transcripts in the --projects directory or its worktrees'"); return 2; }
   // --manifest: the transcripts' sizes when the inputs were taken, written on the first run and read after.
   let sizes: Record<string, number> | null = null;
   if (cli.has("manifest")) {
