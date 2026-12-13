@@ -54,6 +54,20 @@ export type Claim = { id: string; issue: string; piece: string | null; holder: s
 /** One ticket's claims, or why they could not be read. */
 export type ClaimsRead = { claims: Claim[]; truncated: boolean } | { unreadable: string };
 
+/** An unreleased claim on a ticket near the one asked, as `claimed_neighbours` answers it (server-portable/core/neighbours.ts), the fields read here. */
+export type NeighbourClaim = { holder: string; piece: string | null; state: string; expiresAt: string };
+/**
+ * A ticket near the one asked that holds an unreleased claim: its key, how it stands to the ticket (or, at two links,
+ * to `via`, the settled ticket between), and its claims.
+ */
+export type Neighbour = { key: string; relation: string; via: { key: string; relation: string } | null; claims: NeighbourClaim[] };
+/**
+ * One ticket's claimed neighbours as the stable brain answers them (SMD-5137), or why the check could not run. `known`
+ * is whether the brain holds the ticket's own row; null when the answer doesn't say (a server between SMD-5137's
+ * PR 1 and PR 2), which the rule reads as not known.
+ */
+export type NeighboursRead = { known: boolean | null; neighbours: Neighbour[] } | { notRun: string };
+
 /**
  * The pull requests whose head is one branch: whether any is open, and of those into DEFAULT_BRANCH, whether any
  * merged and the head commits of the merged and closed ones. Null when there is none. `ended` gives when each merged
@@ -89,13 +103,22 @@ export type Facts = {
   claims: (identifier: string) => ClaimsRead;
   /** The PRs whose head is `branch`: null when there is none, undefined when they weren't looked up. */
   prsOfBranch: (branch: string) => BranchPrs | null | undefined;
+  /**
+   * Each candidate's claimed neighbours (SMD-5137), by identifier: the dry run reads them; absent where nothing read
+   * them (the publish's re-check), and then the neighbour check says it did not run.
+   */
+  neighbours?: (identifier: string) => NeighboursRead;
 };
 
 /** What the rule needs besides the facts: the two labels' ids, from Linear, and the maintainer's Linear user id, from the runner's config. */
 export type Rules = { readyLabelId: string; handedBackLabelId: string; maintainerId: string };
 
-/** One ticket's verdict: taken, or skipped with every reason found. */
-export type Verdict = { identifier: string; title: string; take: boolean; reasons: string[] };
+/**
+ * One ticket's verdict: taken, or skipped with every reason found. `notes` are what a check that could not run says
+ * beside a verdict it didn't decide (SMD-5137: the neighbour check, which takes the ticket and says so); absent on a
+ * verdict made before the notes were.
+ */
+export type Verdict = { identifier: string; title: string; take: boolean; reasons: string[]; notes?: string[] };
 
 /** A blocker in one of these states no longer blocks. */
 export const SETTLED_STATE_TYPES = ["completed", "canceled", "duplicate"];
@@ -261,6 +284,42 @@ export function workReasons(identifier: string, facts: Facts): string[] {
   return out;
 }
 
+/** How one ticket stands to `of`, in words: `blocked_by` as "blocked by SMD-9"; a relation the rule doesn't know, as it came. */
+function standsWords(relation: string, of: string): string {
+  const words: Record<string, string> = { parent: "parent of", child: "child of", blocks: "blocks", blocked_by: "blocked by", relates_to: "related to", duplicate: "a duplicate of", original: "the original of" };
+  return `${words[relation] ?? relation} ${of}`;
+}
+
+/** Where a neighbour stands: its key, and how it stands to the ticket, or at two links to the settled ticket between. */
+const neighbourWords = (n: Neighbour): string => (n.via ? `${n.key} (${standsWords(n.relation, n.via.key)}, which is settled and ${standsWords(n.via.relation, "it")})` : `${n.key} (${standsWords(n.relation, "it")})`);
+
+/**
+ * The neighbour check (SMD-5137; docs/agent-runner.md, "Choosing a ticket"): no ticket near this one, one link away or
+ * two through a settled ticket, holds a live claim, as the stable brain's `claimed_neighbours` reads its synced links.
+ * A live claim on a neighbour, a piece's or the whole ticket's, holds the ticket: code next door may be changing. A
+ * lapsed one never released doesn't; the brief names it (PR 3b). A claim in a state the rule doesn't know holds it.
+ * The brain must hold the ticket's own row (`known`): an empty list about a ticket it never took in says nothing, so
+ * `known` false holds the ticket, and so does an answer that doesn't say (`known` null, the maintainer's call of
+ * 2026-12-13). A check that could not run (no route on the brain before the release carrying it, a failed read,
+ * board-sync stale or stopped) holds nothing: the ticket is taken, and a note says the check did not run (the
+ * maintainer's call of 2026-12-13).
+ */
+export function neighbourReasons(identifier: string, facts: Facts): { reasons: string[]; notes: string[] } {
+  const read = facts.neighbours?.(identifier) ?? { notRun: "the neighbours were not read" };
+  if ("notRun" in read) return { reasons: [], notes: [`the neighbour check did not run: ${read.notRun}`] };
+  const reasons: string[] = [];
+  if (read.known === null) reasons.push("the brain's neighbour answer doesn't say whether it holds the ticket (a server between SMD-5137's PR 1 and PR 2), so an empty list can't be read as none");
+  else if (!read.known) reasons.push("the brain holds no row of its own for it (board-sync has not taken it in yet), so whether a ticket near it is claimed is not known");
+  for (const n of read.neighbours) {
+    for (const c of n.claims) {
+      const whose = `${c.piece ? `on its piece "${c.piece}" ` : ""}by ${c.holder}`;
+      if (c.state === "live") reasons.push(`a live claim on its neighbour ${neighbourWords(n)} ${whose}, until ${c.expiresAt}`);
+      else if (c.state !== "lapsed") reasons.push(`a claim on its neighbour ${neighbourWords(n)} ${whose} in a state the rule doesn't know (${c.state})`);
+    }
+  }
+  return { reasons, notes: [] };
+}
+
 /** Urgent first and none last, then the oldest first. */
 export function byPriorityThenAge(a: Ticket, b: Ticket): number {
   const rank = (p: number) => (p >= 1 && p <= 4 ? p : 5);
@@ -275,17 +334,18 @@ export const takenFirst = (taken: string): string => `a run takes one ticket, an
 
 /**
  * Every ticket's verdict, in the order a run considers them. A ticket that fails the label or board checks is
- * skipped for those; one that passes them is held to the work checks. The first that passes everything is taken,
- * and each later one that does is skipped for that reason alone.
+ * skipped for those; one that passes them is held to the work checks and the neighbour check, whose notes it carries.
+ * The first that passes everything is taken, and each later one that does is skipped for that reason alone.
  */
 export function select(tickets: Ticket[], facts: Facts, rules: Rules): Verdict[] {
   let taken: string | null = null;
   return [...tickets].sort(byPriorityThenAge).map((t) => {
     const first = firstReasons(t, rules);
-    const reasons = first.length ? first : workReasons(t.identifier, facts);
+    const near = first.length ? { reasons: [], notes: [] } : neighbourReasons(t.identifier, facts);
+    const reasons = first.length ? first : [...workReasons(t.identifier, facts), ...near.reasons];
     if (reasons.length === 0 && taken !== null) reasons.push(takenFirst(taken));
     const take = reasons.length === 0;
     if (take) taken = t.identifier;
-    return { identifier: t.identifier, title: t.title, take, reasons };
+    return { identifier: t.identifier, title: t.title, take, reasons, notes: near.notes };
   });
 }

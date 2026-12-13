@@ -13,7 +13,7 @@
 
 import { strict, type Gql } from "../../db/linear-api.ts";
 import type { Limits } from "./gates.ts";
-import { CLAIMS_LIMIT, DEFAULT_BRANCH, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type OpenPr, type Ticket, type Worktree } from "./select.ts";
+import { CLAIMS_LIMIT, DEFAULT_BRANCH, TICKET_ID, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type Neighbour, type NeighboursRead, type OpenPr, type Ticket, type Worktree } from "./select.ts";
 
 /** Runs a command and answers its exit code and output: dry-run.ts's spawner, or a stub in the self-check. */
 export type Runner = (cmd: string[], opts?: { cwd?: string }) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -366,6 +366,108 @@ export async function readClaims(fetchImpl: Fetch, cfg: Config, key: string | nu
     const body = await jsonOf(res);
     const read = typeof body === "object" ? (body as { claims?: Claim[]; truncated?: boolean } | null) : null;
     out.set(ticket, read && Array.isArray(read.claims) && typeof read.truncated === "boolean" ? { claims: read.claims, truncated: read.truncated } : { unreadable: body === NOT_JSON ? "list_claims answered a body that isn't JSON" : "list_claims answered in a shape the dry run doesn't know" });
+  }
+  return out;
+}
+
+/**
+ * Whether the stable brain's board-sync is current, from `/v1/brain`'s worker heartbeats (server-portable/brain-info.ts
+ * WorkerHeartbeat): null when it is, else why not. Current is a board-sync row neither stale (older than three of its
+ * intervals) nor ended, whose last pass didn't fail. The neighbour check reads links board-sync copied, so links it
+ * stopped copying say nothing of the board now (SMD-5137 PR 3a, the maintainer's call of 2026-12-13).
+ */
+export function boardSyncStale(brain: unknown): string | null {
+  const workers = (brain as { database?: { workers?: { heartbeats?: unknown } } } | null)?.database?.workers;
+  const beats = workers?.heartbeats;
+  if (!Array.isArray(beats)) return "the brain's answer carries no worker heartbeats, so board-sync's state can't be read";
+  const sync = beats.filter((b) => b !== null && typeof b === "object" && (b as { worker?: unknown }).worker === "board-sync") as { stale?: unknown; ended?: unknown; outcome?: unknown }[];
+  if (sync.length === 0) return "the brain has no board-sync heartbeat: board-sync isn't running there";
+  const b = sync[0];
+  if (b.stale !== false) return "board-sync's heartbeat is stale, so the links it copied may be old";
+  if (b.ended !== false) return "board-sync has stopped, so the links it copied may be old";
+  if (b.outcome === "failed") return "board-sync's last pass failed, so the links it copied may be old";
+  return null;
+}
+
+/** A relation as `claimed_neighbours` words one: lower-case letters and underscores, as the server's set is. */
+const RELATION = /^[a-z_]{1,20}$/;
+
+/** One neighbour of `claimed_neighbours`' answer, or null when it isn't the shape the rule reads. */
+function neighbourOf(v: unknown): Neighbour | null {
+  if (v === null || typeof v !== "object") return null;
+  const n = v as { key?: unknown; relation?: unknown; via?: unknown; claims?: unknown };
+  if (typeof n.key !== "string" || !TICKET_ID.test(n.key) || typeof n.relation !== "string" || !RELATION.test(n.relation) || !Array.isArray(n.claims)) return null;
+  let via: Neighbour["via"] = null;
+  if (n.via !== null) {
+    const w = n.via as { key?: unknown; relation?: unknown } | undefined;
+    if (!w || typeof w !== "object" || typeof w.key !== "string" || !TICKET_ID.test(w.key) || typeof w.relation !== "string" || !RELATION.test(w.relation)) return null;
+    via = { key: w.key, relation: w.relation };
+  }
+  const claims: Neighbour["claims"] = [];
+  for (const c of n.claims as unknown[]) {
+    const o = c as { holder?: unknown; piece?: unknown; state?: unknown; expiresAt?: unknown } | null;
+    if (!o || typeof o !== "object" || typeof o.holder !== "string" || (o.piece !== null && typeof o.piece !== "string") || typeof o.state !== "string" || typeof o.expiresAt !== "string") return null;
+    claims.push({ holder: o.holder, piece: o.piece as string | null, state: o.state, expiresAt: o.expiresAt });
+  }
+  return { key: n.key, relation: n.relation, via, claims };
+}
+
+/**
+ * Each candidate's claimed neighbours from the stable brain's `claimed_neighbours` (`GET /v1/claims/neighbours`,
+ * SMD-5137), or why the check could not run, for every ticket at once or for one: no REST URL or key, a brain that
+ * doesn't say it is stable, board-sync not current (boardSyncStale), no route (a release before SMD-5137 PR 1), or a
+ * read that failed or came back in a shape the rule doesn't read. A check that could not run holds no ticket
+ * (select.ts neighbourReasons). The key goes in the `x-brain-key` header, never the URL, and no request follows a
+ * redirect.
+ */
+export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string | null, tickets: string[]): Promise<Map<string, NeighboursRead>> {
+  const out = new Map<string, NeighboursRead>();
+  const all = (why: string): Map<string, NeighboursRead> => {
+    for (const t of tickets) out.set(t, { notRun: why });
+    return out;
+  };
+  if (!tickets.length) return out;
+  if (!cfg.restUrl) return all("the config names no REST URL for the stable brain");
+  if (!key) return all("there is no brain key in the runner's directory (SMD-4089)");
+  const base = cfg.restUrl.replace(/\/+$/, "");
+  const init = (): RequestInit => ({ ...SAFE_REQUEST, headers: { "x-brain-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIME_LIMITS.request) });
+  // A request that throws (a timeout, a connection refused) is a check that could not run, never the selection's
+  // failure: the claims read before this one already answered.
+  const failed = (e: unknown): string => `the request failed (${(e as Error).name === "TimeoutError" ? `no answer in ${TIME_LIMITS.request / 1000} s` : (e as Error).name})`;
+  let brainBody: unknown;
+  try {
+    const brain = await fetchImpl(`${base}/v1/brain`, init());
+    if (!brain.ok) return all(`${base}/v1/brain answered ${brain.status}`);
+    brainBody = await jsonOf(brain);
+  } catch (e) {
+    return all(`${base}/v1/brain: ${failed(e)}`);
+  }
+  if (brainBody === NOT_JSON || brainBody === null || typeof brainBody !== "object") return all(`${base}/v1/brain answered ${brainBody === NOT_JSON ? "a body that isn't JSON" : "JSON that isn't an object"}`);
+  const tier = (brainBody as { tier?: string | null }).tier ?? null;
+  if (tier !== "stable") return all(`the brain at ${base} says its tier is ${tier ?? "unset"}, not stable`);
+  const stale = boardSyncStale(brainBody);
+  if (stale) return all(stale);
+  for (const ticket of tickets) {
+    let body: unknown;
+    try {
+      const res = await fetchImpl(`${base}/v1/claims/neighbours?ticket=${encodeURIComponent(ticket)}`, init());
+      if (res.status === 404) return all(`${base} has no claimed_neighbours route (a release before SMD-5137)`);
+      if (!res.ok) {
+        out.set(ticket, { notRun: `claimed_neighbours answered ${res.status}` });
+        continue;
+      }
+      body = await jsonOf(res);
+    } catch (e) {
+      out.set(ticket, { notRun: `claimed_neighbours: ${failed(e)}` });
+      continue;
+    }
+    const o = body !== NOT_JSON && body !== null && typeof body === "object" ? (body as { known?: unknown; neighbours?: unknown }) : null;
+    const neighbours = o && Array.isArray(o.neighbours) ? o.neighbours.map(neighbourOf) : null;
+    if (!o || !neighbours || neighbours.some((n) => n === null) || (o.known !== undefined && typeof o.known !== "boolean")) {
+      out.set(ticket, { notRun: body === NOT_JSON ? "claimed_neighbours answered a body that isn't JSON" : "claimed_neighbours answered in a shape the runner doesn't read" });
+      continue;
+    }
+    out.set(ticket, { known: typeof o.known === "boolean" ? o.known : null, neighbours: neighbours as Neighbour[] });
   }
   return out;
 }
