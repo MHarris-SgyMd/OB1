@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import { START_FLAGS } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
-import { FATES, GITHUB_FAILS, NOT_READ, besideOf, changesAfter, githubFacts, main, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
+import { FATES, GITHUB_FAILS, NOT_READ, OLD_RECORD_MAX_MIN, besideOf, changesAfter, githubFacts, main, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
 import { SESSION_UNENDED, clonePath, recordFile, runDir, runsDir, startRecord, suitesCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
 const HEAD = "a".repeat(40);
@@ -157,7 +157,8 @@ export async function selfCheck(): Promise<number> {
     await section("where a run with no PR stopped: from the record's own fields, never a note", () => {
       const why = (more: Partial<RunRecord>): string | null => reportOf(rec({ outcome: "work-failure", ...more }), NOTHING, null).why;
       ok(why({ gate: { pass: false, failed: ["no refused file type", "commit grammar"], ciCheckFiles: [] } }) === "the gate failed: no refused file type, commit grammar", "a failed gate: its failed checks by name");
-      ok(why({ gate: null, bound: "files" }) === "over a bound (files)", "a branch over a bound: the bound's key");
+      ok(why({ gate: null, bound: "file" }) === "over a bound: file", "a branch over a bound: the bound's key");
+      ok(reportOf(rec({ outcome: "passed" }), NOTHING, null).why === null && why({ outcome: "no-op", gate: null, step: "gate" }) === "at step gate", "a run that passed its gate and wasn't asked to publish stopped nowhere; a no-op says the step it reached");
       ok(why({ gate: null, packages: { ok: false, installed: [], failed: "db" } }) === "the install of the base's packages failed", "a failed install");
       ok(why({ gate: null, died: { step: "work", at: "2026-12-14T15:10:00.000Z" } }) === "found dead at step work", "a run found dead: its step");
       ok(why({ gate: null, stop: { step: "push", final: true, acted: false, pushed: false } }) === "its publish stopped at push", "a publish that stopped: its step");
@@ -197,7 +198,12 @@ export async function selfCheck(): Promise<number> {
       ok(of({}).minutes === 30, "from its start to the end of its own work");
       ok(of({ pr: 12, outcome: "published", endedAt: "2026-12-17T15:00:00.000Z" }, facts()).minutes === 30, "a published run's time is its work's, not its PR's three days");
       ok(of({ pr: 12, outcome: "published", workEndedAt: undefined, endedAt: "2026-12-17T15:00:00.000Z" }, facts()).minutes === null, "a published run's record from before the work's end was kept: no time, never the PR's");
-      ok(of({ workEndedAt: undefined, outcome: "work-failure", endedAt: "2026-12-14T15:12:00.000Z" }).minutes === 12, "a run with no PR, from before it was kept: its record's end");
+      ok(of({ workEndedAt: undefined, outcome: "work-failure", endedAt: "2026-12-14T15:12:00.000Z" }).minutes === 12, "a run with no PR, from before it was kept: its record's end, which the run itself wrote");
+      ok(of({ workEndedAt: undefined, outcome: "work-failure", endedAt: "2026-12-14T15:12:00.000Z", died: { step: "work", at: "2026-12-14T15:12:00.000Z" } }).minutes === null, "one step 0 found dead: its end is when it was found, so no time");
+      const at = (min: number): string => new Date(Date.parse("2026-12-14T15:00:00.000Z") + min * 60_000).toISOString();
+      ok(OLD_RECORD_MAX_MIN === 90 && of({ workEndedAt: undefined, outcome: "no-op", endedAt: at(90) }).minutes === 90 && of({ workEndedAt: undefined, outcome: "no-op", endedAt: at(91) }).minutes === null && of({ workEndedAt: undefined, outcome: "no-op", endedAt: at(36_654) }).minutes === null, "an old record whose end is further from its start than a run's own work lasts was settled by step 0 later (one read 36,654 minutes on the real records): no time");
+      ok(of({ workEndedAt: at(200) }).minutes === 200, "a record that says when its work ended is believed, however long");
+      ok(of({ pr: 12, outcome: "published", workEndedAt: undefined, endedAt: at(45) }, facts()).minutes === null, "an old published record whose PR ended within the hour is still timed by no PR's end");
       ok(of({ workEndedAt: "2026-12-14T14:00:00.000Z" }).minutes === null && of({ workEndedAt: "soon" }).minutes === null && of({ startedAt: "then" }).minutes === null, "an end before its start, or a time that isn't one: no time");
       const whole = of({ sessions: [session("worker", 4, 20), session("review", 0.5, 4), session("worker", 1.25, 6), session("review", 0.25, 2)] });
       ok(whole.costUsd === 6 && whole.costWhole && whole.turns === 32 && whole.sessions === 4, "the sessions' reported costs and turns together");
@@ -258,7 +264,7 @@ export async function selfCheck(): Promise<number> {
       const text = render(reports, s, ["A note."]);
       ok(text.startsWith("The agent runner's runs: 6 on 5 ticket(s), started 2026-12-14 to 2026-12-14\nA note."), "the text opens with the runs, their span and any note");
       ok(/^r2\s+SMD-2\s+merged after changes\s+#12 \+1\s+failed: Brain Checks\s+50 min\s+\$6\.00\b/m.test(text), "a row a run: how it fared, its PR and the commits added, CI, time and cost");
-      ok(/^r5\s+SMD-5\s+work failure \(the gate failed: no check named\)\s+–\s+–\s+–\s+at least \$0\.00\b/m.test(text) === false && /^r5\s+SMD-5\s+work failure \(at step gate\)\s+–\s+–\s+–\s+at least \$0\.00\b/m.test(text), "a run with no PR: where it stopped, no time it doesn't say, and a cost said to be at least");
+      ok(/^r5\s+SMD-5\s+work failure \(the gate failed: no check named\)\s+–\s+–\s+–\s+at least \$0\.00\b/m.test(text) === false && /^r5\s+SMD-5\s+work failure \(at step gate\)\s+–\s+–\s+–\s+not reported\b/m.test(text), "a run with no PR: where it stopped, no time it doesn't say, and a cost no session reported said so");
       ok(text.includes("merged unchanged      1 of 3 (33%) of the PRs that ended") && text.includes("CI passed first time  1 of 2 (50%) of the PRs whose CI finished on the runner's commit (1 cut short, 1 unfinished, 0 with no run, 1 unread)"), "the two shares, each with what it is a share of");
       ok(text.includes("runs with no PR       1: 1 work failure") && text.includes("at least $24.00 over 6 run(s), at least $12.00 for each merged PR") && text.includes("150 min over 5 of 6 run(s), median 30 min"), "the runs with no PR by fate, the cost and the time");
       ok(text.includes("rules broken          1\n    r5 (SMD-5): work trees left behind: clone") && text.includes(`not read here: ${NOT_READ}`), "the rules broken, each named, and what the report can't see");

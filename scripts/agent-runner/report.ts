@@ -35,7 +35,7 @@ import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirPro
 import type { Fetch } from "./facts.ts";
 import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
-import { parseArgs } from "./live-run.ts";
+import { RUN_LIMITS, parseArgs } from "./live-run.ts";
 import { DEFAULT_STATE, SESSION_UNENDED, clonePath, listRuns, readRecord, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, type ReviewCounts, type RunRecord } from "./record.ts";
 
 // ── What a report is read from ──────────────────────────────────────────────────────────────────────────────────────
@@ -119,15 +119,14 @@ export type Fate = (typeof FATES)[number];
  * longer among the PR's (its history was rewritten). `letGo`: the runner gave the PR up while it was open, handed to a
  * person or its claim taken.
  */
-export type PrReport = {
+export type PrReport = ChangesAfter & {
   number: number;
   state: "open" | "merged" | "closed";
-  changes: "none" | "some" | "unread";
-  commitsAfter: number | null;
-  mergesAfter: number | null;
   letGo: "handed" | "taken" | null;
   from: "github" | "record";
 };
+/** What was made on a PR after the runner's own commit (`changesAfter`). */
+export type ChangesAfter = { changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null };
 
 /**
  * CI on the commit the runner pushed, its first: `cut short` when every run that didn't pass was cancelled (a later
@@ -147,7 +146,7 @@ export type Report = {
   why: string | null;
   pr: PrReport | null;
   ci: CiReport | null;
-  /** From its start to the end of its own work (record.ts `workEndedAt`); null when the record doesn't say. */
+  /** From its start to the end of its own work (record.ts `workEndedAt`, or an older record's `endedAt` where the run itself wrote it); null when the record doesn't say. */
   minutes: number | null;
   /** The sessions' reported cost; `costWhole` false when a session's cost isn't in the record, so the run cost more. */
   costUsd: number;
@@ -177,7 +176,7 @@ const word = (v: unknown, fallback = ""): string => (typeof v === "string" ? sho
  * history was rewritten: `some`. A list GitHub cut (`more`) can't show that nothing followed: `unread` unless a change
  * is already in sight.
  */
-export function changesAfter(head: string | null, commits: { sha: string; parents: number }[], more: boolean): Pick<PrReport, "changes" | "commitsAfter" | "mergesAfter"> {
+export function changesAfter(head: string | null, commits: { sha: string; parents: number }[], more: boolean): ChangesAfter {
   const unread = { changes: "unread", commitsAfter: null, mergesAfter: null } as const;
   if (head === null) return unread;
   const at = commits.findIndex((c) => c.sha === head);
@@ -193,7 +192,7 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
   const letGo = r.prEnd?.state === "handed" || r.prEnd?.state === "taken" ? r.prEnd.state : null;
   if (gh?.pr.ok) {
     const head = typeof r.head === "string" ? r.head : null;
-    let changes: Pick<PrReport, "changes" | "commitsAfter" | "mergesAfter"> = { changes: "unread", commitsAfter: null, mergesAfter: null };
+    let changes: ChangesAfter = { changes: "unread", commitsAfter: null, mergesAfter: null };
     if (gh.commits?.ok) {
       changes = changesAfter(head, gh.commits.commits, gh.commits.more);
       if (changes.changes === "unread") unread.push(head === null ? `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told` : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
@@ -246,10 +245,14 @@ function fateOf(r: RunRecord, pr: PrReport | null): Fate {
   return "unsettled";
 }
 
-/** Where a run with no PR stopped, from the record's own fields: never a note, which may hold a path of the commit's. */
+/**
+ * Where a run with no PR stopped, from the record's own fields: never a note, which may hold a path of the commit's.
+ * None for a run that passed its gate and was not asked to publish: it stopped nowhere.
+ */
 function whyOf(r: RunRecord): string | null {
+  if (r.outcome === "passed") return null;
   if (r.gate && r.gate.pass === false) return `the gate failed: ${strings(r.gate.failed).join(", ") || "no check named"}`;
-  if (typeof r.bound === "string") return `over a bound (${word(r.bound)})`;
+  if (typeof r.bound === "string") return `over a bound: ${word(r.bound)}`;
   if (r.packages && r.packages.ok === false) return "the install of the base's packages failed";
   if (r.died && typeof r.died.step === "string") return `found dead at step ${word(r.died.step)}`;
   if (r.stop && typeof r.stop.step === "string") return `its publish stopped at ${word(r.stop.step)}`;
@@ -272,15 +275,30 @@ function rulesOf(r: RunRecord, beside: Beside): string[] {
   return rules;
 }
 
+/**
+ * The longest a run's own work lasts, in minutes: its phases' time limits together (live-run.ts RUN_LIMITS) and 20
+ * minutes over for the gate, the cleanup and a publish. An `endedAt` further from the start than this was written by
+ * step 0, settling the record later.
+ */
+export const OLD_RECORD_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs) / 60_000 + 20;
+
 /** One run's report, from its record, what is left beside it, and what GitHub said of its PR (null: not asked, or no PR). */
 export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null): Report {
   const unread: string[] = [];
   const pr = prOf(r, gh, unread);
   const ci = ciOf(r, gh, unread);
   const start = Date.parse(r.startedAt);
-  // A published run's `endedAt` is its PR's end, days on: only a run with no PR is timed by it.
-  const end = Date.parse(typeof r.workEndedAt === "string" ? r.workEndedAt : pr === null && typeof r.endedAt === "string" ? r.endedAt : "");
-  const minutes = Number.isFinite(start) && Number.isFinite(end) && end >= start ? (end - start) / 60_000 : null;
+  const span = (to: unknown): number | null => {
+    const end = Date.parse(typeof to === "string" ? to : "");
+    return Number.isFinite(start) && Number.isFinite(end) && end >= start ? (end - start) / 60_000 : null;
+  };
+  // A record from before `workEndedAt` was kept has only `endedAt`, which is the end of the run's work only when the
+  // run itself wrote it. A published run's is its PR's end, days on; one step 0 found dead has the time it was found;
+  // and an old record step 0 settled has the time of that tick, which may be weeks on (the first run on the real
+  // records read one as 36,654 minutes). So it is taken only for a run with no PR, not found dead, and within the
+  // longest a run's own work lasts.
+  const old = pr === null && r.died === undefined ? span(r.endedAt) : null;
+  const minutes = typeof r.workEndedAt === "string" ? span(r.workEndedAt) : old !== null && old <= OLD_RECORD_MAX_MIN ? old : null;
   let costUsd = 0;
   let costWhole = true;
   let turns = 0;
@@ -392,7 +410,8 @@ export function summaryOf(reports: Report[]): Summary {
 /** What no record and no read of GitHub's shows, said under every summary. */
 export const NOT_READ = "a touch of stable or the canary (the sessions have no network; no record could show one), a push the records don't know of, and tokens (a record keeps each session's cost and turns)";
 
-const money = (usd: number, whole: boolean): string => `${whole ? "" : "at least "}$${usd.toFixed(2)}`;
+/** A cost: `at least` when a session's isn't in the record, and `not reported` when none is. */
+const money = (usd: number, whole: boolean): string => (!whole && usd === 0 ? "not reported" : `${whole ? "" : "at least "}$${usd.toFixed(2)}`);
 const mins = (m: number | null): string => (m === null ? "–" : `${Math.round(m)} min`);
 const share = (n: number, of: number): string => (of === 0 ? "none yet" : `${n} of ${of} (${Math.round((100 * n) / of)}%)`);
 
