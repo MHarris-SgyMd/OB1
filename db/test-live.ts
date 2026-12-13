@@ -17073,9 +17073,6 @@ if (want("16")) {
   let judgeUnavailableMs = 0;
   /** What the judge, and a follower's probe, answer in an outage: a 503, a 408 (SMD-3311), or nothing at all (SMD-2599). */
   let judgeDown: "503" | "408" | "500" | "hang" = "503";
-  /** While set, a judge call that arrives while another is in flight answers 429, as a provider's concurrency limit does; the one in flight takes 600 ms (SMD-3311). Probes are exempt. */
-  let judgeLimitConcurrent = false;
-  let judgeCallsInFlight = 0;
   /** While above zero, the next judge calls answer 429 at once, one each (SMD-3311 review pass 1). */
   let judge429 = 0;
   /** While above zero, the next judge calls answer a 400 naming reasoning_effort, the request's shape (SMD-2636 PR 3a); two, as the judge asks again without logprobs. */
@@ -17207,12 +17204,6 @@ if (want("16")) {
       if (tideLimited) {
         if (tideLimited.every((w) => a.includes(w) || b.includes(w))) return new Response(JSON.stringify({ error: { message: "too many tokens per minute" } }), { status: 429 });
         tideSeen.push(`${a}\n${b}`);
-      }
-      if (judgeLimitConcurrent) {
-        if (judgeCallsInFlight > 0) return new Response(JSON.stringify({ error: { message: "too many concurrent requests" } }), { status: 429 });
-        judgeCallsInFlight++;
-        await Bun.sleep(600);
-        judgeCallsInFlight--;
       }
       if (judgeUnavailable > 0) {
         judgeUnavailable--;
@@ -18657,9 +18648,12 @@ if (want("16")) {
   }
 
   // SMD-3311: consolidate's follower reads the judge's errors as extract's does
-  // in [10] (`fault`): two workers under a concurrency limit — a second
-  // judge call in flight answered 429, probes exempt — record no pair's thought
-  // failed past the pauses, and a 408 mid-pass is waited out, not exit 2.
+  // in [10] (`fault`): a 408 mid-pass is waited out, not exit 2; a 400 saying
+  // "timed out" stays the pair's; a streak that began with a 500 and ended on a
+  // gateway's 503 is the suspect. This case's 429 rows, [10]'s twins, went with
+  // SMD-5170: their path is shared code, held by [10]'s rows and
+  // test-worker-bootstrap. The SMD-2636 PR 2 case below, whose follower polls
+  // again at once, still meets a 429 (`judge429`).
   {
     const restorePauses = shortenPauses();
     const restoreOutage = shortenOutage();
@@ -18676,25 +18670,6 @@ if (want("16")) {
     try {
       await pollUntil(async () => judgeProbes > startJudgeProbes, 10_000);
       await Bun.sleep(500);
-      judgeLimitConcurrent = true;
-      const newer: string[] = [];
-      try {
-        for (let i = 0; i < 6; i++) {
-          created.push(await seed(`Rate pair ${i}: the quota sheet lists the weekly cap.`, 60 + i, 3, [`ratepair-${i}`]));
-          newer.push(await seed(`Rate pair ${i}: the quota sheet lists the daily cap now.`, 60 + i, 0, [`ratepair-${i}`]));
-        }
-        created.push(...newer);
-        await pollUntil(async () => (await Promise.all(newer.map(statusOf))).every((s) => s === "succeeded" || s === "failed"), 90_000);
-      } finally {
-        judgeLimitConcurrent = false;
-      }
-      const limitedStatus = await Promise.all(newer.map(statusOf));
-      const limitedFailed = limitedStatus.filter((s) => s === "failed").length;
-      const limitedDone = limitedStatus.filter((s) => s === "succeeded").length;
-      // The worker's own line, one an outage: the follower's wait says "not answering" too.
-      const limitedOutages = lines.filter((l) => /the provider is not answering \(Judge request to [^)]*429.*goes back to the pool unrecorded/.test(l)).length;
-      assert(limitedFailed === 0 && limitedDone === 6 && limitedOutages >= 1 && !settled,
-             `two consolidate workers under a 429 for any second judge call in flight, past the pauses: an outage with no suspect, no pair's thought recorded failed, all six judged (${limitedFailed} failed, ${limitedDone} done, ${limitedOutages} outage(s); settled ${settled})`);
 
       judgeDown = "408";
       judgeOutage.arm(1);
@@ -18705,21 +18680,6 @@ if (want("16")) {
       const judged408 = await pollUntil(async () => (await statusOf(newer408)) === "succeeded", 45_000);
       assert(waited && judged408 && !settled && !lines.some((l) => /refuses the request itself/.test(l)),
              `a 408 mid-pass is the judge's outage: paused for, waited out, the pair judged after — not the request's, every worker stopped and exit 2 (waited ${waited}, judged ${judged408}, settled ${settled})`);
-
-      // As [10]'s, with no race: one pair, eight 429s, its second outage right after the probe answered.
-      const outagesBefore = lines.length;
-      created.push(await seed("The burst table names the judge's per-minute cap.", 68, 3, ["burst-table"]));
-      judge429 = 8;
-      const newer429 = await seed("The burst table names the judge's new per-minute cap.", 68, 0, ["burst-table"]);
-      created.push(newer429);
-      await pollUntil(async () => ["succeeded", "failed"].includes((await statusOf(newer429)) ?? ""), 45_000);
-      const run429Status = await statusOf(newer429);
-      const run429Outages = lines.slice(outagesBefore).filter((l) => /the provider is not answering \(Judge request to [^)]*429.*goes back to the pool unrecorded/.test(l)).length;
-      assert(run429Status === "succeeded" && run429Outages >= 2 && judge429 === 0,
-             `one pair meeting a 429 past the pauses twice in a row, its second right after the probe answered, is judged, not failed as its own (${run429Status}, ${run429Outages} outage(s), ${judge429} 429s left)`);
-      const run429Waits = lines.slice(outagesBefore).filter((l) => /^ {2}the provider is not answering \(/.test(l));
-      assert(run429Waits.some((l) => /for one token after \d+ s and then twice as long each time, up to 5 min \(back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on\)$/.test(l)),
-             `…its second outage carries the first's probe schedule on, nothing settled between (SMD-2636 PR 2; ${run429Waits.map((l) => l.slice(-140)).join(" | ")})`);
 
       // A 400 whose words say "timed out" is no outage `fault` reads: under --follow it stays the pair's, probed
       // and recorded as the pair's timeout, as before SMD-3311 — not the thought failed at once in the 400's words
@@ -18746,9 +18706,7 @@ if (want("16")) {
              `a pair's thought whose streak began with a 500 and ended on a gateway's 503 is the suspect: crashing again, retried alone, a probe made at once answering, it is recorded its own (${crasherRow?.status}: ${crasherRow?.last_error?.slice(0, 100)}; ${judgeCallScript.length} scripted left)`);
     } finally {
       judgeCallScript.length = 0;
-      judge429 = 0;
       judge400TimedOut = 0;
-      judgeLimitConcurrent = false;
       judgeDown = "503";
       judgeOutage.clear();
       ac.abort();
@@ -18845,14 +18803,11 @@ if (want("16")) {
       assert(r.claims.every((c) => c?.status === "succeeded") && judgeCrashCycles === 0 && judgeCrashedBy.length === 3 && alone === 2 && judgePeakAfterCrashes === 2 && r.tookMs >= 0 && r.tookMs < 40_000 && r.code === 0,
         `a judge crashing at the next call after each recovery, whatever is in flight, three times — twice on a suspect retried alone — fails no thought: all six judged, the pass after the isolated one with both workers at once (SMD-2641; ${r.claims.map((c) => c?.status).join(", ")}; ${judgeCrashedBy.length} crash(es), ${judgeCrashCycles} left; ${alone} alone line(s); ${judgePeakAfterCrashes} call(s) in flight at most; polled every 30 s, all six within ${r.tookMs} ms; exit ${r.code})`);
 
-      // A suspect retried alone meeting the judge's 429s past the pauses is not blamed; one whose blame probe is refused
-      // stops the follower, exit 2, nothing failed (review pass 1, as [10]'s).
+      // A suspect retried alone whose blame probe is refused stops the follower, exit 2, nothing failed (review pass 1,
+      // as [10]'s). [10]'s "a suspect retried alone meeting 429s" has no twin here since SMD-5170: its path is shared
+      // code, held by that row and test-worker-bootstrap.
       judgeInFlightMs = 0;
       judgeCrashCycles = 0;
-      judgeCallScript.splice(0, judgeCallScript.length, 500, 500, 500, 500, 429, 429, 429, 429);
-      const held = await followOver([["The held table names the weekly lead.", "The held table names the daily lead now."]], 45_000, { workers: 1 });
-      assert(held.claims[0]?.status === "succeeded" && judgeCallScript.length === 0 && !held.lines.some((l) => l.includes(held.ids[0]) && /alone in flight/.test(l)) && held.code === 0,
-        `a consolidate suspect retried alone meeting 429s past the pauses is not blamed: waited out, judged (${held.claims[0]?.status}; ${judgeCallScript.length} scripted left; exit ${held.code})`);
       // Its retry alone's four calls spent (none left), the blame probe is refused.
       judgeCallScript.splice(0, judgeCallScript.length, ...Array<number>(8).fill(500));
       judgeProbeAtScriptLeft.set(0, 401);
@@ -19088,12 +19043,14 @@ if (want("16")) {
     for (const id of pairSeeds) await sql`SELECT delete_thought(${id}::uuid, NULL::jsonb)`;
   }
 
-  // SMD-2636 PR 3a, review pass 4: [10]'s twins for consolidate — a judge 403 the probe answers past is the thought's,
-  // recorded failed with the probe's note, the follower running on; a judge 401 whose probe meets a 503 is the
+  // SMD-2636 PR 3a, review pass 4: [10]'s twins for consolidate — a judge 401 whose probe meets a 503 is the
   // provider's outage, waited out, the pair judged after. And a run without --follow keeps classifyError's rule: a
-  // judge 401 ends it, exit 2, nothing failed. Stopped at 30 s each if they run on.
+  // judge 401 ends it, exit 2, nothing failed. Stopped at 30 s each if they run on. [10]'s 403 probed first, answered,
+  // has no twin here since SMD-5170: its path is shared code, held by [10]'s row and test-engines. Consolidate's own
+  // probe is held by [16]'s "a pair's thought whose streak began with a 500", "a consolidate suspect alone whose blame
+  // probe is refused", "a consolidate follower's judge 401 is probed first, the probe refused" and SMD-4352's "a
+  // follower whose writer call is refused mid-pass".
   for (const c of [
-    { status: 403, probes: [] as number[], want: "failed", follow: 1 },
     { status: 401, probes: [503], want: "succeeded", follow: 1 },
     { status: 401, probes: [] as number[], want: "pending", follow: 0 },
   ]) {
@@ -19105,7 +19062,6 @@ if (want("16")) {
     const twinSeeds: string[] = [];
     let code = -1;
     let row: string | undefined;
-    let lastError = "";
     try {
       if (c.follow) {
         const startJudgeProbes = judgeProbes;
@@ -19126,9 +19082,7 @@ if (want("16")) {
         judgeCallScript.push(c.status);
         code = await runConsolidate({ url: URL_!, env, workers: 1, timeout: 5, signal: ac.signal, writer: { out: (l) => lines.push(l), err: (l) => lines.push(l) } });
       }
-      const claim = (await sql`SELECT status, last_error FROM thought_work_claims WHERE thought_id = ${twinSeeds[1]}::uuid AND work_type = ${KEY}`)[0] as { status: string; last_error: string | null } | undefined;
-      row = claim?.status;
-      lastError = claim?.last_error ?? "";
+      row = ((await sql`SELECT status FROM thought_work_claims WHERE thought_id = ${twinSeeds[1]}::uuid AND work_type = ${KEY}`)[0] as { status: string } | undefined)?.status;
     } finally {
       clearTimeout(backstop);
       judgeCallScript.length = 0;
@@ -19139,27 +19093,25 @@ if (want("16")) {
     const waited = lines.some((l) => new RegExp(`the provider is not answering \\(Judge request to [^)]*${c.status}`).test(l));
     const ok = !c.follow
       ? code === 2 && row !== "failed" && lines.some((l) => /refuses the request itself/.test(l))
-      : row === c.want && code === 0 && !lines.some((l) => /refuses the request itself/.test(l)) && waited === (c.want === "succeeded")
-        && (c.want !== "failed" || /a one-token call right after answered, so this thought's; --retry-failed revisits it/.test(lastError));
-    assert(ok, `consolidate's judge ${c.status}${c.follow ? c.want === "failed" ? " probed first, answered: the thought's, recorded failed with the probe's note, the follower running on" : ", its probe meeting a 503: the provider's outage, waited out, the pair judged" : " without --follow: the request's, exit 2, nothing failed"} (SMD-2636 PR 3a, review pass 4; ${row}, exit ${code}, waited ${waited}; ${lines.filter((l) => /40[13]|refus|not answering/.test(l)).join(" | ").slice(0, 200)})`);
+      : row === c.want && code === 0 && !lines.some((l) => /refuses the request itself/.test(l)) && waited;
+    assert(ok, `consolidate's judge ${c.status}${c.follow ? ", its probe meeting a 503: the provider's outage, waited out, the pair judged" : " without --follow: the request's, exit 2, nothing failed"} (SMD-2636 PR 3a, review pass 4; ${row}, exit ${code}, waited ${waited}; ${lines.filter((l) => /401|refus|not answering/.test(l)).join(" | ").slice(0, 200)})`);
     for (const id of twinSeeds) await sql`SELECT delete_thought(${id}::uuid, NULL::jsonb)`;
   }
 
   // SMD-2636 PR 4: [10]'s twins for consolidate — a database error at a pair's write is read as re-embed's is: a
-  // deadlock sends the thought back unrecorded, judged once it clears; a function's own guard is the thought's,
-  // recorded failed, the follower running on; a statement past its statement_timeout ends the follower, thrown 57014,
-  // its row failed, the thought not recorded. Before, every one was recorded failed. A trigger on thought_facets raises
-  // them for a marker in the newer thought's text.
+  // function's own guard is the thought's, recorded failed, the follower running on; a statement past its
+  // statement_timeout ends the follower, thrown 57014, its row failed, the thought not recorded. A trigger on
+  // thought_facets raises them for a marker in the newer thought's text. [10]'s deadlock, sent back unrecorded, has no
+  // twin here since SMD-5170: its path is shared code, held by [10]'s row and test-engines.
   {
     // Relation facets alone: the seed's record_thought_entities writes facets of its own.
-    const raises = (deadlock: boolean) => `CREATE OR REPLACE FUNCTION zz_consolidate_write_error() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE c text; BEGIN
+    const raises = `CREATE OR REPLACE FUNCTION zz_consolidate_write_error() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE c text; BEGIN
         IF NEW.kind <> 'relation' THEN RETURN NEW; END IF;
         SELECT content INTO c FROM thoughts WHERE id = NEW.thought_id;
-        ${deadlock ? "IF c LIKE '%zz-write-deadlock%' THEN RAISE EXCEPTION 'zz: deadlock detected' USING ERRCODE = '40P01'; END IF;" : ""}
         IF c LIKE '%zz-write-timeout%' THEN RAISE EXCEPTION 'canceling statement due to statement timeout' USING ERRCODE = '57014'; END IF;
         IF c LIKE '%zz-write-guard%' THEN RAISE EXCEPTION 'zz: a guard refused this write' USING ERRCODE = 'P0001'; END IF;
         RETURN NEW; END $$`;
-    await sql.unsafe(`${raises(true)};
+    await sql.unsafe(`${raises};
       CREATE TRIGGER zz_consolidate_write_error BEFORE INSERT OR UPDATE ON thought_facets FOR EACH ROW EXECUTE FUNCTION zz_consolidate_write_error()`);
     const statusOf = async (id: string) => ((await sql`SELECT status, last_error FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${KEY}`)[0] as { status: string; last_error: string | null } | undefined);
     const beatOf = async () => JSON.parse((await sql`SELECT value FROM ob1_config WHERE key = ${`heartbeat:${KEY}`}`)[0]?.value ?? "{}") as { ended?: boolean; outcome?: string };
@@ -19167,21 +19119,13 @@ if (want("16")) {
     const lines: string[] = [];
     const ac = new AbortController();
     const backstop = setTimeout(() => ac.abort(), 45_000);
-    let deadlock = "", guard = "", timeout = "";
-    let deadlockSaid = false, deadlockHeld: Awaited<ReturnType<typeof statusOf>>, deadlockDone = false, guardFailed = false;
+    let guard = "", timeout = "";
+    let guardFailed = false;
     let code: number | string = -1;
     let timedCode: number | string = -1;
     try {
       const running = runConsolidate({ url: URL_!, env, workers: 1, follow: 1, timeout: 5, signal: ac.signal, writer: { out: (l) => lines.push(l), err: (l) => lines.push(l) } })
         .then((x) => x, (e: Error & { errno?: string }) => `threw ${e.errno ?? e.message}`);
-      writeSeeds.push(await seed("The write log names the deadlock's pair, the first.", 83, 3, ["write-log-deadlock"]));
-      deadlock = await seed("The write log names the zz-write-deadlock pair, the second.", 83, 0, ["write-log-deadlock"]);
-      writeSeeds.push(deadlock);
-      deadlockSaid = await pollUntil(async () => lines.some((l) => new RegExp(`the write met the database's moment \\(zz: deadlock detected\\) — ${deadlock} goes back to the pool unrecorded`).test(l)), 20_000);
-      deadlockHeld = await statusOf(deadlock);
-      // The lock gone — the trigger's deadlock clause dropped — the next poll judges it.
-      await sql.unsafe(raises(false));
-      deadlockDone = await pollUntil(async () => (await statusOf(deadlock))?.status === "succeeded", 20_000);
       writeSeeds.push(await seed("The write log names the guard's pair, the first.", 84, 3, ["write-log-guard"]));
       guard = await seed("The write log names the zz-write-guard pair, the second.", 84, 0, ["write-log-guard"]);
       writeSeeds.push(guard);
@@ -19197,10 +19141,8 @@ if (want("16")) {
       }
     }
     const guardRow = await statusOf(guard);
-    assert(deadlockSaid && deadlockHeld?.status !== "failed" && deadlockDone && code === 0,
-           `under --follow a deadlock at a pair's write sends the thought back unrecorded, said, and it is judged once the lock is gone (SMD-2636 PR 4; said ${deadlockSaid}, held ${JSON.stringify(deadlockHeld)}, judged ${deadlockDone}; exit ${code})`);
     assert(guardFailed && /a guard refused this write/.test(guardRow?.last_error ?? "") && code === 0,
-           `…a function's own guard refusing a pair's write records that thought failed, and the follower goes on (${JSON.stringify(guardRow)}; exit ${code})`);
+           `under --follow a function's own guard refusing a pair's write records that thought failed, and the follower goes on (SMD-2636 PR 4; ${JSON.stringify(guardRow)}; exit ${code})`);
     const ac2 = new AbortController();
     const backstop2 = setTimeout(() => ac2.abort(), 30_000);
     try {
@@ -33668,29 +33610,62 @@ if (want("38p")) await (async () => {
       sw.embedCrashes = 0;
       const man = await vectorless("A mandrake note whose embedding brings the provider down for good.");
       await poolFirst(man, []);
-      let manLeft = false, manLimit = false, manPaused = false, manAhead = -1, manCode = -9, manLine = "", manWaitAge = -1;
+      let manLeft = false, manLimit = false, manPaused = false, manAhead = -1, manCode = -9, manLine = "";
       let manTry = false, manTryLines: string[] = [];
+      // What the row checks is the scheduler's own, read off its row and its lines, so it holds however long a loaded run
+      // takes between them (SMD-4508: a wall-clock age under 5 s read 8.6 s twice and 6.5 s twice under load): the left
+      // wait's start before the pause and after the resume, the pauses' seconds their resume lines say, summed, and the
+      // back-off's until. The back-off's mark is waited for on the row for up to 30 s, and how long it took is said, or,
+      // not read in that time, whether one is on the row when looked for again (SMD-4473: a 5 s poll gave up under load
+      // once, its "-1.0 s ahead" unable to say whether late or never).
+      let manSince0: number | null = null, manSince1: number | null = null, manPausedS = -1;
+      let manUntil: number | null = null, manMarkS = -1, manMarkThen: boolean | null = null, manNextBegun = false;
+      const sinceOf = (row: unknown) => { const s = (row as { reembedWait?: { since: string } } | null)?.reembedWait?.since; return s === undefined ? null : Date.parse(s); };
+      const RESUMED = /^ {2}resumed: no live write/;
+      const PAUSED = /^ {2}paused: a live write/;
+      /** How many pauses the live writes made: one, unless a gap between them outlasted the 1 s capture (review pass 2). */
+      let manPauses = 0;
       const manStop = follow({ reembedThoughtProbeMs: 500, reembedThoughtWaitMs: 6000, reembedThoughtBackoffMs: 30_000 });
       try {
         manLeft = await pollUntil(async () => lines.some((l) => LEFT.test(l)), 30_000);
-        for (let i = 0; i < 8; i++) {
+        await pollUntil(async () => (manSince0 = sinceOf(await beat())) !== null, 30_000);
+        // Live writes for about 8 s, 500 ms apart: under the scaffold's 1 s capture, so a slow write does not end the
+        // pause between two of them (review pass 2: 1 s apart, a loaded write could, and the row read the first, short
+        // pause as the whole). Should one still, every pause is counted below.
+        const fromLine = lines.length;
+        for (let i = 0; i < 16; i++) {
           await liveWrite(sql, `mandrake pause ${i}`);
-          await Bun.sleep(1000);
+          await Bun.sleep(500);
         }
-        // At the resume the left wait's start on the row moves past the pause: its age is the wait's own time on
-        // re-embed's clock, about 1 s before the pause, not the pause's ~9 s besides.
-        if (await pollUntil(async () => lines.some((l) => /^ {2}resumed: no live write/.test(l)), 30_000)) {
-          const w = ((await beat()) as { reembedWait?: { since: string } } | null)?.reembedWait;
-          const [{ now: atResume }] = (await sql`SELECT now() AS now`) as { now: Date }[];
-          manWaitAge = w ? (new Date(atResume).getTime() - Date.parse(w.since)) / 1000 : -1;
+        // At the resume the left wait's start on the row moves past the pause, by the pause's length: the wait counts on
+        // re-embed's clock, which the pause holds. The pauses are read once each has its resume, their seconds summed.
+        // The row is stamped after the resume's line, and a stamp mid-pause (any pass's wait stamps it) carries a start
+        // part-moved, so the read waits up to 30 s for a start moved at least the pauses less the check's own allowance
+        // (1.5 s, and half a second for each pause past the first, so several rounded pauses do not hold it the full
+        // 30 s: the tidy read): a stamp mid-pause reaches that only near a pause's end, where it passes the check too. A
+        // start that never moves reads as it is. Not "two reads alike": each stamp takes the database's clock afresh,
+        // so two stamps of one start can differ by that read's jitter (review pass 1).
+        const after = () => lines.slice(fromLine);
+        if (await pollUntil(async () => { const r = after().filter((l) => RESUMED.test(l)).length; return r > 0 && r === after().filter((l) => PAUSED.test(l)).length; }, 30_000)) {
+          const resumes = after().filter((l) => RESUMED.test(l));
+          manPauses = resumes.length;
+          manPausedS = resumes.reduce((n, l) => n + Number(/\(paused (\d+) s/.exec(l)?.[1] ?? NaN), 0);
+          // The last start read is kept: the wait ends at its limit, its mark then gone from the row.
+          await pollUntil(async () => {
+            const s = sinceOf(await beat());
+            if (s !== null) manSince1 = s;
+            return manSince1 !== null && manSince0 !== null && manSince1 - manSince0 >= (manPausedS - 1.5 - 0.5 * (manPauses - 1)) * 1000;
+          }, 30_000);
         }
         manLimit = await pollUntil(async () => lines.some((l) => PAST_BOUND.test(l)), 30_000);
         manLine = lines.find((l) => PAST_BOUND.test(l)) ?? "";
-        manPaused = lines.some((l) => /^ {2}resumed: no live write/.test(l));
+        manPaused = lines.some((l) => RESUMED.test(l));
         // The row's mark, once stamped: the limit's line is said before re-embed's end and the set-down that stamp it, so
         // a read at once could beat the stamp (SMD-4384 review pass 2: once in eight runs, the mark read missing).
         let b: { until: string } | undefined;
-        await pollUntil(async () => (b = ((await beat()) as { reembedBackoff?: { until: string } } | null)?.reembedBackoff) !== undefined, 5000);
+        const markFrom = Date.now();
+        if (await pollUntil(async () => (b = ((await beat()) as { reembedBackoff?: { until: string } } | null)?.reembedBackoff) !== undefined, 30_000)) manMarkS = (Date.now() - markFrom) / 1000;
+        manUntil = b ? Date.parse(b.until) : null;
         const [{ now }] = (await sql`SELECT now() AS now`) as { now: Date }[];
         manAhead = b ? (Date.parse(b.until) - new Date(now).getTime()) / 1000 : -1;
         if (manLimit) {
@@ -33699,19 +33674,32 @@ if (want("38p")) await (async () => {
           await windowOut();
           const at = periodsAt().length;
           if (await nextPeriod("A note that begins the period after the mandrake back-off")) {
+            manNextBegun = true;
             manTry = await pollUntil(async () => periodOf(at + 1).some((l) => PAST_BOUND.test(l) || BACKED_OFF.test(l)), 30_000);
             manTryLines = periodOf(at + 1);
           }
         }
+        // A mark never read in 30 s, looked for once more now, after the next period where one began: whether one is on
+        // the row by then (SMD-4473). Not "late or never": that period's own back-off stamps a mark too (review pass 2).
+        if (manUntil === null) manMarkThen = ((await beat()) as { reembedBackoff?: unknown } | null)?.reembedBackoff !== undefined;
       } finally {
         sw.embedCrashOn = null;
         sw.embedCrashLeft = null;
         manCode = await manStop();
       }
-      assert(manLeft && manPaused && manLimit && BACKS_OFF.exec(manLine)?.[1] === "30" && manAhead >= 27 && manAhead <= 31 && manWaitAge >= 0 && manWaitAge < 5 && manCode === 0,
-        `a pause before a try's limit: the back-off runs its whole window from the limit on the scheduler's clock, not on re-embed's, which the pause held back (left ${manLeft}; paused ${manPaused}; limit ${manLimit}: ${manLine.trim().slice(0, 160)}; the row's until ${manAhead.toFixed(1)} s ahead; the left wait's start ${manWaitAge.toFixed(1)} s old at the resume; exit ${manCode})`);
+      // The start moved by the pauses their lines say (each rounded to the second, so half a second more allowed for each
+      // pause past the first), the pauses 7 s or more; the back-off's until 36 s after the moved start (the 6 s bound,
+      // then the 30 s window, both on the scheduler's clock), plus the loop's own lag. Begun on re-embed's clock, which
+      // the pause held back, the until is a pause nearer (SMD-4254 review pass 4's mutant), so the bound sits half a pause
+      // short of 36 s; a start that never moved, a whole pause short.
+      const manMoved = manSince0 !== null && manSince1 !== null ? (manSince1 - manSince0) / 1000 : -1;
+      const manUntilFromStart = manUntil !== null && manSince1 !== null ? (manUntil - manSince1) / 1000 : -1;
+      const manMark = manUntil !== null ? `read ${manMarkS.toFixed(1)} s after the limit's line was seen` : `not read in 30 s after the limit's line was seen; a back-off mark on the row when looked for again${manNextBegun ? ", after the next period" : ", no next period begun"}: ${manMarkThen ? "yes" : "no"}`;
+      assert(manLeft && manPaused && manLimit && BACKS_OFF.exec(manLine)?.[1] === "30" && manPausedS >= 7 && Math.abs(manMoved - manPausedS) <= 1.5 + 0.5 * (manPauses - 1)
+          && manUntilFromStart >= 36 - manPausedS / 2 && manUntilFromStart <= 56 && manCode === 0,
+        `a pause before a try's limit: the back-off runs its whole window from the limit on the scheduler's clock, not on re-embed's, which the pause held back (left ${manLeft}; paused ${manPaused}, for ${manPausedS} s in ${manPauses} pause(s) by their lines; limit ${manLimit}: ${manLine.trim().slice(0, 260)}; the left wait's start moved ${manMoved.toFixed(1)} s at the resume; the back-off's mark ${manMark}, its until ${manUntilFromStart.toFixed(1)} s after the moved start, ${manAhead.toFixed(1)} s ahead when read; exit ${manCode})`);
       assert(manTry && manTryLines.some((l) => LEFT.test(l)) && manTryLines.some((l) => BACKS_OFF.exec(l)?.[1] === "60" && PAST_BOUND.test(l)) && !manTryLines.some((l) => BACKED_OFF.test(l)),
-        `a period begun just past the back-off's end, after a pause: a try, left waiting, its limit backing off 60 s — the back-off read on the scheduler's clock, not on re-embed's, which the pause holds behind (${told(manTryLines) || "nothing said"}${manTry ? "" : `; its last lines: ${lines.slice(-16).map((l) => l.trim().slice(0, 160)).join(" | ")}`})`);
+        `a period begun just past the back-off's end, after a pause: a try, left waiting, its limit backing off 60 s — the back-off read on the scheduler's clock, not on re-embed's, which the pause holds behind (${told(manTryLines) || "nothing said"}${manTry ? "" : `; its last lines: ${lines.slice(-16).map((l) => l.trim().slice(0, 160)).join(" | ")}`}${manUntil === null ? "; no back-off mark was read in 30 s, so the window may not have been moved out on it: this follows the row above's miss" : ""})`);
     }
 
     // A steady inflow of thoughts with no vector (SMD-4384): one every 300 ms, each embedding 400 ms and each extraction

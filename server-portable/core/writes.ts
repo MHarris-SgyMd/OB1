@@ -22,6 +22,7 @@ import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
+import { isoTime } from "./since.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
 
@@ -79,6 +80,33 @@ function valueProblem(v: unknown, depth: number): MetadataProblem | null {
     if (!Array.isArray(v) && !storable(name)) return "bad_text";
     const problem = valueProblem(x, depth + 1);
     if (problem) return problem;
+  }
+  return null;
+}
+
+/**
+ * update_thought's `metadata_patch` as jsonb will take it (SMD-2534): the refusal for a string or an object's key, at
+ * any depth, that it cannot hold (a NUL, a lone surrogate) — `key` the top-level key whose value holds it, or null. A
+ * patch's keys are held to no shape, so a key is named only when it has the shape a metadata key is named by
+ * (META_KEY_RE: 2–40 lower-case letters, digits and underscores); any other, the bad text itself among them, is the
+ * caller's raw input, which a refusal's facts leave out (refusal.ts's FACTS, as for `bad_key`). The patch's keys and
+ * values are otherwise the caller's, as before; the cast raised these as a fault. Walked without recursion, since the
+ * patch's depth is the caller's too.
+ */
+function patchTextProblem(patch: Record<string, unknown>): Refusal | null {
+  const at = (key: string): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "bad_text", ...(META_KEY_RE.test(key) ? { key } : {}) });
+  for (const [key, value] of Object.entries(patch)) {
+    if (!storable(key)) return at(key);
+    const stack: unknown[] = [value];
+    while (stack.length) {
+      const v = stack.pop();
+      if (typeof v === "string" && !storable(v)) return at(key);
+      if (v === null || typeof v !== "object") continue;
+      for (const [name, x] of Object.entries(v)) {
+        if (!Array.isArray(v) && !storable(name)) return at(key);
+        stack.push(x);
+      }
+    }
   }
   return null;
 }
@@ -828,6 +856,9 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // The key is capture_thought's to set, once (SMD-3314): a patch moving it
   // would let one thought take another's name on every brain.
   if (metadata_patch !== undefined && Object.hasOwn(metadata_patch, "client_key")) return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "reserved_key", key: "client_key" });
+  // Text jsonb cannot hold, as capture's `metadata` is refused it (SMD-2534), before the embedding a change of text pays.
+  const badPatch = metadata_patch !== undefined ? patchTextProblem(metadata_patch) : null;
+  if (badPatch) return refuse(badPatch);
   // The board's label is its importers' (SMD-3600), by a patch as by a capture: a key's own row relabelled so would be a
   // ticket row board-sync's release trusts (review pass 2).
   const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
@@ -888,7 +919,10 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
       metadataPatch: metadata_patch,
       embedding: embedded?.embedding,
       chunks: embedded?.chunks,
-      ifUnchangedSince: if_unchanged_since,
+      // The schema took it by since.ts's rule; its normal form reaches the cast, which reads no offset past ±15:59 that
+      // Date does (SMD-2534). update_thought compares at milliseconds (021, 148), the precision the form keeps. A caller
+      // past the schema hands the cast its own text, as before.
+      ifUnchangedSince: if_unchanged_since === undefined ? undefined : isoTime(if_unchanged_since, false) ?? if_unchanged_since,
       actor: { ...actorOf(ctx, principal), ...(gate?.record ? { egress: gate.record } : {}) },
       // Read by update_thought only with content, when the vector moves (021).
       embeddingModel: embedded?.model,

@@ -198,6 +198,11 @@ assert(writerAgentId !== undefined, "the writer's key has its agent id, for the 
   // both doors: each door rounds its own read's age, and two reads either side
   // of a half second answered 0 and 1 (SMD-3195 review pass 2, under load).
   await sql`UPDATE supersession_proposals SET judged_at = now() + interval '1 hour' WHERE status = 'pending'`;
+  // The settled parts likewise, for brain_info's Settled parts row (SMD-4446 PR 3a-3), each an hour on from its own
+  // time so their order stands. A part keeps its judgement (151's trigger refuses a judged_at that moves), so the
+  // fixture sets that trigger aside for this one statement.
+  await sql.unsafe("ALTER TABLE settled_parts DISABLE TRIGGER settled_parts_keep_judgement");
+  try { await sql`UPDATE settled_parts SET judged_at = judged_at + interval '1 hour' WHERE status = 'pending'`; } finally { await sql.unsafe("ALTER TABLE settled_parts ENABLE TRIGGER settled_parts_keep_judgement"); }
   await sql`INSERT INTO thought_work_claims (thought_id, work_type, status, worker_id, finished_at, last_error) VALUES
     (${ids[0]}::uuid, 'extract:rest@p1', 'failed', 'w', now(), 'boom'),
     (${ids[1]}::uuid, 'extract:mcp@p1', 'failed', 'w', now(), 'boom')`;
@@ -345,6 +350,11 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
   const providerOf = (v: unknown) => (((v as { value?: unknown })?.value ?? v) as { provider?: { status?: string; by?: string } }).provider;
   assert(providerOf(b.body)?.status === "answering" && providerOf(b.body)?.by === "call" && providerOf(m.sc)?.status === "answering" && /^Provider:\s+answering \(an embedding call answered /m.test(m.text),
     `…and the REST core's provider state answering, by a call, after the searches above, through either door (${JSON.stringify(providerOf(b.body))} | ${JSON.stringify(providerOf(m.sc))})`);
+  // The settled parts' queue (SMD-4446 PR 3a-3): the two seeded parts, both pending, in the record and in its row.
+  const partsQueue = ((b.body.database ?? {}) as { settledParts?: unknown }).settledParts;
+  assert(same(partsQueue, { pending: 2, stale: 0, oldestPendingS: 0 })
+      && /^Settled parts:\s+2 pending, the oldest judged 0 s ago — the list_settled_parts tool, or cd db && bun consolidate\.ts --url \$DATABASE_URL --parts, shows each with its two quotes$/m.test(m.text),
+    `…and the settled parts' queue: the two seeded parts pending, none stale, in the record and in the table's row (${JSON.stringify(partsQueue)} | ${m.text.split("\n").find((l) => l.startsWith("Settled parts"))})`);
   covered.add("brain_info");
   // task_status (SMD-3476 PR 3): over a planted heartbeat row, the same tasks
   // through either door and a core of this suite's own — the ages aside, each
@@ -547,6 +557,61 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
     assert(asked.join(", ") === "400 REFUSED_INPUT, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 200, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 400 REFUSED_INPUT, 200"
         && told.join(", ") === [REFUSED, REFUSED, REFUSED, "answered", REFUSED, REFUSED, REFUSED, "answered"].join(", "),
       `a page of 0, of 201 or of 1.5 rows is the schema's refusal at the parts' listing and at the proposals', through both doors, and one of 200 is answered (${asked.join(", ")}; the tools: ${told.join(", ")})`);
+  }
+  // SMD-4446 PR 3c: fetch through both doors on a thought an accepted part stands on. REST's answer is the core's
+  // value: each part with its statement, the words that show it and the thought they are from. The tool's reply is
+  // that value marked, the same whether the tool renders it or this suite renders REST's. The part is this block's
+  // own, on the first two seeded thoughts, and is removed after, so the parts the other rows count are as seeded.
+  {
+    // Review pass 5: the part is recorded and accepted inside the try, and only an answer that says `recorded` is
+    // taken. The store answers `stands`, with that part's id, where a part of the same statement already stands on
+    // the pair: the block would have accepted that part, shown it and deleted it after, with the row printing a pass.
+    let partId: string | null = null;
+    try {
+      const [{ r }] = await sql`SELECT record_settled_part(${ids[0]}::uuid, ${ids[1]}::uuid, 'older', 'first thought', 'second thought', 'updates', 'a part for fetch', 'consolidate:third+writer@p4d6',
+          (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[0]}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${ids[1]}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+      const recorded = r as { action?: string; id?: string };
+      if (recorded.action !== "recorded" || !recorded.id) throw new Error(`the block's own part was not recorded: ${JSON.stringify(recorded)}`);
+      partId = recorded.id;
+      const [{ d }] = await sql`SELECT review_settled_part(${partId}::uuid, 'accept', 'seeded', ${{ name: "rest-reviewer", via: "test" }}::jsonb) AS d`;
+      const fr = await rest("GET", `/v1/thoughts/${ids[0]}`), fm = await mcp("fetch", { id: ids[0] });
+      const out = rendered((v) => say.renderFetch(ok(v as never)), fr.body);
+      const settled = fr.body.settled as { id: string; group: string; word: string; statement: string; shownBy: string; otherIs: string; by: { id: string; title: string; supersededBy: string | null }; acceptedAt: string | null; editedSince: boolean; shownByInText: boolean }[] | undefined;
+      const bare = await rest("GET", `/v1/thoughts/${ids[2]}`);
+      assert((d as { ok?: boolean }).ok === true && fr.status === 200 && settled?.length === 1 && settled[0].id === partId && settled[0].statement === "first thought" && settled[0].shownBy === "second thought"
+          && settled[0].group === "done_or_settled" && settled[0].word === "updates" && settled[0].otherIs === "newer" && settled[0].by.id === ids[1] && settled[0].by.title.endsWith(" - beta: the second thought through REST")
+          && typeof settled[0].acceptedAt === "string" && settled[0].editedSince === false && settled[0].shownByInText === true && !String(fr.body.title).includes("settled")
+          && out.content[0].text === fm.text && same(out.structuredContent, fm.sc) && String((fm.sc as { title?: string } | undefined)?.title).startsWith("[settled in part: 1] ")
+          && bare.status === 200 && !("settled" in bare.body),
+        `fetch on a thought an accepted part stands on: REST's value gives the part whole, its statement, the words that show it and the thought they are from; the tool's reply is that value with its title marked, the same rendered here from REST's answer; a thought with no part carries no such field (${fr.status}; ${JSON.stringify(settled?.[0])?.slice(0, 150)}; ${String((fm.sc as { title?: string } | undefined)?.title).slice(0, 40)})`);
+      // PR 3c-2: the three pages mark it. REST's page gives the part with its statement, the result's own words, and
+      // the thought that shows it by id: no word and no title of that thought. The tool's reply is what render.ts makes
+      // of REST's answer, its line and its value.
+      type PageRow = { id: string; settled?: { id: string; statement?: string; group: string | null; by: { id: string } }[] | null };
+      const pages: [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown, render: (v: never) => say.Reply, key: string][] = [
+        ["search_thoughts", { query: "alpha", limit: 5 }, "POST", "/v1/search", { query: "alpha", limit: 5 }, (v) => say.renderSearchThoughts(ok(v), false), "hits"],
+        ["search_thoughts_keyword", { query: "thought through" }, "POST", "/v1/search/keyword", { query: "thought through" }, (v) => say.renderSearchThoughtsKeyword(ok(v)), "hits"],
+        ["list_thoughts", { limit: 200 }, "GET", "/v1/thoughts?limit=200", undefined, (v) => say.renderListThoughts(ok(v)), "thoughts"],
+      ];
+      for (const [tool, args, method, path, body, render, key] of pages) {
+        const r = await rest(method, path, body), m = await mcp(tool, args);
+        const own = rendered(render, r.body);
+        const row = ((r.body[key] ?? []) as PageRow[]).find((h) => h.id === ids[0]);
+        const marked = row?.settled?.[0];
+        assert(r.status === 200 && row?.settled?.length === 1 && marked?.id === partId && marked.statement === "first thought" && marked.group === "done_or_settled" && marked.by.id === ids[1]
+            // Review pass 1: the part by its exact fields and its thought's, so a field under another name that carried
+            // a word of the other thought would fail here (the row read the absence of two names).
+            && Object.keys(marked).sort().join() === "acceptedAt,by,editedSince,group,id,otherIs,shownByInText,statement,word" && Object.keys(marked.by).sort().join() === "created_at,id,supersededBy,trust"
+            && own.content[0].text === m.text && same(own.structuredContent, m.sc)
+            && m.text.split("⚠ Settled in part: «first thought» is done or settled, shown by ").length === 2,
+          `${tool} on a page with that thought: REST's row gives the part with its statement and the thought that shows it by id, those fields and no other, so no word or title of it; the tool's reply is that page rendered, its one line and its value (${r.status}; ${JSON.stringify(marked)?.slice(0, 120)}; ${firstDiff((own.structuredContent ?? {}) as Record<string, unknown>, (m.sc ?? {}) as Record<string, unknown>)})`);
+      }
+    } catch (e) {
+      // Review pass 3: a throw here is this row's failure, not the suite's end (the try had a finally and no catch).
+      assert(false, `fetch and the pages on a thought an accepted part stands on ran to their end (it threw: ${String((e as Error)?.message ?? e).slice(0, 200)})`);
+    } finally {
+      if (partId !== null) await sql`DELETE FROM settled_parts WHERE id = ${partId}::uuid`;
+    }
   }
   // A limit is a whole number of thoughts, 1 to 1000: 0, -1, 1.5 and 1001 are the schema's refusal, not an empty page (review pass 1).
   // A `days` past a thousand years is the schema's refusal (review pass 2: a larger one put `since` past timestamptz's
@@ -1034,7 +1099,14 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
 {
   const missing = "00000000-0000-4000-8000-000000000000";
   const filter = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${i}`, "v"]));
+  const NUL = String.fromCharCode(0);
   const cases: [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown][] = [
+    // SMD-2534: text jsonb cannot hold in an edit's metadata_patch, deep in a value or as a key, refused as capture's
+    // metadata is, naming the top-level key when it has a metadata key's shape — none where that key is itself the text,
+    // or is any other raw input — where it was jsonb's 500.
+    ["update_thought", { id: ids[2], metadata_patch: { note: { deep: [`a${NUL}b`] } } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { note: { deep: [`a${NUL}b`] } } }],
+    ["update_thought", { id: ids[2], metadata_patch: { [`k${NUL}`]: 1 } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { [`k${NUL}`]: 1 } }],
+    ["update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } }],
     ["fetch", { id: missing }, "GET", `/v1/thoughts/${missing}`, undefined],
     ["thought_changes", { since: "not-a-time" }, "GET", "/v1/changes?since=not-a-time", undefined],
     ["list_thought_ids", { after: "not-a-uuid" }, "GET", "/v1/thought-ids?after=not-a-uuid", undefined],
@@ -1124,6 +1196,37 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
     assert(out.content[0].text === m.text && same(out.structuredContent, m.sc) && out.isError === m.isError,
       `…and render.ts makes of it the MCP reply (${out.content[0].text === m.text ? "same text" : `REST→ ${out.content[0].text.slice(0, 80)} | MCP ${m.text.slice(0, 80)}`}; first difference: ${firstDiff(out.structuredContent, m.sc)})`);
   }
+
+  // SMD-2534: what was a 500 quoting the caller's text — an if_unchanged_since that is no time with its zone, which
+  // reached the ::timestamptz cast, and a NUL in a capture's or an edit's content, which reached the write after the
+  // model calls — is the schema's 400 REFUSED_INPUT naming the field, and over MCP the tool's refusal; neither door
+  // says the text back.
+  const shapes: [why: string, tool: string, args: Record<string, unknown>, method: string, path: string, body: Record<string, unknown>, field: string][] = [
+    ["an if_unchanged_since that is no time", "update_thought", { id: ids[2], metadata_patch: { a: 1 }, if_unchanged_since: "not-a-time-smd2534" }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "not-a-time-smd2534" }, "if_unchanged_since"],
+    ["an if_unchanged_since that is a date alone", "update_thought", { id: ids[2], metadata_patch: { a: 1 }, if_unchanged_since: "2026-01-01" }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "2026-01-01" }, "if_unchanged_since"],
+    ["an if_unchanged_since whose day is none", "update_thought", { id: ids[2], content: "smd2534 never written", if_unchanged_since: "2026-02-30T00:00:00Z" }, "PATCH", `/v1/thoughts/${ids[2]}`, { content: "smd2534 never written", if_unchanged_since: "2026-02-30T00:00:00Z" }, "if_unchanged_since"],
+    ["a NUL in a capture's content", "capture_thought", { content: `smd2534 never written${NUL}` }, "POST", "/v1/thoughts", { content: `smd2534 never written${NUL}` }, "content"],
+    ["a NUL in an edit's content", "update_thought", { id: ids[2], content: `smd2534 never written${NUL}` }, "PATCH", `/v1/thoughts/${ids[2]}`, { content: `smd2534 never written${NUL}` }, "content"],
+  ];
+  for (const [why, tool, args, method, path, body, field] of shapes) {
+    const r = await rest(method, path, body);
+    const m = await mcp(tool, args);
+    const issues = (r.body.issues ?? []) as { path: string; message: string }[];
+    const said = JSON.stringify(r.body) + m.text;
+    assert(r.status === 400 && r.body.code === "REFUSED_INPUT" && issues.some((i) => i.path === field) && m.isError && !/FAILED|invalid input syntax|invalid byte sequence|timestamp|0x00/.test(said) && !said.includes("not-a-time-smd2534") && !said.includes(NUL),
+      `${tool}, ${why}: REST's 400 REFUSED_INPUT naming ${field}, MCP's refusal, neither the store's words nor the text back (${r.status} ${String(r.body.code)} ${JSON.stringify(issues).slice(0, 120)} | ${m.text.slice(0, 80)})`);
+  }
+  // A patch key without a metadata key's shape is the caller's raw input: named in neither door's facts nor said back.
+  const unshapedR = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  const unshapedM = await mcp("update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  assert(unshapedR.status === 400 && unshapedR.body.code === "REFUSED_METADATA_SHAPE" && unshapedR.body.problem === "bad_text" && !("key" in unshapedR.body) && unshapedM.sc !== undefined && !("key" in unshapedM.sc)
+      && !(JSON.stringify(unshapedR.body) + unshapedM.text).includes("Not A Key"),
+    `a NUL under a patch key of no metadata key's shape: 400 bad_text, the key in neither door's facts nor text (${JSON.stringify(unshapedR.body)} | ${unshapedM.text.slice(0, 80)})`);
+  const [written] = await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE 'smd2534 never written%'`;
+  assert(written.n === 0, `…and nothing was written (${written.n})`);
+  // A time with its zone past what the cast reads (+16:00) is read by its instant, never the cast's 500: here a stale one.
+  const far = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "2020-01-01T12:00:00+16:00" });
+  assert(far.status === 409 && far.body.code === "REFUSED_STALE_READ", `an if_unchanged_since at +16:00 is read as its instant: stale, 409 (${far.status} ${String(far.body.code)})`);
 }
 
 console.log("\n[6] test-auth's cases against REST: a read key cannot write, a capture key cannot read, a wrong or revoked key is a 401");
@@ -4327,11 +4430,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     assert(marked.rest.every((r) => days(on(r, STALE)?.unreviewed) === 75 && (on(r, STALE)?.unreviewed as { findingId?: string }).findingId === found.id && days(on(r, MIRROR)?.unreviewed) === "none"
         && days(r?.priority?.find((p) => p.self)?.unreviewed) === 70),
       `every read's REST answer marks the stale ticket stated 75 days ago (the newer statement's, not the 90), with its finding; board-sync's ticket not, a pending disagreement on it no mark; the note's own 70 (${marked.rest.map((r) => `${days(on(r, STALE)?.unreviewed)}/${days(on(r, MIRROR)?.unreviewed)}/${days(r?.priority?.find((p) => p.self)?.unreviewed)}`).join(" ")})`);
-    // SMD-4446 PR 3a-2, review pass 7 (its parity run). The pattern for "board-sync's ticket carries no mark" stops
-    // at its line's end. It ran to the next `;`, which can stand in the next result: search_thoughts' results all tie
-    // under the stub embedding and Postgres gives ties in no order, so whenever the result listed after the note
-    // opened on a label that ends "unreviewed" (this section's own inheritance note does) the row failed, with no
-    // code at fault.
+    // The mirrored ticket's own segment, to its semicolon or its line's end. The pattern ran on past the line (SMD-4446
+    // PR 3c-1, the second merge of main): on the search page it reached the next result's Priority line, and whether
+    // that one says "unreviewed" before a semicolon follows which thought ranks second among the equal matches.
     assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;\\n]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))
