@@ -156,7 +156,10 @@ for (const engine of ENGINES) {
   }
   const noImports = engineText.replace(/^import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?$/gm, "");
   const named = (noImports.match(/\bconsoleWriter\b/g) ?? []).length, asDefault = (noImports.match(/\?\?\s*consoleWriter\b/g) ?? []).length;
-  ok(named === asDefault && asDefault >= 1, `${engine} names consoleWriter only as the default writer (${named} use(s), ${asDefault} as the default)`);
+  // A claim pass's start is claim-loop.ts's passRun, which takes the default writer itself (SMD-4727; claim-loop.ts
+  // is held to this rule below).
+  const throughPassRun = /\breturn passRun\(opts, \{/.test(noImports);
+  ok(named === asDefault && (asDefault >= 1 || throughPassRun), `${engine} names consoleWriter only as the default writer (${named} use(s), ${asDefault} as the default${throughPassRun ? ", its start passRun's" : ""})`);
   ok(main !== null && /closeThenExit\(/.test(main.block) && /\brun\(/.test(main.block), `${engine}'s CLI block exits through the door with run()'s code`);
   // lease.ts's reportLost writes to stderr unless given a writer; an engine
   // gives it the Writer's err (no suite loses a row in-process to see the line).
@@ -187,6 +190,19 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
   const w = capture();
   const code2 = await m[entry]({ writer: w });
   ok(code2 === 2 && w.errs.join("\n") === NO_DATABASE_URL && w.outs.length === 0, `${entry}() with no URL refuses in the CLI's words, exit 2, before connecting (${code2}: ${JSON.stringify(w.errs.join(" | ").slice(0, 80))})`);
+}
+// claim-loop.ts, whose passRun is each claim pass's start (SMD-4727), is held
+// to the census over the whole file, as the engines are, and names
+// consoleWriter only as the default writer.
+{
+  const text = code(readFileSync(join(HERE, "claim-loop.ts"), "utf8"));
+  for (const [re, what] of FORBIDDEN) {
+    const hit = text.match(re);
+    ok(hit === null, `claim-loop.ts's code holds no ${what}${hit ? ` — found ${JSON.stringify(hit[0])}` : ""}`);
+  }
+  const noImports = text.replace(/^import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?$/gm, "");
+  const named = (noImports.match(/\bconsoleWriter\b/g) ?? []).length, asDefault = (noImports.match(/\?\?\s*consoleWriter\b/g) ?? []).length;
+  ok(named === asDefault && asDefault >= 1, `claim-loop.ts names consoleWriter only as the default writer (${named} use(s), ${asDefault} as the default)`);
 }
 // The census has teeth: the shapes a regression would write are seen, and the
 // shapes PRs 2-4's engines will need are not.
@@ -581,6 +597,11 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
   // Nothing needs a URL beside the client: reembed resolves no worker key.
   const noUrlBeside = await run({ sql: stub(), dryRun: true, env: { ...BASE_ENV, OB1_WORKER_KEY: "k" }, writer: capture() } as never).then((c) => String(c), (e: Error) => e.message);
   ok(noUrlBeside === "stub queried", `…and a client alone is enough, a worker key set or not (${noUrlBeside.slice(0, 30)})`);
+  // …for a run that writes too, where the other passes refuse the key (SMD-4727: passRun's workerKey; a dry run resolves no key in any pass).
+  // It passes the start and meets the egress gate, as extract's run past its start does.
+  const keyedRun = await inProcess({ sql: stub(), env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } });
+  ok(keyedRun.code === 2 && /Nothing would be re-embedded/.test(keyedRun.err) && !/OB1_WORKER_KEY/.test(keyedRun.err),
+     `…and for a run that writes, a worker key set: past the start, to the egress gate (exit ${keyedRun.code}: ${JSON.stringify(keyedRun.err.trim().slice(0, 60))})`);
   // A signal aborted before the call: a run, --retire and --accept-failed write, and stop before connecting, each in its own words.
   const early = await inProcess({ url: AT, signal: AbortSignal.abort() });
   const earlyRetire = await inProcess({ url: AT, retire: "reembed:x@1024", signal: AbortSignal.abort() });
@@ -604,6 +625,201 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
   // Returned, or an arrow's body (refuseCurrent's own call), which is.
   const unreturned = calls.filter((before) => !/\breturn$/.test(before) && !/=>$/.test(before));
   ok(calls.length >= 15 && unreturned.length === 0, `every refuse() call in reembed.ts is returned (${calls.length} calls, ${unreturned.length} not)`);
+}
+
+// ---------------------------------------------------------------------------
+// retag.ts: run()'s start refuses a caller's client as the other claim passes'
+// starts do, before connecting (SMD-4727: the four share claim-loop.ts's passRun).
+// ---------------------------------------------------------------------------
+{
+  const { run } = await import("./retag.ts");
+  const inProcess = async (opts: Record<string, unknown>) => {
+    seen = 0;
+    const w = capture();
+    const code = await run({ env: BASE_ENV, ...opts, writer: w } as never);
+    await Bun.sleep(50);
+    const lines = (ls: string[]) => ls.map((l) => `${l}\n`).join("");
+    return { code, out: lines(w.outs), err: lines(w.errs), seen };
+  };
+  const queried = (opts: Record<string, unknown>) => run({ env: BASE_ENV, ...opts, writer: capture() } as never).then((c) => String(c), (e: Error) => e.message);
+  let closed = false;
+  const stub = (extra: Record<string, unknown> = {}) => Object.assign(() => { throw new Error("stub queried"); }, { options: { max: 3 }, close: async () => { closed = true; }, unsafe: () => { throw new Error("stub queried"); } }, extra);
+  const narrow = await inProcess({ sql: stub({ options: { max: 2 } }), workers: 2 });
+  ok(narrow.code === 2 && narrow.err === "retag.ts needs a client of at least 3 connections for 2 worker(s): one each and a spare the heartbeat beats through (db/lease.ts). Pass a client opened with a larger max option, or a URL.\n",
+     `retag run() refuses a client narrower than its workers and a spare, in the other passes' words (exit ${narrow.code}: ${narrow.err.slice(0, 70)})`);
+  const reserved = await inProcess({ sql: stub({ release: () => {} }), url: AT });
+  const tx = await inProcess({ sql: stub({ savepoint: async () => {} }), url: AT });
+  ok([reserved, tx].every((r) => r.code === 2 && /^retag\.ts needs a pool, not a reserved connection or a transaction's handle: either is one connection whatever max it reports/.test(r.err) && r.seen === 0),
+     "…refuses a reserved connection and a transaction's handle, saying why (its copy left the reason out)");
+  const keyedRun = await inProcess({ sql: stub(), env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } });
+  const keyedStatus = await queried({ sql: stub(), status: true, env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } });
+  ok(keyedRun.code === 2 && /^retag\.ts resolves OB1_WORKER_KEY on a connection of its own/.test(keyedRun.err) && keyedStatus === "stub queried",
+     `…refuses a worker key beside a client without a URL for a run, not for --status, which resolves nothing (status: ${keyedStatus.slice(0, 30)})`);
+  const early = await inProcess({ url: AT, signal: AbortSignal.abort() });
+  const statusAborted = await queried({ sql: stub(), status: true, signal: AbortSignal.abort() });
+  ok(early.code === 130 && /stopped before the pass began: the caller's signal was aborted; nothing was claimed/.test(early.err) && early.out === "" && early.seen === 0 && statusAborted === "stub queried",
+     `…returns 130 before connecting under a signal already aborted, while --status reads on (exit ${early.code}; status: ${statusAborted.slice(0, 20)})`);
+  // The one order: check's rule and the session refusal come before the client is read (retag's copy read the client first).
+  const checkOnNarrow = await inProcess({ sql: stub({ options: { max: 1 } }), check: true });
+  ok(checkOnNarrow.code === 2 && checkOnNarrow.err === "retag.ts: check is a follower run's start — pass follow beside it, and no --status or --dry-run.\n",
+     `…refuses check without follow before a narrow client (${JSON.stringify(checkOnNarrow.err.slice(0, 60))})`);
+  ok(!closed, "…and never closes the caller's client");
+}
+
+/** A caller's client that throws at its first statement: a run that reaches it is past the start. */
+const stubClient = (extra: Record<string, unknown> = {}) =>
+  Object.assign(() => { throw new Error("stub queried"); }, { options: { max: 3 }, close: async () => {}, unsafe: () => { throw new Error("stub queried"); } }, extra);
+/** A client that records each statement and its values, and answers every one with no rows. */
+function recording(max = 10) {
+  const queries: { text: string; values: unknown[] }[] = [];
+  const record = (strings: TemplateStringsArray | string, ...values: unknown[]) => {
+    queries.push({ text: typeof strings === "string" ? strings : strings.join("?"), values });
+    return Promise.resolve([]);
+  };
+  return { queries, sql: Object.assign(record, { options: { max }, close: async () => {}, unsafe: (q: string, v?: unknown[]) => record(q, ...(v ?? [])) }) };
+}
+/** The follower rows a run ended: the key and value of each heartbeat row it wrote. */
+const endedRows = (queries: { text: string; values: unknown[] }[]) =>
+  queries.filter((q) => /INSERT INTO ob1_config/.test(q.text)).map((q) => ({ key: String(q.values[0]), value: JSON.parse(String(q.values[1])) as Record<string, unknown> }));
+
+// ---------------------------------------------------------------------------
+// The claim passes share one start (SMD-4727, claim-loop.ts's passRun). Each
+// refuses session beside a caller's client in the same sentence, before it
+// reads the client, so beside a reserved connection that refusal is the one
+// said. A worker key beside a caller's client is refused only with no URL.
+// ---------------------------------------------------------------------------
+for (const engine of ["consolidate.ts", "extract-entities.ts", "reembed.ts", "retag.ts"]) {
+  const { run } = await import(`./${engine}`);
+  const w = capture();
+  const code = await run({ sql: stubClient({ options: { max: 10 }, release: () => {} }), session: { statement_timeout: "7s" }, env: BASE_ENV, writer: w });
+  ok(code === 2 && w.errs.join("\n") === `${engine} applies session settings to a client of its own: pass url without sql, or no session.`,
+     `${engine} run() refuses session beside a reserved connection with the one session refusal, before the handle's (exit ${code}: ${JSON.stringify(w.errs.join("\n").slice(0, 70))})`);
+}
+// Given a URL, the key resolves on it, so a run that writes passes the start, to
+// the egress gate (re-embed resolves no key, and is held in its own section).
+for (const engine of ["consolidate.ts", "extract-entities.ts", "retag.ts"]) {
+  const { run } = await import(`./${engine}`);
+  const w = capture();
+  const code = await run({ sql: stubClient(), url: AT, env: { ...BASE_ENV, OB1_WORKER_KEY: "k" }, writer: w });
+  const said = w.errs.join("\n");
+  ok(code === 2 && /Nothing would be/.test(said) && !/OB1_WORKER_KEY/.test(said),
+     `${engine} run() with a worker key and a URL beside a caller's client passes the start, to the egress gate (exit ${code}: ${JSON.stringify(said.trim().slice(0, 60))})`);
+}
+
+// ---------------------------------------------------------------------------
+// passRun itself (SMD-4727, review pass 4): a follower's own row ended on its
+// refused start, only where the row is its own; the abort read after the
+// client's refusals; a URL of white space read as none.
+// ---------------------------------------------------------------------------
+{
+  const { passRun } = await import("./claim-loop.ts");
+  /** The follower's interval: one no constant in passRun would match by chance (the stamper floors it at 60). */
+  const FOLLOW = 97;
+  const drive = async (opts: Record<string, unknown>, pass: Record<string, unknown> = {}) => {
+    const { queries, sql } = recording();
+    const w = capture();
+    const code = await passRun({ sql, env: BASE_ENV, writer: w, ...opts } as never, {
+      script: "unit.ts", worker: "extract", flags: {}, hints: {}, blank: {},
+      numbers: () => ({ workers: 1, follow: Number(opts.follow ?? FOLLOW) }),
+      refusal: () => null, writes: () => true, workerKey: true, stopped: () => "stopped",
+      refusedJob: () => "extract:unit-job",
+      body: async (_sql: unknown, heard: { onStart?: (r: unknown) => void }) => { heard.onStart?.({ ok: false, refused: "egress" }); return 2; },
+      ...pass,
+    } as never);
+    return { code, rows: endedRows(queries), errs: w.errs };
+  };
+  const ended = await drive({});
+  ok(ended.code === 2 && ended.rows.length === 1 && ended.rows[0].key === "heartbeat:extract:unit-job" && ended.rows[0].value.refused === "egress" && ended.rows[0].value.ended === true && ended.rows[0].value.every_s === FOLLOW,
+     `passRun ends a follower's own row on its refused start: its job's key, the kind, its interval (${JSON.stringify(ended.rows)})`);
+  const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
+    ["under a caller's stamper (the scheduler's row)", { stamper: {} }, {}],
+    ["for the scheduler's check", { check: true }, {}],
+    ["under --status", { status: true }, {}],
+    ["under --dry-run", { dryRun: true }, {}],
+    ["with no follow", { follow: 0 }, {}],
+    ["where refusedJob names none", {}, { refusedJob: () => null }],
+    ["when the body refused nothing at its start", {}, { body: async () => 2 }],
+    ["when the run did not end 2", {}, { body: async (_s: unknown, heard: { onStart?: (r: unknown) => void }) => { heard.onStart?.({ ok: false, refused: "egress" }); return 1; } }],
+  ];
+  for (const [what, opts, pass] of cases) {
+    const r = await drive(opts, pass);
+    ok(r.rows.length === 0, `…and ends none ${what} (${r.rows.length} row(s))`);
+  }
+  // The abort is read after the client's refusals: a narrow client under an aborted signal is refused, 2, not stopped.
+  const narrowAborted = await drive({ sql: recording(1).sql, signal: AbortSignal.abort() }, { body: async () => 0 });
+  ok(narrowAborted.code === 2 && /needs a client of at least 2 connections/.test(narrowAborted.errs.join("\n")), `passRun refuses a narrow client before it reads an aborted signal (exit ${narrowAborted.code})`);
+  // A URL of white space is none: beside a client it is not refused as a URL, and a worker key beside them is.
+  const blankUrl = await drive({ url: "  " }, { body: async () => 0 });
+  const blankUrlKeyed = await drive({ url: "  ", env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } }, { body: async () => 0 });
+  ok(blankUrl.code === 0 && blankUrlKeyed.code === 2 && /resolves OB1_WORKER_KEY/.test(blankUrlKeyed.errs.join("\n")),
+     `…reads a URL of white space as none: a client beside it runs, and a worker key beside both is refused (exit ${blankUrl.code}, ${blankUrlKeyed.code})`);
+}
+
+// ---------------------------------------------------------------------------
+// Each claim pass's own hooks (SMD-4727, review pass 4): the job a refused
+// follower's row is ended under, its check rule, and a dry run as a read.
+// ---------------------------------------------------------------------------
+for (const [engine, extra, key, exact] of [
+  // Each --job names another model than the run's own (OB1_METADATA_MODEL, or re-embed's default), so a hook that
+  // ignored --job would end another row whatever the prompt version or the default dimension.
+  ["extract-entities.ts", { job: "extract:unit-other" }, "heartbeat:extract:unit-other", true],
+  ["reembed.ts", { job: "reembed:unit-other@768" }, "heartbeat:reembed:unit-other@768", true],
+  ["retag.ts", { job: "retag:unit-other@p1" }, "heartbeat:retag:unit-other@p1", true],
+  // Consolidate takes no --job: its key is the model's and the prompt's, so only the model is pinned.
+  ["consolidate.ts", {}, "heartbeat:consolidate:unit-model@", false],
+] as const) {
+  const { run } = await import(`./${engine}`);
+  const { queries, sql } = recording();
+  const code = await run({ sql, follow: 97, env: { ...BASE_ENV, OB1_METADATA_MODEL: "unit-model" }, ...extra, writer: capture() });
+  const rows = endedRows(queries);
+  ok(code === 2 && rows.length === 1 && (exact ? rows[0].key === key : rows[0].key.startsWith(key)),
+     `${engine} run() as a follower refused at its start ends its own row under ${"job" in extra ? "the --job given" : "its pass's key"} (${JSON.stringify(rows.map((r) => r.key))})`);
+}
+for (const [engine, opts, words] of [
+  ["extract-entities.ts", { url: AT, check: true }, "extract-entities.ts: check is a follower's start"],
+  ["extract-entities.ts", { url: AT, check: true, follow: 5, dryRun: true }, "extract-entities.ts: check is a follower's start"],
+  ["consolidate.ts", { url: AT, check: true }, "consolidate.ts: check is a follower run's start"],
+  ["consolidate.ts", { url: AT, check: true, follow: 5, list: "pending" }, "consolidate.ts: check is a follower run's start"],
+  ["reembed.ts", { url: AT, check: true, follow: 5, dryRun: true }, "reembed.ts: check is a follower's start"],
+  ["retag.ts", { url: AT, check: true, job: "extract:x@p1" }, "retag.ts: --job names a re-tag pool"],
+  ["retag.ts", { url: AT, job: "" }, "--job is empty"],
+] as const) {
+  const { run } = await import(`./${engine}`);
+  const w = capture();
+  const heard: unknown[] = [];
+  seen = 0;
+  // A run past its start meets the listener, which closes each connection: caught, so one row fails, not the suite.
+  const code = await run({ env: BASE_ENV, ...opts, onStart: (r: unknown) => heard.push(r), writer: w }).then((c: number) => c, (e: Error) => e.message);
+  await Bun.sleep(50);
+  ok(code === 2 && w.errs.join("\n").startsWith(words) && JSON.stringify(heard) === JSON.stringify([{ ok: false, refused: "usage" }]) && seen === 0,
+     `${engine} run() with ${JSON.stringify(opts).replace(AT, "<url>")}: refused first by ${JSON.stringify(words)}, as the start's usage, before connecting (exit ${code}: ${JSON.stringify(w.errs.join(" ").slice(0, 60))}; ${seen} connection(s))`);
+}
+for (const engine of ["extract-entities.ts", "retag.ts"]) {
+  const { run } = await import(`./${engine}`);
+  const asked = (opts: Record<string, unknown>) => run({ sql: stubClient(), env: BASE_ENV, writer: capture(), ...opts }).then((c: number) => String(c), (e: Error) => e.message);
+  const aborted = await asked({ dryRun: true, signal: AbortSignal.abort() });
+  const keyed = await asked({ dryRun: true, env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } });
+  ok(aborted === "stub queried" && keyed === "stub queried", `${engine} run() reads --dry-run as a read: on under an aborted signal, and with a worker key beside a client alone (${aborted}, ${keyed})`);
+}
+
+// ---------------------------------------------------------------------------
+// claim-loop.ts's printFailures (SMD-4727): the failed rows each on stderr, and
+// how many it listed, which decides whether re-embed's hint follows them.
+// ---------------------------------------------------------------------------
+{
+  const { printFailures } = await import("./claim-loop.ts");
+  const asked: unknown[][] = [];
+  const texts: string[] = [];
+  const stubSql = (rows: object[]) => ((strings: TemplateStringsArray, ...values: unknown[]) => { texts.push(strings.join("?").replace(/\s+/g, " ")); asked.push(values); return Promise.resolve(rows); }) as never;
+  const errs: string[] = [];
+  const two = await printFailures(stubSql([{ thought_id: "t1", attempt_count: 3, last_error: "provider error" }, { thought_id: "t2", attempt_count: 1, last_error: null }]), "retag:m@p2", (l) => errs.push(l), 7);
+  ok(two === 2 && JSON.stringify(errs) === JSON.stringify(["    t1  attempt 3  provider error", "    t2  attempt 1  (no error recorded)"]),
+     `printFailures says each failed row, "(no error recorded)" for none, and returns how many (${two}: ${JSON.stringify(errs)})`);
+  ok(JSON.stringify(asked[0]) === JSON.stringify(["retag:m@p2", 7]), `…asking for the pass's job and the limit given (${JSON.stringify(asked[0])})`);
+  ok(/WHERE work_type = \? AND status = 'failed' ORDER BY finished_at DESC LIMIT \?/.test(texts[0] ?? ""), `…its failed rows, the latest first (${JSON.stringify((texts[0] ?? "").slice(0, 160))})`);
+  const quiet: string[] = [];
+  const none = await printFailures(stubSql([]), "retag:m@p2", (l) => quiet.push(l));
+  ok(none === 0 && quiet.length === 0 && JSON.stringify(asked[1]) === JSON.stringify(["retag:m@p2", 10]), `…and with none, says nothing and returns 0, the limit 10 by default (${none}, ${JSON.stringify(asked[1])})`);
 }
 
 // ---------------------------------------------------------------------------

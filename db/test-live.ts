@@ -2897,7 +2897,7 @@ if (want("8")) {
     `EXPLAIN UPDATE thought_work_claims c SET ttl_expires_at = GREATEST(c.ttl_expires_at, now() + make_interval(secs => 5)) WHERE c.work_type = 'test:heartbeat' AND c.worker_id = 'alive' AND c.status = 'claimed'`
   )).map((r: Record<string, string>) => Object.values(r)[0]).join(" ");
   assert(/thought_work_claims_worker_idx/.test(beatPlan), `…and the beat's statement plans through the partial worker index (${beatPlan.replace(/\s+/g, " ").slice(0, 120)})`);
-  // The rule the three workers share, from the module they share.
+  // The rule the four claim passes share, from the module they share.
   assert(heartbeatFor(900) === 60 && heartbeatFor(10) === 3 && heartbeatFor(2) === 1 && heartbeatFor(1) === 1, "heartbeatFor: 60 s, or a third of the lease, at least one second");
   assert(leaseRefusal(900, 60) === null && leaseRefusal(4, 2) === null && leaseRefusal(2, 1) === null && /--ttl 3 s cannot cover two heartbeats of --heartbeat 2 s/.test(leaseRefusal(3, 2) ?? "") && /Raise --ttl or lower --heartbeat\.$/.test(leaseRefusal(3, 2) ?? ""),
     "leaseRefusal: a lease of two heartbeats passes — two seconds at the one-second floor included — and one under is refused with the arithmetic");
