@@ -103,7 +103,7 @@ function stubGql(s: GqlScenario, seq: string[] = []): { gql: Gql; calls: { query
       const nodes = [{ id: "st-ip", name: "In Progress", type: "started" }, { id: "st-bl", name: "Backlog", type: "backlog" }].filter((n) => n.name === name);
       return data({ workflowStates: { nodes } });
     }
-    if (query.includes("issue(id")) return data({ issue: { id: "uuid-1", labelIds: [READY, "other"] } });
+    if (query.includes("issue(id")) return data({ issue: { id: "uuid-1", labelIds: [READY, "other"], assignee: null } });
     if (query.includes("issueUpdate")) {
       const stateId = (variables.input as { stateId?: string })?.stateId;
       // A label-only update (a hand-over) carries no stateId: only "all" fails it.
@@ -139,7 +139,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0, suites: { kind: "not-run", why: "podman isn't there" } } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0, suites: { kind: "not-run", why: "podman isn't there" }, reviewUnread: null } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -261,7 +261,7 @@ export async function selfCheck(): Promise<number> {
       ok(r.owed.length === 0, `nothing left owed${r.owed.length ? `: ${r.owed.join("; ")}` : ""}`);
       ok(!existsSync(tokenPath(dir)), "the token file is deleted once the release lands");
       const ups = updates(m.gqlCalls);
-      ok(ups[0]?.stateId === "st-ip", "the first move sets In Progress");
+      ok(ups[0]?.stateId === "st-ip" && "assigneeId" in ups[0] && ups[0].assigneeId === null, "the first move sets In Progress, and the assignee to no one, so Linear doesn't assign the ticket to the runner's key (SMD-5173)");
       const relabel = (ups[1]?.labelIds as string[]) ?? [];
       ok(ups[1]?.stateId === "st-bl" && !relabel.includes(READY) && relabel.includes(HANDED), "the hand-back moves to Backlog and relabels for a person");
       ok(m.gqlCalls.some((c) => c.query.includes("commentCreate")), "a comment was posted");
