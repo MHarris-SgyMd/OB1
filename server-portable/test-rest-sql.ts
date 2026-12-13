@@ -5285,7 +5285,7 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
         && r1.body.source === "test35" && r1.body.key === "source:api:test35" && r1.body.caller === "writer" && typeof r1.body.event === "string"
         && !m1.isError && r1r.content[0].text === m1.text && same(r1r.structuredContent, m1.sc) && /^Recorded test35's mentions of /.test(m1.text),
       `a write key states a thought's mentions over REST and MCP: four added under source:api:test35, the gate refusing one name and retyping one, one reply through both doors (${r1.status} ${JSON.stringify(r1.body).slice(0, 200)} | ${m1.text.slice(0, 120)} | first difference: ${firstDiff(r1r.structuredContent, m1.sc)})`);
-    assert(ex.length === 4 && same(facts(rr), facts(ex)) && same(facts(mr), facts(ex)) && rr.every((r) => r.key === "source:api:test35" && r.role === null)
+    assert(ex.length === 4 && same(facts(rr), facts(ex)) && same(facts(mr), facts(ex)) && rr.every((r) => r.key === "source:api:test35" && r.role === null) && mr.every((r) => r.key === "source:api:test35")
         && ex.every((r) => r.key === "extract:test35@p1") && rr.find((r) => r.type === "tool")?.confidence === "0.50"
         && rr.some((r) => r.nname === "smd 3535" && r.type === "project") && !rr.some((r) => r.nname === "2026"),
       `the rows are the extraction worker's for the same names and types: the same entities, types, names and confidences (0.50 where none is given), the ticket id retyped to a project and the year refused in both, no role, under the source's key (${JSON.stringify(facts(ex))} | ${JSON.stringify(facts(rr))} | ${JSON.stringify(facts(mr))})`);

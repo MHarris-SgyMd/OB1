@@ -1304,7 +1304,8 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   `thought_changes` lists it, and the thought's row is untouched. The reply counts
   `added`, `removed`, `changed`, the `mentions` standing, `heldElsewhere`, `tookOver`,
   `newEntities`, the gate's `refused` and `retyped`, `prunedEntities` and `requeued`,
-  and names the `event` (null when nothing moved) and the `caller`. The event is a
+  and names the `event` (null when nothing moved) and the `caller` (over MCP the value
+  carries the event as `eventId`, and the caller is REST's alone). The event is a
   write on its thought like any other: the priority review's staleness check (142)
   reads a thought's newest event. So a statement of mentions marks its thought written
   then, and a backfill over many thoughts marks each one.
@@ -1334,7 +1335,7 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   entity an open priority statement rests on. A withdrawal's re-queue acts only while
   entity extraction is on, and then uses the claims' grants the capture path already
   holds. A role holding `UPDATE` on `thought_work_claims` without `SELECT` faults every
-  withdrawal, since 162's guard asks for the one alone (SMD-5196). Preflight's
+  withdrawal, since 162's guard asks for the UPDATE alone (SMD-5196). Preflight's
   `thought mentions` row names the missing entity writes, the priority read and that
   trap. The claims' grants the capture path needs are its `write privileges` row's.
   On a brain before 162 the call faults: over MCP its words name the migration, and
