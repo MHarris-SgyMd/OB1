@@ -33371,10 +33371,11 @@ if (want("38p")) await (async () => {
       let manLeft = false, manLimit = false, manPaused = false, manAhead = -1, manCode = -9, manLine = "";
       let manTry = false, manTryLines: string[] = [];
       // What the row checks is the scheduler's own, read off its row and its lines, so it holds however long a loaded run
-      // takes between them (SMD-4508: a wall-clock age under 5 s read 8.6 s twice and 6.5 s twice under load): the left wait's
-      // start before the pause and after the resume, the pause's length its resume line says, and the back-off's until.
-      // The back-off's mark is waited for on the row for up to 30 s, and how long it took is said, or that it never came
-      // (SMD-4473: a 5 s poll gave up under load once, its "-1.0 s ahead" unable to say whether late or never).
+      // takes between them (SMD-4508: a wall-clock age under 5 s read 8.6 s twice and 6.5 s twice under load): the left
+      // wait's start before the pause and after the resume, the pauses' seconds their resume lines say, summed, and the
+      // back-off's until. The back-off's mark is waited for on the row for up to 30 s, and how long it took is said, or,
+      // not read in that time, whether one is on the row when looked for again (SMD-4473: a 5 s poll gave up under load
+      // once, its "-1.0 s ahead" unable to say whether late or never).
       let manSince0: number | null = null, manSince1: number | null = null, manPausedS = -1;
       let manUntil: number | null = null, manMarkS = -1, manMarkLate: boolean | null = null, manNextBegun = false;
       const sinceOf = (row: unknown) => { const s = (row as { reembedWait?: { since: string } } | null)?.reembedWait?.since; return s === undefined ? null : Date.parse(s); };
@@ -33398,8 +33399,8 @@ if (want("38p")) await (async () => {
         // re-embed's clock, which the pause holds. The pauses are read once each has its resume, their seconds summed.
         // The row is stamped after the resume's line, and a stamp mid-pause (any pass's wait stamps it) carries a start
         // part-moved, so the read waits up to 30 s for a start moved at least the pauses less the check's 1.5 s: a
-        // stamp mid-pause reaches that only in its last 1.5 s, where it passes the check too. A start that never moves
-        // reads as it is. Not "two reads alike": each stamp takes the database's clock afresh, so two stamps of one
+        // stamp mid-pause reaches that only in a pause's last 1.5 s, where it passes the check too. A start that never
+        // moves reads as it is. Not "two reads alike": each stamp takes the database's clock afresh, so two stamps of one
         // start can differ by that read's jitter (review pass 1).
         const after = () => lines.slice(fromLine);
         if (await pollUntil(async () => { const r = after().filter((l) => RESUMED.test(l)).length; return r > 0 && r === after().filter((l) => PAUSED.test(l)).length; }, 30_000)) {
@@ -33444,10 +33445,10 @@ if (want("38p")) await (async () => {
         manCode = await manStop();
       }
       // The start moved by the pauses their lines say (each rounded to the second, so half a second more allowed for each
-      // pause past the first), the live writes' 8 s or more; the
-      // back-off's until 36 s after the moved start (the 6 s bound, then the 30 s window, both on the scheduler's clock),
-      // plus the loop's own lag. Begun on re-embed's clock, which the pause held back, the until is a pause nearer (review
-      // pass 4's mutant), so the bound sits half a pause short of 36 s; a start that never moved, a whole pause short.
+      // pause past the first), the pauses 7 s or more; the back-off's until 36 s after the moved start (the 6 s bound,
+      // then the 30 s window, both on the scheduler's clock), plus the loop's own lag. Begun on re-embed's clock, which
+      // the pause held back, the until is a pause nearer (SMD-4254 review pass 4's mutant), so the bound sits half a pause
+      // short of 36 s; a start that never moved, a whole pause short.
       const manMoved = manSince0 !== null && manSince1 !== null ? (manSince1 - manSince0) / 1000 : -1;
       const manUntilFromStart = manUntil !== null && manSince1 !== null ? (manUntil - manSince1) / 1000 : -1;
       const manMark = manUntil !== null ? `read ${manMarkS.toFixed(1)} s after the limit's line was seen` : `not read in 30 s after the limit's line was seen; a back-off mark on the row when looked for again${manNextBegun ? ", after the next period" : ", no next period begun"}: ${manMarkLate ? "yes" : "no"}`;
