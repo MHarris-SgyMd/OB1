@@ -5869,6 +5869,24 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
       && otherError === "permission denied for table thought_entities"
       && !busyAtDoor.ok && busyAtDoor.refusal.code === "THOUGHT_MENTIONS_BUSY" && busyAtDoor.refusal.retryable === true,
     `a deadlock on the statement (40P01) is BUSY, retryable at the door, and any other error a fault (review pass 2: a deadlock's victim answered 500 FAILED) (${JSON.stringify(deadlocked)} | ${otherError})`);
+  // One statement at a time per server (review pass 7): the store's gate lets one through to the connection, the next
+  // waits with none, and one that would wait past the gate's second answers BUSY, the connection never asked.
+  {
+    const { MENTIONS_GATE_WAIT_MS } = await import("./store-sql.ts");
+    let inFlight = 0, most = 0, asked = 0;
+    const slow = new SqlStore("postgres://ob1@127.0.0.1:1/none", { max: 1 });
+    (slow as unknown as { sql: unknown }).sql = async () => {
+      asked++; inFlight++; most = Math.max(most, inFlight);
+      await Bun.sleep(Math.round(MENTIONS_GATE_WAIT_MS * 0.6));
+      inFlight--;
+      return [{ r: { ...okAnswer, held_elsewhere: 0, took_over: 0, refused: 0, retyped: 0, pruned_entities: 0, requeued: 0 } }];
+    };
+    const state = (n: number) => slow.recordThoughtMentions({ id: ID, source: `gate${n}`, mentions: [] }).catch((e: Error) => ({ ok: true as const, thrown: e.message }));
+    const answers = await Promise.all([state(1), state(2), state(3)]);
+    const busyAnswers = answers.filter((a) => !a.ok && "error" in a && a.error === "BUSY");
+    assert(most === 1 && asked === 2 && answers[0].ok && answers[1].ok && busyAnswers.length === 1 && answers[2] === busyAnswers[0],
+      `the store lets one statement through at a time: the second waits for the first and lands, the third, past the gate's ${MENTIONS_GATE_WAIT_MS} ms, answers BUSY without asking the brain (review pass 7: waiters held a pool connection each) (at most ${most} at once, ${asked} asked, ${JSON.stringify(answers.map((a) => a.ok ? "ok" : "error" in a ? a.error : "?"))})`);
+  }
   // 162's envelope read strictly: a count that is no count, an event that is no string, a BUSY with no id — each a fault.
   const throws = (r: unknown) => { try { normaliseRecordMentions(r); return false; } catch { return true; } };
   assert(throws({ ...okAnswer, added: -1 }) && throws({ ...okAnswer, requeued: "1" }) && throws({ ...okAnswer, event: 7 }) && throws({ ...okAnswer, held_elsewhere: undefined })

@@ -5298,10 +5298,12 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
     const tooManyMirror = Array.from({ length: 201 }, (_, i) => ({ name: `mirror ${i}`, type: "topic" }));
     const tooManyOutcome = outcome(await rtm("mirror", tooManyMirror));
     await rtm("mirror", []);
-    assert(diverged.length === 0 && JSON.stringify(stricter) === JSON.stringify([`{"name":"${" ".repeat(601)}${"x".repeat(200)}","type":"topic"}`.slice(0, 60), `{"name":"Ada","type":"Person"}`, `{"name":"Ada","type":" person"}`, `{"name":"Ada","type":"person","role":"Author"}`])
-        && JSON.stringify(normalised) === JSON.stringify([`{"name":"--","type":"topic"}`, `{"name":"...","type":"topic"}`, `{"name":"\\t","type":"topic"}`])
+    // Since review pass 7 a name holding a control character is refused (the worker's cleanName strips them), so a
+    // tab-led name is stricter, and a lone tab no longer reaches 162's normal form.
+    assert(diverged.length === 0 && JSON.stringify(stricter) === JSON.stringify([`{"name":"\\tAda","type":"person"}`, `{"name":"${" ".repeat(601)}${"x".repeat(200)}","type":"topic"}`.slice(0, 60), `{"name":"Ada","type":"Person"}`, `{"name":"Ada","type":" person"}`, `{"name":"Ada","type":"person","role":"Author"}`])
+        && JSON.stringify(normalised) === JSON.stringify([`{"name":"--","type":"topic"}`, `{"name":"...","type":"topic"}`])
         && !spec.mentions.safeParse(tooManyMirror).success && spec.mentions.safeParse(tooManyMirror.slice(1)).success && tooManyOutcome === "BAD_MENTIONS",
-      `every source and mention the operation's schema admits 162 takes, but a name that normalises to nothing; the schema is stricter on a type or role in capitals or with spaces and on a name padded past 800 UTF-16 units alone; 201 mentions refused by both (${diverged.join(" | ") || "none diverged"}; stricter ${stricter.join(" | ")}; normalised ${normalised.join(" | ")})`);
+      `every source and mention the operation's schema admits 162 takes, but a name that normalises to nothing; the schema is stricter on a type or role in capitals or with spaces, a name padded past 800 UTF-16 units and a name holding a control character alone; 201 mentions refused by both (${diverged.join(" | ") || "none diverged"}; stricter ${stricter.join(" | ")}; normalised ${normalised.join(" | ")})`);
 
     // A brain before 162 (the function renamed aside for the call): a fault naming the migration.
     let no162: Reply;

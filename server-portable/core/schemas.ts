@@ -644,6 +644,8 @@ export const SPECS = {
         .describe(`Who states these mentions, as one lower-case word reused across sessions (e.g. \`authorship\`, \`meeting-notes\`): a letter, then letters, digits, _ or -, at most ${MENTION_LIMITS.source} characters. Each source's set is its own; a second source's leaves the first's standing. Recorded as source:api:<source>, apart from an importer's or the extraction's rows whatever the word`),
       mentions: z.array(z.object({
         name: z.string().max(4 * MENTION_LIMITS.name).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate")
+          // The extraction worker's cleanName strips these from a model's names; a caller's are refused (review pass 7).
+          .refine((v) => !/[\u0001-\u001f\u007f]/.test(v), "may not hold a control character (a tab, a line break or another below U+0020, or DEL)")
           .refine((v) => { const n = mentionNameLength(v); return n >= 1 && n <= MENTION_LIMITS.name; }, `is 1 to ${MENTION_LIMITS.name} characters once its spaces are trimmed`)
           .describe(`The entity's name as the thought gives it, 1 to ${MENTION_LIMITS.name} characters`),
         type: z.enum(MENTION_TYPES).describe("The entity's type: person; organization for a company, team or institution; project; tool for software or a product; topic for a subject or an event; place for a city, office or region"),

@@ -1300,7 +1300,13 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   waits a second at most for each lock (the supersession lock, the thought's row, an
   entity it names); past that it writes nothing and answers `THOUGHT_MENTIONS_BUSY`
   (503, retryable), as it does when Postgres ends it as a deadlock's victim (a merge or
-  an extraction writing the same entities; SMD-5148). The thought is named by its id,
+  an extraction writing the same entities; SMD-5148). Statements run one at a time per
+  server: one waits for the one before it with no database connection, a second at
+  most, then answers `THOUGHT_MENTIONS_BUSY` too, since 162's brain-wide lock would
+  serialise them anyway and each waiter there held a connection from the pool every
+  other read shares. A backfill should send one statement at a time and retry a busy
+  one. A name holding a control character (below U+0020, or DEL) is refused, as the
+  extraction worker strips them from a model's names. The thought is named by its id,
   or by the `client_key` it was captured with.
 - **The server's role.** The function runs as the server's database role, which needs
   the capture and extraction groups' grants (`migrate.ts --grant <role> --groups
