@@ -1157,6 +1157,95 @@ export function normaliseRelationEdge(r: Record<string, unknown>): RelationEdge 
   };
 }
 
+// ── The entity graph, read (SMD-2993 PR 1) ───────────────────────────────────
+
+/**
+ * Where a page of one thought's entities ends, in their order — the mention's confidence descending, then the entity's
+ * id ascending: `confidence` Postgres's text of the numeric(3,2), so a cursor compares exactly what the order read.
+ */
+export type ThoughtEntityPosition = { confidence: string; id: string };
+/**
+ * One entity a thought mentions, as 016's thought_entities and ob1_entities hold it: the entity's id, type and name
+ * (its first written form), and the mention's role (162's, null for a plain mention), confidence, the pass that wrote
+ * it (its extraction key) and when.
+ */
+export type ThoughtEntityRow = {
+  id: string; type: string; name: string; role: string | null; confidence: number; extractionKey: string; extractedAt: string | null;
+  position: ThoughtEntityPosition;
+};
+/** A thought's entities as read: whether the thought exists, how many entities it mentions, and the page. */
+export type ThoughtEntitiesPage = { exists: boolean; total: number; rows: ThoughtEntityRow[] };
+/** An entity as ob1_entities holds it: its type, name, the other forms the model offered (never resolved) and its first and last sighting. */
+export type EntityRecord = { id: string; type: string; name: string; aliases: string[]; firstSeenAt: string | null; lastSeenAt: string | null };
+/**
+ * Where a page of an entity's thoughts ends, newest first: the thought's created_at as Postgres's text, an undated
+ * thought's as `infinity` (it sorts first, as list_thoughts' newest puts the undated first), then its id, descending.
+ */
+export type EntityThoughtPosition = { at: string; id: string };
+/** A thought that mentions the entity: the thought (its id, time, text's head and `metadata.trust`) and its mention. */
+export type EntityThoughtRow = {
+  id: string; created_at: string | null; content: string; trust: string | null;
+  role: string | null; confidence: number; extractionKey: string; position: EntityThoughtPosition;
+};
+/**
+ * One of an entity's neighbours under one relation (016's ob1_entity_edges): the other entity, the relation, which way
+ * it runs — `out` from this entity, `in` to it, `both` for a symmetric one (related_to, co_occurs_with, stored with
+ * the lower id first) — how many thoughts evidence it (`support`: one edge row per thought), and the highest
+ * confidence among them.
+ */
+export type EntityNeighbour = { id: string; type: string; name: string; relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
+/** Which of an entity's thoughts to read: a role's and an extraction key's alone (each optional), `limit` after a position; and how many neighbours. */
+export type EntityWindow = { role?: string; extractionKey?: string; limit: number; after?: EntityThoughtPosition; neighbours: number };
+/**
+ * An entity read: how many thoughts mention it under the window's filters and a page of them, and its neighbours,
+ * strongest support first, with how many it has (`neighboursTotal`, null when none were asked for).
+ */
+export type EntityPage = { total: number; thoughts: EntityThoughtRow[]; neighboursTotal: number | null; neighbours: EntityNeighbour[] };
+/** 016's symmetric relations: stored with the lower id first, so a neighbour under one runs both ways. */
+export const SYMMETRIC_ENTITY_RELATIONS = ["related_to", "co_occurs_with"] as const;
+
+const numberOr = (v: unknown, fallback: number): number => {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) ? n : fallback;
+};
+
+/** A thought's entity row → ThoughtEntityRow. */
+export function normaliseThoughtEntity(r: Record<string, unknown>): ThoughtEntityRow {
+  return {
+    id: String(r.id), type: String(r.entity_type), name: String(r.name ?? ""), role: textOrNull(r.mention_role),
+    confidence: numberOr(r.confidence, 0), extractionKey: String(r.extraction_key ?? ""), extractedAt: isoTimestampOrNull(r.extracted_at ?? null),
+    position: { confidence: String(r.rank), id: String(r.id) },
+  };
+}
+
+/** An ob1_entities row → EntityRecord. */
+export function normaliseEntityRecord(r: Record<string, unknown>): EntityRecord {
+  return {
+    id: String(r.id), type: String(r.entity_type), name: String(r.name ?? ""),
+    aliases: Array.isArray(r.aliases) ? r.aliases.filter((a): a is string => typeof a === "string") : [],
+    firstSeenAt: isoTimestampOrNull(r.first_seen_at ?? null), lastSeenAt: isoTimestampOrNull(r.last_seen_at ?? null),
+  };
+}
+
+/** An entity's thought row → EntityThoughtRow. */
+export function normaliseEntityThought(r: Record<string, unknown>): EntityThoughtRow {
+  return {
+    id: String(r.id), created_at: isoTimestampOrNull(r.created_at ?? null), content: String(r.content ?? ""), trust: textOrNull(r.trust),
+    role: textOrNull(r.mention_role), confidence: numberOr(r.confidence, 0), extractionKey: String(r.extraction_key ?? ""),
+    position: { at: String(r.at), id: String(r.id) },
+  };
+}
+
+/** A neighbour row → EntityNeighbour, or null for a direction this read does not make. */
+export function normaliseEntityNeighbour(r: Record<string, unknown>): EntityNeighbour | null {
+  const direction = r.direction === "out" || r.direction === "in" || r.direction === "both" ? r.direction : null;
+  if (direction === null) return null;
+  return {
+    id: String(r.other), type: String(r.entity_type), name: String(r.name ?? ""), relation: String(r.relation),
+    direction, support: numberOr(r.support, 0), confidence: numberOr(r.confidence, 0),
+  };
+}
+
 /** A ticket key as a store sends it: 077's TEAM-123 shape, each once. */
 export function ticketList(tickets: string[]): string[] {
   return [...new Set(tickets.filter((t) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(t)))];
@@ -3874,6 +3963,28 @@ export interface ThoughtStore {
   relationsPage(id: string, window: RelationsWindow): Promise<RelationsOf>;
 
   /**
+   * One thought's entities (SMD-2993 PR 1): 016's thought_entities joined to ob1_entities, the mention's confidence
+   * descending then the entity's id, the first `limit` after a position, how many it mentions, and whether the thought
+   * exists. Throws what Postgres throws: a role that cannot read the tables is the caller's to say.
+   */
+  thoughtEntities(id: string, window: { limit: number; after?: ThoughtEntityPosition }): Promise<ThoughtEntitiesPage>;
+
+  /**
+   * The entities an id names, or a name (normalised by 016's normalize_entity_name, matched to an entity's own
+   * normalised name or one a human merged into it) under a type or under any (SMD-2993 PR 1): at most one an id, one
+   * per type a name — the entity whose own name it is before one it was merged into — in type order. A name that
+   * normalises to nothing names none.
+   */
+  findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]>;
+
+  /**
+   * An entity's thoughts and neighbours (SMD-2993 PR 1): the thoughts mentioning it, newest first, under the window's
+   * role and extraction key, the first `limit` after a position, and how many; its neighbours by relation, the
+   * `neighbours` most supported, and how many. Throws ListCursorRefused for a cursor whose time Postgres cannot read.
+   */
+  entityPage(id: string, window: EntityWindow): Promise<EntityPage>;
+
+  /**
    * Migration 029's review queue (SMD-1294): the pairs db/consolidate.ts
    * judged to conflict, in one status (null for every status), most confident
    * first, each with both thoughts. Read-only — accepting or rejecting is the
@@ -4046,7 +4157,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 

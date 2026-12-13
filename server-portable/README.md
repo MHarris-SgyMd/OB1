@@ -1433,11 +1433,11 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   source: the extraction's rows and another source's stay, and nothing here removes or
   corrects them. A word an importer also uses names a different key: `gmail` here is
   `source:api:gmail`, not the Gmail import's `source:gmail`.
-- **Nothing reads them back yet.** Search, fetch, `list_thoughts`' person filter and a
-  result's People line read the capture's metadata, not these mentions, and
-  `thought_changes` lists a `mentions` event without its names. The reply counts what
-  moved and stands but names none of it; naming it is SMD-5197, and the entity reads
-  SMD-2993.
+- **Read back by the entity reads.** `thought_entities` and `entity` (SMD-2993) read
+  them, each mention with its role and its `source:api:<source>` key. Search, fetch,
+  `list_thoughts`' person filter and a result's People line read the capture's metadata,
+  not these mentions, and `thought_changes` lists a `mentions` event without its names.
+  The reply counts what moved and stands but names none of it (SMD-5197).
 - **The extraction's entities.** Names resolve as the extraction worker's do (016's
   `normalize_entity_name`, within a type), so the same name and type is the entity
   extraction found. Names also pass the entity gate as an extraction's: a name it
@@ -1487,6 +1487,54 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   trap. The claims' grants the capture path needs are its `write privileges` row's.
   On a brain before 162 the call faults: over MCP its words name the migration, and
   over REST the `FAILED` message names the function.
+
+## The entity graph, read (SMD-2993)
+
+Two **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+`thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
+extraction recorded, and what callers of `record_thought_mentions` stated. Neither names a
+table in its contract, so a graph store can answer it later (SMD-2758).
+
+- **`thought_entities(id, after?, limit?)`** (REST `GET /v1/thoughts/{id}/entities`)
+  reads the entities one thought mentions, the most confident mention first: each
+  entity's id, type and name, and the thought's mention of it — its `role` (null for a
+  plain mention), `confidence` and `extractionKey`, the pass that recorded it
+  (`extract:<model>@p<prompt>` for the extraction, `source:api:<source>` for a caller's
+  statement, `source:<system>` for an importer's). `limit` is 1–200 (50 by default);
+  `total` counts every entity the thought mentions, and a `cursor` pages on, passed back
+  as `after` with the same id. A superseded thought's entities are read, the reply naming
+  the thought superseding it (`supersededBy`). No thought is `NOT_FOUND` (404).
+- **`entity(id | name, type?, role?, extraction_key?, after?, limit?, neighbours?)`**
+  (REST `GET /v1/entity`) reads one entity, by its id or by a name. A name resolves as
+  the extraction resolves names (016's `normalize_entity_name`, within a type), and a
+  name a reviewer merged into an entity (its `merged_from`) finds that entity. A name
+  under two or more types is refused, `ENTITY_AMBIGUOUS` (400, naming the `types`),
+  rather than guessed: ask again with `type`. Neither or both of id and name, or a
+  type beside an id, is `REFUSED_ENTITY_INPUT` (400); no entity is `ENTITY_NOT_FOUND`
+  (404). The reply carries:
+  - **the entity**: id, type, name, `aliases` (forms recorded, never used to
+    resolve) and when it was first and last seen;
+  - **its thoughts**, newest first, an undated thought first of all (as
+    `list_thoughts`' newest): each one's id, title, time, trust, the thought
+    superseding it (a superseded thought is listed all the same) and its mention's role,
+    confidence and pass. `role` and `extraction_key` keep one role's or one pass's
+    mentions alone, and `total` counts the thoughts under them. `limit` is 1–100 (20 by
+    default), and the `cursor`, passed back as `after` with the same entity, role and
+    extraction key, reads each thought mentioning the entity throughout the walk once: a
+    thought captured meanwhile is newer and lands before the walk's place;
+  - **its neighbours**: the entities it is related to, per relation and direction
+    (`out` from it, `in` to it, `both` for `related_to` and `co_occurs_with`, which 016
+    stores once, lower id first), each with its `support` (how many thoughts state the
+    relation, a superseded one's included) and the highest confidence among them; the
+    `neighbours` most supported (20 by default, 0 for none), and `neighboursTotal`. Support
+    is the count of 016's edge rows until SMD-2248's `edge_w` exists.
+- **Names ride the text.** Over MCP the structured value carries ids, types, roles,
+  confidences, counts, times and pass keys; an entity's name, its aliases and a thought's
+  title are the text's alone, quoted, as other reads keep outside text out of the value.
+  REST answers the whole value.
+- **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
+  An entity's thoughts are sorted per page from all its mentions (`thought_entities` has
+  no time), so a page of a heavily mentioned entity reads every mention past the cursor.
 
 ## Deciding a supersession proposal (SMD-3338)
 
@@ -2421,7 +2469,7 @@ stripped (`X-Forwarded-Prefix`).
 
 - **Routes** come from `rest/routes.ts`, one per tool in the manifest (a tool
   without one does not compile): `GET /v1/thoughts`, `GET`/`PATCH`/`DELETE
-  /v1/thoughts/{id}`, `POST /v1/thoughts`, `POST
+  /v1/thoughts/{id}`, `GET /v1/thoughts/{id}/entities`, `GET /v1/entity`, `POST /v1/thoughts`, `POST
   /v1/thoughts/{id}/reset-capture-stamp`, `/evidence`, `/mentions` and `/forget`, `POST /v1/search` (and
   `/keyword`, `/compat`), `GET /v1/stats`, `/v1/changes`, `/v1/thought-ids`,
   `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts`, `/v1/brain`, `/v1/workers`, `POST

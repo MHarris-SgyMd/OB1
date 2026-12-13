@@ -18,6 +18,7 @@ import * as weights from "./weights.ts";
 import * as findings from "./findings.ts";
 import * as threads from "./threads.ts";
 import * as relations from "./relations.ts";
+import * as graph from "./graph.ts";
 import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
 import * as validityRead from "./validity.ts";
@@ -89,6 +90,8 @@ export function createCore(deps: CoreDeps) {
     thread: bind(ctx, threads.thread),
     setSubjectRepo: bind(ctx, threads.setSubjectRepo),
     relations: bind(ctx, relations.relations),
+    thoughtEntities: bind(ctx, graph.thoughtEntities),
+    entity: bind(ctx, graph.entity),
     setPriority: bind(ctx, priority.setPriority),
     clearPriority: bind(ctx, priority.clearPriority),
     priorityHistory: bind(ctx, priority.priorityHistory),

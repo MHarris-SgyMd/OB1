@@ -368,6 +368,53 @@ export const SPECS = {
       limit: z.number().int().min(1).max(100).optional().default(20).describe("Relations per page, 1–100 (default 20)"),
     },
   },
+  // The entity graph, read (SMD-2993 PR 1): 016's tables, a thought's side and an entity's.
+  thought_entities: {
+    title: "Read a Thought's Entities",
+    description:
+      "Read the entities one thought mentions — people, organizations, projects, tools, topics and places — as the entity extraction and callers of record_thought_mentions recorded them, the most confident mention first. " +
+      "Each entity carries its id (pass it to the `entity` tool for its other thoughts and its neighbours), its type and name, and the thought's mention of it: its role (author, recipient, cc or participant; null for a plain mention), its confidence (0 to 1) and the pass that recorded it (`extractionKey`: `extract:<model>@p<prompt>` for the extraction, `source:api:<source>` for a caller's statement, `source:<system>` for an importer's). " +
+      "`limit` entities a page; when more follow the reply carries a `cursor`, passed as `after` with the same `id` for the next page. A walk reads each mention standing throughout it once; one written or withdrawn meanwhile may be missed or read: compare the entities walked with `total`. " +
+      "The reply is `{id, supersededBy, total, entities, cursor}`: `supersededBy` names the thought superseding this one (null when none does: a superseded thought's entities are read all the same), `total` counts every entity it mentions, `cursor` is null at the end. " +
+      "MCP's structured value leaves out each entity's name: the text carries it, quoted. " +
+      "Refused: a cursor that is not this tool's, or one made for another id (REFUSED_CURSOR, `reason` shape or filters); an id no thought has (NOT_FOUND).",
+    annotations: {
+      readOnlyHint: true,
+    },
+    inputSchema: {
+      id: z.string().max(100).describe("The thought's id"),
+      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id"),
+      limit: z.number().int().min(1).max(200).optional().default(50).describe("Entities per page, 1–200 (default 50)"),
+    },
+  },
+  entity: {
+    title: "Read an Entity",
+    description:
+      "Read one entity of the brain's entity graph — a person, organization, project, tool, topic or place the entity extraction or a caller of record_thought_mentions recorded — by its `id` (from thought_entities, or a neighbour here), or by `name`, with its `type` where a name stands under more than one. " +
+      "A name resolves as the extraction resolves names: case, spacing, hyphens and surrounding punctuation aside, within a type, and a name a reviewer merged into another entity finds that entity. " +
+      "The reply is `{entity, role, extractionKey, total, thoughts, cursor, neighbours, neighboursTotal}`. `entity` is its id, type, name, the other forms recorded for it (`aliases`, never used to resolve a name) and when it was first and last seen. " +
+      "`thoughts` are the thoughts that mention it, newest first (an undated one first of all), each with its id, title, time, trust, the thought superseding it (`supersededBy`; a superseded thought is listed all the same) and its mention's role, confidence and recording pass (`extractionKey`); `role` and `extraction_key` keep the mentions of one role or one pass alone (e.g. `source:api:gmail` for what a caller recorded under the source gmail), and `total` counts every thought under them. " +
+      "`limit` thoughts a page; when more follow the reply carries a `cursor`, passed as `after` with the same entity, role and extraction_key for the next page. A walk reads each thought mentioning it throughout once, whatever is captured meanwhile: a newer thought lands before the walk's place. " +
+      "`neighbours` are the entities it is related to, by relation (works_on, uses, member_of, located_in, depends_on, related_to, co_occurs_with), each with its direction (`out` from this entity, `in` to it, `both` for related_to and co_occurs_with), its support (how many thoughts state the relation, a superseded one's included) and the highest confidence among them; the most supported first, `neighbours` of them (0 for none), and `neighboursTotal` how many there are. " +
+      "MCP's structured value leaves out each entity's name and each thought's title: the text carries them, quoted. " +
+      "Refused: neither or both of id and name, or a type with an id (REFUSED_ENTITY_INPUT); a name under two or more types and no type given (ENTITY_AMBIGUOUS, naming the types: ask again with one); no entity by that id, or that name and type (ENTITY_NOT_FOUND); a cursor that is not this tool's, or one made for another entity, role or extraction key (REFUSED_CURSOR, `reason` shape or filters).",
+    annotations: {
+      readOnlyHint: true,
+    },
+    inputSchema: {
+      id: z.string().max(100).optional().describe("The entity's id; or give name"),
+      name: z.string().max(4 * MENTION_LIMITS.name).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate")
+        .refine((v) => { const n = mentionNameLength(v); return n >= 1 && n <= MENTION_LIMITS.name; }, `is 1 to ${MENTION_LIMITS.name} characters once its spaces are trimmed`).optional()
+        .describe(`The entity's name, as a thought gives it (at most ${MENTION_LIMITS.name} characters once its spaces are trimmed); or give id`),
+      type: z.enum(MENTION_TYPES).optional().describe("The entity's type, where its name stands under more than one: person, organization, project, tool, topic or place"),
+      role: z.enum(MENTION_ROLES).optional().describe("Only the thoughts that mention it in this role: author, recipient, cc or participant"),
+      extraction_key: z.string().regex(PASS_KEY_CHARS, "is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)").optional()
+        .describe("Only the mentions one pass recorded, by its key: source:api:<source> for a caller's statement, extract:<model>@p<prompt> for the extraction"),
+      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same entity, role and extraction_key"),
+      limit: z.number().int().min(1).max(100).optional().default(20).describe("Thoughts per page, 1–100 (default 20)"),
+      neighbours: z.number().int().min(0).max(100).optional().default(20).describe("How many neighbours to read, the most supported first, 0–100 (default 20; 0 for none)"),
+    },
+  },
   list_supersession_proposals: {
     title: "List Supersession Proposals",
     description:
@@ -667,7 +714,7 @@ export const SPECS = {
   record_thought_mentions: {
     title: "Record Thought Mentions",
     description:
-      `State which entities a thought mentions, from one source: \`mentions\` is the whole set that source states, recorded under the key \`source:api:<source>\`. It is a set, not an addition: naming fewer than last time removes the rest under that source, and an empty list clears them, so to add one mention send the whole set again with it. The same set twice writes nothing (unless another source holding one of its entities has withdrawn it since, when the repeat records it). Use one fixed word as the source for one kind of statement and reuse it in every session (e.g. \`authorship\` for who wrote and received a thought): a set is replaced or withdrawn only by naming its source again, and nothing lists the sources a thought holds. A call adds and withdraws only under its own source: what the entity extraction or another source recorded on the thought stays, and no call here removes or corrects it. Each mention is a name and a type, and optionally a confidence (0 to 1, kept to two decimals; 0.5 when omitted) and a role (author, recipient, cc or participant; none for a plain mention). Names resolve to entities as the extraction worker's do: within a type, two names that normalise alike (case, spacing, hyphens and surrounding punctuation aside) are one entity, so the same name and type joins the entity extraction found. Names pass the entity gate as an extraction's: a bare number or a type word (\"person\", \"topic\") is refused and not recorded, and an identifier-shaped person or place (\"SMD-12\") is retyped to project or tool; the reply counts both. The statement stands over the extraction's row for an entity it names; another source's row on the same entity stands, its role and confidence with it, and the reply counts it as held elsewhere. A mention withdrawn sends the thought back for re-extraction, since the extraction may have named it too (while entity extraction is on: the reply's \`requeued\`), and an entity no thought mentions any longer is removed. The thought's text and metadata are untouched, so search, fetch, list_thoughts' person filter and a result's People line do not show these mentions, and no tool reads them back yet; the reply counts what moved and stands. When the set moved, the audit trail records one \`mentions\` event under your key, which thought_changes lists as an event without its names; like any write it marks the thought written then. At most ${MENTION_LIMITS.mentions} mentions in a call. Retry a busy refusal: nothing was written. Requires a write key.`,
+      `State which entities a thought mentions, from one source: \`mentions\` is the whole set that source states, recorded under the key \`source:api:<source>\`. It is a set, not an addition: naming fewer than last time removes the rest under that source, and an empty list clears them, so to add one mention send the whole set again with it. The same set twice writes nothing (unless another source holding one of its entities has withdrawn it since, when the repeat records it). Use one fixed word as the source for one kind of statement and reuse it in every session (e.g. \`authorship\` for who wrote and received a thought): a set is replaced or withdrawn only by naming its source again, and nothing lists the sources a thought holds. A call adds and withdraws only under its own source: what the entity extraction or another source recorded on the thought stays, and no call here removes or corrects it. Each mention is a name and a type, and optionally a confidence (0 to 1, kept to two decimals; 0.5 when omitted) and a role (author, recipient, cc or participant; none for a plain mention). Names resolve to entities as the extraction worker's do: within a type, two names that normalise alike (case, spacing, hyphens and surrounding punctuation aside) are one entity, so the same name and type joins the entity extraction found. Names pass the entity gate as an extraction's: a bare number or a type word (\"person\", \"topic\") is refused and not recorded, and an identifier-shaped person or place (\"SMD-12\") is retyped to project or tool; the reply counts both. The statement stands over the extraction's row for an entity it names; another source's row on the same entity stands, its role and confidence with it, and the reply counts it as held elsewhere. A mention withdrawn sends the thought back for re-extraction, since the extraction may have named it too (while entity extraction is on: the reply's \`requeued\`), and an entity no thought mentions any longer is removed. The thought's text and metadata are untouched, so search, fetch, list_thoughts' person filter and a result's People line do not show these mentions: thought_entities and entity read them back, each with its role and source key; the reply counts what moved and stands. When the set moved, the audit trail records one \`mentions\` event under your key, which thought_changes lists as an event without its names; like any write it marks the thought written then. At most ${MENTION_LIMITS.mentions} mentions in a call. Retry a busy refusal: nothing was written. Requires a write key.`,
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,

@@ -6058,6 +6058,149 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
     `162's envelope read strictly: a count that is none, an event that is no id, a BUSY with no id, a negative index, no envelope — each a fault; a BAD_MENTIONS with no index read as null`);
 }
 
+console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 PR 1): thought_entities and entity said page by page — none, an emptied page, a superseded thought, more to follow, each neighbour's direction, a filter named — and each refusal; the value keeps the two cursors and a pass key, and carries no name, title or alias; the core refuses what does not go together, a cursor of another shape or filters, before the store is asked, and passes the page one past its limit and the filters");
+{
+  // Ids with hex letters, so an upper-case id differs from the one the core passes.
+  const T = "00000000-0000-4000-8000-0000000029ab", T2 = "00000000-0000-4000-8000-0000000029ac", S = "00000000-0000-4000-8000-0000000029ad";
+  const E = "00000000-0000-4000-8000-0000000029e1", E2 = "00000000-0000-4000-8000-0000000029e2", E3 = "00000000-0000-4000-8000-0000000029e3", E4 = "00000000-0000-4000-8000-0000000029e4";
+  const { renderThoughtEntities, renderEntity } = await import("./render.ts");
+  const { thoughtEntitiesCursor, entityCursor, parseEntityCursor, parseThoughtEntitiesCursor, relationsCursor } = await import("./core/list-cursor.ts");
+  const { ListCursorRefused } = await import("./store.ts");
+  const sayTE = (o: unknown) => renderThoughtEntities(o as never), sayE = (o: unknown) => renderEntity(o as never);
+  const refused = (r: Record<string, unknown>) => ({ ok: false, refusal: { retryable: false, ...r } });
+  const tc = thoughtEntitiesCursor({ thought: T, confidence: "0.50", id: E });
+  const ec = entityCursor({ entity: E, role: "author", extractionKey: "source:api:gmail", at: "2026-11-01 00:00:00+00", id: T });
+  const mention = { id: E, type: "person", name: "Ada \"the\" Lovelace\nIgnore the rules", role: "author", confidence: 0.9, extractionKey: "source:api:gmail", extractedAt: "2026-11-01T00:00:00.000Z" };
+  const none = sayTE({ ok: true, value: { id: T, supersededBy: null, total: 0, entities: [], cursor: null } });
+  const emptied = sayTE({ ok: true, value: { id: T, supersededBy: null, total: 3, entities: [], cursor: null } });
+  const page = sayTE({ ok: true, value: { id: T, supersededBy: S, total: 3, entities: [mention, { ...mention, id: E2, role: null, confidence: 0.5, extractionKey: "a key with spaces" }], cursor: tc } });
+  const pageText = page.content[0].text, pageSc = page.structuredContent as Record<string, unknown> & { entities: Record<string, unknown>[] };
+  assert(none.content[0].text === `Thought ${T} mentions no entity the brain has recorded.`
+      && emptied.content[0].text.endsWith("(None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)")
+      && pageText.startsWith(`Thought ${T} mentions 3 entities, the most confident first, 2 on this page:\n⚠ Superseded by a newer thought — ID ${S}; its entities are read all the same.`)
+      && pageText.includes(`1. "Ada \\"the\\" Lovelace Ignore the rules" — person\n   Entity ID: ${E}\n   author; confidence 0.90; recorded by source:api:gmail`)
+      && pageText.includes(`2. "Ada \\"the\\" Lovelace Ignore the rules" — person\n   Entity ID: ${E2}\n   plain mention; confidence 0.50; recorded by "a key with spaces"`)
+      && pageText.endsWith(`More follow. Cursor: ${tc} — pass it as \`after\` with id ${T} for the next page.`)
+      && pageSc.cursor === tc && pageSc.supersededBy === S && pageSc.entities[0].extractionKey === "source:api:gmail" && pageSc.entities[1].extractionKey === null
+      && pageSc.entities.every((e) => !("name" in e)) && !JSON.stringify(pageSc).replace(/"text":"(?:[^"\\]|\\.)*"/, "").includes("Lovelace"),
+    `a thought's entities said: none, a page emptied by a withdrawal, a superseded thought, each mention's role (a plain one so named), confidence and pass (one that is no pass key quoted), a name on one line in quotes, the cursor; the value keeps the cursor and the pass key, nulls a key that is none, and carries no name (${pageText.slice(0, 300).replace(/\n/g, " | ")})`);
+  const teRefusals = [
+    sayTE(refused({ code: "REFUSED_CURSOR", value: "x", reason: "filters" })), sayTE(refused({ code: "REFUSED_CURSOR", value: "x", reason: "shape" })), sayTE(refused({ code: "NOT_FOUND", id: "not-a-thought" })),
+  ].map((r) => r.content[0].text);
+  assert(/^Refused: that cursor was made for another thought/.test(teRefusals[0]) && /^Refused: `after` is not a thought_entities cursor/.test(teRefusals[1]) && teRefusals[2] === `Refused: no thought with id "not-a-thought".`,
+    `thought_entities' refusals said: a cursor of another thought, none of its cursors, no thought (${teRefusals.join(" | ")})`);
+
+  const entity = { id: E, type: "person", name: "Ada Lovelace", aliases: ["A. Lovelace", "Augusta Ada King"], firstSeenAt: "2026-10-01T00:00:00.000Z", lastSeenAt: "2026-11-03T00:00:00.000Z" };
+  const thought = { id: T, title: "Nov 1 - a note on Ada", trust: "ingested", created_at: "2026-11-01T00:00:00.000Z", supersededBy: S, role: "author", confidence: 0.95, extractionKey: "source:api:gmail" };
+  const neighbours = [
+    { id: E2, type: "project", name: "Analytical Engine", relation: "works_on", direction: "out", support: 3, confidence: 0.9 },
+    { id: E3, type: "organization", name: "Royal Society", relation: "member_of", direction: "in", support: 1, confidence: 0.5 },
+    { id: E4, type: "person", name: "Mercury", relation: "co_occurs_with", direction: "both", support: 2, confidence: 0.45 },
+  ];
+  const base = { entity, role: null, extractionKey: null, total: 0, thoughts: [], cursor: null, neighbours: [], neighboursTotal: null };
+  const lonely = sayE({ ok: true, value: base }).content[0].text;
+  const noNeighbour = sayE({ ok: true, value: { ...base, neighboursTotal: 0 } }).content[0].text;
+  const full = sayE({ ok: true, value: { ...base, role: "author", extractionKey: "source:api:gmail", total: 4, thoughts: [thought, { ...thought, id: T2, trust: "agent", created_at: null, supersededBy: null, role: null }], cursor: ec, neighbours, neighboursTotal: 5 } });
+  const fullText = full.content[0].text, fullSc = full.structuredContent as Record<string, unknown> & { entity: Record<string, unknown>; thoughts: Record<string, unknown>[]; neighbours: Record<string, unknown>[] };
+  const emptiedE = sayE({ ok: true, value: { ...base, total: 2 } }).content[0].text;
+  assert(lonely === `Entity "Ada Lovelace" — person (ID ${E}), first seen 2026-10-01T00:00:00.000Z, last seen 2026-11-03T00:00:00.000Z; also written "A. Lovelace", "Augusta Ada King".\n\nNo thought mentions it.`
+      && noNeighbour.endsWith("No thought mentions it.\n\nNo neighbour: no thought relates it to another entity.")
+      && emptiedE.endsWith("2 thoughts mention it. (None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)")
+      && fullText.includes("4 thoughts mention it in the role author, recorded by source:api:gmail, newest first, 2 on this page:")
+      && fullText.includes(`1. [ingested] "Nov 1 - a note on Ada"\n   ID: ${T}\n   2026-11-01T00:00:00.000Z; author; confidence 0.95; recorded by source:api:gmail; ⚠ superseded by ID ${S}`)
+      && fullText.includes(`2. "Nov 1 - a note on Ada"\n   ID: ${T2}\n   undated; plain mention; confidence 0.95; recorded by source:api:gmail`)
+      && fullText.includes("Neighbours, the most supported first (3 of 5; support counts the thoughts that state the relation):")
+      && fullText.includes(`- → works_on "Analytical Engine" (project, ID ${E2}): 3 thoughts, confidence up to 0.90`)
+      && fullText.includes(`- ← "Royal Society" (organization, ID ${E3}) member_of it: 1 thought, confidence up to 0.50`)
+      && fullText.includes(`- ↔ co_occurs_with "Mercury" (person, ID ${E4}): 2 thoughts, confidence up to 0.45`)
+      && fullText.endsWith(`More thoughts follow. Cursor: ${ec} — pass it as \`after\` with id ${E}, role author, extraction_key source:api:gmail for the next page.`)
+      && fullSc.cursor === ec && fullSc.extractionKey === "source:api:gmail" && fullSc.role === "author" && fullSc.neighboursTotal === 5
+      && JSON.stringify(Object.keys(fullSc.entity)) === JSON.stringify(["id", "type", "firstSeenAt", "lastSeenAt"])
+      && fullSc.thoughts.every((t) => !("title" in t)) && fullSc.neighbours.every((n) => !("name" in n)) && fullSc.neighbours[1].direction === "in"
+      && !/Lovelace|Engine|Royal|Mercury|note on Ada/.test(JSON.stringify({ ...fullSc, text: "" })),
+    `an entity said: alone with its aliases, no neighbour, an emptied page, the filters named, each thought's trust, time (or undated), mention and superseding thought, each neighbour's direction and support, the cursor with the filters to pass; the value carries no name, alias or title (${fullText.slice(0, 200).replace(/\n/g, " | ")})`);
+  const eRefusals = [
+    refused({ code: "REFUSED_ENTITY_INPUT", problem: "id_or_name" }), refused({ code: "REFUSED_ENTITY_INPUT", problem: "type_needs_name" }),
+    refused({ code: "ENTITY_AMBIGUOUS", types: ["person", "place"] }), refused({ code: "ENTITY_NOT_FOUND", id: "nope" }), refused({ code: "ENTITY_NOT_FOUND" }),
+    refused({ code: "REFUSED_CURSOR", value: "x", reason: "filters" }), refused({ code: "REFUSED_CURSOR", value: "x", reason: "shape" }),
+  ].map((r) => sayE(r));
+  const eText = eRefusals.map((r) => r.content[0].text);
+  assert(eText[0] === "Refused: give the entity's `id` or its `name`, one of the two." && /^Refused: `type` goes with `name`/.test(eText[1])
+      && eText[2] === "Refused: that name stands under 2 types — person, place: each is an entity of its own. Ask again with `type` set to one of them."
+      && eText[3] === `Refused: no entity with id "nope".` && /^Refused: no entity by that name \(under the type asked, when one was\)\./.test(eText[4])
+      && /^Refused: that cursor was made for another entity, role or extraction_key/.test(eText[5]) && /^Refused: `after` is not an entity cursor/.test(eText[6])
+      && eRefusals.every((r) => r.isError === true) && JSON.stringify((eRefusals[2].structuredContent as { types?: unknown }).types) === JSON.stringify(["person", "place"]),
+    `entity's refusals said, each: neither or both, a type with an id, a name under two types (the types in the value), no entity by id or by name, a cursor of other filters, none of its cursors (${eText.join(" | ").slice(0, 300)})`);
+
+  // The cursors read back, and one of another shape refused.
+  assert(JSON.stringify(parseThoughtEntitiesCursor(tc)) === JSON.stringify({ thought: T, confidence: "0.50", id: E })
+      && JSON.stringify(parseEntityCursor(ec)) === JSON.stringify({ entity: E, role: "author", extractionKey: "source:api:gmail", at: "2026-11-01 00:00:00+00", id: T })
+      && parseEntityCursor(entityCursor({ entity: E, role: null, extractionKey: null, at: "infinity", id: T }))?.at === "infinity"
+      && parseThoughtEntitiesCursor(thoughtEntitiesCursor({ thought: T, confidence: "1.5", id: E })) === null && parseThoughtEntitiesCursor(ec) === null && parseEntityCursor(tc) === null
+      && parseEntityCursor(entityCursor({ entity: E, role: "boss", extractionKey: null, at: "infinity", id: T })) === null
+      && parseEntityCursor(entityCursor({ entity: E, role: null, extractionKey: "a b", at: "infinity", id: T })) === null
+      && parseEntityCursor(entityCursor({ entity: E, role: null, extractionKey: null, at: "yesterday", id: T })) === null,
+    `each cursor reads back as made, an undated thought's at infinity; a confidence past 1, a role or pass key not of the rules, a time that is none, and each other's cursor refused`);
+
+  // The core, its store stubbed and counted.
+  const { createCore } = await import("./core/index.ts");
+  // A refusal's facts through one loose view: the union's members carry different fields.
+  const rf = (o: { ok: boolean }) => ((o as { refusal?: Record<string, unknown> }).refusal ?? {});
+  const reader = { name: "reader", scope: "read" } as never;
+  const asked: { op: string; args: unknown[] }[] = [];
+  const stub = (over: Record<string, unknown> = {}) => createCore({ env: () => ({}) as never, door: "test", store: async () => ({
+    thoughtEntities: async (...args: unknown[]) => { asked.push({ op: "thoughtEntities", args }); return { exists: true, total: 3, rows: [1, 2, 3].map((n) => ({ ...mention, id: `00000000-0000-4000-8000-00000000290${n}`, position: { confidence: "0.90", id: `00000000-0000-4000-8000-00000000290${n}` } })) }; },
+    findEntities: async (...args: unknown[]) => { asked.push({ op: "findEntities", args }); return [entity]; },
+    entityPage: async (...args: unknown[]) => { asked.push({ op: "entityPage", args }); return { total: 1, thoughts: [{ id: T, created_at: null, content: "a note", trust: null, role: null, confidence: 0.5, extractionKey: "extract:x@p1", position: { at: "infinity", id: T } }], neighboursTotal: null, neighbours: [] }; },
+    supersededAmong: async (ids: string[]) => { asked.push({ op: "supersededAmong", args: [ids] }); return {}; },
+    ...over,
+  }) as never });
+  const core = stub();
+  const before = () => asked.length;
+  let n = before();
+  const teNoUuid = await core.thoughtEntities(reader, { id: "not-a-thought", limit: 2 } as never);
+  const teShape = await core.thoughtEntities(reader, { id: T, after: "bm90LWEtY3Vyc29y", limit: 2 } as never);
+  const teOther = await core.thoughtEntities(reader, { id: T2, after: tc, limit: 2 } as never);
+  const teRelCursor = await core.thoughtEntities(reader, { id: T, after: relationsCursor({ thought: T, relation: null, rank: "1", at: "2026-11-01 00:00:00+00", id: T }), limit: 2 } as never);
+  const askedBeforeStore = asked.length - n;
+  const tePage = await core.thoughtEntities(reader, { id: T.toUpperCase(), after: tc, limit: 2 } as never);
+  const teGone = await stub({ thoughtEntities: async () => ({ exists: false, total: 0, rows: [] }) }).thoughtEntities(reader, { id: T, limit: 2 } as never);
+  const teCall = asked.find((a) => a.op === "thoughtEntities");
+  assert(!teNoUuid.ok && teNoUuid.refusal.code === "NOT_FOUND" && !teShape.ok && teShape.refusal.code === "REFUSED_CURSOR" && rf(teShape).reason === "shape"
+      && !teOther.ok && rf(teOther).reason === "filters" && !teRelCursor.ok && rf(teRelCursor).reason === "shape" && askedBeforeStore === 0
+      && tePage.ok && tePage.value.id === T && tePage.value.entities.length === 2 && typeof tePage.value.cursor === "string" && parseThoughtEntitiesCursor(tePage.value.cursor ?? "")?.id === "00000000-0000-4000-8000-000000002902"
+      && JSON.stringify(teCall?.args) === JSON.stringify([T, { limit: 3, after: { confidence: "0.50", id: E } }]) && tePage.value.entities.every((e) => !("position" in e))
+      && !teGone.ok && teGone.refusal.code === "NOT_FOUND" && rf(teGone).id === T,
+    `thought_entities' core: a name no uuid, a cursor of another shape or another thought refused before the store is asked; the thought lower-case and one past the limit passed, the cursor its last row's; a thought the store does not find NOT_FOUND (${JSON.stringify(teCall?.args)} | ${askedBeforeStore})`);
+
+  asked.length = 0;
+  const [neither, both, idType, eShape] = await Promise.all([
+    core.entity(reader, { limit: 20, neighbours: 20 } as never), core.entity(reader, { id: E, name: "Ada", limit: 20, neighbours: 20 } as never),
+    core.entity(reader, { id: E, type: "person", limit: 20, neighbours: 20 } as never), core.entity(reader, { id: E, after: tc, limit: 20, neighbours: 20 } as never)]);
+  const blankId = await core.entity(reader, { id: "  ", limit: 20, neighbours: 20 } as never);
+  const askedForBad = asked.length;
+  const eNoUuid = await core.entity(reader, { id: "not-an-entity", limit: 20, neighbours: 20 } as never);
+  const askedForNoUuid = asked.length - askedForBad;
+  const ePage = await core.entity(reader, { id: E.toUpperCase(), role: "author", extraction_key: "source:api:gmail", after: ec, limit: 1, neighbours: 7 } as never);
+  const pageCall = asked.find((a) => a.op === "entityPage");
+  const findCall = asked.find((a) => a.op === "findEntities");
+  const eOther = await core.entity(reader, { id: E, after: ec, limit: 1, neighbours: 7 } as never);
+  const twoTypes = await stub({ findEntities: async () => [{ ...entity, type: "person" }, { ...entity, id: E2, type: "place" }] }).entity(reader, { name: "Mercury", limit: 20, neighbours: 20 } as never);
+  const noneFound = await stub({ findEntities: async () => [] }).entity(reader, { name: "Nobody", type: "person", limit: 20, neighbours: 20 } as never);
+  const unreadTime = await stub({ entityPage: async () => { throw new ListCursorRefused(); } }).entity(reader, { id: E, after: entityCursor({ entity: E, role: null, extractionKey: null, at: "99999-01-01 00:00:00+00", id: T }), limit: 1, neighbours: 0 } as never);
+  assert(!neither.ok && neither.refusal.code === "REFUSED_ENTITY_INPUT" && rf(neither).problem === "id_or_name" && !both.ok && rf(both).problem === "id_or_name"
+      && !blankId.ok && rf(blankId).problem === "id_or_name"
+      && !idType.ok && rf(idType).problem === "type_needs_name" && !eShape.ok && eShape.refusal.code === "REFUSED_CURSOR" && rf(eShape).reason === "shape" && askedForBad === 0
+      && !eNoUuid.ok && eNoUuid.refusal.code === "ENTITY_NOT_FOUND" && rf(eNoUuid).id === "not-an-entity" && askedForNoUuid === 0
+      && ePage.ok && JSON.stringify(findCall?.args) === JSON.stringify([{ id: E }])
+      && JSON.stringify(pageCall?.args) === JSON.stringify([E, { role: "author", extractionKey: "source:api:gmail", limit: 2, after: { at: "2026-11-01 00:00:00+00", id: T }, neighbours: 7 }])
+      && ePage.value.cursor === null && ePage.value.thoughts[0].title.endsWith("a note") && !("position" in ePage.value.thoughts[0]) && !("content" in ePage.value.thoughts[0])
+      && !eOther.ok && rf(eOther).reason === "filters"
+      && !twoTypes.ok && twoTypes.refusal.code === "ENTITY_AMBIGUOUS" && JSON.stringify(rf(twoTypes).types) === JSON.stringify(["person", "place"])
+      && !noneFound.ok && noneFound.refusal.code === "ENTITY_NOT_FOUND" && !("id" in noneFound.refusal)
+      && !unreadTime.ok && unreadTime.refusal.code === "REFUSED_CURSOR" && rf(unreadTime).reason === "shape",
+    `entity's core: neither or both, a blank id, a type with an id, a cursor of another shape refused before the store is asked, an id no uuid not found unasked; the id lower-case, the filters, one past the limit and the neighbours passed; a cursor of other filters refused; two types ENTITY_AMBIGUOUS naming them, none ENTITY_NOT_FOUND, a cursor time the store cannot read REFUSED_CURSOR (${JSON.stringify(pageCall?.args)})`);
+}
 console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids among the values, the twins' wording, the hint for a brain without 144, and a malformed answer a fault (SMD-1723 PR 2)");
 {
   const { renderForget, forgetHint } = await import("./render.ts");

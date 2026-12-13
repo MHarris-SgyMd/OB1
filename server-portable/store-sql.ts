@@ -32,7 +32,8 @@ import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, n
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { MENTION_TYPES } from "./mentions.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, SYMMETRIC_ENTITY_RELATIONS, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -2288,6 +2289,109 @@ export class SqlStore implements ThoughtStore {
   async relationsPage(id: string, w: RelationsWindow): Promise<RelationsOf> {
     const valid = idList([id]);
     return (await this.relationRows(valid, w))[valid[0] ?? ""] ?? { total: 0, edges: [] };
+  }
+
+  async thoughtEntities(id: string, w: { limit: number; after?: ThoughtEntityPosition }): Promise<ThoughtEntitiesPage> {
+    const [thought] = idList([id]);
+    if (thought === undefined) return { exists: false, total: 0, rows: [] };
+    const after = w.after ?? null;
+    // The thought's mentions by 016's primary key (thought_id, entity_id): a thought of 700 (stable's largest, 12-13)
+    // is read whole and sorted, and the count is the same rows'.
+    const cut = after === null ? this.sql`TRUE`
+      : this.sql`(m.confidence < ${after.confidence}::numeric OR (m.confidence = ${after.confidence}::numeric AND m.entity_id > ${after.id}::uuid))`;
+    const [head] = await this.sql`
+      SELECT EXISTS (SELECT 1 FROM thoughts WHERE id = ${thought}::uuid) AS exists,
+             (SELECT count(*)::int FROM thought_entities WHERE thought_id = ${thought}::uuid) AS total`;
+    if (head?.exists !== true) return { exists: false, total: 0, rows: [] };
+    const rows = await this.sql`
+      SELECT e.id, e.entity_type, e.name, m.mention_role, m.confidence, m.confidence::text AS rank, m.extraction_key, m.extracted_at
+        FROM thought_entities m JOIN ob1_entities e ON e.id = m.entity_id
+       WHERE m.thought_id = ${thought}::uuid AND ${cut}
+       ORDER BY m.confidence DESC, m.entity_id ASC
+       LIMIT ${w.limit}::int`;
+    return { exists: true, total: Number(head.total ?? 0), rows: rows.map(normaliseThoughtEntity) };
+  }
+
+  async findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]> {
+    const pick = this.sql`SELECT id, entity_type, name, aliases, first_seen_at, last_seen_at FROM ob1_entities`;
+    if ("id" in by) {
+      const [id] = idList([by.id]);
+      if (id === undefined) return [];
+      return (await this.sql`${pick} WHERE id = ${id}::uuid`).map(normaliseEntityRecord);
+    }
+    // By name: 016's (entity_type, normalized_name) key read once per type, so its unique index answers each probe
+    // (no type leads the index otherwise), and merged_from by its GIN index (@>, which a GIN answers and `= ANY` is
+    // not). Per type, the entity whose own name it is before one it was merged into: a later extraction naming a
+    // merged-away name lands on the survivor, so both standing at once is a raw write's residue.
+    const types = by.type === undefined ? [...MENTION_TYPES] : [by.type];
+    const rows = await this.sql`
+      WITH n AS (SELECT normalize_entity_name(${by.name}::text) AS n),
+      hit AS (
+        SELECT e.id, 0 AS rank FROM ob1_entities e, n
+         WHERE n.n IS NOT NULL AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]) AND e.normalized_name = n.n
+        UNION ALL
+        SELECT e.id, 1 FROM ob1_entities e, n
+         WHERE n.n IS NOT NULL AND e.merged_from @> ARRAY[n.n] AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]))
+      SELECT DISTINCT ON (e.entity_type) e.id, e.entity_type, e.name, e.aliases, e.first_seen_at, e.last_seen_at
+        FROM hit JOIN ob1_entities e ON e.id = hit.id
+       ORDER BY e.entity_type, hit.rank, e.id`;
+    return rows.map(normaliseEntityRecord);
+  }
+
+  async entityPage(id: string, w: EntityWindow): Promise<EntityPage> {
+    const [entity] = idList([id]);
+    if (entity === undefined) return { total: 0, thoughts: [], neighboursTotal: w.neighbours > 0 ? 0 : null, neighbours: [] };
+    const role = w.role ?? null, key = w.extractionKey ?? null, after = w.after ?? null;
+    const filters = this.sql`m.entity_id = ${entity}::uuid
+         AND (${role}::text IS NULL OR m.mention_role = ${role}::text)
+         AND (${key}::text IS NULL OR m.extraction_key = ${key}::text)`;
+    // Newest first, the undated first (as list_thoughts' newest): the order's key is created_at with an undated
+    // thought's read as infinity. The entity's mentions come by 016's thought_entities_entity_idx and are sorted
+    // here; thoughts carry no index on the pair, so a page reads every mention past the cursor — stable's largest
+    // entity has 1,944 (12-13).
+    const cut = after === null ? this.sql`TRUE`
+      : this.sql`(COALESCE(t.created_at, 'infinity'::timestamptz), t.id) < (${after.at}::timestamptz, ${after.id}::uuid)`;
+    let rows: Record<string, unknown>[];
+    try {
+      rows = await this.sql`
+        SELECT t.id, t.created_at, COALESCE(t.created_at, 'infinity'::timestamptz)::text AS at,
+               left(t.content, ${THREAD_HEAD_CHARS}::int) AS content, t.metadata->>'trust' AS trust,
+               m.mention_role, m.confidence, m.extraction_key
+          FROM thought_entities m JOIN thoughts t ON t.id = m.thought_id
+         WHERE ${filters} AND ${cut}
+         ORDER BY COALESCE(t.created_at, 'infinity'::timestamptz) DESC, t.id DESC
+         LIMIT ${w.limit}::int`;
+    } catch (e) {
+      // A cursor's time Postgres cannot read is the caller's, as the relations read's is.
+      if (!after || !timeCastFailed(e)) throw e;
+      const unread = await this.sql`SELECT ${after.at}::timestamptz`.then(() => false, (p: unknown) => (timeCastFailed(p) ? true : Promise.reject(p)));
+      if (unread) throw new ListCursorRefused();
+      throw e;
+    }
+    const [counted] = await this.sql`SELECT count(*)::int AS total FROM thought_entities m WHERE ${filters}`;
+    let neighbours: EntityNeighbour[] = [], neighboursTotal: number | null = null;
+    if (w.neighbours > 0) {
+      // Both sides of 016's edges, by its from and to indexes; a symmetric relation is stored once, the lower id
+      // first, so it runs both ways from either. Support is the count of evidencing rows, one per thought (the
+      // primary key holds the thought): every thought's, a superseded one's too — a read labels, never excludes.
+      const sym = this.sql.array([...SYMMETRIC_ENTITY_RELATIONS], "TEXT");
+      const near = await this.sql`
+        WITH s AS (
+          SELECT g.to_entity_id AS other, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' ELSE 'out' END AS direction, g.confidence
+            FROM ob1_entity_edges g WHERE g.from_entity_id = ${entity}::uuid
+          UNION ALL
+          SELECT g.from_entity_id, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' ELSE 'in' END, g.confidence
+            FROM ob1_entity_edges g WHERE g.to_entity_id = ${entity}::uuid),
+        grouped AS (
+          SELECT other, relation, direction, count(*)::int AS support, max(confidence) AS confidence FROM s GROUP BY other, relation, direction)
+        SELECT grouped.*, e.entity_type, e.name, count(*) OVER ()::int AS total
+          FROM grouped JOIN ob1_entities e ON e.id = grouped.other
+         ORDER BY grouped.support DESC, grouped.other ASC, grouped.relation ASC, grouped.direction ASC
+         LIMIT ${w.neighbours}::int`;
+      neighbours = near.map(normaliseEntityNeighbour).filter((n: EntityNeighbour | null): n is EntityNeighbour => n !== null);
+      neighboursTotal = near.length ? Number(near[0].total ?? 0) : 0;
+    }
+    return { total: Number(counted?.total ?? 0), thoughts: rows.map(normaliseEntityThought), neighboursTotal, neighbours };
   }
 
   /**

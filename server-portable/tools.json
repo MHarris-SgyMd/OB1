@@ -114,6 +114,14 @@
       "scope": "read"
     },
     {
+      "name": "thought_entities",
+      "scope": "read"
+    },
+    {
+      "name": "entity",
+      "scope": "read"
+    },
+    {
       "name": "capture_thought",
       "scope": "capture"
     },
