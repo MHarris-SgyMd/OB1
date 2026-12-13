@@ -88,7 +88,7 @@ export const CI_CHECK_EXTRA: readonly string[] = [
 ];
 /**
  * The extra entry that is no module: the checker runs its text as a script, and a script may hold what the scan of a
- * module refuses (`with`, a doubled parameter, an HTML comment). It is a file of the set, read for no import.
+ * module refuses (a doubled parameter, an HTML comment). It is a file of the set, read for no import.
  */
 export const CI_CHECK_RUN_FROM_TEXT: ReadonlySet<string> = new Set(["integrations/chrome-capture-extension/lib/sensitivity.js"]);
 /** How the engine reads a file's imports, by its ending; a file of any other ending is read for none. */
@@ -96,8 +96,8 @@ const SCAN_AS: Record<string, "ts" | "tsx" | "js" | "jsx"> = { ts: "ts", mts: "t
 /**
  * Where the scan reads a file as running: under Bun, as CI runs a check, with NODE_ENV and BUN_ENV as CI leaves them
  * (unset, which Bun reads as development). The scan drops an import in a branch it folds away, and it folds
- * `process.browser` by its target (a browser, unless told) and `process.env.NODE_ENV` by the environment of the
- * process that scans: the runner's, not CI's. The checker pins the same two names on its own bundle of a build step.
+ * `process.browser` by its target (a browser, unless told) and `process.env.NODE_ENV` and `process.env.BUN_ENV` by
+ * the environment of the process that scans: the runner's, not CI's. The checker pins the same two names on its own bundle of a build step.
  */
 export const SCAN_WHERE = { target: "bun", define: { "process.env.NODE_ENV": '"development"', "process.env.BUN_ENV": '"development"' } } as const;
 
