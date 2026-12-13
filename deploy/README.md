@@ -3000,8 +3000,8 @@ After a sign-in again from another terminal, a session whose calls were
 401 lines had them served again, under its name, and had no stream (three
 sessions, and a fourth whose tokens a sign-in had cleared); a call sent
 within some seconds of its last refused one was still refused. One case
-does not come back, as in the first row's last case. It is where a
-session sends nothing in its token's last five minutes, and its first
+did not come back while watched, as in the first row's last case. It is
+where a session sends nothing in its token's last five minutes, and its first
 request after the lapse is a tool call, which then finds the client's own
 request for a new token refused. From then on the session answers its
 calls itself, "needs authentication", and sends the server nothing: three
