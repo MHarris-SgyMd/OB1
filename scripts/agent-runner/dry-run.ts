@@ -60,7 +60,6 @@ import {
   firstReasons,
   labelReasons,
   mentionsTicket,
-  neighbourReasons,
   select,
   workReasons,
   type BranchPrs,
@@ -1041,7 +1040,8 @@ async function selfCheck(): Promise<number> {
       [{ tier: "stable", database: { workers: {} } }, "carries no worker heartbeats"], [{ tier: "stable" }, "carries no worker heartbeats"], [brainOf([]), "no board-sync heartbeat"],
       [brainOf([{ ...FRESH, worker: "sleep" }]), "no board-sync heartbeat"], [brainOf([{ ...FRESH, stale: true }]), "is stale"], [brainOf([{ ...FRESH, stale: undefined }]), "is stale"],
       [brainOf([{ ...FRESH, ended: true }]), "has stopped"], [brainOf([{ ...FRESH, outcome: "failed" }]), "last pass failed"],
-      [brainOf([{ ...FRESH, outcome: null }]), "finished no pass"], [brainOf([{ ...FRESH, outcome: "stopped" }]), "finished no pass"],
+      [brainOf([{ ...FRESH, outcome: null }]), "finished no pass"], [brainOf([{ ...FRESH, outcome: "stopped" }]), "last pass stopped"],
+      [brainOf([{ ...FRESH, limited: { until: "2026-12-14T00:00:00Z", by: "linear" } }]), "holding on Linear's rate limit until 2026-12-14T00:00:00Z"],
     ].every(([b, has]) => (boardSyncStale(b) ?? "").includes(has as string)), "board-sync stale, stopped, failed, absent or unread is said, and never read as current");
     const none: { url: string }[] = [];
     const quiet = brain(brainOf(), () => json(neighboursOf({})), none);
@@ -1056,9 +1056,25 @@ async function selfCheck(): Promise<number> {
     await ok(() => JSON.stringify(good.get("SMD-1")) === JSON.stringify({ known: true, neighbours: [{ key: "SMD-11", relation: "relates_to", via: { key: "SMD-10", relation: "blocks" }, claims: [{ holder: "codex", piece: "PR 2", state: "live", expiresAt: "2026-12-20T00:00:00.000Z" }] }] }), "an answer read: known, each neighbour, how it stands, the ticket between, and each claim's holder, piece, state and lease (never its label)");
     await ok(() => sent.map((x) => x.url).join() === `${BASE}/v1/brain,${BASE}/v1/claims/neighbours?ticket=SMD-1,${BASE}/v1/claims/neighbours?ticket=SMD%202` && sent.every((x) => (x.init?.headers as Record<string, string>)["x-brain-key"] === "k" && x.init?.redirect === "manual" && x.init?.signal instanceof AbortSignal), "the brain is asked once, then each ticket, its key encoded, with the key in the header, no redirect followed, and a time limit");
     const routeless: { url: string }[] = [];
-    const noRoute = await nr(brain(brainOf(), () => json({ message: "no route" }, 404), routeless), ["SMD-1", "SMD-2"]);
+    const noRoute = await nr(brain(brainOf(), () => json({ code: "NO_ROUTE" }, 404), routeless), ["SMD-1", "SMD-2"]);
     await ok(() => notRun(noRoute).includes("no claimed_neighbours route") && notRun(noRoute, "SMD-2").includes("no claimed_neighbours route") && routeless.filter((x) => x.url.includes("/neighbours")).length === 1, "no route (a release before SMD-5137): asked once, every ticket says the check didn't run");
     const LIVE = [{ key: "SMD-9", relation: "blocks", via: null, claims: [{ holder: "codex", piece: null, state: "live", expiresAt: "2026-12-20T00:00:00.000Z" }] }];
+    // Review pass 2: no route is the REST core's own refusal, by its code, wherever it comes; any other 404 is one ticket's.
+    const proxy404 = await nr(brain(brainOf(), (t) => (t === "SMD-1" ? json({ message: "not found" }, 404) : json(neighboursOf({ neighbours: LIVE })))), ["SMD-1", "SMD-2"]);
+    await ok(() => notRun(proxy404) === "claimed_neighbours answered 404" && JSON.stringify(proxy404.get("SMD-2")) === JSON.stringify({ known: true, neighbours: LIVE }), "a 404 that isn't the REST core's NO_ROUTE, on the first ticket too, is that ticket's alone: the next is read, its live claim with it (review pass 2)");
+    const method = await nr(brain(brainOf(), () => json({ code: "METHOD_NOT_ALLOWED" }, 405)), ["SMD-1", "SMD-2"]);
+    await ok(() => notRun(method).includes("no claimed_neighbours route") && notRun(method, "SMD-2").includes("no claimed_neighbours route"), "a 405 (a path the core serves another method on) is no route too");
+    const lateRoute = await nr(brain(brainOf(), (t) => (t === "SMD-1" ? json(neighboursOf({ neighbours: LIVE })) : json({ code: "NO_ROUTE" }, 404))), ["SMD-1", "SMD-2", "SMD-3"]);
+    await ok(() => JSON.stringify(lateRoute.get("SMD-1")) === JSON.stringify({ known: true, neighbours: LIVE }) && notRun(lateRoute, "SMD-2").includes("no claimed_neighbours route") && notRun(lateRoute, "SMD-3").includes("no claimed_neighbours route"), "NO_ROUTE after a read keeps the read, and says no route for the rest");
+    const stalled: { url: string }[] = [];
+    const stall = await nr(async (u) => {
+      stalled.push({ url: u });
+      if (u.endsWith("/v1/brain")) return json(brainOf());
+      return new Response(new ReadableStream({ start: (c) => c.error(Object.assign(new Error("t"), { name: "TimeoutError" })) }), { status: 200 });
+    }, ["SMD-1", "SMD-2"]);
+    await ok(() => notRun(stall) === "claimed_neighbours: the request failed (no answer in 20 s)" && notRun(stall, "SMD-2").startsWith("an earlier claimed_neighbours read failed") && stalled.filter((x) => x.url.includes("/neighbours")).length === 1, "a body that stalls after its headers ends the reads, as a request that throws does, and is said as no answer, not as a body that isn't JSON (review pass 2)");
+    const thrownLater = await nr(brain(brainOf(), (t) => { if (t === "SMD-2") throw new TypeError("reset"); return json(neighboursOf({ neighbours: LIVE })); }), ["SMD-1", "SMD-2", "SMD-3"]);
+    await ok(() => JSON.stringify(thrownLater.get("SMD-1")) === JSON.stringify({ known: true, neighbours: LIVE }) && notRun(thrownLater, "SMD-2") === "claimed_neighbours: the request failed (TypeError)" && notRun(thrownLater, "SMD-3").startsWith("an earlier claimed_neighbours read failed"), "a request that throws after a live claim was read keeps that read: only the tickets after it say the earlier failure (review pass 2)");
     const lateMissing = await nr(brain(brainOf(), (t) => (t === "SMD-1" ? json(neighboursOf({ neighbours: LIVE })) : json({}, 404))), ["SMD-1", "SMD-2"]);
     await ok(() => JSON.stringify(lateMissing.get("SMD-1")) === JSON.stringify({ known: true, neighbours: LIVE }) && notRun(lateMissing, "SMD-2") === "claimed_neighbours answered 404", "a 404 after a ticket was read is that ticket's alone, and never erases a live claim read before it (review pass 1)");
     const hung: { url: string }[] = [];

@@ -115,8 +115,8 @@ export type Rules = { readyLabelId: string; handedBackLabelId: string; maintaine
 
 /**
  * One ticket's verdict: taken, or skipped with every reason found. `notes` are what a check that could not run says
- * beside a verdict it didn't decide (SMD-5137: the neighbour check, which takes the ticket and says so); absent on a
- * verdict made before the notes were.
+ * beside a verdict it didn't decide (SMD-5137: the neighbour check, which takes the ticket and says so): select gives
+ * every verdict its list, empty where nothing was said; optional so a verdict built elsewhere needs none.
  */
 export type Verdict = { identifier: string; title: string; take: boolean; reasons: string[]; notes?: string[] };
 
@@ -295,7 +295,8 @@ const neighbourWords = (n: Neighbour): string => (n.via ? `${n.key} (${standsWor
 
 /**
  * The neighbour check (SMD-5137; docs/agent-runner.md, "Choosing a ticket"): no ticket near this one, one link away or
- * two through a settled ticket, holds a live claim, as the stable brain's `claimed_neighbours` reads its synced links.
+ * two through a settled ticket (over relates-to or blocks links, one linked to at most 20 tickets, as the server walks
+ * them), holds a live claim, as the stable brain's `claimed_neighbours` reads its synced links.
  * A live claim on a neighbour, a piece's or the whole ticket's, holds the ticket: code next door may be changing. A
  * lapsed one never released doesn't; the brief names it (PR 3b). A claim in a state the rule doesn't know holds it.
  * The brain must hold the ticket's own row (`known`): an empty list about a ticket it never took in says nothing, so

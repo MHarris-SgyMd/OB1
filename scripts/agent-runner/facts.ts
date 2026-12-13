@@ -373,8 +373,9 @@ export async function readClaims(fetchImpl: Fetch, cfg: Config, key: string | nu
 /**
  * Whether the stable brain's board-sync is current, from `/v1/brain`'s worker heartbeats (server-portable/brain-info.ts
  * WorkerHeartbeat): null when it is, else why not. Current is a board-sync row neither stale (older than three of its
- * intervals) nor ended, whose last pass ended ok: one that failed, or none yet since board-sync started, leaves the
- * links as they were (review pass 1). The neighbour check reads links board-sync copied, so links it
+ * intervals) nor ended, whose last pass ended ok: one that failed or stopped, or none yet since board-sync started,
+ * leaves the links as they were (review pass 1); and not holding on Linear's rate limit (`limited`), which it does
+ * while still stamping, its outcome still the last pass's (review pass 2). The neighbour check reads links board-sync copied, so links it
  * stopped copying say nothing of the board now (SMD-5137 PR 3a, the maintainer's call of 2026-12-13).
  */
 export function boardSyncStale(brain: unknown): string | null {
@@ -387,7 +388,10 @@ export function boardSyncStale(brain: unknown): string | null {
   if (b.stale !== false) return "board-sync's heartbeat is stale, so the links it copied may be old";
   if (b.ended !== false) return "board-sync has stopped, so the links it copied may be old";
   if (b.outcome === "failed") return "board-sync's last pass failed, so the links it copied may be old";
+  if (b.outcome === "stopped") return "board-sync's last pass stopped before it ended, so the links it copied may be old";
   if (b.outcome !== "ok") return "board-sync has finished no pass since it started, so the links it copied may be old";
+  const limited = (b as { limited?: { until?: unknown } }).limited;
+  if (limited !== undefined && limited !== null) return `board-sync is holding on Linear's rate limit${typeof limited.until === "string" ? ` until ${limited.until}` : ""}, so the links it copied may be old`;
   return null;
 }
 
@@ -421,8 +425,8 @@ function neighbourOf(v: unknown): Neighbour | null {
 /**
  * Each candidate's claimed neighbours from the stable brain's `claimed_neighbours` (`GET /v1/claims/neighbours`,
  * SMD-5137), or why the check could not run, for every ticket at once or for one: no REST URL or key, a brain that
- * doesn't say it is stable, board-sync not current (boardSyncStale), no route (a release before SMD-5137 PR 1), or a
- * read that failed or came back in a shape the rule doesn't read. A check that could not run holds no ticket
+ * doesn't say it is stable, board-sync not current (boardSyncStale), no route (the REST core's `NO_ROUTE`: a release
+ * before SMD-5137 PR 1), or a read that failed or came back in a shape the rule doesn't read. A check that could not run holds no ticket
  * (select.ts neighbourReasons). `known` absent or null reads as null, which the rule holds. The key goes in the `x-brain-key` header, never the URL, and no request follows a
  * redirect.
  */
@@ -459,7 +463,7 @@ export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string 
   // A request that throws ends the reads: the rest would each wait out the same time limit, so they say the earlier
   // failure (review pass 1: thirty candidates behind a hung brain held the tick ten minutes).
   let broken: string | null = null;
-  for (const [i, ticket] of tickets.entries()) {
+  for (const ticket of tickets) {
     if (broken) {
       out.set(ticket, { notRun: `an earlier claimed_neighbours read failed (${broken}), so this one wasn't asked` });
       continue;
@@ -467,14 +471,28 @@ export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string 
     let body: unknown;
     try {
       const res = await fetchImpl(`${base}/v1/claims/neighbours?ticket=${encodeURIComponent(ticket)}`, init());
-      // No route is a brain before the release carrying it, said for every ticket; a 404 after a ticket was read is
-      // that ticket's alone, and never overwrites a read made (review pass 1: a mid-loop 404 erased a live claim seen).
-      if (res.status === 404 && i === 0) return all(`${base} has no claimed_neighbours route (a release before SMD-5137)`);
+      // The body is read here, inside the try: a body that stalls after its headers throws the time limit's error
+      // here, and ends the reads as a request that throws does (review pass 2: jsonOf read it as not JSON, and the
+      // reads went on, a time limit each).
+      const text = await res.text();
+      // No route is the REST core's own refusal of a path it doesn't serve (404 `NO_ROUTE`, or 405 for a path it
+      // serves another method on): a brain before the release carrying the route. It is said for this ticket and
+      // every one not yet read, and never overwrites a read made. Any other 404, a proxy's say, is this ticket's
+      // alone (review passes 1 and 2: a 404 had been read as no route by its place in the loop).
+      const code = res.status === 404 ? (() => { try { return (JSON.parse(text) as { code?: unknown } | null)?.code; } catch { return undefined; } })() : undefined;
+      if (code === "NO_ROUTE" || res.status === 405) {
+        for (const t of tickets) if (!out.has(t)) out.set(t, { notRun: `${base} has no claimed_neighbours route (a release before SMD-5137)` });
+        return out;
+      }
       if (!res.ok) {
         out.set(ticket, { notRun: `claimed_neighbours answered ${res.status}` });
         continue;
       }
-      body = await jsonOf(res);
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = NOT_JSON;
+      }
     } catch (e) {
       broken = failed(e);
       out.set(ticket, { notRun: `claimed_neighbours: ${broken}` });
