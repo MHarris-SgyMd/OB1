@@ -28,9 +28,9 @@ export const BACKLOG = { name: "Backlog", type: "backlog" } as const;
 export const STATES_QUERY = `query($team: String!, $name: String!) {
   workflowStates(first: 10, filter: { team: { key: { eq: $team } }, name: { eq: $name } }) { nodes { id name type } }
 }`;
-/** An issue's uuid and current labels, from its identifier (Linear's `issue(id:)` takes the identifier too). */
-export const ISSUE_QUERY = `query($id: String!) { issue(id: $id) { id labelIds } }`;
-/** One move: set the state, and the labels when they change. `labelIds` replaces the issue's whole set. */
+/** An issue's uuid, current labels and assignee, from its identifier (Linear's `issue(id:)` takes the identifier too). */
+export const ISSUE_QUERY = `query($id: String!) { issue(id: $id) { id labelIds assignee { id } } }`;
+/** One move: set the state, the labels when they change, and on a move to In Progress the assignee to no one (SMD-5173). `labelIds` replaces the issue's whole set. */
 export const ISSUE_UPDATE = `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`;
 /** One comment on the issue, by its uuid: the runner's computed hand-back text (decision 12). */
 export const COMMENT_CREATE = `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`;
@@ -46,11 +46,15 @@ async function stateId(gql: Gql, cfg: Config, want: { name: string; type: string
   return { ok: true, id: hits[0].id };
 }
 
-/** The issue's uuid (for the mutation) and its current label ids, or the reason it couldn't be read. */
-async function issueFacts(gql: Gql, identifier: string): Promise<{ ok: true; uuid: string; labelIds: string[] } | { ok: false; detail: string }> {
-  const data = await strict<{ issue: { id: string; labelIds: string[] } | null }>(gql, ISSUE_QUERY, { id: identifier });
+/**
+ * The issue's uuid (for the mutation), its current label ids, and whether Linear answered it assigned to no one, or the
+ * reason it couldn't be read. Only an assignee Linear answered as null is no one: a reply without the field says
+ * nothing.
+ */
+async function issueFacts(gql: Gql, identifier: string): Promise<{ ok: true; uuid: string; labelIds: string[]; unassigned: boolean } | { ok: false; detail: string }> {
+  const data = await strict<{ issue: { id: string; labelIds: string[]; assignee?: { id: string } | null } | null }>(gql, ISSUE_QUERY, { id: identifier });
   if (!data.issue || typeof data.issue.id !== "string") return { ok: false, detail: `Linear has no issue ${identifier}` };
-  return { ok: true, uuid: data.issue.id, labelIds: Array.isArray(data.issue.labelIds) ? data.issue.labelIds : [] };
+  return { ok: true, uuid: data.issue.id, labelIds: Array.isArray(data.issue.labelIds) ? data.issue.labelIds : [], unassigned: data.issue.assignee === null };
 }
 
 /** Run the one update, reading Linear's `success`. */
@@ -59,14 +63,21 @@ async function update(gql: Gql, uuid: string, input: Record<string, unknown>): P
   return data.issueUpdate?.success === true ? { ok: true } : { ok: false, detail: `Linear refused the update to issue ${uuid}` };
 }
 
-/** Move a claimed ticket to In Progress (docs step 4), so a person reading Linear sees the runner took it. */
+/**
+ * Move a claimed ticket to In Progress (docs step 4), so a person reading Linear sees the runner took it. An issue
+ * read as assigned to no one is moved with its assignee set to no one in the same write (SMD-5173): Linear otherwise
+ * assigns an unassigned issue moved into a started state to whoever moves it, here the user of the runner's own key,
+ * and every later check (the one before a publish, step 0's reading of a published run) reads any assignee as a
+ * person's act. An issue read as assigned, or a reply without its assignee, is moved by state alone, so a person's
+ * assignment is never cleared: only one made between the read and the write could be.
+ */
 export async function moveToInProgress(gql: Gql, cfg: Config, identifier: string): Promise<MoveResult> {
   try {
     const state = await stateId(gql, cfg, IN_PROGRESS);
     if (!state.ok) return state;
     const issue = await issueFacts(gql, identifier);
     if (!issue.ok) return issue;
-    return await update(gql, issue.uuid, { stateId: state.id });
+    return await update(gql, issue.uuid, issue.unassigned ? { stateId: state.id, assigneeId: null } : { stateId: state.id });
   } catch (e) {
     return { ok: false, detail: `moving ${identifier} to In Progress failed: ${oneLine(e)}` };
   }
