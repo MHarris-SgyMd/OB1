@@ -26141,7 +26141,7 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       review = (await db.query<{ h: boolean }>(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
                                                   AND objid::bigint = (hashtext('ob1:supersession-review')::bigint & 4294967295)) AS h`)).rows[0].h;
     } finally { await db.exec("ROLLBACK"); }
-    assert(mine === true, `the writer locks the thought's row before it reads the set, as update_thought does: an identical repeat leaves the row marked by its transaction (${mine})`);
+    assert(mine === true, `the writer locks the thought's row before it reads the set, as update_thought does: an identical repeat leaves the row marked by an id of its transaction's own, a subtransaction's (${mine})`);
     assert(review === true, `…and holds the supersession advisory lock, so a forget or a delete, which take it first, never runs beside it: a forget locks entities before the thoughts it touches, and deadlocked against a statement holding one of those thoughts (review pass 3) (${review})`);
 
     // A merge keeps 053's rule (review pass 2): the caller's row on a thought stands over the extraction's, with its role.
@@ -26254,7 +26254,7 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       await functionsNamed("record_thought_mentions"), await functionsNamed("record_thought_entities"), await mentionRows(t3), await audits()]);
     const kept = await state();
     await reapply(file.slice(0, 4));
-    assert((await state()) === kept, `a re-apply is a no-op: one action CHECK, one writer of each name, every row and event as it was (${kept.slice(0, 120)})`);
+    assert((await state()) === kept, `a re-apply is a no-op: one action CHECK, one writer of each name, the third thought's rows and the log's length as they were (${kept.slice(0, 120)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {

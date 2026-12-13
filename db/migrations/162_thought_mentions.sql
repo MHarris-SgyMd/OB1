@@ -140,7 +140,8 @@
 --   versioning. test-schema [147].
 --
 -- Prerequisites
---   008 (thought_audit), 016 (thought_entities, ob1_entities,
+--   006 (ob1_config), 008 (thought_audit), 015 (thought_work_claims), 016
+--   (thought_entities, ob1_entities,
 --   ob1_entity_edges, normalize_entity_name, content_fingerprint_of), 052
 --   (thought_changes), 055 (ob1_append_thought_event), 056
 --   (entity_type_gate), 060 (ob1_thought_events_in_order, whose 095 body is
@@ -176,7 +177,11 @@ DECLARE
     ARRAY['thought_entities', '016 (thought_entities)'],
     ARRAY['ob1_entity_edges', '016 (ob1_entity_edges)'],
     ARRAY['thought_audit', '008 (thought_audit)'],
-    ARRAY['derivations', '061 (derivations)']];
+    ARRAY['derivations', '061 (derivations)'],
+    -- The withdrawal's re-queue reads both (the boyscout read: has_table_privilege
+    -- raises on a table that does not exist).
+    ARRAY['ob1_config', '006 (ob1_config)'],
+    ARRAY['thought_work_claims', '015 (thought_work_claims)']];
   i int;
 BEGIN
   FOR i IN 1 .. array_length(v_tables, 1) LOOP
@@ -1137,7 +1142,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION merge_entities(uuid, uuid) IS
-  'Merge one entity into another of the same type: mentions and edges move to the survivor (duplicates and self-joins dropped), the loser''s name and aliases become aliases, its normalised name joins merged_from so later extractions resolve to the survivor, and the loser is deleted. Since 136 the loser''s open priority statements are restated on the survivor by the same maker, matched as 116''s is_maker matches one (the loser''s closed as replaced by the restatement; where the maker''s latest word on the survivor is later, a statement replaces the loser''s and a clear clears it), counted as priorities_moved; a restatement is the survivor''s newest within its tier. Since 141 each open statement whose due reference names the loser is restated to name the survivor, counted as priority_refs_moved (ob1_priority_merge_entity does both). A role that could not restate, or a transaction above READ COMMITTED, moves none, and the loser''s close as deleted. Both rows are locked first, in id order. The one resolution step that is a human''s to take. Migration 016; priorities, migration 136 / SMD-3711; due references, migration 141 / SMD-4241. Since 162, where the loser''s row on a thought is a structured pass''s (a `source:` key, a REST caller''s included) and the survivor''s an extraction''s, the structured row stands: the extraction''s row is dropped and the loser''s moves, with its key and mention role, a lineage row left holding nothing removed. Migration 162 / SMD-3339. Since 162 (review pass 7) the loser''s rows left on a thought take any lineage row whose key then holds nothing there with them, under any key.';
+  'Merge one entity into another of the same type: mentions and edges move to the survivor (duplicates and self-joins dropped), the loser''s name and aliases become aliases, its normalised name joins merged_from so later extractions resolve to the survivor, and the loser is deleted. Since 136 the loser''s open priority statements are restated on the survivor by the same maker, matched as 116''s is_maker matches one (the loser''s closed as replaced by the restatement; where the maker''s latest word on the survivor is later, a statement replaces the loser''s and a clear clears it), counted as priorities_moved; a restatement is the survivor''s newest within its tier. Since 141 each open statement whose due reference names the loser is restated to name the survivor, counted as priority_refs_moved (ob1_priority_merge_entity does both). A role that could not restate, or a transaction above READ COMMITTED, moves none, and the loser''s close as deleted. Both rows are locked first, in id order. The one resolution step that is a human''s to take. Migration 016; priorities, migration 136 / SMD-3711; due references, migration 141 / SMD-4241. Since 162, where the loser''s row on a thought is a structured pass''s (a `source:` key, a REST caller''s included) and the survivor''s an extraction''s, the structured row stands: the extraction''s row is dropped and the loser''s moves, with its key and mention role,; and a key whose rows on a thought the merge empties, the displaced extraction''s or the loser''s left behind, loses its lineage row there (review pass 7). Migration 162 / SMD-3339.';
 
 -- ---------------------------------------------------------------------------
 -- 9. apply_entity_type_gate — 141's body, a caller's mention shielding no
@@ -1327,4 +1332,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION apply_entity_type_gate() IS
-  'Applies entity_type_gate() to the entities already written (056), each judged on its name; an entity a structured pass names or a human curated (a non-empty merged_from) is left as it stands. A refused entity''s edges, mentions and row are deleted; a retyped one merges into the entity of its new type the writer would resolve its name to (the one a human merged the name into, else the one of that name) by merge_entities'' steps — the mentions it lacks moved, edges re-pointed, aliases and seen-at folded — or moves when there is none. Idempotent. Returns {ok, refused_entities, dropped_mentions, dropped_edges, moved_entities, merged_entities, priorities_moved, priority_refs_moved}; the first run''s is kept in ob1_config under entity_name_gate_056. SMD-1935. Since 141 a merge moves the retyped entity''s priority statements, and the due references naming it, as merge_entities does (ob1_priority_merge_entity), counted as priorities_moved and priority_refs_moved; a refused entity''s close as deleted (136). Migration 141 / SMD-4241. Since 162 a REST caller''s mention (`source:api:`) shields no entity from the gate, its names having been gated as an extraction''s; and a retyped entity''s merge keeps the structured row where the target''s on a thought is an extraction''s, as merge_entities does. Migration 162 / SMD-3339. Since 162 (review pass 7) a merged entity''s rows left on a thought take any lineage row whose key then holds nothing there with them, under any key.';
+  'Applies entity_type_gate() to the entities already written (056), each judged on its name; an entity a structured pass names or a human curated (a non-empty merged_from) is left as it stands. A refused entity''s edges, mentions and row are deleted; a retyped one merges into the entity of its new type the writer would resolve its name to (the one a human merged the name into, else the one of that name) by merge_entities'' steps — the mentions it lacks moved, edges re-pointed, aliases and seen-at folded — or moves when there is none. Idempotent. Returns {ok, refused_entities, dropped_mentions, dropped_edges, moved_entities, merged_entities, priorities_moved, priority_refs_moved}; the first run''s is kept in ob1_config under entity_name_gate_056. SMD-1935. Since 141 a merge moves the retyped entity''s priority statements, and the due references naming it, as merge_entities does (ob1_priority_merge_entity), counted as priorities_moved and priority_refs_moved; a refused entity''s close as deleted (136). Migration 141 / SMD-4241. Since 162 a REST caller''s mention (`source:api:`) shields no entity from the gate, its names having been gated as an extraction''s; and a retyped entity''s merge keeps the structured row where the target''s on a thought is an extraction''s, as merge_entities does, and a key whose rows on a thought its merge empties loses its lineage row there (review pass 7). Migration 162 / SMD-3339.';

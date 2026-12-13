@@ -1842,7 +1842,7 @@ else {
   await ctx.unsafe(`SELECT record_thought_entities('${tid}'::uuid, 'extract:old@p2', '[{"name": "Ada", "type": "person", "confidence": 0.9}]'::jsonb, '[]'::jsonb, NULL, NULL)`);
   const olderWriter = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" });
   assert(olderWriter.code === 1 && new RegExp(`✗  lineage\\s+derived rows without a lineage row — 1 extraction\\(s\\) \\(${tid} under extract:old@p2\\) — written by a producer from before 061`).test(olderWriter.out) && /Apply db\/migrations\/061_derivations\.sql\. Its backfill records every artifact standing, at the thought's current text, marked legacy\./.test(olderWriter.out) && /Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities \(on 141's body\)/.test(olderWriter.out) && !/Every producer is 061's/.test(olderWriter.out),
-         `an extraction written by 056's writer — a producer from before 061 — does not start, the pair named, the file the remedy and not the raw writer (exit ${olderWriter.code}: ${olderWriter.out.split("\n").find((l) => /lineage/.test(l))?.trim().slice(0, 220)})`);
+         `an extraction written by 056's writer — a producer from before 061 — does not start, the pair named, the file the remedy and not the raw writer, then 162, which last defines record_thought_entities (SMD-3339) (exit ${olderWriter.code}: ${olderWriter.out.split("\n").find((l) => /lineage/.test(l))?.trim().slice(0, 220)})`);
   // 141 and 162 after 061: they last define record_thought_entities (SMD-3339; the remedy above names 162), so
   // what follows runs the shipped writer.
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("141") || f.startsWith("162") });
@@ -3282,7 +3282,7 @@ else {
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("036") });
   const preFacet = await run(SQL_ENV);
   assert(preFacet.code === 1 && /delete signature\s+delete_thought\(uuid,jsonb\) is the form from before migration 042; the server sends p_detach, which only 042's form takes — so every delete would fail/.test(preFacet.out) && /Apply db\/migrations\/042_thought_citations\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines delete_thought/.test(preFacet.out) && /Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]*\(bun migrate\.ts --reapply runs every file in order\)\./.test(preFacet.out),
-         "a brain at 036 does not start: every delete the server sends would fail, and the check says so before a user finds out, naming 042 then 060");
+         "a brain at 036 does not start: every delete the server sends would fail, and the check says so before a user finds out, naming 042 then 060, then 162 (SMD-3339)");
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("042") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("141") || f.startsWith("162") });
   // The isolation level every lock-order argument assumes, read from the
   // connection's default: ok at read committed; since 068 a fail at repeatable
@@ -3445,7 +3445,7 @@ else {
   const pre060 = await run(SQL_ENV);
   assert(/!  audit events\s+046's event shape present and every key classified, 055's payload in the capture event, but the audit trigger's body is from before 060 \(migration 060 not yet applied, or 055 re-applied by hand\): it derives the event after the write and checks no projected row against its event/.test(pre060.out) && /Apply db\/migrations\/060_append_then_project\.sql\./.test(pre060.out)
       && /Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities \(on 141's body\), ob1_thought_events_in_order \(on 095's\)/.test(pre060.out),
-         "…055 re-applied over 060 puts a trigger back that checks nothing: the event check warns, naming 060 (SMD-2116)");
+         "…055 re-applied over 060 puts a trigger back that checks nothing: the event check warns, naming 060 (SMD-2116), then 162 (SMD-3339)");
   // …and 055's gate with it, which refuses every forget's redaction: the row
   // says so, and 060's remedy, though 060 holds no refusal trigger, names
   // 139 and 144 after the writers — before SMD-5098 it named the writers
@@ -3949,7 +3949,7 @@ else {
   const gateOnlyFix = fix(gateOnly.out, "audit events");
   assert(/!  audit events\s+046's event shape present and every key classified, 055's payload in every capture event and 060's check on every projected row, but the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails/.test(gateOnly.out)
       && /→ Apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(gateOnlyFix),
-    `…and with every body but 055's gate shipped, the row warns that every forget fails, naming 139 then 144 (${row(gateOnly.out, "audit events").trim().slice(0, 300)} ${gateOnlyFix.trim().slice(0, 300)})`);
+    `…and with every body but 055's gate shipped, the row warns that every forget fails, naming 139 then 144, then 162 (${row(gateOnly.out, "audit events").trim().slice(0, 300)} ${gateOnlyFix.trim().slice(0, 300)})`);
   for (const f of gateOnlyFix.match(/db\/migrations\/\d{3}_\w+\.sql/g) ?? []) await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (g) => `db/migrations/${g}` === f });
   assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and 139 then 144, then 162, applied as printed, are the shipped gate again");
   await claims.unsafe("UPDATE thoughts SET embedding = NULL");

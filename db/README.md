@@ -2825,18 +2825,25 @@ and naming fewer removes the rest under that source, but its names go through
 056's gate as an extraction's do, and `apply_entity_type_gate` (141's body) re-gates
 them as an extraction's. `merge_entities` and the gate's merge (141's bodies) keep
 053's rule across a merge: a structured row on a thought stands over an
-extraction's, its key and role moving with it. The new function takes the
-supersession advisory lock, as `forget_thought` and `delete_thought` take it first
-(a forget locks entities before the thoughts it touches, and deadlocked against a
-statement holding one), then locks the thought's row as `update_thought` does, and
-when the set moved appends one `thought_audit` event, action `mentions`, under the
-caller: the entities added, removed and re-stated with another role or
-confidence. The row is not touched. The log learns the fourth action: the CHECK
+extraction's, its key and role moving with it, and a key whose rows on a thought
+a merge empties loses its lineage row there, under any key. The new function
+takes no aliases, and its pass adds none to an entity, the caller's spelling
+included. It takes the supersession advisory lock, as `forget_thought`,
+`delete_thought` and an acceptance take it first (a forget locks entities before
+the thoughts it touches, and deadlocked against a statement holding one), then
+locks the thought's row as `update_thought` does; every lock wait in the call is
+a second at most, and one that runs out rolls the call back whole and answers
+`BUSY`. When the set moved it appends one `thought_audit` event, action
+`mentions`, under the caller: the entities added (one that took over an
+extraction's row marked `took_over`), removed and re-stated with another role or
+confidence. A withdrawal sends the thought's succeeded claim under the recorded
+extraction key back to the pool, as the extraction may have named the entity.
+The row is not touched. The log learns the fourth action: the CHECK
 admits it, `ob1_thought_events_in_order` (095's body) leaves it out of the fold,
 `ob1_audit_redacted_diff` (139's) turns its entity names into the marker and
 nulls their ids on a forget, and `thought_changes` (052's) lists it. This amends
 the event-log decision (`docs/event-log-as-truth.md`), at the maintainer's word
-of 2026-12-11. Needs 008, 016, 052, 055, 056, 060, 061, 139 and 141, refusing by
+of 2026-12-11. Needs 006, 008, 015, 016, 052, 055, 056, 060, 061, 139 and 141, refusing by
 name without them (095's body is carried, not required); a re-apply keeps the
 column, drops and adds the CHECK again the same, and replaces each function as
 it was.
