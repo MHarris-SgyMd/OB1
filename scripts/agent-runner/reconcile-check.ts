@@ -595,17 +595,16 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("a published run's owed move to In Progress, guarded", async () => {
-      const pub = (labels: string[], state: { name: string; type: string }) => {
+      const pub = (labels: string[], state: { name: string; type: string }, more: Partial<GqlScenario> = {}) => {
         const w = world((r) => { r.step = "publish"; r.pr = 77; r.owed = [{ kind: "move", why: "x", at: "t", to: "In Progress" }]; });
-        return { w, t: deps(w, {}, { state, labels }, [], {}, { pr: "open" }) };
+        return { w, t: deps(w, {}, { state, labels, ...more }, [], {}, { pr: "open" }) };
       };
       const a = pub([READY], { name: "Backlog", type: "backlog" });
       await reconcile(a.t.d);
       ok(a.t.seq.includes("update:st-ip:-") && readRecord(a.w.dir).owed.length === 0 && readRecord(a.w.dir).outcome === null, "in Backlog, still labelled agent-ready: moved to In Progress; the run stays open for its PR to be read");
-      const unassigned = world((r) => { r.step = "publish"; r.pr = 77; r.owed = [{ kind: "move", why: "x", at: "t", to: "In Progress" }]; });
-      const u = deps(unassigned, {}, { state: { name: "Backlog", type: "backlog" }, labels: [READY], assignee: null }, [], {}, { pr: "open" });
-      await reconcile(u.d);
-      ok(u.seq.join().includes("update:st-ip:-,assignee:none"), "the owed move of a ticket assigned to no one sets its assignee to no one in the same write, so Linear's assignment of the mover doesn't hand the run over at the next tick (SMD-5173)");
+      const u = pub([READY], { name: "Backlog", type: "backlog" }, { assignee: null });
+      await reconcile(u.t.d);
+      ok(u.t.seq.join().includes("update:st-ip:-,assignee:none"), "the owed move of a ticket assigned to no one sets its assignee to no one in the same write, so Linear's assignment of the mover doesn't hand the run over at the next tick (SMD-5173)");
       const b = pub([READY, HANDED], { name: "Backlog", type: "backlog" });
       await reconcile(b.t.d);
       ok(!b.t.seq.some((s) => s.startsWith("update")) && readRecord(b.w.dir).owed.length === 0, "labelled for a person since: dropped, so a person's hand-back isn't undone");
