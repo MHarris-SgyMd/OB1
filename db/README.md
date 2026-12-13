@@ -126,19 +126,36 @@ that names `--baseline` anywhere, a comment included (SMD-4737).
 
 A migration that changes a function's argument list carries the old form's
 grants to the new one through 163's two helpers, not a CASE ladder and DO block
-of its own (SMD-4742). List the new form's arguments first, then every earlier
-form's, newest first; the capture raises where a function of that name stands
-in none of them:
+of its own (SMD-4742). Pass the capture the file's own number, then the
+function's name, then its argument types: the new form's first, then every
+earlier form's, newest first. The capture runs before the DROP and the CREATE (at the top of the file:
+check 64 reports DDL of any form of the name before it), in a setting the
+replay reads back: after either, it finds the old form gone or the new one
+standing and carries nothing. The capture raises where a function of that name
+stands in none of them and no later migration made it; the replay raises where
+its target is not the form the capture's list put first:
 
 ```sql
-SELECT set_config('ob1.acl_<fn>', ob1_capture_function_acl('<fn>', ARRAY['<new args>', '<older args>']), false);
-DROP FUNCTION IF EXISTS <fn>(<older args>);
+SELECT set_config('ob1.acl_<fn>', ob1_capture_function_acl(<NNN>, '<fn>', ARRAY['<new arg types>', '<older arg types>']), false);
+DROP FUNCTION IF EXISTS <fn>(<older arg types>);
 CREATE OR REPLACE FUNCTION <fn>(<new args>) ...;
-SELECT ob1_replay_function_acl('<fn>(<new args>)'::regprocedure, current_setting('ob1.acl_<fn>', true));
+SELECT ob1_replay_function_acl('<fn>(<new arg types>)'::regprocedure, current_setting('ob1.acl_<fn>', true));
 ```
 
-Check 64 fails a migration numbered after 163 that writes `aclexplode(v_acl`,
-the hand-written replay's mark.
+Check 64 fails a migration numbered after 163 that names `aclitem` (a captured
+ACL replayed by hand), sets an `ob1.acl_` setting from anything but the capture,
+passes the capture another number than its own, replays a capture not read
+back from a setting a capture earlier in the file set, or captures a function
+after dropping or creating it. A renumber changes that number with the file's name.
+
+The helpers carry grants across a change of the argument list only. A change of
+the return type alone keeps the arguments, so the capture finds the "new" form
+standing and carries nothing, and the DROP and CREATE lose the grants: 094 and
+114 avoided such a change, and so should a new file. The capture decides by
+name, not by overload: where a later migration made any form of the name, it
+carries nothing for a list that misses the form that stands, and where one file
+is applied again by hand after a later file retired the form it made while
+another overload of the name still stands, it raises.
 
 ### 5. Re-applying what the ledger already records
 
@@ -2828,21 +2845,35 @@ by name without any function the writers call; a re-apply is a no-op. test-schem
 [125], test-upgrade [20cc].
 
 Migration 163 adds two helpers that carry a function's grants across a change
-of its signature (SMD-4742). CREATE OR REPLACE cannot change an argument list,
+of its signature, and a table that records which migration made each form they
+carry grants to (SMD-4742). CREATE OR REPLACE cannot change an argument list,
 so such a migration drops the old form and creates the new one with the default
 grants; 020 to 148 kept an operator's grants by hand, a CASE ladder capturing
 the old form's `proacl` and a DO block replaying it, pasted into 18 files. A
 signature mistyped in a ladder captured nothing and lost the grants with no
-error. `ob1_capture_function_acl(name, signatures)` takes the argument lists,
-the new form's first and then each earlier one's, newest first: it returns ''
-when the new form stands or no function of that name does, the first earlier
-form's grants otherwise ('' for the default grants), and raises (22023) naming
-the forms that stand when one of that name stands in no listed form.
-`ob1_replay_function_acl(target, acl)` does nothing on NULL or '', and otherwise
-revokes every grant the target holds, PUBLIC's included, and grants each
-`EXECUTE` item back, `WITH GRANT OPTION` where it held one. Both run as their
-caller, the migrator; `EXECUTE` is revoked from PUBLIC and granted to no group,
-so no `ROLE_GRANTS` row. Needs nothing; a re-apply replaces both as they were.
+error. `ob1_capture_function_acl(migration, name, signatures)` takes the calling
+file's number, a plain lower-case function name and the argument types, the new
+form's first and then each earlier one's, newest first. It returns a capture,
+`{"migration", "form", "acl"}` as text: the acl is '' when the new form stands
+or no function of that name does, and the first earlier form's grants otherwise
+('' for the default grants). When one of that name stands in no listed form, it
+raises (22023), naming the forms that stand, unless `ob1_function_forms` says a
+later migration made one of them: the file is then being applied again on its
+own under a later change of the signature, by hand as preflight's remedies say
+or by a suite's per-file re-apply, and the acl is '', as the ladder gave (the
+later file drops the form this one makes). A full `--reapply` runs the file that
+made the first form again before it, so its capture finds a listed form.
+`ob1_replay_function_acl(target, capture)` refuses a capture missing or not one,
+and a target other than the form the capture's list put first, which a list
+copied from an earlier file would otherwise leave PUBLIC's. It records the
+target in `ob1_function_forms` (name, argument types by schema and internal
+name, migration) and, with an
+acl other than '', revokes every grant the target holds, PUBLIC's included, and
+grants each `EXECUTE` item back, `WITH GRANT OPTION` where it held one. Both run
+as their caller, the migrator; `EXECUTE` is revoked from PUBLIC and granted to
+no group, and the table is granted to no role, so no `ROLE_GRANTS` row. Forms
+made before 163 have no row, and a list that misses one raises. Needs nothing; a
+re-apply keeps the table's rows and replaces both functions as they were.
 test-schema [148]. How a migration uses them is in [§4](#4-a-schema-with-no-ledger).
 
 Migration 162 gives a thought's entity mentions a role and names the caller who
@@ -3323,7 +3354,7 @@ from the call's envelope, with the reason `<issue> closed: <status>
 (<status_type>); <p_run>`. `p_dry_run` reads the same claims and writes nothing.
 It takes each ticket's lock in key order under READ COMMITTED (0A000 above it),
 as 115's writers do. `sync-linear.ts` calls it after each pass, `--dry-run` and
-`--only` included and `--audit` not. EXECUTE is revoked from PUBLIC, the one core
+`--only` included and `--audit` not. EXECUTE is revoked from PUBLIC, the first core
 function so held, and granted by the **closedclaims** group (EXECUTE on the
 function, SELECT and UPDATE on `work_claims`); the server never calls it. A
 plain `migrate.ts --grant <role>` issues every group, this one included: grant a
@@ -3525,10 +3556,10 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | **pages** — the page store (064, SMD-1812): a role that writes pages through `upsert_page`, `write_page_section`, `accept_page_section`, `reject_page_section`, `release_page_section`, `lock_page_section` and `delete_page_section` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function) — beside `capture`, since a page is a thought and the store writes it through `upsert_thought` / `update_thought` and records lineage in `derivations`. A page's rows go with its thought's delete, whose cascade runs as the owner | `pages` (064) | `SELECT, INSERT, UPDATE` |
 | | `page_sections` (064) | `SELECT, INSERT, UPDATE, DELETE` — `delete_page_section` deletes the row as the caller |
 | | `page_section_revisions` (064; append-only — UPDATE, a DELETE while the section stands, and TRUNCATE refused by trigger for the owner too, so only a section's cascade removes its rows; the identity `seq` needs no sequence grant, test-schema [59]) | `SELECT, INSERT` |
-| **claims** — work claims (115, SMD-3597): a role whose clients claim work through `claim_work`, `renew_work_claim` and `release_work_claim`, or read it through `list_work_claims` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function but 118's release and 144's forget_thought and ob1_forget_leftovers). The holder's kind is read from `ob1_agents`, the **capture** group's `SELECT`. Each renewal that lands, by `renew_work_claim` or `claim_work` with the holder's token, counts one in `work_claims.renewals` (152, SMD-4540; NULL for a claim made before 152, uncounted): the table's `UPDATE`, which the group holds. The per-holder cap (140, SMD-3606): `claim_work` reads `work_claim_cap_settings` on every new claim, and `set_work_claim_cap` writes it, a trigger holding the write to an operator key by its agent id. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `work_claims` (115; no `DELETE` — an ended claim stays as history) | `SELECT, INSERT, UPDATE` |
+| **claims** — work claims (115, SMD-3597): a role whose clients claim work through `claim_work`, `renew_work_claim` and `release_work_claim`, or read it through `list_work_claims` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function but 118's release, 144's forget_thought and ob1_forget_leftovers, and 163's two migrator helpers). The holder's kind is read from `ob1_agents`, the **capture** group's `SELECT`. Each renewal that lands, by `renew_work_claim` or `claim_work` with the holder's token, counts one in `work_claims.renewals` (152, SMD-4540; NULL for a claim made before 152, uncounted): the table's `UPDATE`, which the group holds. The per-holder cap (140, SMD-3606): `claim_work` reads `work_claim_cap_settings` on every new claim, and `set_work_claim_cap` writes it, a trigger holding the write to an operator key by its agent id. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `work_claims` (115; no `DELETE` — an ended claim stays as history) | `SELECT, INSERT, UPDATE` |
 | | `work_claim_cap_settings` (140; the operator's cap, one standing row, history after — a DELETE and TRUNCATE refused by trigger, for the owner too) | `SELECT, INSERT, UPDATE` |
 | | `work_claim_waits` (158, SMD-4596; the stamps of whose move a claim is, written through `set_work_claim_waiting` and read through `ob1_work_claim_waiting` — an UPDATE, a DELETE while the claim's row stands, and TRUNCATE refused by trigger, for the owner too; the identity `id` needs no sequence grant) | `SELECT, INSERT` |
-| **closedclaims** — board-sync's role (SMD-3600): `sync-linear.ts` ends every unreleased claim on a ticket the brain records as settled through `release_closed_ticket_claims` (118), the one core function whose EXECUTE is not PUBLIC's. It reads `ob1_ticket_head`, `thoughts` and `ob1_agents`, the **capture** group's `SELECT`s. Soft: without it board-sync says so once per run, and the claims stay until their holders release them | `release_closed_ticket_claims(text, boolean, jsonb)` (118) | `EXECUTE` |
+| **closedclaims** — board-sync's role (SMD-3600): `sync-linear.ts` ends every unreleased claim on a ticket the brain records as settled through `release_closed_ticket_claims` (118), a core function whose EXECUTE is not PUBLIC's. It reads `ob1_ticket_head`, `thoughts` and `ob1_agents`, the **capture** group's `SELECT`s. Soft: without it board-sync says so once per run, and the claims stay until their holders release them | `release_closed_ticket_claims(text, boolean, jsonb)` (118) | `EXECUTE` |
 | | `work_claims` (115) | `SELECT, UPDATE` |
 | **priority** — priority assertions (116, SMD-3663): a role whose clients state priorities through `assert_priority` and `clear_priority`, or read them through `priority_of` and `priority_history` (SECURITY INVOKER; PUBLIC's EXECUTE); board-sync's role, which states Linear's priorities on the tickets, and an ingester's, which states its records' (SMD-3666). The maker's kind is read from `ob1_agents`, and a thought's and a ticket's existence from `thoughts` and `ob1_ticket_head`, the **capture** group's `SELECT`. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `priority_assertions` (116; append-only but for closing a window — any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` |
 | | `priority_current` (116; the projection, replaced and removed) | `SELECT, INSERT, UPDATE, DELETE` |
