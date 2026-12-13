@@ -24,7 +24,8 @@ import type { Ctx } from "./context.ts";
 import { loadPlugins } from "./plugins.ts";
 import { knownMarks, labelHitsRead, markItems, runSearch, sqlState, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
-import type { Unreviewed } from "../store.ts";
+import type { Unreviewed, WaitingUnread } from "../store.ts";
+import { claimsUnread, holdsLapsed, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 
@@ -45,8 +46,8 @@ export const BOARD_LIMIT = 100;
  * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,500 characters for that
  * answer's shape at the default 8 hits, 17,200 with claims and every hit's topics; every list capped by count and every
  * item by length, so a reply is bounded — the largest shape tested, 20 hits and every list full of items at their
- * longest, comes to about 55,500. Every cap here is applied in
- * the core, so REST and MCP still give one record, and each cut is counted in the `trimmed` gap.
+ * longest, comes to about 61,500 (55,500 before SMD-4517 PR 2 gave each shown board line a claimed neighbour). Every
+ * cap here is applied in the core, so REST and MCP still give one record, and each cut is counted in the `trimmed` gap.
  * - HIT_TEXT_BUDGET: the knowledge's text, shared across the hits, each at least HIT_TEXT_MIN, cut to its head;
  * - HIT_LABELS: a hit's labels, past which the rest are counted in its `…More`, as search_thoughts counts its own;
  * - BOARD_SHOWN: the open tickets listed, the rest counted; BOARD_TITLE: a title's characters;
@@ -63,10 +64,25 @@ export const HIT_LABELS = { claimed: 2, relations: 2, priority: 3 } as const;
 export const HIT_META = { topics: 3, people: 3, action_items: 2 } as const;
 /** A metadata item's characters, past which it is cut (the block's own one-line caps are 80 and 200). */
 export const HIT_META_ITEM = 60;
-/** A board line's blockers and holders. Each is kept whole (review pass 3: a cut identity could not be followed); the text quotes it to 80. */
-export const TICKET_LABELS = { blockers: 3, claimed: 1, lapsedClaim: 1 } as const;
-/** How many of an open ticket's blockers and holders the budget left out, so its line and the value still count them (review pass 3). */
-export type TicketMore = { blockers: number; claimed: number; lapsedClaim: number };
+/**
+ * A board line's blockers, holders and claimed neighbours, and a neighbour's claims (SMD-4517 PR 2: two neighbours of
+ * two claims each on every shown line, pieces then quoted to 100, took the largest reply from 55,500 characters to
+ * 76,300; one of one, to 61,500). Each is kept whole (review pass 3: a cut identity could not be followed); the text
+ * quotes a blocker and a holder to 80, a piece to 40, and says a neighbour's key, a ticket key, as it is.
+ */
+export const TICKET_LABELS = { blockers: 3, claimed: 1, lapsedClaim: 1, neighbours: 1, neighbourClaims: 1 } as const;
+/**
+ * How many of an open ticket's blockers, holders and claimed neighbours the budget left out, so its line and the value
+ * still count them (review pass 3).
+ */
+export type TicketMore = {
+  blockers: number; claimed: number; lapsedClaim: number; neighbours: number;
+  /**
+   * Of the claimed neighbours left out, how many hold a lapsed claim (review pass 3), so the line still says one is
+   * there; present only when any do.
+   */
+  neighboursLapsed?: number;
+};
 export const BOARD_SHOWN = 15;
 export const BOARD_TITLE = 72;
 export const OTHERS_TITLED = 5;
@@ -145,11 +161,24 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
       // A line's blockers and holders to their first few, kept whole; how many were left out kept per ticket (review
       // passes 2 and 3), so the line says "and N more" and the value counts them all.
       const more: TicketMore = { blockers: Math.max(0, t.blockers.length - TICKET_LABELS.blockers), claimed: Math.max(0, t.claimed.length - TICKET_LABELS.claimed),
-                                 lapsedClaim: Math.max(0, t.lapsedClaim.length - TICKET_LABELS.lapsedClaim) };
-      const n = more.blockers + more.claimed + more.lapsedClaim;
-      if (n) { ticketMore[t.key] = more; trimmed.boardLabels += n; }
+                                 lapsedClaim: Math.max(0, t.lapsedClaim.length - TICKET_LABELS.lapsedClaim),
+                                 neighbours: Math.max(0, (t.claimedNeighbours?.length ?? 0) - TICKET_LABELS.neighbours) };
+      // The read lists the nearest first and a lapsed claim first within a neighbour (neighboursOf), so the neighbour
+      // kept is the nearest and its claim kept a lapsed one if it holds any; a neighbour holding a lapsed claim cut
+      // behind it is counted in `neighboursLapsed` (review passes 1 to 3).
+      const lapsedCut = (t.claimedNeighbours ?? []).slice(TICKET_LABELS.neighbours).filter(holdsLapsed).length;
+      if (lapsedCut) more.neighboursLapsed = lapsedCut;
+      // A kept neighbour's claims to their first few too, the rest counted on it (its `claimsMore`) and in the gap.
+      const neighbours = t.claimedNeighbours?.slice(0, TICKET_LABELS.neighbours).map((x) => {
+        const cutClaims = Math.max(0, x.claims.length - TICKET_LABELS.neighbourClaims);
+        return cutClaims ? { ...x, claims: x.claims.slice(0, TICKET_LABELS.neighbourClaims), claimsMore: cutClaims } : x;
+      });
+      const claimsCut = (neighbours ?? []).reduce((sum, x) => sum + (x.claimsMore ?? 0), 0);
+      const n = more.blockers + more.claimed + more.lapsedClaim + more.neighbours;
+      if (n) ticketMore[t.key] = more;
+      trimmed.boardLabels += n + claimsCut;
       return { ...t, blockers: t.blockers.slice(0, TICKET_LABELS.blockers), claimed: t.claimed.slice(0, TICKET_LABELS.claimed),
-               lapsedClaim: t.lapsedClaim.slice(0, TICKET_LABELS.lapsedClaim), title: c.title };
+               lapsedClaim: t.lapsedClaim.slice(0, TICKET_LABELS.lapsedClaim), title: c.title, ...(neighbours ? { claimedNeighbours: neighbours } : {}) };
     });
     const waitingMore = Math.max(0, board.waiting.length - WAITING_LISTED);
     const waiting = board.waiting.slice(0, WAITING_LISTED).map((t) => { const c = shortTitle(t.title); if (c.cut) trimmed.titles++; return { ...t, title: c.title }; });
@@ -167,7 +196,11 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     return { gap: "tickets_missing", keys: g.keys.slice(0, MISSING_LISTED), more: (g.more ?? 0) + g.keys.length - MISSING_LISTED };
   });
   const cut = trimmed.hitText + trimmed.labels + trimmed.boardLabels + trimmed.tickets + trimmed.titles + trimmed.unlisted > 0;
-  return { ...v, knowledge: { ...v.knowledge, hits }, board, gaps: cut ? [...gaps, trimmed] : gaps };
+  // The waiting state's note stands only where a live claim is still said once the board is cut (review pass 3: judged
+  // before the cut, it stood in the value where the text, judged after, said nothing).
+  const liveKept = board.available && namesLiveClaim(board.tickets.flatMap((t) => (t.claimedNeighbours ? [t.claimedNeighbours] : [])));
+  const notes = v.notes?.filter((n) => n.note !== "neighbour_waiting_not_read" || liveKept);
+  return { ...v, knowledge: { ...v.knowledge, hits }, board, gaps: cut ? [...gaps, trimmed] : gaps, ...(notes ? { notes } : {}) };
 }
 /** A ticket key as the agenda takes one (126's `c_key`, 068's form). Kept in step with the SQL: one key it refuses fails the whole call. */
 export const AGENDA_KEY = /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9}$/;
@@ -239,14 +272,31 @@ export type PlanGap =
  * not read — the knowledge hits', in the knowledge's share of the deadline, or the board's, in what is left of it — out
  * of time, or failed. Each such mark is null.
  */
-export type PlanNote = { note: "unreviewed_not_read"; section: "knowledge" | "board"; reason: "deadline" | "failed" };
+export type PlanNote =
+  | { note: "unreviewed_not_read"; section: "knowledge" | "board"; reason: "deadline" | "failed" }
+  /**
+   * The board's claimed neighbours (SMD-4517 PR 2) not read (out of what is left of the deadline, failed, or not asked
+   * where claims cannot be read), each shown ticket's `claimedNeighbours` then null. Or read without their claims'
+   * waiting state, 158's reader missing or not granted, kept only where a live claim is still said once the budget has
+   * cut the board (budgetPlan, review pass 3).
+   */
+  | { note: "neighbours_not_read"; section: "board"; reason: "deadline" | "failed" | "claims_unread" }
+  | { note: "neighbour_waiting_not_read"; section: "board"; reason: WaitingUnread };
 
 /**
  * What the reply's budget cut (SMD-4191), so nothing is dropped without a word: hits whose text was cut to its head
  * (`fetch` reads the whole), labels past a hit's caps (`fetch`, `relations` and `list_claims` read them), open tickets
  * past the board's first BOARD_SHOWN (the agenda lists them), and titles shortened or left off.
  */
-export type PlanTrimmed = { gap: "trimmed"; hitText: number; labels: number; boardLabels: number; tickets: number; titles: number; unlisted: number };
+export type PlanTrimmed = {
+  gap: "trimmed"; hitText: number; labels: number;
+  /**
+   * A board line's blockers, holders, claimed neighbours and a neighbour's claims past their first few (the last two
+   * since SMD-4517 PR 2).
+   */
+  boardLabels: number;
+  tickets: number; titles: number; unlisted: number;
+};
 
 export type PlanTools = {
   scope: Principal["scope"];
@@ -369,9 +419,19 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
       // reply's budget shows in its order (review pass 3; the rest go by key, unmarked): the tickets the knowledge hits'
       // marks already read not asked again (review pass 1), the rest under what is left of the deadline, its statement
       // timeout as the agenda's; out of time or failed, every mark not read is null, and a note says why. It never throws.
-      const marked = await markItems(store, a.items.slice(0, BOARD_SHOWN), { known, timeoutMs: leftMs - (clock() - started) });
+      // The claimed neighbours' note (SMD-4517 PR 2) beside the marks, for the same shown tickets and in the same time;
+      // out of time or failed, each shown ticket's note is null and `neighbours_not_read` says why. It never throws.
+      const shown = a.items.slice(0, BOARD_SHOWN);
+      const left = leftMs - (clock() - started);
+      // Not asked where the role may not read claims (review pass 1), which the board's claimsRead says.
+      const [marked, near] = await Promise.all([markItems(store, shown, { known, timeoutMs: left }),
+        a.claimsRead === false ? claimsUnread() : neighboursOf(store, ticketKeys(shown), { timeoutMs: left })]);
       if (marked.failed) notes.push({ note: "unreviewed_not_read", section: "board", reason: marked.failed });
-      board = { available: true, tickets: [...marked.items, ...a.items.slice(BOARD_SHOWN)], others: a.keyed.others, waiting: a.keyed.waiting, claimsRead: a.claimsRead, claimsLive: a.claimsLive, boardSync: a.boardSync };
+      if (near.failed) notes.push({ note: "neighbours_not_read", section: "board", reason: near.failed });
+      // Only where a live claim is noted: with none there is no waiting state to miss (review pass 2: a lapsed one says
+      // none). budgetPlan drops it again where the budget left no live claim said (review pass 3).
+      if (near.waitingUnread && namesLiveClaim(near.by.values())) notes.push({ note: "neighbour_waiting_not_read", section: "board", reason: near.waitingUnread });
+      board = { available: true, tickets: [...withNeighbours(marked.items, near), ...a.items.slice(BOARD_SHOWN)], others: a.keyed.others, waiting: a.keyed.waiting, claimsRead: a.claimsRead, claimsLive: a.claimsLive, boardSync: a.boardSync };
       if (a.keyed.missing.length) gaps.push({ gap: "tickets_missing", keys: a.keyed.missing });
       // Open named tickets past the list's 100: in total alone (review pass 2).
       named = { ...named, notRead: named.notRead + Math.max(0, a.total - a.items.length) };
