@@ -42,6 +42,7 @@ export const CALLS = {
   forget_thought: (c, p, i) => c.forgetThought(p, i),
   reset_capture_stamp: (c, p, i) => c.resetCaptureStamp(p, i),
   append_thought_evidence: (c, p, i) => c.appendThoughtEvidence(p, i),
+  record_thought_mentions: (c, p, i) => c.recordThoughtMentions(p, i),
   review_supersession_proposal: (c, p, i) => c.reviewSupersessionProposal(p, i),
   retry_failed: (c, p, i) => c.retryFailed(p, i),
   release_stale_leases: (c, p, i) => c.releaseStaleLeases(p, i),

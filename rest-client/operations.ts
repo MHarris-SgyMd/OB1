@@ -32,6 +32,7 @@ export const OPERATIONS = {
   plugins: { method: "GET", path: "/v1/plugins" },
   priority_history: { method: "GET", path: "/v1/priorities/{kind}/{key}" },
   propose_item_close: { method: "POST", path: "/v1/items/{id}/proposals" },
+  record_thought_mentions: { method: "POST", path: "/v1/thoughts/{id}/mentions" },
   relations: { method: "GET", path: "/v1/relations" },
   release_claim: { method: "POST", path: "/v1/claims/{id}/release" },
   release_holder_claims: { method: "POST", path: "/v1/claims/release-holder" },

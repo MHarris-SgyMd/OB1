@@ -809,7 +809,7 @@ function storeRefusal(r: { error: string; currentUpdatedAt?: string; citedBy?: n
  * names by id alone. `byClientKey` is the name when it was a key, so the
  * reply can say which thought it reached.
  */
-async function targetNamed(ctx: Ctx, principal: Principal, name: string): Promise<{ id: string; byClientKey?: string }> {
+export async function targetNamed(ctx: Ctx, principal: Principal, name: string): Promise<{ id: string; byClientKey?: string }> {
   if (!canRead(principal) || !UUID_RE.test(name)) return { id: name };
   const id = (await (await ctx.store()).thoughtsNamed([name])).get(name.toLowerCase());
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };

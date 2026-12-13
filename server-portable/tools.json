@@ -158,6 +158,10 @@
       "scope": "write"
     },
     {
+      "name": "record_thought_mentions",
+      "scope": "write"
+    },
+    {
       "name": "set_priority_weights",
       "scope": "write"
     },

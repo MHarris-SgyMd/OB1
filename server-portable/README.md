@@ -1241,6 +1241,50 @@ at most 100 entries, and `REFUSED_THOUGHT_EVIDENCE` (409) names a full list, a
 no object, or a raw writer's row with neither an `updated_at` nor a `created_at`, which
 no edit can be checked against.
 
+## A thought's entity mentions (SMD-3339)
+
+**`record_thought_mentions(id, source, mentions)`** is a **write-scoped** tool
+(`POST /v1/thoughts/{id}/mentions` over REST), over migration 162's function of the
+same name. A caller states which entities a thought mentions, from one source: the
+vendored writers that recorded mentions in SQL (`recipes/atomizer`'s entity resolver,
+`recipes/authorship-edges`) become its clients (SMD-2140, SMD-2141). `mentions` is the
+whole set the source states, at most 200, each a `name`, a `type` (person,
+organization, project, tool, topic or place), and optionally a `confidence` (0 to 1,
+two decimals; 0.5 when omitted) and a `role` (author, recipient, cc or participant;
+an author is a role on the person's mention, not an entity of its own). The source is
+one lower-case word, and the set is recorded under the key `source:api:<source>`.
+
+- **A set, not a list of additions.** Naming fewer than last time removes the rest
+  under that source, and `[]` clears them; the same set again writes nothing. An
+  extraction never replaces the caller's rows, and a second source's set leaves the
+  first's standing.
+- **The extraction's entities.** Names resolve as the extraction worker's do (016's
+  `normalize_entity_name`, within a type), so the same name and type is the entity
+  extraction found, and they pass the entity gate as an extraction's: a name it
+  refuses is not recorded, one it retypes is recorded under its type. A source's row
+  takes over the extraction's for an entity it names; another source's row on the
+  entity stands (`heldElsewhere`). A mention withdrawn sends the thought back for
+  re-extraction, since the extraction may have named it too.
+- **On the thought's log.** When the set moved, one `thought_audit` event, action
+  `mentions`, records what was added, removed and re-stated under the caller's key;
+  `thought_changes` lists it, and the thought's row is untouched. The answer counts
+  `added`, `removed`, `changed`, the `mentions` standing, `heldElsewhere`, `tookOver`,
+  `newEntities`, the gate's `refused` and `retyped`, `prunedEntities` and `requeued`,
+  and names the `event` (null when nothing moved) and the `caller`.
+- **Refusals.** The schema holds 162's rules, so a source, a set or a mention 162
+  would refuse is `REFUSED_INPUT` (400) before the brain is asked, aliases included
+  (162 takes none). A name that normalises to nothing (punctuation and spaces alone) is
+  the database's to see: `REFUSED_MENTION` (400, with the mention's `index` from 0 and
+  `problem` `name_normalises_to_nothing`). No thought is `NOT_FOUND` (404). The call
+  waits a second at most for each lock (the supersession lock, the thought's row, an
+  entity it names); past that it writes nothing and answers `THOUGHT_MENTIONS_BUSY`
+  (503, retryable). The thought is named by its id, or by the `client_key` it was
+  captured with.
+- **The server's role.** The function runs as the server's database role, which needs
+  the capture and extraction groups' grants (`migrate.ts --grant <role> --groups
+  capture,extraction`); the compose stack's role holds them. On a brain before 162 the
+  call faults and names the migration.
+
 ## Deciding a supersession proposal (SMD-3338)
 
 **`review_supersession_proposal(id, decision, direction?, note?, force?)`** is a

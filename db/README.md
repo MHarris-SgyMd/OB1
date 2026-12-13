@@ -2812,7 +2812,8 @@ by name without any function the writers call; a re-apply is a no-op. test-schem
 [125], test-upgrade [20cc].
 
 Migration 162 gives a thought's entity mentions a role and names the caller who
-states them (SMD-3339, its first pull request; the REST operation is the second).
+states them (SMD-3339; its second pull request adds the REST and MCP operation over
+the new function, `record_thought_mentions`, `POST /v1/thoughts/{id}/mentions`).
 `thought_entities` gains `mention_role`: author, recipient, cc or participant, NULL
 for a plain mention (the extraction worker states none); one role per (thought,
 entity).

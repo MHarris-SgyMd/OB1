@@ -68,6 +68,9 @@ export type Refusal =
   // append_thought_evidence (SMD-2690 PR 3b): the thought's own evidence list will not take an entry.
   | { code: "REFUSED_THOUGHT_EVIDENCE"; retryable: false; id: string; problem: EvidenceProblem; count?: number } // full: it holds EVIDENCE_LIMITS.entries or more (count); not_list: its metadata.evidence is no list; metadata_not_object: its metadata is no object; unstamped: it has neither updated_at nor created_at, so no edit of it can be checked against another
   | { code: "THOUGHT_EVIDENCE_BUSY"; retryable: true; id: string } // other writes moved the thought under each of the append's EVIDENCE_LIMITS.tries reads: the same call can land a moment later
+  // record_thought_mentions (162, SMD-3339 PR 2): the schema holds 162's rules but the one the database alone decides.
+  | { code: "REFUSED_MENTION"; retryable: false; id: string; index: number; problem: "name_normalises_to_nothing" } // mention `index` (from 0) has a name 016's normalize_entity_name makes nothing of (punctuation and spaces alone); nothing was written
+  | { code: "THOUGHT_MENTIONS_BUSY"; retryable: true; id: string } // a lock the statement waits for (the thought's row, an entity it names, the supersession lock) was held past 162's second; nothing was written, and the same call can land a moment later
   // Work claims (115, SMD-3598): claim_work, renew_claim, release_claim. Never a token: 115 returns one only to the
   // caller who claimed, in the value, and no refusal carries one.
   | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[] } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work
@@ -273,6 +276,8 @@ const FACTS: Facts = {
   REFUSED_NOT_CAPTURE_STAMP: none,
   REFUSED_THOUGHT_EVIDENCE: (r) => ({ problem: r.problem, ...(r.count !== undefined ? { count: r.count } : {}) }),
   THOUGHT_EVIDENCE_BUSY: none,
+  REFUSED_MENTION: (r) => ({ index: r.index, problem: r.problem }),
+  THOUGHT_MENTIONS_BUSY: none,
   // The claims in the way, as values a client acts on: ids, holders (a key's name, the env's), kinds and times — the
   // piece rides the text, being another key's words (SMD-3598).
   WORK_CLAIMED: (r) => ({ heldBy: r.heldBy.map((c) => ({ id: c.id, holder: c.holder, holderKind: c.holderKind, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey })) }),

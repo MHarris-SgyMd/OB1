@@ -7,6 +7,7 @@
 import { createContext, type CoreDeps, type Ctx } from "./context.ts";
 import * as reads from "./reads.ts";
 import * as writes from "./writes.ts";
+import * as mentions from "./mentions.ts";
 import * as workers from "./workers.ts";
 import * as mend from "./mend.ts";
 import * as claims from "./claims.ts";
@@ -68,6 +69,7 @@ export function createCore(deps: CoreDeps) {
     forgetThought: bind(ctx, writes.forgetThought),
     resetCaptureStamp: bind(ctx, writes.resetCaptureStamp),
     appendThoughtEvidence: bind(ctx, writes.appendThoughtEvidence),
+    recordThoughtMentions: bind(ctx, mentions.recordThoughtMentions),
     reviewSupersessionProposal: bind(ctx, writes.reviewSupersessionProposal),
     retryFailed: bind(ctx, workers.retryFailed),
     releaseStaleLeases: bind(ctx, workers.releaseStaleLeases),

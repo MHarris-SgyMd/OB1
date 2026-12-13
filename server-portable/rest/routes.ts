@@ -55,6 +55,8 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_NOT_CAPTURE_STAMP: 409,
   REFUSED_THOUGHT_EVIDENCE: 409,
   THOUGHT_EVIDENCE_BUSY: 503,
+  REFUSED_MENTION: 400,
+  THOUGHT_MENTIONS_BUSY: 503,
   WORK_CLAIMED: 409,
   CLAIM_LIMIT: 409,
   CLAIM_NOT_FOUND: 404,
@@ -158,6 +160,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   forget_thought: { method: "POST", path: "/v1/thoughts/{id}/forget", ok: 200, call: CALLS.forget_thought },
   reset_capture_stamp: { method: "POST", path: "/v1/thoughts/{id}/reset-capture-stamp", ok: 200, call: CALLS.reset_capture_stamp },
   append_thought_evidence: { method: "POST", path: "/v1/thoughts/{id}/evidence", ok: 200, call: CALLS.append_thought_evidence },
+  // A caller's statement of a thought's entity mentions from one source (SMD-3339 PR 2, migration 162).
+  record_thought_mentions: { method: "POST", path: "/v1/thoughts/{id}/mentions", ok: 200, call: CALLS.record_thought_mentions },
   review_supersession_proposal: { method: "POST", path: "/v1/proposals/{id}/review", ok: 200, call: CALLS.review_supersession_proposal },
   retry_failed: { method: "POST", path: "/v1/workers/retry", ok: 200, call: CALLS.retry_failed },
   release_stale_leases: { method: "POST", path: "/v1/workers/release-leases", ok: 200, call: CALLS.release_stale_leases },

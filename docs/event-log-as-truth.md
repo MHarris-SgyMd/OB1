@@ -209,8 +209,8 @@ log. `thought_sources` (053) is the ingested payload itself with its
 
 **Amended 2026-12-11 (SMD-3339, migration 162): one off-the-row write is
 named on the log.** A caller who states a thought's entity mentions through
-`record_thought_mentions` (the REST core's operation over it is SMD-3339's
-second pull request; the vendored repair and authorship scripts' ports onto it
+`record_thought_mentions` (the REST core's operation of the same name, over
+REST and MCP, came with SMD-3339's second pull request; the vendored repair and authorship scripts' ports onto it
 are SMD-2140 and SMD-2141) appends one event, action `mentions`, under
 its key, when the set it states moved: the entities added, removed and
 re-stated with another role or confidence, by id, type, name, role and

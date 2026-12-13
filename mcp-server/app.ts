@@ -355,6 +355,8 @@ const WORDS: Record<ToolName, Words> = {
   forget_thought: { render: (o) => say.renderForget(o), fault: writeFault("forget_thought failed: ", say.forgetHint) },
   reset_capture_stamp: { render: (o) => say.renderResetCaptureStamp(o), fault: writeFault("reset_capture_stamp failed: ", say.resetHint) },
   append_thought_evidence: { render: (o) => say.renderAppendThoughtEvidence(o), fault: writeFault("append_thought_evidence failed: ") },
+  // A caller's statement of a thought's entity mentions (SMD-3339 PR 2, migration 162).
+  record_thought_mentions: { render: (o) => say.renderRecordThoughtMentions(o), fault: writeFault("record_thought_mentions failed: ", say.recordMentionsHint) },
   review_supersession_proposal: { render: (o) => say.renderReviewProposal(o), fault: writeFault("review_supersession_proposal failed: ", say.reviewHint) },
   retry_failed: { render: (o) => say.renderRetryFailed(o), fault: writeFault("retry_failed failed: ") },
   release_stale_leases: { render: (o) => say.renderReleaseStaleLeases(o), fault: writeFault("release_stale_leases failed: ") },
