@@ -597,7 +597,8 @@ export async function selfCheck(): Promise<number> {
       const entries = [...readdirSync(join(root, "scripts")).map((n) => `scripts/${n}`).filter((f) => CI_CHECK_FILE.test(f)), ...CI_CHECK_EXTRA].sort();
       await ok(() => entries.length > CI_CHECK_EXTRA.length && entries.every(isFile), `each extra entry is a file of this checkout, and it holds a check (${entries.filter((e) => !isFile(e)).map((e) => `${e} is no file here: if it was renamed or removed, CI_CHECK_EXTRA in gate.ts names the file a check loads now, or loses the entry`).join("; ") || "all there"})`);
       const read = importClosure(entries, isFile, (f) => { try { return CI_CHECK_RUN_FROM_TEXT.has(f) ? "" : readFileSync(join(root, f), "utf8"); } catch { return null; } });
-      // The entry the checker runs as a script is no module to bundle. NODE_ENV and BUN_ENV are pinned as the gate's scan pins them, so the row reads as CI runs a check whatever this process's own are.
+      // The entry the checker runs as a script is no module to bundle. NODE_ENV and BUN_ENV are pinned as the gate's
+      // scan pins them, so the row reads as CI runs a check whatever this process's own are.
       const built = await Bun.build({ entrypoints: entries.filter((e) => isFile(e) && !CI_CHECK_RUN_FROM_TEXT.has(e)).map((e) => join(root, e)), packages: "external", metafile: true, throw: false, ...SCAN_WHERE });
       const bundled = new Set<string>();
       for (const [file, { imports }] of Object.entries(built.metafile?.inputs ?? {})) {
@@ -714,9 +715,9 @@ export async function selfCheck(): Promise<number> {
       await ok(() => loaded.pass && JSON.stringify(loaded.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the base's checker imports, passes and has it named for the PR body (${said(loaded)})`);
       // Each of these is no file of the set: what a script that is no check imports; a file imported for a type alone,
       // named in a string, a comment or a JSON file's text, reached by a require() call or by a name without its ending;
-      // a declaration file beside a loaded one; a loaded file's name or a check's with
-      // more before or after it, or in another folder. One file of the set is changed with them, so a fixture that
-      // broke would not read as nothing named.
+      // a declaration file beside a loaded one; a loaded file's name or a check's with more before or after it, or in
+      // another folder. One file of the set is changed with them, so a fixture that broke would not read as nothing
+      // named.
       const NOT_NAMED = ["scripts/mechanism-yield.ts", "scripts/yield-helper.ts", "scripts/types-only.ts", "scripts/in-a-string.ts", "scripts/in-a-comment.ts", "scripts/in-a-json.ts", "scripts/required.cjs", "scripts/no-ending.ts", "db/config.d.mts", "scripts/fragments.tsx", "scripts/old/fragments.ts", "recipes/scripts/fragments.ts", "scripts/check-example.ts.md", "db/config.mjs.txt", "scripts/sub/check-example.ts", "recipes/x/scripts/check-example.ts", "scripts/check_x.ts"];
       const beside = ciBranch("beside", [...NOT_NAMED, "db/config.mjs"]);
       await ok(() => beside.pass && JSON.stringify(beside.ciCheckFiles) === JSON.stringify(["db/config.mjs"]), `of ${NOT_NAMED.length + 1} files changed, the one the base's checker imports is named alone: not what a script that is no check imports, a file a check names for a type, in a string, a comment or a JSON file, by require() or with no ending, nor a near name (${said(beside)})`);
@@ -725,7 +726,8 @@ export async function selfCheck(): Promise<number> {
       await ok(() => each.pass && JSON.stringify(each.ciCheckFiles) === JSON.stringify([...HELD, "scripts/check-a-new.ts"]), `each file the base's checks import, to any depth, by an import() of a literal and of a JSON file too, each check, commitlint's config and the two files no import gives are named, those the base holds first and in name order, then a check the branch adds, though its name sorts above them; a file beside them is not (${said(each)})`);
       const gone = ciBranch("gone", ["scripts/check-a-new.ts"], ["scripts/fragments.ts"]);
       await ok(() => JSON.stringify(gone.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts", "scripts/check-a-new.ts"]), `a file of the set the branch deletes is named, before a check it adds (${said(gone)})`);
-      // The line is of the branch's net change over the base: a file of the set changed in one commit and put back in the next is not named.
+      // The line is of the branch's net change over the base: a file of the set changed in one commit and put back in
+      // the next is not named.
       const wBack = join(fixture, "work-back");
       git(["clone", "-q", "--branch", "ci-base", bare, wBack], fixture);
       git(["switch", "-q", "-c", "agent/smd-9-back"], wBack);

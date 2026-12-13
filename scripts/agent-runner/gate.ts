@@ -78,7 +78,7 @@ export const CI_CHECK_FILE = /^scripts\/check-[^/]+\.ts$/;
 /**
  * What CI runs within a check that no name marks and no import gives, written out (SMD-5063): commitlint's config,
  * which CI names in its own command; the recipe's file the checker loads by a path it builds; and the extension's
- * reader, whose text the checker's sensitivity generator runs through node:vm. Nothing finds a second file loaded or
+ * reader, whose text the checker's sensitivity generator runs through node:vm. Nothing finds another file loaded or
  * run so: one is named once it is written here.
  */
 export const CI_CHECK_EXTRA: readonly string[] = [
@@ -100,6 +100,7 @@ const SCAN_AS: Record<string, "ts" | "tsx" | "js" | "jsx"> = { ts: "ts", mts: "t
  * process that scans: the runner's, not CI's. The checker pins the same two names on its own bundle of a build step.
  */
 export const SCAN_WHERE = { target: "bun", define: { "process.env.NODE_ENV": '"development"', "process.env.BUN_ENV": '"development"' } } as const;
+
 /** The path a relative specifier names from the file that wrote it, both from the root; null where it climbs out of the root. */
 function importedFrom(file: string, said: string): string | null {
   const parts = file.split("/").slice(0, -1);
@@ -110,16 +111,17 @@ function importedFrom(file: string, said: string): string | null {
   }
   return parts.join("/");
 }
+
 /**
  * The files a set of entries loads by an import, to any depth, the entries among them: each relative specifier a file
  * writes (an `import`, an `export … from`, an `import()` of a literal, a `require.resolve`), followed where `has` holds
  * a file at exactly the path written. The imports are the engine's own reading (`Bun.Transpiler().scan`): an import of
  * a type alone is none, and text in a string or a comment is none; no file is run. A file `read` cannot give, or whose
  * text does not parse, is told of in `unread`. Not followed, measured on Bun 1.4.3: a `require("…")` call, an
- * `import.meta.require`, a specifier the code builds, one written without its file's ending, and a package. The gate's self-check holds this reading to
- * Bun's bundler over the checkout's own checks, so a form the bundler follows and this does not (a `require()` call, a
- * name without its ending) fails there once a check uses it. A specifier the code builds, and an `import.meta.require`,
- * fail nowhere: see CI_CHECK_EXTRA.
+ * `import.meta.require`, a specifier the code builds, one written without its file's ending, and a package. The gate's
+ * self-check holds this reading to Bun's bundler over the checkout's own checks, so a form the bundler follows and this
+ * does not (a `require()` call, a name without its ending) fails there once a check uses it. A specifier the code
+ * builds, and an `import.meta.require`, fail nowhere: see CI_CHECK_EXTRA.
  */
 export function importClosure(entries: readonly string[], has: (path: string) => boolean, read: (path: string) => string | null): { files: Set<string>; unread: string[] } {
   const files = new Set(entries.filter(has));
@@ -151,18 +153,19 @@ export function importClosure(entries: readonly string[], has: (path: string) =>
   }
   return { files, unread };
 }
+
 /**
  * The files the base's checks load (SMD-5063): each `scripts/check-*.ts` the base holds, the extra entries, and what
  * they import (importClosure), read from the base's own blobs, by id. The base is main's commit, a person's merge, and
  * none of it is the branch's work. A rule the checker imports is the checker's: `scripts/fragments.ts` holds its rule
  * for a change record, so a branch that loosened it there would pass by its own copy with no check file changed. Any
- * file a check loads runs inside it and can change what it says, so each is in the set, a rule's home or not. The set
+ * file a check imports runs inside it and can change what it says, so each is in the set, a rule's home or not. The set
  * is the base's: a file a check comes to import on main is named to the next run with nothing to edit here, and a
  * file the BRANCH makes a check import is not named, where the check or loaded file that gained the import, which the
- * branch had to change, is. Two files of the set are read for no import: the extra the checker runs from its text, and
- * a path the base holds as a symbolic link, whose blob is the link's own text (a link's text that did not parse would
- * fail every run's gate, and one that did would be scanned as code). The self-check's bundler row fails the pull
- * request that makes a check import through a link, since the bundler gives the file linked to.
+ * branch had to change, is. Two kinds of file in the set are read for no import: the extra the checker runs from its
+ * text, and a path the base holds as a symbolic link, whose blob is the link's own text (a link's text that did not
+ * parse would fail every run's gate, and one that did would be scanned as code). The self-check's bundler row fails the
+ * pull request that makes a check import through a link, since the bundler gives the file linked to.
  */
 export function ciCheckSet(git: GitRun, bareRepo: string, baseTree: Tree): { files: Set<string>; unread: string[] } {
   const entries = [...baseTree.keys()].filter((p) => CI_CHECK_FILE.test(p) || CI_CHECK_EXTRA.includes(p)).sort();
@@ -174,6 +177,7 @@ export function ciCheckSet(git: GitRun, bareRepo: string, baseTree: Tree): { fil
   const closure = importClosure(entries, (path) => baseTree.has(path), read);
   return { files: closure.files, unread: closure.unread.map((u) => `the base's ${u}`) };
 }
+
 /** File types CLAUDE.md refuses, by extension (a binary blob, an archive, an executable). */
 export const REFUSED_EXT = /\.(exe|dmg|zip|tar\.gz|tgz|tar|gz|bz2|xz|7z|rar|so|dylib|dll|bin|o|a|class|jar|wasm|pdf|png|jpe?g|gif|ico|mp4|mov|woff2?)$/i;
 /** A dependency manifest or lockfile: a change to one is a new dependency the gate refuses (the guard already blocks the Edit/Write tools; this catches a Bash-made change). */
@@ -513,9 +517,9 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
   // The files CI runs as a check or within one, for the PR body's line: a check by its name, or a file of the base's
-  // set, its extra entries among them. Those the base holds come first (changed or deleted), then those the branch adds, each in name
-  // order: the body shows the first 50 (publish.ts), and a branch can add any number of `scripts/check-*.ts`, which
-  // would otherwise sort above `scripts/fragments.ts` and push it under "and N more".
+  // set, its extra entries among them. Those the base holds come first (changed or deleted), then those the branch
+  // adds, each in name order: the body shows the first 50 (publish.ts), and a branch can add any number of
+  // `scripts/check-*.ts`, which would otherwise sort above `scripts/fragments.ts` and push it under "and N more".
   const inCi = (path: string): boolean => CI_CHECK_FILE.test(path) || ciSet.files.has(path);
   const namedOf = (added: boolean): string[] => [...new Set(net.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
   const ciCheckFiles = [...namedOf(false), ...namedOf(true)];
