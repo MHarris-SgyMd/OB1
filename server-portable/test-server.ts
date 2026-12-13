@@ -11012,7 +11012,7 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   const got = await neighboursOp(ctxOf(answer) as never, P, { ticket: "  smd-9 " } as never);
   const gotAsk = asks.splice(0);
   const keys = got.ok ? got.value.neighbours.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => `${c.state}${c.piece ? ` ${c.piece}` : ""}`).join(",")}]`).join(" ") : "refused";
-  assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } }])
+  assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS, known: true } }])
       && keys === "SMD-12:blocks[lapsed] SMD-11:relates_to@SMD-10[live PR 2]" && got.value.waitingRead === true && !("waitingUnread" in got.value) && !JSON.stringify(got.value).includes("\"id\""),
     `the ticket read as claim_work reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, waitingRead true, no claim id (${keys})`);
   // Review pass 1: a ticket that is no key is refused, never answered "none", and nothing is asked; 115's marks and
@@ -11050,12 +11050,12 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   const olderText = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: [], waitingRead: true } } as never));
   assert(got.ok && got.value.known === true && none.ok && none.value.known === true && unknown.ok && unknown.value.known === false && unknown.value.neighbours.length === 0
       && otherKnown.ok && otherKnown.value.known === false
-      && unknownText === "The brain holds no row of its own for SMD-9 (board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so whether a ticket near it is claimed is not known here."
+      && unknownText === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, or its row was deleted or forgotten), so whether a ticket near it is claimed is not known here."
       && unknownNear.ok && unknownNear.value.known === false && unknownNear.value.neighbours.length === 2
-      && unknownNearLines[0] === "The brain holds no row of its own for SMD-9 (board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so its own links are not read here."
-      && unknownNearLines[1] === "SMD-9 has 2 claimed neighbours through other tickets' links to it, the nearest first:"
+      && unknownNearLines[0] === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, or its row was deleted or forgotten), so a ticket near it may be claimed beyond those below."
+      && unknownNearLines[1] === "SMD-9 has 2 claimed neighbours, the nearest first:"
       && olderText.startsWith("The brain's links show no ticket near SMD-9"),
-    `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; not held but reached through other tickets' links, the neighbours still listed under a line saying its own links are not read; an answer with no known reads as before (${unknownText.slice(0, 60)} | ${unknownNearLines.slice(0, 2).join(" / ").slice(0, 160)})`);
+    `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; not held but with neighbours other links reach, the neighbours still listed under a line saying there may be more; an answer with no known reads as before (${unknownText.slice(0, 60)} | ${unknownNearLines.slice(0, 2).join(" / ").slice(0, 160)})`);
   // The words.
   const gotText = got.ok ? text(say.renderClaimedNeighbours(got)) : "";
   const unreadText = unread.ok ? text(say.renderClaimedNeighbours(unread)) : "";

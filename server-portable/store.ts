@@ -1035,7 +1035,8 @@ export type ClaimedNeighbours = {
   /**
    * The tickets asked that the brain holds its own Linear row for (SMD-5137 PR 2): a source row whose thought still
    * carries the key as `metadata.issue`, the key the links are read under. One it never took in answers no neighbour
-   * of its own links, and this tells the two apart.
+   * of its own links, and this tells the two apart. Read only where `opts.known` asks; empty otherwise, which reads
+   * as not known.
    */
   known: string[];
 };
@@ -3428,7 +3429,7 @@ export interface ThoughtStore {
    * rejects as a cancelled statement (57014). With the paths picked (pickClaimedNeighbours), the unreleased claims
    * those tickets hold. Never a token.
    */
-  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
+  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number; known?: boolean }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
   closedTicket(issue: string): Promise<ClosedTicket | null>;
   /**

@@ -1262,7 +1262,7 @@ export class SqlStore implements ThoughtStore {
     return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
   }
 
-  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number } = {}): Promise<ClaimedNeighbours> {
+  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number; known?: boolean } = {}): Promise<ClaimedNeighbours> {
     // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
     // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in 90-130 ms (2026-12-11).
     const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
@@ -1327,9 +1327,10 @@ export class SqlStore implements ThoughtStore {
              -- from one about a ticket it never took in: 053's source identity, which board-sync writes, AND that row's
              -- thought still carrying the key as metadata.issue, under which the links above are read (review pass 1: a
              -- row whose metadata.issue a write key had patched read as known, its links read under another key, and its
-             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its key.
-             COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s JOIN thoughts t ON t.id = s.thought_id
-                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page) AND t.metadata->>'issue' = s.identity), '[]'::jsonb) AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
+             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its key. Read
+             -- only where asked (review pass 2: the agenda and plan_context paid for it and threw it away).
+             ${opts.known ? q`COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s JOIN thoughts t ON t.id = s.thought_id
+                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page) AND t.metadata->>'issue' = s.identity), '[]'::jsonb)` : q`'[]'::jsonb`} AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
     // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what

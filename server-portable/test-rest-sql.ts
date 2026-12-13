@@ -2913,7 +2913,7 @@ console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET 
     // in, which is said apart from none.
     const [unknownRest, unknownMcp] = [await rest("GET", "/v1/claims/neighbours?ticket=SMD-99699"), await mcp("claimed_neighbours", { ticket: "SMD-99699" })];
     assert(r.body.known === true && none.body.known === true && unknownRest.status === 200 && unknownRest.body.known === false && same(unknownRest.body.neighbours, [])
-        && !unknownMcp.isError && same(unknownMcp.sc, unknownRest.body) && unknownMcp.text.startsWith("The brain holds no row of its own for SMD-99699 (board-sync has not taken it in"),
+        && !unknownMcp.isError && same(unknownMcp.sc, unknownRest.body) && unknownMcp.text.startsWith("The brain holds no row of its own for SMD-99699 (for example, board-sync has not taken it in"),
       `known over REST and MCP: true for a ticket board-sync wrote, false for one the brain never took in, which the words say apart from none (${unknownRest.status} ${unknownRest.body.known} | ${unknownMcp.text.slice(0, 50)})`);
     // Review pass 1: a ticket that is no key is refused over both doors, never answered "none"; and the server's own
     // reading of a key is migration 115's (ob1_work_claim_issue), input for input, on this database.

@@ -2454,11 +2454,12 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     const [{ r: otherWrite }] = await admin`SELECT record_thought_source(${otherSystem}::uuid, 'markdown', 'SMD-99996', 'notes', 'text/markdown') AS r`;
     const repointed = await ticket("SMD-99995", "backlog");
     await admin`UPDATE thoughts SET metadata = metadata || '{"issue":"SMD-99994"}'::jsonb WHERE id = ${repointed}::uuid`;
-    const knownRead = await store.claimedNeighbours(["SMD-9971", "SMD-99999", "SMD-99998", "SMD-99997", "SMD-99996", "SMD-99995", "SMD-99994"]);
+    const knownRead = await store.claimedNeighbours(["SMD-9971", "SMD-99999", "SMD-99998", "SMD-99997", "SMD-99996", "SMD-99995", "SMD-99994"], { known: true });
+    const knownAsked = await store.claimedNeighbours(page, { known: true });
     assert((sectionWrite as { ok?: unknown }).ok === true && (otherWrite as { ok?: unknown }).ok === true,
       `the fixture's source rows were written (${JSON.stringify(sectionWrite)} | ${JSON.stringify(otherWrite)})`);
-    assert(JSON.stringify(knownRead.known) === '["SMD-9971"]' && JSON.stringify(got.known.includes("SMD-9971") && !got.known.includes("not a key")) === "true",
-      `known: a ticket board-sync wrote is held; one never written, one with metadata.issue and no source row (${String(patched).slice(0, 8)}), a section's identity, another system's row, and a row whose metadata.issue was patched away (nor the key it was patched to) are not (${JSON.stringify(knownRead.known)})`);
+    assert(JSON.stringify(knownRead.known) === '["SMD-9971"]' && got.known.length === 0 && knownAsked.known.includes("SMD-9971") && !knownAsked.known.includes("not a key"),
+      `known: a ticket board-sync wrote is held; one never written, one with metadata.issue and no source row (${String(patched).slice(0, 8)}), a section's identity, another system's row, and a row whose metadata.issue was patched away (nor the key it was patched to) are not; not asked, not read: the agenda's read answers none known (${JSON.stringify(knownRead.known)} | ${JSON.stringify(got.known)})`);
 
     // PR 2 review pass 1: the waiting state gone from under a store that remembered it readable (a grant revoked). The
     // read under a deadline runs again without it, in what is left of that one deadline, and answers the same notes,

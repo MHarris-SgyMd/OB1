@@ -164,7 +164,7 @@ export async function claimedNeighbours(ctx: Ctx, _principal: Principal, input: 
   }
   let r: ClaimedNeighbours;
   try {
-    r = await (await ctx.store()).claimedNeighbours([ticket], { timeoutMs: NEIGHBOURS_CEILING_MS });
+    r = await (await ctx.store()).claimedNeighbours([ticket], { timeoutMs: NEIGHBOURS_CEILING_MS, known: true });
   } catch (e) {
     // A role without the claims group: the read's own refusal on work_claims, by the table's name (another table's
     // 42501 stays a fault naming that table).
