@@ -774,8 +774,22 @@
  *      held, among others: a file the code reads at run time by a path it
  *      builds, an import whose specifier is computed, a macro import, what
  *      any RUN but the step does, and the emitters pipelines.json names
+ *  64. the agent runner's gate names every file a check loads (SMD-5063):
+ *      CI runs this file, check-landing.ts and commitlint's config from a
+ *      branch's own copy, with each file they load, and the gate
+ *      (scripts/agent-runner/gate.ts) names a change to one at the top of a
+ *      run's draft PR: a `scripts/check-*.ts` by its name, any other by its
+ *      CI_CHECK_MODULES list. The list holds each file Bun's bundler reads
+ *      from those entries, and each tracked file this run has loaded by the
+ *      time this check runs, the last called (a file loaded by a name the
+ *      code builds is in no import the bundler follows), but one under a
+ *      path the gate refuses; and it holds no other, none twice. Not held:
+ *      a file a check reads or runs without loading it as a module (a shell
+ *      script, a config it parses), a module loaded only on a path this run
+ *      did not take, and what any other CI step runs from the branch (the
+ *      suites, the typecheck's own config)
  *
- * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
+ * Run: bun scripts/check-consistency.ts  (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
  * and check 44 TOML with Bun.TOML)
  * Exits non-zero on any violation.
@@ -801,8 +815,10 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
 import type { ContribDir } from "./contributions.ts";
+import { CI_CHECK_FILE, CI_CHECK_MODULES } from "./agent-runner/gate.ts";
+import { refusedPart } from "./agent-runner/guard.ts";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT =join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** One finding: where in the tree, and what. */
 type Violation = { where: string; msg: string };
@@ -12252,6 +12268,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   "scripts/check-consistency.ts": {
     "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
+    "scripts/agent-runner/gate-check.ts": names("an isCiCheckFile case names the checker as a check the gate knows by its name (SMD-5063); it opens no file"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names the checker; it opens no file"),
@@ -15882,6 +15899,112 @@ async function checkRunnerImage() {
   if (held.unheld.length) fail(SELF, `check 63 passes the tree and does not name a file with the line it rests on taken away: ${held.unheld.join("; ")} — the reading is broken, not the tree clean (SMD-5062)`);
 }
 await checkRunnerImage();
+
+// ── 64: the agent runner's gate names every file a check loads (SMD-5063) ──
+//
+// CI runs this file, check-landing.ts and commitlint's config from a branch's
+// own copy, so a branch that changes one is judged by its own change. The
+// agent runner's gate says so at the top of a run's draft PR. It knew the
+// checks by their file names alone, and this file takes rules from modules
+// beside it: scripts/fragments.ts holds the whole of a change record's, so a
+// run could loosen it there and its PR would say nothing. The gate now lists
+// each file a check loads, written out, since the gate reads nothing of a
+// branch but its names. So the list is held here to what the checks load, and
+// a module one starts importing fails until the gate names it.
+const GATE_TS = "scripts/agent-runner/gate.ts";
+const CHECK_64 = "(check 64, SMD-5063)";
+const CI_CHECK_ENTRY = /^scripts\/check-[^/]*\.ts$/;
+const COMMITLINT_CONFIG = "scripts/commitlint.config.ts";
+/** The checks CI runs from a branch's own copy, of the files git tracks: each `scripts/check-*.ts`, and commitlint's config, which no name marks and CI runs whether this file imports it or not. */
+function ciCheckEntries(tracked: readonly string[]): string[] {
+  return [...new Set([...tracked.filter((p) => CI_CHECK_ENTRY.test(p)), COMMITLINT_CONFIG])].sort();
+}
+/** How an entry is loaded, and a file that no import the bundler follows brings in. */
+const RUN_AS_A_CHECK = "CI runs as a check";
+const LOADED_AS_IT_RUNS = "this checker has loaded by the time its last check runs, by no import the bundler follows";
+/**
+ * What is wrong with the gate's list, given each file the checks load with how it is loaded, the list, the gate's test
+ * of a check's name and its refusal of a path. A loaded file is named, by the test or the list, unless the gate fails
+ * any change to it; and the list holds such files alone, once each.
+ */
+function gateListProblems(loaded: ReadonlyMap<string, string>, list: readonly string[], byName: (path: string) => boolean, refused: (path: string) => string | null): string[] {
+  const problems: string[] = [];
+  for (const [file, how] of [...loaded].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (byName(file) || refused(file) !== null || list.includes(file)) continue;
+    problems.push(`does not name ${file}, which ${how}: CI runs a branch's own copy of it inside a check, so an agent run that changed it could pass by its own change, and its draft PR would not say so — add it to CI_CHECK_MODULES ${CHECK_64}`);
+  }
+  list.forEach((file, at) => {
+    const kept = refused(file);
+    if (list.indexOf(file) !== at) problems.push(`lists ${file} twice: take one off CI_CHECK_MODULES ${CHECK_64}`);
+    else if (byName(file)) problems.push(`lists ${file}, which CI_CHECK_FILE names already: take it off CI_CHECK_MODULES ${CHECK_64}`);
+    else if (kept !== null) problems.push(`lists ${file}, a path the gate fails any change to (${kept}): take it off CI_CHECK_MODULES ${CHECK_64}`);
+    else if (!loaded.has(file)) problems.push(`lists ${file}, which no check CI runs loads now: take it off CI_CHECK_MODULES, or a draft PR says CI runs the branch's copy of a file it does not ${CHECK_64}`);
+  });
+  return problems;
+}
+/**
+ * Each file the checks load, with how: an entry, which CI runs as a check; a file the bundler's graph gives, by the
+ * first file, in name order, that imports it; and a tracked file among those the run has loaded that neither gives.
+ * A path the run loaded that git does not track is no file of a branch: a package, or a scratch copy outside the root.
+ */
+function checksLoad(entries: readonly string[], graph: ImageGraph, ran: readonly string[], tracked: ReadonlySet<string>): Map<string, string> {
+  const loaded = new Map<string, string>(entries.map((e) => [e, RUN_AS_A_CHECK]));
+  for (const file of [...graph.keys()].sort()) for (const i of graph.get(file) ?? []) if (i.path !== null && !loaded.has(i.path)) loaded.set(i.path, `${file} imports`);
+  for (const file of [...ran].sort()) if (tracked.has(file) && !loaded.has(file)) loaded.set(file, LOADED_AS_IT_RUNS);
+  return loaded;
+}
+/** The last check a text calls at its top level: a line holding `checkName();` alone, awaited or not. */
+function lastCheckCalled(text: string): string | undefined {
+  return [...text.matchAll(/^(?:await )?(check[A-Z]\w*)\(\);$/gm)].map((m) => m[1]).pop();
+}
+async function checkGateList() {
+  // What the checks load, on a made-up graph: an entry, an import, an import of that, a package left external; and
+  // what a run loaded: a file the graph gives already, one it does not, one git does not track, one outside the root.
+  const made = JSON.stringify([...checksLoad(["c-1", "c-2"], new Map([["c-1", [{ said: "./b", path: "b" }, { said: "pkg", path: null }]], ["b", [{ said: "./a", path: "a" }]], ["a", [{ said: "./b", path: "b" }]], ["c-2", [{ said: "./a", path: "a" }]]]), ["m", "b", "untracked", "../out"], new Set(["c-1", "c-2", "a", "b", "m"]))]);
+  const want = JSON.stringify([["c-1", RUN_AS_A_CHECK], ["c-2", RUN_AS_A_CHECK], ["b", "a imports"], ["a", "b imports"], ["m", LOADED_AS_IT_RUNS]]);
+  if (made !== want) fail(SELF, `check 64 no longer reads what the checks load as written — each entry, each file an import resolves to by its first importer in name order, and each tracked file the run loaded besides (read ${made}) (SMD-5063)`);
+  const lasts = [lastCheckCalled("checkA();\nawait checkB();\n  checkIndented();\nconst x = checkNot();\n"), lastCheckCalled("await checkB();\ncheckA();\n// checkComment();\n"), lastCheckCalled("const x = 1;\n")];
+  if (JSON.stringify(lasts) !== JSON.stringify(["checkB", "checkA", null])) fail(SELF, `check 64 no longer reads the last check a text calls: a line holding the call alone, awaited or not (read ${JSON.stringify(lasts)}) (SMD-5063)`);
+  const named = JSON.stringify(ciCheckEntries(["scripts/check-b.ts", "scripts/x.ts", "scripts/sub/check-c.ts", "scripts/check-d.tsx", "x/scripts/check-e.ts", "scripts/check-a.ts", COMMITLINT_CONFIG]));
+  if (named !== JSON.stringify(["scripts/check-a.ts", "scripts/check-b.ts", COMMITLINT_CONFIG])) fail(SELF, `check 64 no longer reads the checks CI runs as written: each scripts/check-*.ts, in that folder alone, and commitlint's config, once (read ${named}) (SMD-5063)`);
+  // The rule, on made-up lists: a check is named `c-…`, and `r/` is refused.
+  const L = (files: Record<string, string>) => new Map(Object.entries(files));
+  const cases: [why: string, loaded: Map<string, string>, list: string[], says: string[]][] = [
+    ["each loaded file named, by its name or by the list", L({ "c-1": RUN_AS_A_CHECK, a: "c-1 imports", b: "a imports" }), ["a", "b"], []],
+    ["a loaded file under a refused path, on no list", L({ "c-1": RUN_AS_A_CHECK, "r/x": "c-1 imports" }), [], []],
+    ["a loaded file the list lacks", L({ "c-1": RUN_AS_A_CHECK, a: "c-1 imports", b: "a imports" }), ["a"], ["does not name b, which a imports: "]],
+    ["a file loaded by a built name, which the list lacks", L({ "c-1": RUN_AS_A_CHECK, m: LOADED_AS_IT_RUNS }), [], [`does not name m, which ${LOADED_AS_IT_RUNS}: `]],
+    ["a check by a name the gate's test does not take", L({ k: RUN_AS_A_CHECK }), [], [`does not name k, which ${RUN_AS_A_CHECK}: `]],
+    ["two files the list lacks, in their names' order", L({ "c-1": RUN_AS_A_CHECK, b: "c-1 imports", a: "b imports" }), [], ["does not name a, which b imports: ", "does not name b, which c-1 imports: "]],
+    ["a listed file no check loads", L({ "c-1": RUN_AS_A_CHECK }), ["a"], ["lists a, which no check CI runs loads now: "]],
+    ["a listed file the gate names as a check already", L({ "c-1": RUN_AS_A_CHECK, "c-2": RUN_AS_A_CHECK }), ["c-2"], ["lists c-2, which CI_CHECK_FILE names already: "]],
+    ["a listed file under a refused path", L({ "c-1": RUN_AS_A_CHECK, "r/x": "c-1 imports" }), ["r/x"], ["lists r/x, a path the gate fails any change to (r/): "]],
+    ["a file listed twice", L({ "c-1": RUN_AS_A_CHECK, a: "c-1 imports" }), ["a", "a"], ["lists a twice: "]],
+    ["one the list lacks and one it should not hold", L({ "c-1": RUN_AS_A_CHECK, a: "c-1 imports" }), ["z"], ["does not name a, which c-1 imports: ", "lists z, which no check CI runs loads now: "]],
+  ];
+  const wrong = cases.map(([why, loaded, list, says]) => ({ why, says, got: gateListProblems(loaded, list, (p) => p.startsWith("c-"), (p) => (p.startsWith("r/") ? "r/" : null)) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].startsWith(s)));
+  if (wrong.length) fail(SELF, `check 64 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-5063)`);
+  // What the checks import: Bun's bundler over the entries, as it reads a build step's for the import runner's image.
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean);
+  const entries = ciCheckEntries(tracked);
+  const graph = await bundleGraph(ROOT, entries);
+  if (Array.isArray(graph)) { fail(SELF, `check 64 could not read what the checks CI runs import (${entries.join(", ")}): ${graph.join("; ")} (SMD-5063)`); return; }
+  // What this run has loaded besides: the engine's own list of the modules it holds, each from the root. A file loaded
+  // by a name the code builds is in no import the bundler follows, and runs inside this check all the same. The list
+  // holds this file's own imports too: one of them missing is a reading gone blind.
+  const real = realpathSync(ROOT);
+  const ran: string[] = [];
+  for (const key of Object.keys(require.cache)) {
+    try { ran.push(relative(real, realpathSync(key)).split(sep).join("/")); } catch { /* a scratch copy a check wrote, loaded and removed */ }
+  }
+  if (!ran.includes(GATE_TS)) { fail(SELF, `check 64 reads the files this run has loaded from the engine's own list (require.cache), and the list lacks ${GATE_TS}, which this file imports — the reading is broken, not the gate's list whole (SMD-5063)`); return; }
+  for (const said of gateListProblems(checksLoad(entries, graph, ran, new Set(tracked)), CI_CHECK_MODULES, (p) => CI_CHECK_FILE.test(p), refusedPart)) fail(GATE_TS, said);
+  // It reads what the run has loaded, so it runs last: a check called after it could load a file it never saw.
+  const last = lastCheckCalled(readFileSync(join(ROOT, SELF), "utf8"));
+  if (last !== "checkGateList") fail(SELF, `check 64 reads the files a run has loaded, so it is the last check called, and ${last}() is called after it: move that call above \`await checkGateList();\` (SMD-5063)`);
+}
+await checkGateList();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

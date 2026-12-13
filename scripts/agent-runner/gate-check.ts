@@ -14,8 +14,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
-  mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  CI_CHECK_FILE, CI_CHECK_MODULES, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
+  isCiCheckFile, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
@@ -645,6 +645,29 @@ export async function selfCheck(): Promise<number> {
       git(["commit", "-q", "-m", "[core] a checker (SMD-9)"], w8);
       git(["push", "-q", "origin", "agent/smd-9-ci"], w8);
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-ci" })); return r.ciCheckFiles.includes("scripts/check-example.ts"); }, "a changed CI-check file is named for the PR body");
+      // A file a check loads, changed alone (SMD-5063): named as the check itself is. A file beside it that no check
+      // loads is not, nor one whose name only begins or ends as a listed one's.
+      const ciBranch = (name: string, files: string[]): string[] => {
+        const w = join(fixture, `work-${name}`);
+        git(["clone", "-q", bare, w], fixture);
+        git(["switch", "-q", "-c", `agent/smd-9-${name}`], w);
+        for (const f of files) {
+          mkdirSync(join(w, f, ".."), { recursive: true });
+          writeFileSync(join(w, f), "export const x = 1;\n");
+        }
+        git(["add", "--", ...files], w);
+        git(["commit", "-q", "-m", `[core] ${name} (SMD-9)`], w);
+        git(["push", "-q", "origin", `agent/smd-9-${name}`], w);
+        return gate(input({ branch: `agent/smd-9-${name}` })).ciCheckFiles;
+      };
+      const loaded = ciBranch("loaded", ["scripts/fragments.ts"]);
+      await ok(() => JSON.stringify(loaded) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the checker takes a change record's rule from, has it named for the PR body (named ${JSON.stringify(loaded)})`);
+      const beside = ciBranch("beside", ["scripts/mechanism-yield.ts", "scripts/fragments.tsx", "scripts/old/fragments.ts", "recipes/scripts/fragments.ts", "scripts/check-example.ts.md", "db/config.mjs.txt"]);
+      await ok(() => beside.length === 0, `a file under scripts/ that no check loads is not named, nor a name that only begins or ends as a listed one's (named ${JSON.stringify(beside)})`);
+      const each = ciBranch("each", [...CI_CHECK_MODULES, "scripts/check-landing.ts", "feature-2.txt"]);
+      await ok(() => JSON.stringify(each) === JSON.stringify([...CI_CHECK_MODULES, "scripts/check-landing.ts"].sort()), "each listed file and a check by its name are named, sorted, and a file beside them is not");
+      await ok(() => isCiCheckFile("scripts/check-consistency.ts") && isCiCheckFile("scripts/commitlint.config.ts") && isCiCheckFile("db/config.mjs") && !isCiCheckFile("scripts/Fragments.ts") && !isCiCheckFile("scripts/check_x.ts") && !isCiCheckFile("scripts/agent-runner/gate.ts"), "isCiCheckFile takes a check's name and a listed file as written, in that case alone; a file under a refused path is on no list (the gate fails its change)");
+      await ok(() => new Set(CI_CHECK_MODULES).size === CI_CHECK_MODULES.length && CI_CHECK_MODULES.every((p) => !CI_CHECK_FILE.test(p)), "the list names no file twice, and none the pattern names already");
 
       // A merge commit on the branch.
       const w9 = join(fixture, "work9");

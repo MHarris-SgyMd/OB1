@@ -72,8 +72,38 @@ export type Check = { name: string; pass: boolean; detail: string };
 /** The gate's verdict: whether every check passed, each check, and the files CI runs as a check that the PR body must name. */
 export type GateResult = { pass: boolean; checks: Check[]; ciCheckFiles: string[] };
 
-/** Files CI runs as a check against the branch's own copy, so a change to one is named at the top of the PR body. */
-export const CI_CHECK_FILE = /^scripts\/(check-[A-Za-z0-9-]+\.ts|commitlint\.config\.ts|commit-grammar\.ts)$/;
+/** A check CI runs against the branch's own copy, by its name: a change to one is named at the top of the PR body. */
+export const CI_CHECK_FILE = /^scripts\/check-[A-Za-z0-9-]+\.ts$/;
+/**
+ * The other files CI runs within a check, from the branch's own copy (SMD-5063): commitlint's config, and each file a
+ * `scripts/check-*.ts` or that config loads, by an import or as it runs. A rule the checker imports is the checker's:
+ * `scripts/fragments.ts` holds the whole of a change record's, so a branch that loosened it there would pass by its
+ * own copy with no check file changed. Any file a check loads runs inside it and can change what it says, so each is
+ * named, a rule's home or not. The list is written out, since the gate reads nothing of the branch but its names;
+ * `scripts/check-consistency.ts` check 64 holds it to what the checks load, so a file one starts loading fails there
+ * until it is named here. A file under a refused path is not listed: the gate fails any change to one.
+ */
+export const CI_CHECK_MODULES: readonly string[] = [
+  "db/config.mjs",
+  "db/sensitivity.ts",
+  "db/version.mjs",
+  "recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs",
+  "scripts/changes-index.ts",
+  "scripts/ci-step-times.ts",
+  "scripts/commit-grammar.ts",
+  "scripts/commitlint.config.ts",
+  "scripts/connector-registry.ts",
+  "scripts/contributions.ts",
+  "scripts/fragments.ts",
+  "scripts/gen-sensitivity-patterns.ts",
+  "scripts/gen-tools.ts",
+  "scripts/gen-version.ts",
+  "scripts/inline-grafana.ts",
+  "scripts/release-artifacts.ts",
+  "server-portable/tools.ts",
+];
+/** Whether CI runs a path as a check, or within one: by the check's name, or by the list. */
+export const isCiCheckFile = (path: string): boolean => CI_CHECK_FILE.test(path) || CI_CHECK_MODULES.includes(path);
 /** File types CLAUDE.md refuses, by extension (a binary blob, an archive, an executable). */
 export const REFUSED_EXT = /\.(exe|dmg|zip|tar\.gz|tgz|tar|gz|bz2|xz|7z|rar|so|dylib|dll|bin|o|a|class|jar|wasm|pdf|png|jpe?g|gif|ico|mp4|mov|woff2?)$/i;
 /** A dependency manifest or lockfile: a change to one is a new dependency the gate refuses (the guard already blocks the Edit/Write tools; this catches a Bash-made change). */
@@ -409,7 +439,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const bytes = Buffer.byteLength(diff.stdout);
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
-  const ciCheckFiles = [...new Set(netPaths.filter((p) => CI_CHECK_FILE.test(p)))].sort();
+  const ciCheckFiles = [...new Set(netPaths.filter(isCiCheckFile))].sort();
   return { checks, ciCheckFiles };
 }
 
