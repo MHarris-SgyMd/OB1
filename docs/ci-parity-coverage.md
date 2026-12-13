@@ -188,8 +188,8 @@ Each filed removal was then made in a scratch tree, and the mutants that had fai
   - [16]'s longest rows are its own: mutants of consolidation's code fail them alone. That corrects the first pass, whose mutants were all of the shared code.
   - Of 32 [16] candidates (62.6 s), the other 26 (38.5 s) are reported below, not filed.
 - **[38t] holds re-tag's scheduling, of the two sections its mutants ran against.** Its two long candidates were each failed alone by a mutant aimed at them; four rows, 3.4 s together, are left. No [38s] row fails a re-tag mutant; [29], `db/retag.ts`'s own section, met none of them.
-- **The pair lane's suites do not overlap.** No migrator mutant failed `test-preflight`, though it runs `migrate.ts --reapply` and `--grant`. No preflight mutant failed both of its shards. Neither suite sets Brain Checks' length.
-- **The database-free lane has one removal: SMD-5163, 9 s.** `test-broker` [5]'s silent-process row holds what [13]'s idle rows and the close rows hold. The Repo consistency job ran 309 to 406 s in the same eight runs, so this eases load; it does not shorten Brain Checks.
+- **The pair lane's suites do not overlap.** No migrator mutant failed `test-preflight`, though it runs `migrate.ts --reapply` and `--grant`. No preflight mutant failed both of its shards. Neither `test-upgrade` nor `test-preflight` sets Brain Checks' length.
+- **The database-free lane has one removal: SMD-5163, 9 s.** `test-broker` [5]'s silent-process row, with the row before it that grants its child a slot, holds what [13]'s idle rows and the close rows hold. The Repo consistency job ran 309 to 406 s in the same eight runs, so this eases load; it does not shorten Brain Checks.
 - **The pair lane and the database-free lane hold the rest of their candidates within single scenarios.** One mutant fails each scenario's steps together. They are named below, with their counts.
 - **Together the two removals save about 27 to 30 s of rows, none of it in the cell that sets Brain Checks' length.** The sweep cell leads the next by 57 to 101 s. A shorter Brain Checks needs shorter scenarios in [38p] and [38s] (SMD-4882's question), then in the rest, sleep and claims cells. Fewer rows will not do it.
 
@@ -229,7 +229,7 @@ On main it finds no line of that shape. Its hits are anchors that gather many di
 
 ### Rows that repeat each other (step 3)
 
-The kit is the first pass's: scratch copies of the tree outside this one, one-section test-live shards (`x10`, `x16`, `x29`, `x38s`, `x38t`, `x2`, `x44`) added to each copy's `SHARDS`, each target on a Postgres of its own, and the tree restored after each mutant from copies kept outside it. Its files' hashes were checked equal before and after each kill map. Each target's first map began with two unmutated runs, and every target but two passed both. `test-search-path`'s first two failed because the copy lacked `server-portable`'s packages. With those installed, its next two passed, and only runs after that are used. `test-plugins-sql` failed both, and is not used. `test-thoughts` had no unmutated run; it passed under each of the three mutants run against it.
+The kit is the first pass's: scratch copies of the tree outside this one, one-section test-live shards (`x10`, `x16`, `x29`, `x38s`, `x38t`, `x2`, `x44`) added to each copy's `SHARDS`, each target on a Postgres of its own, and the tree restored after each mutant from copies kept outside it. Its files' hashes were checked equal before and after each kill map. Each target's first kill map began with two unmutated runs, except `test-thoughts`'s. Of the targets run so, every one but two passed both. `test-search-path`'s first two failed because the copy lacked `server-portable`'s packages. With those installed, its next two passed, and only runs after that are used. `test-plugins-sql` failed both, and is not used. `test-thoughts` had no unmutated run; it passed under each of the three mutants run against it.
 
 130 mutants ran, besides the removal checks; two are void and not counted below. K7's edit did not parse. F9 changed two things at once and failed 16 rows.
 
@@ -241,7 +241,7 @@ Round 1:
 - Most failed only the one or two rows named for their path.
 - W12, the key hold never read, failed eight; W8, consolidation's limit not widened, four; W7, a switch read as an end, three.
 
-Later rounds aimed seventeen mutants (A1 to A17) at the candidates those left. Most were the mutant the row's comment names.
+Later rounds aimed sixteen mutants (A1 to A15, and A17) at the candidates those left. Most were the mutant the row's comment names.
 
 | Row | Mutant | Rows failed |
 |---|---|---|
@@ -364,7 +364,7 @@ F11 was aimed at the one thing only this row does: end a silent socket on the br
 
 So the row is filed: SMD-5163. The suite's 21 other candidates are rows within its scenarios, each about 3 s or less. For example, F2 (grants never kept) fails thirteen rows of the keeping, in [13] and [15].
 
-**The database-free lane: `test-session-capture`.** Seven mutants of the session hook's `lib/claims.mjs` (H1 to H7) were run against it: the stamp windows, the agent's own stamp, a lapsed record, a marker after the token moved, an ended claim's file and the renewal's floor. Each failed its own one to four rows, and no row failed under two of them. The 13 candidates are rows of one scenario failing together under one mutant: H1's three rows, for example, are one stamp's steps. None was aimed at alone.
+**The database-free lane: `test-session-capture`.** Seven mutants of the session hook's `lib/claims.mjs` (H1 to H7) were run against it: the two stamp windows, the agent's own stamp, a lapsed record, a marker after the token moved, an ended claim's file and the renewal's floor. Each failed its own one to four rows, and no row failed under two of them. The 13 candidates are rows of one scenario failing together under one mutant: H1's three rows, for example, are one stamp's steps. None was aimed at alone.
 
 **Not reached.** run-check's self-check (15 s on CI) was not mutated. Nor was `db/retag.ts`'s own code: [29], 59 s of the rest shard, met only the shared `claim-loop.ts` mutants.
 
