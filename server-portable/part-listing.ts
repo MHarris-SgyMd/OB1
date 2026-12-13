@@ -84,10 +84,26 @@ export type SettledPart = {
 /** Where a page ended on the listing's order: `judgedAt` Postgres's own text of the time, to the microsecond. */
 export type PartPosition = { judgedAt: string; id: string };
 
+/** What a reader asks the listing for: a status (null: every one), a page's size, one pass's key, and the place to start after. */
+export type PartsQuery = { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition };
+
 /** A page of the listing: `next` the place the next page starts after, null when none follows; `remaining` how many follow this page. */
 export type PartPage = { parts: SettledPart[]; next: PartPosition | null; remaining: number };
 
 const text = (v: unknown): string | null => (v == null ? null : String(v));
+
+/**
+ * The thought that holds a part's statement, as every reader takes it: `newer`, or else `older`. 151's CHECK admits
+ * the two words alone; a value off the wire can carry another, and it is read as the older thought's. One rule for
+ * the listing's row, the block and the reply's value (SMD-4446 PR 3a-2, review pass 4: each had typed it, and the
+ * two in render.ts had each read the raw word once in an earlier pass). "Every reader" is this server's: the SQL of
+ * 151 and of the listing reads `older`, or else `newer`, so a third word would be the newer thought's there. No row
+ * holds one, and the two are left as they are (review pass 6).
+ */
+export const holderOf = (p: { holder?: unknown }): "older" | "newer" => (p.holder === "newer" ? "newer" : "older");
+/** The quote a part takes from one side: the statement from its holder, the words that show it from the other thought. */
+export const sideQuote = (p: { holder?: unknown; statement: PartQuote; shownBy: PartQuote }, side: "older" | "newer"): PartQuote =>
+  holderOf(p) === side ? p.statement : p.shownBy;
 
 /** list_settled_parts's row → SettledPart. */
 export function normalisePart(r: Record<string, unknown>): SettledPart {
@@ -107,7 +123,7 @@ export function normalisePart(r: Record<string, unknown>): SettledPart {
   return {
     id: String(r.id),
     status: String(r.status) as PartStatus,
-    holder: r.holder === "newer" ? "newer" : "older",
+    holder: holderOf(r),
     word: String(r.word),
     group: String(r.word_group) as PartGroup,
     reason: String(r.reason),
@@ -146,7 +162,7 @@ export const PARTS_LISTING_MISSING = /list_settled_parts\(text, ?integer, ?text,
  * with the transaction (25P02), and that refusal is what the caller would be given (review pass 5; no caller passes
  * a transaction's handle).
  */
-export async function listParts(sql: SQL, opts: { status?: PartStatus | null; limit?: number; judgeKey?: string; after?: PartPosition }): Promise<PartPage> {
+export async function listParts(sql: SQL, opts: PartsQuery): Promise<PartPage> {
   const a = opts.after;
   let rows: Record<string, unknown>[];
   try {
