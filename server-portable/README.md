@@ -1263,6 +1263,18 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   two calls under one source do not add up (the second withdraws what the first stated
   and it does not), so a source states at most 200 on a thought. One row stands per
   thought and entity, whichever source holds it, with one role.
+- **One source, one word.** A caller uses one fixed source word for one kind of
+  statement and reuses it in every session (`authorship` for who wrote and received a
+  thought): a set is replaced or withdrawn only by naming its source again, and nothing
+  lists the sources a thought holds. A call adds and withdraws only under its own
+  source: the extraction's rows and another source's stay, and nothing here removes or
+  corrects them. A word an importer also uses names a different key: `gmail` here is
+  `source:api:gmail`, not the Gmail import's `source:gmail`.
+- **Nothing reads them back yet.** Search, fetch, `list_thoughts`' person filter and a
+  result's People line read the capture's metadata, not these mentions, and
+  `thought_changes` lists a `mentions` event without its names. The reply counts what
+  moved and stands but names none of it; naming it is SMD-5197, and the entity reads
+  SMD-2993.
 - **The extraction's entities.** Names resolve as the extraction worker's do (016's
   `normalize_entity_name`, within a type), so the same name and type is the entity
   extraction found, and they pass the entity gate as an extraction's: a name it

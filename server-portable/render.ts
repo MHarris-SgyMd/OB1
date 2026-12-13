@@ -2420,9 +2420,9 @@ export function renderRecordThoughtMentions(o: Outcome<MentionsRecorded, Mention
   }, (r) => {
     switch (r.code) {
       case "REFUSED_MENTION":
-        return `Refused: mention ${r.index} (counting from 0) has a name the brain's entity rule reduces to nothing (spaces, and the punctuation it ignores, such as -- or ...), which names no entity. Nothing was written: drop that mention, or give its name.`;
+        return `Refused: mention ${r.index} (counting from 0) has a name the brain's entity rule reduces to nothing (spaces, and the punctuation it ignores, such as -- or ...), which names no entity. Nothing was written: drop that mention, or give it a name with more than spaces and punctuation.`;
       case "THOUGHT_MENTIONS_BUSY":
-        return `Not yet: another write held ${r.id}, an entity the statement names, or the brain's supersession lock (a forget, delete or acceptance anywhere on the brain, or another statement of mentions) past the statement's wait, or the two deadlocked, so nothing was written. Retry in a moment: the same statement records once.`;
+        return `Not yet: another write held ${r.id}, an entity the statement names, or the brain's supersession lock (a forget, delete or acceptance anywhere on the brain, or another statement of mentions) past the statement's wait, or it deadlocked with another write, so nothing was written. Retry in a moment: the same statement records once.`;
       default: return mutationRefusalText(r);
     }
   }, (v) => ({
