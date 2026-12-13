@@ -26,6 +26,7 @@ import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
+import { hostPathList, hostPathsIn, scrubHost, type HostPath } from "./text.ts";
 
 const DAY = 86_400;
 const WEEK = 604_800;
@@ -36,6 +37,12 @@ const SESSIONS: SessionCost[] = [
   { role: "worker", turns: 42, costUsd: 1.84, ended: "result" },
   { role: "review", turns: 9, costUsd: 0.43, ended: "result" },
 ];
+
+/** The host's paths a body's input names (SMD-5179, SMD-5199), as live.ts gives them: the run's directory, the home, the worker's temp directory. */
+const FAKE_HOME = "/Users/maintainer-5199";
+const FAKE_RUN = `${FAKE_HOME}/.local/share/open-brain/agent-runner/runs/2026-12-13T05-33-01-817Z`;
+const FAKE_TMP = "/private/tmp/obr-9b299e5d";
+const HOST_PATHS: HostPath[] = [[FAKE_RUN, "<run>"], [FAKE_HOME, "~"], [FAKE_TMP, "<tmp>"], [FAKE_TMP.slice("/private".length), "<tmp>"]];
 
 /** A PrBodyInput with the given model text, the rest fixed. */
 function body(over: Partial<PrBodyInput>): PrBodyInput {
@@ -56,6 +63,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     checksOmitted: 0,
     reviewUnread: null,
     suites: { kind: "not-run", why: "podman isn't there" },
+    hostPaths: HOST_PATHS,
     ...over,
   };
 }
@@ -306,6 +314,56 @@ export async function selfCheck(): Promise<number> {
     ok(!straddled.includes("wc_a") && straddled.includes("wc_…"), "a token the line cap would split is masked before the cut, so none of it shows");
     const cutMark = buildPrBody(body({ suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `${"x".repeat(296)}SECRETMARK` }] } }), scanFor("SECRETMARK"));
     ok(cutMark.includes("the secret scanner flagged it"), "a secret the line cap would split is still found: the scanner reads the uncut text");
+  });
+
+  await section("buildPrBody: this host's paths are placeholders in every section, replaced before any cut (SMD-5179, SMD-5199)", () => {
+    // No row of the body may hold the home, the run's directory or a run's temp directory, in any spelling.
+    const leaks = (b: string): boolean => b.includes("maintainer-5199") || b.includes("/Users/") || b.includes("obr-9b299e5d") || b.includes("obr-deadbeef");
+    // SMD-5179: the checks list and the reports, the sections OB1 PR 1058's body carried them in.
+    const checks = [
+      { command: `bun -e 'import("${FAKE_RUN}/clone/server-portable/core/since.ts")'`, dir: `${FAKE_RUN}/clone/server-portable`, ok: true, resumed: false },
+      { command: `bun ${FAKE_TMP}/scratch-2534.ts`, dir: `${FAKE_RUN}/clone`, ok: false, resumed: false },
+      { command: "bun /tmp/obr-9b299e5d/other.ts", dir: ".", ok: true, resumed: true },
+    ];
+    const ran = buildPrBody(body({ checks, workerReport: `The bundle is at ${FAKE_TMP}/branch.bundle; I read ${FAKE_HOME}/notes.` }), clean);
+    const listed = ran.slice(ran.indexOf("### Checks the worker ran"));
+    ok(listed.includes(`in <run>/clone/server-portable: bun -e 'import("<run>/clone/server-portable/core/since.ts")'`) && listed.includes("in <run>/clone: bun <tmp>/scratch-2534.ts") && listed.includes("bun <tmp>/other.ts"), "a check's command and where it ran show the run's directory as <run> and its temp directory as <tmp>, through /tmp's link too");
+    ok(ran.includes("The bundle is at <tmp>/branch.bundle; I read ~/notes.") && !leaks(ran), "the worker's report shows <tmp> and ~, and no row of the body holds the path");
+    // A path is replaced before the command's cut, so the cut can't leave a piece of it the replacing would miss.
+    const longCmd = buildPrBody(body({ checks: [{ command: `bun ${"x".repeat(180)} ${FAKE_HOME}/a/b/c.ts`, dir: ".", ok: true, resumed: false }] }), clean);
+    ok(longCmd.includes("x ~/a/b/c.ts") && !leaks(longCmd), "a path the command's cap would cut is replaced first, so the command shows whole");
+    // SMD-5199: every other section, those SMD-5179 doesn't cover among them.
+    const all = buildPrBody(body({
+      diffStat: ` ${FAKE_HOME}/x.ts | 2 +-\n 1 file changed`,
+      resume: "way-out",
+      resumeReport: `I stopped; see ${FAKE_RUN}/record.`,
+      addressed: [`F1 was in ${FAKE_RUN}/clone/a.ts`],
+      openFindings: [`F2: ${FAKE_TMP}/x and /private/tmp/obr-deadbeef/y`],
+      suites: { kind: "ran", results: [{ suite: "server-portable/test-rest.ts", ok: false, ms: 1000, note: null, tail: `at ${FAKE_RUN}/suites/server-portable/test-rest.ts:12` }] },
+    }), clean);
+    ok(all.includes("<run>/record") && all.includes("F1 was in <run>/clone/a.ts") && all.includes("F2: <tmp>/x and <tmp>/y") && all.includes("at <run>/suites/server-portable/test-rest.ts:12") && all.includes("~/x.ts | 2 +-"), "the resumed worker's words, the findings, a suite's tail and the diff's stat show placeholders: another run's temp directory too");
+    ok(!leaks(all), "no row of that body holds the home, the run's directory or a run's temp directory");
+    ok(!leaks(buildPrBody(body({ suites: { kind: "not-run", why: `the install failed in ${FAKE_RUN}/install` } }), clean)), "a suites step not run: its reason shows no path either");
+    // The whole body as built, so a section that took its text unreplaced (here the facts' installed directories, the
+    // runner's own) shows none either: the backstop a new section meets.
+    const facts = buildPrBody(body({ installed: [`${FAKE_HOME}/odd`], gate: { pass: true, failed: [], ciCheckFiles: [`${FAKE_TMP}/check-x.ts`] } }), clean);
+    ok(facts.includes("`~/odd`") && facts.includes("`<tmp>/check-x.ts`") && !leaks(facts), "a path in a part no input's replacing reaches is replaced in the whole body");
+    // The cap is measured after the whole body's replacing: a placeholder longer than its path can't take it past.
+    const grown = buildPrBody(body({ installed: Array.from({ length: 7000 }, () => "/q"), hostPaths: [["/q", "<repository>"]] }), clean);
+    ok(grown.length <= BODY_CAP && !grown.includes("`/q`"), `a body a longer placeholder grows past the cap is still under ${BODY_CAP} characters`);
+    // The scan reads the replaced text: a scanner flagging the home withholds nothing once it is ~.
+    ok(!buildPrBody(body({ workerReport: `at ${FAKE_HOME}/x` }), scanFor(FAKE_HOME)).includes("_Withheld"), "the secret scan reads what is shown, the path already replaced");
+  });
+
+  await section("text.ts: the host's paths and their placeholders (SMD-5199)", () => {
+    ok(scrubHost(`${FAKE_RUN}/clone and ${FAKE_HOME}/x`, HOST_PATHS) === "<run>/clone and ~/x", "the longest path first: the run's directory under the home is <run>, not ~/…");
+    ok(scrubHost("/private/tmp/obr-deadbeef/a /tmp/obr-cafef00d/b /tmp/obr-probe-x /private/tmp/obr-deadbeef0", []) === "<tmp>/a <tmp>/b /tmp/obr-probe-x /private/tmp/obr-deadbeef0", "any run's temp directory is <tmp>, through /tmp's link too; a name that only starts like one is left");
+    ok(scrubHost("x", [["/", "<root>"], ["", "<none>"]]) === "x", "a path of a character or none replaces nothing");
+    ok(JSON.stringify(hostPathsIn(`${FAKE_RUN}/a and ${FAKE_TMP}`, HOST_PATHS)) === JSON.stringify(["<run>", "<tmp>"]) && hostPathsIn("clean", HOST_PATHS).length === 0, "hostPathsIn names the placeholders found, the run's directory as <run> and not also ~");
+    ok(JSON.stringify(hostPathsIn(`${FAKE_RUN}/a ${FAKE_HOME}/b`, HOST_PATHS)) === JSON.stringify(["<run>", "~"]), "and the home too where the home is also there apart");
+    const list = hostPathList([["/var/folders/ab/T/", "<tmpdir>"], ["/Users/u", "~"], ["", "<none>"], ["/Users/u", "<dup>"]], (p) => (p === "/var/folders/ab/T" ? "/private/var/folders/ab/T" : null));
+    ok(JSON.stringify(list) === JSON.stringify([["/var/folders/ab/T", "<tmpdir>"], ["/private/var/folders/ab/T", "<tmpdir>"], ["/Users/u", "~"]]), "hostPathList: each as given (its trailing / dropped) and as its real path, the /private/ spelling's twin kept once, empties and repeats left out");
+    ok(JSON.stringify(hostPathList([["/private/tmp/obr-1", "<tmp>"]], () => null)) === JSON.stringify([["/private/tmp/obr-1", "<tmp>"], ["/tmp/obr-1", "<tmp>"]]), "a path under /private/ is also kept without it, as /tmp's link names it");
   });
 
   await section("buildPrBody: ciCheckFiles are capped so the facts block can't dominate", () => {

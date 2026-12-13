@@ -659,6 +659,7 @@ function preparePublish(pub: LivePublish, input: LiveInput, result: RunResult, m
       gate: r.gate ?? { pass: true, failed: [], ciCheckFiles: [] }, sessions: r.sessions,
       workerReport: p.workerReport, resume: p.resume, resumeReport: p.resumeReport, addressed: p.addressed, openFindings: p.openFindings,
       installed: p.installed, checks: p.checks, checksOmitted: p.checksOmitted, suites: p.suites, reviewUnread: p.reviewUnread,
+      hostPaths: [[result.dir, "<run>"], ...input.runInput.deps.hostPaths],
     }, pub.scanSecrets);
     const leftIn: LeftIn = movedToProgress ? IN_PROGRESS.name : "unknown";
     return { ok: true, body, input: { title: t.title, description: t.description, leftIn, piece: input.piece ?? null, leaseSeconds: input.leaseSeconds } };

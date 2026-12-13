@@ -27,7 +27,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, 
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { PIPE_GRACE_MS, dirProblem, readTail, walkProblem } from "./packages.ts";
-import { maskTokens, oneLine } from "./text.ts";
+import { maskTokens, oneLine, scrubPaths } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
 export const SUITE_IMAGE = "docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373";
@@ -232,14 +232,6 @@ export function installFailure(output: string, scrub: (t: string) => string): { 
  * (an out-of-memory kill among them): did not pass.
  */
 export const atLimit = (code: number | null, ms: number, limitMs: number): boolean => code !== null && ms >= limitMs;
-
-/**
- * Text with each path given replaced by its placeholder, longest first: git's and podman's words can name the host's
- * paths (the user's name among them), and the PR body is public.
- */
-export function scrubPaths(text: string, paths: [string, string][]): string {
-  return paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length).reduce((t, [p, w]) => t.split(p).join(w), text);
-}
 
 /** Podman's own exits (125: podman failed; 126: the command couldn't be run; 127: it wasn't found): no run of the suite. */
 const PODMAN_EXITS = new Set([125, 126, 127]);

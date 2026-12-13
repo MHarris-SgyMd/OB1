@@ -16,8 +16,9 @@
  *     no two names differing only in case), no file GitHub reads to render the branch, no new dependency, no file over
  *     1 MB but a regular file the base holds over it, grown within its bound (size.ts fileCapProblem, SMD-4967), none
  *     of a refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or
- *     textconv driver), the size cap; and no secret in any commit's added lines or names, its whole object, or any
- *     model text bound for the PR;
+ *     textconv driver), the size cap; no secret in any commit's added lines or names, its whole object, or any
+ *     model text bound for the PR; and none of this host's own paths in any commit's added lines, names or object
+ *     (SMD-5199: the PR body's are replaced instead, publish.ts);
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check, since CI runs the branch's copy.
@@ -26,6 +27,7 @@
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { fileCapProblem, parseTree, type Tree } from "./size.ts";
+import { hostPathsIn, type HostPath } from "./text.ts";
 
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
@@ -64,6 +66,8 @@ export type GateInput = {
   reviewFindings: ReviewFinding[];
   /** The diff's size cap in bytes (the whole added/changed text). */
   sizeCapBytes: number;
+  /** This host's own paths (SMD-5199): a commit whose message or added lines hold one fails the gate, as a secret does. */
+  hostPaths: HostPath[];
   deps: GateDeps;
 };
 
@@ -176,6 +180,10 @@ export const MESSAGE_CHECK = "each message is plain text, as its object holds it
 export const PATH_CHECK = "no path a checkout would read as another, or the gate can't read as git holds it";
 /** The per-file cap's check name (size.ts fileCapProblem, SMD-4967). */
 export const FILE_CHECK = "no file over 1 MB but the base's own, grown within its bound";
+/** The host-path check's name (SMD-5199): run.ts records its detail, where each path was, for the person the run goes to. */
+export const HOST_PATH_CHECK = "no path of this host's in the commits or messages";
+/** The most places the host-path check's detail names; the rest are counted. */
+export const HOST_PATH_PLACES = 10;
 
 const ok = (name: string, detail = ""): Check => ({ name, pass: true, detail });
 const bad = (name: string, detail: string): Check => ({ name, pass: false, detail });
@@ -413,38 +421,73 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   return { checks, ciCheckFiles };
 }
 
-/** The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and the worker's report, each scanned with the session hook's scanner. */
-export function checkSecrets(input: GateInput, commits: CommitInfo[]): Check {
+/**
+ * What a push publishes of each commit, read once for the secret and host-path checks: its added lines and the lines
+ * naming its files (`diff --git` and `+++`), and its whole object; and what couldn't be read. Each commit's own lines,
+ * not the net diff: a secret added in one commit and removed in a later one is gone from the net diff but still in the
+ * branch history the PR carries. The branch holds no merge (checkBranch), so `git show` is each commit's diff against
+ * its single parent, and a `diff --git` line names each path, an empty file's included (its diff has no `+++` line).
+ * The object is as the commit holds it (rawMessage), header lines and all: a re-encoding log could turn a token into
+ * other characters, and a header (a note line, a signature's armour) is pushed with the commit.
+ */
+export type CommitText = { hash: string; added: string[]; object: string };
+
+export function readCommitTexts(input: GateInput, commits: CommitInfo[]): { texts: CommitText[]; unread: string[] } {
   const { deps } = input;
-  // Each commit's own added lines, not the net diff: a secret added in one commit and removed in a later one is gone
-  // from the net diff but still in the branch history the PR carries, so it must be scanned commit by commit.
-  // The branch holds no merge (checkBranch), so `git show` is each commit's diff against its single parent.
-  // The `diff --git` lines carry each path's name, an empty file's included (its diff has no `+++` line).
   const unread: string[] = [];
-  const added = commits
-    .map((c) => {
-      const show = deps.git(["-C", input.bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", c.hash]);
-      if (show.code !== 0) unread.push(`${c.hash.slice(0, 8)}'s changes couldn't be read`);
-      return show.stdout;
-    })
-    .join("\n")
-    .split("\n")
-    .filter((l) => l.startsWith("+") || l.startsWith("diff --git "))
-    .join("\n");
-  // The commits as their objects hold them (rawMessage), header lines and all: a re-encoding log could turn a token
-  // into other characters, and a header (a note line, a signature's armour) is pushed with the commit.
-  const objects = commits.map((c) => {
+  const texts = commits.map((c) => {
+    const show = deps.git(["-C", input.bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", c.hash]);
+    if (show.code !== 0) unread.push(`${c.hash.slice(0, 8)}'s changes couldn't be read`);
     const raw = rawMessage(deps.git, input.bareRepo, c.hash);
     if (raw === null) unread.push(`${c.hash.slice(0, 8)}'s object couldn't be read`);
-    return raw?.object ?? "";
-  }).join("\n");
+    return { hash: c.hash, added: show.stdout.split("\n").filter((l) => l.startsWith("+") || l.startsWith("diff --git ")), object: raw?.object ?? "" };
+  });
+  return { texts, unread };
+}
+
+/** The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and the worker's report, each scanned with the session hook's scanner. */
+export function checkSecrets(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
+  const { deps } = input;
+  const added = read.texts.map((t) => t.added.join("\n")).join("\n");
+  const objects = read.texts.map((t) => t.object).join("\n");
   const findings = [
-    ...unread,
+    ...read.unread,
     ...deps.scanSecrets(added).map((r) => `added: ${r}`),
     ...deps.scanSecrets(objects).map((r) => `message: ${r}`),
     ...deps.scanSecrets(input.workerReport).map((r) => `report: ${r}`),
   ];
   return findings.length === 0 ? ok("no secret in the commits, messages or report") : bad("no secret in the commits, messages or report", findings.join("; "));
+}
+
+/**
+ * The host-path check (SMD-5199): no commit's object (its message and header) or added lines, its files' names among
+ * them, holds one of this host's own paths. The runner can't rewrite a commit without changing what the gate passed,
+ * so a path there fails the gate, as a secret does, where the PR body's are replaced (publish.ts). The detail says
+ * where each was, the commit and its message or the file of the line, with the path's placeholder and never the path.
+ */
+export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
+  const places: string[] = [...read.unread];
+  for (const t of read.texts) {
+    const at = t.hash.slice(0, 8);
+    const inObject = hostPathsIn(t.object, input.hostPaths);
+    if (inObject.length > 0) places.push(`${at}'s message (${inObject.join(", ")})`);
+    // The added lines by file: a `diff --git` line starts each file's, and is itself the file's name, as is its `+++`.
+    let file = "";
+    const byFile = new Map<string, Set<string>>();
+    for (const line of t.added) {
+      // `a/<name> b/<name>` is the one name, shown once; a name git quoted, or two that differ, are shown as git gave them.
+      if (line.startsWith("diff --git ")) file = line.slice("diff --git ".length).replace(/^a\/(.*) b\/\1$/, "$1");
+      for (const w of hostPathsIn(line, input.hostPaths)) {
+        const s = byFile.get(file) ?? new Set<string>();
+        s.add(w);
+        byFile.set(file, s);
+      }
+    }
+    for (const [f, ws] of byFile) places.push(`${at}, ${shown(f, 120)} (${[...ws].join(", ")})`);
+  }
+  if (places.length === 0) return ok(HOST_PATH_CHECK);
+  const more = places.length - HOST_PATH_PLACES;
+  return bad(HOST_PATH_CHECK, `${places.slice(0, HOST_PATH_PLACES).join("; ")}${more > 0 ? `; and ${more} more` : ""}`);
 }
 
 /** The work check: the worker's report carries each Verify item's status, and every review finding is fixed or listed for the PR body. */
@@ -475,8 +518,10 @@ export function mentionsVerify(report: string, item: string): boolean {
 export function gate(input: GateInput): GateResult {
   const branch = checkBranch(input);
   const diff = checkDiff(input, branch.commits);
-  const secrets = checkSecrets(input, branch.commits);
+  const read = readCommitTexts(input, branch.commits);
+  const secrets = checkSecrets(input, branch.commits, read);
+  const hostPaths = checkHostPaths(input, branch.commits, read);
   const work = checkWork(input);
-  const checks = [...branch.checks, ...diff.checks, secrets, ...work];
+  const checks = [...branch.checks, ...diff.checks, secrets, hostPaths, ...work];
   return { pass: checks.every((c) => c.pass), checks, ciCheckFiles: diff.ciCheckFiles };
 }

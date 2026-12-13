@@ -36,7 +36,7 @@ import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
-import { maskTokens } from "./text.ts";
+import { maskTokens, scrubHost, type HostPath } from "./text.ts";
 import { rawText, scrubToken } from "./github.ts";
 
 // ── The PR body ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -77,6 +77,8 @@ export type PrBodyInput = {
   reviewUnread: ReviewUnread;
   /** The suites the runner ran itself after the gate, in containers with no network (run.ts, SMD-4998): each one's ending is the runner's reading, a failure's output tail the branch's code's text. */
   suites: SuitesOutcome;
+  /** This host's own paths, each with its placeholder (run.ts `RunDeps.hostPaths`, the run's directory as `<run>` among them): the body shows none of them (SMD-5179, SMD-5199). */
+  hostPaths: HostPath[];
 };
 
 /**
@@ -338,13 +340,40 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
 }
 
 /**
+ * The body's inputs with this host's paths replaced by their placeholders (SMD-5179): the worker's commands and where
+ * they ran, its report and words, the review's findings, the suites' words and tails, and the diff's stat. Before any
+ * section is cut, so no cut leaves part of a path the replacing can't match, and before the scan, which reads what is
+ * shown.
+ */
+function withoutHostPaths(input: PrBodyInput): PrBodyInput {
+  const s = (t: string): string => scrubHost(t, input.hostPaths);
+  const suites: SuitesOutcome = input.suites.kind === "not-run"
+    ? { kind: "not-run", why: s(input.suites.why) }
+    : { kind: "ran", results: input.suites.results.map((r) => ({ ...r, note: r.note === null ? null : s(r.note), tail: s(r.tail) })) };
+  return {
+    ...input,
+    diffStat: s(input.diffStat),
+    workerReport: s(input.workerReport),
+    resumeReport: input.resumeReport === null ? null : s(input.resumeReport),
+    addressed: input.addressed.map(s),
+    openFindings: input.openFindings.map(s),
+    checks: input.checks.map((c) => ({ ...c, command: s(c.command), dir: s(c.dir) })),
+    suites,
+  };
+}
+
+/**
  * The PR body (docs, "What the runner publishes"). The facts first, then the model text, each section fenced and
  * scanned: the worker report, the resumed worker's words (when it took the way out or made no new commit), the findings
  * the review's second read found addressed, and the open findings. If the whole body would pass GitHub's cap, the model
  * sections are dropped (never truncated mid-fence, which could free the text) and a note put in their place, so the
- * body is always well-formed and under cap.
+ * body is always well-formed and under cap. This host's paths are replaced in each input before its section is cut
+ * (SMD-5179), and in the whole body as built (SMD-5199), so a section added later can't carry one through either. A
+ * placeholder holds no backtick or line end, so the replacing can't free fenced text.
  */
-export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): string {
+export function buildPrBody(given: PrBodyInput, scanSecrets: ScanSecrets): string {
+  const input = withoutHostPaths(given);
+  const scrub = (t: string): string => scrubHost(t, input.hostPaths);
   const facts = factsBlock(input, scanSecrets);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
   const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
@@ -353,11 +382,12 @@ export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): strin
   if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets));
   const open = lines(input.openFindings);
   if (open.length > 0) sections.push(modelSection("Open review findings", open.join("\n\n"), scanSecrets));
-  const full = `${facts}\n\n${sections.join("\n\n")}\n`;
+  // The whole body's replacing is after the build and before the cap's measure: a placeholder can be longer than its path.
+  const full = scrub(`${facts}\n\n${sections.join("\n\n")}\n`);
   if (full.length <= BODY_CAP) return full;
   // Too large: drop the model sections whole (a mid-fence cut could let the text out) and point at the record.
   const note = "### Model output omitted\n\n_The worker's report and words and the review's findings were too large for the PR body; they are kept in the run record._";
-  const trimmed = `${facts}\n\n${note}\n`;
+  const trimmed = scrub(`${facts}\n\n${note}\n`);
   return trimmed.length <= BODY_CAP ? trimmed : `${cap(trimmed, BODY_CAP - 64)}\n`;
 }
 

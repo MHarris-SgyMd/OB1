@@ -33,6 +33,7 @@ import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, install
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { HOST_PATH_CHECK } from "./gate.ts";
 
 /** A Bash call a stub session made: its command, and its result (an error, or none when `noResult`). */
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
@@ -166,6 +167,8 @@ export async function selfCheck(): Promise<number> {
       limits?: Partial<RunLimits>;
       commitlint?: RunDeps["commitlint"];
       scanSecrets?: RunDeps["scanSecrets"];
+      /** This host's paths, for the gate (SMD-5199); none by default. */
+      hostPaths?: RunDeps["hostPaths"];
       /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
       wrapGit?: (git: RunDeps["git"]) => RunDeps["git"];
       /** Called as each stub session starts, before it acts, with the run's state directory. */
@@ -254,6 +257,7 @@ export async function selfCheck(): Promise<number> {
         workerTmp,
         commitlint: opts.commitlint ?? (() => ({ ok: true, problems: [] })),
         scanSecrets: opts.scanSecrets ?? (() => []),
+        hostPaths: opts.hostPaths ?? [],
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
@@ -832,6 +836,20 @@ export async function selfCheck(): Promise<number> {
       ok(typeof record.head === "string" && result.publishable === null, "the record names the commit it gated, and nothing is handed on to publish");
       ok((record.gate?.failed ?? []).includes("no refused file type"), "the refused-type check is the one that failed (the gate ran on the imported branch)");
       ok(!existsSync(clonePath(dir)) && !existsSync(reviewCheckout(dir)), "the clone and review checkout are cleaned up after a gate failure");
+    });
+
+    await section("a host path in the branch fails the gate, and the record says where, never the path (SMD-5199)", async () => {
+      const home = "/Users/host-run-5199";
+      const { result, record } = await runScenario({ worker: { first: { act: commitFileAndBundle("leak.md", `tried in ${home}/scratch\n`), report: WORKED, cost: 2 } }, review: { report: "No issues." }, hostPaths: [[home, "~"]] });
+      ok(result.outcome === "work-failure" && result.gatePassed === false && result.publishable === null, "the run is a work failure with nothing to publish, as a secret found is");
+      ok((record.gate?.failed ?? []).includes(HOST_PATH_CHECK), "the host-path check is the one that failed");
+      ok(record.notes.some((n) => /^the gate found this host's paths: [0-9a-f]{8}, leak\.md \(~\)$/.test(n)), "the record notes the commit, the file and ~");
+      ok(!JSON.stringify(record).includes(home), "the record holds no host path");
+      // The run's own directory is a host path too: run.ts adds it to the gate's as <run>.
+      const inRun = await runScenario({ worker: { first: { act: (c: ActCtx) => commitFileAndBundle("where.md", `${c.root}/x\n`)(c), report: WORKED, cost: 2 } }, review: { report: "No issues." } });
+      ok(inRun.result.outcome === "work-failure" && inRun.record.notes.some((n) => /, where\.md \(<run>\)$/.test(n)), "a line naming the run's directory fails the gate too, named <run>, with no other host path given");
+      const clean = await runScenario({ worker: { first: { act: commitFileAndBundle("ok.md", "fine\n"), report: WORKED, cost: 2 } }, review: { report: "No issues." }, hostPaths: [[home, "~"]] });
+      ok(clean.result.gatePassed === true && !note(clean.record, "host's paths"), "a branch with no host path passes the gate, and its record notes none");
     });
 
     // SMD-4635: a bundle is compressed, so its size says little about what its branch expands to. Before any diff is

@@ -64,6 +64,7 @@ import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
 import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
+import { hostPathList, type HostPath } from "./text.ts";
 
 /** The commit identity a run's sessions use while the config names no GitHub App, or not its bot user's id: a placeholder, under which nothing could be published as the App's. */
 export const PLACEHOLDER_BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" } as const;
@@ -742,7 +743,35 @@ export type ExecCtx = {
   installHome: string;
   /** The containers' Linux package cache (suites.ts LINUX_CACHE_DIR), under the state directory (SMD-4998). */
   suitesCache: string;
+  /** This host's own paths (hostPathsFor, SMD-5199), for the gate and the PR body. */
+  hostPaths: HostPath[];
 };
+
+/** Temp directories every user's programs share: no path of this host's alone, and a line naming one is no leak. */
+const SHARED_TMP = new Set(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]);
+
+/** A path's real path, or null where it can't be read (one not made yet, or gone). */
+const realOrNull = (p: string): string | null => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * This host's own paths, each with the placeholder the PR body shows for it (SMD-5199): the home, the runner's state
+ * and config directories, the install, the main checkout, the bare repository, the run's temp directories and the
+ * user's temp directory (`tmpdir()`, unless it is a shared one, SHARED_TMP), each as given, as its real path and
+ * without `/private/` (text.ts hostPathList). The run's directory is added where it is known (run.ts, live.ts).
+ */
+export function hostPathsFor(a: { home: string; state: string; runnerDir: string; install: string; mainCheckout: string; bareRepo: string; tmps: string[]; tmpdir: string }, real: (p: string) => string | null = realOrNull): HostPath[] {
+  const userTmp = SHARED_TMP.has(a.tmpdir.replace(/\/+$/, "")) || SHARED_TMP.has((real(a.tmpdir) ?? "").replace(/\/+$/, "")) ? [] : [[a.tmpdir, "<tmpdir>"] as HostPath];
+  return hostPathList([
+    [a.home, "~"], [a.state, "<state>"], [a.runnerDir, "<config>"], [a.install, "<install>"], [a.mainCheckout, "<main-checkout>"],
+    [a.bareRepo, "<repository>"], ...a.tmps.map((t): HostPath => [t, "<tmp>"]), ...userTmp,
+  ], real);
+}
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
 export function ensureConfigDir(ctx: Pick<ExecCtx, "runnerGit" | "bareRepo" | "base">, configDir: string): void {
@@ -806,6 +835,7 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
     workerTmp: ctx.workerTmp,
     commitlint: commitlintFor(ctx.install),
     scanSecrets,
+    hostPaths: ctx.hostPaths,
     now: () => new Date(),
   };
 }
@@ -1258,11 +1288,14 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   const botConfig = writeBotConfig(state, bot);
   if ("problem" in botConfig) return refuse(botConfig.problem);
 
+  const workerTmp = shortTmp();
+  const reviewTmp = shortTmp();
   const ctx: ExecCtx = {
     install, bun: process.execPath, devGit, runnerGit: io.git,
     pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
     user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
+    bareRepo, base, workerTmp, reviewTmp, installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
+    hostPaths: hostPathsFor({ home: homedir(), state, runnerDir: io.runnerDir, install, mainCheckout: cfg.mainCheckout, bareRepo, tmps: [workerTmp, reviewTmp], tmpdir: tmpdir() }),
   };
   const deps = runDepsFor(ctx, scanSecrets);
   const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });

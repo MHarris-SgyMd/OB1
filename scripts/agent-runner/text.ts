@@ -28,3 +28,67 @@ export const oneLine = (s: string, max = 200): string => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
+
+/**
+ * One of this host's own paths and the placeholder shown for it where the runner publishes (SMD-5199): the home as
+ * `~`, the run's directory as `<run>`, a temp directory as `<tmp>`, and so on. The repository is public, and a path
+ * names the maintainer and the runner's layout.
+ */
+export type HostPath = [path: string, placeholder: string];
+
+/** The paths worth looking for, longest first, so a path under another (the run's directory under the home) is found as its own; one of a character or none (`/`, an unset one) is no path. */
+const longestFirst = (paths: HostPath[]): HostPath[] => paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length);
+
+/** Text with each path given replaced by its placeholder, longest first (SMD-4998's, moved here from suites.ts by SMD-5199). */
+export function scrubPaths(text: string, paths: HostPath[]): string {
+  return longestFirst(paths).reduce((t, [p, w]) => t.split(p).join(w), text);
+}
+
+/** Any run's temp directory (live-run.ts `shortTmp`, `/private/tmp/obr-<8 hex>`), as given or through `/tmp`'s link. */
+const RUN_TMP = /(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g;
+
+/**
+ * Text bound for the PR body with this host's paths replaced (SMD-5179, SMD-5199): each path given (scrubPaths), then
+ * any run's temp directory as `<tmp>`, so a report naming another run's directory shows none either.
+ */
+export function scrubHost(text: string, paths: HostPath[]): string {
+  return scrubPaths(text, paths).replace(RUN_TMP, "<tmp>");
+}
+
+/**
+ * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path
+ * it can't replace. A path found is taken out before the shorter ones are looked for, so the run's directory is named
+ * as `<run>`, not as the home it is under too.
+ */
+export function hostPathsIn(text: string, paths: HostPath[]): string[] {
+  const found: string[] = [];
+  let rest = text;
+  for (const [p, w] of longestFirst(paths)) {
+    if (!rest.includes(p)) continue;
+    if (!found.includes(w)) found.push(w);
+    rest = rest.split(p).join("");
+  }
+  return found;
+}
+
+/**
+ * The host's paths each as given and as its real path (`real`, null where it can't be read), and each under
+ * `/private/` also without it, as macOS's `/tmp`, `/var` and `/etc` links name it: a command or a report can spell a
+ * path any of those ways. A trailing `/` is dropped, a path of a character or none left out, and each spelling kept
+ * once, with the first placeholder given for it.
+ */
+export function hostPathList(paths: HostPath[], real: (p: string) => string | null): HostPath[] {
+  const out: HostPath[] = [];
+  const add = (p: string, w: string): void => {
+    if (p.length > 1 && !out.some(([q]) => q === p)) out.push([p, w]);
+  };
+  for (const [given, w] of paths) {
+    const p = given.replace(/\/+$/, "");
+    if (p.length <= 1) continue;
+    for (const s of [p, (real(p) ?? "").replace(/\/+$/, "")]) {
+      add(s, w);
+      if (s.startsWith("/private/")) add(s.slice("/private".length), w);
+    }
+  }
+  return out;
+}

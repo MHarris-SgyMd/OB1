@@ -28,12 +28,12 @@ import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief,
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
-import { SUITES, installsFor, scrubPaths, type Suite, type SuitesOutcome } from "./suites.ts";
-import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
+import { SUITES, installsFor, type Suite, type SuitesOutcome } from "./suites.ts";
+import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { maskTokens, oneLine } from "./text.ts";
+import { maskTokens, oneLine, scrubPaths, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
@@ -77,6 +77,12 @@ export type RunDeps = {
   commitlint: Commitlint;
   /** The secret scanner, for the gate (the session hook's own, `scanForSecrets`). */
   scanSecrets: ScanSecrets;
+  /**
+   * This host's own paths, each with its placeholder (SMD-5199; live-run.ts `hostPathsFor`): the gate refuses a commit
+   * whose message or added lines hold one, and the PR body shows each as its placeholder (live.ts adds the run's
+   * directory as `<run>`).
+   */
+  hostPaths: HostPath[];
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
   now: () => Date;
 };
@@ -1077,10 +1083,14 @@ export async function run(input: RunInput): Promise<RunResult> {
     workerReport,
     reviewFindings,
     sizeCapBytes,
+    hostPaths: [[dir, "<run>"], ...deps.hostPaths],
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
   const summary: GateSummary = { pass: result.pass, failed: result.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: result.ciCheckFiles };
-  updateRecord(dir, (r) => { r.gate = summary; });
+  // Where a host path was found, for the person the run goes to (SMD-5199): the commit, and its message or the file of
+  // the added line, with the path's placeholder, never the path.
+  const pathsFound = result.checks.find((c) => c.name === HOST_PATH_CHECK && !c.pass);
+  updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths: ${pathsFound.detail}`); });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
 
   // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
