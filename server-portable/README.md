@@ -1305,8 +1305,9 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   most, then answers `THOUGHT_MENTIONS_BUSY` too, since 162's brain-wide lock would
   serialise them anyway and each waiter there held a connection from the pool every
   other read shares. A backfill should send one statement at a time and retry a busy
-  one. A name holding a control character (below U+0020, or DEL) is refused, as the
-  extraction worker strips them from a model's names. The thought is named by its id,
+  one. A name holding a control character the extraction worker strips from a model's
+  names is refused: below U+0020 but tab, line feed and carriage return (which it keeps,
+  and which the entity's normal form folds to a space), and DEL. The thought is named by its id,
   or by the `client_key` it was captured with.
 - **The server's role.** The function runs as the server's database role, which needs
   the capture and extraction groups' grants (`migrate.ts --grant <role> --groups

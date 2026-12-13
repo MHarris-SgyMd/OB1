@@ -644,8 +644,10 @@ export const SPECS = {
         .describe(`Who states these mentions, as one lower-case word reused across sessions (e.g. \`authorship\`, \`meeting-notes\`): a letter, then letters, digits, _ or -, at most ${MENTION_LIMITS.source} characters. Each source's set is its own; a second source's leaves the first's standing. Recorded as source:api:<source>, apart from an importer's or the extraction's rows whatever the word`),
       mentions: z.array(z.object({
         name: z.string().max(4 * MENTION_LIMITS.name).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate")
-          // The extraction worker's cleanName strips these from a model's names; a caller's are refused (review pass 7).
-          .refine((v) => !/[\u0001-\u001f\u007f]/.test(v), "may not hold a control character (a tab, a line break or another below U+0020, or DEL)")
+          // The control characters the extraction worker's cleanName strips from a model's names (entities.ts), refused in a
+          // caller's (review pass 7): every one below U+0020 but tab, line feed and carriage return, which it keeps and 016's
+          // normal form folds to a space, and DEL. The same set, so a caller may echo any name the worker wrote (review pass 8).
+          .refine((v) => !/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v), "may not hold a control character other than tab, line feed or carriage return (U+0001 to U+001F, or DEL), as the extraction worker strips them")
           .refine((v) => { const n = mentionNameLength(v); return n >= 1 && n <= MENTION_LIMITS.name; }, `is 1 to ${MENTION_LIMITS.name} characters once its spaces are trimmed`)
           .describe(`The entity's name as the thought gives it, 1 to ${MENTION_LIMITS.name} characters`),
         type: z.enum(MENTION_TYPES).describe("The entity's type: person; organization for a company, team or institution; project; tool for software or a product; topic for a subject or an event; place for a city, office or region"),

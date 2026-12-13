@@ -1163,7 +1163,7 @@ export class SqlStore implements ThoughtStore {
   async recordThoughtMentions(opts: { id: string; source: string; mentions: StatedMention[]; actor?: Actor }): Promise<RecordMentionsResult> {
     // One statement at a time per server, the rest waiting here with no connection (MentionsGate, review pass 7).
     if (!(await this.mentionsGate.acquire(MENTIONS_GATE_WAIT_MS))) {
-      return { ok: false, error: "BUSY", id: opts.id, message: "another statement of mentions on this server held the brain's supersession lock past the wait; nothing was written, try again" };
+      return { ok: false, error: "BUSY", id: opts.id, message: "another statement of mentions on this server held the gate past the wait; nothing was written, try again" };
     }
     try {
       let rows: { r?: unknown }[];
