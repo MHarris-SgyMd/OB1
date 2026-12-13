@@ -1983,7 +1983,7 @@ export class SqlStore implements ThoughtStore {
   }
 
   async listSettledParts(opts: PartsQuery): Promise<PartPage> {
-    // Migration 162, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
+    // Migration 163, through the one read the CLI's --parts makes (part-listing.ts): its six arguments and its
     // columns by name, and a cursor whose time Postgres cannot read refused as the caller's.
     return listParts(this.sql, opts);
   }
