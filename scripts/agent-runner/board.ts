@@ -30,7 +30,7 @@ export const STATES_QUERY = `query($team: String!, $name: String!) {
 }`;
 /** An issue's uuid, current labels and assignee, from its identifier (Linear's `issue(id:)` takes the identifier too). */
 export const ISSUE_QUERY = `query($id: String!) { issue(id: $id) { id labelIds assignee { id } } }`;
-/** One move: set the state, and the labels when they change. `labelIds` replaces the issue's whole set. */
+/** One move: set the state, the labels when they change, and on a move to In Progress the assignee to no one (SMD-5173). `labelIds` replaces the issue's whole set. */
 export const ISSUE_UPDATE = `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`;
 /** One comment on the issue, by its uuid: the runner's computed hand-back text (decision 12). */
 export const COMMENT_CREATE = `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`;
