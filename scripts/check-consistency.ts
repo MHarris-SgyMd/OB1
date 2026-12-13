@@ -12253,6 +12253,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   "scripts/check-consistency.ts": {
     "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
+    "scripts/agent-runner/gate-check.ts": reads("its row for the gate's reading of imports opens each scripts/check-*.ts of the checkout and what it imports, the checker among them, and bundles them (SMD-5063); repo-consistency runs it, a job no path skips"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names the checker; it opens no file"),
