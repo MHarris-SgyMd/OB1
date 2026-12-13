@@ -26325,15 +26325,22 @@ if (want("26")) {
         // the read stops at its cap exactly; a read that fails (here its fetch, as a statement bound would)
         // fails Tier 3 alone, the report written with tiers 1 and 2; and the patterns' whole-text read ends a batch at
         // 16 MB.
-        const { run: lintRun } = await import("./lint-sweep.ts");
+        const { run: runLint } = await import("./lint-sweep.ts");
         const { resolveEmbedConfig } = await import("../server-portable/embed.ts");
         const { heldByPatterns } = await import("./sensitivity.ts");
         const one = new SQL({ url: URL_!, max: 1 });
         try {
           const lines: string[] = [];
           // Every line of every in-process run, never cleared: a run that fails whole says why only there (SMD-4509).
+          // Each run is marked here with its report's name as it is called, so a failure is named by its run even
+          // when the run failed before printing a line of its own (review pass 3).
           const said: string[] = [];
           const writer = { out: (l: string) => { lines.push(l); said.push(l); }, err: (l: string) => { lines.push(l); said.push(l); } };
+          const RUN_MARK = "[in-process run] ";
+          const lintRun: typeof runLint = (o) => {
+            said.push(`${RUN_MARK}${o.report.split("/").pop()}`);
+            return runLint(o);
+          };
           const cfg = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_API_KEY: "zq3-test-key", OB1_EGRESS_ALLOW: "marker:zq3-private" } as unknown as Parameters<typeof resolveEmbedConfig>[0]);
           const o3 = { cfg, model: "stub", sampleSize: 10, maxCalls: 5, days: 365, includePersonal: false };
           const capCode = await lintRun({ sql: one, tier: "3", report: join(scratch, "t3cap.md"), tier3: { ...o3, readMax: 7 }, writer });
@@ -26369,15 +26376,15 @@ if (want("26")) {
           const retryDropped = (prompts[flakyFrom] ?? "").includes("zq3 late twenty") && !(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty");
           // The cap: a read of the whole window counts W rows; capped at W it was not cut, at W - 1 it was.
           const none = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_API_KEY: "zq3-test-key", OB1_EGRESS_ALLOW: "marker:zq3-none" } as unknown as Parameters<typeof resolveEmbedConfig>[0]);
-          const readOf = async (readMax?: number) => {
+          const readOf = async (report: string, readMax?: number) => {
             lines.length = 0;
-            await lintRun({ sql: one, tier: "3", report: join(scratch, "t3w.md"), tier3: { ...o3, cfg: none, ...(readMax ? { readMax } : {}) }, writer });
+            await lintRun({ sql: one, tier: "3", report: join(scratch, report), tier3: { ...o3, cfg: none, ...(readMax ? { readMax } : {}) }, writer });
             return lines.find((l) => l.startsWith("[tier 3] skipped")) ?? "";
           };
-          const whole = await readOf();
+          const whole = await readOf("t3w-whole.md");
           const window = Number(/of (\d+) read/.exec(whole)?.[1] ?? 0);
-          const atWindow = await readOf(window);
-          const belowWindow = await readOf(window - 1);
+          const atWindow = await readOf("t3w-at.md", window);
+          const belowWindow = await readOf("t3w-under.md", window - 1);
           const { readTier3Answer } = await import("./lint-sweep.ts");
           const b5 = Array.from({ length: 5 }, (_, i) => ({ id: `0000000${i + 1}-0000-0000-0000-000000000000`, created: "2026-11-01", content: "x", metadata: null }));
           const good = JSON.stringify({ contradictions: [{ refs: ["t1", "t2"], issue: "zq3 a" }] });
@@ -26461,7 +26468,7 @@ if (want("26")) {
           await lintRun({ sql: one, tier: "3", report: join(scratch, "t3pk.md"), tier3: { ...o3, cfg: none, readMax: 20 }, writer });
           const capAtFetchEnd = lines.some((l) => /of 20 read .*\(the read stopped at 20\)/.test(l));
           const peekLine = lines.find((l) => l.startsWith("[tier 3]")) ?? "no tier 3 line";
-          let span = Number(/of (\d+) read/.exec(await readOf())?.[1] ?? 0);
+          let span = Number(/of (\d+) read/.exec(await readOf("t3w-span.md"))?.[1] ?? 0);
           if (span % 2 === 1) {
             await sql`DELETE FROM thoughts WHERE content = 'zq3 thought 30 on the release train'`;
             span -= 1;
@@ -26487,9 +26494,9 @@ if (want("26")) {
           // The run's own [tier 3] lines (a report path in between can be long), and its "tiers 1 and 2" line.
           const tier3Said = (joined: string) => joined.split(" / ").filter((l) => /^\[tier 3\]|tiers 1 and 2/.test(l)).join(" / ") || "no [tier 3] line";
           const stopOf = (text: string) => text.split("\n").find((l) => l.startsWith("*Stopped")) ?? "no stop";
-          // A run that failed whole (`lint-sweep FAILED`, no report), named by the report its start line gave.
+          // A run that failed whole (`lint-sweep FAILED`, no report), named by its run's mark.
           const failedWhole = said.flatMap((l, i) => (l.startsWith("lint-sweep FAILED")
-            ? [`${/\/([^/]+)$/.exec(said.slice(0, i).filter((p) => p.startsWith("[lint-sweep] database")).pop() ?? "")?.[1] ?? "a run"}: ${l.slice(0, 300)}`] : [])).join(" / ") || "none";
+            ? [`${said.slice(0, i).filter((p) => p.startsWith(RUN_MARK)).pop()?.slice(RUN_MARK.length) ?? "a run"}: ${l.slice(0, 300)}`] : [])).join(" / ") || "none";
           const codePoints = (t: string) => [...t].map((c) => c.codePointAt(0)!.toString(16)).join(" ");
           const withheld = "(withheld: the model's words read as a secret)";
           assert(capCode === 0 && /\[tier 3\] skipped: 1 thought\(s\) left to send of 7 read in the last 365 days \(the read stopped at 7\)/.test(capLine)
