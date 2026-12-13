@@ -100,7 +100,7 @@ import { refsOf, transitiveDemotion } from "../evals/transitive-freshness.ts";
 import { evidenceIn, ownWords, PASS_SETTLED_PREFIX } from "../server-portable/consolidate.ts";
 import { subjectKeyValid, unscopedKey } from "../server-portable/subject.ts";
 import { subjectRepoValid } from "../server-portable/subject-repo.ts";
-import { MENTION_LIMITS, MENTION_ROLES, MENTION_TYPES } from "../server-portable/mentions.ts";
+import { MENTION_ROLES, MENTION_TYPES } from "../server-portable/mentions.ts";
 import { ENTITY_TYPES, NUMERIC_NAME_RE, RELATIONS } from "../server-portable/entities.ts";
 import { ENTITY_VOCABULARY, entityTypeGate, IDENTIFIER_SHAPES, normalizeEntityName, TRIM_RE } from "../server-portable/entity-gate.ts";
 import { linearAdapter, SAMPLE_ISSUE } from "./ingest-linear.ts";
@@ -26258,9 +26258,8 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     // The lists the operation's schema reads (SMD-3339 PR 2; server-portable/mentions.ts): its types are 016's and the
     // extractor's, its roles the column's CHECK, in order. test-rest-sql [35] holds the schema itself to 162, case by case.
     const roleCheck = (await db.query<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_entities_mention_role_check'`)).rows[0]?.d ?? "";
-    assert(JSON.stringify(MENTION_TYPES) === JSON.stringify(ENTITY_TYPES) && JSON.stringify([...roleCheck.matchAll(/'([a-z]+)'/g)].map((m) => m[1])) === JSON.stringify(MENTION_ROLES)
-        && MENTION_LIMITS.mentions === 200 && MENTION_LIMITS.name === 200 && MENTION_LIMITS.source === 63,
-      `mentions.ts's types are entities.ts's, its roles the column's CHECK's in order, its bounds the ones 162's comments state (test-rest-sql [35] holds them to 162 itself) (${JSON.stringify(MENTION_TYPES)} | ${roleCheck})`);
+    assert(JSON.stringify(MENTION_TYPES) === JSON.stringify(ENTITY_TYPES) && JSON.stringify([...roleCheck.matchAll(/'([a-z]+)'/g)].map((m) => m[1])) === JSON.stringify(MENTION_ROLES),
+      `mentions.ts's types are entities.ts's, its roles the column's CHECK's in order (its bounds are held to 162 in test-rest-sql [35]) (${JSON.stringify(MENTION_TYPES)} | ${roleCheck})`);
 
     // A re-apply is a no-op: one action CHECK, one writer of each name, t3's rows and the log's length as they were.
     const state = async () => JSON.stringify([(await db.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'thought_audit'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ 'capture'`)).rows,

@@ -1901,7 +1901,7 @@ export type StatedMention = { name: string; type: string; confidence?: number | 
  * names the entity gate refused or retyped; `prunedEntities` the entities left with no mention and removed;
  * `requeued` 1 when a withdrawal sent the thought's extraction back to the pool; `event` the audit event's id, null
  * when nothing moved. Refused: BAD_SOURCE and BAD_MENTIONS (in 162's words; `index` the mention, from 0, where one is
- * named), NOT_FOUND, BUSY (a lock wait ran out, or, mapped in the store, a deadlock ended the statement; nothing written).
+ * named), NOT_FOUND, BUSY (a lock wait ran out; or, from the store, a deadlock ended the statement or the one-at-a-time gate's wait ran out; nothing written).
  */
 export type RecordMentionsResult =
   | {
@@ -3423,7 +3423,8 @@ export interface ThoughtStore {
    * A caller's statement of a thought's entity mentions from one source (162's record_thought_mentions, SMD-3339 PR 2):
    * the whole set, recorded under source:api:<source>, the same set twice writing nothing; one audit event, action
    * mentions, under the actor when the set moved. The function checks the source and each mention in its own words and
-   * bounds every lock wait (BUSY). A database before 162 has no such function, and the call throws.
+   * bounds every lock wait (BUSY). The SQL store runs one statement at a time, a waiter answering BUSY past its gate's second, and
+   * maps a deadlock to BUSY. A database before 162 has no such function, and the call throws.
    */
   recordThoughtMentions(opts: { id: string; source: string; mentions: StatedMention[]; actor?: Actor }): Promise<RecordMentionsResult>;
 

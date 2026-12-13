@@ -16,8 +16,6 @@
 export const MENTION_LIMITS = { mentions: 200, name: 200, source: 63 } as const;
 export const MENTION_TYPES = ["person", "organization", "project", "tool", "topic", "place"] as const;
 export const MENTION_ROLES = ["author", "recipient", "cc", "participant"] as const;
-export type MentionType = (typeof MENTION_TYPES)[number];
-export type MentionRole = (typeof MENTION_ROLES)[number];
 
 /** 162's source rule, `^[a-z][a-z0-9_-]{0,62}$`. */
 export const MENTION_SOURCE_RE = /^[a-z][a-z0-9_-]{0,62}$/;
@@ -26,16 +24,11 @@ export const MENTION_SOURCE_RE = /^[a-z][a-z0-9_-]{0,62}$/;
  * Postgres's btrim(x) with no characters given: spaces alone, not tabs or
  * line breaks, as 162 trims a name, a type and a role before it checks them.
  */
-export function trimSpaces(s: string): string {
+function trimSpaces(s: string): string {
   return s.replace(/^ +| +$/g, "");
 }
 
 /** A name's length as 162 counts it, length(btrim(name)): characters, not UTF-16 units. */
 export function mentionNameLength(name: string): number {
   return [...trimSpaces(name)].length;
-}
-
-/** The key the caller's statement is recorded under (162). */
-export function mentionKey(source: string): string {
-  return `source:api:${source}`;
 }
