@@ -26451,7 +26451,8 @@ if (want("26")) {
             setModelCallHook(before);
           }
           const slotText = read(join(scratch, "t3slot.md"));
-          const slotDropped = waited && prompts.length - slotFrom === 1 && !(prompts[slotFrom] ?? "").includes("typed, long enough");
+          const slotCalls = prompts.length - slotFrom;
+          const slotDropped = waited && slotCalls === 1 && !(prompts[slotFrom] ?? "").includes("typed, long enough");
           // The cap's peek: a cap at a full fetch's last row with rows left is cut; a window that fills one fetch exactly,
           // capped at its size, is not.
           lines.length = 0;
@@ -26478,9 +26479,11 @@ if (want("26")) {
           const unsized = statements;
           statements = 0;
           await heldByPatterns(counting, [{ id: ids[0], sent: "", bytes: 17 * 1024 * 1024 }], ["restricted"]);
-          // One row a case (SMD-4509): these were one row, whose message printed a dozen of its forty-odd terms, and it
+          // One row a case (SMD-4509): these were one row, whose message printed a dozen of its 58 terms, and it
           // failed under load with every printed value as expected.
-          const tier3Lines = (text: string) => (text.split("## Tier 3")[1] ?? "").split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(0, 120)).join(" | ");
+          const tier3Lines = (text: string) => (text.split("## Tier 3")[1] ?? "").split("\n").filter((l) => l.startsWith("- ") && !l.startsWith("- batch ")).map((l) => l.slice(0, 300)).join(" | ");
+          // The run's own [tier 3] lines (a report path in between can be long), and its "tiers 1 and 2" line.
+          const tier3Said = (joined: string) => joined.split(" / ").filter((l) => /^\[tier 3\]|tiers 1 and 2/.test(l)).join(" / ") || "no [tier 3] line";
           const stopOf = (text: string) => text.split("\n").find((l) => l.startsWith("*Stopped")) ?? "no stop";
           const withheld = "(withheld: the model's words read as a secret)";
           assert(capCode === 0 && /\[tier 3\] skipped: 1 thought\(s\) left to send of 7 read in the last 365 days \(the read stopped at 7\)/.test(capLine)
@@ -26489,18 +26492,18 @@ if (want("26")) {
           assert(failCode === 1 && /## Tier 1 — thoughts/.test(failText) && /## Tier 2 — the entity graph/.test(failText) && /\*Stopped: its sample's read: 22012 division by zero\.\*/.test(failText)
                  && /newest first, until the read failed\): \*\*20\*\*/.test(failText) && !/findings below|### Contradictions/.test(failText)
                  && /\[tier 3\] failed: its sample's read: 22012 division by zero \(20 read,/.test(failLines) && /The report was written with tiers 1 and 2\./.test(failLines),
-            `…in process: a read that fails on the server fails Tier 3 alone under its savepoint, the rows it read counted, tiers 1 and 2 reported, exit 1 (exit ${failCode}; ${stopOf(failText)}; ${tier3Lines(failText)}; ${failLines.slice(-300)})`);
+            `…in process: a read that fails on the server fails Tier 3 alone under its savepoint, the rows it read counted, tiers 1 and 2 reported, exit 1 (exit ${failCode}; ${stopOf(failText)}; tiers 1 and 2 in the report ${/## Tier 1 — thoughts/.test(failText)}, ${/## Tier 2 — the entity graph/.test(failText)}, findings in it ${/findings below|### Contradictions/.test(failText)}; ${tier3Lines(failText)}; ${tier3Said(failLines)})`);
           assert(recheckCode === 1 && /\*Stopped: batch 1 of 1, read again before its call: 22012 division by zero/.test(recheckText) && /when read again just before their call: \*\*0\*\*/.test(recheckText)
                  && /until the sample filled or the window ended\): /.test(recheckText),
             `…in process: so does a batch's second read, before its call (exit ${recheckCode}; ${stopOf(recheckText)}; ${tier3Lines(recheckText)})`);
           assert(flakyCode === 0 && flakyCalls === 2 && retryDropped && /\[tier 3\] a transient failure .*503.*retrying/.test(flakyLines) && /10 sent in 1 call\(s\): 2 finding\(s\)/.test(flakyLines),
-            `…in process: a 503 is retried, the retry reading its batch again, so a thought deleted while the 503 was out is not in it (exit ${flakyCode}; ${flakyCalls} call(s); the deleted thought in the first ${(prompts[flakyFrom] ?? "").includes("zq3 late twenty")}, in the retry ${(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty")}; ${flakyLines.slice(0, 500)})`);
+            `…in process: a 503 is retried, the retry reading its batch again, so a thought deleted while the 503 was out is not in it (exit ${flakyCode}; ${flakyCalls} call(s); the deleted thought in the first ${(prompts[flakyFrom] ?? "").includes("zq3 late twenty")}, in the retry ${(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty")}; ${tier3Said(flakyLines)})`);
           assert(downCode === 1 && downCalls === 2 && /\*Stopped: batch 1 of 1's call: 127\.0\.0\.1:\d+ answered 503/.test(downText),
             `…in process (review pass 8): a 503 every time stops once the pauses run out, one retry for one pause, exit 1 (exit ${downCode}; ${downCalls} call(s); ${stopOf(downText)})`);
           assert(oddCode === 1 && /127\.0\.0\.1:\d+: the request failed/.test(oddText) && !/zq3 provider words|zq3 bad code/.test(oddText),
             `…in process (review pass 8): a failure off the allowlist is said in this code's words, never the error's (exit ${oddCode}; ${stopOf(oddText)}; the error's words printed: ${/zq3 provider words|zq3 bad code/.test(oddText)})`);
           assert(slotDropped && /when read again just before their call: \*\*1\*\*/.test(slotText) && purposes.length > 0 && purposes.every((p) => p === "lint"),
-            `…in process (review pass 5): a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; the call's purpose "lint" (waited ${waited}; ${prompts.length - slotFrom} call(s); the deleted thought sent ${(prompts[slotFrom] ?? "").includes("typed, long enough")}; purposes ${purposes.join(", ") || "none"}; ${tier3Lines(slotText)})`);
+            `…in process (review pass 5): a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; the call's purpose "lint" (waited ${waited}; ${slotCalls} call(s); the deleted thought sent ${(prompts[slotFrom] ?? "").includes("typed, long enough")}; purposes ${purposes.join(", ") || "none"}; ${tier3Lines(slotText)})`);
           assert(cappedCode === 0 && /The read stopped at its cap with the sample not full/.test(cappedText) && /Read \(dated, the last 365 days, 20 characters or more, newest first, until the sample filled or the window ended\): \*\*15\*\*/.test(cappedText) && /\*\*13\*\* in \*\*1\*\* call/.test(cappedText),
             `…in process: a capped read that still sends says so (exit ${cappedCode}; ${tier3Lines(cappedText)})`);
           assert(window > 10 && !/stopped at/.test(atWindow) && new RegExp(`of ${window - 1} read .*\\(the read stopped at ${window - 1}\\)`).test(belowWindow),
@@ -26515,7 +26518,7 @@ if (want("26")) {
                  && nonRefs?.issue === "see /t3, t1.5, T2, t01 and ?d=t2" && nonRefs.ids.length === 1
                  && lateKey === withheld && splitKey === withheld && actionKey?.issue === withheld && actionKey.action === "" && rawKey === withheld
                  && personalWords === "budget says $1200, the plan $900",
-            `…the reader takes one JSON document (a fence or reasoning before </think> taken off) and nothing else; words safe as written are not withheld for the ids beside them; a key withheld wherever it starts, in the action alone (review pass 8), or where the report's cleaning would join it to a word; personal words printed (${shapesRead.join(", ")}; ${accountWords}; ${nonRefs?.issue}, ${nonRefs?.ids.length} id(s); ${lateKey}; ${splitKey}; ${actionKey?.issue}, action "${actionKey?.action}"; ${rawKey}; ${personalWords})`);
+            `…the reader takes one JSON document (a fence or reasoning before </think> taken off) and nothing else; words safe as written are not withheld for the ids beside them; a key withheld wherever it starts, in the action alone (review pass 8), or where the report's cleaning would join it to a word; personal words printed (${shapesRead.join(", ")}; a cut document ${readTier3Answer(`${good.slice(0, 30)}`, b5) === null ? "none" : "read"}; ${readTier3Answer(JSON.stringify({ contradictions: [{ refs: ["t1"], issue: "a } in it" }] }), b5)?.findings[0]?.issue ?? "none"}; ${accountWords}; ${nonRefs?.issue}, ${nonRefs?.ids.length} id(s); ${lateKey}; ${splitKey}; ${actionKey?.issue}, action "${actionKey?.action}"; ${rawKey}; ${personalWords})`);
           assert(sanitizePreview(`a${supplement}b`) === "ab" && sensitivityText(`a${supplement}b`) === "ab" && sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`) === "ab" && hosts === "11111111100000",
             `…variation selectors taken off a preview and the patterns' text, and the private hosts told from the public (${JSON.stringify(sanitizePreview(`a${supplement}b`))}, ${JSON.stringify(sensitivityText(`a${supplement}b`))}, ${JSON.stringify(sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`))}; hosts ${hosts})`);
         } finally {
