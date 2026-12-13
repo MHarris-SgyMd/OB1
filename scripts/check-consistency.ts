@@ -780,16 +780,21 @@
  *      (scripts/agent-runner/gate.ts) names a change to one at the top of a
  *      run's draft PR: a `scripts/check-*.ts` by its name, any other by its
  *      CI_CHECK_MODULES list. The list holds each file Bun's bundler reads
- *      from those entries, and each tracked file this run has loaded by the
- *      time this check runs, the last called (a file loaded by a name the
- *      code builds is in no import the bundler follows), but one under a
- *      path the gate refuses; and it holds no other, none twice. Not held:
- *      a file a check reads or runs without loading it as a module (a shell
- *      script, a config it parses), a module loaded only on a path this run
- *      did not take, and what any other CI step runs from the branch (the
- *      suites, the typecheck's own config)
+ *      from those entries, each tracked file this run has loaded by the
+ *      time this check runs (a file loaded by a name the code builds is in
+ *      no import the bundler follows), and the one file a check runs from
+ *      its text, told of here by hand; but none under a path the gate
+ *      refuses; and it holds no other, none twice. The run fails where a
+ *      module loads after this check has read the engine's list. Not held:
+ *      another file a check comes to run without loading it (by node:vm, or
+ *      a spawn), until it is told of here; a file a check only reads (an
+ *      allow-list, a config it parses); a file check-landing.ts or
+ *      commitlint's config loads by a name it builds, this run's list being
+ *      this file's alone; a module loaded only on a path this run did not
+ *      take; and what any other CI step runs from the branch (the suites,
+ *      the release rehearsal's scripts, the typecheck's own config)
  *
- * Run: bun scripts/check-consistency.ts  (a Bun script — TypeScript, type-checked in CI
+ * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
  * and check 44 TOML with Bun.TOML)
  * Exits non-zero on any violation.
@@ -818,7 +823,7 @@ import type { ContribDir } from "./contributions.ts";
 import { CI_CHECK_FILE, CI_CHECK_MODULES } from "./agent-runner/gate.ts";
 import { refusedPart } from "./agent-runner/guard.ts";
 
-const ROOT =join(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** One finding: where in the tree, and what. */
 type Violation = { where: string; msg: string };
@@ -15908,16 +15913,17 @@ await checkRunnerImage();
 // checks by their file names alone, and this file takes rules from modules
 // beside it: scripts/fragments.ts holds the whole of a change record's, so a
 // run could loosen it there and its PR would say nothing. The gate now lists
-// each file a check loads, written out, since the gate reads nothing of a
-// branch but its names. So the list is held here to what the checks load, and
-// a module one starts importing fails until the gate names it.
+// each file a check loads, written out: it runs from the runner's install and
+// neither runs nor bundles a branch's files. So the list is held here to what
+// the checks load, a file loaded by a path the code builds among them, and a
+// module one starts importing fails until the gate names it.
 const GATE_TS = "scripts/agent-runner/gate.ts";
 const CHECK_64 = "(check 64, SMD-5063)";
 const CI_CHECK_ENTRY = /^scripts\/check-[^/]*\.ts$/;
 const COMMITLINT_CONFIG = "scripts/commitlint.config.ts";
 /** The checks CI runs from a branch's own copy, of the files git tracks: each `scripts/check-*.ts`, and commitlint's config, which no name marks and CI runs whether this file imports it or not. */
 function ciCheckEntries(tracked: readonly string[]): string[] {
-  return [...new Set([...tracked.filter((p) => CI_CHECK_ENTRY.test(p)), COMMITLINT_CONFIG])].sort();
+  return [...tracked.filter((p) => CI_CHECK_ENTRY.test(p)), COMMITLINT_CONFIG].sort();
 }
 /** How an entry is loaded, and a file that no import the bundler follows brings in. */
 const RUN_AS_A_CHECK = "CI runs as a check";
@@ -15931,7 +15937,7 @@ function gateListProblems(loaded: ReadonlyMap<string, string>, list: readonly st
   const problems: string[] = [];
   for (const [file, how] of [...loaded].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (byName(file) || refused(file) !== null || list.includes(file)) continue;
-    problems.push(`does not name ${file}, which ${how}: CI runs a branch's own copy of it inside a check, so an agent run that changed it could pass by its own change, and its draft PR would not say so — add it to CI_CHECK_MODULES ${CHECK_64}`);
+    problems.push(`does not name ${file}, which ${how}: CI runs a branch's own copy of it inside a check, so an agent run that changed it could pass by its own change, and its draft PR would not say so — add it to CI_CHECK_MODULES, a person's edit, since an agent run may change nothing under scripts/agent-runner/ ${CHECK_64}`);
   }
   list.forEach((file, at) => {
     const kept = refused(file);
@@ -15944,29 +15950,30 @@ function gateListProblems(loaded: ReadonlyMap<string, string>, list: readonly st
 }
 /**
  * Each file the checks load, with how: an entry, which CI runs as a check; a file the bundler's graph gives, by the
- * first file, in name order, that imports it; and a tracked file among those the run has loaded that neither gives.
- * A path the run loaded that git does not track is no file of a branch: a package, or a scratch copy outside the root.
+ * first file, in name order, that imports it; a tracked file among those the run has loaded that neither gives; and
+ * a file told of as run by other means, with its how, where none of those gives it. A path the run loaded that git
+ * does not track is no file of a branch: a package, or a scratch copy outside the root.
  */
-function checksLoad(entries: readonly string[], graph: ImageGraph, ran: readonly string[], tracked: ReadonlySet<string>): Map<string, string> {
+function checksLoad(entries: readonly string[], graph: ImageGraph, ran: readonly string[], tracked: ReadonlySet<string>, runUnloaded: readonly (readonly [file: string, how: string])[]): Map<string, string> {
   const loaded = new Map<string, string>(entries.map((e) => [e, RUN_AS_A_CHECK]));
   for (const file of [...graph.keys()].sort()) for (const i of graph.get(file) ?? []) if (i.path !== null && !loaded.has(i.path)) loaded.set(i.path, `${file} imports`);
   for (const file of [...ran].sort()) if (tracked.has(file) && !loaded.has(file)) loaded.set(file, LOADED_AS_IT_RUNS);
+  for (const [file, how] of runUnloaded) if (!loaded.has(file)) loaded.set(file, how);
   return loaded;
 }
-/** The last check a text calls at its top level: a line holding `checkName();` alone, awaited or not. */
-function lastCheckCalled(text: string): string | undefined {
-  return [...text.matchAll(/^(?:await )?(check[A-Z]\w*)\(\);$/gm)].map((m) => m[1]).pop();
-}
+/** How many modules the engine held when check 64 read its list: the line above the report fails where it holds more by then. */
+let loadedAtCheck64 = -1;
 async function checkGateList() {
   // What the checks load, on a made-up graph: an entry, an import, an import of that, a package left external; and
-  // what a run loaded: a file the graph gives already, one it does not, one git does not track, one outside the root.
-  const made = JSON.stringify([...checksLoad(["c-1", "c-2"], new Map([["c-1", [{ said: "./b", path: "b" }, { said: "pkg", path: null }]], ["b", [{ said: "./a", path: "a" }]], ["a", [{ said: "./b", path: "b" }]], ["c-2", [{ said: "./a", path: "a" }]]]), ["m", "b", "untracked", "../out"], new Set(["c-1", "c-2", "a", "b", "m"]))]);
-  const want = JSON.stringify([["c-1", RUN_AS_A_CHECK], ["c-2", RUN_AS_A_CHECK], ["b", "a imports"], ["a", "b imports"], ["m", LOADED_AS_IT_RUNS]]);
-  if (made !== want) fail(SELF, `check 64 no longer reads what the checks load as written — each entry, each file an import resolves to by its first importer in name order, and each tracked file the run loaded besides (read ${made}) (SMD-5063)`);
-  const lasts = [lastCheckCalled("checkA();\nawait checkB();\n  checkIndented();\nconst x = checkNot();\n"), lastCheckCalled("await checkB();\ncheckA();\n// checkComment();\n"), lastCheckCalled("const x = 1;\n")];
-  if (JSON.stringify(lasts) !== JSON.stringify(["checkB", "checkA", null])) fail(SELF, `check 64 no longer reads the last check a text calls: a line holding the call alone, awaited or not (read ${JSON.stringify(lasts)}) (SMD-5063)`);
-  const named = JSON.stringify(ciCheckEntries(["scripts/check-b.ts", "scripts/x.ts", "scripts/sub/check-c.ts", "scripts/check-d.tsx", "x/scripts/check-e.ts", "scripts/check-a.ts", COMMITLINT_CONFIG]));
-  if (named !== JSON.stringify(["scripts/check-a.ts", "scripts/check-b.ts", COMMITLINT_CONFIG])) fail(SELF, `check 64 no longer reads the checks CI runs as written: each scripts/check-*.ts, in that folder alone, and commitlint's config, once (read ${named}) (SMD-5063)`);
+  // what a run loaded: a file the graph gives already, one it does not, one git does not track, one outside the root;
+  // and two files told of as run by other means, one the graph gives already.
+  const made = JSON.stringify([...checksLoad(["c-1", "c-2"], new Map([["c-1", [{ said: "./b", path: "b" }, { said: "pkg", path: null }]], ["b", [{ said: "./a", path: "a" }]], ["a", [{ said: "./b", path: "b" }]], ["c-2", [{ said: "./a", path: "a" }]]]), ["m", "b", "untracked", "../out"], new Set(["c-1", "c-2", "a", "b", "m", "v"]), [["v", "a runs from its text"], ["b", "a runs from its text"]])]);
+  const want = JSON.stringify([["c-1", RUN_AS_A_CHECK], ["c-2", RUN_AS_A_CHECK], ["b", "a imports"], ["a", "b imports"], ["m", LOADED_AS_IT_RUNS], ["v", "a runs from its text"]]);
+  if (made !== want) fail(SELF, `check 64 no longer reads what the checks load as written — each entry, each file an import resolves to by its first importer in name order, each tracked file the run loaded besides, and each file told of as run by other means that none of those gives (read ${made}) (SMD-5063)`);
+  // The entries: a check in the folder itself, by any name there (the gate's own pattern takes fewer, and a check it
+  // does not take is then a problem above), and commitlint's config.
+  const named = JSON.stringify(ciCheckEntries(["scripts/check-b.ts", "scripts/x.ts", "scripts/sub/check-c.ts", "scripts/check-d.tsx", "x/scripts/check-e.ts", "scripts/check-a.ts", "scripts/check-f/g.ts", "scripts/check-n_1.ts"]));
+  if (named !== JSON.stringify(["scripts/check-a.ts", "scripts/check-b.ts", "scripts/check-n_1.ts", COMMITLINT_CONFIG])) fail(SELF, `check 64 no longer reads the checks CI runs as written: each scripts/check-*.ts, in that folder alone and by any name there, and commitlint's config (read ${named}) (SMD-5063)`);
   // The rule, on made-up lists: a check is named `c-…`, and `r/` is refused.
   const L = (files: Record<string, string>) => new Map(Object.entries(files));
   const cases: [why: string, loaded: Map<string, string>, list: string[], says: string[]][] = [
@@ -15999,10 +16006,15 @@ async function checkGateList() {
     try { ran.push(relative(real, realpathSync(key)).split(sep).join("/")); } catch { /* a scratch copy a check wrote, loaded and removed */ }
   }
   if (!ran.includes(GATE_TS)) { fail(SELF, `check 64 reads the files this run has loaded from the engine's own list (require.cache), and the list lacks ${GATE_TS}, which this file imports — the reading is broken, not the gate's list whole (SMD-5063)`); return; }
-  for (const said of gateListProblems(checksLoad(entries, graph, ran, new Set(tracked)), CI_CHECK_MODULES, (p) => CI_CHECK_FILE.test(p), refusedPart)) fail(GATE_TS, said);
-  // It reads what the run has loaded, so it runs last: a check called after it could load a file it never saw.
-  const last = lastCheckCalled(readFileSync(join(ROOT, SELF), "utf8"));
-  if (last !== "checkGateList") fail(SELF, `check 64 reads the files a run has loaded, so it is the last check called, and ${last}() is called after it: move that call above \`await checkGateList();\` (SMD-5063)`);
+  // What a check runs by other means than a load, which neither reading can see: told of here, by hand. The
+  // sensitivity generator runs the extension's reader from its text in a context of its own (node:vm), and code run
+  // so is inside this process all the same. Nothing finds another such file: one is named once it is written here.
+  const known = new Set(tracked);
+  const runUnloaded: [string, string][] = [[(await import("./gen-sensitivity-patterns.ts")).SENSITIVITY_READER_FILE, "scripts/gen-sensitivity-patterns.ts runs from its text, in a context of its own, as no load the engine lists"]];
+  for (const [file] of runUnloaded) if (!known.has(file)) fail(SELF, `check 64 tells of ${file} as a file a check runs without loading it, and git tracks no such file: name the file that is run so, or take the entry out of runUnloaded (SMD-5063)`);
+  for (const said of gateListProblems(checksLoad(entries, graph, ran, known, runUnloaded), CI_CHECK_MODULES, (p) => CI_CHECK_FILE.test(p), refusedPart)) fail(GATE_TS, said);
+  // It reads what the run has loaded, so nothing may load after it: the line above the report counts the engine's list again.
+  loadedAtCheck64 = Object.keys(require.cache).length;
 }
 await checkGateList();
 
@@ -16012,6 +16024,10 @@ await checkGateList();
 // every contributor copies.
 console.log(`Checked ${dirs.length} contributions across ${CATEGORIES.length} categories.`);
 
+// The last thing before the report: whatever ran after check 64 read the engine's list of modules, that list is as it
+// was. A count never taken is a check 64 that stopped on a problem of its own, told above, or one that was not run.
+if (loadedAtCheck64 < 0 && violations.length === 0) fail(SELF, `check 64 did not run to its end, and told of no problem: it reads the files a run has loaded, as the last check called (\`await checkGateList();\`) (SMD-5063)`);
+if (loadedAtCheck64 >= 0 && Object.keys(require.cache).length !== loadedAtCheck64) fail(SELF, `check 64 read the files this run had loaded (${loadedAtCheck64} modules), and ${Object.keys(require.cache).length - loadedAtCheck64} more loaded after it, which it did not see: move what loads them above \`await checkGateList();\`, the last check to run (SMD-5063)`);
 if (violations.length === 0) {
   console.log("PASS — no consistency violations.\n");
   process.exit(0);

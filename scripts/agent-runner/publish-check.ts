@@ -226,7 +226,7 @@ export async function selfCheck(): Promise<number> {
     ok(b.includes("**Ticket:** SMD-1234"), "names the ticket");
     ok(b.includes("`abc1234`") && b.includes("agent/smd-1234-fix-the-thing"), "names the base and branch");
     ok(b.includes("**Gate:** passed"), "names the gate result");
-    ok(b.includes("scripts/check-consistency.ts") && b.includes("CI runs the branch's own copy"), "names CI-relevant files");
+    ok(b.includes("scripts/check-consistency.ts") && b.includes("CI's checks run or load the branch's own copy of these, so the checks on this PR ran with them as changed."), "names CI-relevant files, and says a check runs or loads them");
     ok(b.includes("worker: 42 turns, $1.84"), "lists the sessions");
     ok(!b.includes("was not reviewed"), "a review that finished draws no line about the review");
     const unreviewed = buildPrBody(body({ sessions: [SESSIONS[0], { role: "review", turns: 1, costUsd: 0, ended: "api-error" }] }), clean);

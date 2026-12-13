@@ -305,11 +305,12 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   ];
   if (input.gate.ciCheckFiles.length > 0) {
     // Bounded so the facts block can never dominate the body (the backstop drops only model sections): CI-check files
-    // are a small, fixed set, but a cap keeps that true if the match set ever grows.
+    // are few (the gate's pattern and its written list, gate.ts), but a cap keeps that true if the set ever grows.
+    // The line says why these are named and other changed files are not: a check runs one, or loads it (SMD-5063).
     const files = input.gate.ciCheckFiles.slice(0, 50);
     const more = input.gate.ciCheckFiles.length - files.length;
     facts.push(
-      `**CI-relevant files changed:** ${files.map((f) => `\`${f}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""} — CI runs the branch's own copy of these.`,
+      `**CI-relevant files changed:** ${files.map((f) => `\`${f}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""} — CI's checks run or load the branch's own copy of these, so the checks on this PR ran with them as changed.`,
     );
   }
   facts.push(

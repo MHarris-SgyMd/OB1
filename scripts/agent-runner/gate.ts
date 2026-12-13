@@ -76,17 +76,19 @@ export type GateResult = { pass: boolean; checks: Check[]; ciCheckFiles: string[
 export const CI_CHECK_FILE = /^scripts\/check-[A-Za-z0-9-]+\.ts$/;
 /**
  * The other files CI runs within a check, from the branch's own copy (SMD-5063): commitlint's config, and each file a
- * `scripts/check-*.ts` or that config loads, by an import or as it runs. A rule the checker imports is the checker's:
- * `scripts/fragments.ts` holds the whole of a change record's, so a branch that loosened it there would pass by its
- * own copy with no check file changed. Any file a check loads runs inside it and can change what it says, so each is
- * named, a rule's home or not. The list is written out, since the gate reads nothing of the branch but its names;
- * `scripts/check-consistency.ts` check 64 holds it to what the checks load, so a file one starts loading fails there
- * until it is named here. A file under a refused path is not listed: the gate fails any change to one.
+ * `scripts/check-*.ts` or that config loads, by an import or as it runs, or runs from its text. A rule the checker
+ * imports is the checker's: `scripts/fragments.ts` holds the whole of a change record's, so a branch that loosened it
+ * there would pass by its own copy with no check file changed. Any file a check loads runs inside it and can change
+ * what it says, so each is named, a rule's home or not. The list is written out: the gate runs from the runner's
+ * install, and neither runs nor bundles a branch's files to find what a check loads. `scripts/check-consistency.ts`
+ * check 64 holds it to what the checks load, so a file one starts loading fails there until it is named here. A file
+ * under a refused path is not listed: the gate fails any change to one.
  */
 export const CI_CHECK_MODULES: readonly string[] = [
   "db/config.mjs",
   "db/sensitivity.ts",
   "db/version.mjs",
+  "integrations/chrome-capture-extension/lib/sensitivity.js",
   "recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs",
   "scripts/changes-index.ts",
   "scripts/ci-step-times.ts",
