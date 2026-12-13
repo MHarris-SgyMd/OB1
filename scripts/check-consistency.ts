@@ -774,6 +774,15 @@
  *      held, among others: a file the code reads at run time by a path it
  *      builds, an import whose specifier is computed, a macro import, what
  *      any RUN but the step does, and the emitters pipelines.json names
+ *  64. a migration numbered after 163 calls aclexplode on no line outside a
+ *      `--` comment (SMD-4742): a change of a function's argument list
+ *      carries the old form's grants through 163's ob1_capture_function_acl
+ *      and ob1_replay_function_acl, not a CASE ladder and DO block pasted
+ *      from 148, whose ladder lost the grants unsaid on a mistyped
+ *      signature. The files through 163 are hashed and stay as written. Not
+ *      held: a plugin's migrations, a call after a `--` inside a string on
+ *      its line, and a replay written with no aclexplode. A call inside a
+ *      block comment is reported, as code would be
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -15882,6 +15891,56 @@ async function checkRunnerImage() {
   if (held.unheld.length) fail(SELF, `check 63 passes the tree and does not name a file with the line it rests on taken away: ${held.unheld.join("; ")} — the reading is broken, not the tree clean (SMD-5062)`);
 }
 await checkRunnerImage();
+
+// ── 64: a migration after 163 replays no function's grants by hand (SMD-4742) ──
+//
+// A migration that changes a function's argument list drops the old form and
+// creates the new one, which starts with the default grants. 18 files from
+// 020 to 148 kept an operator's grants with a CASE ladder over the old
+// signatures and a DO block running aclexplode over what it captured, each
+// pasted from the last; a signature mistyped in a ladder lost the grants with
+// no error. Migration 163's ob1_capture_function_acl raises on that, and
+// ob1_replay_function_acl is the DO block. So a migration numbered after 163
+// calls aclexplode on no line outside a comment: it calls the helpers. The
+// files through 163 are hashed and stay as written; 163 is the helpers' own.
+const ACL_HELPERS_AT = 163;
+/** Each migration numbered after `after` (ACL_HELPERS_AT unless a self-check asks) that calls aclexplode outside a `--` comment, with the first line that does. */
+function handAclProblems(files: { name: string; text: string }[], after = ACL_HELPERS_AT): [string, number][] {
+  const out: [string, number][] = [];
+  for (const { name, text } of files) {
+    const num = /^(\d+)_/.exec(name);
+    if (!num || Number(num[1]) <= after) continue;
+    const at = text.split("\n").findIndex((l) => /\baclexplode\s*\(/i.test(l.replace(/--.*$/, "")));
+    if (at >= 0) out.push([name, at + 1]);
+  }
+  return out;
+}
+function checkHandAcl() {
+  const REPLAY = "  FOR v_item IN SELECT grantee, privilege_type, is_grantable FROM aclexplode(v_acl::aclitem[]) LOOP\n";
+  // [why, name, text, the line reported, or none]
+  const probes: [string, string, string, number[]][] = [
+    ["148's replay, after the helpers' file", "164_x.sql", `DO $acl$\nBEGIN\n${REPLAY}END\n$acl$;\n`, [3]],
+    ["the revoke loop's aclexplode over proacl", "164_x.sql", "SELECT DISTINCT a.grantee FROM pg_proc p, aclexplode(p.proacl) AS a;\n", [1]],
+    ["another case and a space before the parenthesis", "164_x.sql", "SELECT * FROM ACLEXPLODE (x);\n", [1]],
+    ["the word in a comment only", "164_x.sql", "-- 148 ran aclexplode(v_acl::aclitem[]) by hand\nSELECT 1;\n", []],
+    ["the word after code on a line, in its comment", "164_x.sql", "SELECT 1; -- not aclexplode(v_acl)\n", []],
+    ["the helpers called", "164_x.sql", "SELECT ob1_replay_function_acl('f(int)'::regprocedure, current_setting('ob1.acl_f', true));\n", []],
+    ["the replay in the helpers' own file", "163_x.sql", REPLAY, []],
+    ["the replay well after the helpers' file", "300_x.sql", REPLAY, [1]],
+  ];
+  const wrong = probes.filter(([, name, text, lines]) => JSON.stringify(handAclProblems([{ name, text }]).map(([, l]) => l)) !== JSON.stringify(lines)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 64 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4742)`);
+  // Every file is read, not just the first that calls it.
+  const both = handAclProblems([{ name: "164_a.sql", text: REPLAY }, { name: "165_b.sql", text: REPLAY }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["164_a.sql", "165_b.sql"])) fail(SELF, `check 64 no longer reports each of two files that call aclexplode (reported ${JSON.stringify(both)}) (SMD-4742)`);
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
+  // 148, the last hand-written replay, read through the check's own reader from 147 on: were it not found, the reading is broken, not the tree clean.
+  if (!handAclProblems(files, 147).some(([name]) => name.startsWith("148_"))) fail(SELF, "check 64 does not find aclexplode in migration 148, the last hand-written replay — the reading is broken, not the tree clean (SMD-4742)");
+  for (const [name, line] of handAclProblems(files)) {
+    fail(`db/migrations/${name}:${line}`, `calls aclexplode: a migration after ${ACL_HELPERS_AT} carries a function's grants across a change of its signature through ob1_capture_function_acl and ob1_replay_function_acl, not a ladder and replay of its own (db/README.md §4; check 64, SMD-4742)`);
+  }
+}
+checkHandAcl();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

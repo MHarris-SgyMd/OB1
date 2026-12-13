@@ -636,6 +636,9 @@ const FUNCTIONS = [
   "ob1_listen_order_least_seconds()",
   "ob1_listen_stream_orders_guard()",
   "order_listen_streams_end(text, text, jsonb)",
+  // 163 (SMD-4742): the migrator's helpers that carry a function's grants across a change of its signature.
+  "ob1_capture_function_acl(text, text[])",
+  "ob1_replay_function_acl(regprocedure, text)",
 ];
 
 /**
