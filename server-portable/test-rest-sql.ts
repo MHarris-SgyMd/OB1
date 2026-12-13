@@ -28,6 +28,7 @@ import { z } from "zod";
 import { META_SCALAR_KEYS, ok } from "./core/refusal.ts";
 import { listCursor, parseRelationsCursor, relationsCursor, threadCursor } from "./core/list-cursor.ts";
 import * as say from "./render.ts";
+import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { REFUSAL_STATUS } from "./rest/app.ts";
 import { TOOL_NAMES } from "./tools.ts";
 import { INFER_PROMPT, INFER_PROMPT_VERSION } from "./priority-infer.ts";
@@ -5171,6 +5172,49 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
     const byKey = await rest("POST", `/v1/thoughts/${keyed}/mentions`, { source: "test35", mentions: [{ name: "Lisbon", type: "place" }] });
     assert(byKey.status === 200 && byKey.body.id === keyedId && byKey.body.byClientKey === keyed && byKey.body.added === 1 && (await rowsOf(keyedId)).length === 1,
       `by client_key: the thought it names, and the key, answered (${byKey.status} ${JSON.stringify(byKey.body).slice(0, 160)})`);
+
+    // The schema holds 162's rules: every source and mention it admits, 162 takes, but a name that normalises to
+    // nothing, which 016's normalize_entity_name alone decides and the core refuses by its place (REFUSED_MENTION). So
+    // BAD_SOURCE and every other BAD_MENTIONS stay unreachable from either door. Where the schema is stricter (a type or
+    // role in capitals or with spaces, which 162 trims and lowercases) it is named here. 162 asked directly, as the
+    // core's store asks it.
+    const spec = SPECS.record_thought_mentions.inputSchema;
+    const tm = await thought("[35] mentions: the operation's schema against 162");
+    const rtm = async (source: string, m: unknown) =>
+      (await sql`SELECT record_thought_mentions(${tm}::uuid, ${source}::text, (${JSON.stringify(m)}::text)::jsonb, NULL) AS r`)[0].r as Record<string, unknown>;
+    const sources = ["a", "gmail", "gmail-header", "a_1", "t".repeat(63), "t".repeat(64), "Gmail", "1a", "-a", "a b", "a:b", "", " a", "a ", "é"];
+    const mentionCases: unknown[] = [
+      { name: "Ada", type: "person" }, { name: " Ada ", type: "person" }, { name: "\tAda", type: "person" }, { name: "x".repeat(200), type: "topic" },
+      { name: ` ${"x".repeat(200)} `, type: "topic" }, { name: "x".repeat(201), type: "topic" }, { name: "\u{1F600}".repeat(200), type: "topic" }, { name: "\u{1F600}".repeat(201), type: "topic" },
+      { name: "", type: "topic" }, { name: "   ", type: "topic" }, { name: "--", type: "topic" }, { name: "...", type: "topic" }, { name: "\t", type: "topic" }, { name: "a-", type: "topic" },
+      ...MENTION_TYPES.map((t) => ({ name: "Ada", type: t })), { name: "Ada", type: "Person" }, { name: "Ada", type: " person" }, { name: "Ada", type: "animal" }, { name: "Ada" }, { name: "Ada", type: null },
+      ...MENTION_ROLES.map((r) => ({ name: "Ada", type: "person", role: r })), { name: "Ada", type: "person", role: null }, { name: "Ada", type: "person", role: "Author" },
+      { name: "Ada", type: "person", role: "boss" }, { name: "Ada", type: "person", role: 1 },
+      ...[0, 1, 0.5, 0.333, null, 1.01, -0.01, "0.5", true].map((c) => ({ name: "Ada", type: "person", confidence: c })),
+      { name: "Ada", type: "person", aliases: [] }, { name: "Ada", type: "person", mention_role: "author" }, "Ada", null, [], { name: 7, type: "person" },
+    ];
+    const outcome = (r: Record<string, unknown>) => r.ok === true ? "taken" : r.error === "BAD_MENTIONS" && /has a name that normalises to nothing$/.test(String(r.message)) ? "normalises" : String(r.error);
+    const diverged: string[] = [], stricter: string[] = [], normalised: string[] = [];
+    for (const s of sources) {
+      const o = outcome(await rtm(s, []));
+      const admitted = spec.source.safeParse(s).success;
+      if (admitted && o !== "taken") diverged.push(`source ${JSON.stringify(s)}: ${o}`);
+      if (!admitted && o === "taken") stricter.push(`source ${JSON.stringify(s)}`);
+    }
+    for (const m of mentionCases) {
+      const o = outcome(await rtm("mirror", [m]));
+      const admitted = spec.mentions.safeParse([m]).success;
+      if (admitted && o === "normalises") normalised.push(JSON.stringify(m));
+      else if (admitted && o !== "taken") diverged.push(`${JSON.stringify(m).slice(0, 60)}: ${o}`);
+      if (!admitted && o === "taken") stricter.push(JSON.stringify(m).slice(0, 60));
+    }
+    const tooManyMirror = Array.from({ length: 201 }, (_, i) => ({ name: `mirror ${i}`, type: "topic" }));
+    const tooManyOutcome = outcome(await rtm("mirror", tooManyMirror));
+    await rtm("mirror", []);
+    assert(diverged.length === 0 && JSON.stringify(stricter) === JSON.stringify([`{"name":"Ada","type":"Person"}`, `{"name":"Ada","type":" person"}`, `{"name":"Ada","type":"person","role":"Author"}`])
+        && JSON.stringify(normalised) === JSON.stringify([`{"name":"--","type":"topic"}`, `{"name":"...","type":"topic"}`, `{"name":"\\t","type":"topic"}`])
+        && !spec.mentions.safeParse(tooManyMirror).success && spec.mentions.safeParse(tooManyMirror.slice(1)).success && tooManyOutcome === "BAD_MENTIONS",
+      `every source and mention the operation's schema admits 162 takes, but a name that normalises to nothing; the schema is stricter on a type or role in capitals or with spaces alone; 201 mentions refused by both (${diverged.join(" | ") || "none diverged"}; stricter ${stricter.join(" | ")}; normalised ${normalised.join(" | ")})`);
 
     // A brain before 162 (the function renamed aside for the call): a fault naming the migration.
     let no162: Reply;
