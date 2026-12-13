@@ -69,13 +69,14 @@ export function scrubPaths(text: string, paths: HostPath[]): string {
 
 /**
  * Any run's temp directory (live-run.ts `shortTmp`, `/private/tmp/obr-<8 hex>`), as given or through `/tmp`'s link,
- * and not the end of a longer path (`/var/tmp/obr-…` is no run's); also as some JSON encoders escape it (`\/`) and as Claude Code names a
- * directory after it (`-private-tmp-obr-<hex>`), the spellings hostPathList gives this run's (review pass 3).
+ * whatever comes before it (an escape's letter, a glued flag, a host: review pass 5), but not `/var/tmp/obr-…`, which
+ * is no run's; also as some JSON encoders escape it (`\/`) and as Claude Code names a directory after it
+ * (`-private-tmp-obr-<hex>`), the spellings hostPathList gives this run's (review pass 3).
  */
 const RUN_TMPS = [
-  /(?<![\w.-])(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
-  /(?<![\w.-])(?:\\\/private)?\\\/tmp\\\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
-  /(?<![A-Za-z0-9])-(?:private-)?tmp-obr-[0-9a-f]{8}(?![0-9A-Za-z])/g,
+  /(?<!\/var)(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
+  /(?<!\\\/var)(?:\\\/private)?\\\/tmp\\\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
+  /(?<!-var)-(?:private-)?tmp-obr-[0-9a-f]{8}(?![0-9A-Za-z])/g,
 ];
 
 /**
@@ -96,7 +97,8 @@ export function hostPathsIn(text: string, paths: HostPath[]): string[] {
   const found: string[] = [];
   let rest = text;
   for (const [p, w] of longestFirst(paths)) {
-    if (!rest.toLowerCase().includes(p.toLowerCase())) continue;
+    // The gate's patterns all match in the path's own case (pathPattern), so a plain search rules a path out first.
+    if (!rest.includes(p)) continue;
     const taken = rest.replace(pathPattern(p, true), "\n");
     if (taken === rest) continue;
     if (!found.includes(w)) found.push(w);

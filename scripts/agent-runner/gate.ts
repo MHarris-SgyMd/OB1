@@ -421,6 +421,9 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   return { checks, ciCheckFiles };
 }
 
+/** One commit as a push publishes it: its hash, its added lines and the lines naming its files, and its whole object. */
+export type CommitText = { hash: string; added: string[]; object: string };
+
 /**
  * What a push publishes of each commit, read once for the secret and host-path checks: its added lines and the lines
  * naming its files (`diff --git` and `+++`), and its whole object; and what couldn't be read. Each commit's own lines,
@@ -430,8 +433,6 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
  * The object is as the commit holds it (rawMessage), header lines and all: a re-encoding log could turn a token into
  * other characters, and a header (a note line, a signature's armour) is pushed with the commit.
  */
-export type CommitText = { hash: string; added: string[]; object: string };
-
 export function readCommitTexts(input: GateInput, commits: CommitInfo[]): { texts: CommitText[]; unread: string[] } {
   const { deps } = input;
   const unread: string[] = [];
