@@ -26255,7 +26255,7 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     const roleCheck = (await db.query<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'thought_entities_mention_role_check'`)).rows[0]?.d ?? "";
     assert(JSON.stringify(MENTION_TYPES) === JSON.stringify(ENTITY_TYPES) && JSON.stringify([...roleCheck.matchAll(/'([a-z]+)'/g)].map((m) => m[1])) === JSON.stringify(MENTION_ROLES)
         && MENTION_LIMITS.mentions === 200 && MENTION_LIMITS.name === 200 && MENTION_LIMITS.source === 63,
-      `mentions.ts's types are entities.ts's, its roles the column's CHECK's in order, its bounds 162's (${JSON.stringify(MENTION_TYPES)} | ${roleCheck})`);
+      `mentions.ts's types are entities.ts's, its roles the column's CHECK's in order, its bounds the ones 162's comments state (test-rest-sql [35] holds them to 162 itself) (${JSON.stringify(MENTION_TYPES)} | ${roleCheck})`);
 
     // A re-apply is a no-op: one action CHECK, one writer of each name, t3's rows and the log's length as they were.
     const state = async () => JSON.stringify([(await db.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'thought_audit'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ 'capture'`)).rows,

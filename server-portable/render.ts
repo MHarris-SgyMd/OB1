@@ -2401,13 +2401,15 @@ export function renderRecordThoughtMentions(o: Outcome<MentionsRecorded, Mention
     const named = v.byClientKey ? `${v.id} (client_key ${v.byClientKey})` : v.id;
     const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
     const standing = `${n(v.mentions, "mention stands", "mentions stand")} under ${v.key}`;
-    const held = v.heldElsewhere ? ` ${n(v.heldElsewhere, "entity it names is", "entities it names are")} held by another source's mention, which stands.` : "";
+    const held = v.heldElsewhere ? ` ${n(v.heldElsewhere, "entity it names is held by another source's mention, which stands", "entities it names are held by other sources' mentions, which stand")}.` : "";
     const gate = v.refused || v.retyped
       ? ` The entity gate ${[v.refused ? `refused ${n(v.refused, "name", "names")} (not recorded)` : "", v.retyped ? `retyped ${n(v.retyped, "name", "names")}` : ""].filter(Boolean).join(" and ")}.`
       : "";
-    if (v.event === null) return `Unchanged: ${named} already holds that statement from ${v.source}; ${standing}. Nothing was written.${held}${gate}`;
+    // No event: nothing under the key moved — a repeat, or a first statement whose names all stand elsewhere, were
+    // refused by the gate, or were none (review pass 1: "already holds that statement" was false for those).
+    if (v.event === null) return `Unchanged: the call added, withdrew and re-stated no mention of ${named} under ${v.key}, where ${n(v.mentions, "mention stands", "mentions stand")}. Nothing was written.${held}${gate}`;
     const moved = [
-      v.added ? `${v.added} added${v.tookOver ? ` (${v.tookOver} taking over the extraction's mention)` : ""}` : "",
+      v.added ? `${v.added} added${v.tookOver ? ` (${v.tookOver} taking over the extraction's ${v.tookOver === 1 ? "mention" : "mentions"})` : ""}` : "",
       v.removed ? `${v.removed} withdrawn` : "",
       v.changed ? `${v.changed} re-stated with another role or confidence` : "",
     ].filter(Boolean).join(", ");
@@ -2418,7 +2420,7 @@ export function renderRecordThoughtMentions(o: Outcome<MentionsRecorded, Mention
   }, (r) => {
     switch (r.code) {
       case "REFUSED_MENTION":
-        return `Refused: mention ${r.index} (counting from 0) has a name of punctuation and spaces alone, which names no entity. Nothing was written: drop that mention, or give its name.`;
+        return `Refused: mention ${r.index} (counting from 0) has a name the brain's entity rule reduces to nothing (spaces, and the punctuation it ignores, such as -- or ...), which names no entity. Nothing was written: drop that mention, or give its name.`;
       case "THOUGHT_MENTIONS_BUSY":
         return `Not yet: another write held ${r.id}, or an entity the statement names, for more than a second, so nothing was written. Retry in a moment: the same statement records once.`;
       default: return mutationRefusalText(r);
@@ -2435,7 +2437,7 @@ export const recordMentionsHint = (msg: string): string =>
   /record_thought_mentions/.test(msg) && /does not exist|could not find/i.test(msg)
     ? " — migration 162 (db/migrations/162_thought_mentions.sql) is not applied"
     : /permission denied for (table|relation|sequence|function) /i.test(msg)
-    ? " — the function runs as the server's database role, which needs the capture and extraction groups' grants (the thought, its audit and the entity tables): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,extraction"
+    ? " — the function runs as the server's database role, which needs the capture and extraction groups' grants (the thought, its audit and the entity tables), and the worker group's for a withdrawal to send the thought back for re-extraction: cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,extraction,worker"
     : "";
 
 // ── review_supersession_proposal (SMD-3338) ──────────────────────────────────

@@ -1264,7 +1264,8 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   refuses is not recorded, one it retypes is recorded under its type. A source's row
   takes over the extraction's for an entity it names; another source's row on the
   entity stands (`heldElsewhere`). A mention withdrawn sends the thought back for
-  re-extraction, since the extraction may have named it too.
+  re-extraction (`requeued`), since the extraction may have named it too, and an
+  entity no thought mentions any longer is removed (`prunedEntities`).
 - **On the thought's log.** When the set moved, one `thought_audit` event, action
   `mentions`, records what was added, removed and re-stated under the caller's key;
   `thought_changes` lists it, and the thought's row is untouched. The answer counts
@@ -1273,17 +1274,20 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   and names the `event` (null when nothing moved) and the `caller`.
 - **Refusals.** The schema holds 162's rules, so a source, a set or a mention 162
   would refuse is `REFUSED_INPUT` (400) before the brain is asked, aliases included
-  (162 takes none). A name that normalises to nothing (punctuation and spaces alone) is
-  the database's to see: `REFUSED_MENTION` (400, with the mention's `index` from 0 and
+  (162 takes none). A name that normalises to nothing (spaces, and the punctuation
+  016's rule ignores, such as `--` or `...`) is the database's to see: `REFUSED_MENTION` (400, with the mention's `index` from 0 and
   `problem` `name_normalises_to_nothing`). No thought is `NOT_FOUND` (404). The call
   waits a second at most for each lock (the supersession lock, the thought's row, an
   entity it names); past that it writes nothing and answers `THOUGHT_MENTIONS_BUSY`
   (503, retryable). The thought is named by its id, or by the `client_key` it was
   captured with.
 - **The server's role.** The function runs as the server's database role, which needs
-  the capture and extraction groups' grants (`migrate.ts --grant <role> --groups
-  capture,extraction`); the compose stack's role holds them. On a brain before 162 the
-  call faults and names the migration.
+  the capture and extraction groups' grants, and the worker group's for a withdrawal's
+  re-queue (`migrate.ts --grant <role> --groups capture,extraction,worker`); the
+  compose stack's role holds them all. Without the worker group's, 162 sends nothing
+  back and answers `requeued` 0, and a mention only the extraction named, taken over and
+  then withdrawn, stays gone until the thought is extracted again. On a brain before
+  162 the call faults and names the migration.
 
 ## Deciding a supersession proposal (SMD-3338)
 

@@ -5058,7 +5058,7 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
   }
 }
 
-console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, migration 162): a write key states a thought's mentions over REST and over MCP, one reply; the rows are the extraction worker's for the same names and types (the same entities and confidences, under source:api:<source>), with a role where one is stated; the same statement again writes nothing; fewer withdraws the rest, [] clears, each one event under the caller; a read key and a capture key refused; the schema's rules refused 400 before the brain is asked, a name that normalises to nothing 400 by the brain's rule with its place; no thought 404; a thought whose row another write holds 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written; by client_key; a brain before 162 a fault naming it");
+console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, migration 162): a write key states a thought's mentions over REST and over MCP, one reply; the rows are the extraction worker's for the same names and types (the same entities and confidences, the gate's retype and refusal alike, under source:api:<source>), with a role where one is stated; the same statement again writes nothing; fewer withdraws the rest, [] clears, each one event under the caller; a source takes an extracted entity's row over, and a second is held elsewhere; a read key and a capture key refused; the schema's rules refused 400 before the brain is asked, a name that normalises to nothing 400 by the brain's rule with its place; no thought 404; a thought whose row another write holds 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written, through both doors; by client_key; a brain before 162 a fault naming it");
 {
   const thought = async (content: string, extra: Record<string, unknown> = {}) => String((await rest("POST", "/v1/thoughts", { content, ...extra })).body.id);
   type Row = { entity: string; type: string; nname: string; confidence: string; role: string | null; key: string; xmin: string };
@@ -5070,7 +5070,10 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
   const eventsOf = async (id: string) => (await sql`
     SELECT actor_name AS actor, diff FROM thought_audit WHERE thought_id = ${id}::uuid AND action = 'mentions' ORDER BY seq`) as { actor: string; diff: Record<string, unknown[] | string> }[];
   const facts = (rows: Row[]) => rows.map((r) => [r.entity, r.type, r.nname, r.confidence, r.role]);
-  const stated = [{ name: "Ada Lovelace", type: "person", confidence: 0.9 }, { name: "PostgreSQL", type: "tool" }, { name: "Lisbon", type: "place", confidence: 0.75 }];
+  // Two names the entity gate acts on (review pass 1): a ticket id stated as a person, retyped to a project, and a year,
+  // refused. Gated as the extraction is, the caller's rows match its for them too.
+  const stated = [{ name: "Ada Lovelace", type: "person", confidence: 0.9 }, { name: "PostgreSQL", type: "tool" }, { name: "Lisbon", type: "place", confidence: 0.75 },
+    { name: "SMD-3535", type: "person" }, { name: "2026", type: "topic" }];
   try {
     // The extraction worker's rows for the names, on a thought of their own: record_thought_entities under an extract:
     // key, as db/extract-entities.ts calls it.
@@ -5084,21 +5087,23 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
     const asMcp = { ...r1.body, id: m1.sc.id, event: m1.sc.eventId };
     const r1r = rendered((v) => say.renderRecordThoughtMentions(ok(v)), asMcp);
     const [ex, rr, mr] = await Promise.all([rowsOf(extracted), rowsOf(onRest), rowsOf(onMcp)]);
-    assert(r1.status === 200 && r1.body.added === 3 && r1.body.mentions === 3 && r1.body.removed === 0 && r1.body.changed === 0 && r1.body.newEntities === 0
+    assert(r1.status === 200 && r1.body.added === 4 && r1.body.mentions === 4 && r1.body.removed === 0 && r1.body.changed === 0 && r1.body.newEntities === 0
+        && r1.body.refused === 1 && r1.body.retyped === 1
         && r1.body.source === "test35" && r1.body.key === "source:api:test35" && r1.body.caller === "writer" && typeof r1.body.event === "string"
         && !m1.isError && r1r.content[0].text === m1.text && same(r1r.structuredContent, m1.sc) && /^Recorded test35's mentions of /.test(m1.text),
-      `a write key states a thought's mentions over REST and MCP: three added under source:api:test35, one reply through both doors (${r1.status} ${JSON.stringify(r1.body).slice(0, 200)} | ${m1.text.slice(0, 120)} | first difference: ${firstDiff(r1r.structuredContent, m1.sc)})`);
-    assert(ex.length === 3 && same(facts(rr), facts(ex)) && same(facts(mr), facts(ex)) && rr.every((r) => r.key === "source:api:test35" && r.role === null)
-        && ex.every((r) => r.key === "extract:test35@p1") && rr.find((r) => r.type === "tool")?.confidence === "0.50",
-      `the rows are the extraction worker's for the same names and types: the same entities, types, names and confidences (0.50 where none is given), no role, under the source's key (${JSON.stringify(facts(ex))} | ${JSON.stringify(facts(rr))} | ${JSON.stringify(facts(mr))})`);
+      `a write key states a thought's mentions over REST and MCP: four added under source:api:test35, the gate refusing one name and retyping one, one reply through both doors (${r1.status} ${JSON.stringify(r1.body).slice(0, 200)} | ${m1.text.slice(0, 120)} | first difference: ${firstDiff(r1r.structuredContent, m1.sc)})`);
+    assert(ex.length === 4 && same(facts(rr), facts(ex)) && same(facts(mr), facts(ex)) && rr.every((r) => r.key === "source:api:test35" && r.role === null)
+        && ex.every((r) => r.key === "extract:test35@p1") && rr.find((r) => r.type === "tool")?.confidence === "0.50"
+        && rr.some((r) => r.nname === "smd 3535" && r.type === "project") && !rr.some((r) => r.nname === "2026"),
+      `the rows are the extraction worker's for the same names and types: the same entities, types, names and confidences (0.50 where none is given), the ticket id retyped to a project and the year refused in both, no role, under the source's key (${JSON.stringify(facts(ex))} | ${JSON.stringify(facts(rr))} | ${JSON.stringify(facts(mr))})`);
 
     // The same statement again, over MCP: nothing written — no row touched, no event.
     const before = await rowsOf(onRest);
     const again = await mcp("record_thought_mentions", { id: onRest, source: "test35", mentions: [...stated].reverse() });
     const after = await rowsOf(onRest);
     const ev1 = await eventsOf(onRest);
-    assert(!again.isError && again.sc.added === 0 && again.sc.removed === 0 && again.sc.changed === 0 && again.sc.mentions === 3 && again.sc.eventId === null
-        && /^Unchanged: .* already holds that statement from test35; 3 mentions stand under source:api:test35\. Nothing was written\./.test(again.text)
+    assert(!again.isError && again.sc.added === 0 && again.sc.removed === 0 && again.sc.changed === 0 && again.sc.mentions === 4 && again.sc.eventId === null
+        && /^Unchanged: the call added, withdrew and re-stated no mention of .* under source:api:test35, where 4 mentions stand\. Nothing was written\./.test(again.text)
         && same(after, before) && ev1.length === 1 && ev1[0].actor === "writer",
       `the same statement again (in another order) writes nothing: no row touched, no second event; the first is the writer's (${again.text.slice(0, 160)} | ${JSON.stringify(after.map((r) => r.xmin))} vs ${JSON.stringify(before.map((r) => r.xmin))} | ${ev1.length} ${ev1[0]?.actor})`);
 
@@ -5106,15 +5111,30 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
     const roles = await rest("POST", `/v1/thoughts/${onRest}/mentions`, { source: "test35", mentions: [{ name: "ada lovelace", type: "person", confidence: 0.9, role: "author" }, { name: "PostgreSQL", type: "tool" }] });
     const roled = await rowsOf(onRest);
     const ev2 = await eventsOf(onRest);
-    assert(roles.status === 200 && roles.body.changed === 1 && roles.body.removed === 1 && roles.body.added === 0 && roles.body.mentions === 2
+    assert(roles.status === 200 && roles.body.changed === 1 && roles.body.removed === 2 && roles.body.added === 0 && roles.body.mentions === 2
         && roled.length === 2 && roled.find((r) => r.type === "person")?.role === "author" && roled.find((r) => r.type === "person")?.entity === ex.find((r) => r.type === "person")?.entity
-        && ev2.length === 2 && (ev2[1].diff.removed as unknown[]).length === 1 && (ev2[1].diff.changed as unknown[]).length === 1,
-      `a role stated is recorded on the same entity (the name in another case), a change; the place left out withdrawn; one event more (${roles.status} ${JSON.stringify(roles.body).slice(0, 160)} | ${JSON.stringify(roled.map((r) => [r.type, r.role]))} | ${ev2.length})`);
+        && ev2.length === 2 && (ev2[1].diff.removed as unknown[]).length === 2 && (ev2[1].diff.changed as unknown[]).length === 1,
+      `a role stated is recorded on the same entity (the name in another case), a change; the place and the project left out withdrawn; one event more (${roles.status} ${JSON.stringify(roles.body).slice(0, 160)} | ${JSON.stringify(roled.map((r) => [r.type, r.role]))} | ${ev2.length})`);
 
     // [] clears the source's mentions; the extraction's rows on its own thought stand.
     const cleared = await rest("POST", `/v1/thoughts/${onRest}/mentions`, { source: "test35", mentions: [] });
-    assert(cleared.status === 200 && cleared.body.removed === 2 && cleared.body.mentions === 0 && (await rowsOf(onRest)).length === 0 && (await rowsOf(extracted)).length === 3,
-      `[] clears the source's mentions, and the extraction's rows on another thought stand (${cleared.status} ${JSON.stringify(cleared.body).slice(0, 160)})`);
+    const ev3 = await eventsOf(onRest);
+    assert(cleared.status === 200 && cleared.body.removed === 2 && cleared.body.mentions === 0 && (await rowsOf(onRest)).length === 0 && (await rowsOf(extracted)).length === 4
+        && ev3.length === 3 && ev3.every((e) => e.actor === "writer"),
+      `[] clears the source's mentions, and the extraction's rows on another thought stand; each of the three events the writer's (${cleared.status} ${JSON.stringify(cleared.body).slice(0, 160)} | ${JSON.stringify(ev3.map((e) => e.actor))})`);
+
+    // A takeover and a row held elsewhere, on a thought the extraction read (review pass 1: every call above answered 0
+    // for both): a source naming an extracted entity takes the extraction's row over; a second source naming it finds
+    // the first's row standing, and moves nothing.
+    const taken = await thought("[35] mentions: Ada Lovelace again, as the extraction read it, then two sources");
+    await sql`SELECT record_thought_entities(${taken}::uuid, 'extract:test35@p1', (${JSON.stringify([stated[0]])}::text)::jsonb, '[]'::jsonb, NULL, NULL, NULL)`;
+    const takes = await rest("POST", `/v1/thoughts/${taken}/mentions`, { source: "test35b", mentions: [stated[0]] });
+    const elsewhere = await mcp("record_thought_mentions", { id: taken, source: "test35c", mentions: [stated[0]] });
+    const takenRows = await rowsOf(taken);
+    assert(takes.status === 200 && takes.body.added === 1 && takes.body.tookOver === 1 && takes.body.heldElsewhere === 0
+        && !elsewhere.isError && elsewhere.sc.added === 0 && elsewhere.sc.heldElsewhere === 1 && elsewhere.sc.tookOver === 0 && elsewhere.sc.eventId === null
+        && /1 entity it names is held by another source's mention, which stands\./.test(elsewhere.text) && takenRows.length === 1 && takenRows[0].key === "source:api:test35b",
+      `a source naming an extracted entity takes its row over (tookOver 1); a second source naming it is held elsewhere (heldElsewhere 1), nothing moved, said so (${JSON.stringify(takes.body).slice(0, 200)} | ${elsewhere.text.slice(0, 200)} | ${JSON.stringify(takenRows.map((r) => r.key))})`);
 
     // A read key and a capture key refused by their scope; no thought 404, and a name that is no uuid.
     const body = { source: "test35", mentions: stated };
@@ -5146,25 +5166,28 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
     const nothing = await rest("POST", `/v1/thoughts/${onMcp}/mentions`, { source: "test35", mentions: [{ name: "Ada", type: "person" }, { name: "--", type: "topic" }] });
     const nothingMcp = await mcp("record_thought_mentions", { id: onMcp, source: "test35", mentions: [{ name: "Ada", type: "person" }, { name: "--", type: "topic" }] });
     assert(nothing.status === 400 && nothing.body.code === "REFUSED_MENTION" && nothing.body.index === 1 && nothing.body.problem === "name_normalises_to_nothing"
-        && nothingMcp.isError && /^Refused: mention 1 \(counting from 0\) has a name of punctuation and spaces alone/.test(nothingMcp.text)
+        && nothingMcp.isError && /^Refused: mention 1 \(counting from 0\) has a name the brain's entity rule reduces to nothing/.test(nothingMcp.text)
         && same(facts(await rowsOf(onMcp)), facts(ex)),
       `a name that normalises to nothing refused 400 REFUSED_MENTION at its place, through both doors, nothing written (${nothing.status} ${JSON.stringify(nothing.body)} | ${nothingMcp.text.slice(0, 100)})`);
 
     // A thought whose row another write holds past 162's second: 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written.
     const holder = new SQL({ url: URL_, max: 1 });
     let busy: Answer | undefined;
+    let busyOverMcp: Reply | undefined;
     try {
       await holder.begin(async (tx) => {
         await tx`SELECT 1 FROM thoughts WHERE id = ${onMcp}::uuid FOR UPDATE`;
         busy = await rest("POST", `/v1/thoughts/${onMcp}/mentions`, { source: "test35", mentions: [] });
+        busyOverMcp = await mcp("record_thought_mentions", { id: onMcp, source: "test35", mentions: [] });
       });
     } finally {
       await holder.close();
     }
     const busyMcp = rendered((v) => say.renderRecordThoughtMentions(v), { ok: false, refusal: { code: busy?.body.code, retryable: busy?.body.retryable, id: onMcp } });
     assert(busy?.status === 503 && busy.body.code === "THOUGHT_MENTIONS_BUSY" && busy.body.retryable === true && same(facts(await rowsOf(onMcp)), facts(ex))
-        && /^Not yet: another write held /.test(busyMcp.content[0].text),
-      `a thought whose row another write holds: 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written, said as a retry (${busy?.status} ${JSON.stringify(busy?.body)})`);
+        && /^Not yet: another write held /.test(busyMcp.content[0].text)
+        && busyOverMcp?.isError === true && busyOverMcp.sc.code === "THOUGHT_MENTIONS_BUSY" && busyOverMcp.sc.retryable === true && busyOverMcp.text === busyMcp.content[0].text,
+      `a thought whose row another write holds: 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written, said as a retry, through both doors (${busy?.status} ${JSON.stringify(busy?.body)} | ${busyOverMcp?.text.slice(0, 100)})`);
 
     // By client_key: the thought it names, and the key, in the answer.
     const keyed = "11111111-2222-4333-8444-555555553339";
