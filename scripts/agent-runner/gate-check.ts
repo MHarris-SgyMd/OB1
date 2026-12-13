@@ -10,12 +10,12 @@
  *   bun scripts/agent-runner/gate-check.ts --self-check
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
-  CI_CHECK_MODULES, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
-  isCiCheckFile, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  CI_CHECK_EXTRA, CI_CHECK_FILE, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
+  ciCheckSet, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
@@ -587,6 +587,29 @@ export async function selfCheck(): Promise<number> {
       await ok(() => unparsed.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("an entry the gate couldn't parse") === true && capCheck(unparsed)?.pass === false, "a base listing that doesn't parse is a failed read, and the edit is then refused");
     });
 
+    await section("the gate's reading of imports, against Bun's bundler on this checkout's own checks (SMD-5063)", async () => {
+      // The gate reads a base's imports with the engine's scan and follows a path as written. The bundler is what
+      // resolves a check's imports when CI runs it. Every file the bundler gives for this checkout's checks must be
+      // one the gate's reading gives: a check that came to import a file in a form the reading does not follow (a
+      // require() call, a name without its ending) fails here, before a run meets a base that holds it.
+      const root = realpathSync(join(import.meta.dir, "..", ".."));
+      const isFile = (f: string): boolean => { try { return statSync(join(root, f)).isFile(); } catch { return false; } };
+      const entries = [...readdirSync(join(root, "scripts")).map((n) => `scripts/${n}`).filter((f) => CI_CHECK_FILE.test(f)), ...CI_CHECK_EXTRA].sort();
+      await ok(() => entries.length > CI_CHECK_EXTRA.length && entries.every(isFile), `each extra entry is a file of this checkout, and it holds a check (${entries.filter((e) => !isFile(e)).join(", ") || "all there"})`);
+      const read = importClosure(entries, isFile, (f) => { try { return readFileSync(join(root, f), "utf8"); } catch { return null; } });
+      const built = await Bun.build({ entrypoints: entries.filter(isFile).map((e) => join(root, e)), target: "bun", packages: "external", metafile: true, throw: false });
+      const bundled = new Set<string>();
+      for (const [file, { imports }] of Object.entries(built.metafile?.inputs ?? {})) {
+        for (const f of [file, ...imports.filter((i) => !i.external).map((i) => i.path)]) {
+          const from = relative(root, resolve(f)).split("\\").join("/");
+          if (isFile(from)) bundled.add(from);
+        }
+      }
+      const missed = [...bundled].filter((f) => !read.files.has(f)).sort();
+      await ok(() => built.success && bundled.size > entries.length && bundled.has("scripts/fragments.ts"), `the bundler reads this checkout's checks, and gives more files than the entries (${bundled.size} for ${entries.length}; ${built.logs.map((l) => l.message).join("; ") || "no log"})`);
+      await ok(() => read.unread.length === 0 && missed.length === 0, `every file the bundler gives is one the gate's reading gives (${read.files.size} read, ${bundled.size} bundled${missed.length ? `; not read: ${missed.join(", ")}: a check or a file it loads imports each in a form the gate does not follow, so write it as an import of the file's full relative name` : ""}${read.unread.length ? `; ${read.unread.join("; ")}` : ""})`);
+    });
+
     await section("fileCapProblem, the per-file cap's rule (SMD-4967)", async () => {
       const file = (size: number, mode = "100644") => ({ mode, size });
       await ok(() => fileCapProblem("x.ts", FILE_CAP, "100644", undefined) === null && fileCapProblem("x.ts", FILE_CAP + 1, "100644", file(FILE_CAP + 1)) === null, "a file at the cap, or over it at its base size, is within it");
@@ -645,29 +668,74 @@ export async function selfCheck(): Promise<number> {
       git(["commit", "-q", "-m", "[core] a checker (SMD-9)"], w8);
       git(["push", "-q", "origin", "agent/smd-9-ci"], w8);
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-ci" })); return r.ciCheckFiles.includes("scripts/check-example.ts"); }, "a changed CI-check file is named for the PR body");
-      // A file a check loads, changed alone (SMD-5063): named as the check itself is. A file beside it that no check
-      // loads is not, nor one whose name is a listed file's or a check's with more before or after it, or in another
-      // folder; that branch changes one listed file too, so a fixture that broke would not read as nothing named.
-      const ciBranch = (name: string, files: string[]): string[] => {
+      // The files the base's checks load (SMD-5063), read from the base's own blobs: a base that holds two checks,
+      // commitlint's config, the two files no import gives, and what those import, in each form the reader follows and
+      // each it does not.
+      const wb = join(fixture, "work-ci-base");
+      git(["clone", "-q", bare, wb], fixture);
+      git(["switch", "-q", "-c", "ci-base"], wb);
+      const baseFiles: Record<string, string> = {
+        "scripts/check-consistency.ts": 'import { fragmentProblems } from "./fragments.ts";\nimport type { T } from "./types-only.ts";\nconst probe = \'import "./in-a-string.ts";\';\n// import "./in-a-comment.ts";\nconst cfg = await import("../db/config.mjs");\nconst built = await import(String(probe));\nconst called = require("./required.cjs");\nexport const x = [fragmentProblems, cfg, built, called] as unknown as T;\n',
+        "scripts/check-landing.ts": 'import { FRAGMENT_NAME } from "./changes-index.ts";\nimport { n } from "./no-ending";\nimport { out } from "../../out-of-the-root.ts";\nimport rules from "./rules.json";\nexport const x = [FRAGMENT_NAME, n, out, rules];\n',
+        "scripts/commitlint.config.ts": 'import { readTag } from "./commit-grammar.ts";\nexport default { rules: { tag: readTag } };\n',
+        "scripts/fragments.ts": 'import { deep } from "./lib/deep.ts";\nexport const fragmentProblems = deep;\n',
+        "scripts/lib/deep.ts": 'import { fragmentProblems } from "../fragments.ts";\nexport const deep = () => fragmentProblems;\n',
+        "scripts/mechanism-yield.ts": 'import { readTag } from "./commit-grammar.ts";\nimport { helper } from "./yield-helper.ts";\nexport const y = [readTag, helper];\n',
+        "scripts/rules.json": '{ "import": "./in-a-json.ts" }\n',
+      };
+      const PLAIN = ["scripts/types-only.ts", "scripts/in-a-string.ts", "scripts/in-a-comment.ts", "scripts/in-a-json.ts", "scripts/required.cjs", "scripts/no-ending.ts", "scripts/changes-index.ts", "scripts/commit-grammar.ts", "scripts/yield-helper.ts", "db/config.mjs", "db/config.d.mts", ...CI_CHECK_EXTRA.filter((e) => e !== "scripts/commitlint.config.ts")];
+      for (const f of PLAIN) baseFiles[f] = "export const x = 1;\n";
+      for (const [f, text] of Object.entries(baseFiles)) {
+        mkdirSync(join(wb, f, ".."), { recursive: true });
+        writeFileSync(join(wb, f), text);
+      }
+      git(["add", "--", ...Object.keys(baseFiles)], wb);
+      git(["commit", "-q", "-m", "[core] a base with checks (SMD-1)"], wb);
+      const ciBase = git(["rev-parse", "HEAD"], wb).stdout.trim();
+      git(["push", "-q", "origin", "ci-base"], wb);
+      // A bot branch from that base: each file of `changed` written anew, each of `deleted` removed.
+      const ciBranch = (name: string, changed: string[], deleted: string[] = [], over: Partial<GateInput> = {}): GateResult => {
         const w = join(fixture, `work-${name}`);
-        git(["clone", "-q", bare, w], fixture);
+        git(["clone", "-q", "--branch", "ci-base", bare, w], fixture);
         git(["switch", "-q", "-c", `agent/smd-9-${name}`], w);
-        for (const f of files) {
+        for (const f of changed) {
           mkdirSync(join(w, f, ".."), { recursive: true });
-          writeFileSync(join(w, f), "export const x = 1;\n");
+          writeFileSync(join(w, f), "export const x = 2;\n");
         }
-        git(["add", "--", ...files], w);
+        if (changed.length) git(["add", "--", ...changed], w);
+        if (deleted.length) git(["rm", "-q", "--", ...deleted], w);
         git(["commit", "-q", "-m", `[core] ${name} (SMD-9)`], w);
         git(["push", "-q", "origin", `agent/smd-9-${name}`], w);
-        return gate(input({ branch: `agent/smd-9-${name}` })).ciCheckFiles;
+        return gate(input({ base: ciBase, branch: `agent/smd-9-${name}`, ...over }));
       };
+      const said = (r: GateResult) => `named ${JSON.stringify(r.ciCheckFiles)}${r.pass ? "" : `; failed ${r.checks.filter((c) => !c.pass).map((c) => c.name).join(", ")}`}`;
       const loaded = ciBranch("loaded", ["scripts/fragments.ts"]);
-      await ok(() => JSON.stringify(loaded) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the checker takes a change record's rule from, has it named for the PR body (named ${JSON.stringify(loaded)})`);
-      const beside = ciBranch("beside", ["scripts/mechanism-yield.ts", "scripts/fragments.tsx", "scripts/old/fragments.ts", "recipes/scripts/fragments.ts", "scripts/check-example.ts.md", "db/config.mjs.txt", "db/version.mjs"]);
-      await ok(() => JSON.stringify(beside) === JSON.stringify(["db/version.mjs"]), `a file under scripts/ that no check loads is not named, nor a listed file's name or a check's with more before or after it or in another folder: of seven files changed, the one listed is named alone (named ${JSON.stringify(beside)})`);
-      const each = ciBranch("each", [...CI_CHECK_MODULES, "scripts/check-landing.ts", "feature-2.txt"]);
-      await ok(() => JSON.stringify(each) === JSON.stringify([...CI_CHECK_MODULES, "scripts/check-landing.ts"].sort()), "each listed file and a check by its name are named, and a file beside them is not");
-      await ok(() => isCiCheckFile("scripts/check-consistency.ts") && isCiCheckFile("scripts/commitlint.config.ts") && isCiCheckFile("db/config.mjs") && !isCiCheckFile("scripts/Fragments.ts") && !isCiCheckFile("scripts/check_x.ts") && !isCiCheckFile("recipes/x/scripts/check-example.ts") && !isCiCheckFile("scripts/Check-consistency.ts") && !isCiCheckFile("scripts/agent-runner/gate.ts"), "isCiCheckFile takes a check's name, in scripts/ itself, and a listed file as written, each in that case alone; a file under a refused path is on no list (the gate fails its change)");
+      await ok(() => loaded.pass && JSON.stringify(loaded.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the base's checker imports, passes and has it named for the PR body (${said(loaded)})`);
+      // Each of these is no file of the set: what a script that is no check imports; a file imported for a type alone,
+      // named in a string, a comment or a JSON file's text, reached by a require() call, by a name without its ending
+      // or by a path out of the root; a declaration file beside a loaded one; a loaded file's name or a check's with
+      // more before or after it, or in another folder. One file of the set is changed with them, so a fixture that
+      // broke would not read as nothing named.
+      const NOT_NAMED = ["scripts/mechanism-yield.ts", "scripts/yield-helper.ts", "scripts/types-only.ts", "scripts/in-a-string.ts", "scripts/in-a-comment.ts", "scripts/in-a-json.ts", "scripts/required.cjs", "scripts/no-ending.ts", "db/config.d.mts", "scripts/fragments.tsx", "scripts/old/fragments.ts", "recipes/scripts/fragments.ts", "scripts/check-example.ts.md", "db/config.mjs.txt", "scripts/sub/check-example.ts", "recipes/x/scripts/check-example.ts", "scripts/check_x.ts"];
+      const beside = ciBranch("beside", [...NOT_NAMED, "db/config.mjs"]);
+      await ok(() => beside.pass && JSON.stringify(beside.ciCheckFiles) === JSON.stringify(["db/config.mjs"]), `of ${NOT_NAMED.length + 1} files changed, the one the base's checker imports is named alone: not what a script that is no check imports, a file a check names for a type, in a string, a comment or a JSON file, by require() or with no ending, nor a near name (${said(beside)})`);
+      const HELD = ["db/config.mjs", ...CI_CHECK_EXTRA.filter((e) => e !== "scripts/commitlint.config.ts"), "scripts/changes-index.ts", "scripts/check-consistency.ts", "scripts/check-landing.ts", "scripts/commit-grammar.ts", "scripts/commitlint.config.ts", "scripts/fragments.ts", "scripts/lib/deep.ts", "scripts/rules.json"];
+      const each = ciBranch("each", [...HELD, "scripts/check-a-new.ts", "feature-2.txt"]);
+      await ok(() => each.pass && JSON.stringify(each.ciCheckFiles) === JSON.stringify([...HELD, "scripts/check-a-new.ts"]), `each file the base's checks import, to any depth, by an import() of a literal and of a JSON file too, each check, commitlint's config and the two files no import gives are named, those the base holds first and in name order, then a check the branch adds, though its name sorts above them; a file beside them is not (${said(each)})`);
+      const gone = ciBranch("gone", ["scripts/check-a-new.ts"], ["scripts/fragments.ts"]);
+      await ok(() => JSON.stringify(gone.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts", "scripts/check-a-new.ts"]), `a file of the set the branch deletes is named, before a check it adds (${said(gone)})`);
+      const landingId = git(["-C", bare, "rev-parse", `${ciBase}:scripts/check-landing.ts`], fixture).stdout.trim();
+      const blind = ciBranch("blind", ["scripts/fragments.ts", "note.txt"], [], { deps: deps({ git: (args) => (args.includes("cat-file") && args.includes("blob") && args.includes(landingId) ? { code: 1, stdout: "", stderr: "gone" } : git(args, fixture)) }) });
+      await ok(() => !blind.pass && blind.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes("the base's scripts/check-landing.ts: its content couldn't be read")), "a base check whose content can't be read is a failed read: the gate names no set it could not read whole");
+      await ok(() => { let reads = 0; const none = ciCheckSet((args) => { reads++; return git(args, fixture); }, bare, new Map()); return none.files.size === 0 && none.unread.length === 0 && reads === 0; }, "a base with no check has an empty set, and reads no blob");
+      // The reader alone, on made-up files: an entry that is not there is no file of the set; a file whose text does
+      // not parse, or cannot be read, is told of and the rest still read; a file of another ending is in the set and
+      // read for no import.
+      const made: Record<string, string | null> = { "a/e.ts": 'import "./b.ts";\nexport * from "../c/d.mjs";\nimport "./style.css";\nimport "./torn.ts";\nimport "./locked.ts";\nimport "./missing.ts";\nimport "pkg.ts";\nimport "../../x.ts";\n', "a/b.ts": 'export const w = require.resolve("./r.ts");\n', "c/d.mjs": 'import "../a/e.ts";\nimport "./only-d.ts";\n', "c/only-d.ts": "", "a/style.css": '@import "./other.css";', "a/other.css": "", "a/torn.ts": "import { from 'x", "a/locked.ts": null, "a/r.ts": "", "a/pkg.ts": "", "x.ts": "" };
+      const closure = importClosure(["a/e.ts", "a/none.ts"], (f) => f in made, (f) => made[f]);
+      await ok(() => JSON.stringify([...closure.files].sort()) === JSON.stringify(["a/b.ts", "a/e.ts", "a/locked.ts", "a/r.ts", "a/style.css", "a/torn.ts", "c/d.mjs", "c/only-d.ts"]) && JSON.stringify(closure.unread.sort()) === JSON.stringify(["a/locked.ts: its content couldn't be read", "a/torn.ts: its imports couldn't be read"]), `importClosure follows an import, a re-export into an .mjs file and on from it, a require.resolve and a cycle; takes a file of another ending for no import; follows no import of a file that is not there, of a bare name a sibling has, or out of the root; drops an entry that is not there; and tells of a file it cannot read or parse (${JSON.stringify([...closure.files].sort())}; ${JSON.stringify(closure.unread)})`);
+      await ok(() => CI_CHECK_FILE.test("scripts/check-consistency.ts") && CI_CHECK_FILE.test("scripts/check-a_b.2.ts") && ["scripts/check_x.ts", "scripts/check-.ts", "scripts/check-a.tsx", "scripts/check-a.ts.md", "scripts/sub/check-a.ts", "scripts/check-a/b.ts", "recipes/x/scripts/check-a.ts", "scripts/Check-a.ts", "Scripts/check-a.ts"].every((p) => !CI_CHECK_FILE.test(p)), "CI_CHECK_FILE takes a check by any name in scripts/ itself, in that case, and no folder above or below it");
+      await ok(() => new Set(CI_CHECK_EXTRA).size === CI_CHECK_EXTRA.length && CI_CHECK_EXTRA.every((p) => !CI_CHECK_FILE.test(p)), "the extra entries name no file twice, and none the pattern names already");
 
       // A merge commit on the branch.
       const w9 = join(fixture, "work9");
