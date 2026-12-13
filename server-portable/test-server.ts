@@ -5804,9 +5804,10 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
       && (busy.structuredContent as { retryable?: unknown }).retryable === true && /^No thought with id /.test(gone.content[0].text),
     `a name that normalises to nothing by its place; a busy thought as a retry, retryable; no thought as an edit's (${nothing.content[0].text} | ${busy.content[0].text})`);
   assert(recordMentionsHint("function record_thought_mentions(uuid, text, jsonb, jsonb) does not exist") === " — migration 162 (db/migrations/162_thought_mentions.sql) is not applied"
-      && /needs the capture and extraction groups' grants .*, and the worker group's for a withdrawal to send the thought back for re-extraction: .* --groups capture,extraction,worker$/.test(recordMentionsHint("permission denied for table thought_entities"))
+      && /needs the capture and extraction groups' grants \(the thought, its audit and the entity tables\): .* --groups capture,extraction$/.test(recordMentionsHint("permission denied for table thought_entities"))
+      && /holds UPDATE on thought_work_claims without SELECT, which 162's guard does not ask for \(SMD-5196\): GRANT SELECT ON thought_work_claims TO <role>;$/.test(recordMentionsHint("permission denied for table thought_work_claims"))
       && recordMentionsHint("connection refused") === "",
-    `the hint for a brain before 162, for a role without the grants, and none for another fault`);
+    `the hint for a brain before 162, for a role without the grants, for one holding the claims' UPDATE without their SELECT (SMD-5196), and none for another fault`);
 
   // The core, against a store that answers what 162 would.
   const { createCore } = await import("./core/index.ts");

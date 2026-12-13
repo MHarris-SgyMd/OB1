@@ -1289,12 +1289,14 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   an extraction writing the same entities; SMD-5148). The thought is named by its id,
   or by the `client_key` it was captured with.
 - **The server's role.** The function runs as the server's database role, which needs
-  the capture and extraction groups' grants, and the worker group's for a withdrawal's
-  re-queue (`migrate.ts --grant <role> --groups capture,extraction,worker`); the
-  compose stack's role holds them all. Without the worker group's, 162 sends nothing
-  back and answers `requeued` 0, and a mention only the extraction named, taken over and
-  then withdrawn, stays gone until the thought is extracted again; preflight's
-  `thought mentions` row names each grant the role lacks. On a brain before 162 the
+  the capture and extraction groups' grants (`migrate.ts --grant <role> --groups
+  capture,extraction`); the compose stack's role holds them. Without the entity tables'
+  writes every call faults. Without `SELECT` on `priority_assertions` a prune deletes an
+  entity an open priority statement rests on. A withdrawal's re-queue acts only while
+  entity extraction is on, and then uses the claims' grants the capture path already
+  holds. A role holding `UPDATE` on `thought_work_claims` without `SELECT` faults every
+  withdrawal, since 162's guard asks for the one alone (SMD-5196). Preflight's
+  `thought mentions` row names each of these. On a brain before 162 the
   call faults: over MCP its words name the migration, and over REST the `FAILED`
   message names the function.
 

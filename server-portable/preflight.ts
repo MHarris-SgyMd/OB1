@@ -3817,37 +3817,37 @@ if (configFailed) {
 
         /**
          * Migration 162's statement of a thought's mentions (SMD-3339 PR 2): record_thought_mentions under 162's
-         * signature, which the record_thought_mentions operation calls, and the grants it runs with. It is SECURITY
-         * INVOKER, so the server's role writes the entity graph as the extraction group does (its tables from
-         * ROLE_GRANTS), and a withdrawal's re-queue needs the worker group's SELECT and UPDATE on thought_work_claims
-         * (its WHERE reads the claim's columns) and SELECT on ob1_config. 162's guard asks for the UPDATE and the
-         * config's SELECT alone: without either it sends nothing back and answers requeued 0, so a mention only the
-         * extraction named, taken over by a source and then withdrawn, stays gone until the thought is extracted again;
-         * with both and no SELECT on the claims, the re-queue runs and every withdrawal faults (review pass 3). Review
-         * pass 2: a role granted capture and server passed every row and faulted every call. Before 162 a skip; the
-         * function missing where the ledger records 162, a failure, and where the role cannot read the ledger, a warning.
+         * signature, which the record_thought_mentions operation calls, and what only this row can say of the grants
+         * it runs with. It is SECURITY INVOKER: the server's role writes the entity graph as the extraction group does
+         * (its three tables from ROLE_GRANTS; without them every call faults, review pass 2), and reads
+         * priority_assertions to spare an entity an open priority statement rests on when a call prunes it (141's rule;
+         * without it the entity is deleted and the statement left open, review pass 4). The capture path's grants it
+         * also writes with (the thoughts row lock, thought_audit, derivations) are the write privileges row's.
+         * The withdrawal's re-queue acts only while entity_extraction_key is set, and then 016's trigger already makes
+         * the claims' grants the capture path's (the write privileges row again), so this row names one case of it
+         * alone: the claims' UPDATE and ob1_config's SELECT held, 162's guard runs the re-queue, and without SELECT on
+         * the claim columns its WHERE reads every withdrawal faults, whatever the key (SMD-5196; read per column, as
+         * Postgres checks it, review pass 4). Before 162 a skip; the function missing where the ledger records 162, a
+         * failure, and where the role cannot read the ledger, a warning.
          */
         {
           const GRAPH = new Set(["ob1_entities", "thought_entities", "ob1_entity_edges"]);
           const GRAPH_GRANTS = ROLE_GRANTS.extraction.flatMap((g) => (g.table && GRAPH.has(g.table) ? g.privileges.map((p) => [g.table as string, p] as const) : []));
-          const REQUEUE_GRANTS = [["thought_work_claims", "SELECT"], ["thought_work_claims", "UPDATE"], ["ob1_config", "SELECT"]] as const;
-          const ungrantedOf = (grants: readonly (readonly [string, string])[]) => `ARRAY(SELECT g.t || ' ' || g.p FROM (VALUES ${grants.map(([t, p]) => `('${t}', '${p}')`).join(", ")}) g(t, p)
-                                    -- CASE, not OR, as the items row's: the text form raises for a table not there.
-                                    WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.t, g.p) END)`;
+          // CASE, not OR, as the items row's: the text form raises for a table not there.
+          const held = (t: string, p: string, absent: "true" | "false") => `CASE WHEN to_regclass('public.${t}') IS NULL THEN ${absent} ELSE has_table_privilege('public.${t}', '${p}') END`;
           const mRows = await sql.unsafe(`
             SELECT to_regprocedure('public.record_thought_mentions(uuid, text, jsonb, jsonb)') IS NOT NULL AS has_fn,
-                   ${ungrantedOf(GRAPH_GRANTS)} AS ungranted,
-                   ${ungrantedOf(REQUEUE_GRANTS)} AS requeue_ungranted`)
-            .then((r) => r as { has_fn: boolean; ungranted: string[]; requeue_ungranted: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                   ARRAY(SELECT g.t || ' ' || g.p FROM (VALUES ${GRAPH_GRANTS.map(([t, p]) => `('${t}', '${p}')`).join(", ")}) g(t, p)
+                          WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.t, g.p) END) AS ungranted,
+                   ${held("priority_assertions", "SELECT", "true")} AS reads_priority,
+                   ${held("thought_work_claims", "UPDATE", "false")} AND ${held("ob1_config", "SELECT", "false")} AS requeue_runs,
+                   CASE WHEN to_regclass('public.thought_work_claims') IS NULL THEN true
+                        ELSE has_column_privilege('public.thought_work_claims', 'thought_id', 'SELECT') AND has_column_privilege('public.thought_work_claims', 'status', 'SELECT')
+                             AND has_column_privilege('public.thought_work_claims', 'work_type', 'SELECT') END AS reads_claims`)
+            .then((r) => r as { has_fn: boolean; ungranted: string[]; reads_priority: boolean; requeue_runs: boolean; reads_claims: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const tm = Array.isArray(mRows) ? mRows[0] : null;
           const APPLY_162 = "Apply db/migrations/162_thought_mentions.sql.";
-          // 162's guard runs the re-queue where the role holds the claims' UPDATE and the config's SELECT; without the
-          // claims' SELECT too, the UPDATE's WHERE raises and the withdrawal faults (review pass 3).
-          const requeueFaults = Boolean(tm && tm.requeue_ungranted.includes("thought_work_claims SELECT")
-            && !tm.requeue_ungranted.includes("thought_work_claims UPDATE") && !tm.requeue_ungranted.includes("ob1_config SELECT"));
-          const requeueWords = (lacks: string) => requeueFaults
-            ? `${lacks}: 162's guard runs the re-queue, whose WHERE then raises, so every call that withdraws a mention faults naming thought_work_claims`
-            : `${lacks}: a withdrawn mention re-queues no extraction (requeued 0), so a mention only the extraction named, taken over by a source and then withdrawn, stays gone until the thought is extracted again`;
+          const EXTRACTION_FIX = "Grant the extraction group (SMD-3339): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups extraction (db/README.md, Grants for a capturing role).";
           if (!tm) {
             add("thought mentions", "warn", `could not verify: ${(mRows as Error).message}`, "The check reads record_thought_mentions and the grants it runs with in public; the message says why it failed.");
           } else if (!tm.has_fn && ledger.has("162")) {
@@ -3859,13 +3859,14 @@ if (configFailed) {
           } else if (!tm.has_fn) {
             add("thought mentions", "skip", "not checked — record_thought_mentions does not exist (migration 162 not applied); the operation faults until it is");
           } else if (tm.ungranted.length) {
-            add("thought mentions", "warn", `the server's role holds no ${tm.ungranted.join(", ")}: record_thought_mentions fails on every call naming the table${tm.requeue_ungranted.length ? `, and once granted, a withdrawal's re-queue lacks ${tm.requeue_ungranted.join(", ")}` : ""}`,
-                `Grant the extraction group${tm.requeue_ungranted.length ? " and the worker group" : ""} (SMD-3339): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups ${tm.requeue_ungranted.length ? "extraction,worker" : "extraction"} (db/README.md, Grants for a capturing role).`);
-          } else if (tm.requeue_ungranted.length) {
-            add("thought mentions", "warn", requeueWords(`the server's role holds no ${tm.requeue_ungranted.join(", ")}`),
-                "Grant the worker group (SMD-3339): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups worker (db/README.md, Grants for a capturing role).");
+            add("thought mentions", "warn", `the server's role holds no ${tm.ungranted.join(", ")}: record_thought_mentions fails on every call naming the table`, EXTRACTION_FIX);
+          } else if (tm.requeue_runs && !tm.reads_claims) {
+            add("thought mentions", "warn", "the server's role holds UPDATE on thought_work_claims and SELECT on ob1_config but no SELECT on the claim columns a re-queue reads: 162's guard runs the re-queue, whose WHERE raises, so every call that withdraws a mention faults naming thought_work_claims (SMD-5196)",
+                "Grant SELECT on thought_work_claims beside its UPDATE: GRANT SELECT ON thought_work_claims TO <role>; — or the worker group, which holds both (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups worker).");
+          } else if (!tm.reads_priority) {
+            add("thought mentions", "warn", "the server's role cannot SELECT priority_assertions: a call that prunes an entity deletes one an open priority statement rests on, the statement left open on its id (141 spares such an entity only where it can read them)", EXTRACTION_FIX);
           } else {
-            add("thought mentions", "ok", "record_thought_mentions present; the server's role holds the entity graph's grants and the re-queue's");
+            add("thought mentions", "ok", "record_thought_mentions present; the server's role writes the entity graph and reads the priority statements a prune spares (the capture path's grants are the write privileges row's)");
           }
         }
 
