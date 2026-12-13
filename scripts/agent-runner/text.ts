@@ -42,15 +42,24 @@ export type HostPath = [path: string, placeholder: string];
 const longestFirst = (paths: HostPath[]): HostPath[] => paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length);
 
 /**
- * A path where it ends as a path does (SMD-5199 review pass 1): not where a name goes on past it, so the home
- * `/Users/x` is no match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old`. A `/` after it, a space, a quote, the
- * text's end, or a `.` ending a sentence does end it.
+ * A path in any case (a Mac's filesystem reads `/users/x` as `/Users/x`), where it ends as a path (SMD-5199 review
+ * passes 1 and 2). Two ends, one for each use:
+ *   - `strict`, for the gate, which fails a commit on a find: not where a name goes on past the path, so the home
+ *     `/Users/x` is no match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old`, and only a `/` after it, a space, a
+ *     quote, the text's end or a sentence's full stop ends it;
+ *   - loose, for the PR body, where replacing too much costs nothing and too little names the maintainer: any but a
+ *     letter or a digit ends it, so `/Users/x-old` shows as `~-old` and only `/Users/xavier` is left whole.
+ * A spelling Claude Code's directory names use (`-Users-x--local-…`, hostPathList) has no end to look for: `-` is its
+ * separator, so it is matched wherever it is.
  */
-const pathPattern = (p: string): RegExp => new RegExp(`${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`, "g");
+const pathPattern = (p: string, strict: boolean): RegExp => {
+  const end = p.startsWith("-") ? "" : strict ? "(?![\\w-]|\\.\\w)" : "(?![A-Za-z0-9])";
+  return new RegExp(`${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${end}`, "gi");
+};
 
-/** Text with each path given replaced by its placeholder, longest first, where the path ends as a path (SMD-4998's, moved here from suites.ts by SMD-5199). */
+/** Text with each path given replaced by its placeholder, longest first, for text a person reads (the PR body, a record): the loose end (SMD-4998's, moved here from suites.ts by SMD-5199). */
 export function scrubPaths(text: string, paths: HostPath[]): string {
-  return longestFirst(paths).reduce((t, [p, w]) => t.replace(pathPattern(p), () => w), text);
+  return longestFirst(paths).reduce((t, [p, w]) => t.replace(pathPattern(p, false), () => w), text);
 }
 
 /**
@@ -77,8 +86,8 @@ export function hostPathsIn(text: string, paths: HostPath[]): string[] {
   const found: string[] = [];
   let rest = text;
   for (const [p, w] of longestFirst(paths)) {
-    if (!rest.includes(p)) continue;
-    const taken = rest.replace(pathPattern(p), "\n");
+    if (!rest.toLowerCase().includes(p.toLowerCase())) continue;
+    const taken = rest.replace(pathPattern(p, true), "\n");
     if (taken === rest) continue;
     if (!found.includes(w)) found.push(w);
     rest = taken;
@@ -98,8 +107,10 @@ export const realOrNull = (p: string): string | null => {
 /**
  * The host's paths each as given and as its real path (`real`, null where it can't be read), and each under
  * `/private/` also without it, as macOS's `/tmp`, `/var` and `/etc` links name it: a command or a report can spell a
- * path any of those ways. A trailing `/` is dropped, a path of a character or none left out, and each spelling kept
- * once, with the first placeholder given for it.
+ * path any of those ways. Each of those also as JSON and JavaScript escape it (`\/Users\/x`), and as Claude Code names
+ * a directory after it (every character but a letter or a digit as `-`: `-Users-x--local-…`), which the worker's saved
+ * tool output and temp files sit under (SMD-5199 review pass 2). A trailing `/` is dropped, a path of a character or
+ * none left out, and each spelling kept once, with the first placeholder given for it.
  */
 export function hostPathList(paths: HostPath[], real: (p: string) => string | null): HostPath[] {
   const out: HostPath[] = [];
@@ -109,10 +120,15 @@ export function hostPathList(paths: HostPath[], real: (p: string) => string | nu
   for (const [given, w] of paths) {
     const p = given.replace(/\/+$/, "");
     if (p.length <= 1) continue;
+    const spellings: string[] = [];
     for (const s of [p, (real(p) ?? "").replace(/\/+$/, "")]) {
-      add(s, w);
-      if (s.startsWith("/private/")) add(s.slice("/private".length), w);
+      if (s.length <= 1) continue;
+      spellings.push(s);
+      if (s.startsWith("/private/")) spellings.push(s.slice("/private".length));
     }
+    for (const s of spellings) add(s, w);
+    for (const s of spellings) add(s.replaceAll("/", "\\/"), w);
+    for (const s of spellings) add(s.replace(/[^A-Za-z0-9]/g, "-"), w);
   }
   return out;
 }

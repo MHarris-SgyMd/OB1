@@ -1544,6 +1544,7 @@ export async function selfCheck(): Promise<number> {
       const req = sp.suitesCalls[0];
       ok(req?.suites.map(suitePath).join() === SUITES.map(suitePath).join() && req.suites.length === 9 && req.installs.join() === "server-portable,mcp-server,rest-client,deploy/auth,jev,integrations", "with every listed suite, and every directory they need");
       ok(req?.head === sp.record.head && req.base === sp.base && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit and its base, its branch, a checkout of the run's own, from the bare repository");
+      ok(req?.runDir === sp.dir, "with the run's directory, which its words show as <run> (SMD-5199 review pass 2)");
       ok(req !== undefined && req.deadline >= before + 47_000 && req.deadline <= Date.now() + 47_000, "within the step's time: suitesMs (47 s here, a value no other limit has) from when the step began");
       ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 9 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
       ok(sp.result.publishable?.suites.kind === "ran" && sp.result.publishable.suites.results[0]?.tail === "PASS", "the PR's input keeps the outcome whole");
@@ -2129,6 +2130,9 @@ export async function selfCheck(): Promise<number> {
       oscPath = oscIn.checkout;
       const osc = await runSuites(oscIn);
       ok(osc.kind === "ran" && osc.results[0].tail === "link and <checkout>/x in ~/y", `a tail without OSC sequences (titles, hyperlinks), the checkout's path a placeholder (${osc.kind === "ran" ? JSON.stringify(osc.results[0].tail) : osc.kind})`);
+      // The run's directory is <run>, replaced before the home it is under (SMD-5199 review pass 2).
+      const inRun = await runSuites(base({ installs: [], suites: [SUITES[0]], home: fixture, runDir: join(fixture, "runs", "R"), container: async () => ({ code: 1, timedOut: false, output: `at ${fixture}/runs/R/record/x and ${fixture}/z` }) }));
+      ok(inRun.kind === "ran" && inRun.results[0].tail === "at <run>/record/x and ~/z", `a path in the run's directory is <run>, not ~/… (${inRun.kind === "ran" ? JSON.stringify(inRun.results[0].tail) : inRun.kind})`);
       // An escape inside a path would hide it from the scrub: the escapes go first.
       const split = `${fixture.slice(0, 4)}\x1b[0m${fixture.slice(4)}`;
       const hidden = await runSuites(base({ installs: [], suites: [SUITES[0]], home: fixture, container: async () => ({ code: 1, timedOut: false, output: `key at ${split}/.ssh/id` }) }));

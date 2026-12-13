@@ -27,7 +27,7 @@
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { fileCapProblem, parseTree, type Tree } from "./size.ts";
-import { hostPathsIn, scrubPaths, type HostPath } from "./text.ts";
+import { hostPathsIn, scrubHost, type HostPath } from "./text.ts";
 
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
@@ -487,7 +487,7 @@ export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = r
         byFile.set(file, s);
       }
     }
-    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubPaths(f, input.hostPaths), 120)} (${[...ws].join(", ")})`);
+    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubHost(f, input.hostPaths), 120)} (${[...ws].join(", ")})`);
   }
   if (places.length === 0) return ok(HOST_PATH_CHECK);
   const more = places.length - HOST_PATH_PLACES;

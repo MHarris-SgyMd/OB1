@@ -177,6 +177,8 @@ export type SuitesInput = {
   name: string;
   /** The runner's home, shown as `~` where git's or podman's words name it. */
   home?: string;
+  /** The run's directory, shown as `<run>` (SMD-5199 review pass 2): replaced before the home it is under, so a path in it shows as `<run>/…`, not `~/.local/…`. */
+  runDir?: string;
 };
 
 /** Text cut to its last `n` code points (never half of a surrogate pair). */
@@ -249,7 +251,7 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
  * in before any cut.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
-  const scrub = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.home ?? "", "~"]]);
+  const scrub = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.runDir ?? "", "<run>"], [input.home ?? "", "~"]]);
   try {
     return await runSuitesRaw(input, scrub);
   } catch (e) {
