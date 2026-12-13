@@ -32,7 +32,7 @@ import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, n
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -252,9 +252,47 @@ export async function capListenOrdersRead(tx: (strings: TemplateStringsArray, ..
               FROM (SELECT (SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout') AS lt, (SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout') AS st) s`;
 }
 
+/**
+ * record_thought_mentions' statements run one at a time per server (SMD-3339 PR 2, review pass 7). 162 takes the
+ * brain-wide supersession lock for the whole statement, so statements serialise on it anyway; but each one waiting
+ * there held a pool connection, and ten callers at once slowed every other key's reads to a second or two (the
+ * default pool is ten, OB1_PG_POOL). Here a statement waits for the one before it in the process, holding no
+ * connection, a second at most; past that it answers BUSY, as 162 does past its own wait. One gate per store, so per
+ * server process.
+ */
+export const MENTIONS_GATE_WAIT_MS = 1_000;
+export class MentionsGate {
+  private held = false;
+  private readonly waiters: (() => void)[] = [];
+  /** True once the caller holds the gate; false when it waited `waitMs` and the gate stayed held. */
+  acquire(waitMs: number): Promise<boolean> {
+    if (!this.held) {
+      this.held = true;
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      const take = () => { clearTimeout(timer); resolve(true); };
+      const timer = setTimeout(() => {
+        const at = this.waiters.indexOf(take);
+        if (at >= 0) this.waiters.splice(at, 1);
+        resolve(false);
+      }, waitMs);
+      this.waiters.push(take);
+    });
+  }
+  /** Hands the gate to the next waiter, or frees it. */
+  release(): void {
+    const next = this.waiters.shift();
+    if (next) next();
+    else this.held = false;
+  }
+}
+
 export class SqlStore implements ThoughtStore {
   readonly kind = "sql" as const;
   private sql: SQL;
+  /** record_thought_mentions' one-at-a-time gate (review pass 7). */
+  private readonly mentionsGate = new MentionsGate();
 
   /**
    * Each plugin's own pool (SMD-2310), made at its first transaction and
@@ -1124,6 +1162,34 @@ export class SqlStore implements ThoughtStore {
     return normaliseResetStamp(rows[0]?.r);
   }
 
+  // SMD-3339 PR 2: 162's statement of a thought's mentions, one statement. The set rides as JSON text cast to jsonb (a
+  // bound array would arrive as a Postgres array); the function checks it, locks and writes, and appends the event.
+  // A deadlock (40P01) is BUSY too (review pass 2): 162's block catches lock_not_available alone, and where Postgres
+  // picks this statement as a deadlock's victim — its deadlock_timeout below the function's one-second lock_timeout, or
+  // the two firing at once — the error ends the statement, which is its own transaction, so nothing was written and the
+  // same call can land a moment later. A merge or an extraction writing the same entities is the other side (SMD-5148).
+  async recordThoughtMentions(opts: { id: string; source: string; mentions: StatedMention[]; actor?: Actor }): Promise<RecordMentionsResult> {
+    // One statement at a time per server, the rest waiting here with no connection (MentionsGate, review pass 7).
+    if (!(await this.mentionsGate.acquire(MENTIONS_GATE_WAIT_MS))) {
+      return { ok: false, error: "BUSY", id: opts.id, message: "another statement of mentions on this server held the gate past the wait; nothing was written, try again" };
+    }
+    try {
+      let rows: { r?: unknown }[];
+      try {
+        rows = await this.sql`
+          SELECT record_thought_mentions(${opts.id}::uuid, ${opts.source}::text, (${JSON.stringify(opts.mentions)}::text)::jsonb, ${actorPayload(opts.actor)}::jsonb) AS r`;
+      } catch (e) {
+        if (String((e as { errno?: unknown }).errno ?? "") === "40P01") {
+          return { ok: false, error: "BUSY", id: opts.id, message: "deadlock detected: another write held an entity this statement names; nothing was written, try again" };
+        }
+        throw e;
+      }
+      return normaliseRecordMentions(rows[0]?.r);
+    } finally {
+      this.mentionsGate.release();
+    }
+  }
+
   // Work claims (migration 115, SMD-3598): one statement each, so each call is its own READ COMMITTED transaction
   // and takes one ticket's lock (115's rule: one writer call per transaction). Every value is a bind parameter: the
   // token above all, which a statement's text would show in pg_stat_activity and error lines.
@@ -1268,11 +1334,11 @@ export class SqlStore implements ThoughtStore {
     return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
   }
 
-  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number } = {}): Promise<ClaimedNeighbours> {
+  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number; known?: boolean } = {}): Promise<ClaimedNeighbours> {
     // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
     // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in 90-130 ms (2026-12-11).
     const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
-    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null };
+    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null, known: [] };
     const two = this.sql.array([...NEIGHBOUR_TWO_HOP], "TEXT");
     // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
     // child_of makes its target the parent, duplicate_of the original), and how `a` stands to `b`.
@@ -1328,7 +1394,15 @@ export class SqlStore implements ThoughtStore {
       SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.of, p.key, p.via NULLS FIRST, p.relation, p.via_relation) FROM paths p WHERE p.of <> p.key), '[]'::jsonb) AS paths,
              COALESCE((SELECT jsonb_agg(jsonb_build_object('j', ob1_work_claim_json(w, now()), 'w', ${waiting ? q`ob1_work_claim_waiting(w, now())` : q`NULL::jsonb`})
                                         ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
-                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
+                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims,
+             -- SMD-5137 PR 2: the page's tickets the brain holds its own Linear row for, so an empty answer can be told
+             -- from one about a ticket it never took in: 053's source identity, which board-sync writes, AND that row's
+             -- thought still carrying the key as metadata.issue, under which the links above are read (review pass 1: a
+             -- row whose metadata.issue a write key had patched read as known, its links read under another key, and its
+             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its id. Read
+             -- only where asked (review pass 2: the agenda and plan_context paid for it and threw it away).
+             ${opts.known ? q`COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s JOIN thoughts t ON t.id = s.thought_id
+                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page) AND t.metadata->>'issue' = s.identity), '[]'::jsonb)` : q`'[]'::jsonb`} AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
     // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what
@@ -1351,7 +1425,8 @@ export class SqlStore implements ThoughtStore {
       const { j, w } = (c ?? {}) as { j?: unknown; w?: unknown };
       return normaliseWorkClaim(j !== null && typeof j === "object" ? { ...j, waiting: w } : j, "ob1_work_claim_json");
     }).filter((c) => named.has(c.issue));
-    return { neighbours, claims, waitingUnread };
+    const known = list(row?.known).filter((k): k is string => typeof k === "string" && TICKET_KEY_RE.test(k));
+    return { neighbours, claims, waitingUnread, known };
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {

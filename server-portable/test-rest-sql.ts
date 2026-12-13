@@ -28,6 +28,7 @@ import { z } from "zod";
 import { META_SCALAR_KEYS, ok } from "./core/refusal.ts";
 import { listCursor, parseRelationsCursor, relationsCursor, threadCursor } from "./core/list-cursor.ts";
 import * as say from "./render.ts";
+import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { REFUSAL_STATUS } from "./rest/app.ts";
 import { TOOL_NAMES } from "./tools.ts";
 import { INFER_PROMPT, INFER_PROMPT_VERSION } from "./priority-infer.ts";
@@ -1124,6 +1125,9 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
     ["reset_capture_stamp", { id: "not-a-uuid" }, "POST", "/v1/thoughts/not-a-uuid/reset-capture-stamp", {}],
     // SMD-2690 PR 3b: an evidence append to no thought.
     ["append_thought_evidence", { id: missing, source_label: "notes.pdf", excerpt: "a passage" }, "POST", `/v1/thoughts/${missing}/evidence`, { source_label: "notes.pdf", excerpt: "a passage" }],
+    // SMD-3339 PR 2: a statement of mentions on no thought, and a name that normalises to nothing (its place a fact).
+    ["record_thought_mentions", { id: missing, source: "suite", mentions: [] }, "POST", `/v1/thoughts/${missing}/mentions`, { source: "suite", mentions: [] }],
+    ["record_thought_mentions", { id: ids[0], source: "suite", mentions: [{ name: "...", type: "topic" }] }, "POST", `/v1/thoughts/${ids[0]}/mentions`, { source: "suite", mentions: [{ name: "...", type: "topic" }] }],
     // SMD-3338: refusals that write nothing — the seeded undirected proposal, no such proposal, an argument a reject does not take.
     ["review_supersession_proposal", { id: proposalIds[0], decision: "accept" }, "POST", `/v1/proposals/${proposalIds[0]}/review`, { decision: "accept" }],
     ["review_supersession_proposal", { id: missing, decision: "reject" }, "POST", `/v1/proposals/${missing}/review`, { decision: "reject" }],
@@ -1170,7 +1174,7 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
   const renderOf: Record<string, (o: never) => say.Reply> = {
     fetch: say.renderFetch, thought_changes: say.renderThoughtChanges, list_thought_ids: say.renderThoughtIds, list_logged_searches: say.renderLoggedSearches,
     search_thoughts: (o) => say.renderSearchThoughts(o, false), capture_thought: say.renderCapture, update_thought: say.renderUpdate, delete_thought: say.renderDelete, forget_thought: say.renderForget,
-    reset_capture_stamp: say.renderResetCaptureStamp, append_thought_evidence: say.renderAppendThoughtEvidence, review_supersession_proposal: say.renderReviewProposal, retry_failed: say.renderRetryFailed, release_stale_leases: say.renderReleaseStaleLeases, run_worker: say.renderRunWorker,
+    reset_capture_stamp: say.renderResetCaptureStamp, append_thought_evidence: say.renderAppendThoughtEvidence, record_thought_mentions: say.renderRecordThoughtMentions, review_supersession_proposal: say.renderReviewProposal, retry_failed: say.renderRetryFailed, release_stale_leases: say.renderReleaseStaleLeases, run_worker: say.renderRunWorker,
   };
   // A capture-only key's refusals too (review pass 1), the words its facts
   // leave out included — the value quoted back, a malformed key named — as
@@ -3138,6 +3142,12 @@ console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET 
     const missing = await rest("GET", "/v1/claims/neighbours");
     assert(none.status === 200 && same(none.body.neighbours, []) && reader.status === 200 && same(reader.body.neighbours, r.body.neighbours) && hook.status === 403 && missing.status === 400,
       `a ticket with no claimed neighbour answers an empty list; a read key reads the same; a capture-only key is refused; no ticket is refused 400 (${none.status} ${reader.status} ${hook.status} ${missing.status})`);
+    // SMD-5137 PR 2: `known`, through both doors — held for a ticket board-sync wrote, not for one the brain never took
+    // in, which is said apart from none.
+    const [unknownRest, unknownMcp] = [await rest("GET", "/v1/claims/neighbours?ticket=SMD-99699"), await mcp("claimed_neighbours", { ticket: "SMD-99699" })];
+    assert(r.body.known === true && none.body.known === true && unknownRest.status === 200 && unknownRest.body.known === false && same(unknownRest.body.neighbours, [])
+        && !unknownMcp.isError && same(unknownMcp.sc, unknownRest.body) && unknownMcp.text.startsWith("The brain holds no row of its own for SMD-99699 (for example, board-sync has not taken it in"),
+      `known over REST and MCP: true for a ticket board-sync wrote, false for one the brain never took in, which the words say apart from none (${unknownRest.status} ${unknownRest.body.known} | ${unknownMcp.text.slice(0, 50)})`);
     // Review pass 1: a ticket that is no key is refused over both doors, never answered "none"; and the server's own
     // reading of a key is migration 115's (ob1_work_claim_issue), input for input, on this database.
     const [badRest, badMcp] = [await rest("GET", `/v1/claims/neighbours?ticket=${encodeURIComponent("SMD-99691 PR 1")}`), await mcp("claimed_neighbours", { ticket: "SMD-99691 PR 1" })];
@@ -4476,13 +4486,14 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
   }
 }
 
-console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migration 149): GET /v1/validity?ids=… and MCP validity, a read key's — a thought under a pending proposal contested, the other side unchallenged, both review pending, the judge's number uncalibrated, an unknown id found false, a repeat answered once in the order given; the text names each thought's three states; a review record's time in the API's form; over 100 ids refused by the input's rule (REST 400 REFUSED_INPUT, MCP isError); a malformed id refused 400 by the schema; a capture-only key refused 403");
+console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migration 149): GET /v1/validity?ids=… and MCP validity, a read key's — a thought under a pending proposal contested, the other side unchallenged, both review pending, the judge's number uncalibrated, an unknown id found false, a repeat answered once in the order given; the text names each thought's three states; an accepted settled part in its thought's mark beside a state that stands, under the pages' names through both doors, the text marking the state and naming the part (SMD-4446 PR 3c-3, migration 165); a review record's time in the API's form; over 100 ids refused by the input's rule (REST 400 REFUSED_INPUT, MCP isError); a malformed id refused 400 by the schema; a capture-only key refused 403");
 {
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
   const older = await ins("[28] validity: the deploy window is noon"), newer = await ins("[28] validity: the deploy window is nine");
   const ghost = "3887f028-0000-4000-8000-000000000028";
   await sql`SELECT record_supersession_proposal(${older}::uuid, ${newer}::uuid, 'newer_supersedes_older', 0.83, '[28]', 0.9, 'consolidate:[28]@p1', NULL, NULL, NULL, NULL)`;
   type T = { id: string; found: boolean; forgotten?: boolean | null; validity?: { state: string; records: { kind: string; judge?: { confidence: number; calibrated: boolean } }[] }; review?: { state: string } };
+  type M28 = { id: string; found: boolean; validity?: { state: string; settled: { id: string; group: string | null; word: string; otherIs: string; by: { id: string }; acceptedAt: string | null; editedSince: boolean; shownByInText: boolean }[] | null; settledMore: number } };
   try {
     const q = `/v1/validity?ids=${older}&ids=${newer}&ids=${older}&ids=${ghost}`;
     const viaRest = await rest("GET", q, undefined, KEYS.reader);
@@ -4496,6 +4507,56 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
         && !viaMcp.isError && same(mt, rt) && viaMcp.text.includes(`${older}: validity contested; review pending`) && viaMcp.text.includes(`${ghost}: not a thought`)
         && viaMcp.text.includes("uncalibrated") && /review: proposal [0-9a-f-]{36} pending/.test(viaMcp.text),
       `a read key reads both doors alike: the falling side contested, the other unchallenged, both pending, the judge's 0.83 uncalibrated, the unknown id found false, a repeat once in order (${viaRest.status} ${rt.map((t) => t.validity?.state ?? "missing").join("/")} ${JSON.stringify(judge)} ${viaMcp.isError})`);
+
+    // The partly settled mark (SMD-4446 PR 3c-3, migration 165): an accepted settled part stands on the contested
+    // thought. Both doors carry it beside the state, which stands, under the names the search and list pages give a
+    // part; the other side of the pair carries an empty list, and an id that is no thought no validity at all. The
+    // text marks the state, names the part and says once what the mark means.
+    const before28 = ((await rest("GET", q, undefined, KEYS.reader)).body.thoughts ?? []) as M28[];
+    const part28 = String(((await sql`SELECT record_settled_part(${older}::uuid, ${newer}::uuid, 'older', 'the deploy window is noon', 'the deploy window is nine', 'revises', 'made up for [28]',
+                                                                 'consolidate:rest28+writer@p4d6', ${fp(older)}, ${fp(newer)}, '{"deterministic": false}'::jsonb) AS r`)[0].r as { id: string }).id);
+    const pending28 = ((await rest("GET", q, undefined, KEYS.reader)).body.thoughts ?? []) as M28[];
+    await sql`SELECT review_settled_part(${part28}::uuid, 'accept')`;
+    const markRest = await rest("GET", q, undefined, KEYS.reader);
+    const mr = (markRest.body.thoughts ?? []) as M28[];
+    const markMcp = await mcp("validity", { ids: [older, newer, older, ghost] }, KEYS.reader);
+    const [heldPart] = mr[0]?.validity?.settled ?? [];
+    // Review pass 4: the first clause read a list that defaults to none, so a read that answered a fault or no thought
+    // passed it having read nothing. Three thoughts are asked for, two of them found.
+    assert(before28.length === 3 && before28.filter((t) => t.found).length === 2
+        && before28.every((t) => !t.found || (JSON.stringify(t.validity?.settled) === "[]" && t.validity?.settledMore === 0)) && pending28.length === 3 && JSON.stringify(pending28[0]?.validity?.settled) === "[]"
+        && markRest.status === 200 && mr[0].validity?.state === "contested" && mr[0].validity.settled?.length === 1 && mr[0].validity.settledMore === 0
+        && JSON.stringify({ ...heldPart, acceptedAt: null }) === JSON.stringify({ id: part28, group: "no_longer_holds", word: "revises", otherIs: "newer", by: { id: newer }, acceptedAt: null, editedSince: false, shownByInText: true })
+        && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(String(heldPart?.acceptedAt))
+        && mr[1].validity?.state === "unchallenged" && JSON.stringify(mr[1].validity.settled) === "[]" && mr[1].validity.settledMore === 0 && mr[2].found === false && mr[2].validity === undefined,
+      `with no part accepted, each thought's mark is an empty list, a pending part in none; accepted, the part is in its thought's mark over REST under the pages' names, its time in the API's form, beside a state that stands; the other side's mark is empty and an id that is no thought has none (${markRest.status} ${mr[0]?.validity?.state} ${JSON.stringify(heldPart)})`);
+    assert(!markMcp.isError && same((markMcp.sc.thoughts ?? []) as M28[], mr)
+        && markMcp.text.includes(`- ${older}: validity contested, partly settled (1 part); review pending`) && markMcp.text.includes(`- ${newer}: validity unchallenged; review pending`)
+        && markMcp.text.includes(`  - settled part ${part28}: a statement of it no longer holds (the writer's word: revises), shown by ${newer}, the newer of the pair, accepted ${String(heldPart?.acceptedAt)}`)
+        && markMcp.text.split("Partly settled: a reviewer accepted that another thought settles a statement of this one").length === 2 && !markMcp.text.includes("partly settled not read")
+        && !markMcp.text.includes("the deploy window is"),
+      `the MCP door carries the same value, and its text marks the state, names the part, what it says of a statement and the thought that shows it, says once what the mark means, and quotes no statement (${markMcp.isError}; ${markMcp.text.split("\n").find((l) => l.includes("settled part")) ?? "no part line"})`);
+
+    // Review pass 4: why the mark was not read, through both doors. The brain's read of the parts away: REST's value
+    // names the cause, a list of words beside the thoughts, where the answer's shape alone told the causes apart and
+    // only the MCP reply decoded it; the MCP reply says that cause's note and no other's; and the read back, the
+    // value has no such key. A fault here is the row's failure, and the function is put back whatever happened.
+    await sql`ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away`;
+    let awayRest: { status: number; body: Record<string, any> } | null = null, awayMcp: { isError?: boolean; text: string; sc: Record<string, any> } | null = null, awayFault = "";
+    try { awayRest = await rest("GET", q, undefined, KEYS.reader); awayMcp = await mcp("validity", { ids: [older, newer, ghost] }, KEYS.reader); }
+    catch (e) { awayFault = (e as Error).message; }
+    finally { await sql`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`; }
+    const backRest = await rest("GET", q, undefined, KEYS.reader);
+    const awayThoughts = ((awayRest?.body.thoughts ?? []) as M28[]).filter((t) => t.found);
+    const missingNotes = (awayMcp?.text ?? "").split("\n").filter((l) => l.startsWith("Partly settled not read"));
+    assert(awayRest?.status === 200 && JSON.stringify(awayRest.body.settledUnread) === '["missing"]' && awayThoughts.length === 2 && awayThoughts.every((t) => t.validity?.settled === null && t.validity.settledMore === 0)
+        && awayThoughts[0].validity?.state === "contested" && awayMcp !== null && !awayMcp.isError && JSON.stringify(awayMcp.sc.settledUnread) === '["missing"]'
+        && missingNotes.length === 1 && missingNotes[0].includes("is missing, which `cd db && bun migrate.ts --url <url> --reapply` puts back, with the server and every worker stopped.") && !missingNotes[0].includes("EXECUTE") && !missingNotes[0].includes("lock")
+        // PR 3c-3's review pass 7: the MCP reply's value carries that note too, as settledNotes; REST's value, the
+        // core's, has no such key, and nor has the MCP value where the mark was read.
+        && JSON.stringify(awayMcp.sc.settledNotes) === JSON.stringify(missingNotes) && !("settledNotes" in awayRest.body) && !("settledNotes" in markMcp.sc)
+        && backRest.status === 200 && !("settledUnread" in backRest.body) && ((backRest.body.thoughts ?? []) as M28[])[0]?.validity?.settled?.length === 1,
+      `with the brain's read of the parts away, both doors answer the thoughts with the mark not read and say why by its cause, the value as a word and the reply as that cause's note alone, in its text and in its value's settledNotes; the read back, the value names no cause and the mark is read (${awayRest?.status} ${JSON.stringify(awayRest?.body.settledUnread)} ${missingNotes.length} note(s)${awayFault ? `; faulted: ${awayFault.slice(0, 80)}` : ""})`);
 
     // A verification's record carries its time in the API's form ('…Z'), not jsonb's '+00:00' (review pass 2).
     const spec28 = await ins("[28] validity: the spec");
@@ -5345,6 +5406,210 @@ console.log("\n[34] editorial-policy's auditor as a client of the REST core (SMD
   } finally {
     globalThis.fetch = before;
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, migration 162): a write key states a thought's mentions over REST and over MCP, one reply; the rows are the extraction worker's for the same names and types (the same entities and confidences, the gate's retype and refusal alike, under source:api:<source>), with a role where one is stated; the same statement again writes nothing; fewer withdraws the rest, [] clears, each one event under the caller; a source takes an extracted entity's row over, and a second is held elsewhere; a read key and a capture key refused; the schema's rules refused 400 before the brain is asked, a name that normalises to nothing 400 by the brain's rule with its place; no thought 404; a thought whose row another write holds 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written, through both doors; by client_key; a brain before 162 a fault naming it");
+{
+  const thought = async (content: string, extra: Record<string, unknown> = {}) => String((await rest("POST", "/v1/thoughts", { content, ...extra })).body.id);
+  type Row = { entity: string; type: string; nname: string; confidence: string; role: string | null; key: string; xmin: string };
+  const rowsOf = async (id: string) => (await sql`
+    SELECT m.entity_id::text AS entity, en.entity_type AS type, en.normalized_name AS nname, m.confidence::text AS confidence,
+           m.mention_role AS role, m.extraction_key AS key, m.xmin::text AS xmin
+      FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id
+     WHERE m.thought_id = ${id}::uuid ORDER BY en.entity_type, en.normalized_name`) as Row[];
+  const eventsOf = async (id: string) => (await sql`
+    SELECT actor_name AS actor, diff FROM thought_audit WHERE thought_id = ${id}::uuid AND action = 'mentions' ORDER BY seq`) as { actor: string; diff: Record<string, unknown[] | string> }[];
+  const facts = (rows: Row[]) => rows.map((r) => [r.entity, r.type, r.nname, r.confidence, r.role]);
+  // Two names the entity gate acts on (review pass 1): a ticket id stated as a person, retyped to a project, and a year,
+  // refused. Gated as the extraction is, the caller's rows match its for them too.
+  const stated = [{ name: "Ada Lovelace", type: "person", confidence: 0.9 }, { name: "PostgreSQL", type: "tool" }, { name: "Lisbon", type: "place", confidence: 0.75 },
+    { name: "SMD-3535", type: "person" }, { name: "2026", type: "topic" }];
+  try {
+    // The extraction worker's rows for the names, on a thought of their own: record_thought_entities under an extract:
+    // key, as db/extract-entities.ts calls it.
+    const extracted = await thought("[35] mentions: Ada Lovelace wrote about PostgreSQL in Lisbon, as the extraction read it");
+    const onRest = await thought("[35] mentions: Ada Lovelace wrote about PostgreSQL in Lisbon, stated over REST");
+    const onMcp = await thought("[35] mentions: Ada Lovelace wrote about PostgreSQL in Lisbon, stated over MCP");
+    await sql`SELECT record_thought_entities(${extracted}::uuid, 'extract:test35@p1', (${JSON.stringify(stated)}::text)::jsonb, '[]'::jsonb, NULL, NULL, NULL)`;
+    const r1 = await rest("POST", `/v1/thoughts/${onRest}/mentions`, { source: "test35", mentions: stated });
+    const m1 = await mcp("record_thought_mentions", { id: onMcp, source: "test35", mentions: stated });
+    // The REST answer rendered, its thought and event the MCP call's: the same reply.
+    const asMcp = { ...r1.body, id: m1.sc.id, event: m1.sc.eventId };
+    const r1r = rendered((v) => say.renderRecordThoughtMentions(ok(v)), asMcp);
+    const [ex, rr, mr] = await Promise.all([rowsOf(extracted), rowsOf(onRest), rowsOf(onMcp)]);
+    assert(r1.status === 200 && r1.body.added === 4 && r1.body.mentions === 4 && r1.body.removed === 0 && r1.body.changed === 0 && r1.body.newEntities === 0
+        && r1.body.refused === 1 && r1.body.retyped === 1
+        && r1.body.source === "test35" && r1.body.key === "source:api:test35" && r1.body.caller === "writer" && typeof r1.body.event === "string"
+        && !m1.isError && r1r.content[0].text === m1.text && same(r1r.structuredContent, m1.sc) && /^Recorded test35's mentions of /.test(m1.text),
+      `a write key states a thought's mentions over REST and MCP: four added under source:api:test35, the gate refusing one name and retyping one, one reply through both doors (${r1.status} ${JSON.stringify(r1.body).slice(0, 200)} | ${m1.text.slice(0, 120)} | first difference: ${firstDiff(r1r.structuredContent, m1.sc)})`);
+    assert(ex.length === 4 && same(facts(rr), facts(ex)) && same(facts(mr), facts(ex)) && rr.every((r) => r.key === "source:api:test35" && r.role === null) && mr.every((r) => r.key === "source:api:test35")
+        && ex.every((r) => r.key === "extract:test35@p1") && rr.find((r) => r.type === "tool")?.confidence === "0.50"
+        && rr.some((r) => r.nname === "smd 3535" && r.type === "project") && !rr.some((r) => r.nname === "2026"),
+      `the rows are the extraction worker's for the same names and types: the same entities, types, names and confidences (0.50 where none is given), the ticket id retyped to a project and the year refused in both, no role, under the source's key (${JSON.stringify(facts(ex))} | ${JSON.stringify(facts(rr))} | ${JSON.stringify(facts(mr))})`);
+
+    // The same statement again, in reverse order, over MCP: nothing written — no row touched, no event.
+    const before = await rowsOf(onRest);
+    const again = await mcp("record_thought_mentions", { id: onRest, source: "test35", mentions: [...stated].reverse() });
+    const after = await rowsOf(onRest);
+    const ev1 = await eventsOf(onRest);
+    assert(!again.isError && again.sc.added === 0 && again.sc.removed === 0 && again.sc.changed === 0 && again.sc.mentions === 4 && again.sc.eventId === null
+        && /^Unchanged: the call added, withdrew and re-stated no mention of .* under source:api:test35, where 4 mentions stand\. Nothing was written\./.test(again.text)
+        && same(after, before) && ev1.length === 1 && ev1[0].actor === "writer",
+      `the same statement again (in another order) writes nothing: no row touched, no second event; the first is the writer's (${again.text.slice(0, 160)} | ${JSON.stringify(after.map((r) => r.xmin))} vs ${JSON.stringify(before.map((r) => r.xmin))} | ${ev1.length} ${ev1[0]?.actor})`);
+
+    // An author mention is a role (the maintainer, 2026-12-11): a role given to a standing mention, its name now in
+    // lower case, is a change on the same entity; fewer withdraws the rest.
+    const roles = await rest("POST", `/v1/thoughts/${onRest}/mentions`, { source: "test35", mentions: [{ name: "ada lovelace", type: "person", confidence: 0.9, role: "author" }, { name: "PostgreSQL", type: "tool" }] });
+    const roled = await rowsOf(onRest);
+    const ev2 = await eventsOf(onRest);
+    assert(roles.status === 200 && roles.body.changed === 1 && roles.body.removed === 2 && roles.body.added === 0 && roles.body.mentions === 2
+        && roled.length === 2 && roled.find((r) => r.type === "person")?.role === "author" && roled.find((r) => r.type === "person")?.entity === ex.find((r) => r.type === "person")?.entity
+        && ev2.length === 2 && (ev2[1].diff.removed as unknown[]).length === 2 && (ev2[1].diff.changed as unknown[]).length === 1,
+      `a role stated is recorded on the same entity (the name in another case), a change; the place and the project left out withdrawn; one event more (${roles.status} ${JSON.stringify(roles.body).slice(0, 160)} | ${JSON.stringify(roled.map((r) => [r.type, r.role]))} | ${ev2.length})`);
+
+    // [] clears the source's mentions; the extraction's rows on its own thought stand.
+    const cleared = await rest("POST", `/v1/thoughts/${onRest}/mentions`, { source: "test35", mentions: [] });
+    const ev3 = await eventsOf(onRest);
+    assert(cleared.status === 200 && cleared.body.removed === 2 && cleared.body.mentions === 0 && (await rowsOf(onRest)).length === 0 && (await rowsOf(extracted)).length === 4
+        && ev3.length === 3 && ev3.every((e) => e.actor === "writer"),
+      `[] clears the source's mentions, and the extraction's rows on another thought stand; each of the three events the writer's (${cleared.status} ${JSON.stringify(cleared.body).slice(0, 160)} | ${JSON.stringify(ev3.map((e) => e.actor))})`);
+
+    // A takeover and a row held elsewhere, on a thought the extraction read (review pass 1: every call above answered 0
+    // for both): a source naming an extracted entity takes the extraction's row over; a second source naming it finds
+    // the first's row standing, and moves nothing.
+    const taken = await thought("[35] mentions: Ada Lovelace again, as the extraction read it, then two sources");
+    await sql`SELECT record_thought_entities(${taken}::uuid, 'extract:test35@p1', (${JSON.stringify([stated[0]])}::text)::jsonb, '[]'::jsonb, NULL, NULL, NULL)`;
+    const takes = await rest("POST", `/v1/thoughts/${taken}/mentions`, { source: "test35b", mentions: [stated[0]] });
+    const elsewhere = await mcp("record_thought_mentions", { id: taken, source: "test35c", mentions: [stated[0]] });
+    const takenRows = await rowsOf(taken);
+    assert(takes.status === 200 && takes.body.added === 1 && takes.body.tookOver === 1 && takes.body.heldElsewhere === 0
+        && !elsewhere.isError && elsewhere.sc.added === 0 && elsewhere.sc.heldElsewhere === 1 && elsewhere.sc.tookOver === 0 && elsewhere.sc.eventId === null
+        && /1 entity it names is held by another source's mention, which stands\./.test(elsewhere.text) && takenRows.length === 1 && takenRows[0].key === "source:api:test35b",
+      `a source naming an extracted entity takes its row over (tookOver 1); a second source naming it is held elsewhere (heldElsewhere 1), nothing moved, said so (${JSON.stringify(takes.body).slice(0, 200)} | ${elsewhere.text.slice(0, 200)} | ${JSON.stringify(takenRows.map((r) => r.key))})`);
+
+    // A read key and a capture key refused by their scope; no thought 404, and a name that is no uuid.
+    const body = { source: "test35", mentions: stated };
+    const [asReader, asHook, noThought, notUuid] = await Promise.all([
+      rest("POST", `/v1/thoughts/${onMcp}/mentions`, body, KEYS.reader), rest("POST", `/v1/thoughts/${onMcp}/mentions`, body, KEYS.hook),
+      rest("POST", "/v1/thoughts/00000000-0000-4000-8000-000000000035/mentions", body), rest("POST", "/v1/thoughts/not-a-thought/mentions", body)]);
+    assert(asReader.status === 403 && asReader.body.code === "FORBIDDEN" && asHook.status === 403 && asHook.body.code === "FORBIDDEN"
+        && noThought.status === 404 && noThought.body.code === "NOT_FOUND" && notUuid.status === 404 && notUuid.body.code === "NOT_FOUND",
+      `a read key and a capture key refused 403 by their scope; no thought, and a name that is none, 404 (${asReader.status}/${String(asReader.body.code)} ${asHook.status}/${String(asHook.body.code)} ${noThought.status} ${notUuid.status})`);
+
+    // 162's rules in the schema, refused 400 before the brain is asked: each, and each bound itself taken.
+    const tooMany = Array.from({ length: 201 }, (_, i) => ({ name: `entity ${i}`, type: "topic" }));
+    const refusedBodies: Record<string, unknown>[] = [
+      { source: "Test35", mentions: [] }, { source: "1test", mentions: [] }, { source: "t".repeat(64), mentions: [] }, { mentions: [] }, { source: "test35" },
+      { source: "test35", mentions: tooMany }, { source: "test35", mentions: [{ name: "Ada", type: "person", aliases: ["A. L."] }] },
+      { source: "test35", mentions: [{ name: "Ada", type: "animal" }] }, { source: "test35", mentions: [{ name: "Ada" }] },
+      { source: "test35", mentions: [{ name: "  ", type: "person" }] }, { source: "test35", mentions: [{ name: "x".repeat(201), type: "topic" }] },
+      { source: "test35", mentions: [{ name: "Ada", type: "person", confidence: 1.5 }] }, { source: "test35", mentions: [{ name: "Ada", type: "person", confidence: "high" }] },
+      { source: "test35", mentions: [{ name: "Ada", type: "person", role: "editor" }] }, { source: "test35", mentions: [{ name: "Ada\u0000", type: "person" }] },
+      { source: "test35", mentions: ["Ada"] },
+    ];
+    const refusedAnswers = await Promise.all(refusedBodies.map((b) => rest("POST", `/v1/thoughts/${onMcp}/mentions`, b)));
+    const atBounds = await rest("POST", `/v1/thoughts/${onMcp}/mentions`, { source: "t".repeat(63), mentions: [...Array.from({ length: 199 }, (_, i) => ({ name: `entity ${i}`, type: "topic", confidence: i % 2 ? 0 : 1 })), { name: ` ${"x".repeat(200)} `, type: "topic", role: null, confidence: null }] });
+    await rest("POST", `/v1/thoughts/${onMcp}/mentions`, { source: "t".repeat(63), mentions: [] });
+    assert(refusedAnswers.every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT") && atBounds.status === 200,
+      `the schema's rules refused 400 REFUSED_INPUT before the brain is asked — a source in capitals, led by a digit, past 63 or none, no mentions, 201 of them, aliases, a type or role not in the lists, none, a blank name or one past 200, a confidence past 1 or no number, a NUL, a mention no object — and each bound itself taken (${refusedAnswers.map((a) => a.status).join(",")} | ${atBounds.status} ${String(atBounds.body.mentions)})`);
+
+    // A name that normalises to nothing: the brain's rule (016's normalize_entity_name), refused with its place, nothing written.
+    const nothing = await rest("POST", `/v1/thoughts/${onMcp}/mentions`, { source: "test35", mentions: [{ name: "Ada", type: "person" }, { name: "--", type: "topic" }] });
+    const nothingMcp = await mcp("record_thought_mentions", { id: onMcp, source: "test35", mentions: [{ name: "Ada", type: "person" }, { name: "--", type: "topic" }] });
+    assert(nothing.status === 400 && nothing.body.code === "REFUSED_MENTION" && nothing.body.index === 1 && nothing.body.problem === "name_normalises_to_nothing"
+        && nothingMcp.isError && /^Refused: mention 1 \(counting from 0\) has a name the brain's entity rule reduces to nothing/.test(nothingMcp.text)
+        && same(facts(await rowsOf(onMcp)), facts(ex)),
+      `a name that normalises to nothing refused 400 REFUSED_MENTION at its place, through both doors, nothing written (${nothing.status} ${JSON.stringify(nothing.body)} | ${nothingMcp.text.slice(0, 100)})`);
+
+    // A thought whose row another write holds past 162's second: 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written.
+    const holder = new SQL({ url: URL_, max: 1 });
+    let busy: Answer | undefined;
+    let busyOverMcp: Reply | undefined;
+    try {
+      await holder.begin(async (tx) => {
+        await tx`SELECT 1 FROM thoughts WHERE id = ${onMcp}::uuid FOR UPDATE`;
+        busy = await rest("POST", `/v1/thoughts/${onMcp}/mentions`, { source: "test35", mentions: [] });
+        busyOverMcp = await mcp("record_thought_mentions", { id: onMcp, source: "test35", mentions: [] });
+      });
+    } finally {
+      await holder.close();
+    }
+    const busyMcp = rendered((v) => say.renderRecordThoughtMentions(v), { ok: false, refusal: { code: busy?.body.code, retryable: busy?.body.retryable, id: onMcp } });
+    assert(busy?.status === 503 && busy.body.code === "THOUGHT_MENTIONS_BUSY" && busy.body.retryable === true && same(facts(await rowsOf(onMcp)), facts(ex))
+        && /^Not yet: another write held /.test(busyMcp.content[0].text)
+        && busyOverMcp?.isError === true && busyOverMcp.sc.code === "THOUGHT_MENTIONS_BUSY" && busyOverMcp.sc.retryable === true && busyOverMcp.text === busyMcp.content[0].text,
+      `a thought whose row another write holds: 503 THOUGHT_MENTIONS_BUSY, retryable, nothing written, said as a retry, through both doors (${busy?.status} ${JSON.stringify(busy?.body)} | ${busyOverMcp?.text.slice(0, 100)})`);
+
+    // By client_key: the thought it names, and the key, in the answer.
+    const keyed = "11111111-2222-4333-8444-555555553339";
+    const keyedId = await thought("[35] mentions: a thought named by its client_key", { client_key: keyed });
+    const byKey = await rest("POST", `/v1/thoughts/${keyed}/mentions`, { source: "test35", mentions: [{ name: "Lisbon", type: "place" }] });
+    assert(byKey.status === 200 && byKey.body.id === keyedId && byKey.body.byClientKey === keyed && byKey.body.added === 1 && (await rowsOf(keyedId)).length === 1,
+      `by client_key: the thought it names, and the key, answered (${byKey.status} ${JSON.stringify(byKey.body).slice(0, 160)})`);
+
+    // The schema holds 162's rules: every source and mention it admits, 162 takes, but a name that normalises to
+    // nothing, which 016's normalize_entity_name alone decides and the core refuses by its place (REFUSED_MENTION). So
+    // BAD_SOURCE and every other BAD_MENTIONS stay unreachable from either door. Where the schema is stricter it is
+    // named here: a type or role in capitals or with spaces (162 trims and lowercases them), a name padded past 800
+    // UTF-16 units (review pass 5) and one holding a control character the worker strips (review passes 7 and 8).
+    // 162 is asked directly, as the core's store asks it.
+    const spec = SPECS.record_thought_mentions.inputSchema;
+    const tm = await thought("[35] mentions: the operation's schema against 162");
+    const rtm = async (source: string, m: unknown) =>
+      (await sql`SELECT record_thought_mentions(${tm}::uuid, ${source}::text, (${JSON.stringify(m)}::text)::jsonb, NULL) AS r`)[0].r as Record<string, unknown>;
+    const sources = ["a", "gmail", "gmail-header", "a_1", "t".repeat(63), "t".repeat(64), "Gmail", "1a", "-a", "a b", "a:b", "", " a", "a ", "é"];
+    const mentionCases: unknown[] = [
+      { name: "Ada", type: "person" }, { name: " Ada ", type: "person" }, { name: "\tAda", type: "person" }, { name: "x".repeat(200), type: "topic" },
+      { name: ` ${"x".repeat(200)} `, type: "topic" }, { name: "x".repeat(201), type: "topic" }, { name: "\u{1F600}".repeat(200), type: "topic" }, { name: "\u{1F600}".repeat(201), type: "topic" },
+      { name: "", type: "topic" }, { name: "   ", type: "topic" }, { name: "--", type: "topic" }, { name: "...", type: "topic" }, { name: "\t", type: "topic" }, { name: "a-", type: "topic" },
+      // A name padded past the schema's raw bound of 800 UTF-16 units, 200 characters once trimmed: 162 takes it (review pass 5).
+      { name: `${" ".repeat(601)}${"x".repeat(200)}`, type: "topic" },
+      // A control character the extraction worker strips: refused here, 162 takes it (review passes 7 and 8).
+      { name: "X\u001bY", type: "topic" },
+      ...MENTION_TYPES.map((t) => ({ name: "Ada", type: t })), { name: "Ada", type: "Person" }, { name: "Ada", type: " person" }, { name: "Ada", type: "animal" }, { name: "Ada" }, { name: "Ada", type: null },
+      ...MENTION_ROLES.map((r) => ({ name: "Ada", type: "person", role: r })), { name: "Ada", type: "person", role: null }, { name: "Ada", type: "person", role: "Author" },
+      { name: "Ada", type: "person", role: "boss" }, { name: "Ada", type: "person", role: 1 },
+      ...[0, 1, 0.5, 0.333, null, 1.01, -0.01, "0.5", true].map((c) => ({ name: "Ada", type: "person", confidence: c })),
+      { name: "Ada", type: "person", aliases: [] }, { name: "Ada", type: "person", mention_role: "author" }, "Ada", null, [], { name: 7, type: "person" },
+    ];
+    const outcome = (r: Record<string, unknown>) => r.ok === true ? "taken" : r.error === "BAD_MENTIONS" && /has a name that normalises to nothing$/.test(String(r.message)) ? "normalises" : String(r.error);
+    const diverged: string[] = [], stricter: string[] = [], normalised: string[] = [];
+    for (const s of sources) {
+      const o = outcome(await rtm(s, []));
+      const admitted = spec.source.safeParse(s).success;
+      if (admitted && o !== "taken") diverged.push(`source ${JSON.stringify(s)}: ${o}`);
+      if (!admitted && o === "taken") stricter.push(`source ${JSON.stringify(s)}`);
+    }
+    for (const m of mentionCases) {
+      const o = outcome(await rtm("mirror", [m]));
+      const admitted = spec.mentions.safeParse([m]).success;
+      if (admitted && o === "normalises") normalised.push(JSON.stringify(m));
+      else if (admitted && o !== "taken") diverged.push(`${JSON.stringify(m).slice(0, 60)}: ${o}`);
+      if (!admitted && o === "taken") stricter.push(JSON.stringify(m).slice(0, 60));
+    }
+    const tooManyMirror = Array.from({ length: 201 }, (_, i) => ({ name: `mirror ${i}`, type: "topic" }));
+    const tooManyOutcome = outcome(await rtm("mirror", tooManyMirror));
+    await rtm("mirror", []);
+    // Tab, line feed and carriage return the worker's cleanName keeps (review pass 8), so a tab-led name is taken and
+    // a lone tab normalises to nothing.
+    assert(diverged.length === 0 && JSON.stringify(stricter) === JSON.stringify([`{"name":"${" ".repeat(601)}${"x".repeat(200)}","type":"topic"}`.slice(0, 60), `{"name":"X\\u001bY","type":"topic"}`, `{"name":"Ada","type":"Person"}`, `{"name":"Ada","type":" person"}`, `{"name":"Ada","type":"person","role":"Author"}`])
+        && JSON.stringify(normalised) === JSON.stringify([`{"name":"--","type":"topic"}`, `{"name":"...","type":"topic"}`, `{"name":"\\t","type":"topic"}`])
+        && !spec.mentions.safeParse(tooManyMirror).success && spec.mentions.safeParse(tooManyMirror.slice(1)).success && tooManyOutcome === "BAD_MENTIONS",
+      `every source and mention the operation's schema admits 162 takes, but a name that normalises to nothing; the schema is stricter on a type or role in capitals or with spaces, a name padded past 800 UTF-16 units and a name holding a control character the worker strips alone; 201 mentions refused by both (${diverged.join(" | ") || "none diverged"}; stricter ${stricter.join(" | ")}; normalised ${normalised.join(" | ")})`);
+
+    // A brain before 162 (the function renamed aside for the call): a fault naming the migration.
+    let no162: Reply;
+    try {
+      await sql.unsafe(`ALTER FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions_aside`);
+      no162 = await mcp("record_thought_mentions", { id: onMcp, source: "test35", mentions: [] });
+    } finally {
+      await sql.unsafe(`ALTER FUNCTION record_thought_mentions_aside(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions`);
+    }
+    assert(no162.isError && /^record_thought_mentions failed: /.test(no162.text) && /migration 162 \(db\/migrations\/162_thought_mentions\.sql\) is not applied/.test(no162.text),
+      `on a brain before 162 the call faults naming the migration (${no162.text.slice(0, 200)})`);
+  } finally {
+    await sql`DELETE FROM thoughts WHERE content LIKE '[35] mentions:%'`;
   }
 }
 
