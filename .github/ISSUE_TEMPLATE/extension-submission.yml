@@ -62,7 +62,7 @@ body:
     id: primitives
     attributes:
       label: Required primitives
-      description: Does this extension need any primitives (e.g., RLS, Shared MCP)? List existing ones or propose new ones.
+      description: Does this extension need any primitives (e.g., RLS, Remote MCP)? List existing ones or propose new ones.
     validations:
       required: false
 

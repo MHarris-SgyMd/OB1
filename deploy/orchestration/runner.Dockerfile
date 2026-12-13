@@ -39,7 +39,9 @@ COPY server-portable/*.ts /app/server-portable/
 # The trust words (core/filter.ts, no imports of its own), which the store's
 # proposal guard ranks WRITER flags by (standing.ts, SMD-3338).
 COPY server-portable/core/filter.ts /app/server-portable/core/
-COPY scripts/fragments.ts scripts/changes-index.ts /app/scripts/
+# scripts/commit-grammar.ts (no imports of its own) for the words a record's
+# review table takes under Caught, which fragments.ts reads from it (SMD-5025).
+COPY scripts/fragments.ts scripts/changes-index.ts scripts/commit-grammar.ts /app/scripts/
 COPY evals/linear-corpus.ts /app/evals/
 # The emitters. A pipeline's emitter is copied here, at the path its line in
 # pipelines.json names, and let through the repo root's .dockerignore, which

@@ -16,12 +16,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { blankProblem, commandLine, flagList, readNumber, scanArgs, type Args, type FlagSpec } from "./cli.ts";
 import { parseArgs as graphArgs } from "./graph-centrality.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const SPEC = { url: "one", compare: "two", follow: "optional", ids: "many", query: "repeated", "dry-run": "none" } as const satisfies FlagSpec;
 type Name = keyof typeof SPEC;
@@ -365,5 +363,4 @@ const entries = sources.filter((f) => {
   ok(reached.code === 2 && /No database URL/.test(reached.err), `a command the scanner accepts reaches the script's own first check (exit ${reached.code}: ${reached.err.split("\n")[0]})`);
 }
 
-console.log(`\ntest-cli: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

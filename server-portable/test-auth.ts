@@ -12,7 +12,7 @@
  *                           nothing listens on and refused at once; [11] says why)
  */
 
-import { authenticate, hashKey, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, SCOPES } from "./auth.ts";
+import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, SCOPES } from "./auth.ts";
 import { actorPayload } from "./store.ts";
 import { createAssert, RuntimeUrl } from "../db/test-support.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
@@ -446,6 +446,31 @@ console.log("\n[13] The ?key= form is read from the query alone, so a URL that w
   assert(keys === "from-header,from-url,from-bearer", `presentedKeys under a Host the URL parser refuses: every form, in order (${keys})`);
   const none = keysOf(new RuntimeUrl("/mcp"));
   assert(none === "", `presentedKeys of a bare request target with no key: none, not a throw (${none})`);
+}
+
+console.log("\n[14] One reader of the key forms for both servers: KEY_HEADERS, bearerOf, headerKeys and presentedKeys (SMD-4736)");
+{
+  const at = (headers: Record<string, string>, url = "http://h/mcp") => new Request(url, { headers });
+  assert(KEY_HEADERS.join() === "x-brain-key,x-access-key", `KEY_HEADERS: x-brain-key, then x-access-key (${KEY_HEADERS.join()})`);
+  // The Bearer scheme in any case, one token, and nothing else.
+  const bearers: [string | undefined, string | undefined][] = [
+    ["Bearer abc", "abc"], ["bearer abc", "abc"], ["BEARER abc", "abc"], ["Bearer   abc", "abc"],
+    ["Bearer\tabc", "abc"], ["Bearer a b", undefined], ["Bearer", undefined], ["Bearerabc", undefined], ["Basic abc", undefined],
+    ["xBearer abc", undefined], [undefined, undefined],
+  ];
+  for (const [header, want] of bearers) {
+    const got = bearerOf(at(header === undefined ? {} : { authorization: header }));
+    assert(got === want, `bearerOf(${JSON.stringify(header)}) is ${JSON.stringify(want)} (${JSON.stringify(got)})`);
+  }
+  // Every form at once: the headers in KEY_HEADERS' order whatever order they were set in, then ?key= (presentedKeys alone), then the token.
+  const all = at({ authorization: "Bearer t", "x-access-key": "a", "x-brain-key": "b" }, "http://h/mcp?key=q");
+  assert(headerKeys(all).join() === "b,a,t", `headerKeys: x-brain-key, x-access-key, the bearer token, never ?key= (${headerKeys(all).join()})`);
+  assert(presentedKeys(all).join() === "b,a,q,t", `presentedKeys: x-brain-key, x-access-key, ?key=, the bearer token (${presentedKeys(all).join()})`);
+  // An empty form is no key; one key in every form is one key.
+  const empty = at({ "x-brain-key": "", "x-access-key": "" }, "http://h/mcp?key=");
+  assert(headerKeys(empty).length === 0 && presentedKeys(empty).length === 0, `empty headers and an empty ?key= are no key (${JSON.stringify([headerKeys(empty), presentedKeys(empty)])})`);
+  const same = at({ "x-brain-key": "k", "x-access-key": "k", authorization: "Bearer k" }, "http://h/mcp?key=k");
+  assert(headerKeys(same).join() === "k" && presentedKeys(same).join() === "k", `one key in every form is read once (${JSON.stringify([headerKeys(same), presentedKeys(same)])})`);
 }
 
 server.stop();

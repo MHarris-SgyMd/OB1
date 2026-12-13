@@ -128,7 +128,7 @@ export function refreshTtl(iiat: number | undefined, now: number): number {
  * digest, so that neither the client nor the MCP server holds the id itself,
  * which is the value the operator's page of grants revokes by (admin.ts).
  * The id is the library's own, random, so its digest is not guessed back to
- * it. The claim is for the MCP server, which is to end the listen streams of
+ * it. The claim is for the MCP server, which ends the listen streams of
  * a grant that has ended: a token says which grant a stream is of by this
  * alone, since one client id is many grants.
  */

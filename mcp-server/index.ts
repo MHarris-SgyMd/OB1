@@ -23,6 +23,7 @@ import { createMcpApp, edgeFrom, REST_TIMEOUT_MS } from "./app.ts";
 import { createListenStreams } from "./listen-streams.ts";
 import { createListenPass } from "./listen-pass.ts";
 import { createExchanger, exchangeSettings } from "./exchange.ts";
+import { createGrantsAsker } from "./ended-grants.ts";
 import { originProblem } from "../server-portable/oauth-edge.ts";
 
 /**
@@ -92,7 +93,7 @@ if (import.meta.main && !edge.origin && env.OB1_AUTH_SECRET_MCP?.trim()) {
   console.warn(`OB1_AUTH_SECRET_MCP is set, but no OAuth token is traded: ${edge.configured ? originProblem(env.OB1_PUBLIC_ORIGIN) : "COMPOSE_PROFILES does not name auth"} (set COMPOSE_PROFILES and OB1_PUBLIC_ORIGIN as the REST core has them).`);
 }
 const exchanger = exchange ? createExchanger(exchange) : null;
-/** The listen streams this server holds open, where it holds any (listen-streams.ts, SMD-4347): the app counts them, and the stop closes them. */
+/** The listen streams this server holds open, where it holds any (listen-streams.ts, SMD-4347): they keep their own record, the app holds them, and the stop closes them. */
 const listenStreams = createListenStreams();
 /**
  * The pass (listen-pass.ts, SMD-4493): once a minute, while a stream is held, the REST core is asked whether each
@@ -101,8 +102,18 @@ const listenStreams = createListenStreams();
  * left without an answer, it asks on until it has one, a stream held or not. Made only where the server holds
  * streams; its timer keeps no process alive, and is stopped as the stop's drain ends. Each of its lines goes to
  * stderr, and as a log record where log records are sent.
+ *
+ * Where this server trades OAuth tokens the pass has a second question, of the authorization server (decision 5):
+ * which of the grants that held streams name are on its list of ended grants. It asks as the client it trades as,
+ * ends a listed grant's streams, and has the app refuse a listen under one. And it ends a stream opened under a
+ * token that named no grant once that token has lapsed, where the exchanger has since traded one that names a grant.
  */
-const listenPass = listenStreams.hold ? createListenPass({ streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); } }) : null;
+const listenPass = listenStreams.hold
+  ? createListenPass({
+      streams: listenStreams, rest, stopped: () => stop.drainEnded, warn: (line, said) => { console.warn(line); sayListenPass(line, said); },
+      ...(exchange && exchanger ? { grants: createGrantsAsker(exchange), grantedAt: () => exchanger.granted() } : {}),
+    })
+  : null;
 const app = createMcpApp({ rest, plugins: () => plugins, toolCalls, stop, restUrl: baseUrl.replace(/\/\/[^/@]*@/, "//…@"), edge: () => edge, exchanger: () => exchanger, listen: listenStreams });
 
 let bunServer: Stoppable | undefined;

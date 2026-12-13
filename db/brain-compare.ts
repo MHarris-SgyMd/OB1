@@ -561,11 +561,23 @@ export async function corpusIdDiff(a: BrainEndpoint, b: BrainEndpoint): Promise<
 // The log-sourced replay plan (SMD-2245).
 // ---------------------------------------------------------------------------
 
-/** A brain's logged searches, as list_logged_searches returns them. */
+/**
+ * A brain's logged searches, as list_logged_searches returns them. `keys` says whose (SMD-5056): `every` key's for a
+ * key the brain's registry classifies operator, only the key's `own` for any other. A brain before SMD-5056 sends
+ * none, and its page holds every key's.
+ */
 interface LoggedSearchPage {
   searches: { query: string; arm: ReplayArm | null }[];
   truncated: boolean;
+  keys: "every" | "own";
 }
+
+/**
+ * Where a log-sourced plan came from, for the report: the brain's label, and, when its key is not the operator's, that
+ * the plan holds only that key's own searches (SMD-5056), so a short replay is not read as the brain's whole log.
+ */
+export const logSource = (label: string, page: Pick<LoggedSearchPage, "keys">): string =>
+  page.keys === "own" ? `the log of ${label} (this key's own searches only: a key the brain does not classify operator lists no other key's)` : `the log of ${label}`;
 
 /** Fetch a window of a brain's logged searches — the queries a log-sourced replay draws from. */
 export async function fetchLoggedSearches(ep: BrainEndpoint, since: string | null): Promise<LoggedSearchPage> {
@@ -580,7 +592,7 @@ export async function fetchLoggedSearches(ep: BrainEndpoint, since: string | nul
   }
   // A page whose searches are not a list is not an empty log: the caller says it could not read it.
   if (!Array.isArray(page.searches)) throw new Error(`${ep.label}: list_logged_searches returned no list of searches (${text.slice(0, 80)}).`);
-  return { searches: page.searches, truncated: page.truncated === true };
+  return { searches: page.searches, truncated: page.truncated === true, keys: page.keys === "own" ? "own" : "every" };
 }
 
 /**
@@ -959,7 +971,7 @@ export async function runCompare(args: CompareArgs): Promise<number> {
       const src = await resolveBrain(args.fromLog, undefined, envKey);
       try {
         const page = await fetchLoggedSearches(src, args.since ?? null);
-        replayOpts = { fromLog: replayPlanFromLog(page.searches), source: `the log of ${src.label}`, truncated: page.truncated };
+        replayOpts = { fromLog: replayPlanFromLog(page.searches), source: logSource(src.label, page), truncated: page.truncated };
       } catch (e) {
         replayOpts = { fromLog: [], source: `the log of ${src.label}`, sourceError: (e as Error).message };
       }
@@ -1036,9 +1048,11 @@ export function replayVerdict(r: NonNullable<Comparison["retrieval"]>): ReplayVe
 /**
  * The gate's lines under the report: the window and the counts, then the
  * verdict in words. A window that compared nothing says why, so --diff's exit
- * 3 is not read as a pass (SMD-2182).
+ * 3 is not read as a pass (SMD-2182). `own`: stable listed only the reading
+ * key's own searches (SMD-5056), said under the counts, so neither a short
+ * replay nor "logged no searches" is read as the brain's whole log.
  */
-export function replayGateLines(r: NonNullable<Comparison["retrieval"]>, labels: { stable: string; canary: string }, since: string | undefined, gate: boolean, noArm = 0, literal = 0): string[] {
+export function replayGateLines(r: NonNullable<Comparison["retrieval"]>, labels: { stable: string; canary: string }, since: string | undefined, gate: boolean, noArm = 0, literal = 0, own = false): string[] {
   const verdict = replayVerdict(r);
   if (verdict === "unread") return [`nothing replayed: the log of ${labels.stable} could not be read.`];
   const ran = r.rows.filter((row) => !row.skipped);
@@ -1051,6 +1065,7 @@ export function replayGateLines(r: NonNullable<Comparison["retrieval"]>, labels:
   // and one answered by exact literals while the provider was down (arm literal, 106) none a replay can take.
   const apart = [noArm ? `${noArm} more logged with no arm, before migration 045` : "", literal ? `${literal} more answered by exact matches alone while the embedding provider was down (arm literal)` : ""].filter(Boolean);
   const lines = [`replayed ${ran.length} of ${r.queries} distinct logged searches ${window} (${skipped} skipped${oneSided ? `, ${oneSided} failed on one brain` : ""}${apart.length ? `; ${apart.join(", and ")}, not replayed` : ""})`];
+  if (own) lines.push(`whose: this key's own searches only — ${labels.stable} lists every key's only to a key it classifies operator; pass the operator's key as --from-key to replay every key's (SMD-5056).`);
   const moved = ran.filter((row) => row.changed).length;
   if (verdict === "failed") {
     const on = (side: "a" | "b") => r.rows.filter((row) => row.failedOn === side).length;
@@ -1088,10 +1103,11 @@ export async function runTierReplay(args: TierReplayArgs): Promise<number> {
     resolveBrain(args.to, args.toKey, envKey, how),
   ]);
   let opts: Parameters<typeof compareBrains>[2];
-  let noArm = 0, literal = 0;
+  let noArm = 0, literal = 0, own = false;
   try {
     const page = await fetchLoggedSearches(stable, args.since ?? null);
-    opts = { fromLog: replayPlanFromLog(page.searches), source: `the log of ${stable.label}`, truncated: page.truncated };
+    opts = { fromLog: replayPlanFromLog(page.searches), source: logSource(stable.label, page), truncated: page.truncated };
+    own = page.keys === "own";
     // Distinct, as the plan's own count is: one query logged a hundred times with no arm is one.
     // A query the plan replays on another arm is replayed, not apart (review pass 1).
     const replayed = new Set((opts.fromLog ?? []).map((p) => p.query));
@@ -1110,7 +1126,7 @@ export async function runTierReplay(args: TierReplayArgs): Promise<number> {
   } else {
     console.log(renderComparison(c));
     console.log("");
-    for (const line of replayGateLines(retrieval, { stable: stable.label, canary: canary.label }, args.since, args.gate, noArm, literal)) console.log(line);
+    for (const line of replayGateLines(retrieval, { stable: stable.label, canary: canary.label }, args.since, args.gate, noArm, literal, own)) console.log(line);
   }
   if (verdict === "unread" || verdict === "failed") return 1;
   if (!args.gate) return 0;

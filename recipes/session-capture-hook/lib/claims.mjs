@@ -198,8 +198,24 @@ const cleanWork = (v) => String(v ?? "").replace(/\p{Cc}/gu, " ").replace(/[\u00
 /** A renewal's log note for a lapse nothing was claimed or renewed in, from the reply or the hook's own check; renewOne looks for its head so it is said once. */
 const QUIET_LAPSE_HEAD = " (it had lapsed at ";
 const quietLapse = (at) => `${QUIET_LAPSE_HEAD}${at}; no other claim was made or renewed on its work meanwhile)`;
-/** A marker's words, cut where a marker is, saying so: a cut list of claims read as the whole one (review pass 2; WORK_CLAIMED's too, review pass 3). */
-const markerSaid = (s) => s.length <= 600 ? s : `${s.slice(0, 540)}… (cut here: list_claims with include_ended shows every claim)`;
+/** The pointers a claim reply ends with since SMD-5061, to its sections of the claim rule's reference: one, or two in a row. */
+const CLAIM_RULES_TAIL_RE = /(?: \(claim rules: docs\/work-claims\.md, "[^"\n]{1,80}"\)){1,2}$/;
+/** A reply's words cut at `n` characters, saying so with "…", its trailing pointers not counted and kept whole after the cut (SMD-5061). */
+const cutSaid = (s, n) => {
+  const tail = CLAIM_RULES_TAIL_RE.exec(s)?.[0] ?? "";
+  const words = s.slice(0, s.length - tail.length);
+  return words.length <= n ? s : `${words.slice(0, n)}…${tail}`;
+};
+/**
+ * A marker's words, cut where a marker is, saying so: a cut list of claims read as the whole one (review pass 2;
+ * WORK_CLAIMED's too, review pass 3). A reply's trailing pointers to the claim rule's reference are not counted and
+ * stay whole after a cut (SMD-5061): the reply's own last sentence is what the limit was set to keep.
+ */
+const markerSaid = (s) => {
+  const tail = CLAIM_RULES_TAIL_RE.exec(s)?.[0] ?? "";
+  const words = s.slice(0, s.length - tail.length);
+  return words.length <= 600 ? s : `${words.slice(0, 540)}… (cut here: list_claims with include_ended shows every claim)${tail}`;
+};
 /** A time as the server writes one, and a real one (isTime), nothing else: it goes into the log and the hook's record. */
 const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const isTime = (v) => typeof v === "string" && ISO_TIME_RE.test(v) && Number.isFinite(Date.parse(v));
@@ -312,10 +328,12 @@ export async function stampClaim(cfg, claim, timeoutMs = STAMP_BUDGET_MS) {
     return { done: true, stamped, ...(stamped ? { line: `stamped ${what} in work` } : {}) };
   }
   const code = typeof result?.structuredContent?.code === "string" && /^[A-Z_]{1,40}$/.test(result.structuredContent.code) ? result.structuredContent.code : undefined;
-  const said = scrubTokens(oneLine(text)).slice(0, 300);
+  const said = scrubTokens(oneLine(text));
   // A refusal is the brain's answer about this claim; anything else (its store away, an SDK's error) may mend, so it is asked again sooner.
-  if (code?.startsWith("CLAIM_") || code?.startsWith("REFUSED") || /^\s*Refused\b/.test(text)) return { done: true, refused: code ?? "refused", line: `stamp refused: ${what} — ${code ? `${code}: ` : ""}${said} (no marker is written for a stamp: the renewal says where the claim stands)` };
-  return { dropped: true, line: `stamp dropped: ${what} — ${said}; the next prompt stamps again` };
+  // A refusal's own words up to 600, a marker's limit: a closed ticket's runs past 300 before its pointer (SMD-5061 review
+  // pass 2). Anything else carries no pointer and keeps its 300 (review pass 3).
+  if (code?.startsWith("CLAIM_") || code?.startsWith("REFUSED") || /^\s*Refused\b/.test(text)) return { done: true, refused: code ?? "refused", line: `stamp refused: ${what} — ${code ? `${code}: ` : ""}${cutSaid(said, 600)} (no marker is written for a stamp: the renewal says where the claim stands)` };
+  return { dropped: true, line: `stamp dropped: ${what} — ${said.slice(0, 300)}; the next prompt stamps again` };
 }
 
 /** No marker beside the token file: a claim with one is the agent's to hear about first, and no stamp touches it. */
