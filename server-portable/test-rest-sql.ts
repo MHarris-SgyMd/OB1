@@ -2872,7 +2872,7 @@ console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET 
     // reading of a key is migration 115's (ob1_work_claim_issue), input for input, on this database.
     const [badRest, badMcp] = [await rest("GET", `/v1/claims/neighbours?ticket=${encodeURIComponent("SMD-99691 PR 1")}`), await mcp("claimed_neighbours", { ticket: "SMD-99691 PR 1" })];
     const { claimTicketKey } = await import("./core/neighbours.ts");
-    const inputs = ["SMD-3379", " smd-3379 ", "smd-3379\u200B", "SMD\u00AD-3379", "\tSMD-3379\n", "\u017Fmd-3379", "SMD-03379", "S-1", "SMD-3379 PR 1", "SMD 3379", "", "   ", `SMD-${"9".repeat(11)}`, "AB12345678901234Z-1", "ABCDEFGHIJKLMNOP-1", "smd-3379\uFEFF\u2060", `${" ".repeat(196)}SMD-3379`.slice(0, 201), `${" ".repeat(192)}SMD-3379`];
+    const inputs = ["SMD-3379", " smd-3379 ", "smd-3379\u200B", "SMD\u00AD-3379", "\tSMD-3379\n", "\u017Fmd-3379", "SMD-03379", "S-1", "SMD-3379 PR 1", "SMD 3379", "", "   ", `SMD-${"9".repeat(11)}`, "AB12345678901234Z-1", "ABCDEFGHIJKLMNOP-1", "smd-3379\uFEFF\u2060", `${" ".repeat(196)}SMD-3379`.slice(0, 201), `${" ".repeat(192)}SMD-3379`, "SMD-3379\u200E", "\u200FSMD-3379", "SMD-33\u200C79", "SMD-33\u200D79", "SMD-3379\u2028", "\u2029SMD-3379", "SMD-3379\u0085", "\u009FSMD-3379", "SMD-3379\u00A0", "\u3000SMD-3379", "\u202FSMD-3379\u205F", "\uFF33MD-3379", "\u0131md-3379", "\u{1F600}SMD-3379", "S\u0301MD-3379", "SMD-3379\u180E", "\u1680SMD-3379", "SMD-3379\u000B", "SMD-3379\u000C"];
     const mismatches: string[] = [];
     for (const x of inputs) {
       let db: string | null;
