@@ -6,10 +6,12 @@
  * Shared by the four claim passes that size a lease by it — reembed.ts,
  * extract-entities.ts, consolidate.ts and retag.ts — so the rule lives once
  * (SMD-1023).
+ *
  * Before migration 031 a lease was stamped per claim and could not be moved,
  * so each worker carried arithmetic of its own to keep a batch inside it:
- * reembed.ts grew its default lease to --batch × the timeout, the other two
- * refused the product above the lease and defaulted to one thought per claim.
+ * reembed.ts grew its default lease to --batch × the timeout, and
+ * extract-entities.ts and consolidate.ts refused the product above the lease
+ * and defaulted to one thought per claim.
  * A heartbeat retires all of it. While a worker holds rows it calls
  * `renew_claims` every --heartbeat seconds, which moves every deadline it holds
  * to now() + --ttl; so the lease has to outlast a MISSED BEAT, not the batch,

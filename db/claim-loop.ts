@@ -3,7 +3,7 @@
  * claim to the return of its leases. consolidate.ts, extract-entities.ts and
  * reembed.ts each held a copy of it around their own work on a thought; here
  * it is once, and each engine passes what is its own — how its rows are read,
- * and what it does with one.
+ * and what it does with one. retag.ts, written after, runs it too.
  *
  * What the loop holds: the worker's id and its heartbeat (db/lease.ts), the
  * admit gate before each claim, --limit's count of what is taken and being
@@ -23,13 +23,14 @@
  * whether the pass retries the last outage's suspects — is given as a function,
  * and a count the engine reports is told through `count`.
  *
- * Before the loop, the run itself (SMD-4727): `passRun` is the start every
- * claim pass's run() makes — consolidate.ts, extract-entities.ts, reembed.ts
- * and retag.ts each held a copy of it, and the copies had drifted. It refuses
- * the options in one order, opens a client unless the caller gave one, runs
- * the engine's body and closes the client it opened; each engine passes its
- * own refusals, what it counts as a write and its job key. `printFailures`
- * lists a pass's failed rows, as all four did.
+ * Before the loop comes the run's start (SMD-4727). `passRun` is the start
+ * every claim pass's run() makes: consolidate.ts, extract-entities.ts,
+ * reembed.ts and retag.ts each held a copy of it, and the copies had drifted.
+ * It refuses the options in one order, opens a client unless the caller gave
+ * one, runs the engine's body and closes the client it opened. Each engine
+ * passes its own refusals, what it counts as a write, and the job a refused
+ * follower's row is ended under. `printFailures` lists a pass's failed rows,
+ * for all four.
  */
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -594,25 +595,28 @@ export interface PassRunOptions {
   dryRun?: boolean;
 }
 
-/** What a claim pass gives passRun: what is its own in the start every claim pass makes. */
+/** What a claim pass gives passRun: the parts of the shared start that are its own. */
 export interface PassRun<O extends PassRunOptions, N extends { workers: number; follow: number }, K extends string> {
-  /** The script's name, which begins the start's own refusals (session, the client, the worker key): `consolidate.ts`. */
+  /** The script's name (`consolidate.ts`), which begins passRun's own refusals: session, the client, the worker key. */
   script: string;
   /** The worker its heartbeat row is stamped under. */
   worker: StampingWorker;
   /** The CLI's flags and their hints, for a blank value's refusal. */
   flags: FlagSpec<K>;
   hints: Partial<Record<K, string>>;
-  /** The options whose blank value the CLI's scanner refuses, by flag. */
+  /** The values of the options whose blank value the CLI's scanner refuses, keyed by flag. */
   blank: Partial<Record<K, string | readonly string[] | null | undefined>>;
   /** The run's numbers, or the refusal of the first that breaks its flag's rule. */
   numbers: () => N | string;
   /**
-   * The engine's own refusals of its options, after its numbers and before the caller's client is read: the review
-   * flags, the modes, --job's shape, and check's rule.
+   * The engine's own refusal of its options, or null: read after its numbers and before the caller's client. For
+   * example consolidate's review flags, re-embed's modes, retag's --job shape, and each pass's check rule.
    */
   refusal: (settled: N) => string | null;
-  /** Whether this run writes. A run that writes stops under an aborted signal, and is held to the worker-key rule where `workerKey`; a read reads on. */
+  /**
+   * Whether this run writes. A run that writes stops under an aborted signal and, where `workerKey`, is held to the
+   * worker-key rule; a run that only reads reads on.
+   */
   writes: (settled: N) => boolean;
   /** Whether the engine resolves OB1_WORKER_KEY. Re-embed resolves none, so a client alone is enough for it. */
   workerKey: boolean;
@@ -620,16 +624,20 @@ export interface PassRun<O extends PassRunOptions, N extends { workers: number; 
   stopped: () => string;
   /** The job whose heartbeat row a follower's refused start ends, or null to end none. */
   refusedJob: () => string | null;
-  /** The pass itself, on the run's client, with onStart heard. */
+  /**
+   * The pass itself, on the run's client. `heard` is the options with onStart wrapped so passRun hears a refused
+   * start; `signal` is aborted when the run returns.
+   */
   body: (sql: SQL, heard: O, settled: N, out: Writer["out"], err: Writer["err"], signal: AbortSignal) => Promise<number>;
 }
 
 /**
  * A claim pass's run(): its options refused in one order, then its client opened, its body run and the client closed.
  * The order: a blank value, the URL, the numbers, the engine's own refusals, session beside a caller's client, the
- * caller's client itself, and the worker key. A refusal is said, reported to onStart as `usage`, and returns 2
- * before anything is opened. Then, for a run that writes, a signal already aborted: the pass's `stopped` line, 130,
- * and onStart is not told; a run that only reads reads on.
+ * caller's client itself (a pool, wide enough), and the worker key. A refusal is said, reported to onStart as `usage`,
+ * and returns 2 before anything is opened. Then a signal already aborted stops a run that writes: the pass's `stopped`
+ * line, 130, and onStart is not told; a run that only reads reads on. After the body, a follower refused at its start
+ * has its own heartbeat row ended (`refusedJob`).
  */
 export async function passRun<O extends PassRunOptions, N extends { workers: number; follow: number }, K extends string>(opts: O, pass: PassRun<O, N, K>): Promise<number> {
   const { out, err } = opts.writer ?? consoleWriter;
@@ -639,8 +647,8 @@ export async function passRun<O extends PassRunOptions, N extends { workers: num
     return 2;
   };
   const { script } = pass;
-  // A blank value where the CLI's scanner refuses one first, in its words and
-  // with its flag list: `--job ""` reaches no run (SMD-2425).
+  // First, a blank value where the CLI's scanner refuses one, in the scanner's
+  // words and with its flag list: `--job ""` reaches no run (SMD-2425).
   const blank = blankProblem(pass.flags, pass.blank);
   if (blank !== null) return usage(`${blank}\n${flagList(pass.flags, pass.hints)}`);
   // databaseUrl's two refusals without its exit. A URL beside a caller's
@@ -667,7 +675,7 @@ export async function passRun<O extends PassRunOptions, N extends { workers: num
     // beats through the pool, and a worker parked on a lock or a long statement
     // holds its own connection, so the spare is what keeps every worker's
     // leases alive then. Tightening this to the workers would recreate the
-    // lapse 031 removed. Bun's default pool is ten.
+    // lapse migration 031 removed. Bun's default pool is ten.
     const max = Number((opts.sql as { options?: { max?: number } }).options?.max ?? 10);
     if (max < settled.workers + 1) {
       return usage(`${script} needs a client of at least ${settled.workers + 1} connections for ${settled.workers} worker(s): one each and a spare the heartbeat beats through (db/lease.ts). Pass a client opened with a larger max option, or a URL.`);
@@ -685,11 +693,11 @@ export async function passRun<O extends PassRunOptions, N extends { workers: num
   const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, session: opts.session ?? undefined });
   // Aborted when the run returns, taking its listener off the caller's signal.
   const detach = new AbortController();
-  // The start's refusal, as onStart hears it: a follower of its own ends its
-  // row on it, the kind named, so preflight gives the remedy, and the compose
-  // service's supervisor, which keeps the follower's word, says it is held for
-  // that cause (SMD-3214). Not the check, nor a pass the sleep scheduler
-  // drives, whose row is the scheduler's.
+  // The start's refusal, as onStart hears it. A follower of its own ends its
+  // row on it with the kind named, so preflight gives the remedy, and the
+  // compose service's supervisor, which keeps the follower's word, says it is
+  // held for that cause (SMD-3214). The check and a pass the sleep scheduler
+  // drives end no row here: theirs is the scheduler's.
   let refusedAt: StartRefusal | null = null;
   const heard: O = { ...opts, onStart: (r: StartResult) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
   try {

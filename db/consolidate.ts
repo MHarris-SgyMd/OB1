@@ -601,9 +601,9 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
   const deciding = opts.accept != null || opts.reject != null;
   /** Whether the options ask for a review in the pass's place: a listing, a decision or --stale. */
   const reviewing = (settled: Numbers): boolean => opts.list != null || deciding || settled.stale > 0;
-  // A run and a decision write — resolve the key, and stop under an aborted
-  // signal; --status, --dry-run, --list and --stale only read (review pass 2:
-  // the two rules had drifted apart for a decision beside --dry-run).
+  // A run and a decision write: they resolve the key, and stop under an
+  // aborted signal. --status, --dry-run, --list and --stale only read (review
+  // pass 2: the two rules had drifted apart for a decision beside --dry-run).
   const writes = (settled: Numbers): boolean => deciding || !(opts.status === true || opts.dryRun === true || reviewing(settled));
   return passRun(opts, {
     script: "consolidate.ts",
@@ -612,12 +612,12 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
     hints: HINTS,
     blank: { dump: opts.dump, list: opts.list, accept: opts.accept, reject: opts.reject, direction: opts.direction, note: opts.note },
     numbers: () => numbers(opts),
-    // The review flags' rule, then check's: a follower run's start, its probe
-    // included (SMD-2752).
+    // The review flags' rule, then check's: check is a follower run's start,
+    // its probe included (SMD-2752).
     refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null),
     writes,
     workerKey: true,
-    // A decision stops as a run does, in words that name no pass (review pass 1).
+    // A decision stops as a run does, in its own words: they name the decision, not a pass (review pass 1).
     stopped: () => (deciding ? DECISION_STOPPED : STOPPED_EARLY),
     refusedJob: () => consolidatePassKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv)),
     body: (sql, heard, settled, out, err, signal) => consolidateWith(sql, heard, settled, writes(settled), out, err, signal),

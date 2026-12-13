@@ -156,7 +156,8 @@ for (const engine of ENGINES) {
   }
   const noImports = engineText.replace(/^import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?$/gm, "");
   const named = (noImports.match(/\bconsoleWriter\b/g) ?? []).length, asDefault = (noImports.match(/\?\?\s*consoleWriter\b/g) ?? []).length;
-  // A claim pass's start is claim-loop.ts's passRun, which takes the default writer there (SMD-4727; held below).
+  // A claim pass's start is claim-loop.ts's passRun, which takes the default writer itself (SMD-4727; claim-loop.ts
+  // is held to this rule below).
   const throughPassRun = /\breturn passRun\(opts, \{/.test(noImports);
   ok(named === asDefault && (asDefault >= 1 || throughPassRun), `${engine} names consoleWriter only as the default writer (${named} use(s), ${asDefault} as the default${throughPassRun ? ", its start passRun's" : ""})`);
   ok(main !== null && /closeThenExit\(/.test(main.block) && /\brun\(/.test(main.block), `${engine}'s CLI block exits through the door with run()'s code`);
@@ -190,8 +191,8 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
   const code2 = await m[entry]({ writer: w });
   ok(code2 === 2 && w.errs.join("\n") === NO_DATABASE_URL && w.outs.length === 0, `${entry}() with no URL refuses in the CLI's words, exit 2, before connecting (${code2}: ${JSON.stringify(w.errs.join(" | ").slice(0, 80))})`);
 }
-// claim-loop.ts, whose passRun is each claim pass's start (SMD-4727): held to
-// the census over the whole file, as the engines are, and it names
+// claim-loop.ts, whose passRun is each claim pass's start (SMD-4727), is held
+// to the census over the whole file, as the engines are, and names
 // consoleWriter only as the default writer.
 {
   const text = code(readFileSync(join(HERE, "claim-loop.ts"), "utf8"));
@@ -628,7 +629,7 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
 
 // ---------------------------------------------------------------------------
 // retag.ts: run()'s start refuses a caller's client as the other claim passes'
-// does, before connecting (SMD-4727: the four share claim-loop.ts's passRun).
+// starts do, before connecting (SMD-4727: the four share claim-loop.ts's passRun).
 // ---------------------------------------------------------------------------
 {
   const { run } = await import("./retag.ts");
@@ -682,10 +683,10 @@ const endedRows = (queries: { text: string; values: unknown[] }[]) =>
   queries.filter((q) => /INSERT INTO ob1_config/.test(q.text)).map((q) => ({ key: String(q.values[0]), value: JSON.parse(String(q.values[1])) as Record<string, unknown> }));
 
 // ---------------------------------------------------------------------------
-// The claim passes' start is one (SMD-4727, claim-loop.ts's passRun): each
-// refuses session beside a caller's client in one sentence, before it reads
-// the client, so beside a reserved connection that refusal is the one said;
-// and a worker key beside a caller's client is refused only with no URL.
+// The claim passes share one start (SMD-4727, claim-loop.ts's passRun). Each
+// refuses session beside a caller's client in the same sentence, before it
+// reads the client, so beside a reserved connection that refusal is the one
+// said. A worker key beside a caller's client is refused only with no URL.
 // ---------------------------------------------------------------------------
 for (const engine of ["consolidate.ts", "extract-entities.ts", "reembed.ts", "retag.ts"]) {
   const { run } = await import(`./${engine}`);

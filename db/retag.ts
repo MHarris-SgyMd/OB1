@@ -309,7 +309,7 @@ async function runPass(opts: RetagOptions): Promise<number> {
     hints: HINTS,
     blank: { job: opts.job },
     numbers: () => numbers(opts),
-    // --job's shape, then check's rule: a follower run's start.
+    // --job's shape, then check's rule: check is a follower run's start.
     refusal: (settled) => {
       if (opts.job != null && parseRetagKey(opts.job) === null) return `retag.ts: --job names a re-tag pool, retag:<metadata model>@p<prompt version>; this one is of another shape (nothing of it is printed).\n${flagList(FLAGS, HINTS)}`;
       if (opts.check && (!settled.follow || opts.status || opts.dryRun)) return "retag.ts: check is a follower run's start — pass follow beside it, and no --status or --dry-run.";
@@ -318,9 +318,9 @@ async function runPass(opts: RetagOptions): Promise<number> {
     writes: () => !opts.status && !opts.dryRun,
     workerKey: true,
     stopped: () => STOPPED_EARLY,
-    // Never a row under a key no reader takes — the refusal of a model name
-    // outside the alphabet, or a --job outside it — which would only leave a
-    // row nothing reads (SMD-2298 PR 4b-2, review pass 4).
+    // null where no reader takes the job's key, as after the refusal of a
+    // model name outside the alphabet, or of a --job outside it: a row ended
+    // under that key would be one nothing reads (SMD-2298 PR 4b-2, review pass 4).
     refusedJob: () => {
       const job = opts.job ?? retagKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv).metadataModel, METADATA_PROMPT_VERSION);
       return heartbeatKeyCarried(stampKey("retag", job)) ? job : null;
