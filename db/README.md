@@ -3976,15 +3976,15 @@ own `--timeout` per model call): a call that never returns — before the header
 during the body — fails the row with the timeout named instead of parking the
 worker until the second Ctrl-C, and a blurb that times out under
 `OB1_CHUNK_CONTEXT=on` puts that reason on the row rather than "fix the metadata
-model". The lease is not sized by that timeout since migration 031: while a
-worker holds rows it renews every lease it holds on a heartbeat (`lease.ts`,
-shared by the three workers), so `--ttl` has to outlast a missed beat — at least
-two `--heartbeat`s, refused otherwise with the arithmetic shown (`--status`
-answers regardless, since it never claims) — and means how long a dead worker's
-rows stay out of the pool; a heartbeat not given is a third of the lease, at
-most 60 s. Until 031 the default lease grew to `--batch` × the timeout and a
-shorter one was refused, because a lease was stamped per claim and could not be
-moved. A row with two things wrong records
+model". Since migration 031 the lease is not sized by that timeout. While a
+worker holds rows, it renews every lease it holds on a heartbeat (`lease.ts`,
+shared by the four claim passes). So `--ttl` has to outlast a missed beat: at
+least two `--heartbeat`s, refused otherwise with the arithmetic shown
+(`--status` answers regardless, since it never claims). The lease's length is
+also how long a dead worker's rows stay out of the pool. A heartbeat not given
+is a third of the lease, at most 60 s. Until 031 the default lease grew to
+`--batch` × the timeout and a shorter one was refused, because a lease was
+stamped per claim and could not be moved. A row with two things wrong records
 both: a refusal is appended to a blurb failure rather than lost behind it. What
 counts as a refusal is a 413, or a 400 whose own words name the length — read
 from the provider's body, its error code first, never from a message that also
@@ -4820,9 +4820,9 @@ than leaving them to expire. Beat while you hold rows: `lease.ts`'s
 `startHeartbeat` beside the worker id, each batch handed to `claimed()` after
 the claim, each row removed from `held` BEFORE its release goes out, any id it
 reports `lost` skipped rather than repeated, and `stop()` in the same
-`finally`; take `--ttl` and `--heartbeat` through `heartbeatFor` and
-`leaseRefusal` so the three workers refuse the same pairs. Give every process a
-globally unique worker id (hostname, pid and a random suffix —
+`finally`. Take `--ttl` and `--heartbeat` through `heartbeatFor` and
+`leaseRefusal`, so the four claim passes refuse the same pairs. Give every
+process a globally unique worker id (hostname, pid and a random suffix —
 `release_claims_for_worker` and `renew_claims` match on it alone).
 `extract-entities.ts` is the shape to copy; `consolidate.ts` (next) is the
 third consumer, and the one whose work is per PAIR rather than per thought.
@@ -9587,18 +9587,18 @@ aborts its embedding call (`embed.ts`'s `embedCapture` takes the caller's
 signal, SMD-2679), so run() returns at once, as extract's does — a database
 statement waiting on a lock has no bound, and a vector already sent lands.
 
-The three claim workers take `admit` (`lease.ts`'s `Admit`, SMD-3379 PR 1b), a
-gate awaited with the pass's stop signal wherever the pass would start new
-work: before each claim; at the start of each pass, before its pool and counts
+The four claim passes take `admit` (`lease.ts`'s `Admit`, SMD-3379 PR 1b), a
+gate. A pass awaits it with its stop signal wherever it would start new work:
+before each claim; at the start of each pass, before its pool and counts
 (re-embed's before the start's drain and each poll's pool, its start's own
 pool being made before the pass's stop exists); before each window of a
 windowed thought that extraction sends; and before each pair consolidation
 judges. A worker waiting between thoughts holds no claim. One waiting
 mid-thought keeps its claim and lease, and extraction moves the thought's time
 held on by the wait and counts none of it as the model's, a hard stop counting
-the thought's time up to the wait. When the gate held a worker mid-thought, it
-reads its claim again before it sends more: the live write that closed the
-gate may be a delete or an edit of that thought. A thought deleted or no
+the thought's time up to the wait. When the gate held a worker mid-thought, the
+worker reads its claim again before it sends more: the live write that closed
+the gate may be a delete or an edit of that thought. A thought deleted or no
 longer this worker's has nothing more sent, and one still its claim but edited
 goes back to the pool for its new text; consolidation reads every older side
 still to judge again too. A stop while it waits ends the worker there, as does
