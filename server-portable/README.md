@@ -1257,7 +1257,10 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 - **A set, not a list of additions.** Naming fewer than last time removes the rest
   under that source, and `[]` clears them; the same set again writes nothing. An
   extraction never replaces the caller's rows, and a second source's set leaves the
-  first's standing.
+  first's standing. A set is at most 200 mentions: a larger one is refused whole, and
+  two calls under one source do not add up (the second withdraws what the first stated
+  and it does not), so a source states at most 200 on a thought. One row stands per
+  thought and entity, whichever source holds it, with one role.
 - **The extraction's entities.** Names resolve as the extraction worker's do (016's
   `normalize_entity_name`, within a type), so the same name and type is the entity
   extraction found, and they pass the entity gate as an extraction's: a name it
@@ -1271,7 +1274,10 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   `thought_changes` lists it, and the thought's row is untouched. The answer counts
   `added`, `removed`, `changed`, the `mentions` standing, `heldElsewhere`, `tookOver`,
   `newEntities`, the gate's `refused` and `retyped`, `prunedEntities` and `requeued`,
-  and names the `event` (null when nothing moved) and the `caller`.
+  and names the `event` (null when nothing moved) and the `caller`. The event is a
+  write on its thought like any other: the priority review's staleness check (142)
+  reads a thought's newest event, so a statement of mentions marks its thought written
+  then, and a backfill over many thoughts marks each one.
 - **Refusals.** The schema holds 162's rules, so a source, a set or a mention 162
   would refuse is `REFUSED_INPUT` (400) before the brain is asked, aliases included
   (162 takes none). A name that normalises to nothing (spaces, and the punctuation
