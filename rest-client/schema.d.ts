@@ -1494,7 +1494,7 @@ export interface operations {
                     metadata_patch?: {
                         [key: string]: unknown;
                     };
-                    /** @description The updated_at from your last read. The update is refused as STALE_READ if the thought changed since */
+                    /** @description The updated_at from your last read: an ISO-8601 time with its zone, as the brain gives it. The update is refused as STALE_READ if the thought changed since */
                     if_unchanged_since?: string;
                     /** @description The id of a prior thought this one REPLACES (a corrected or updated version), as capture_thought's `supersedes`; search will label the older thought as superseded. Pass null to clear a pointer recorded wrongly. Omit to leave it as it is. */
                     supersedes?: string | null;

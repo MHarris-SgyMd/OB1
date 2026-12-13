@@ -1936,8 +1936,11 @@ function explainHeadWindow(e: HeadWindow | null, recaptures = true): string {
 const supersedesShape = (value: string, orNull: boolean): string =>
   `Refused: \`supersedes\` must be a thought id (the ID: line of a search result)${orNull ? " or null to clear it" : ""}, not "${value.slice(0, 40)}".`;
 
-/** A caller's `metadata` refused at the boundary (SMD-2014), checked before the model calls. */
-function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>): string {
+/**
+ * A caller's `metadata` refused at the boundary (SMD-2014), checked before the model calls. `arg` names the argument
+ * where the text says it: update_thought's is `metadata_patch` (SMD-2534).
+ */
+function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>, arg: "metadata" | "metadata_patch" = "metadata"): string {
   const k = r.key ?? "";
   switch (r.problem) {
     case "too_many_keys": return `Refused: \`metadata\` carries ${r.count} keys — at most ${META_KEYS_MAX}.`;
@@ -1953,7 +1956,10 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>):
     case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
       ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
       : `Refused: \`metadata.${k}\` is not a JSON value.`;
-    case "bad_text": return `Refused: \`metadata.${k}\` holds a string or key with a NUL character or a lone surrogate, which the brain cannot store.`;
+    // No key where update_thought's patch named one without a metadata key's shape (SMD-2534): it is not said back.
+    case "bad_text": return r.key === undefined
+      ? `Refused: \`${arg}\` holds a string or key with a NUL character or a lone surrogate, which the brain cannot store.`
+      : `Refused: \`${arg}.${k}\` holds a string or key with a NUL character or a lone surrogate, which the brain cannot store.`;
     case "bad_number": return `Refused: \`metadata.${k}\` holds a number JSON cannot carry (out of range).`;
     case "value_too_long": return `Refused: \`metadata.${k}\` is ${r.length} UTF-16 units — at most ${META_VALUE_MAX}, as a key the brain reads.`;
     case "bad_kind": return "Refused: `metadata.kind` names what kind of thought this is: a lower-case word of letters, digits and underscores, 2–40 characters, such as `audit_report`.";
@@ -2179,7 +2185,8 @@ export function renderCapture(o: Outcome<Captured>): Reply {
 function mutationRefusalText(r: Refusal): string {
   switch (r.code) {
     case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, or any of them — an update with none would do nothing.";
-    case "REFUSED_METADATA_SHAPE": return metadataShape(r);
+    // The patch's text refusal names its own argument; the others keep the words their rows hold (SMD-2534).
+    case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" ? "metadata_patch" : "metadata");
     case "REFUSED_SOURCE_RESERVED": return `Refused: \`metadata_patch.source: "${r.source}"\` is the board's own label, which only its importers write. Patch without it.`;
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "EMBEDDING_PROVIDER_ERROR": return providerErrorText(r, "the edit (its new text needs its vector)");
