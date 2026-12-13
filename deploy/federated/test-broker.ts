@@ -7,7 +7,6 @@
  *
  *   bun deploy/federated/test-broker.ts
  */
-import { spawn } from "node:child_process";
 import * as net from "node:net";
 import { normalisedBase as slotsBase } from "../../server-portable/slots.ts";
 import { hashKey, normalisedBase, parseRegistry, startBroker, type Broker, type Registry, type Snapshot } from "./broker.ts";
@@ -69,8 +68,9 @@ async function until(cond: () => boolean, ms = 2000): Promise<boolean> {
   return true;
 }
 
-/** The broker's liveness clock in the rows that wait on it, not the registry's 8 s at least: a silent socket is passed
- *  over at half of IDLE_MS and ended at it, and a probed one ended at PROBE (SMD-4715). */
+/** The broker's liveness clock in the rows that wait on it, not the registry's 8 s at least ([10]'s second case waits on
+ *  the registry's own, beside a 12 s wait it has anyway): a silent socket is passed over at half of IDLE_MS and ended
+ *  at it, and a probed one ended at PROBE (SMD-4715). */
 const IDLE_MS = 4000, PROBE = 500;
 
 async function withBroker(reg: Registry, fn: (b: Broker, lines: string[]) => Promise<void>, keepMs = 0, twinLapseMs?: number, clocks: { idleMs?: number; probeMs?: number } = {}): Promise<void> {
@@ -296,7 +296,7 @@ await withBroker(registry({ slots: 1, reserve: 0 }), async (b) => {
   await s.close();
 });
 
-section("[5] a socket that closes, or goes silent, gives everything back (the keeping off: [13] reads it)");
+section("[5] a socket that closes gives everything back (the keeping off: [13] reads it; a silent socket: [10] and [13])");
 await withBroker(registry({ slots: 2, reserve: 0 }), async (b, lines) => {
   const s = await connect(b, KEYS.stable);
   const c = await connect(b, KEYS.canary);
@@ -308,28 +308,6 @@ await withBroker(registry({ slots: 2, reserve: 0 }), async (b, lines) => {
   ok(!!(await c.next("go", "c1")), "a closed socket's grants go to the next brain at once");
   ok(await until(() => pool(b).live === 0 && pool(b).background === 1 && Object.keys(pool(b).waiting).length === 0), "its live grant and its waiting ask are gone with it", pool(b));
   ok(lines.some((l) => /brain stable disconnected .*giving back/.test(l)), "and the close is logged", lines);
-  await c.close();
-});
-
-await withBroker(registry({ slots: 1, reserve: 0, idle: 8 }), async (b) => {
-  // A brain whose process stops answering: a child holding a grant, then SIGSTOPped — its socket stays open, its pings
-  // go unanswered, and the broker closes it after idle_s.
-  const child = spawn(process.execPath, ["-e", `
-    const ws = new WebSocket("ws://127.0.0.1:${b.port}/v1/slots", { headers: { "x-brain-key": ${JSON.stringify(KEYS.third)} } });
-    ws.onopen = () => ws.send(JSON.stringify({ op: "ask", id: "z", base: ${JSON.stringify(BASE)}, model: "qwen3:8b", cls: "background" }));
-    ws.onmessage = (e) => { if (JSON.parse(String(e.data)).op === "go") console.log("granted"); };
-    setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
-  const granted = await Promise.race([new Promise<boolean>((r) => child.stdout!.on("data", (d) => { if (String(d).includes("granted")) r(true); })), sleep(10_000).then(() => false)]);
-  ok(granted, "the child brain was granted its slot");
-  const c = await connect(b, KEYS.canary);
-  ask(c, "c1", "background");
-  await c.next("queued", "c1");
-  child.kill("SIGSTOP");
-  const t0 = performance.now();
-  const got = await c.next("go", "c1", 30_000);
-  const took = performance.now() - t0;
-  ok(!!got && took >= 4000 && took < 25_000, `a silent socket's grant comes back after idle_s (8 s; took ${Math.round(took)} ms)`, took);
-  child.kill("SIGKILL");
   await c.close();
 });
 
@@ -494,7 +472,7 @@ for (const room of [1, 2, 3]) {
   });
 }
 
-section("[10] a socket that stops reading is closed; a quiet one that answers pings is not");
+section("[10] a socket that stops reading is closed; a quiet one that answers pings is not, and a silent one is, at the registry's idle_s");
 await withBroker(registry({ slots: 1, reserve: 0, idle: 60 }), async (b) => {
   // A brain that asks, then floods frames and stops reading — a raw client in this process, so every byte it writes
   // reaches the broker whatever the load, and its own socket paused, so the broker's replies back up past the
@@ -529,7 +507,17 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 8 }), async (b) => {
   const s = await connect(b, KEYS.stable);
   ask(s, "long", "background");
   await s.next("go", "long");
+  // Beside it, a socket that stops answering (a raw client, no pongs) with an ask queued. No test idleMs here: it is
+  // ended on the registry's own idle_s, by the broker's liveness check or Bun's idle timeout, both set from it.
+  const raw = await rawBrain(b, KEYS.third);
+  raw.send({ op: "ask", id: "q", base: BASE, model: "qwen3:8b", cls: "background" });
+  const queued = await until(() => pool(b).waiting.third === 1, 2000);
   await sleep(12_000);
+  // Ended within about a second of idle_s; the up to 4 s more is for a loaded host, and still fails an end at 32 s
+  // (idle_s read four times over).
+  const ended = await until(() => raw.closed() && !pool(b).waiting.third, 4000);
+  ok(queued && ended, "a socket with an ask queued, answering no pings, is ended on the registry's idle_s of 8 by 16 s, its ask withdrawn", { queued, closed: raw.closed(), pool: pool(b) });
+  raw.destroy();
   ok(pool(b).background === 1, "a socket silent 12 s past an idle_s of 8, answering pings, keeps its grant");
   done(s, "long");
   ok(await until(() => !("ollama/qwen3:8b" in b.snapshot())), "and its done still lands");
