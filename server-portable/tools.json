@@ -66,6 +66,10 @@
       "scope": "read"
     },
     {
+      "name": "claimed_neighbours",
+      "scope": "read"
+    },
+    {
       "name": "priority_history",
       "scope": "read"
     },

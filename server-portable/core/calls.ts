@@ -51,6 +51,7 @@ export const CALLS = {
   renew_claim: (c, p, i) => c.renewClaim(p, i),
   release_claim: (c, p, i) => c.releaseClaim(p, i),
   list_claims: (c, p, i) => c.listClaims(p, i),
+  claimed_neighbours: (c, p, i) => c.claimedNeighbours(p, i),
   set_claim_waiting: (c, p, i) => c.setClaimWaiting(p, i),
   review_list: (c, p, i) => c.reviewList(p, i),
   thread: (c, p, i) => c.thread(p, i),

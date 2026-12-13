@@ -366,6 +366,8 @@ const WORDS: Record<ToolName, Words> = {
   renew_claim: { render: (o) => say.renderRenewClaim(o), fault: writeFault("renew_claim failed: ") },
   release_claim: { render: (o) => say.renderReleaseClaim(o), fault: writeFault("release_claim failed: ") },
   list_claims: { render: (o) => say.renderListClaims(o), fault: readFault() },
+  // One ticket's claimed neighbours (SMD-5137).
+  claimed_neighbours: { render: (o) => say.renderClaimedNeighbours(o), fault: readFault() },
   // Whose move a claim is (SMD-4596, migration 158).
   set_claim_waiting: { render: (o) => say.renderSetClaimWaiting(o), fault: writeFault("set_claim_waiting failed: ", say.setClaimWaitingHint) },
   // The review list (SMD-4596 PR 3, migration 159).
