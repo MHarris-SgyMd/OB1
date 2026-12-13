@@ -20,7 +20,8 @@
  *     model text bound for the PR;
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
- * It also names, for the top of the PR body, any changed file CI runs as a check, since CI runs the branch's copy.
+ * It also names, for the top of the PR body, any changed file CI runs as a check or one of the base's checks loads
+ * (ciCheckSet), since CI runs the branch's copy.
  */
 
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
@@ -69,7 +70,7 @@ export type GateInput = {
 
 /** One check's verdict. */
 export type Check = { name: string; pass: boolean; detail: string };
-/** The gate's verdict: whether every check passed, each check, and the files CI runs as a check that the PR body must name. */
+/** The gate's verdict: whether every check passed, each check, and the files CI runs as a check, or within one, that the PR body must name. */
 export type GateResult = { pass: boolean; checks: Check[]; ciCheckFiles: string[] };
 
 /** A check CI runs against the branch's own copy, by its name: a change to one is named at the top of the PR body. */
@@ -85,8 +86,20 @@ export const CI_CHECK_EXTRA: readonly string[] = [
   "recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs",
   "scripts/commitlint.config.ts",
 ];
+/**
+ * The extra entry that is no module: the checker runs its text as a script, and a script may hold what the scan of a
+ * module refuses (`with`, a doubled parameter, an HTML comment). It is a file of the set, read for no import.
+ */
+export const CI_CHECK_RUN_FROM_TEXT: ReadonlySet<string> = new Set(["integrations/chrome-capture-extension/lib/sensitivity.js"]);
 /** How the engine reads a file's imports, by its ending; a file of any other ending is read for none. */
 const SCAN_AS: Record<string, "ts" | "tsx" | "js" | "jsx"> = { ts: "ts", mts: "ts", cts: "ts", tsx: "tsx", js: "js", mjs: "js", cjs: "js", jsx: "jsx" };
+/**
+ * Where the scan reads a file as running: under Bun, as CI runs a check, with NODE_ENV and BUN_ENV as CI leaves them
+ * (unset, which Bun reads as development). The scan drops an import in a branch it folds away, and it folds
+ * `process.browser` by its target (a browser, unless told) and `process.env.NODE_ENV` by the environment of the
+ * process that scans: the runner's, not CI's. The checker pins the same two names on its own bundle of a build step.
+ */
+export const SCAN_WHERE = { target: "bun", define: { "process.env.NODE_ENV": '"development"', "process.env.BUN_ENV": '"development"' } } as const;
 /** The path a relative specifier names from the file that wrote it, both from the root; null where it climbs out of the root. */
 function importedFrom(file: string, said: string): string | null {
   const parts = file.split("/").slice(0, -1);
@@ -102,9 +115,11 @@ function importedFrom(file: string, said: string): string | null {
  * writes (an `import`, an `export … from`, an `import()` of a literal, a `require.resolve`), followed where `has` holds
  * a file at exactly the path written. The imports are the engine's own reading (`Bun.Transpiler().scan`): an import of
  * a type alone is none, and text in a string or a comment is none; no file is run. A file `read` cannot give, or whose
- * text does not parse, is told of in `unread`. Not followed, measured on Bun 1.4.3: a `require("…")` call, a specifier
- * the code builds, one written without its file's ending, and a package. The gate's self-check holds this reading to
- * Bun's bundler over the checkout's own checks, so a form it does not follow fails there once a check uses it.
+ * text does not parse, is told of in `unread`. Not followed, measured on Bun 1.4.3: a `require("…")` call, an
+ * `import.meta.require`, a specifier the code builds, one written without its file's ending, and a package. The gate's self-check holds this reading to
+ * Bun's bundler over the checkout's own checks, so a form the bundler follows and this does not (a `require()` call, a
+ * name without its ending) fails there once a check uses it. A specifier the code builds, and an `import.meta.require`,
+ * fail nowhere: see CI_CHECK_EXTRA.
  */
 export function importClosure(entries: readonly string[], has: (path: string) => boolean, read: (path: string) => string | null): { files: Set<string>; unread: string[] } {
   const files = new Set(entries.filter(has));
@@ -120,7 +135,7 @@ export function importClosure(entries: readonly string[], has: (path: string) =>
     }
     let said: string[];
     try {
-      said = new Bun.Transpiler({ loader }).scan(text).imports.map((i) => i.path);
+      said = new Bun.Transpiler({ loader, ...SCAN_WHERE }).scan(text).imports.map((i) => i.path);
     } catch {
       unread.push(`${shown(file, 120)}: its imports couldn't be read`);
       continue;
@@ -139,16 +154,20 @@ export function importClosure(entries: readonly string[], has: (path: string) =>
 /**
  * The files the base's checks load (SMD-5063): each `scripts/check-*.ts` the base holds, the extra entries, and what
  * they import (importClosure), read from the base's own blobs, by id. The base is main's commit, a person's merge, and
- * none of it is the branch's work. A rule the checker imports is the checker's: `scripts/fragments.ts` holds the whole
- * of a change record's, so a branch that loosened it there would pass by its own copy with no check file changed. Any
+ * none of it is the branch's work. A rule the checker imports is the checker's: `scripts/fragments.ts` holds its rule
+ * for a change record, so a branch that loosened it there would pass by its own copy with no check file changed. Any
  * file a check loads runs inside it and can change what it says, so each is in the set, a rule's home or not. The set
  * is the base's: a file a check comes to import on main is named to the next run with nothing to edit here, and a
  * file the BRANCH makes a check import is not named, where the check or loaded file that gained the import, which the
- * branch had to change, is.
+ * branch had to change, is. Two files of the set are read for no import: the extra the checker runs from its text, and
+ * a path the base holds as a symbolic link, whose blob is the link's own text (a link's text that did not parse would
+ * fail every run's gate, and one that did would be scanned as code). The self-check's bundler row fails the pull
+ * request that makes a check import through a link, since the bundler gives the file linked to.
  */
 export function ciCheckSet(git: GitRun, bareRepo: string, baseTree: Tree): { files: Set<string>; unread: string[] } {
   const entries = [...baseTree.keys()].filter((p) => CI_CHECK_FILE.test(p) || CI_CHECK_EXTRA.includes(p)).sort();
   const read = (path: string): string | null => {
+    if (CI_CHECK_RUN_FROM_TEXT.has(path) || !/^100(644|755)$/.test(baseTree.get(path)?.mode ?? "")) return "";
     const blob = git(["-C", bareRepo, "cat-file", "blob", baseTree.get(path)?.id ?? ""]);
     return blob.code === 0 ? blob.stdout : null;
   };
@@ -359,7 +378,6 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const nameStatus = deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", base, branch]);
   if (nameStatus.code !== 0) return { checks: [bad("diff reads", `git diff --name-status failed: ${shown(nameStatus.stderr)}`)], ciCheckFiles: [] };
   const net = parseNameStatus(nameStatus.stdout);
-  const netPaths = net.flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path]));
 
   // Every commit's own changes, each path with the commits that touched it, so a report names where it came from.
   const found = new Map<string, Set<string>>();

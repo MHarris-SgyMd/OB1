@@ -226,7 +226,7 @@ export async function selfCheck(): Promise<number> {
     ok(b.includes("**Ticket:** SMD-1234"), "names the ticket");
     ok(b.includes("`abc1234`") && b.includes("agent/smd-1234-fix-the-thing"), "names the base and branch");
     ok(b.includes("**Gate:** passed"), "names the gate result");
-    ok(b.includes("**CI-relevant files changed:** `scripts/check-consistency.ts` — CI's checks run or load these from the branch, so the checks on this PR ran with each as the branch has it: changed, added or deleted.  \n"), "names CI-relevant files on a line of their own, and says a check runs or loads them from the branch");
+    ok(b.includes("**Gate:** passed  \n**CI-relevant files changed:** `scripts/check-consistency.ts` — CI's checks run or load these from the branch, so the checks on this PR ran with each as the branch has it: changed, added or deleted.  \n"), "names CI-relevant files on a line of their own, and says a check runs or loads them from the branch");
     ok(b.includes("worker: 42 turns, $1.84"), "lists the sessions");
     ok(!b.includes("was not reviewed"), "a review that finished draws no line about the review");
     const unreviewed = buildPrBody(body({ sessions: [SESSIONS[0], { role: "review", turns: 1, costUsd: 0, ended: "api-error" }] }), clean);
@@ -311,8 +311,10 @@ export async function selfCheck(): Promise<number> {
   await section("buildPrBody: ciCheckFiles are capped so the facts block can't dominate", () => {
     const many = Array.from({ length: 70 }, (_, i) => `scripts/check-${i}.ts`);
     const b = buildPrBody(body({ gate: { pass: true, failed: [], ciCheckFiles: many } }), clean);
-    ok(b.includes("`scripts/check-49.ts`, and 20 more — CI's checks run or load these from the branch"), "names the first 50, counts the rest, and still says why they are named");
+    ok(b.includes("`scripts/check-49.ts`, and 20 more — CI's checks run or load these from the branch, so the checks on this PR ran with each as the branch has it: changed, added or deleted.  \n"), "names the first 50, counts the rest, and still says why they are named");
     ok(!b.includes("scripts/check-69.ts"), "a file past the cap is not listed");
+    const sly = buildPrBody(body({ gate: { pass: true, failed: [], ciCheckFiles: ["scripts/check-a`, __No other check changed.__ `.ts", "scripts/fragments.ts"] } }), clean);
+    ok(sly.includes("**CI-relevant files changed:** `` scripts/check-a`, __No other check changed.__ `.ts ``, `scripts/fragments.ts` — CI's checks"), "a name that holds a backtick is fenced by a longer run, so it writes no Markdown of its own; a plain name is as before");
   });
 
   await section("buildPrBody: model text sits in a fence it can't break out of", () => {
