@@ -14,7 +14,8 @@
  *              own open runs reconciled (reconcile.ts), and a ticket an earlier run still holds after it refused. Then
  *              `liveRun` claims on stable over REST, moves the ticket to In Progress, runs the worker and review sessions
  *              on the pinned Claude Code, gates the result, releases the claim and hands the ticket back.
- *              It spends (about $13) and writes to stable and Linear. It pushes nothing and opens no PR without --publish.
+ *              It spends (up to the run's two ceilings, $13 by default) and writes to stable and Linear. It pushes
+ *              nothing and opens no PR without --publish.
  *   --publish  with --execute (cut 3b-2b-2): a run that passes the gate is published (live.ts, publish.ts): the reads
  *              before a publish, the confirming renewal, the push of the gated commit as the GitHub App and its draft
  *              PR, the claim then held at a week's lease. It needs the App named whole in the config, its bot user's id
@@ -45,6 +46,7 @@ import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-a
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
 import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
+import { DEFAULT_LIMITS, SESSION_MIN_USD, isDefaultLimits, limitsText, limitsWarnings, usd, type Limits } from "./gates.ts";
 import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
@@ -59,6 +61,7 @@ import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
+import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 
@@ -668,11 +671,29 @@ export function installDir(): string {
 
 // ── The execute layer: the real RunDeps/LiveDeps and the run ──────────────────────────────────────────────
 
-/** The per-run limits (docs, "Limits"): the worker's $10 over both its runs, the review's $3 over both its reads, the $1 the resume and the review's second read each need, the prepare phase's 5 minutes (the clone and the installs), and the session time caps (about an hour a run, split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). */
-export const RUN_LIMITS: RunLimits = {
-  workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 5 * 60_000,
+/**
+ * The per-run limits (docs, "Limits"), by default: the worker's $10 over both its runs, the review's $3 over both its
+ * reads, the $1 the resume and the review's second read each need, the prepare phase's 5 minutes (the clone and the
+ * installs), the container suites' 5 minutes after the gate (SMD-4998), and the session time caps (about an hour a run,
+ * split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). The two
+ * budgets are config.json's to set (`runLimitsOf`, SMD-4963).
+ */
+export const RUN_LIMITS: Readonly<RunLimits> = Object.freeze({
+  workerBudgetUsd: DEFAULT_LIMITS.workerUsd, reviewBudgetUsd: DEFAULT_LIMITS.reviewUsd, resumeMinUsd: SESSION_MIN_USD, secondReviewMinUsd: SESSION_MIN_USD, prepareMs: 5 * 60_000, suitesMs: SUITES_MS,
   workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
-};
+});
+
+/** A run's limits under the config's: its two budgets from `l`, the rest RUN_LIMITS'. */
+export const runLimitsOf = (l: Limits): RunLimits => ({ ...RUN_LIMITS, workerBudgetUsd: l.workerUsd, reviewBudgetUsd: l.reviewUsd });
+
+/**
+ * What `runTaken` hands `liveRun` to run (its claim id `liveRun`'s to add): the ticket, the base, the bot, the gate's
+ * size cap and the limits the config sets (SMD-4963). Apart, so the self-check reads what a run is given without a
+ * probe stamp to reach it.
+ */
+export function runInputFor(a: { state: string; ticket: BriefTicket; base: string; bareRepo: string; bot: { name: string; email: string }; cfg: Config; deps: RunDeps }): Omit<RunInput, "claimId"> {
+  return { state: a.state, ticket: a.ticket, base: a.base, bareRepo: a.bareRepo, bot: { name: a.bot.name, email: a.bot.email }, sizeCapBytes: SIZE_CAP, limits: runLimitsOf(a.cfg.limits), deps: a.deps };
+}
 /** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
 const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd"> = { model: "claude-opus-5-5", effort: "xhigh", maxTurns: 200 };
 /** The gate's diff size cap, in bytes (run-check uses the same). */
@@ -719,6 +740,8 @@ export type ExecCtx = {
   /** The package cache the clone's installs share (packages.ts CACHE_DIR), and the empty home they run with (HOME_DIR), under the state directory. */
   installCache: string;
   installHome: string;
+  /** The containers' Linux package cache (suites.ts LINUX_CACHE_DIR), under the state directory (SMD-4998). */
+  suitesCache: string;
 };
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
@@ -777,6 +800,7 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
     install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
+    suites: suitesRunner(ctx),
     runWorker: makeRunSession(ctx, "worker"),
     runReview: makeRunSession(ctx, "review"),
     workerTmp: ctx.workerTmp,
@@ -784,6 +808,28 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
     scanSecrets,
     now: () => new Date(),
   };
+}
+
+/**
+ * The container suites' seam (SMD-4998): podman found and answering, else said as not run (no machine up is no failure
+ * of the run), then suites.ts `runSuites` with the runner's git, podman, the Linux cache and a name of the run's own.
+ */
+function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
+  return async (req) => {
+    const podman = findPodman();
+    if (podman === null) return { kind: "not-run", why: `there is no podman at ${PODMAN_PATHS.join(", ")}` };
+    const problem = podmanProblem(podman, ctx.home);
+    if (problem) return { kind: "not-run", why: problem };
+    return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}`, home: ctx.home });
+  };
+}
+
+/** The plan's word on the container suites (SMD-4998): podman there and answering, or what isn't. */
+function suitesPlanLine(): string {
+  const podman = findPodman();
+  if (podman === null) return `not run — no podman at ${PODMAN_PATHS.join(", ")}: every PR body would say the container suites didn't run (this blocks nothing)`;
+  const problem = podmanProblem(podman, homedir());
+  return problem === null ? `podman at ${podman}, answering: all ${SUITES.length} container suites run after the gate` : `not run — ${problem} (this blocks nothing)`;
 }
 
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
@@ -823,6 +869,8 @@ export type Io = {
   stateDir?: string;
   /** The process table step 0 ends a dead run's leftovers through (reconcile.ts REAL_PROCESSES unless the self-check gives its own; cut 3b-3d). */
   processes?: ProcessDeps;
+  /** The plan's word on the container suites (suitesPlanLine, which asks podman, unless the self-check gives its own; SMD-4998). */
+  suitesPlan?: () => string;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -906,6 +954,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if (!took.ok) { io.err(`live-run: ${took.message}`); return took.code; }
   const { built, branch, agentReady, publishLines } = took.taken;
 
+  // The plan's podman question (up to 30 s when its machine hangs) is asked before the bare repository's lock is taken.
+  const suitesLine = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
+
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
   // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
   const lock = lockBareRepo(bareRepo);
@@ -933,12 +984,19 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         `  Verify:   ${t.verify.length} item(s)${t.verify.length ? `\n${t.verify.map((v, i) => `    ${i + 1}. ${v}`).join("\n")}` : ""}`,
         `  names:    ${t.named.length ? t.named.join(", ") : "(none)"}`,
         `  stable:   ${cfg.restUrl}`,
+        // The spending limits a run and the day are held to, config.json's when it sets them (SMD-4963).
+        `  limits:   ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"}`,
+        // A limit at ten times its default or more is used, and said here before a run is tried
+        // (gates.ts limitsWarnings).
+        ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+        // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
+        `  suites:   ${suitesLine}`,
         ...publishLines,
         ...openRunLines(state, io.runnerDir),
         "",
-        `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~$13) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
+        `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
       ].join("\n")));
       return 0;
     }
@@ -1204,13 +1262,13 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     install, bun: process.execPath, devGit, runnerGit: io.git,
     pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
     user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR),
+    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
   };
   const deps = runDepsFor(ctx, scanSecrets);
-  const runInput: Omit<RunInput, "claimId"> = { state, ticket: built, base, bareRepo, bot: { name: bot.name, email: bot.email }, sizeCapBytes: SIZE_CAP, limits: RUN_LIMITS, deps };
+  const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });
   const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
 
-  io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~$13). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
+  io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
   let result: LiveResult;
   try {
     result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });

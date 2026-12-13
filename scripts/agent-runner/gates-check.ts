@@ -10,11 +10,12 @@
 import { chmodSync, closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CAFFEINATE, DAY_LIMITS, HOURS, KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, TICK_LOCK, central, checkGates, clearOutages, dayAdmits, dayUse, holdAwake, holderOf, inHours, killSwitch, lockTick, noteOutage, readOutages, runSpend, writeKillSwitch, type Ceilings, type DayUse } from "./gates.ts";
-import { lockBareRepo } from "./live-run.ts";
-import { recordFile, runDir, runsDir, SESSION_UNENDED, startRecord, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
+import { CAFFEINATE, DEFAULT_LIMITS, HOURS, KILL_SWITCH, LIMITS_HIGH, OUTAGES_FILE, OUTAGE_TICKS, SESSION_MIN_USD, TICK_LOCK, ceilingsOf, central, checkGates, clearOutages, dayAdmits, dayUse, holdAwake, holderOf, inHours, isDefaultLimits, killSwitch, limitsText, limitsWarnings, lockTick, noteOutage, parseLimits, readOutages, runSpend, UNRECORDED_CEILINGS, usd, writeKillSwitch, type DayUse, type Limits } from "./gates.ts";
+import { RUN_LIMITS, lockBareRepo, runLimitsOf } from "./live-run.ts";
+import { readRecord, recordFile, runDir, runsDir, SESSION_UNENDED, startRecord, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
-const CEIL: Ceilings = { workerUsd: 10, reviewUsd: 3 };
+/** Today's limits, as a config with no `limits` reads. */
+const LIM: Limits = { ...DEFAULT_LIMITS };
 
 /** gates.ts, for a Bun child to import. */
 const GATES_TS = join(import.meta.dir, "gates.ts");
@@ -292,58 +293,58 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("a run's spend: what it reported, and a role it can't vouch for at no less than its ceiling", () => {
-      ok(runSpend(rec("gate", [worker(4.5), review(1.25)]), CEIL) === 5.75, "each session's reported cost, summed (docs, \"Limits\")");
-      ok(runSpend(rec("gate", [worker(4), worker(2), review(1), review(0.5)]), CEIL) === 7.5, "a resume and a second read count as their own sessions (run.ts records each one's increment)");
-      ok(runSpend(rec("gate", [worker(12), review(4)]), CEIL) === 16, "an overshoot reported counts whole");
-      ok(runSpend(rec("gate", [worker(0), review(0)]), CEIL) === 0, "a reported $0 is $0");
-      ok(runSpend(rec("gate", [worker(Number.POSITIVE_INFINITY), review(1)]), CEIL) === Number.POSITIVE_INFINITY, "an infinite reported cost counts as it is, never capped");
-      ok(runSpend(rec("gate", [{ role: "fix" as "worker", turns: 1, costUsd: null, ended: "result" }, review(1)]), CEIL) === 11, "a session of no known role is counted as the worker's");
-      ok(runSpend(rec("gate", [worker(null), review(1)]), CEIL) === 11 && runSpend(rec("gate", [worker(Number.NaN), review(-1)]), CEIL) === 13, "a cost not reported, or one that isn't a cost (NaN, negative), counts its role at its ceiling");
-      ok(runSpend(rec("review", [worker(9), review(0.5), worker(null)]), CEIL) === 10.5, "a resume that never reported counts its role at its ceiling once, not a ceiling a session: the resume gets only what the first run left (review pass 2)");
-      ok(runSpend(rec("work", [worker(12), worker(null)]), CEIL) === 12, "and a role whose reported costs pass its ceiling counts them");
-      ok(runSpend(rec("work", []), CEIL) === 0 && runSpend(rec("review", [worker(6)]), CEIL) === 6, "a step whose session never started adds nothing: run.ts writes each session as started before it starts (a run with no bundle ends at the review's step before its review)");
+      ok(runSpend(rec("gate", [worker(4.5), review(1.25)])) === 5.75, "each session's reported cost, summed (docs, \"Limits\")");
+      ok(runSpend(rec("gate", [worker(4), worker(2), review(1), review(0.5)])) === 7.5, "a resume and a second read count as their own sessions (run.ts records each one's increment)");
+      ok(runSpend(rec("gate", [worker(12), review(4)])) === 16, "an overshoot reported counts whole");
+      ok(runSpend(rec("gate", [worker(0), review(0)])) === 0, "a reported $0 is $0");
+      ok(runSpend(rec("gate", [worker(Number.POSITIVE_INFINITY), review(1)])) === Number.POSITIVE_INFINITY, "an infinite reported cost counts as it is, never capped");
+      ok(runSpend(rec("gate", [{ role: "fix" as "worker", turns: 1, costUsd: null, ended: "result" }, review(1)])) === 11, "a session of no known role is counted as the worker's");
+      ok(runSpend(rec("gate", [worker(null), review(1)])) === 11 && runSpend(rec("gate", [worker(Number.NaN), review(-1)])) === 13, "a cost not reported, or one that isn't a cost (NaN, negative), counts its role at its ceiling");
+      ok(runSpend(rec("review", [worker(9), review(0.5), worker(null)])) === 10.5, "a resume that never reported counts its role at its ceiling once, not a ceiling a session: the resume gets only what the first run left (review pass 2)");
+      ok(runSpend(rec("work", [worker(12), worker(null)])) === 12, "and a role whose reported costs pass its ceiling counts them");
+      ok(runSpend(rec("work", [])) === 0 && runSpend(rec("review", [worker(6)])) === 6, "a step whose session never started adds nothing: run.ts writes each session as started before it starts (a run with no bundle ends at the review's step before its review)");
       // A run killed during a session leaves that session written as started, however the record is then settled: left
       // open, found dead by step 0, or settled with no `died` (live.ts's catch, step 0's released settle) (review
       // passes 1 to 3).
-      ok(runSpend(rec("work", [unended("worker")], { outcome: null }), CEIL) === 10, "a run killed during its first worker session counts the worker's ceiling");
+      ok(runSpend(rec("work", [unended("worker")], { outcome: null })) === 10, "a run killed during its first worker session counts the worker's ceiling");
       for (const more of [{ outcome: null }, { died: { step: "review" as const, at: "t" } }, { outcome: "work-failure" as const }]) {
-        ok(runSpend(rec("review", [worker(2), review(0.5), unended("worker")], more), CEIL) === 10.5, `one killed during the worker's resume counts the worker at its ceiling, the review at what it reported (${JSON.stringify(more)})`);
-        ok(runSpend(rec("review", [worker(2), review(0.5), worker(1.5), unended("review")], more), CEIL) === 6.5, `one killed during the review's second read counts the review at its ceiling (${JSON.stringify(more)})`);
+        ok(runSpend(rec("review", [worker(2), review(0.5), unended("worker")], more)) === 10.5, `one killed during the worker's resume counts the worker at its ceiling, the review at what it reported (${JSON.stringify(more)})`);
+        ok(runSpend(rec("review", [worker(2), review(0.5), worker(1.5), unended("review")], more)) === 6.5, `one killed during the review's second read counts the review at its ceiling (${JSON.stringify(more)})`);
       }
       // The day's arithmetic the design gives: a run starts while the day's spend plus $13 fits within $40.
-      const overshot = runSpend(rec("gate", [worker(10.6), review(0.5)]), CEIL);
-      ok(overshot === 11.1 && 2 * overshot + 13 <= DAY_LIMITS.usd, "two runs whose workers overshot a little ($10.60) still leave room for a third, each counted at what it reported (review pass 3)");
+      const overshot = runSpend(rec("gate", [worker(10.6), review(0.5)]));
+      ok(overshot === 11.1 && 2 * overshot + 13 <= DEFAULT_LIMITS.usdPerDay, "two runs whose workers overshot a little ($10.60) still leave room for a third, each counted at what it reported (review pass 3)");
     });
 
     await section("the day's runs and spend: the records started on the Central day", () => {
       const { state } = dirs();
       // Monday 2026-12-07, 15:30 CST.
       const now = new Date("2026-12-07T21:30:00Z");
-      const none = dayUse(state, now, CEIL);
+      const none = dayUse(state, now);
       ok(none.ok && none.use.runs.length === 0 && none.use.usd === 0 && none.use.day === "2026-12-07", "no runs directory yet: no runs, nothing spent, on the Central day");
       addRun(state, "r-today-1", "2026-12-07T15:10:00.000Z", "gate", [worker(5), review(1)]);
       addRun(state, "r-today-2", "2026-12-07T06:30:00.000Z", "work", [unended("worker")]);
       addRun(state, "r-yesterday", "2026-12-07T05:59:00.000Z", "gate", [worker(9), review(3)]);
       addRun(state, "r-tomorrow", "2026-12-08T06:00:00.000Z", "gate", [worker(1)]);
-      const use = dayUse(state, now, CEIL);
+      const use = dayUse(state, now);
       ok(use.ok && use.use.runs.slice().sort().join(",") === "r-today-1,r-today-2,r-tomorrow", "the runs started on the Central day count: 00:30 CST counts, 23:59 CST the day before doesn't, and one started later than now (a clock moved back) counts as today's");
       ok(use.ok && use.use.usd === 17, "their spend: reported costs ($6, $1), and a run killed during its worker session at the worker's ceiling ($10)");
       mkdirSync(join(runsDir(state), "no-record-yet"), { mode: 0o700 });
       writeFileSync(join(runsDir(state), ".DS_Store"), "x");
-      ok(dayUse(state, now, CEIL).ok, "a directory with no record yet, or a stray file, is no run (record.ts listRuns)");
+      ok(dayUse(state, now).ok, "a directory with no record yet, or a stray file, is no run (record.ts listRuns)");
       writeFileSync(recordFile(runDir(state, "r-today-1")), "{ torn", { mode: 0o600 });
-      const torn = dayUse(state, now, CEIL);
+      const torn = dayUse(state, now);
       ok(!torn.ok && torn.problem.includes("can't be read") && torn.problem.includes("r-today-1"), "a record that can't be read is a problem, never a run left out");
       writeFileSync(recordFile(runDir(state, "r-today-1")), JSON.stringify({ run: "r-today-1", startedAt: "never", sessions: [], step: "gate" }), { mode: 0o600 });
-      const bad = dayUse(state, now, CEIL);
+      const bad = dayUse(state, now);
       ok(!bad.ok && bad.problem.includes("no start, sessions or step"), "a record whose start isn't a date is a problem");
       writeFileSync(recordFile(runDir(state, "r-today-1")), JSON.stringify({ run: "r-today-1", startedAt: "2026-12-07T15:10:00.000Z", sessions: {}, step: "gate" }), { mode: 0o600 });
-      ok(!dayUse(state, now, CEIL).ok, "so is one whose sessions aren't a list");
+      ok(!dayUse(state, now).ok, "so is one whose sessions aren't a list");
       writeFileSync(recordFile(runDir(state, "r-today-1")), JSON.stringify({ run: "r-today-1", startedAt: "2026-12-07T15:10:00.000Z", sessions: [], step: "lunch" }), { mode: 0o600 });
-      ok(!dayUse(state, now, CEIL).ok, "or whose step is no step");
+      ok(!dayUse(state, now).ok, "or whose step is no step");
       const { state: shut } = dirs();
       mkdirSync(runsDir(shut), { mode: 0o000 });
-      const unreadable = dayUse(shut, now, CEIL);
+      const unreadable = dayUse(shut, now);
       chmodSync(runsDir(shut), 0o700);
       // Root reads a 0000 directory all the same; as anyone else, it is a problem.
       ok(process.getuid?.() === 0 || (!unreadable.ok && unreadable.problem.includes("can't be read")), "a runs directory that can't be read is a problem, not a day with no runs");
@@ -357,62 +358,170 @@ export async function selfCheck(): Promise<number> {
         shape({ sessions });
         let threw = false;
         let refused = false;
-        try { const u = dayUse(shapes, now, CEIL); refused = !u.ok && u.problem.includes("no start, sessions or step"); } catch { threw = true; }
+        try { const u = dayUse(shapes, now); refused = !u.ok && u.problem.includes("no start, sessions or step"); } catch { threw = true; }
         ok(!threw && refused, `a session that is ${what} refuses the day, never throws out of it`);
       }
       for (const startedAt of ["2026-12-07T15:10:00Z", "2026-12-07", "2026-12-07T09:10:00.000-06:00", "2026-12-07T15:10:00.000z", 1765120200000]) {
         shape({ startedAt });
-        const u = dayUse(shapes, now, CEIL);
+        const u = dayUse(shapes, now);
         ok(!u.ok && u.problem.includes("no start"), `a start not as the runner writes one (${JSON.stringify(startedAt)}) refuses, rather than fall on a day read another way`);
       }
       shape({ startedAt: "2026-12-08T12:00:00.000Z", sessions: [worker(30), review(0)] });
-      const ahead = dayUse(shapes, now, CEIL);
+      const ahead = dayUse(shapes, now);
       ok(ahead.ok && ahead.use.runs.length === 1 && ahead.use.usd === 30, "a start later than now, within a day (the clock moved back), is counted as today's");
       for (const [aheadMs, counted] of [[23 * 3600_000 + 59 * 60_000, true], [24 * 3600_000, true], [24 * 3600_000 + 1, false]] as const) {
         shape({ startedAt: new Date(now.getTime() + aheadMs).toISOString() });
-        ok(dayUse(shapes, now, CEIL).ok === counted, `a start ${aheadMs} ms ahead of now is ${counted ? "counted" : "refused"}: a day's slack, exactly`);
+        ok(dayUse(shapes, now).ok === counted, `a start ${aheadMs} ms ahead of now is ${counted ? "counted" : "refused"}: a day's slack, exactly`);
       }
       shape({ startedAt: "2099-01-01T15:00:00.000Z" });
-      const far = dayUse(shapes, now, CEIL);
+      const far = dayUse(shapes, now);
       ok(!far.ok && far.problem.includes("r-shape") && far.problem.includes("more than a day after now"), "one more than a day ahead refuses, named, rather than hold a run of every day until then (review pass 3)");
     });
 
     await section("the day admits a run: fewer than 3 started, and its ceilings within $40", () => {
       const day = (runs: number, usd: number): DayUse => ({ day: "2026-12-07", runs: Array.from({ length: runs }, (_, i) => `r${i}`), usd });
-      ok(DAY_LIMITS.runs === 3 && DAY_LIMITS.usd === 40, "the caps are decision 6's and 7's");
-      ok(dayAdmits(day(0, 0), CEIL).ok && dayAdmits(day(2, 27), CEIL).ok, "no runs admit one, and two runs with $27 spent admit a third ($27 + $13 = $40)");
-      const over = dayAdmits(day(2, 27.01), CEIL);
+      ok(DEFAULT_LIMITS.runsPerDay === 3 && DEFAULT_LIMITS.usdPerDay === 40 && DEFAULT_LIMITS.workerUsd === 10 && DEFAULT_LIMITS.reviewUsd === 3, "the defaults are decision 6's and 7's");
+      ok(dayAdmits(day(0, 0), LIM).ok && dayAdmits(day(2, 27), LIM).ok, "no runs admit one, and two runs with $27 spent admit a third ($27 + $13 = $40)");
+      const over = dayAdmits(day(2, 27.01), LIM);
       ok(!over.ok && over.why.includes("$27.01") && over.why.includes("$13.00") && over.why.includes("$40"), "$27.01 spent doesn't, said with the figures");
-      ok(!dayAdmits(day(0, Number.NaN), CEIL).ok, "a spend that isn't a number refuses");
+      ok(!dayAdmits(day(0, Number.NaN), LIM).ok, "a spend that isn't a number refuses");
       for (const bad of [{ workerUsd: Number.NaN, reviewUsd: 3 }, { workerUsd: 10, reviewUsd: -3 }, { workerUsd: Number.POSITIVE_INFINITY, reviewUsd: 3 }]) {
-        const r = dayAdmits(day(0, 0), bad);
+        const r = dayAdmits(day(0, 0), { ...LIM, ...bad });
         ok(!r.ok && r.why.includes("aren't amounts"), `ceilings of ${JSON.stringify(bad)} refuse`);
       }
-      ok(!dayAdmits(day(0, Number.POSITIVE_INFINITY), CEIL).ok, "an infinite spend refuses");
-      const three = dayAdmits(day(3, 0), CEIL);
-      ok(!three.ok && three.why.includes("3 run(s) started on 2026-12-07"), "three runs started is the cap, whatever they spent");
+      for (const bad of [{ runsPerDay: 0 }, { runsPerDay: 2.5 }, { usdPerDay: Number.NaN }]) {
+        const r = dayAdmits(day(0, 0), { ...LIM, ...bad });
+        ok(!r.ok && r.why.includes("the day's caps aren't"), `day caps of ${JSON.stringify(bad)} refuse`);
+      }
+      ok(!dayAdmits(day(0, Number.POSITIVE_INFINITY), LIM).ok, "an infinite spend refuses");
+      const three = dayAdmits(day(3, 0), LIM);
+      ok(!three.ok && three.why.includes("3 run(s) started on 2026-12-07") && three.why.includes(limitsText(LIM)), "three runs started is the cap, whatever they spent, said with the limits used");
+    });
+
+    await section("the day under config.json's limits (SMD-4963): its own caps and ceilings", () => {
+      const day = (runs: number, usd: number): DayUse => ({ day: "2026-12-07", runs: Array.from({ length: runs }, (_, i) => `r${i}`), usd });
+      const more: Limits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 };
+      ok(dayAdmits(day(3, 0), more).ok && dayAdmits(day(5, 35), more).ok, "six runs a day admit a fourth and a sixth ($35 + $25 = $60)");
+      // In whole cents (review pass 2): ceilings of $1.10 + $2.20 are 3.3000000000000003 as a float, past $3.30 by a plain `<=`.
+      const tight: Limits = { workerUsd: 1.1, reviewUsd: 2.2, runsPerDay: 3, usdPerDay: 3.3 };
+      ok(1.1 + 2.2 > 3.3 && dayAdmits(day(0, 0), tight).ok, "ceilings of $1.10 + $2.20 fit $3.30 a day, compared in cents (a float compare refuses them)");
+      ok(!dayAdmits(day(0, 0.01), tight).ok, "and a cent spent doesn't fit: a cent over");
+      const spent = dayAdmits(day(5, 35.01), more);
+      ok(!spent.ok && spent.why.includes("$35.01") && spent.why.includes("$25.00") && spent.why.includes("$60") && spent.why.includes(limitsText(more)), "$35.01 spent doesn't, said with its own figures and limits");
+      const capped = dayAdmits(day(6, 0), more);
+      ok(!capped.ok && capped.why.includes("the day's cap is 6"), "six started is its cap");
+      const fewer: Limits = { ...LIM, runsPerDay: 1 };
+      ok(dayAdmits(day(0, 0), fewer).ok && !dayAdmits(day(1, 0), fewer).ok, "one run a day admits the first alone");
     });
 
     await section("the gates in order: the kill switch, the hours, the day", () => {
       const { state, runner } = dirs();
       const inside = new Date("2026-12-07T18:00:00Z");
       const outside = new Date("2026-12-12T18:00:00Z");
-      const open = checkGates({ runnerDir: runner, state, now: inside, ceilings: CEIL });
+      const open = checkGates({ runnerDir: runner, state, now: inside, limits: LIM });
       ok(open.open && open.use.runs.length === 0, "all open: the day's use comes back");
       writeFileSync(join(runner, KILL_SWITCH), "stop", { mode: 0o600 });
-      const sw = checkGates({ runnerDir: runner, state, now: outside, ceilings: CEIL });
+      const sw = checkGates({ runnerDir: runner, state, now: outside, limits: LIM });
       ok(!sw.open && sw.gate === "kill switch" && sw.why === "the kill switch is on: stop", "the kill switch is read first, even out of hours");
       rmSync(join(runner, KILL_SWITCH));
       addRun(state, "r-torn", "2026-12-07T15:10:00.000Z", "gate", []);
       writeFileSync(recordFile(runDir(state, "r-torn")), "{", { mode: 0o600 });
-      const hours = checkGates({ runnerDir: runner, state, now: outside, ceilings: CEIL });
+      const hours = checkGates({ runnerDir: runner, state, now: outside, limits: LIM });
       ok(!hours.open && hours.gate === "hours", "the hours before the day: out of hours, the records aren't read");
-      const torn = checkGates({ runnerDir: runner, state, now: inside, ceilings: CEIL });
+      const torn = checkGates({ runnerDir: runner, state, now: inside, limits: LIM });
       ok(!torn.open && torn.gate === "day" && torn.why.includes("can't be counted"), "a day that can't be counted refuses");
       rmSync(runDir(state, "r-torn"), { recursive: true });
       for (const i of [0, 1, 2]) addRun(state, `r-${i}`, "2026-12-07T15:10:00.000Z", "gate", [worker(5)]);
-      const full = checkGates({ runnerDir: runner, state, now: inside, ceilings: CEIL });
+      const full = checkGates({ runnerDir: runner, state, now: inside, limits: LIM });
       ok(!full.open && full.gate === "day" && full.why.includes("3 run(s)"), "a day at its cap refuses");
+      // The same day under a config's limits (SMD-4963): four runs a day admit a fourth; $27 a day doesn't fit $15
+      // spent and $13 of ceilings.
+      const four = checkGates({ runnerDir: runner, state, now: inside, limits: { ...LIM, runsPerDay: 4 } });
+      ok(four.open && four.use.runs.length === 3 && four.use.usd === 15, "four runs a day admit a fourth on the same records");
+      const tight = checkGates({ runnerDir: runner, state, now: inside, limits: { ...LIM, runsPerDay: 4, usdPerDay: 27 } });
+      ok(!tight.open && tight.gate === "day" && tight.why.includes("$27"), "$27 a day refuses a fourth: $15 spent and $13 of ceilings pass it");
+    });
+
+    await section("config.json's limits read (SMD-4963): the defaults, each key, and each bad value named", () => {
+      const read = (v: unknown) => parseLimits(v);
+      const got = (v: unknown): Limits | null => { const r = read(v); return "limits" in r ? r.limits : null; };
+      const named = (v: unknown, says: string, what: string): void => {
+        const r = read(v);
+        ok("error" in r && r.error.includes(says), `${what} is refused, naming ${says}`);
+      };
+      const absent = got(undefined);
+      ok(absent !== null && isDefaultLimits(absent) && absent.workerUsd === 10 && absent.reviewUsd === 3 && absent.runsPerDay === 3 && absent.usdPerDay === 40, "no limits: today's values");
+      const empty = got({});
+      ok(empty !== null && isDefaultLimits(empty), "an empty limits: today's values");
+      const some = got({ runsPerDay: 6 });
+      ok(some !== null && some.runsPerDay === 6 && some.workerUsd === 10 && some.reviewUsd === 3 && some.usdPerDay === 40 && !isDefaultLimits(some), "a key left out keeps its default");
+      const all = got({ workerUsd: 12.5, reviewUsd: 4, runsPerDay: 5, usdPerDay: 80 });
+      ok(all !== null && all.workerUsd === 12.5 && all.reviewUsd === 4 && all.runsPerDay === 5 && all.usdPerDay === 80, "each key set");
+      ok(got({ workerUsd: SESSION_MIN_USD, reviewUsd: SESSION_MIN_USD, usdPerDay: 2 * SESSION_MIN_USD, runsPerDay: 1 }) !== null, "each at its least passes: $1 ceilings, $2 a day, one run");
+      // At ten times its default or more, a limit is taken and used, and warned of: never refused (the maintainer,
+      // 2026-12-11).
+      const atHigh = got({ ...LIMITS_HIGH });
+      ok(atHigh !== null && limitsWarnings(atHigh).length === 4, "each at ten times its default exactly is taken, and warned of: one zero too many lands there");
+      for (const [key, slip] of [["usdPerDay", 400], ["workerUsd", 100], ["reviewUsd", 30], ["runsPerDay", 30]] as const) {
+        const one = got({ [key]: slip, ...(key === "workerUsd" ? { usdPerDay: 400 } : {}) });
+        ok(one !== null && limitsWarnings(one).some((w) => w.startsWith(`limits.${key} is `)), `${key} at ${slip}, its default with one zero too many, is warned of (review pass 2)`);
+      }
+      const under = got({ workerUsd: 99.99, reviewUsd: 29.99, runsPerDay: 29, usdPerDay: 399.99 });
+      ok(under !== null && limitsWarnings(under).length === 0, "each a cent or a run under ten times its default: no warning");
+      const past = got({ workerUsd: 150, reviewUsd: 31, runsPerDay: 40, usdPerDay: 1000 });
+      const warned = past ? limitsWarnings(past) : [];
+      ok(past !== null && past.workerUsd === 150 && past.runsPerDay === 40 && past.usdPerDay === 1000 && warned.length === 4, "each past it is taken as given, and each warned of");
+      ok(warned.some((w) => w.includes("limits.runsPerDay is 40") && w.includes("default (3)")) && warned.some((w) => w.includes("limits.usdPerDay is $1000") && w.includes("default ($40)")) && warned.some((w) => w.includes("limits.reviewUsd is $31")), "a warning names the setting, its value and its default");
+      const oneHigh = got({ runsPerDay: 31 });
+      ok(oneHigh !== null && limitsWarnings(oneHigh).length === 1 && limitsWarnings({ ...LIM }).length === 0, "only a limit at or past it is warned of, and the defaults none");
+      // Whole cents (review pass 2): binary fractions tip no comparison, and an amount past the cent is refused.
+      ok(got({ workerUsd: 1.1, reviewUsd: 2.2, usdPerDay: 3.3 }) !== null, "$1.10 + $2.20 fits $3.30 a day: compared in cents, not as 3.3000000000000003");
+      named({ workerUsd: 1.1, reviewUsd: 2.21, usdPerDay: 3.3 }, "no run could ever start", "$1.10 + $2.21 on $3.30, a cent over");
+      for (const [key, v] of [["workerUsd", 10.005], ["reviewUsd", 3.001], ["usdPerDay", 40.0001]] as const) named({ [key]: v }, `limits.${key} must be whole cents`, `${key} ${v}, past the cent`);
+      ok(got({ workerUsd: 10.01, reviewUsd: 2.99, usdPerDay: 13.3 }) !== null, "amounts to the cent are taken");
+      ok(got({ workerUsd: 1e12, usdPerDay: 1e13 }) !== null, "a huge finite amount is taken too: the Console's workspace limit is the ceiling past it");
+      for (const bad of [null, [], "x", 3]) named(bad, "limits must be an object", JSON.stringify(bad));
+      named({ runs: 4 }, "doesn't know", "an unknown key");
+      named({ constructor: 1 }, "doesn't know", "a prototype name");
+      for (const key of ["workerUsd", "reviewUsd"] as const) {
+        for (const v of [0, 0.99, -1, Number.NaN, Number.POSITIVE_INFINITY, "10", null]) named({ [key]: v }, `limits.${key}`, `${key} ${String(v)}`);
+      }
+      for (const v of [0, -5, Number.POSITIVE_INFINITY, "40", null]) named({ usdPerDay: v }, "limits.usdPerDay", `usdPerDay ${String(v)}`);
+      for (const v of [0, 2.5, -1, "3", null, Number.MAX_SAFE_INTEGER + 1]) named({ runsPerDay: v }, "limits.runsPerDay", `runsPerDay ${String(v)}`);
+      named({ usdPerDay: 12.99 }, "no run could ever start", "a day's dollars under a run's default ceilings ($13)");
+      named({ workerUsd: 30, reviewUsd: 11 }, "no run could ever start", "ceilings over the default day ($41 on $40)");
+      ok(got({ workerUsd: 30, reviewUsd: 10 }) !== null, "ceilings equal to the day's dollars pass: one run a day fits");
+      const words = limitsText(all as Limits);
+      ok(words.includes("$12.50 a worker") && words.includes("$4 a review") && words.includes("$16.50") && words.includes("5 run(s) and $80 a day"), "the limits in words: whole dollars bare, others to the cent");
+    });
+
+    await section("a run keeps the ceilings it ran under, and the day counts it by them (SMD-4963)", () => {
+      const { state } = dirs();
+      startRecord(state, { run: "r-kept", ticket: "SMD-9", base: "b".repeat(40), branch: "agent/smd-9-x", ceilings: { workerUsd: 20, reviewUsd: 5 } });
+      const kept = readRecord(runDir(state, "r-kept"));
+      ok(kept.ceilings?.workerUsd === 20 && kept.ceilings?.reviewUsd === 5, "startRecord keeps the ceilings given");
+      startRecord(state, { run: "r-bare", ticket: "SMD-9", base: "b".repeat(40), branch: "agent/smd-9-x" });
+      ok(readRecord(runDir(state, "r-bare")).ceilings === undefined, "and keeps none when given none");
+      ok(runSpend(rec("work", [unended("worker"), review(1)], { ceilings: { workerUsd: 20, reviewUsd: 5 } })) === 21, "a role it can't vouch for counts at its own ceiling ($20), not the defaults ($10)");
+      ok(runSpend(rec("work", [unended("worker"), review(1)], { ceilings: { workerUsd: 4, reviewUsd: 5 } })) === 5, "a lower ceiling of its own counts as it was ($4)");
+      ok(runSpend(rec("work", [unended("worker"), review(1)], { ceilings: { workerUsd: SESSION_MIN_USD, reviewUsd: 5 } })) === 2, "a ceiling at the least a config gives ($1) is read");
+      ok(UNRECORDED_CEILINGS.workerUsd === 10 && UNRECORDED_CEILINGS.reviewUsd === 3 && runSpend(rec("work", [unended("worker"), review(1)])) === 11, "a record from before ran under the defaults, and counts at them ($10)");
+      // A hand-edited record: ceilings a config could not give (under $1, a $0 among them) count at the defaults (review pass 1).
+      for (const bad of [{ workerUsd: "20", reviewUsd: 5 }, { workerUsd: -1, reviewUsd: 5 }, { workerUsd: 0, reviewUsd: 5 }, { workerUsd: 0.99, reviewUsd: 5 }, { workerUsd: 10, reviewUsd: 0 }, { workerUsd: 20 }, null, "x"]) {
+        ok(runSpend(rec("work", [unended("worker"), unended("review")], { ceilings: bad } as unknown as Partial<RunRecord>)) === 13, `ceilings of ${JSON.stringify(bad)} aren't read: the defaults stand in`);
+      }
+      // The day under other limits counts a record from before at the defaults, not at the limits now (review pass 1).
+      const { state: old, runner } = dirs();
+      addRun(old, "r-old", "2026-12-07T15:10:00.000Z", "work", [unended("worker"), review(1)]);
+      const lowered = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 5, reviewUsd: 2, runsPerDay: 3, usdPerDay: 17 } });
+      ok(lowered.open === false && lowered.gate === "day" && lowered.why.includes("$11.00"), "limits lowered to $5 count a run from before at the $10 it ran under: $11 spent and $7 of ceilings pass $17");
+      const raised = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 20, reviewUsd: 5, runsPerDay: 3, usdPerDay: 36 } });
+      ok(raised.open && raised.use.usd === 11, "and limits raised to $20 count it at $10 too: $11 spent and $25 fit $36");
+      ok(usd(1.1 + 2.2) === "$3.30" && usd(13) === "$13" && usd(12.5) === "$12.50", "dollars are said to the cent, a whole one bare: $1.10 + $2.20 is $3.30 (review pass 1)");
+      ok(ceilingsOf(LIM).workerUsd === 10 && ceilingsOf(LIM).reviewUsd === 3, "a run's ceilings are the limits' worker and review amounts");
+      const runLimits = runLimitsOf({ workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 });
+      ok(runLimits.workerBudgetUsd === 20 && runLimits.reviewBudgetUsd === 5 && runLimits.resumeMinUsd === RUN_LIMITS.resumeMinUsd && runLimits.workerMs === RUN_LIMITS.workerMs, "a run's budgets are the config's, its other limits RUN_LIMITS'");
+      ok(RUN_LIMITS.workerBudgetUsd === DEFAULT_LIMITS.workerUsd && RUN_LIMITS.reviewBudgetUsd === DEFAULT_LIMITS.reviewUsd && RUN_LIMITS.resumeMinUsd === SESSION_MIN_USD && RUN_LIMITS.secondReviewMinUsd === SESSION_MIN_USD, "RUN_LIMITS' budgets are the defaults, and its minimums the least a ceiling may be");
     });
 
     await section("outages: three ticks in a row write the kill switch, with the reasons", () => {

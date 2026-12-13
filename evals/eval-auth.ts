@@ -864,7 +864,7 @@ async function audiences(c: Ctx, mcpToken: string | undefined, guiToken: string 
   row("A8 every token issued with no brain scope is refused where it is presented", a8, `${results.join("; ")}; issued ${issuedKeys.join(", ") || "none"} (this candidate: ${wantIssued.join(", ")})`);
 }
 
-/** What an access token says of its grant: the claim's name written out, not read from the layout, since it is what the MCP server is to read, and a change to it fails the rows below. */
+/** What an access token says of its grant: the claim's name written out, not read from the layout, since it is what the MCP server reads, and a change to it fails the rows below. */
 const grantOf = (jwt: unknown) => (claimsOf(jwt) as Record<string, unknown>).ob1_grant;
 /** Whether a value has the digest's shape, 43 characters of base64url. A grant's id has it too: these rows hold the shape, and --hold-grant the value. */
 const digestShaped = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);

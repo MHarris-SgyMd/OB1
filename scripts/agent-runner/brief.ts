@@ -55,7 +55,7 @@ function sandboxSection(installed: string[]): string[] {
     "# What runs in your sandbox",
     what,
     "- You can run the typecheck (`bunx tsc --noEmit`, in a directory CI typechecks), the suites that need no database server and start no server of their own (`db/test-schema.ts` among them: it runs Postgres in-process, through PGlite), and the self-checks (`bun <file> --self-check`). Enter a directory by its absolute path (`cd <clone>/scripts`): a relative `cd` is refused.",
-    "- You can't run what needs a database server, a container or a server on a port: `db/test-live.ts`, the live block of `server-portable/test-preflight.ts`, any suite CI runs against a Postgres server, and any suite that starts a stub server on 127.0.0.1 (`server-portable/test-thoughts.ts` among them): the sandbox allows no network, loopback included. CI runs those on the PR. Don't spend turns trying them; say in your report which you left to CI.",
+    "- You can't run what needs a database server, a container or a server on a port: `db/test-live.ts`, the live block of `server-portable/test-preflight.ts`, any suite CI runs against a Postgres server, and any suite that starts a stub server on 127.0.0.1 (`server-portable/test-thoughts.ts` among them): the sandbox allows no network, loopback included. CI runs those on the PR, and the runner runs the stub-server suites it knows itself after you, in a container with no network, and puts their results in the PR body. Don't spend turns trying them; say in your report which you left to CI.",
   ];
 }
 
@@ -122,6 +122,7 @@ export function buildBrief(input: BriefInput): string {
     "",
     "# What you may and may not do",
     "- A sandbox and a pre-tool guard confine you to the clone and a short temp directory, a fixed set of tools, and plain shell commands. A blocked action is a boundary, not a puzzle to route around.",
+    "- Your tools are Read, Edit, Write and Bash. Search the clone with `git grep` and list its files with `git ls-files`, through Bash: the Grep and Glob tools aren't yours.",
     "- Change nothing outside the ticket's scope: no refused path, no new dependency, no unrelated file.",
     "",
     ...sandboxSection(installed),
