@@ -42,24 +42,24 @@ export type HostPath = [path: string, placeholder: string];
 const longestFirst = (paths: HostPath[]): HostPath[] => paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length);
 
 /**
- * A path where it stands as a path (SMD-5199 review passes 1 to 3). A path spelled with `/` (or JSON's `\/`) is
- * matched in any case, since a Mac's filesystem reads `/users/x` as `/Users/x`, and only where nothing of a name or a
- * host comes just before it (a letter, a digit, `_`, `.` or `-`), so `api.github.com/users/x` is no home. Its end
- * differs by use:
- *   - `strict`, for the gate, which fails a commit on a find: a letter, a digit, `_` or `-` after the path, or a `.`
- *     followed by one, means a name goes on past it, so the home `/Users/x` is no match in `/Users/xavier`,
- *     `/Users/x-old` or `/Users/x.old` (nor in `/Users/x.Then`, a sentence run on without a space); anything else
- *     after it ends it;
- *   - loose, for the PR body, where replacing too much costs nothing and too little names the maintainer: any but a
- *     letter or a digit ends it, so `/Users/x-old` shows as `~-old` and only `/Users/xavier` is left whole.
+ * A path where it stands as a path (SMD-5199 review passes 1 to 4). Whatever comes before it: an escape's letter
+ * (`\n/Users/x`), a flag glued on (`-v/Users/x`) or a host (`file://host/Users/x`) can, so no start is looked for.
+ * The rest differs by use:
+ *   - `strict`, for the gate, which fails a commit (and costs a run) on a find: the path in its own case, as a Mac's
+ *     home is spelled (`/Users/x`), so a lowercase route (`/users/me`) or a URL's path is no home; and a letter, a
+ *     digit, `_` or `-` after it, or a `.` followed by one, means a name goes on past it, so the home `/Users/x` is no
+ *     match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old` (nor `/Users/x.Then`, a sentence run on);
+ *   - loose, for the PR body, where replacing too much garbles a word at worst and too little names the maintainer:
+ *     any case (a Mac's filesystem reads `/users/x` as `/Users/x`), and any but a letter or a digit ends it, so
+ *     `/Users/x-old` shows as `~-old` and only `/Users/xavier` is left whole.
  * Claude Code's directory-name spelling (`-Users-x--local-…`, hostPathList) is matched in its own case, with no letter
- * or digit just before or after it: `-` is its separator, so `-Users-x-Projects` holds the home, and `list-users-xy`
- * doesn't.
+ * or digit just after it, at the gate too: `-` is its separator, so `-Users-x-Projects` holds the home, and so does
+ * `-Users-x-old`, which that spelling can't tell from the home's own `old` directory.
  */
 const pathPattern = (p: string, strict: boolean): RegExp => {
   const body = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (p.startsWith("-")) return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "g");
-  return new RegExp(`(?<![\\w.-])${body}${strict ? "(?![\\w-]|\\.\\w)" : "(?![A-Za-z0-9])"}`, "gi");
+  if (p.startsWith("-")) return new RegExp(`${body}(?![A-Za-z0-9])`, "g");
+  return strict ? new RegExp(`${body}(?![\\w-]|\\.\\w)`, "g") : new RegExp(`${body}(?![A-Za-z0-9])`, "gi");
 };
 
 /** Text with each path given replaced by its placeholder, longest first, for text a person reads (the PR body, a record): the loose end (SMD-4998's, moved here from suites.ts by SMD-5199). */
@@ -69,7 +69,7 @@ export function scrubPaths(text: string, paths: HostPath[]): string {
 
 /**
  * Any run's temp directory (live-run.ts `shortTmp`, `/private/tmp/obr-<8 hex>`), as given or through `/tmp`'s link,
- * and not the end of a longer path (`/var/tmp/obr-…` is no run's); also as JSON escapes it and as Claude Code names a
+ * and not the end of a longer path (`/var/tmp/obr-…` is no run's); also as some JSON encoders escape it (`\/`) and as Claude Code names a
  * directory after it (`-private-tmp-obr-<hex>`), the spellings hostPathList gives this run's (review pass 3).
  */
 const RUN_TMPS = [
@@ -117,7 +117,7 @@ export const realOrNull = (p: string): string | null => {
 /**
  * The host's paths each as given and as its real path (`real`, null where it can't be read), and each under
  * `/private/` also without it, as macOS's `/tmp`, `/var` and `/etc` links name it: a command or a report can spell a
- * path any of those ways. Each of those also as JSON and JavaScript escape it (`\/Users\/x`), and as Claude Code names
+ * path any of those ways. Each of those also as some JSON encoders and JavaScript escape it (`\/Users\/x`; `JSON.stringify` leaves `/` as it is, which the plain spelling covers), and as Claude Code names
  * a directory after it (every character but a letter or a digit as `-`: `-Users-x--local-…`), which the worker's saved
  * tool output and temp files sit under (SMD-5199 review pass 2). A trailing `/` is dropped, a path of a character or
  * none left out, and each spelling kept once, with the first placeholder given for it.
