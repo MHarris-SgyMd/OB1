@@ -269,9 +269,11 @@ function definedIn(file: string): string[] {
  * amends three of the catalog comments 151 writes (SMD-4446 PR 3a-1, review
  * pass 6: pass 5 named 154's function in the one restore it had found, and
  * every other restore that reached 151 still left those comments as 151 wrote
- * them, for the rows after it).
+ * them, for the rows after it). 166 is 152's ob1_work_claim_json with the
+ * claim's place (SMD-5193), and carries 152: a restore re-runs 115, 140 and
+ * 152 (152 carries the first two), then 166.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "166": ["152"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -16345,13 +16347,19 @@ console.log("\n[103] Migration 115: work claims — a ticket or one piece of it 
   const rowsOf = async (issue: string) => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM work_claims WHERE issue = $1`, [issue])).rows[0].n;
   const WAY = /^[A-Z0-9]+-\d+(?: .+)? is covered by a claim of [\w-]+ since \d{4}-\d\d-\d\d \d\d:\d\dZ, until \d{4}-\d\d-\d\d \d\d:\d\dZ$/;
 
-  // The shape: the table and its comment, the one-per-work index, the sentinels, a token hash and no session.
+  // The shape: the table and its comment, the one-per-work index, the sentinels, a token hash and no session that
+  // proves anything. 115's review pass 1 replaced a session string a refusal printed, which let any agent act as the
+  // holder, with the token. 166's `session` (SMD-5193) is where the holder said it works, data only: the holder test
+  // reads the key and the token's hash alone, never it.
   const idx = (await db.query<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('work_claims_one_unreleased')) AS d`)).rows[0].d ?? "";
   const tc = (await db.query<{ c: string | null }>(`SELECT obj_description('work_claims'::regclass, 'pg_class') AS c`)).rows[0].c ?? "";
   const cols = (await db.query<{ c: string }>(`SELECT column_name AS c FROM information_schema.columns WHERE table_name = 'work_claims'`)).rows.map((r) => r.c);
+  const sessionCol = (await db.query<{ d: string | null }>(`SELECT col_description('work_claims'::regclass, (SELECT attnum FROM pg_attribute WHERE attrelid = 'work_claims'::regclass AND attname = 'session' AND NOT attisdropped)) AS d`)).rows[0].d;
+  const holderTest = (await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'ob1_work_claim_is_holder(work_claims, text, uuid, bytea)'::regprocedure`)).rows[0].s;
   assert(/^CREATE UNIQUE INDEX work_claims_one_unreleased ON public\.work_claims USING btree \(issue, piece_key\) WHERE \(released_at IS NULL\)$/.test(idx) && /Migration 115 \/ SMD-3597/.test(tc)
-    && /ob1:work-claim-holder-from-the-envelope/.test(src) && /ob1:work-claim-one-per-work/.test(src) && cols.includes("token_hash") && !cols.includes("session") && !cols.includes("token"),
-    `work_claims stands, its comment naming the migration, one unreleased claim per ticket and piece, the file's two sentinels, a token's hash and never the token (${idx || "no index"})`);
+    && /ob1:work-claim-holder-from-the-envelope/.test(src) && /ob1:work-claim-one-per-work/.test(src) && cols.includes("token_hash") && !cols.includes("token")
+    && (!cols.includes("session") || /Migration 166 \/ SMD-5193/.test(sessionCol ?? "")) && /token_hash/.test(holderTest) && !/session/.test(holderTest),
+    `work_claims stands, its comment naming the migration, one unreleased claim per ticket and piece, the file's two sentinels, a token's hash and never the token, and no session the holder test reads (166's is data) (${idx || "no index"})`);
 
   // A claim: the key normalised, the holder from the envelope, the default lease, the token returned once and only its hash kept.
   const a = await claim(" smd-9001 ", AGENT, null, "claude-code on the mac");
@@ -27559,6 +27567,127 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought �
     // The parts go with their thoughts (151's cascade), and their lineage rows with them.
     await db.exec(`DELETE FROM thoughts WHERE content LIKE '[149]%'`);
     await db.exec(`DELETE FROM ob1_agents WHERE label = '[149] op'`);
+  }
+}
+
+console.log("\n[150] Migration 166: a work claim records where its holder works — work_claims.worktree, branch and session, nullable text, commented; ob1_work_claim_place reading the three from one object, cleaning and bounding each, refusing anything but an object, a key outside the three (by its length, never echoed) and a value that is no string; fill_work_claim_place filling the holder's own unreleased claim only where a field is NULL, never overwriting, moving neither lease nor count, refusing another key's claim (showing nothing of it), a wrong token, a released claim and an unknown one; ob1_work_claim_json carrying the three; claim_work and renew_work_claim left as 152 made them, one form each; the listing as the server reads it carrying them; a re-apply keeping every value, and a re-apply of 152 put right by the restore (SMD-5193)");
+{
+  type Claim = { id: string; renewals: number | null; expires_at: string; worktree: string | null; branch: string | null; session: string | null };
+  type Answer = { outcome: string; code: string | null; claim: Claim | null; token: string | null };
+  const file = files.find((f) => /^\d{3}_claim_place\.sql$/.test(f)) ?? "no NNN_claim_place.sql";
+  await restoreShipped("ob1_work_claim_json");
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[150] a', 'agent'), ('[150] b', 'agent')`);
+  const A = JSON.stringify({ name: "[150] a" }), B = JSON.stringify({ name: "[150] b" });
+  const ans = async (sql: string, params: unknown[]): Promise<Answer> => {
+    try { return (await db.query<{ r: Answer }>(sql, params)).rows[0].r; }
+    catch (e) { return { outcome: `raised: ${(e as Error).message.split("\n")[0]}`, code: null, claim: null, token: null }; }
+  };
+  const claim = (issue: string, actor: string, token: string | null = null) => ans(`SELECT claim_work($1, NULL, NULL, 14400, $2, $3::jsonb) AS r`, [issue, token, actor]);
+  const renew = (id: string, token: string, actor: string) => ans(`SELECT renew_work_claim($1::uuid, $2, 14400, $3::jsonb) AS r`, [id, token, actor]);
+  const release = (id: string, token: string, actor: string) => ans(`SELECT release_work_claim($1::uuid, $2, 'done', false, $3::jsonb) AS r`, [id, token, actor]);
+  const fill = (id: string, token: string | null, place: unknown, actor: string) =>
+    ans(`SELECT fill_work_claim_place($1::uuid, $2, $3::jsonb, $4::jsonb) AS r`, [id, token, place === undefined ? null : JSON.stringify(place), actor]);
+  const placeOf = async (id: string) => (await db.query<{ p: string }>(`SELECT concat_ws('|', coalesce(worktree, '-'), coalesce(branch, '-'), coalesce(session, '-')) AS p FROM work_claims WHERE id = $1::uuid`, [id])).rows[0]?.p;
+  const placeRead = async (place: unknown) => {
+    try { return JSON.stringify((await db.query(`SELECT * FROM ob1_work_claim_place($1::jsonb, 'the test')`, [JSON.stringify(place)])).rows[0]); }
+    catch (e) { return `raised ${String((e as { code?: string }).code ?? "?")}: ${(e as Error).message.split("\n")[0]}`; }
+  };
+  try {
+    // The shape: three nullable text columns, each commented.
+    const cols = (await db.query<{ c: string; t: string; n: string; d: string | null }>(
+      `SELECT column_name AS c, data_type AS t, is_nullable AS n,
+              col_description('work_claims'::regclass, (SELECT attnum FROM pg_attribute WHERE attrelid = 'work_claims'::regclass AND attname = column_name)) AS d
+         FROM information_schema.columns WHERE table_name = 'work_claims' AND column_name IN ('worktree', 'branch', 'session') ORDER BY column_name`)).rows;
+    assert(cols.length === 3 && cols.every((c) => c.t === "text" && c.n === "YES" && /Migration 166 \/ SMD-5193/.test(c.d ?? "")),
+      `work_claims.worktree, branch and session are nullable text, each commented (${JSON.stringify(cols.map((c) => [c.c, c.t, c.n]))})`);
+
+    // The reader: cleaned and bounded, null for absent or blank; refusals by shape, a stray key by its length alone.
+    const read = [
+      await placeRead({ worktree: "  calm\tfox ", branch: "smd-1/x", session: "" }),
+      await placeRead({}),
+      await placeRead({ branch: null }),
+    ];
+    const bad = [
+      await placeRead(["calm-fox"]),
+      await placeRead({ worktree: "calm-fox", secret_key: "x" }),
+      await placeRead({ branch: 5 }),
+      await placeRead({ worktree: "w".repeat(201) }),
+      await placeRead({ session: "s".repeat(101) }),
+    ];
+    assert(read[0] === JSON.stringify({ worktree: "calm fox", branch: "smd-1/x", session: null }) && read[1] === JSON.stringify({ worktree: null, branch: null, session: null })
+        && read[2] === read[1],
+      `ob1_work_claim_place cleans each field as a label is, null where absent, blank or JSON null (${read.join(" ; ")})`);
+    assert(bad.every((b) => b.startsWith("raised 22023")) && /this is array/.test(bad[0]) && /another key \(10 characters\)/.test(bad[1]) && !/secret_key/.test(bad[1])
+        && /branch is a string or null; this one is number/.test(bad[2]) && /a worktree is at most 200 characters/.test(bad[3]) && /a session is at most 100 characters/.test(bad[4]),
+      `ob1_work_claim_place refuses (22023) an array, a stray key by its length alone, a number, a worktree past 200 and a session past 100 (${bad.map((b) => b.slice(0, 90)).join(" ; ")})`);
+
+    // The claim functions: 152's, one form each.
+    const forms = [await functionsNamed("claim_work"), await functionsNamed("renew_work_claim"), await functionsNamed("fill_work_claim_place")];
+    assert(forms.join() === "1,1,1" && (await db.query<{ ok: boolean }>(`SELECT to_regprocedure('claim_work(text,text,text,integer,text,jsonb)') IS NOT NULL AND to_regprocedure('renew_work_claim(uuid,text,integer,jsonb)') IS NOT NULL AS ok`)).rows[0].ok === true,
+      `claim_work and renew_work_claim keep 152's signatures, one form each, beside one fill (${forms.join()})`);
+
+    // A new claim answers the three as null; the fill records them, moving neither the lease nor the count.
+    const c1 = await claim("SMD-8751", A);
+    const f1 = await fill(c1.claim!.id, c1.token, { worktree: "calm-fox", branch: "smd-8751-x" }, A);
+    assert(c1.outcome === "claimed" && c1.claim!.worktree === null && c1.claim!.branch === null && c1.claim!.session === null
+        && f1.outcome === "filled" && f1.code === null && f1.claim!.worktree === "calm-fox" && f1.claim!.branch === "smd-8751-x" && f1.claim!.session === null
+        && f1.claim!.expires_at === c1.claim!.expires_at && f1.claim!.renewals === 0,
+      `a new claim answers its place null, and the holder's fill records what is given, the lease and count unmoved (${c1.claim?.worktree}; ${f1.outcome} ${f1.claim?.worktree}/${f1.claim?.branch}/${f1.claim?.session}, ${f1.claim?.renewals})`);
+
+    // Never overwritten: a second fill takes only the field still NULL. A renewal carries them.
+    const f2 = await fill(c1.claim!.id, c1.token, { worktree: "other-tree", branch: "other", session: "sess-1" }, A);
+    const r1 = await renew(c1.claim!.id, c1.token!, A);
+    assert(f2.outcome === "filled" && (await placeOf(c1.claim!.id)) === "calm-fox|smd-8751-x|sess-1" && r1.claim!.worktree === "calm-fox" && r1.claim!.session === "sess-1",
+      `a fill takes only the fields still NULL, and a renewal answers the place (${await placeOf(c1.claim!.id)}; ${r1.claim?.worktree})`);
+
+    // Refusals write nothing and show nothing of another's claim.
+    const c2 = await claim("SMD-8752", A);
+    const notYours = await fill(c2.claim!.id, c2.token, { worktree: "b-tree" }, B);
+    const wrongToken = await fill(c2.claim!.id, c1.token, { worktree: "b-tree" }, A);
+    const unknown = await fill("00000000-0000-0000-0000-000000008753", c2.token, { worktree: "b-tree" }, A);
+    const noToken = await fill(c2.claim!.id, null, { worktree: "b-tree" }, A);
+    const stray = await fill(c2.claim!.id, c2.token, { worktree: "b-tree", path: "/x" }, A);
+    assert(notYours.code === "CLAIM_NOT_YOURS" && notYours.claim === null && wrongToken.code === "CLAIM_NOT_YOURS" && unknown.code === "CLAIM_NOT_FOUND"
+        && /^raised: fill_work_claim_place needs the claim's token/.test(noToken.outcome) && /^raised: fill_work_claim_place: a place takes/.test(stray.outcome)
+        && (await placeOf(c2.claim!.id)) === "-|-|-",
+      `a fill is refused for another key (showing no claim), a wrong token, an unknown claim, no token and a stray key, and writes nothing (${notYours.code}, ${wrongToken.code}, ${unknown.code}, ${noToken.outcome.slice(0, 60)}, ${stray.outcome.slice(0, 60)}; ${await placeOf(c2.claim!.id)})`);
+
+    // A released claim: refused, its answer and the release's both carrying the place.
+    await fill(c2.claim!.id, c2.token, { branch: "smd-8752" }, A);
+    const done = await release(c2.claim!.id, c2.token!, A);
+    const late = await fill(c2.claim!.id, c2.token, { worktree: "late" }, A);
+    assert(done.outcome === "released" && done.claim!.branch === "smd-8752" && late.code === "CLAIM_RELEASED" && late.claim!.branch === "smd-8752" && (await placeOf(c2.claim!.id)) === "-|smd-8752|-",
+      `a released claim's fill is refused CLAIM_RELEASED and writes nothing; the release's answer carries the place (${done.claim?.branch}, ${late.code}, ${await placeOf(c2.claim!.id)})`);
+
+    // The listing as the server reads it (store-sql.ts's expressions): 143's columns kept, the place read by the claim's id.
+    const listed = (await db.query<{ issue: string; worktree: string | null; branch: string | null; session: string | null }>(
+      `SELECT l.issue, (SELECT to_jsonb(w) ->> 'worktree' FROM work_claims w WHERE w.id = l.id) AS worktree,
+              (SELECT to_jsonb(w) ->> 'branch' FROM work_claims w WHERE w.id = l.id) AS branch,
+              (SELECT to_jsonb(w) ->> 'session' FROM work_claims w WHERE w.id = l.id) AS session
+         FROM list_work_claims(ARRAY['SMD-8751', 'SMD-8752'], NULL, true, 10) WITH ORDINALITY AS l ORDER BY l.ordinality`)).rows;
+    const outCols = (await db.query<{ out: string }>(`SELECT pg_get_function_result('list_work_claims(text[],text,boolean,integer,text,text,timestamptz,uuid)'::regprocedure) AS out`)).rows[0].out;
+    assert(JSON.stringify(listed.map((r) => [r.issue, r.worktree, r.branch, r.session])) === JSON.stringify([["SMD-8751", "calm-fox", "smd-8751-x", "sess-1"], ["SMD-8752", null, "smd-8752", null]])
+        && !/worktree|branch|session/.test(outCols),
+      `the listing, read as the server reads it, carries each claim's place, and list_work_claims keeps 143's columns (${JSON.stringify(listed)})`);
+
+    // A re-apply keeps every value. 152 applied again puts its ob1_work_claim_json back, without the place; the restore
+    // (CARRIES: 166 carries 152) makes 166's again.
+    const places = async () => (await db.query<{ id: string; p: string }>(`SELECT id::text AS id, concat_ws('|', worktree, branch, session) AS p FROM work_claims WHERE issue LIKE 'SMD-875%' ORDER BY id`)).rows;
+    const before = JSON.stringify(await places());
+    const again = await reapply(file.slice(0, 4));
+    const after = JSON.stringify(await places());
+    await reapply("152_");
+    const under152 = await renew(c1.claim!.id, c1.token!, A);
+    const restored = await restoreShipped("ob1_work_claim_json");
+    const under166 = await renew(c1.claim!.id, c1.token!, A);
+    assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && restored.at(-1) === file && under166.claim!.worktree === "calm-fox"
+        && (await functionsNamed("claim_work")) === 1 && (await functionsNamed("renew_work_claim")) === 1,
+      `a re-apply keeps every place; 152 re-applied answers without it, and the restore ends with 166, whose answer carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under166.claim?.worktree})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    await db.exec(`DELETE FROM work_claims WHERE issue LIKE 'SMD-875%'`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[150]%'`).catch(() => {});
   }
 }
 

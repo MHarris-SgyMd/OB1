@@ -2525,6 +2525,55 @@ console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration
   }
 }
 
+console.log("\n[20e] A claim's place through the store (SMD-5193, migration 166): claimWork and renewClaim call 152's functions, then 166's fill where a place is given and the call landed; a new claim records it, a renewal by either path fills only the fields still null; no place, no fill; a refusal fills nothing; listClaims carries it; on a brain before 166 the claim stands and the answer says before_166; a fill that fails leaves the claim and its token standing and says not_filled");
+{
+  const actor = { name: "smd-5193-store", via: "test" } as never;
+  const other = { name: "smd-5193-other", via: "test" } as never;
+  const admin = new SQL({ url: URL_, max: 1 });
+  const made: { id: string; token: string }[] = [];
+  const keep = (a: Awaited<ReturnType<typeof store.claimWork>>) => { if (a.claim && a.token) made.push({ id: a.claim.id, token: a.token }); return a; };
+  const place = (c: { worktree: string | null; branch: string | null; session: string | null } | null | undefined) => c ? [c.worktree, c.branch, c.session].join("|") : "no claim";
+  try {
+    const plain = keep(await store.claimWork({ issue: "SMD-9361", actor }));
+    const given = keep(await store.claimWork({ issue: "SMD-9362", actor, place: { worktree: "calm-fox", branch: "smd-9362-x" } }));
+    assert(plain.outcome === "claimed" && place(plain.claim) === "||" && !("placeUnrecorded" in plain)
+        && given.outcome === "claimed" && place(given.claim) === "calm-fox|smd-9362-x|" && !("placeUnrecorded" in given) && typeof given.token === "string",
+      `no place, no fill; a new claim given one records it and keeps its token (${place(plain.claim)} | ${place(given.claim)})`);
+
+    // A renewal fills only the fields still null, by renewClaim and by claimWork with the holder's token.
+    const r1 = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "other-tree", session: "sess-1" } });
+    const r2 = await store.claimWork({ issue: "SMD-9361", token: plain.token!, actor, place: { branch: "smd-9361" } });
+    assert(r1.outcome === "renewed" && place(r1.claim) === "calm-fox|smd-9362-x|sess-1" && r2.outcome === "renewed" && place(r2.claim) === "|smd-9361|",
+      `a renewal fills only what is null, by either path (${place(r1.claim)} | ${place(r2.claim)})`);
+
+    // A refusal fills nothing: another key on claimed work.
+    const refused = await store.claimWork({ issue: "SMD-9362", actor: other, place: { session: "theirs" } });
+    const listed = await store.listClaims({ issue: "SMD-9362" });
+    assert(refused.outcome === "refused" && refused.code === "WORK_CLAIMED" && !("placeUnrecorded" in refused) && listed.claims.length === 1 && place(listed.claims[0]) === "calm-fox|smd-9362-x|sess-1",
+      `a refusal fills nothing, and the listing carries the place (${refused.code} | ${listed.claims.map((c) => place(c)).join(",")})`);
+
+    // A brain before 166: the fill is not there. The claim stands, its token answered, and the answer says so.
+    await admin`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away`;
+    let before: Awaited<ReturnType<typeof store.claimWork>>;
+    try { before = keep(await store.claimWork({ issue: "SMD-9363", actor, place: { worktree: "w" } })); }
+    finally { await admin`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place`; }
+    assert(before.outcome === "claimed" && typeof before.token === "string" && before.placeUnrecorded === "before_166" && place(before.claim) === "||",
+      `on a brain before 166 the claim stands with its token, and the answer says before_166 (${before.outcome}, ${before.placeUnrecorded})`);
+
+    // A fill that fails (its reader gone): the claim and its token stand, and the answer says not_filled.
+    await admin`ALTER FUNCTION ob1_work_claim_place(jsonb, text) RENAME TO ob1_work_claim_place_away`;
+    let failed: Awaited<ReturnType<typeof store.claimWork>>;
+    try { failed = keep(await store.claimWork({ issue: "SMD-9364", actor, place: { worktree: "w" } })); }
+    finally { await admin`ALTER FUNCTION ob1_work_claim_place_away(jsonb, text) RENAME TO ob1_work_claim_place`; }
+    const stands = await store.listClaims({ issue: "SMD-9364" });
+    assert(failed.outcome === "claimed" && typeof failed.token === "string" && failed.placeUnrecorded === "not_filled" && stands.claims.length === 1 && place(stands.claims[0]) === "||",
+      `a fill that fails leaves the claim and its token standing, and says not_filled (${failed.outcome}, ${failed.placeUnrecorded}, ${stands.claims.length})`);
+  } finally {
+    for (const m of made) await store.releaseClaim({ id: m.id, token: m.token, reason: "done", actor }).catch(() => {});
+    await admin.close();
+  }
+}
+
 console.log("\n[21] claimLease reads the lease a renewal starts from by its token, and renew_claim's form by the claim's id too: another claim's id with the token is no lease (SMD-3654)");
 {
   const actor = { name: "smd-3654-store", via: "test" } as never;

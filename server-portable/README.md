@@ -1499,7 +1499,13 @@ and MCP alike:
 - **`claim_work`** (`POST /v1/claims`, write scope): a ticket (`SMD-3379`) and,
   optionally, a piece (`PR 1b-2`), a label, a lease (60 seconds to a week, four
   hours by default) and the caller's token to renew. On success the value carries
-  a **token**, `wc_` and 64 hex digits, shown this once.
+  a **token**, `wc_` and 64 hex digits, shown this once. It and `renew_claim` take
+  where the holder works, `worktree`, `branch` and `session` (migration 166,
+  SMD-5193): a new claim records them, and a renewal fills only those the claim
+  has none of, never overwriting one. The store calls 166's
+  `fill_work_claim_place` once the claim or renewal lands. Where the place is not
+  recorded, the claim stands and the answer says why: `placeUnrecorded` is
+  `before_166` (a brain before the migration) or `not_filled` (the fill failed).
 - **`renew_claim`** (`POST /v1/claims/{id}/renew`) and **`release_claim`**
   (`POST /v1/claims/{id}/release`), write scope: the caller's own claim, by its key
   and its token. `release_claim` takes `force` with a `reason` for an operator key,
@@ -1518,7 +1524,9 @@ and MCP alike:
   set by its client (a Claude Code agent at each commit and push, and its
   session hook's timer where the claims hook is pasted; the agent runner when it
   publishes), and a live claim is held whatever it reads. Each claim also carries
-  `waiting`, whose move it is (migration 158, SMD-4596; below).
+  `waiting`, whose move it is (migration 158, SMD-4596; below), and its place,
+  `worktree`, `branch` and `session` (migration 166), each null where none was
+  given or the brain is before 166.
 - **`claimed_neighbours`** (`GET /v1/claims/neighbours?ticket=…`, read scope;
   SMD-5137): the tickets near one ticket that hold an unreleased claim, live or
   lapsed, as the agenda's `claimedNeighbours` note says them for its rows (SMD-4517):

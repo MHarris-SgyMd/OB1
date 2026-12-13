@@ -10,7 +10,7 @@
 // refusal, error message or log line carries it.
 
 import type { Principal } from "../auth.ts";
-import { ClaimRefused, ListCursorRefused, UUID_RE, type ClaimLease, type ClaimLeaseWork, type ClosedTicket, type ReleasedClaim, type WaitingUnread, type WorkClaim } from "../store.ts";
+import { ClaimRefused, ListCursorRefused, UUID_RE, type ClaimLease, type ClaimLeaseWork, type ClaimPlace, type PlaceUnrecorded, type ClosedTicket, type ReleasedClaim, type WaitingUnread, type WorkClaim } from "../store.ts";
 import { asked, unattributedAs, notOperator, operatorGate } from "./caller.ts";
 import type { Ctx } from "./context.ts";
 import { claimCursor, parseClaimCursor, sameClaimSelection, type ClaimSelection } from "./list-cursor.ts";
@@ -33,9 +33,10 @@ export type ClaimLapse = { at: string | null; claimedSince: (HeldClaim & { renew
 /** How many of the claims made since a lapse a reply names (review pass 1: a long lapse could list without end). */
 const SINCE_MAX = 10;
 /** claim_work's value: the claim, and on `claimed` the token that proves it — shown this once. `ticketClosed` when the brain records its ticket as closed: board-sync releases the claim at its next pass (SMD-3600). */
-export type ClaimWorkResult = { outcome: "claimed" | "renewed"; claim: WorkClaim; token?: string; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket };
+/** `placeUnrecorded`: a place was given and not recorded — the brain is before migration 166, or its fill did not land (SMD-5193). */
+export type ClaimWorkResult = { outcome: "claimed" | "renewed"; claim: WorkClaim; token?: string; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket; placeUnrecorded?: PlaceUnrecorded };
 export type ClaimWorkCode = "WORK_CLAIMED" | "CLAIM_LIMIT" | "REFUSED_CLAIM_INPUT" | "REFUSED_CLAIM_KEY" | "CLAIM_RELEASED" | "CLAIM_UNATTRIBUTED";
-export type RenewClaimResult = { claim: WorkClaim; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket };
+export type RenewClaimResult = { claim: WorkClaim; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket; placeUnrecorded?: PlaceUnrecorded };
 export type RenewClaimCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "CLAIM_RELEASED" | "WORK_CLAIMED" | "REFUSED_CLAIM_INPUT" | "CLAIM_UNATTRIBUTED";
 export type ReleaseClaimResult = { outcome: "released" | "already_released"; claim: WorkClaim };
 export type ReleaseClaimCode = "CLAIM_NOT_FOUND" | "CLAIM_NOT_YOURS" | "REFUSED_CLAIM_INPUT" | "CLAIM_UNATTRIBUTED";
@@ -144,6 +145,12 @@ async function closedOf(ctx: Ctx, issue: string): Promise<ClosedTicket | null> {
   }
 }
 
+/** Where the caller works, from its input (SMD-5193): the fields given, or none. 166 cleans and bounds each. */
+const placeOf = (input: { worktree?: string; branch?: string; session?: string }): ClaimPlace | undefined =>
+  input.worktree === undefined && input.branch === undefined && input.session === undefined
+    ? undefined
+    : { worktree: input.worktree, branch: input.branch, session: input.session };
+
 /** An outcome 115 does not give for this call — said without the answer, which may carry the token. */
 const unread = (what: string): never => {
   throw new Error(`${what} answered an outcome this server does not read`);
@@ -168,6 +175,7 @@ export async function claimWork(ctx: Ctx, principal: Principal, input: Input<"cl
   }
   const a = await asked(ClaimRefused, async () => (await ctx.store()).claimWork({
     issue: input.ticket, piece: input.piece, label: input.label, leaseSeconds: input.lease_seconds, token: tokenOf(input.token), actor: actorOf(ctx, principal),
+    place: placeOf(input),
   }));
   if (a instanceof ClaimRefused) {
     return a.kind === "ingested" ? refuse({ code: "REFUSED_CLAIM_KEY", retryable: false, key: principal.name }) : argumentRefused(a, { token: input.token, ticket: input.ticket });
@@ -184,12 +192,12 @@ export async function claimWork(ctx: Ctx, principal: Principal, input: Input<"cl
   // A claim is answered with the token that proves it; a `claimed` without one would leave a claim nobody can prove.
   if (a.outcome === "claimed" && a.claim && a.token) {
     const closed = await closedOf(ctx, a.claim.issue);
-    return ok({ outcome: "claimed", claim: a.claim, token: a.token, ...(closed ? { ticketClosed: closed } : {}) });
+    return ok({ outcome: "claimed", claim: a.claim, token: a.token, ...(closed ? { ticketClosed: closed } : {}), ...(a.placeUnrecorded ? { placeUnrecorded: a.placeUnrecorded } : {}) });
   }
   if (a.outcome === "renewed" && a.claim) {
     const lapsed = await lapseOf(ctx, principal, before, a.claim);
     const closed = await closedOf(ctx, a.claim.issue);
-    return ok({ outcome: "renewed", claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}) });
+    return ok({ outcome: "renewed", claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}), ...(a.placeUnrecorded ? { placeUnrecorded: a.placeUnrecorded } : {}) });
   }
   return unread("claim_work");
 }
@@ -199,13 +207,13 @@ export async function renewClaim(ctx: Ctx, principal: Principal, input: Input<"r
   if (!UUID_RE.test(input.id)) return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });
   const token = tokenOf(input.token)!;
   const before = await leaseBefore(ctx, token, input.id);
-  const a = await asked(ClaimRefused, async () => (await ctx.store()).renewClaim({ id: input.id, token, leaseSeconds: input.lease_seconds, actor: actorOf(ctx, principal) }));
+  const a = await asked(ClaimRefused, async () => (await ctx.store()).renewClaim({ id: input.id, token, leaseSeconds: input.lease_seconds, actor: actorOf(ctx, principal), place: placeOf(input) }));
   if (a instanceof ClaimRefused) return argumentRefused(a, { token: input.token });
   if (a.outcome === "renewed" && a.claim) {
     const lapsed = await lapseOf(ctx, principal, before, a.claim);
     // The rule and the hook renew here: a closed ticket said on this door too (review pass 2).
     const closed = await closedOf(ctx, a.claim.issue);
-    return ok({ claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}) });
+    return ok({ claim: a.claim, ...(lapsed ? { lapsed } : {}), ...(closed ? { ticketClosed: closed } : {}), ...(a.placeUnrecorded ? { placeUnrecorded: a.placeUnrecorded } : {}) });
   }
   switch (a.outcome === "refused" ? a.code : null) {
     case "CLAIM_NOT_FOUND": return refuse({ code: "CLAIM_NOT_FOUND", retryable: false, id: input.id });

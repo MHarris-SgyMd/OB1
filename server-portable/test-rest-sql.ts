@@ -1596,6 +1596,24 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   assert(before158.status === 200 && before158Claims.length === listed.length && before158Claims.every((c) => "waiting" in c && waitingOf(c) === null) && before158.body.waitingRead === false && before158.body.waitingUnread === "before_158"
       && countOf(before158Claims.find((c) => c.id === mine?.id)) === 2,
     `…and on a brain before migration 158 the listing still answers, each claim's waiting null and the page saying before_158, not a missing function (${before158.status}; ${JSON.stringify([before158.body.waitingRead, before158.body.waitingUnread, before158Claims.map(waitingOf)])})`);
+  // Migration 166 (SMD-5193): where the holder works. Given on a renewal over MCP, the place is recorded; over REST a
+  // renewal fills only the field still null; the listing carries it; a field past its bound answers 400. A server newer
+  // than its brain (before 166, no fill): the renewal lands and the answer says before_166.
+  const placeOf = (c: unknown) => { const o = c as { worktree?: unknown; branch?: unknown; session?: unknown } | undefined; return o ? [o.worktree, o.branch, o.session].join("|") : "no claim"; };
+  const placedMcp = await mcp("renew_claim", { id: String(mine?.id), token, worktree: "calm-fox", branch: "smd-9301-pr1" });
+  const placedRest = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: "other-tree", session: "sess-1" });
+  const placedList = await rest("GET", "/v1/claims?ticket=smd-9301", undefined, KEYS.reader);
+  const tooLong = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: "w".repeat(201) });
+  await sql`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away`;
+  let before166: Awaited<ReturnType<typeof rest>>;
+  try { before166 = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, session: "sess-2" }); }
+  finally { await sql`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place`; }
+  const placedListed = ((placedList.body.claims ?? []) as Claim[]).map((c) => [c.id === mine?.id ? "writer" : "rival", placeOf(c)].join(":")).sort();
+  assert(placeOf(mine) === "||" && !placedMcp.isError && placeOf(placedMcp.sc.claim) === "calm-fox|smd-9301-pr1|" && !("placeUnrecorded" in placedMcp.sc)
+      && placedRest.status === 200 && placeOf(placedRest.body.claim) === "calm-fox|smd-9301-pr1|sess-1"
+      && JSON.stringify(placedListed) === JSON.stringify(["rival:||", "writer:calm-fox|smd-9301-pr1|sess-1"])
+      && tooLong.status === 400 && before166.status === 200 && before166.body.placeUnrecorded === "before_166" && placeOf(before166.body.claim) === "calm-fox|smd-9301-pr1|sess-1",
+    `place: a new claim's null; recorded by a renewal over MCP, filled only where null over REST, listed; past its bound 400; before migration 166 the renewal lands and says before_166 (${JSON.stringify([placeOf(placedMcp.sc.claim), placeOf(placedRest.body.claim), placedListed, tooLong.status, before166.status, before166.body.placeUnrecorded])})`);
   const otherTicket = await rest("GET", "/v1/claims?ticket=SMD-9399", undefined, KEYS.reader);
   assert(otherTicket.status === 200 && (otherTicket.body.claims as unknown[]).length === 0, `…and a ticket nobody claimed lists nothing: the filter is the ticket's (${(otherTicket.body.claims as unknown[]).length})`);
   const readerClaim = await rest("POST", "/v1/claims", { ticket: "SMD-9302" }, KEYS.reader);

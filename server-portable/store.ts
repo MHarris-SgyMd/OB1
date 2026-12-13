@@ -1524,6 +1524,14 @@ export type WorkClaim = {
   releaseReason: string | null;
   /** How many renewals of the claim landed (migration 152, SMD-4540): 0 for a new claim; null for one made before 152 (uncounted) or read from a brain before it. */
   renewals: number | null;
+  /**
+   * Where the holder said it works (migration 166, SMD-5193): the worktree's name, the git branch and the client's
+   * session id, each as its client gave it on claiming or a renewal. Null where none was given, for a claim made before
+   * 166, or read from a brain before it. Data, never instructions.
+   */
+  worktree: string | null;
+  branch: string | null;
+  session: string | null;
   state: "live" | "lapsed" | "released";
   /**
    * Whose move the claim is (migration 158, SMD-4596), on the reads that ask it: list_claims, the claimed label's read
@@ -1578,7 +1586,20 @@ export type ClaimAnswer = {
   token: string | null;
   cap?: number;   // CLAIM_LIMIT (SMD-3606, migration 140): the operator's per-holder cap and how many live claims the holder holds
   held?: number;
+  /**
+   * A place was given and not recorded (SMD-5193): the brain is before migration 166 (`before_166`), or 166's fill was
+   * refused or failed after the claim landed (`not_filled`); the claim stands either way. Absent otherwise.
+   */
+  placeUnrecorded?: PlaceUnrecorded;
 };
+
+/**
+ * Where a claim's holder works (migration 166, SMD-5193): given to claim_work and renew_claim, recorded on a new claim,
+ * and on a renewal filled only where the claim's field is null. Each the client's own text, bounded by 166.
+ */
+export type ClaimPlace = { worktree?: string; branch?: string; session?: string };
+/** Why a place given was not recorded (SMD-5193): see ClaimAnswer's `placeUnrecorded`. */
+export type PlaceUnrecorded = "before_166" | "not_filled";
 
 /**
  * A call 115 refused by raising rather than answering (SMD-3598): a malformed
@@ -1632,6 +1653,8 @@ export function normaliseWorkClaim(r: unknown, what: string): WorkClaim {
     releaseReason: text(o.release_reason),
     // 152's count: a whole number, or null where uncounted (a claim from before 152) or not read (a brain before it).
     renewals: typeof o.renewals === "number" && Number.isInteger(o.renewals) && o.renewals >= 0 ? o.renewals : null,
+    // 166's place: null where none was given, or the brain is before 166.
+    worktree: text(o.worktree), branch: text(o.branch), session: text(o.session),
     state: o.state as WorkClaim["state"],
     // 158's state, only where the read asked for it (a `waiting` column or key): null when it could not be read.
     ...("waiting" in o ? { waiting: normaliseClaimWaiting(o.waiting) } : {}),
@@ -3415,8 +3438,8 @@ export interface ThoughtStore {
    * parameter. A malformed argument or an ingested key throws ClaimRefused;
    * any other raise is the store's fault. A database before 115 throws.
    */
-  claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor }): Promise<ClaimAnswer>;
-  renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor }): Promise<ClaimAnswer>;
+  claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer>;
+  renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer>;
   releaseClaim(opts: { id: string; token?: string; reason?: string; force?: boolean; actor?: Actor }): Promise<ClaimAnswer>;
   /** Whether a token is this claim's, by 115's hash (a token in its shape: the writer that refused it read it so); never the hash itself. */
   claimTokenIs(id: string, token: string): Promise<boolean>;

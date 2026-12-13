@@ -32,7 +32,7 @@ import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, n
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -108,6 +108,14 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
 
 /** How long a store remembers that 158's state of a claim was readable, and that 164's read of a thought's parts was, before it asks the catalog again. */
 const WAITING_READABLE_MS = 60_000;
+
+/** A claim's place as 166's fill takes it (SMD-5193): the fields given, or null where none is. */
+function placePayload(place: ClaimPlace | undefined): Record<string, string> | null {
+  if (!place) return null;
+  const o: Record<string, string> = {};
+  for (const k of ["worktree", "branch", "session"] as const) if (typeof place[k] === "string") o[k] = place[k]!;
+  return Object.keys(o).length ? o : null;
+}
 
 /**
  * Why a statement that reads 158's ob1_work_claim_waiting failed, when the reason is one the read gives way to
@@ -1127,15 +1135,45 @@ export class SqlStore implements ThoughtStore {
   // Work claims (migration 115, SMD-3598): one statement each, so each call is its own READ COMMITTED transaction
   // and takes one ticket's lock (115's rule: one writer call per transaction). Every value is a bind parameter: the
   // token above all, which a statement's text would show in pg_stat_activity and error lines.
-  async claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor }): Promise<ClaimAnswer> {
-    return claimCall("claim_work", () => this.sql`
+  // The place (migration 166, SMD-5193): claim_work and renew_work_claim are 152's, untouched; where a place is given
+  // and the call claimed or renewed, 166's fill_work_claim_place records it next, a call of its own (115's rule: one
+  // writer call per transaction). A brain before 166, asked of the catalog at each such call (a claim is rare, and a
+  // brain migrated under a running server is read at once), has no fill: the answer says the place was not recorded.
+  async claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer> {
+    const a = await claimCall("claim_work", () => this.sql`
       SELECT claim_work(${opts.issue}::text, ${opts.piece ?? null}::text, ${opts.label ?? null}::text, ${opts.leaseSeconds ?? 14400}::int,
                         ${opts.token ?? null}::text, ${actorPayload(opts.actor)}::jsonb) AS r`);
+    // A new claim's token is its answer's; a renewal through claim_work was made with the caller's own.
+    return this.fillPlace(a, a.token ?? opts.token, opts.place, opts.actor);
   }
 
-  async renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor }): Promise<ClaimAnswer> {
-    return claimCall("renew_work_claim", () => this.sql`
+  async renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer> {
+    const a = await claimCall("renew_work_claim", () => this.sql`
       SELECT renew_work_claim(${opts.id}::uuid, ${opts.token}::text, ${opts.leaseSeconds ?? 14400}::int, ${actorPayload(opts.actor)}::jsonb) AS r`);
+    return this.fillPlace(a, opts.token, opts.place, opts.actor);
+  }
+
+  /**
+   * 166's fill after a claim or renewal that landed (SMD-5193): the answer's claim as the fill left it. The claim stands
+   * whatever the fill does, and a new claim's token is in this answer alone, so the fill never throws out of here: a
+   * brain before 166 answers `placeUnrecorded: "before_166"`, a fill refused or failed `"not_filled"`.
+   */
+  private async fillPlace(a: ClaimAnswer, token: string | null | undefined, given: ClaimPlace | undefined, actor: Actor | undefined): Promise<ClaimAnswer> {
+    const place = placePayload(given);
+    if (!place || !token || !a.claim || (a.outcome !== "claimed" && a.outcome !== "renewed")) return a;
+    const id = a.claim.id;
+    try {
+      const [h] = (await this.sql`SELECT to_regprocedure('fill_work_claim_place(uuid, text, jsonb, jsonb)') IS NOT NULL AS has`) as { has: boolean }[];
+      if (h?.has !== true) return { ...a, placeUnrecorded: "before_166" };
+      const [row] = (await this.sql`
+        SELECT fill_work_claim_place(${id}::uuid, ${token}::text, ${place}::jsonb, ${actorPayload(actor)}::jsonb) AS r`) as { r: unknown }[];
+      const r = row?.r as Record<string, unknown> | undefined;
+      if (r?.outcome !== "filled" || !r.claim) return { ...a, placeUnrecorded: "not_filled" };
+      return { ...a, claim: normaliseWorkClaim(r.claim, "fill_work_claim_place") };
+    } catch {
+      // The fill's own fault, not the claim's: never its message, which may carry the caller's text.
+      return { ...a, placeUnrecorded: "not_filled" };
+    }
   }
 
   async releaseClaim(opts: { id: string; token?: string; reason?: string; force?: boolean; actor?: Actor }): Promise<ClaimAnswer> {
@@ -1226,6 +1264,10 @@ export class SqlStore implements ThoughtStore {
                -- re-applied, would refuse a new one. Through the row's jsonb, so a brain before 152 lists with null, not a missing
                -- column (review pass 1); by the claim's id, the primary key, not a hash of every claim's row (pass 2).
                (SELECT (to_jsonb(w) ->> 'renewals')::int FROM work_claims w WHERE w.id = l.id) AS renewals,
+               -- 166's place (SMD-5193), as 152's count is read and for its reason: null on a brain before 166.
+               (SELECT to_jsonb(w) ->> 'worktree' FROM work_claims w WHERE w.id = l.id) AS worktree,
+               (SELECT to_jsonb(w) ->> 'branch' FROM work_claims w WHERE w.id = l.id) AS branch,
+               (SELECT to_jsonb(w) ->> 'session' FROM work_claims w WHERE w.id = l.id) AS session,
                ${waiting ? this.sql`(SELECT ob1_work_claim_waiting(w, now()) FROM work_claims w WHERE w.id = l.id)` : this.sql`NULL::jsonb`} AS waiting
           FROM list_work_claims(${opts.issue === undefined ? null : this.sql.array([opts.issue], "TEXT")}::text[], ${opts.holder ?? null}::text,
                                 ${opts.includeEnded === true}::boolean, ${opts.limit ?? 100}::int,
