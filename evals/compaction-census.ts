@@ -48,13 +48,18 @@
  *        the summary (an earlier summary counts: a reference carried from summary to summary reads as named then).
  *        Naming is not observing: a memory file Read, a grep hit or the session's own prose names a PR without
  *        reading its state, so this row and the tool-results row both undercount staleness. The strict row takes T_o
- *        from a state query's result alone (`isStateQuery`: gh pr/run/api, git log, the claim and issue tools), what
- *        the world said of the reference. A reference no entry names is counted unobserved and left out of the row.
- *   T_r  restore: the first entry after the summary.
- *   T_e  the window's end: the next summary in the transcript, else the transcript's last entry.
+ *        from state queries alone (`queryKind`): for a PR, a gh read (gh pr/run/api) or a git read (git log/show/
+ *        ls-remote, by its merge-commit lines only), crediting the PRs its answer names and those in its arguments,
+ *        an empty answer too, but nothing from a failed one; and the session's own acts on a PR (`prsActedOn`: gh pr
+ *        merge/close/ready/reopen, a merge script), which it sees the outcome of. For a claim, the claim tools. Not
+ *        Linear's issue tools: a ticket's text names PRs as prose. A reference no entry names is counted unobserved
+ *        and left out of the row.
+ *   T_r  restore: the first entry after the summary, never earlier than the summary.
+ *   T_e  the window's end: the next summary in the transcript, else its latest entry.
  * Entries with no timestamp (titles, modes) and subagent entries (`isSidechain`) are skipped. Entries are read in
- * file order; a rewound branch's entries are read with the rest. A summary whose uuid an earlier transcript held (a
- * copy carried into another file) is counted once.
+ * file order, but file order is not time order, so each time kept is the latest seen; a rewound branch's entries are
+ * read with the rest. A summary whose uuid a transcript read before held (transcripts are read in file-name order,
+ * so which copy is kept is arbitrary) is counted once.
  *
  * Measures:
  *   1  stale at restore       stateAt(T_o) ≠ stateAt(T_r): what a restore that re-runs each reference's query
@@ -65,7 +70,8 @@
  *                             that is not the session's own and whose label names another worktree than the
  *                             session's working directory. A claim is the session's own when its label names the
  *                             session's worktree or the transcript made it (claim_work's reply). A live claim not
- *                             its own whose label names no worktree is counted apart (unknown). Only summaries
+ *                             its own is counted apart (unknown) when its label names no worktree, or when the
+ *                             summary has no working directory to compare with. Only summaries
  *                             restored after the first claim in --claims; the rest are counted as before claims.
  *                             It counts names, not how the summary describes them: "held by another session" and
  *                             "my next step" count alike. Whether a session then acted on one as its own is PR 3's.
@@ -192,13 +198,18 @@ export function named(text: string, refs: Refs): Named {
  */
 const CLAIM_QUERY_RE = /(?:^|__)(?:list_claims|claim_work|renew_claim|release_claim|set_claim_waiting|claimed_neighbours|review_list)$/;
 const PR_SEGMENT_RE = /^(?:[A-Z_][A-Z0-9_]*=\S*\s+)*(?:gh(?:\s+(?:-R|--repo)\s+\S+)*\s+(?:pr|run|api)\b|git(?:\s+(?:-C\s+\S+|-c\s+\S+|--no-pager))*\s+(?:log|show|ls-remote)\b)/;
-const CD_SEGMENT_RE = /^cd\s+\S+$/;
+/** Segments that read nothing of their own: `cd dir`, `echo …`, `printf …`, `sleep n`, `true`. */
+const QUIET_SEGMENT_RE = /^(?:cd\s+\S+|echo\b.*|printf\b.*|sleep\s+\S+|true)$/;
+/** An answer that reports a failure says nothing of the state asked about. */
+const ERROR_ANSWER_RE = /^(?:HTTP \d{3}\b|GraphQL:|error:|could not |failed to |no pull requests? found)/im;
+/** A merge commit's line, the one thing a git read says of a PR's state. */
+const MERGE_LINE_RE = /Merge pull request #(\d+)\b/g;
 const GH_PR = String.raw`\bgh(?:\s+(?:-R|--repo)\s+\S+)*\s+pr\s+`;
 export type QueryKind = "pr" | "claim" | null;
 export function queryKind(name: string, input: Record<string, unknown> | null): QueryKind {
   if (CLAIM_QUERY_RE.test(name)) return "claim";
   if (name !== "Bash" || typeof input?.command !== "string") return null;
-  const reads = input.command.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter((s) => s && !CD_SEGMENT_RE.test(s));
+  const reads = input.command.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter((s) => s && !QUIET_SEGMENT_RE.test(s));
   return reads.length && reads.every((s) => PR_SEGMENT_RE.test(s)) ? "pr" : null;
 }
 export const isStateQuery = (name: string, input: Record<string, unknown> | null): boolean => queryKind(name, input) !== null;
@@ -209,12 +220,24 @@ export function prsInCommand(cmd: string): number[] {
   for (const m of cmd.matchAll(/\/pull\/(\d+)\b/g)) out.add(Number(m[1]));
   return [...out];
 }
-/** The PRs a command changes itself: `gh pr merge|close|ready|reopen N`. */
-export const prsActedOn = (cmd: string): number[] =>
-  [...cmd.matchAll(new RegExp(`${GH_PR}(?:merge|close|ready|reopen)\\s+(\\d+)\\b`, "g"))].map((m) => Number(m[1]));
+/**
+ * The PRs a command changes itself, anywhere in it: `gh pr merge|close|ready|reopen N`, or a script whose name says it
+ * merges, given the PR first (`wait-and-merge.sh 847 <sha>`, review pass 4). The session sees the outcome, so the PR
+ * counts as observed when the answer arrives, and as the session's own.
+ */
+export const prsActedOn = (cmd: string): number[] => [
+  ...[...cmd.matchAll(new RegExp(`${GH_PR}(?:merge|close|ready|reopen)\\s+(\\d+)\\b`, "g"))].map((m) => Number(m[1])),
+  ...[...cmd.matchAll(/\S*merge\S*\.sh["']?\s+(\d+)\b/g)].map((m) => Number(m[1])),
+];
 const CREATES_RE = new RegExp(`${GH_PR}create\\b`);
 
-type Tool = { name: string; path: string | null; id: string | null; kind: QueryKind; inputPrs: number[]; acted: number[]; creates: boolean };
+type Tool = {
+  name: string; path: string | null; id: string | null; kind: QueryKind; inputPrs: number[]; acted: number[]; creates: boolean;
+  /** A PR query made of git reads alone: only its merge-commit lines say anything of a PR's state. */
+  gitOnly: boolean;
+  /** claim_work: its reply alone makes a claim the session's own (release_claim's reply has the same shape). */
+  claimWork: boolean;
+};
 /** An entry's text (every part a window would hold), its tool results' text alone and by call, and its tool calls. */
 export function partsOf(d: Record<string, unknown>): { text: string; results: string; resultsById: { id: string | null; text: string }[]; tools: Tool[] } {
   const parts: string[] = [], results: string[] = [], resultsById: { id: string | null; text: string }[] = [], tools: Tool[] = [];
@@ -237,7 +260,8 @@ export function partsOf(d: Record<string, unknown>): { text: string; results: st
         const cmd = name === "Bash" && typeof inputObj?.command === "string" ? inputObj.command : "";
         tools.push({ name, path: inputObj && typeof inputObj.file_path === "string" ? inputObj.file_path : null,
           id: typeof p.id === "string" ? p.id : null, kind, inputPrs: kind === "pr" ? prsInCommand(cmd) : [],
-          acted: prsActedOn(cmd), creates: CREATES_RE.test(cmd) });
+          acted: prsActedOn(cmd), creates: CREATES_RE.test(cmd),
+          gitOnly: kind === "pr" && !/\bgh\b/.test(cmd), claimWork: /(?:^|__)claim_work$/.test(name) });
       } else if (p.type === "tool_result") {
         const t = typeof p.content === "string" ? p.content
           : Array.isArray(p.content) ? (p.content as { text?: unknown }[]).map((x) => (typeof x?.text === "string" ? x.text : "")).join("\n") : "";
@@ -340,18 +364,21 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
       const r = named(results, refs);
       for (const p of r.prs) setLatest(lastPrResult, p, at);
       for (const c of r.claims) setLatest(lastClaimResult, c, at);
-      // claim_work's reply, and only its: an outcome beside the claim (list_claims lists `claims`, renew_claim no outcome).
-      for (const m of results.matchAll(CLAIM_MADE_RE)) made.add(m[1].toLowerCase());
     }
     // Every answer to a query is read, an empty one too: `gh pr merge N` answers with nothing.
     for (const r of resultsById) {
       const call = r.id === null ? undefined : queryCalls.get(r.id);
       if (!call) continue;
+      // claim_work's reply, and only its: an outcome beside the claim, from a call to claim_work.
+      if (call.claimWork) for (const m of r.text.matchAll(CLAIM_MADE_RE)) made.add(m[1].toLowerCase());
       const q = named(r.text, refs);
-      if (call.kind === "pr") for (const p of [...q.prs, ...call.inputPrs.filter((x) => refs.prs.has(x))]) setLatest(lastPrQuery, p, at);
-      if (call.kind === "claim") for (const c of q.claims) setLatest(lastClaimQuery, c, at);
-      if (call.creates) for (const p of q.prs) prsHere.add(p);
       for (const p of call.acted) if (refs.prs.has(p)) prsHere.add(p);
+      if (call.creates) for (const p of q.prs) prsHere.add(p);
+      if (ERROR_ANSWER_RE.test(r.text)) continue;
+      const answered = call.gitOnly ? [...r.text.matchAll(MERGE_LINE_RE)].map((m) => Number(m[1])).filter((x) => refs.prs.has(x)) : [...q.prs];
+      if (call.kind === "pr") for (const p of [...answered, ...call.inputPrs.filter((x) => refs.prs.has(x))]) setLatest(lastPrQuery, p, at);
+      for (const p of call.acted) if (refs.prs.has(p)) setLatest(lastPrQuery, p, at);
+      if (call.kind === "claim") for (const c of q.claims) setLatest(lastClaimQuery, c, at);
     }
     for (const t of tools) {
       if (t.id && (t.kind || t.creates || t.acted.length)) queryCalls.set(t.id, t);
@@ -363,7 +390,10 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
 
 type Tally = { refs: number; unobserved: number; stale: number; buckets: Record<Bucket, number> };
 export type Gap = { n: number; p50: number | null; p90: number | null };
-/** `own`, `summariesWithAnyOther` (added in review pass 2): the stale references on the session's own work, as measure 2 reads it. */
+/**
+ * `own`, `summariesWithAnyOther` (added in review pass 2): the stale references on the session's own work, asked at
+ * T_o and just before the change, not at T_r as measure 2 asks: a claim is released at its merge, before the restore.
+ */
 export type M1Row = { pr: Tally; claim: Tally; summariesWithAny: number; gap: Gap; own: { pr: number; claim: number }; summariesWithAnyOther: number };
 /** Percentiles of hours, rounded to 0.01: the lower nearest rank, the value at floor(p × (n − 1)) of the sorted list. */
 export function gapOf(ms: number[]): Gap {
@@ -377,8 +407,8 @@ export type Report = {
   unrestored: number; unresolvedPrs: number; ambiguousClaims: number;
   /**
    * Measure 1, by kind, with T_o three ways: any entry naming it (as registered), a tool result naming it, and a state
-   * query's result naming it (added in review pass 2: naming is not observing, so only this row reads what the world
-   * said of the reference). Each with how long before the summary T_o was, in hours (`gap`).
+   * query of its kind (added in review pass 2: naming is not observing; see the header's T_o). Each with how long
+   * before the summary T_o was, in hours (`gap`).
    */
   staleAtRestore: M1Row;
   staleAtRestoreResults: M1Row;
@@ -875,6 +905,32 @@ export async function selfCheck(): Promise<number> {
     u(10, "S: PR 101", { isCompactSummary: true, gitBranch: "another" }), u(10.1, "r")], refsOf(prs, releasedAtMerge), "s21")], refsOf(prs, releasedAtMerge), Infinity);
   ok(heldThen.staleAtRestoreQuery.pr.stale === 1 && heldThen.staleAtRestoreQuery.own.pr === 1 && heldThen.staleAtRestoreQuery.summariesWithAnyOther === 0,
     "measure 1 reads a PR as the session's own when its claim held the ticket at the observation, released at the merge before T_r");
+  // Review pass 4: what the session did itself, and what a read says.
+  ok(queryKind("Bash", { command: "gh pr merge 102 --merge 2>&1 | tail -4; echo '=== state ==='; gh pr view 102 --json state" }) === "pr"
+    && queryKind("Bash", { command: "gh pr merge 721 --merge && sleep 30" }) === "pr", "echo, printf, sleep and true segments don't stop a command being a query");
+  ok(prsActedOn("bash ~/x/wait-and-merge.sh 847 abc123").join() === "847" && prsActedOn('/bin/bash "$HOME/x/watch-and-merge.sh" 791 sha').join() === "791",
+    "a script whose name says it merges, given the PR first, acts on that PR");
+  const scripted = await readTranscript([...tool(1, "Bash", { command: "gh pr view 101 --json state" }, '{"state":"OPEN"}'),
+    ...tool(5.01, "Bash", { command: "bash ~/x/wait-and-merge.sh 101 abc" }, "waiting… merged"), u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s22");
+  ok(scripted.summaries[0].prsHere.has(101) && measure([scripted], refs, Infinity).staleAtRestoreQuery.pr.stale === 0, "a PR merged by the session's script is observed when the script answers, and is its own");
+  const compound = await readTranscript([...tool(1, "Bash", { command: "gh pr view 101 --json state" }, '{"state":"OPEN"}'),
+    ...tool(5.01, "Bash", { command: "cat notes.md; gh pr merge 101 --merge" }, ""), u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s23");
+  ok(measure([compound], refs, Infinity).staleAtRestoreQuery.pr.stale === 0, "a merge inside a compound command that is no query is still the session's own act, observed");
+  const gitMention = await readTranscript([...tool(1, "Bash", { command: "git log --oneline -5" }, "abc1234 stacked on #101"),
+    u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s24");
+  const gitMerge = await readTranscript([...tool(6, "Bash", { command: "git log --oneline -5" }, "def5678 Merge pull request #101 from me/x"),
+    u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s25");
+  ok(gitMention.summaries[0].prs.get(101)?.seenQuery === null && gitMerge.summaries[0].prs.get(101)?.seenQuery === at(6),
+    "a git read observes a PR by its merge commit's line, not by a commit message naming it");
+  const failed = await readTranscript([...tool(1, "Bash", { command: "gh pr view 101 --json state" }, "HTTP 401: Bad credentials"),
+    u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s26");
+  ok(failed.summaries[0].prs.get(101)?.seenQuery === null, "a failed read observes nothing");
+  const releasedReply = JSON.stringify({ outcome: "released", claim: { id: claims[0].id, issue: "ABC-12" } });
+  const released = await readTranscript([...tool(1, "mcp__brain__release_claim", { id: claims[0].id }, releasedReply), u(2, "S: ABC-12", { isCompactSummary: true }), u(2.1, "r")], refs, "s27");
+  ok(!released.summaries[0].madeHere.has(claims[0].id), "release_claim's reply, of the same shape, doesn't make a claim the session's own: only claim_work's does");
+  const refusedReply = JSON.stringify({ code: "WORK_CLAIMED", claim: { id: claims[0].id, issue: "ABC-12" } });
+  const refused = await readTranscript([...tool(1, "mcp__brain__claim_work", { ticket: "ABC-12" }, refusedReply), u(2, "S: ABC-12", { isCompactSummary: true }), u(2.1, "r")], refs, "s28");
+  ok(!refused.summaries[0].madeHere.has(claims[0].id), "a refused claim_work names the claim holding the work, which is not the session's: only a reply with an outcome counts");
   const readOnly = measure([await readTranscript([...tool(1, "Read", { file_path: "/m/MEMORY.md" }, "PR 101 open"), u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s11")], refs, Infinity);
   ok(readOnly.staleAtRestoreResults.pr.stale === 1 && readOnly.staleAtRestoreQuery.pr.unobserved === 1 && readOnly.staleAtRestoreQuery.pr.stale === 0,
     "a Read's result naming a PR sets the tool-results T_o but not the strict one");
