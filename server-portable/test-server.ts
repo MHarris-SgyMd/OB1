@@ -10988,7 +10988,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   }
 }
 
-console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an operation (SMD-5137 PR 1): the ticket read as claim_work reads one, asked once; the agenda's grouping and order; waitingRead and waitingUnread as list_claims says them; a role without the claims group refused CLAIMS_UNREADABLE, any other failure thrown; the words: none, each neighbour and claim, the hint, the waiting line, a ticket asked that is no key quoted");
+console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an operation (SMD-5137 PR 1): the ticket read as claim_work reads one, asked once under the agenda's ceiling; a value that is no key refused REFUSED_CLAIM_INPUT, nothing asked; a read past the ceiling failing the call; the agenda's grouping and order; waitingRead and waitingUnread as list_claims says them; a role without the claims group refused CLAIMS_UNREADABLE, another table's refusal thrown; the words: none, each neighbour and claim, the hint, the waiting line, a ticket that is no key quoted, both refusals");
 {
   const { claimedNeighbours: neighboursOp, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
   const say = await import("./render.ts");
@@ -11013,7 +11013,7 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   const keys = got.ok ? got.value.neighbours.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => `${c.state}${c.piece ? ` ${c.piece}` : ""}`).join(",")}]`).join(" ") : "refused";
   assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } }])
       && keys === "SMD-12:blocks[lapsed] SMD-11:relates_to@SMD-10[live PR 2]" && got.value.waitingRead === true && !("waitingUnread" in got.value) && !JSON.stringify(got.value).includes("\"id\""),
-    `the ticket read as claim_work reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, no claim id (${keys})`);
+    `the ticket read as claim_work reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, waitingRead true, no claim id (${keys})`);
   // Review pass 1: a ticket that is no key is refused, never answered "none", and nothing is asked; 115's marks and
   // white space are read away as claim_work reads them; a read past the ceiling fails the call.
   const { claimTicketKey } = await import("./core/neighbours.ts");
@@ -11053,7 +11053,7 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
       && text(say.renderClaimedNeighbours({ ok: false, refusal: { code: "REFUSED_CLAIM_INPUT", retryable: false, problem: "ticket", message: "not a ticket key: \"x\"" } } as never)) === 'Refused: not a ticket key: "x"'
       && liveOnly.endsWith("\nCheck each before starting.") && !lapsedOnlyUnread.includes("waiting states could not be read")
       && refusedText.startsWith("Refused: this server's database role cannot read claims (the claims group)"),
-    `the words: each neighbour and claim, the nearest first, the hint with a lapsed claim, the waiting line beside a live claim alone, none said as none, a ticket that is no key quoted on one line, the refusal (${gotText.split("\n")[0]})`);
+    `the words: each neighbour and claim, the nearest first, the hint with a lapsed claim alone, the waiting line beside a live claim alone, none said as none, a ticket that is no key quoted on one line, both refusals (${gotText.split("\n")[0]})`);
 }
 
 report();

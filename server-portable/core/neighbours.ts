@@ -2,7 +2,7 @@
 // an unreleased claim, so a session does not start in code another session is changing. A note, not a term: read
 // after the agenda decided its list, it never moves a place, and a ticket with a claimed neighbour is listed as it
 // was. Best-effort, as the unreviewed mark: a read that does not answer leaves every row's note null, never a failure.
-// The claimed_neighbours tool at the end (SMD-5137) reads the same for one ticket, and is no best-effort: it fails or
+// The claimed_neighbours tool at the end (SMD-5137) reads the same for one ticket and is not best-effort: it fails or
 // refuses where the note would be null.
 
 import type { AgendaNeighbour, ClaimedNeighbours, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
@@ -58,11 +58,12 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
 /**
  * The store's answer grouped by the ticket each neighbour is near, each with its unreleased claims (SMD-4517 PR 2; a
  * function of its own since SMD-5137, so the agenda's note and claimed_neighbours order alike). A neighbour with no
- * claim listed is a guard's case: the read lists a neighbour and its claims from one snapshot, so each has one, and
+ * claim listed is skipped, a guard: the read lists a neighbour and its claims from one snapshot, so each has one, and
  * one with none names no claim to check. The nearest come first, one link ahead of two as the store's pick orders
  * them; among the equally near, a neighbour holding a lapsed claim ahead of one with live claims alone, each kind in
- * the read's order (the maintainer's call, 2026-12-11, review pass 3: pass 2's lapsed-first-however-far put a paused
- * claim two links away ahead of a live one on the ticket's parent); and a lapsed claim first among a neighbour's claims.
+ * the read's order (the maintainer's call, 2026-12-11, SMD-4517's review pass 3: its pass 2's lapsed-first-however-far
+ * put a paused claim two links away ahead of a live one on the ticket's parent); and a lapsed claim first among a
+ * neighbour's claims.
  */
 export function groupNeighbours(r: Pick<ClaimedNeighbours, "neighbours" | "claims">): Map<string, AgendaNeighbour[]> {
   const by = new Map<string, AgendaNeighbour[]>();
@@ -126,10 +127,10 @@ const CLAIM_TICKET_KEY = /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 
 /**
  * A ticket key as migration 115's ob1_work_claim_issue reads one, which claim_work reads through (list_claims reads
- * its filter by 115's ob1_work_claim_text alone, with no key rule: review pass 3):
- * control characters made spaces, the four marks deleted, white space collapsed and trimmed, matched as ASCII and then
- * upper-cased; null for anything else, and past 200 characters (review pass 1: trimmed and upper-cased alone, `SMD-9`
- * with a zero-width space read as no key, `ſmd-9` as SMD-9, and a non-key answered no neighbours, not a refusal).
+ * its filter by 115's ob1_work_claim_text alone, with no key rule: review pass 3): control characters made spaces,
+ * the four marks deleted, white space collapsed and trimmed, matched as ASCII and then upper-cased; null for anything
+ * else, and past 200 characters. Review pass 1 put this in place of a trim and upper-case alone, which read `SMD-9`
+ * with a zero-width space as no key and `ſmd-9` as SMD-9, and answered a non-key with no neighbours, not a refusal.
  */
 export function claimTicketKey(p: string): string | null {
   if (p.length > 200) return null;
@@ -143,7 +144,7 @@ export function claimTicketKey(p: string): string | null {
  * for a session about to claim. The agenda's note for one ticket: the same read (store.claimedNeighbours) and the
  * same grouping and order (groupNeighbours). `waitingRead` and `waitingUnread` as list_claims says them.
  *
- * Unlike the note it is no best-effort label, so "none" is never an answer it could not stand behind (review pass 1):
+ * Unlike the note it is not best-effort, so "none" is never an answer it could not stand behind (review pass 1):
  * a ticket that is no key is refused REFUSED_CLAIM_INPUT, as claim_work refuses one; the read runs under the
  * agenda's ceiling (NEIGHBOURS_CEILING_MS: its cost grows with the board's links, SMD-5120), and past it the statement
  * is cancelled and the call fails; any other failed read is the call's failure; and a role without the claims group

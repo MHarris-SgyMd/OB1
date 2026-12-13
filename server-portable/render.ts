@@ -3246,11 +3246,12 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
 /**
  * claimed_neighbours (SMD-5137): one ticket's claimed neighbours in the agenda note's words, every one and every claim
  * said (a read of one ticket needs no budget), the nearest first; none said as none. The waiting state not read is a
- * line where a live claim is said. The value is the JSON. A ticket asked that is no ticket key is quoted.
+ * line where a live claim is said. The value is the JSON. A ticket that is no ticket key, which the op refuses before
+ * any read, is still quoted on one line (a guard).
  */
 export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
   const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
-  // What the brain's links show, as synced from the board (review pass 1: said as a fact of the board).
+  // What the brain's links show, as synced from the board (review pass 1: the words had said it as a fact of the board).
   if (v.neighbours.length === 0) return `The brain's links show no ticket near ${t} holding an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
   const lines = [`${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
     ...v.neighbours.map((n) => {

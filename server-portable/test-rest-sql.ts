@@ -2865,7 +2865,7 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
   }
 }
 
-console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET /v1/claims/neighbours and MCP's claimed_neighbours give one value for one ticket — the measured case's claimed ticket through the Done one, a lapsed claim said as lapsed, a released one not listed; the ticket read in any case; none an empty list; a read key reads it, a capture-only key does not");
+console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET /v1/claims/neighbours and MCP's claimed_neighbours give one value for one ticket — [17c]'s measured case, the claimed ticket through the Done one; a lapsed claim said as lapsed, a released one not listed; the ticket read upper-cased; none an empty list; a read key reads it, a capture-only key does not; no ticket refused 400; a ticket that is no key refused over both doors; the server's reading of a key equal to 115's ob1_work_claim_issue on this database, input for input");
 {
   const PN = "Neighbours rest [17d]";
   const ticket = async (issue: string, st: string, links: [string, string][] = []) => {
@@ -2874,7 +2874,8 @@ console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET 
     await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
     if (links.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
   };
-  // A relates to B, Done; C, claimed, relates to B; D blocks A, its claim lapsed; E relates to A, its claim released.
+  // A relates to B, Done; C, claimed, relates to B; D blocks A, its claim lapsed; E relates to A, its claim released;
+  // F has no link (the empty answer).
   await ticket("SMD-99691", "backlog", [["relates_to", "SMD-99692"]]);
   await ticket("SMD-99692", "completed");
   await ticket("SMD-99693", "started", [["relates_to", "SMD-99692"]]);
@@ -2899,7 +2900,7 @@ console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET 
     assert(live.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.ticket === "SMD-99691" && r.body.waitingRead === true
         && said === "SMD-99694:blocks[writer lapsed] SMD-99693:relates_to@SMD-99692:relates_to[writer live]" && !JSON.stringify(r.body).includes("wc_")
         && !m.isError && same(m.sc, r.body),
-      `REST and MCP give one value: the lapsed blocker one link away first, the claimed ticket through the Done one after it, the released claim not listed, no token (${said})`);
+      `REST and MCP give one value: the ticket read upper-cased, the lapsed blocker one link away first, the claimed ticket through the Done one after it, the released claim not listed, no token (${said})`);
     const out = rendered((v) => say.renderClaimedNeighbours(ok(v)), r.body);
     assert(out.content[0].text === m.text && m.text.startsWith("SMD-99691 has 2 claimed neighbours, the nearest first:\n- SMD-99694, which blocks this ticket: a lapsed claim by \"writer\", never released\n- SMD-99693, which relates to SMD-99692 (settled), which relates to this ticket: claimed by \"writer\" until ")
         && m.text.endsWith("\nCheck each before starting: a lapsed claim, never released, may be work paused elsewhere."),
