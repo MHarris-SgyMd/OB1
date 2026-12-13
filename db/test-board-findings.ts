@@ -24,12 +24,10 @@ import {
   commentBody, DEFAULT_CAP, findingGate, findingLine, findingLines, FINDING_UNITS, findingSubject, groupFindings, groupWords,
   boardOf, emptyReport, findingsWanted, reportLine, withoutFindingTerms, markerLine, markerWords, onlyWords, outcomes, passCode, readCap, summaryLine, type Finding, type FindingsReport,
 } from "./board-findings.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Finding => {
   const [a, b] = o.older < o.newer ? [o.older, o.newer] : [o.newer, o.older];
@@ -290,6 +288,4 @@ const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Findi
   ].join("\n"), `--report's lines say each outcome (${lines.join(" / ")})`);
 }
 
-console.log(`test-board-findings: ${pass} passed, ${fail} failed`);
-if (fail) { console.error("FAIL"); process.exit(1); }
-console.log("PASS");
+report();
