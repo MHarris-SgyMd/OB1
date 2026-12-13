@@ -83,6 +83,7 @@ export async function selfCheck(): Promise<number> {
       ok(/\[core\] subject ends in its ticket/i.test(brief) && brief.includes("SMD-9"), "states the [core] subject rule with the ticket");
       ok(/way out/i.test(brief) && /bigger than one PR/i.test(brief), "gives the way out, naming the one-PR limit");
       ok(/git bundle create \/private\/tmp\/obr-1\/branch\.bundle agent\/smd-9-do-the-thing/.test(brief), "spells the bundle command with the path and branch");
+      ok(brief.includes("Name no absolute path of this machine in a commit message or a line you add") && brief.includes("the gate fails a commit that holds one"), "says a host path in a commit fails the gate, so the worker doesn't spend a run on one (SMD-5199 review pass 1)");
     });
 
     section("buildBrief says what the sandbox can run (SMD-4973)", () => {
