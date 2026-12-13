@@ -33371,12 +33371,12 @@ if (want("38p")) await (async () => {
       let manLeft = false, manLimit = false, manPaused = false, manAhead = -1, manCode = -9, manLine = "";
       let manTry = false, manTryLines: string[] = [];
       // What the row checks is the scheduler's own, read off its row and its lines, so it holds however long a loaded run
-      // takes between them (SMD-4508: a wall-clock age under 5 s read 6.5-8.6 s under load, five times): the left wait's
+      // takes between them (SMD-4508: a wall-clock age under 5 s read 8.6 s twice and 6.5 s twice under load): the left wait's
       // start before the pause and after the resume, the pause's length its resume line says, and the back-off's until.
       // The back-off's mark is waited for on the row for up to 30 s, and how long it took is said, or that it never came
       // (SMD-4473: a 5 s poll gave up under load once, its "-1.0 s ahead" unable to say whether late or never).
       let manSince0: number | null = null, manSince1: number | null = null, manPausedS = -1;
-      let manUntil: number | null = null, manMarkS = -1, manMarkLate: boolean | null = null;
+      let manUntil: number | null = null, manMarkS = -1, manMarkLate: boolean | null = null, manNextBegun = false;
       const sinceOf = (row: unknown) => { const s = (row as { reembedWait?: { since: string } } | null)?.reembedWait?.since; return s === undefined ? null : Date.parse(s); };
       const RESUMED = /^ {2}resumed: no live write/;
       const PAUSED = /^ {2}paused: a live write/;
@@ -33430,12 +33430,13 @@ if (want("38p")) await (async () => {
           await windowOut();
           const at = periodsAt().length;
           if (await nextPeriod("A note that begins the period after the mandrake back-off")) {
+            manNextBegun = true;
             manTry = await pollUntil(async () => periodOf(at + 1).some((l) => PAST_BOUND.test(l) || BACKED_OFF.test(l)), 30_000);
             manTryLines = periodOf(at + 1);
           }
         }
-        // A mark never read in 30 s, looked for once more now, after the next period: whether one is on the row by then
-        // (SMD-4473). Not "late or never": that period's own back-off stamps a mark too (review pass 2).
+        // A mark never read in 30 s, looked for once more now, after the next period where one began: whether one is on
+        // the row by then (SMD-4473). Not "late or never": that period's own back-off stamps a mark too (review pass 2).
         if (manUntil === null) manMarkLate = ((await beat()) as { reembedBackoff?: unknown } | null)?.reembedBackoff !== undefined;
       } finally {
         sw.embedCrashOn = null;
@@ -33449,7 +33450,7 @@ if (want("38p")) await (async () => {
       // pass 4's mutant), so the bound sits half a pause short of 36 s; a start that never moved, a whole pause short.
       const manMoved = manSince0 !== null && manSince1 !== null ? (manSince1 - manSince0) / 1000 : -1;
       const manUntilFromStart = manUntil !== null && manSince1 !== null ? (manUntil - manSince1) / 1000 : -1;
-      const manMark = manUntil !== null ? `read ${manMarkS.toFixed(1)} s after the limit's line was seen` : `not read in 30 s after the limit's line was seen; a back-off mark on the row after the next period: ${manLimit ? (manMarkLate ? "yes" : "no") : "not looked for, no limit said"}`;
+      const manMark = manUntil !== null ? `read ${manMarkS.toFixed(1)} s after the limit's line was seen` : `not read in 30 s after the limit's line was seen; a back-off mark on the row when looked for again${manNextBegun ? ", after the next period" : ", no next period begun"}: ${manMarkLate ? "yes" : "no"}`;
       assert(manLeft && manPaused && manLimit && BACKS_OFF.exec(manLine)?.[1] === "30" && manPausedS >= 7 && Math.abs(manMoved - manPausedS) <= 1.5 + 0.5 * (manPauses - 1)
           && manUntilFromStart >= 36 - manPausedS / 2 && manUntilFromStart <= 56 && manCode === 0,
         `a pause before a try's limit: the back-off runs its whole window from the limit on the scheduler's clock, not on re-embed's, which the pause held back (left ${manLeft}; paused ${manPaused}, for ${manPausedS} s in ${manPauses} pause(s) by their lines; limit ${manLimit}: ${manLine.trim().slice(0, 260)}; the left wait's start moved ${manMoved.toFixed(1)} s at the resume; the back-off's mark ${manMark}, its until ${manUntilFromStart.toFixed(1)} s after the moved start, ${manAhead.toFixed(1)} s ahead when read; exit ${manCode})`);
