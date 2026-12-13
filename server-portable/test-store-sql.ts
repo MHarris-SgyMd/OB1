@@ -2442,6 +2442,15 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
       "under a loose deadline the same answer; no keys, nothing read");
     // Its own assertion (review pass 3): were a runner ever fast enough to beat 1 ms, this alone would fail.
     assert(code === "57014", `a 1 ms deadline cancels the statement (57014) (${code || "no error"})`);
+    // SMD-5137 PR 2: the page's tickets the brain holds a Linear source row for. A ticket board-sync wrote is known; one
+    // never written is not; nor one whose thought carries metadata.issue with no source row (a write key can patch that:
+    // SMD-5123), nor a section's identity (`KEY#slug`).
+    const [{ id: patched }] = await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99998 patched', '{"source":"linear","issue":"SMD-99998"}'::jsonb) RETURNING id`;
+    const [{ id: sectioned }] = await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99997 section', '{}'::jsonb) RETURNING id`;
+    await admin`SELECT record_thought_source(${sectioned}::uuid, 'linear', 'SMD-99997#notes', 'notes', 'text/markdown')`;
+    const knownRead = await store.claimedNeighbours(["SMD-9971", "SMD-99999", "SMD-99998", "SMD-99997"]);
+    assert(JSON.stringify(knownRead.known) === '["SMD-9971"]' && JSON.stringify(got.known.includes("SMD-9971") && !got.known.includes("not a key")) === "true",
+      `known: a ticket board-sync wrote is held; one never written, one with metadata.issue and no source row (${String(patched).slice(0, 8)}), and a section's identity are not (${JSON.stringify(knownRead.known)})`);
 
     // PR 2 review pass 1: the waiting state gone from under a store that remembered it readable (a grant revoked). The
     // read under a deadline runs again without it, in what is left of that one deadline, and answers the same notes,

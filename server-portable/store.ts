@@ -1030,7 +1030,11 @@ export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRel
  * claimedNeighbours' answer: the claimed tickets near the ones asked, the unreleased claims they hold, and why 158's
  * waiting state is absent from those claims when it could not be read (null when it was), as ClaimPage says.
  */
-export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null };
+export type ClaimedNeighbours = {
+  neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null;
+  /** The tickets asked that the brain holds a Linear source row for (SMD-5137 PR 2): one it never took in answers no neighbour, and this tells the two apart. */
+  known: string[];
+};
 /**
  * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
  * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.

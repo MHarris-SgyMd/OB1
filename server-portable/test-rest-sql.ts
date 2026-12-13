@@ -2909,6 +2909,12 @@ console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET 
     const missing = await rest("GET", "/v1/claims/neighbours");
     assert(none.status === 200 && same(none.body.neighbours, []) && reader.status === 200 && same(reader.body.neighbours, r.body.neighbours) && hook.status === 403 && missing.status === 400,
       `a ticket with no claimed neighbour answers an empty list; a read key reads the same; a capture-only key is refused; no ticket is refused 400 (${none.status} ${reader.status} ${hook.status} ${missing.status})`);
+    // SMD-5137 PR 2: `known`, through both doors — held for a ticket board-sync wrote, not for one the brain never took
+    // in, which is said apart from none.
+    const [unknownRest, unknownMcp] = [await rest("GET", "/v1/claims/neighbours?ticket=SMD-99699"), await mcp("claimed_neighbours", { ticket: "SMD-99699" })];
+    assert(r.body.known === true && none.body.known === true && unknownRest.status === 200 && unknownRest.body.known === false && same(unknownRest.body.neighbours, [])
+        && !unknownMcp.isError && same(unknownMcp.sc, unknownRest.body) && unknownMcp.text.startsWith("The brain holds no row for SMD-99699 (board-sync has not taken it in"),
+      `known over REST and MCP: true for a ticket board-sync wrote, false for one the brain never took in, which the words say apart from none (${unknownRest.status} ${unknownRest.body.known} | ${unknownMcp.text.slice(0, 50)})`);
     // Review pass 1: a ticket that is no key is refused over both doors, never answered "none"; and the server's own
     // reading of a key is migration 115's (ob1_work_claim_issue), input for input, on this database.
     const [badRest, badMcp] = [await rest("GET", `/v1/claims/neighbours?ticket=${encodeURIComponent("SMD-99691 PR 1")}`), await mcp("claimed_neighbours", { ticket: "SMD-99691 PR 1" })];

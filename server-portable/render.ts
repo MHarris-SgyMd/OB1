@@ -3252,6 +3252,9 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
 export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
   const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
   // What the brain's links show, as synced from the board (review pass 1: the words had said it as a fact of the board).
+  // SMD-5137 PR 2: a ticket the brain never took in has no links here to show; said apart from none, never as none.
+  // `known` absent is an answer from a server before PR 2, which said nothing of it either.
+  if (v.known === false) return `The brain holds no row for ${t} (board-sync has not taken it in, or it is no ticket of this board), so whether a ticket near it is claimed is not known here.`;
   if (v.neighbours.length === 0) return `The brain's links show no ticket near ${t} holding an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
   const lines = [`${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
     ...v.neighbours.map((n) => {

@@ -115,7 +115,13 @@ export const ticketKeys = (rows: readonly { kind: string; key: string }[]): stri
 // ── claimed_neighbours (SMD-5137 PR 1) ──────────────────────────────────────
 
 /** claimed_neighbours' answer: the ticket as read, its claimed neighbours, and whether their waiting state was read. */
-export type ClaimedNeighboursResult = { ticket: string; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
+/**
+ * claimed_neighbours' answer: the ticket as read, its claimed neighbours, whether their waiting state was read, and
+ * `known`, whether the brain holds the ticket's own Linear source row (SMD-5137 PR 2, the maintainer's call of
+ * 2026-12-13): false, the brain never took the ticket in (board-sync has not, or it is no ticket of this board), and
+ * an empty `neighbours` says nothing about the board.
+ */
+export type ClaimedNeighboursResult = { ticket: string; known: boolean; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
 export type ClaimedNeighboursCode = "CLAIMS_UNREADABLE" | "REFUSED_CLAIM_INPUT";
 
 /** 115's free-text marks (ob1_work_claim_text): the soft hyphen, zero-width space, word joiner and byte-order mark. */
@@ -167,5 +173,6 @@ export async function claimedNeighbours(ctx: Ctx, _principal: Principal, input: 
     }
     throw e;
   }
-  return ok({ ticket, neighbours: groupNeighbours(r).get(ticket) ?? [], waitingRead: r.waitingUnread === null, ...(r.waitingUnread ? { waitingUnread: r.waitingUnread } : {}) });
+  return ok({ ticket, known: r.known.includes(ticket), neighbours: groupNeighbours(r).get(ticket) ?? [], waitingRead: r.waitingUnread === null,
+              ...(r.waitingUnread ? { waitingUnread: r.waitingUnread } : {}) });
 }

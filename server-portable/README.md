@@ -1370,7 +1370,10 @@ and MCP alike:
   a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
   or blocks links at each of the two hops. It answers `neighbours`, the nearest
   first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
-  and `waitingRead` and `waitingUnread` as `list_claims` says them. The ticket is
+  `waitingRead` and `waitingUnread` as `list_claims` says them, and `known`, whether
+  the brain holds the ticket's own Linear row (053's source identity; SMD-5137 PR 2):
+  false, the brain never took it in, and an empty list then says nothing about the
+  board. The ticket is
   read as `claim_work` reads one (migration 115's rule); a value that is no ticket
   key is refused `REFUSED_CLAIM_INPUT` (400), never answered with none. None is an
   empty list: what the brain's synced links show. The read runs under the agenda's

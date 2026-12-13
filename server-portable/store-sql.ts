@@ -1265,7 +1265,7 @@ export class SqlStore implements ThoughtStore {
     // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
     // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in 90-130 ms (2026-12-11).
     const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
-    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null };
+    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null, known: [] };
     const two = this.sql.array([...NEIGHBOUR_TWO_HOP], "TEXT");
     // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
     // child_of makes its target the parent, duplicate_of the original), and how `a` stands to `b`.
@@ -1321,7 +1321,12 @@ export class SqlStore implements ThoughtStore {
       SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.of, p.key, p.via NULLS FIRST, p.relation, p.via_relation) FROM paths p WHERE p.of <> p.key), '[]'::jsonb) AS paths,
              COALESCE((SELECT jsonb_agg(jsonb_build_object('j', ob1_work_claim_json(w, now()), 'w', ${waiting ? q`ob1_work_claim_waiting(w, now())` : q`NULL::jsonb`})
                                         ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
-                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
+                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims,
+             -- SMD-5137 PR 2: the page's tickets the brain holds a Linear source row for (053's identity, which board-sync
+             -- writes; not metadata.issue, which a write key can patch: SMD-5123), so an empty answer can be told from
+             -- one about a ticket it never took in. One probe of thought_sources' (system, identity) key.
+             COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s
+                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page)), '[]'::jsonb) AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
     // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what
@@ -1344,7 +1349,8 @@ export class SqlStore implements ThoughtStore {
       const { j, w } = (c ?? {}) as { j?: unknown; w?: unknown };
       return normaliseWorkClaim(j !== null && typeof j === "object" ? { ...j, waiting: w } : j, "ob1_work_claim_json");
     }).filter((c) => named.has(c.issue));
-    return { neighbours, claims, waitingUnread };
+    const known = list(row?.known).filter((k): k is string => typeof k === "string" && TICKET_KEY_RE.test(k));
+    return { neighbours, claims, waitingUnread, known };
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {
