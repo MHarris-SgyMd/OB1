@@ -79,8 +79,8 @@ export type RunDeps = {
   scanSecrets: ScanSecrets;
   /**
    * This host's own paths, each with its placeholder (SMD-5199; live-run.ts `hostPathsFor`): the gate refuses a commit
-   * whose message or added lines hold one, and the PR body shows each as its placeholder (live.ts adds the run's
-   * directory as `<run>`).
+   * whose message or added lines hold one, and the PR body shows each as its placeholder. The run's directory is added
+   * as `<run>`: by run() for the gate, by live.ts for the body.
    */
   hostPaths: HostPath[];
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */

@@ -77,7 +77,7 @@ export type PrBodyInput = {
   reviewUnread: ReviewUnread;
   /** The suites the runner ran itself after the gate, in containers with no network (run.ts, SMD-4998): each one's ending is the runner's reading, a failure's output tail the branch's code's text. */
   suites: SuitesOutcome;
-  /** This host's own paths, each with its placeholder (run.ts `RunDeps.hostPaths`, the run's directory as `<run>` among them): the body shows none of them (SMD-5179, SMD-5199). */
+  /** This host's own paths, each with its placeholder (live.ts: run.ts `RunDeps.hostPaths`, and the run's directory as `<run>`): the body shows none of them (SMD-5179, SMD-5199). */
   hostPaths: HostPath[];
 };
 

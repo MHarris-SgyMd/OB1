@@ -42,13 +42,14 @@ export type HostPath = [path: string, placeholder: string];
 const longestFirst = (paths: HostPath[]): HostPath[] => paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length);
 
 /**
- * A path where it stands as a path (SMD-5199 review passes 1 to 4). Whatever comes before it: an escape's letter
- * (`\n/Users/x`), a flag glued on (`-v/Users/x`) or a host (`file://host/Users/x`) can, so no start is looked for.
+ * A path where it stands as a path (SMD-5199 review passes 1 to 4). Anything can come before it, an escape's letter
+ * (`\n/Users/x`), a flag glued on (`-v/Users/x`) or a host (`file://host/Users/x`), so no start is looked for.
  * The rest differs by use:
  *   - `strict`, for the gate, which fails a commit (and costs a run) on a find: the path in its own case, as a Mac's
- *     home is spelled (`/Users/x`), so a lowercase route (`/users/me`) or a URL's path is no home; and a letter, a
- *     digit, `_` or `-` after it, or a `.` followed by one, means a name goes on past it, so the home `/Users/x` is no
- *     match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old` (nor `/Users/x.Then`, a sentence run on);
+ *     home is spelled (`/Users/x`), so a lowercase route or URL path (`/users/me`) is no home; and a letter, a digit,
+ *     `_` or `-` after it, or a `.` followed by a letter, a digit or `_`, means a name goes on past it, so the home
+ *     `/Users/x` is no match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old` (nor `/Users/x.Then`, a sentence
+ *     run on);
  *   - loose, for the PR body, where replacing too much garbles a word at worst and too little names the maintainer:
  *     any case (a Mac's filesystem reads `/users/x` as `/Users/x`), and any but a letter or a digit ends it, so
  *     `/Users/x-old` shows as `~-old` and only `/Users/xavier` is left whole.
@@ -62,7 +63,10 @@ const pathPattern = (p: string, strict: boolean): RegExp => {
   return strict ? new RegExp(`${body}(?![\\w-]|\\.\\w)`, "g") : new RegExp(`${body}(?![A-Za-z0-9])`, "gi");
 };
 
-/** Text with each path given replaced by its placeholder, longest first, for text a person reads (the PR body, a record): the loose end (SMD-4998's, moved here from suites.ts by SMD-5199). */
+/**
+ * Text with each path given replaced by its placeholder, longest first, for text a person reads (the PR body, a
+ * record), each matched loosely (pathPattern without `strict`). SMD-4998's, moved here from suites.ts by SMD-5199.
+ */
 export function scrubPaths(text: string, paths: HostPath[]): string {
   return longestFirst(paths).reduce((t, [p, w]) => t.replace(pathPattern(p, false), () => w), text);
 }
@@ -81,7 +85,7 @@ const RUN_TMPS = [
 
 /**
  * Text bound for the PR body with this host's paths replaced (SMD-5179, SMD-5199): each path given (scrubPaths), then
- * any run's temp directory as `<tmp>`, so a report naming another run's directory shows none either.
+ * any run's temp directory as `<tmp>`, so a report naming another run's temp directory shows none either.
  */
 export function scrubHost(text: string, paths: HostPath[]): string {
   return RUN_TMPS.reduce((t, re) => t.replace(re, "<tmp>"), scrubPaths(text, paths));
@@ -89,9 +93,9 @@ export function scrubHost(text: string, paths: HostPath[]): string {
 
 /**
  * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path
- * it can't replace. A path found is taken out before the shorter ones are looked for, so the run's directory is named
- * as `<run>`, not as the home it is under too; a line end stands in its place, so the text either side can't join
- * into a path that wasn't there.
+ * it can't replace, each matched as `strict` (pathPattern). A path found is taken out before the shorter ones are
+ * looked for, so the run's directory is named as `<run>`, not as the home it is under too; a line end stands in its
+ * place, so the text either side can't join into a path that wasn't there.
  */
 export function hostPathsIn(text: string, paths: HostPath[]): string[] {
   const found: string[] = [];
@@ -119,10 +123,11 @@ export const realOrNull = (p: string): string | null => {
 /**
  * The host's paths each as given and as its real path (`real`, null where it can't be read), and each under
  * `/private/` also without it, as macOS's `/tmp`, `/var` and `/etc` links name it: a command or a report can spell a
- * path any of those ways. Each of those also as some JSON encoders and JavaScript escape it (`\/Users\/x`; `JSON.stringify` leaves `/` as it is, which the plain spelling covers), and as Claude Code names
- * a directory after it (every character but a letter or a digit as `-`: `-Users-x--local-…`), which the worker's saved
- * tool output and temp files sit under (SMD-5199 review pass 2). A trailing `/` is dropped, a path of a character or
- * none left out, and each spelling kept once, with the first placeholder given for it.
+ * path any of those ways. Each of those also as some JSON encoders and JavaScript escape it (`\/Users\/x`;
+ * `JSON.stringify` leaves `/` as it is, which the plain spelling covers), and as Claude Code names a directory after
+ * it (every character but a letter or a digit as `-`: `-Users-x--local-…`), which the worker's saved tool output and
+ * temp files sit under (SMD-5199 review pass 2). A trailing `/` is dropped, a path of a character or none left out,
+ * and each spelling kept once, with the first placeholder given for it.
  */
 export function hostPathList(paths: HostPath[], real: (p: string) => string | null): HostPath[] {
   const out: HostPath[] = [];

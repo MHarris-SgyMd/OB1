@@ -753,8 +753,9 @@ const SHARED_TMP = new Set(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tm
 /**
  * This host's own paths, each with the placeholder the PR body shows for it (SMD-5199): the home, the runner's state
  * and config directories, the install, the main checkout, the bare repository, the run's temp directories and the
- * user's temp directory (`tmpdir()`, unless it is a shared one, SHARED_TMP), each as given, as its real path and
- * without `/private/` (text.ts hostPathList). The run's directory is added where it is known (run.ts, live.ts).
+ * user's temp directory (`tmpdir()`, unless it is a shared one, SHARED_TMP), each in every spelling text.ts
+ * hostPathList gives: as given, as its real path, without `/private/`, escaped as JSON, and as Claude Code's
+ * directory name. The run's directory is added where it is known (run.ts, live.ts).
  */
 export function hostPathsFor(a: { home: string; state: string; runnerDir: string; install: string; mainCheckout: string; bareRepo: string; tmps: string[]; tmpdir: string }, real: (p: string) => string | null = realOrNull): HostPath[] {
   const userTmp = SHARED_TMP.has(a.tmpdir.replace(/\/+$/, "")) || SHARED_TMP.has((real(a.tmpdir) ?? "").replace(/\/+$/, "")) ? [] : [[a.tmpdir, "<tmpdir>"] as HostPath];
