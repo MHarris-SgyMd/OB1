@@ -3460,7 +3460,8 @@ export interface ThoughtStore {
    * question before it. It runs a second time, without 158's waiting state, where that state was remembered readable
    * and has gone since (a grant revoked, withWaiting): the second run has what is left of `timeoutMs`, and none left
    * rejects as a cancelled statement (57014). With the paths picked (pickClaimedNeighbours), the unreleased claims
-   * those tickets hold. Never a token.
+   * those tickets hold; with `known` asked, the tickets asked that the brain holds its own row for (SMD-5137 PR 2).
+   * Never a token.
    */
   claimedNeighbours(keys: string[], opts?: { timeoutMs?: number; known?: boolean }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */

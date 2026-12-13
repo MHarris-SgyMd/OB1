@@ -2780,7 +2780,8 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
       "under a loose deadline the same answer; no keys, nothing read");
     // Its own assertion (review pass 3): were a runner ever fast enough to beat 1 ms, this alone would fail.
     assert(code === "57014", `a 1 ms deadline cancels the statement (57014) (${code || "no error"})`);
-    // SMD-5137 PR 2: the page's tickets the brain holds a Linear source row for. A ticket board-sync wrote is known; one
+    // SMD-5137 PR 2: the page's tickets the brain holds its own Linear row for (a source row whose thought still carries
+    // the key as metadata.issue). A ticket board-sync wrote is known; one
     // never written is not; nor one whose thought carries metadata.issue with no source row (a write key can patch that:
     // SMD-5123), nor a section's identity (`KEY#slug`).
     const [{ id: patched }] = await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99998 patched', '{"source":"linear","issue":"SMD-99998"}'::jsonb) RETURNING id`;

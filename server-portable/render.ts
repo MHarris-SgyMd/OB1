@@ -3817,15 +3817,14 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
 /**
  * claimed_neighbours (SMD-5137): one ticket's claimed neighbours in the agenda note's words, every one and every claim
  * said (a read of one ticket needs no budget), the nearest first; none said as none for a ticket the brain holds, and
- * as not known for one it does not. The waiting state not read is a
- * line where a live claim is said. The value is the JSON. A ticket that is no ticket key, which the op refuses before
- * any read, is still quoted on one line (a guard).
+ * as not known for one it does not. The waiting state not read is a line where a live claim is said. The value is the
+ * JSON. A ticket that is no ticket key, which the op refuses before any read, is still quoted on one line (a guard).
  */
 export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
   const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
   // What the brain's links show, as synced from the board (review pass 1: the words had said it as a fact of the board).
-  // SMD-5137 PR 2: a ticket the brain holds no row of its own for is said apart from none, never as none. Its
-  // neighbours through other tickets' links to it are still listed (review pass 1: the line came first and hid them).
+  // SMD-5137 PR 2: a ticket the brain holds no row of its own for is said apart from none, never as none. Neighbours
+  // other links reach are still listed, under a line saying there may be more (review pass 1: they were left out).
   // `known` absent is an answer from a server before PR 2, which said nothing of it either.
   const why = "(for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten)";
   if (v.known === false && v.neighbours.length === 0) return `The brain holds no row of its own for ${t} ${why}, so whether a ticket near it is claimed is not known here.`;

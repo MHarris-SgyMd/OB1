@@ -1333,7 +1333,7 @@ export class SqlStore implements ThoughtStore {
              -- from one about a ticket it never took in: 053's source identity, which board-sync writes, AND that row's
              -- thought still carrying the key as metadata.issue, under which the links above are read (review pass 1: a
              -- row whose metadata.issue a write key had patched read as known, its links read under another key, and its
-             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its key. Read
+             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its id. Read
              -- only where asked (review pass 2: the agenda and plan_context paid for it and threw it away).
              ${opts.known ? q`COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s JOIN thoughts t ON t.id = s.thought_id
                         WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page) AND t.metadata->>'issue' = s.identity), '[]'::jsonb)` : q`'[]'::jsonb`} AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
