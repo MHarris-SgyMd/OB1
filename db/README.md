@@ -2812,7 +2812,8 @@ by name without any function the writers call; a re-apply is a no-op. test-schem
 [125], test-upgrade [20cc].
 
 Migration 162 gives a thought's entity mentions a role and names the caller who
-states them (SMD-3339, its first pull request; the REST operation is the second).
+states them (SMD-3339; its second pull request adds the REST and MCP operation over
+the new function, `record_thought_mentions`, `POST /v1/thoughts/{id}/mentions`).
 `thought_entities` gains `mention_role`: author, recipient, cc or participant, NULL
 for a plain mention (the extraction worker states none); one role per (thought,
 entity).
@@ -3475,7 +3476,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `settled_parts` (151) | `SELECT, INSERT, UPDATE, DELETE` — the pass's settled parts (SMD-4446; decide version 6 writes them): `record_settled_part` and `review_settled_part` run as the caller, and `rebuild_derived` sets a part stale as it does a proposal. `DELETE` is the write's, and a proposal's write has no need of it: an undecided part that is stale, or pending at other texts, is deleted when its statement is judged again, and the judgement recorded as another row. Since 154 it is the settle's too: where the pass calls it, `settle_stale_part` removes an undecided part that is no longer a judgement of its texts. 151 carries `SELECT, UPDATE` to every role holding both on `supersession_proposals`, and `INSERT, DELETE` to one holding `INSERT` there besides |
 | | `ob1_embedding_snapshot` (063) | `DELETE` — `rebuild_derived`'s forget arm removes the snapshot rows at a leaving thought's fingerprints (SMD-1732); `rebuild.ts` and, later, SMD-1723's forget run it. Here and not in capture, so no server role granted before 063 fails preflight over it |
 | | `schema_migrations` (the migrator's ledger, before 001) | `SELECT` — `reembed.ts` reads it on every start to name the migration a brain lacks, and `sleep.ts` at its start and each poll for a migration (SMD-3379 PR 1c-1); without it every pass under a `--grant` role stopped at "permission denied" (SMD-2289, measured as the orchestration runner's role) |
-| **extraction** — the entity-extraction worker, and a structured pass for its `source:` mentions, additionally | `ob1_entities` (016) | `SELECT, INSERT, UPDATE, DELETE` |
+| **extraction** — the entity-extraction worker, a structured pass for its `source:` mentions, and since 162 the server's role, whose `record_thought_mentions` writes a caller's statement as a structured pass and prunes as the pass does, sparing an entity an open priority statement rests on by this group's `SELECT` on `priority_assertions` (SMD-3339; preflight's `thought mentions` row). Its re-queue of a withdrawn mention acts only while entity extraction is on, with the claims' grants the capture path then holds; a role holding the claims' `UPDATE` without their `SELECT` faults every withdrawal (SMD-5196), additionally | `ob1_entities` (016) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `thought_entities` (016) | `SELECT, INSERT, UPDATE, DELETE` — `UPDATE` for 016's `merge_entities`, and since 053 for `record_thought_entities`, which upserts (`ON CONFLICT DO UPDATE`): Postgres checks it for every call, conflict or none, so until SMD-2216 a `--grant` role could not record a mention |
 | | `ob1_entity_edges` (016) | `SELECT, INSERT, UPDATE, DELETE` — `UPDATE` for the same upsert, since 053 |
 | | `priority_assertions` (136) | `SELECT, UPDATE` — its pruning of an unreferenced entity closes the entity's open priority statements through 136's delete trigger, which runs as this role; 116's guard lets it close a statement, never write or reopen one (SMD-3711) |

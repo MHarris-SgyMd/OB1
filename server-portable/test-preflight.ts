@@ -4296,6 +4296,62 @@ else {
              && noFnUnread.out.includes(`Apply db/migrations/149_thought_validity.sql, then db/migrations/${STALE_PARTS_FILE} — ${STALE_PARTS_FILE.slice(0, 3)} last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.`)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoParts.out) && /Apply db\/migrations\/149_thought_validity\.sql\./.test(noFnNoParts.out) && !/_stale_parts\.sql/.test(noFnNoParts.out),
              `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names the stale parts' file after 149, and on a brain without the parts' table 149 alone (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noPartsUnrecorded.out)} | ${validityLine(noFnUnread.out)})`);
+      // 162's statement of mentions (SMD-3339 PR 2, review passes 2 to 4): the entity graph's writes the role lacks named,
+      // the extraction group's remedy; the graph granted, ok, the claims' UPDATE held or not; the claims' UPDATE with no
+      // SELECT on the claim columns, every withdrawal faulting (SMD-5196), and the columns' SELECT alone enough; no SELECT
+      // on priority_assertions, a prune that deletes an entity a statement rests on; the function gone with no ledger a
+      // skip, and while the ledger records 162 a failure naming the re-run.
+      const mentionsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+thought mentions\s/.test(l))?.trim() ?? "(no thought mentions row)";
+      const GRAPH_TABLES = "ob1_entities, thought_entities, ob1_entity_edges";
+      // The fixture's own grants read first, so each restore puts back what it found (review pass 5).
+      const had = async (t: string, p: string) => Boolean((await claims.unsafe(`SELECT has_table_privilege('ob1_pf_capture', '${t}', '${p}') AS r`))[0].r);
+      const heldClaimsUpdate = await had("thought_work_claims", "UPDATE"), heldClaimsRead = await had("thought_work_claims", "SELECT"), heldPriorityRead = await had("priority_assertions", "SELECT");
+      const heldGraph = await Promise.all(GRAPH_TABLES.split(", ").flatMap((t) => ["INSERT", "UPDATE", "DELETE"].map(async (p) => [t, p, await had(t, p)] as const)));
+      let mentionsOk: { out: string }, noClaimsRead: { out: string }, columnsRead: { out: string }, noPriority: { out: string }, mentionsSkip: { out: string }, mentionsFail: { out: string };
+      await claims.unsafe(`GRANT INSERT, UPDATE, DELETE ON ${GRAPH_TABLES} TO ob1_pf_capture`);
+      try {
+        mentionsOk = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        try {
+          await claims.unsafe("GRANT UPDATE ON thought_work_claims TO ob1_pf_capture");
+          await claims.unsafe("REVOKE SELECT ON thought_work_claims FROM ob1_pf_capture");
+          noClaimsRead = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+          // The columns the re-queue's WHERE reads are enough, as Postgres checks them (review pass 4).
+          await claims.unsafe("GRANT SELECT (thought_id, status, work_type) ON thought_work_claims TO ob1_pf_capture");
+          columnsRead = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        } finally {
+          await claims.unsafe("REVOKE SELECT (thought_id, status, work_type) ON thought_work_claims FROM ob1_pf_capture");
+          if (heldClaimsRead) await claims.unsafe("GRANT SELECT ON thought_work_claims TO ob1_pf_capture");
+          if (!heldClaimsUpdate) await claims.unsafe("REVOKE UPDATE ON thought_work_claims FROM ob1_pf_capture");
+        }
+        await claims.unsafe("REVOKE SELECT ON priority_assertions FROM ob1_pf_capture");
+        try { noPriority = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { if (heldPriorityRead) await claims.unsafe("GRANT SELECT ON priority_assertions TO ob1_pf_capture"); }
+      } finally {
+        for (const [t, p, was] of heldGraph) if (!was) await claims.unsafe(`REVOKE ${p} ON ${t} FROM ob1_pf_capture`);
+      }
+      const ledgerAbsent = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+      await claims.unsafe("ALTER FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions_away_pf");
+      let added162 = false;
+      try {
+        if (ledgerAbsent) mentionsSkip = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        if (ledgerAbsent) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        added162 = (await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('162_thought_mentions.sql', 'test') ON CONFLICT DO NOTHING RETURNING name`)).length > 0;
+        mentionsFail = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+      } finally {
+        await claims.unsafe("ALTER FUNCTION record_thought_mentions_away_pf(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions");
+        if (ledgerAbsent) await claims.unsafe(`DROP TABLE IF EXISTS schema_migrations`);
+        else if (added162) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '162_thought_mentions.sql' AND sha256 = 'test'`);
+      }
+      assert(/!  thought mentions\s+the server's role holds no ob1_entities INSERT, ob1_entities UPDATE, ob1_entities DELETE, thought_entities INSERT, thought_entities UPDATE, thought_entities DELETE, ob1_entity_edges INSERT, ob1_entity_edges UPDATE, ob1_entity_edges DELETE: record_thought_mentions fails on every call naming the table/.test(missingBoth.out)
+             && /Grant the extraction group \(SMD-3339\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups extraction /.test(missingBoth.out)
+             && /✓  thought mentions\s+record_thought_mentions present; the server's role writes the entity graph and reads the priority statements a prune spares/.test(mentionsOk.out)
+             && /!  thought mentions\s+the server's role holds UPDATE on thought_work_claims and SELECT on ob1_config but no SELECT on the claim columns a re-queue reads: 162's guard runs the re-queue, whose WHERE raises, so every call that withdraws a mention faults naming thought_work_claims \(SMD-5196\)/.test(noClaimsRead.out)
+             && /GRANT SELECT ON thought_work_claims TO <role>;/.test(noClaimsRead.out)
+             && /✓  thought mentions\s+record_thought_mentions present/.test(columnsRead.out)
+             && /!  thought mentions\s+the server's role cannot SELECT priority_assertions: a call that prunes an entity deletes one an open priority statement rests on/.test(noPriority.out)
+             && (!ledgerAbsent || /·  thought mentions\s+not checked — record_thought_mentions does not exist \(migration 162 not applied\)/.test(mentionsSkip!.out))
+             && /✗  thought mentions\s+migration 162's record_thought_mentions\(uuid, text, jsonb, jsonb\) missing though the ledger records 162; record_thought_mentions faults on every call/.test(mentionsFail.out)
+             && /The ledger records that migration but the schema installed is older .* re-apply the recorded migrations with the migrator/.test(mentionsFail.out),
+             `…and the thought mentions row names the entity graph's writes the role lacks, with the extraction group; ok once granted; the claims' UPDATE without the SELECT of the columns its re-queue reads as a fault of every withdrawal, the columns' SELECT alone enough; no SELECT on priority_assertions as a prune that deletes a stated entity; the function gone, a skip with no ledger and a failure while the ledger records 162, its remedy the migrator's re-run (${mentionsLine(missingBoth.out).slice(0, 160)} | ${mentionsLine(mentionsOk.out)} | ${mentionsLine(noClaimsRead.out).slice(0, 120)} | ${mentionsLine(columnsRead.out).slice(0, 80)} | ${mentionsLine(noPriority.out).slice(0, 120)} | ${mentionsLine(mentionsFail.out).slice(0, 120)})`);
       // 153 and 155's subject-key repository (SMD-3887 PR 3b-1): ok with none set; the role unable to read it, a stored
       // value the refusal names, and a repository set without 155's link rule, each a warning; a repository set, ok.
       const repoLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+subject repository\s/.test(l))?.trim() ?? "(no subject repository row)";

@@ -15,6 +15,7 @@ import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kin
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP } from "../validity.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
+import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
 import { isoTime } from "./since.ts";
 import { AGENDA_ORDERS, RELATION_WORDS, RELATIONS_FETCHED, RELATIONS_SHOWN, type PriorityWeights } from "../store.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE } from "../parts-on.ts";
@@ -658,6 +659,41 @@ export const SPECS = {
         .describe("The kind of source, or the tool that read it (e.g. `smart_ingest`). Omit for none"),
       extracted_at: z.iso.datetime({ offset: true }).optional()
         .describe("When the source was read, ISO 8601 with a zone. Omit for now"),
+    },
+  },
+  // SMD-3339 PR 2 (migration 162): a caller's statement of a thought's entity mentions, through 162's
+  // record_thought_mentions. The rules here are 162's, so its BAD_SOURCE is unreachable from here and its BAD_MENTIONS
+  // only for a name that normalises to nothing, which 016's normalize_entity_name alone decides.
+  record_thought_mentions: {
+    title: "Record Thought Mentions",
+    description:
+      `State which entities a thought mentions, from one source: \`mentions\` is the whole set that source states, recorded under the key \`source:api:<source>\`. It is a set, not an addition: naming fewer than last time removes the rest under that source, and an empty list clears them, so to add one mention send the whole set again with it. The same set twice writes nothing (unless another source holding one of its entities has withdrawn it since, when the repeat records it). Use one fixed word as the source for one kind of statement and reuse it in every session (e.g. \`authorship\` for who wrote and received a thought): a set is replaced or withdrawn only by naming its source again, and nothing lists the sources a thought holds. A call adds and withdraws only under its own source: what the entity extraction or another source recorded on the thought stays, and no call here removes or corrects it. Each mention is a name and a type, and optionally a confidence (0 to 1, kept to two decimals; 0.5 when omitted) and a role (author, recipient, cc or participant; none for a plain mention). Names resolve to entities as the extraction worker's do: within a type, two names that normalise alike (case, spacing, hyphens and surrounding punctuation aside) are one entity, so the same name and type joins the entity extraction found. Names pass the entity gate as an extraction's: a bare number or a type word (\"person\", \"topic\") is refused and not recorded, and an identifier-shaped person or place (\"SMD-12\") is retyped to project or tool; the reply counts both. The statement stands over the extraction's row for an entity it names; another source's row on the same entity stands, its role and confidence with it, and the reply counts it as held elsewhere. A mention withdrawn sends the thought back for re-extraction, since the extraction may have named it too (while entity extraction is on: the reply's \`requeued\`), and an entity no thought mentions any longer is removed. The thought's text and metadata are untouched, so search, fetch, list_thoughts' person filter and a result's People line do not show these mentions, and no tool reads them back yet; the reply counts what moved and stands. When the set moved, the audit trail records one \`mentions\` event under your key, which thought_changes lists as an event without its names; like any write it marks the thought written then. At most ${MENTION_LIMITS.mentions} mentions in a call. Retry a busy refusal: nothing was written. Requires a write key.`,
+    annotations: {
+      readOnlyHint: false,
+      openWorldHint: false,
+      // A withdrawal removes the source's rows, and can prune an entity no thought mentions any longer, its aliases and
+      // merge history with it, which no event records (review pass 1).
+      destructiveHint: true,
+      idempotentHint: true,
+    },
+    inputSchema: {
+      id: z.string().describe("UUID of the thought whose mentions these are — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
+      source: z.string().regex(MENTION_SOURCE_RE, `is one lower-case word of at most ${MENTION_LIMITS.source} characters: a letter, then letters, digits, _ or -`)
+        .describe(`Who states these mentions, as one lower-case word reused across sessions (e.g. \`authorship\`, \`meeting-notes\`): a letter, then letters, digits, _ or -, at most ${MENTION_LIMITS.source} characters. Each source's set is its own; a second source's leaves the first's standing. Recorded as source:api:<source>, apart from an importer's or the extraction's rows whatever the word`),
+      mentions: z.array(z.object({
+        name: z.string().max(4 * MENTION_LIMITS.name).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate")
+          // The control characters the extraction worker's cleanName strips from a model's names (entities.ts), refused in a
+          // caller's (review pass 7): every one below U+0020 (NUL by NO_NUL above) but tab, line feed and carriage return,
+          // which it keeps and 016's normal form folds to a space, and DEL. The same set, so a caller may echo any name the
+          // worker wrote (review pass 8).
+          .refine((v) => !/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v), "may not hold a control character other than tab, line feed or carriage return (U+0001 to U+001F, or DEL), as the extraction worker strips them")
+          .refine((v) => { const n = mentionNameLength(v); return n >= 1 && n <= MENTION_LIMITS.name; }, `is 1 to ${MENTION_LIMITS.name} characters once its spaces are trimmed`)
+          .describe(`The entity's name as the thought gives it, 1 to ${MENTION_LIMITS.name} characters`),
+        type: z.enum(MENTION_TYPES).describe("The entity's type: person; organization for a company, team or institution; project; tool for software or a product; topic for a subject or an event; place for a city, office or region"),
+        confidence: z.number().min(0).max(1).nullable().optional().describe("How sure the source is, 0 to 1, kept to two decimals. Omit (or null) for 0.5"),
+        role: z.enum(MENTION_ROLES).nullable().optional().describe("The entity's part in the thought, when it has one: author, recipient, cc or participant. Omit (or null) for a plain mention"),
+      }).strict()).max(MENTION_LIMITS.mentions)
+        .describe(`The whole set this source states for the thought, at most ${MENTION_LIMITS.mentions}; [] clears the source's mentions. A name given twice (by type) keeps the higher confidence, then the first role of author, recipient, cc, participant`),
     },
   },
   // SMD-3338: db/consolidate.ts --accept/--reject over the contract, its checks and its force.

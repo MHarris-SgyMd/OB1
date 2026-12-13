@@ -5929,6 +5929,135 @@ console.log("\n[23b] append_thought_evidence's reply: the entry added or found, 
     `a retried hundredth entry found, not full; a null entry passed over; each answer's stamp; deleted under the read NOT_FOUND; a longer list at its count; busy 503 and the list's refusals 409 over REST (${JSON.stringify([retried, pastNull.ok, appendedStamp, goneUnder.ok ? "ok" : goneUnder.refusal.code])})`);
 }
 
+console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and core (SMD-3339 PR 2, migration 162): what moved and what stands, each extra said only when it holds one, an unchanged statement said as nothing written; the values' fields, a source of 63 characters kept; a name that normalises to nothing by its place, a busy thought as a retry; the hint for a brain before 162 and for a role without the grants; the core passes the thought lower-case and the caller, answers 162's NOT_FOUND and BUSY by code, and faults where the database refuses what the schema admits; 162's envelope read strictly");
+{
+  // Ids with hex letters, so an upper-case name differs from the id (review pass 1: all digits, the lower-casing had no teeth).
+  const ID = "00000000-0000-4000-8000-0000000033ab";
+  const EV = "00000000-0000-4000-8000-0000000033e1";
+  const KEY = "11111111-1111-4111-8111-1111111133cd";
+  const { renderRecordThoughtMentions, recordMentionsHint } = await import("./render.ts");
+  const said = (o: unknown) => renderRecordThoughtMentions(o as never);
+  const base = { id: ID, source: "gmail", key: "source:api:gmail", added: 0, removed: 0, changed: 0, mentions: 0, heldElsewhere: 0, tookOver: 0, newEntities: 0, refused: 0, retyped: 0, prunedEntities: 0, requeued: 0, event: null, caller: "writer" };
+  const moved = said({ ok: true, value: { ...base, added: 2, tookOver: 1, removed: 1, changed: 1, mentions: 3, heldElsewhere: 1, newEntities: 1, refused: 2, retyped: 1, prunedEntities: 1, requeued: 1, event: EV } });
+  const plain = said({ ok: true, value: { ...base, added: 1, mentions: 1, event: EV } });
+  const unchanged = said({ ok: true, value: { ...base, mentions: 1, event: null } });
+  const byKey = said({ ok: true, value: { ...base, byClientKey: KEY, added: 1, mentions: 1, event: EV } });
+  const long = said({ ok: true, value: { ...base, source: "s".repeat(63), key: `source:api:${"s".repeat(63)}`, mentions: 1 } });
+  const many = said({ ok: true, value: { ...base, added: 3, tookOver: 2, mentions: 3, heldElsewhere: 2, event: EV } });
+  const firstNone = said({ ok: true, value: { ...base, refused: 1, event: null } });
+  assert(moved.content[0].text === `Recorded gmail's mentions of ${ID}: 2 added (1 taking over the extraction's mention), 1 withdrawn, 1 re-stated with another role or confidence; 3 mentions stand under source:api:gmail. 1 entity it names is held by another source's mention, which stands. The entity gate refused 2 names (not recorded) and retyped 1 name. 1 entity was new to the brain. 1 entity no thought mentions any longer was removed. The thought went back for re-extraction, since the extraction may have named what was withdrawn. The audit trail holds the change as event ${EV} (thought_changes lists it).`
+      && plain.content[0].text === `Recorded gmail's mentions of ${ID}: 1 added; 1 mention stands under source:api:gmail. The audit trail holds the change as event ${EV} (thought_changes lists it).`
+      && unchanged.content[0].text === `Unchanged: the call added, withdrew and re-stated no mention of ${ID} under source:api:gmail, where 1 mention stands. Nothing was written.`
+      && firstNone.content[0].text === `Unchanged: the call added, withdrew and re-stated no mention of ${ID} under source:api:gmail, where 0 mentions stand. Nothing was written. The entity gate refused 1 name (not recorded).`
+      && many.content[0].text === `Recorded gmail's mentions of ${ID}: 3 added (2 taking over the extraction's mentions); 3 mentions stand under source:api:gmail. 2 entities it names are held by other sources' mentions, which stand. The audit trail holds the change as event ${EV} (thought_changes lists it).`
+      && byKey.content[0].text.startsWith(`Recorded gmail's mentions of ${ID} (client_key ${KEY}): 1 added;`),
+    `what moved and what stands, each extra said only when it holds one, in the plural past one; a call that moved nothing said so, never as a statement held before (review pass 1); a client_key named (${moved.content[0].text} | ${many.content[0].text} | ${firstNone.content[0].text})`);
+  assert(JSON.stringify(plain.structuredContent) === JSON.stringify({ id: ID, source: "gmail", added: 1, removed: 0, changed: 0, mentions: 1, heldElsewhere: 0, tookOver: 0, newEntities: 0, refused: 0, retyped: 0, prunedEntities: 0, requeued: 0, eventId: EV, text: plain.content[0].text })
+      && (byKey.structuredContent as { byClientKey?: unknown }).byClientKey === KEY && (unchanged.structuredContent as { eventId?: unknown }).eventId === null
+      && (long.structuredContent as { source?: unknown }).source === "s".repeat(63),
+    `the values: the counts, the source, the event's id (null when nothing moved), the client_key; a source of 63 characters kept, past a token's 40 (${JSON.stringify(plain.structuredContent)} | ${JSON.stringify((long.structuredContent as { source?: unknown }).source)})`);
+  const refusal = (r: Record<string, unknown>) => said({ ok: false, refusal: r });
+  const nothing = refusal({ code: "REFUSED_MENTION", retryable: false, id: ID, index: 4, problem: "name_normalises_to_nothing" });
+  const busy = refusal({ code: "THOUGHT_MENTIONS_BUSY", retryable: true, id: ID });
+  const gone = refusal({ code: "NOT_FOUND", retryable: false, id: ID });
+  assert(nothing.content[0].text === "Refused: mention 4 (counting from 0) has a name the brain's entity rule reduces to nothing (spaces, and the punctuation it ignores, such as -- or ...), which names no entity. Nothing was written: drop that mention, or give it a name with more than spaces and punctuation."
+      && JSON.stringify(nothing.structuredContent) === JSON.stringify({ code: "REFUSED_MENTION", retryable: false, index: 4, problem: "name_normalises_to_nothing", text: nothing.content[0].text })
+      && busy.content[0].text === `Not yet: another write held ${ID}, an entity the statement names, or the brain's supersession lock (a forget, delete or acceptance anywhere on the brain, or another statement of mentions) past the statement's wait, or it deadlocked with another write, so nothing was written. Retry in a moment: the same statement records once.`
+      && (busy.structuredContent as { retryable?: unknown }).retryable === true && /^No thought with id /.test(gone.content[0].text),
+    `a name that normalises to nothing by its place; a busy thought as a retry, retryable; no thought as an edit's (${nothing.content[0].text} | ${busy.content[0].text})`);
+  assert(recordMentionsHint("function record_thought_mentions(uuid, text, jsonb, jsonb) does not exist") === " — migration 162 (db/migrations/162_thought_mentions.sql) is not applied"
+      && /needs the capture and extraction groups' grants \(the thought, its audit and the entity tables\): .* --groups capture,extraction$/.test(recordMentionsHint("permission denied for table thought_entities"))
+      && /holds UPDATE on thought_work_claims without SELECT, which 162's guard does not ask for \(SMD-5196\): GRANT SELECT ON thought_work_claims TO <role>;$/.test(recordMentionsHint("permission denied for table thought_work_claims"))
+      && recordMentionsHint("connection refused") === "",
+    `the hint for a brain before 162, for a role without the grants, for one holding the claims' UPDATE without their SELECT (SMD-5196), and none for another fault`);
+
+  // The core, against a store that answers what 162 would.
+  const { createCore } = await import("./core/index.ts");
+  const { normaliseRecordMentions } = await import("./store.ts");
+  const calls: Record<string, unknown>[] = [];
+  const answering = (answer: unknown, named: Map<string, string> = new Map()) => createCore({ env: () => ({}) as never, door: "test", store: async () => ({
+    thoughtsNamed: async () => named,
+    recordThoughtMentions: async (opts: Record<string, unknown>) => { calls.push(opts); return normaliseRecordMentions(answer); },
+  }) as never });
+  const writer = { name: "writer", scope: "write", agentId: "a1" } as never;
+  const input = { id: ID.toUpperCase(), source: "gmail", mentions: [{ name: "Ada", type: "person" as const, role: "author" as const }] };
+  // Each count distinct, so a field the normaliser transposes fails (review pass 1: all but two were 0).
+  const okAnswer = { ok: true, id: ID, source: "gmail", key: "source:api:gmail", added: 1, removed: 2, changed: 3, mentions: 4, held_elsewhere: 5, took_over: 6, new_entities: 7, refused: 8, retyped: 9, pruned_entities: 10, requeued: 11, event: EV };
+  const done = await answering(okAnswer).recordThoughtMentions(writer, input);
+  const viaKey = await answering(okAnswer, new Map([[KEY, ID]])).recordThoughtMentions(writer, { ...input, id: KEY.toUpperCase() });
+  const notFound = await answering({ ok: false, error: "NOT_FOUND", id: ID, message: `no thought ${ID}` }).recordThoughtMentions(writer, input);
+  const busyCore = await answering({ ok: false, error: "BUSY", id: ID, message: "another write holds this thought" }).recordThoughtMentions(writer, input);
+  const noName = await answering({ ok: false, error: "BAD_MENTIONS", index: 0, message: "mention 0 has a name that normalises to nothing" }).recordThoughtMentions(writer, input);
+  const askedBefore = calls.length;
+  const notUuid = await answering(okAnswer).recordThoughtMentions(writer, { ...input, id: "not-a-thought" });
+  const askedForNotUuid = calls.length - askedBefore;
+  const fault = async (answer: unknown) => { try { await answering(answer).recordThoughtMentions(writer, input); return "no fault"; } catch (e) { return (e as Error).message; } };
+  const [badSource, badRole, unread] = await Promise.all([
+    fault({ ok: false, error: "BAD_SOURCE", message: "source is one lower-case word" }),
+    fault({ ok: false, error: "BAD_MENTIONS", index: 0, message: "mention 0 has a role other than author, recipient, cc and participant" }),
+    fault({ ok: false, error: "STALE_CONTENT" }),
+  ]);
+  const counts = done.ok ? [done.value.added, done.value.removed, done.value.changed, done.value.mentions, done.value.heldElsewhere, done.value.tookOver, done.value.newEntities, done.value.refused, done.value.retyped, done.value.prunedEntities, done.value.requeued] : [];
+  assert(input.id !== ID && done.ok && done.value.id === ID && done.value.caller === "writer" && done.value.event === EV && JSON.stringify(counts) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) && !("byClientKey" in done.value)
+      && calls[0]?.id === ID && calls[0]?.source === "gmail" && JSON.stringify(calls[0]?.mentions) === JSON.stringify(input.mentions) && (calls[0]?.actor as { name?: unknown; agentId?: unknown })?.name === "writer" && (calls[0]?.actor as { agentId?: unknown })?.agentId === "a1"
+      && viaKey.ok && viaKey.value.byClientKey === KEY && calls[1]?.id === ID
+      && !notFound.ok && notFound.refusal.code === "NOT_FOUND" && notFound.refusal.id === ID && !busyCore.ok && busyCore.refusal.code === "THOUGHT_MENTIONS_BUSY" && busyCore.refusal.retryable === true
+      && !noName.ok && noName.refusal.code === "REFUSED_MENTION" && noName.refusal.index === 0 && !notUuid.ok && notUuid.refusal.code === "NOT_FOUND" && askedForNotUuid === 0,
+    `the core passes the thought lower-case, the set and the caller, and each count to its own field; a client_key in any case resolved and answered; NOT_FOUND (its id lower-case), BUSY retryable and a name that normalises to nothing by code; a name no uuid refused before the store (${JSON.stringify(calls[0])?.slice(0, 160)} | ${askedForNotUuid} asked for a name no uuid)`);
+  assert(/the database refused what the schema admits \(BAD_SOURCE: /.test(badSource) && /the database refused what the schema admits \(BAD_MENTIONS: mention 0 has a role/.test(badRole)
+      && /^record_thought_mentions answered no envelope this server reads/.test(unread),
+    `a refusal the schema keeps unreachable is a fault naming it; an envelope 162 does not answer is a fault (${badSource} | ${badRole} | ${unread})`);
+  // A deadlock is BUSY (review pass 2): 162's block catches lock_not_available alone, and the store maps Postgres's
+  // 40P01 on the statement, its own transaction, to BUSY; any other error stays a fault. The store's connection stubbed.
+  const { SqlStore } = await import("./store-sql.ts");
+  const raising = (err: unknown) => {
+    const st = new SqlStore("postgres://ob1@127.0.0.1:1/none", { max: 1 });
+    (st as unknown as { sql: unknown }).sql = async () => { throw err; };
+    return st;
+  };
+  // Each call caught, so a store that throws fails this row rather than the suite.
+  const deadlocked = await raising(Object.assign(new Error("deadlock detected"), { errno: "40P01" })).recordThoughtMentions({ id: ID, source: "gmail", mentions: [] })
+    .catch((e: Error) => ({ ok: true as const, thrown: e.message }));
+  let otherError = "";
+  try {
+    await raising(Object.assign(new Error("permission denied for table thought_entities"), { errno: "42501" })).recordThoughtMentions({ id: ID, source: "gmail", mentions: [] });
+  } catch (e) { otherError = (e as Error).message; }
+  const deadlockStore = raising(Object.assign(new Error("deadlock detected"), { errno: "40P01" }));
+  const busyAtDoor = await createCore({ env: () => ({}) as never, door: "test", store: async () => ({
+    thoughtsNamed: async () => new Map(),
+    recordThoughtMentions: (opts: Parameters<typeof deadlockStore.recordThoughtMentions>[0]) => deadlockStore.recordThoughtMentions(opts),
+  }) as never }).recordThoughtMentions(writer, input).catch((e: Error) => ({ ok: true as const, thrown: e.message }));
+  assert(!deadlocked.ok && deadlocked.error === "BUSY" && deadlocked.id === ID && /^deadlock detected/.test(deadlocked.message)
+      && otherError === "permission denied for table thought_entities"
+      && !busyAtDoor.ok && busyAtDoor.refusal.code === "THOUGHT_MENTIONS_BUSY" && busyAtDoor.refusal.retryable === true,
+    `a deadlock on the statement (40P01) is BUSY, retryable at the door, and any other error a fault (review pass 2: a deadlock's victim answered 500 FAILED) (${JSON.stringify(deadlocked)} | ${otherError})`);
+  // One statement at a time per server (review pass 7): the store's gate lets one through to the connection, the next
+  // waits holding none, and one still waiting after the gate's second answers BUSY, the connection never asked. Each
+  // statement holds the stub 0.6 of the wait: the second gets through at 0.6, the third gives up at 1, before 1.2.
+  {
+    const { MENTIONS_GATE_WAIT_MS } = await import("./store-sql.ts");
+    let inFlight = 0, most = 0, asked = 0;
+    const slow = new SqlStore("postgres://ob1@127.0.0.1:1/none", { max: 1 });
+    (slow as unknown as { sql: unknown }).sql = async () => {
+      asked++; inFlight++; most = Math.max(most, inFlight);
+      await Bun.sleep(Math.round(MENTIONS_GATE_WAIT_MS * 0.6));
+      inFlight--;
+      return [{ r: { ...okAnswer, held_elsewhere: 0, took_over: 0, refused: 0, retyped: 0, pruned_entities: 0, requeued: 0 } }];
+    };
+    const state = (n: number) => slow.recordThoughtMentions({ id: ID, source: `gate${n}`, mentions: [] }).catch((e: Error) => ({ ok: true as const, thrown: e.message }));
+    const answers = await Promise.all([state(1), state(2), state(3)]);
+    const busyAnswers = answers.filter((a) => !a.ok && "error" in a && a.error === "BUSY");
+    assert(most === 1 && asked === 2 && answers[0].ok && answers[1].ok && busyAnswers.length === 1 && answers[2] === busyAnswers[0],
+      `the store lets one statement through at a time: the second waits for the first and lands, the third, past the gate's ${MENTIONS_GATE_WAIT_MS} ms, answers BUSY without asking the brain (review pass 7: waiters held a pool connection each) (at most ${most} at once, ${asked} asked, ${JSON.stringify(answers.map((a) => a.ok ? "ok" : "error" in a ? a.error : "?"))})`);
+  }
+  // 162's envelope read strictly: each malformed answer a fault; a BAD_MENTIONS with no index read as null.
+  const throws = (r: unknown) => { try { normaliseRecordMentions(r); return false; } catch { return true; } };
+  assert(throws({ ...okAnswer, added: -1 }) && throws({ ...okAnswer, requeued: "1" }) && throws({ ...okAnswer, event: 7 }) && throws({ ...okAnswer, held_elsewhere: undefined })
+      && throws({ ok: false, error: "BUSY" }) && throws({ ok: false, error: "BAD_MENTIONS", index: -1, message: "x" }) && throws(null)
+      && JSON.stringify(normaliseRecordMentions({ ok: false, error: "BAD_MENTIONS", message: "mentions is a JSON array" })) === JSON.stringify({ ok: false, error: "BAD_MENTIONS", index: null, message: "mentions is a JSON array" }),
+    `162's envelope read strictly: a count that is none, an event that is no id, a BUSY with no id, a negative index, no envelope — each a fault; a BAD_MENTIONS with no index read as null`);
+}
+
 console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids among the values, the twins' wording, the hint for a brain without 144, and a malformed answer a fault (SMD-1723 PR 2)");
 {
   const { renderForget, forgetHint } = await import("./render.ts");
