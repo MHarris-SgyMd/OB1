@@ -666,7 +666,7 @@ export async function selfCheck(): Promise<number> {
       // Review passes 3 and 4: the home's text in a URL's lowercase route, or Claude Code's spelling in another case
       // inside a word, is no path of this host's.
       branchOf("agent/smd-9-inword", [{ files: { "u.ts": `fetch("https://api.example.com${FAKE_HOME.replace("/Users/", "/users/")}/repos");\nconst id = "list${encodedHome.toLowerCase()}alpha";\n` }, msg: "[core] a url (SMD-9)" }]);
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inword", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] })); return r.pass && hostCheck(r)?.pass === true; }, "the home's text inside a URL, or Claude Code's spelling inside a word, passes");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inword", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] })); return r.pass && hostCheck(r)?.pass === true; }, "a URL's lowercase route holding the home's text, or Claude Code's spelling in another case inside a word, passes");
 
       // Many places: the first HOST_PATH_PLACES named, the rest counted.
       const files: Record<string, string> = {};
