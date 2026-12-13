@@ -426,8 +426,8 @@ has listed every folder, or could:
   check 57 refuses, or an ignore file named for a Dockerfile
   (`<Dockerfile>.dockerignore`), which BuildKit reads in place of the root's
   and no check reads (check 63 refuses one beside the import runner's
-  Dockerfile, and no other): a build that copies by wildcard then enters
-  every folder of its context. Auth-poc's build names each file it copies, and
+  Dockerfile, and beside no other): a build that copies by wildcard then
+  enters every folder of its context. Auth-poc's build names each file it copies, and
   neither reaches its list while it does;
 - `BUILDX_GIT_CHECK_DIRTY` set true for a build: buildx then runs
   `git status` over the checkout;
