@@ -1279,15 +1279,18 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   `problem` `name_normalises_to_nothing`). No thought is `NOT_FOUND` (404). The call
   waits a second at most for each lock (the supersession lock, the thought's row, an
   entity it names); past that it writes nothing and answers `THOUGHT_MENTIONS_BUSY`
-  (503, retryable). The thought is named by its id, or by the `client_key` it was
-  captured with.
+  (503, retryable), as it does when Postgres ends it as a deadlock's victim (a merge or
+  an extraction writing the same entities; SMD-5148). The thought is named by its id,
+  or by the `client_key` it was captured with.
 - **The server's role.** The function runs as the server's database role, which needs
   the capture and extraction groups' grants, and the worker group's for a withdrawal's
   re-queue (`migrate.ts --grant <role> --groups capture,extraction,worker`); the
   compose stack's role holds them all. Without the worker group's, 162 sends nothing
   back and answers `requeued` 0, and a mention only the extraction named, taken over and
-  then withdrawn, stays gone until the thought is extracted again. On a brain before
-  162 the call faults and names the migration.
+  then withdrawn, stays gone until the thought is extracted again; preflight's
+  `thought mentions` row names each grant the role lacks. On a brain before 162 the
+  call faults: over MCP its words name the migration, and over REST the `FAILED`
+  message names the function.
 
 ## Deciding a supersession proposal (SMD-3338)
 
@@ -2153,7 +2156,7 @@ stripped (`X-Forwarded-Prefix`).
 - **Routes** come from `rest/routes.ts`, one per tool in the manifest (a tool
   without one does not compile): `GET /v1/thoughts`, `GET`/`PATCH`/`DELETE
   /v1/thoughts/{id}`, `POST /v1/thoughts`, `POST
-  /v1/thoughts/{id}/reset-capture-stamp`, `/evidence` and `/forget`, `POST /v1/search` (and
+  /v1/thoughts/{id}/reset-capture-stamp`, `/evidence`, `/mentions` and `/forget`, `POST /v1/search` (and
   `/keyword`, `/compat`), `GET /v1/stats`, `/v1/changes`, `/v1/thought-ids`,
   `/v1/logged-searches`, `/v1/proposals`, `/v1/brain`, `/v1/workers`, `POST
   /v1/workers/retry`, `/release-leases`, `/run`, `POST /v1/scans`, `GET

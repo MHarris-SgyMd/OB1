@@ -536,7 +536,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -3812,6 +3812,51 @@ if (configFailed) {
             add("subject repository", "ok", typeof setting?.repo === "string"
               ? `${setting.repo}: a bare pr: or version: key is scoped to it, and a pr: key whose GitHub link names another repository to that one`
               : "none set: pr: and version: keys stay unscoped; the server's role reads the setting");
+          }
+        }
+
+        /**
+         * Migration 162's statement of a thought's mentions (SMD-3339 PR 2): record_thought_mentions under 162's
+         * signature, which the record_thought_mentions operation calls, and the grants it runs with. It is SECURITY
+         * INVOKER, so the server's role writes the entity graph as the extraction group does (its tables from
+         * ROLE_GRANTS), and a withdrawal's re-queue needs the worker group's UPDATE on thought_work_claims and SELECT
+         * on ob1_config: without them 162 sends nothing back and answers requeued 0, so a mention only the extraction
+         * named, taken over by a source and then withdrawn, stays gone until the thought is extracted again (review
+         * pass 2: a role granted capture and server passed every row and faulted every call). Before 162 a skip; the
+         * function missing where the ledger records 162, a failure, and where the role cannot read the ledger, a warning.
+         */
+        {
+          const GRAPH = new Set(["ob1_entities", "thought_entities", "ob1_entity_edges"]);
+          const GRAPH_GRANTS = ROLE_GRANTS.extraction.flatMap((g) => (g.table && GRAPH.has(g.table) ? g.privileges.map((p) => [g.table as string, p] as const) : []));
+          const REQUEUE_GRANTS = [["thought_work_claims", "UPDATE"], ["ob1_config", "SELECT"]] as const;
+          const ungrantedOf = (grants: readonly (readonly [string, string])[]) => `ARRAY(SELECT g.t || ' ' || g.p FROM (VALUES ${grants.map(([t, p]) => `('${t}', '${p}')`).join(", ")}) g(t, p)
+                                    -- CASE, not OR, as the items row's: the text form raises for a table not there.
+                                    WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.t, g.p) END)`;
+          const mRows = await sql.unsafe(`
+            SELECT to_regprocedure('public.record_thought_mentions(uuid, text, jsonb, jsonb)') IS NOT NULL AS has_fn,
+                   ${ungrantedOf(GRAPH_GRANTS)} AS ungranted,
+                   ${ungrantedOf(REQUEUE_GRANTS)} AS requeue_ungranted`)
+            .then((r) => r as { has_fn: boolean; ungranted: string[]; requeue_ungranted: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const tm = Array.isArray(mRows) ? mRows[0] : null;
+          const APPLY_162 = "Apply db/migrations/162_thought_mentions.sql.";
+          if (!tm) {
+            add("thought mentions", "warn", `could not verify: ${(mRows as Error).message}`, "The check reads record_thought_mentions and the grants it runs with in public; the message says why it failed.");
+          } else if (!tm.has_fn && ledger.has("162")) {
+            add("thought mentions", "fail", "migration 162's record_thought_mentions(uuid, text, jsonb, jsonb) missing though the ledger records 162; record_thought_mentions faults on every call",
+                ledgerRemedy("162", APPLY_162));
+          } else if (!tm.has_fn && ledgerPresent && !ledgerRead) {
+            add("thought mentions", "warn", `record_thought_mentions(uuid, text, jsonb, jsonb) missing, and ${whyUnread}, so whether migration 162 is recorded is unknown; record_thought_mentions faults until it is there`,
+                ledgerRemedy("162", APPLY_162));
+          } else if (!tm.has_fn) {
+            add("thought mentions", "skip", "not checked — record_thought_mentions does not exist (migration 162 not applied); the operation faults until it is");
+          } else if (tm.ungranted.length) {
+            add("thought mentions", "warn", `the server's role holds no ${tm.ungranted.join(", ")}: record_thought_mentions fails on every call naming the table${tm.requeue_ungranted.length ? `, and once granted, a withdrawal re-queues nothing (no ${tm.requeue_ungranted.join(", ")})` : ""}`,
+                `Grant the extraction group${tm.requeue_ungranted.length ? " and the worker group" : ""} (SMD-3339): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups ${tm.requeue_ungranted.length ? "extraction,worker" : "extraction"} (db/README.md, Grants for a capturing role).`);
+          } else if (tm.requeue_ungranted.length) {
+            add("thought mentions", "warn", `the server's role holds no ${tm.requeue_ungranted.join(", ")}: a withdrawn mention re-queues no extraction (requeued 0), so a mention only the extraction named, taken over by a source and then withdrawn, stays gone until the thought is extracted again`,
+                "Grant the worker group (SMD-3339): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups worker (db/README.md, Grants for a capturing role).");
+          } else {
+            add("thought mentions", "ok", "record_thought_mentions present; the server's role holds the entity graph's grants and the re-queue's");
           }
         }
 

@@ -1119,9 +1119,21 @@ export class SqlStore implements ThoughtStore {
 
   // SMD-3339 PR 2: 162's statement of a thought's mentions, one statement. The set rides as JSON text cast to jsonb (a
   // bound array would arrive as a Postgres array); the function checks it, locks and writes, and appends the event.
+  // A deadlock (40P01) is BUSY too (review pass 2): 162's block catches lock_not_available alone, and where Postgres
+  // picks this statement as a deadlock's victim — its deadlock_timeout below the function's one-second lock_timeout, or
+  // the two firing at once — the error ends the statement, which is its own transaction, so nothing was written and the
+  // same call can land a moment later. A merge or an extraction writing the same entities is the other side (SMD-5148).
   async recordThoughtMentions(opts: { id: string; source: string; mentions: StatedMention[]; actor?: Actor }): Promise<RecordMentionsResult> {
-    const rows = await this.sql`
-      SELECT record_thought_mentions(${opts.id}::uuid, ${opts.source}::text, (${JSON.stringify(opts.mentions)}::text)::jsonb, ${actorPayload(opts.actor)}::jsonb) AS r`;
+    let rows: { r?: unknown }[];
+    try {
+      rows = await this.sql`
+        SELECT record_thought_mentions(${opts.id}::uuid, ${opts.source}::text, (${JSON.stringify(opts.mentions)}::text)::jsonb, ${actorPayload(opts.actor)}::jsonb) AS r`;
+    } catch (e) {
+      if (String((e as { errno?: unknown }).errno ?? "") === "40P01") {
+        return { ok: false, error: "BUSY", id: opts.id, message: "deadlock detected: another write held an entity this statement names; nothing was written, try again" };
+      }
+      throw e;
+    }
     return normaliseRecordMentions(rows[0]?.r);
   }
 

@@ -1,8 +1,9 @@
 /**
  * record_thought_mentions' rules (SMD-3339 PR 2), a leaf module so the tool's
  * schema and its reply read them without loading entities.ts's model calls.
- * Each is migration 162's, which the database applies again: test-schema
- * [147] holds these to the function's own refusals.
+ * Each is migration 162's, which the database applies again: test-rest-sql
+ * [35] holds the operation's schema to the function's own refusals, case by
+ * case, and test-schema [147] the lists to entities.ts and the column CHECK.
  *
  * - A source is one lower-case word: a letter, then letters, digits, `_` or
  *   `-`, 63 characters at most. The caller's statement is recorded under the

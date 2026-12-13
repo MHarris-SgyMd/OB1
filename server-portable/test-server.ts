@@ -5844,6 +5844,30 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
   assert(/the database refused what the schema admits \(BAD_SOURCE: /.test(badSource) && /the database refused what the schema admits \(BAD_MENTIONS: mention 0 has a role/.test(badRole)
       && /^record_thought_mentions answered no envelope this server reads/.test(unread),
     `a refusal the schema keeps unreachable is a fault naming it; an envelope 162 does not answer is a fault (${badSource} | ${badRole} | ${unread})`);
+  // A deadlock is BUSY (review pass 2): 162's block catches lock_not_available alone, and the store maps Postgres's
+  // 40P01 on the statement, its own transaction, to BUSY; any other error stays a fault. The store's connection stubbed.
+  const { SqlStore } = await import("./store-sql.ts");
+  const raising = (err: unknown) => {
+    const st = new SqlStore("postgres://ob1@127.0.0.1:1/none", { max: 1 });
+    (st as unknown as { sql: unknown }).sql = async () => { throw err; };
+    return st;
+  };
+  // Each call caught, so a store that throws fails this row rather than the suite.
+  const deadlocked = await raising(Object.assign(new Error("deadlock detected"), { errno: "40P01" })).recordThoughtMentions({ id: ID, source: "gmail", mentions: [] })
+    .catch((e: Error) => ({ ok: true as const, thrown: e.message }));
+  let otherError = "";
+  try {
+    await raising(Object.assign(new Error("permission denied for table thought_entities"), { errno: "42501" })).recordThoughtMentions({ id: ID, source: "gmail", mentions: [] });
+  } catch (e) { otherError = (e as Error).message; }
+  const deadlockStore = raising(Object.assign(new Error("deadlock detected"), { errno: "40P01" }));
+  const busyAtDoor = await createCore({ env: () => ({}) as never, door: "test", store: async () => ({
+    thoughtsNamed: async () => new Map(),
+    recordThoughtMentions: (opts: Parameters<typeof deadlockStore.recordThoughtMentions>[0]) => deadlockStore.recordThoughtMentions(opts),
+  }) as never }).recordThoughtMentions(writer, input).catch((e: Error) => ({ ok: true as const, thrown: e.message }));
+  assert(!deadlocked.ok && deadlocked.error === "BUSY" && deadlocked.id === ID && /^deadlock detected/.test(deadlocked.message)
+      && otherError === "permission denied for table thought_entities"
+      && !busyAtDoor.ok && busyAtDoor.refusal.code === "THOUGHT_MENTIONS_BUSY" && busyAtDoor.refusal.retryable === true,
+    `a deadlock on the statement (40P01) is BUSY, retryable at the door, and any other error a fault (review pass 2: a deadlock's victim answered 500 FAILED) (${JSON.stringify(deadlocked)} | ${otherError})`);
   // 162's envelope read strictly: a count that is no count, an event that is no string, a BUSY with no id — each a fault.
   const throws = (r: unknown) => { try { normaliseRecordMentions(r); return false; } catch { return true; } };
   assert(throws({ ...okAnswer, added: -1 }) && throws({ ...okAnswer, requeued: "1" }) && throws({ ...okAnswer, event: 7 }) && throws({ ...okAnswer, held_elsewhere: undefined })

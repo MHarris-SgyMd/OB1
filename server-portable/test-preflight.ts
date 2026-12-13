@@ -4179,6 +4179,45 @@ else {
              && noFnUnread.out.includes(`Apply db/migrations/149_thought_validity.sql, then db/migrations/${STALE_PARTS_FILE} — ${STALE_PARTS_FILE.slice(0, 3)} last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.`)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoParts.out) && /Apply db\/migrations\/149_thought_validity\.sql\./.test(noFnNoParts.out) && !/_stale_parts\.sql/.test(noFnNoParts.out),
              `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names the stale parts' file after 149, and on a brain without the parts' table 149 alone (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noFn.out)} | ${validityLine(noFnUnread.out)})`);
+      // 162's statement of mentions (SMD-3339 PR 2, review pass 2): the entity graph's writes the role lacks named, with
+      // the withdrawal's re-queue beside them; the graph granted, the re-queue's UPDATE alone; both granted, ok; the
+      // function gone with no ledger a skip, and while the ledger records 162 a failure naming the re-run.
+      const mentionsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+thought mentions\s/.test(l))?.trim() ?? "(no thought mentions row)";
+      const GRAPH_TABLES = "ob1_entities, thought_entities, ob1_entity_edges";
+      const heldRequeue = Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'thought_work_claims', 'UPDATE') AS r`)[0].r);
+      let graphOnly: { out: string }, mentionsOk: { out: string }, mentionsSkip: { out: string }, mentionsFail: { out: string };
+      await claims.unsafe(`GRANT INSERT, UPDATE, DELETE ON ${GRAPH_TABLES} TO ob1_pf_capture`);
+      try {
+        if (heldRequeue) await claims.unsafe("REVOKE UPDATE ON thought_work_claims FROM ob1_pf_capture");
+        graphOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        await claims.unsafe("GRANT UPDATE ON thought_work_claims TO ob1_pf_capture");
+        mentionsOk = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      } finally {
+        await claims.unsafe(`REVOKE INSERT, UPDATE, DELETE ON ${GRAPH_TABLES} FROM ob1_pf_capture`);
+        if (!heldRequeue) await claims.unsafe("REVOKE UPDATE ON thought_work_claims FROM ob1_pf_capture");
+      }
+      const ledgerAbsent = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+      await claims.unsafe("ALTER FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions_away_pf");
+      let added162 = false;
+      try {
+        if (ledgerAbsent) mentionsSkip = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        if (ledgerAbsent) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        added162 = (await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('162_thought_mentions.sql', 'test') ON CONFLICT DO NOTHING RETURNING name`)).length > 0;
+        mentionsFail = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+      } finally {
+        await claims.unsafe("ALTER FUNCTION record_thought_mentions_away_pf(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions");
+        if (ledgerAbsent) await claims.unsafe(`DROP TABLE schema_migrations`);
+        else if (added162) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '162_thought_mentions.sql' AND sha256 = 'test'`);
+      }
+      assert(/!  thought mentions\s+the server's role holds no ob1_entities INSERT, ob1_entities UPDATE, ob1_entities DELETE, thought_entities INSERT, thought_entities UPDATE, thought_entities DELETE, ob1_entity_edges INSERT, ob1_entity_edges UPDATE, ob1_entity_edges DELETE: record_thought_mentions fails on every call naming the table, and once granted, a withdrawal re-queues nothing \(no thought_work_claims UPDATE\)/.test(missingBoth.out)
+             && /Grant the extraction group and the worker group \(SMD-3339\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups extraction,worker/.test(missingBoth.out)
+             && /!  thought mentions\s+the server's role holds no thought_work_claims UPDATE: a withdrawn mention re-queues no extraction \(requeued 0\)/.test(graphOnly.out)
+             && /Grant the worker group \(SMD-3339\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups worker/.test(graphOnly.out)
+             && /✓  thought mentions\s+record_thought_mentions present; the server's role holds the entity graph's grants and the re-queue's/.test(mentionsOk.out)
+             && (!ledgerAbsent || /·  thought mentions\s+not checked — record_thought_mentions does not exist \(migration 162 not applied\)/.test(mentionsSkip!.out))
+             && /✗  thought mentions\s+migration 162's record_thought_mentions\(uuid, text, jsonb, jsonb\) missing though the ledger records 162; record_thought_mentions faults on every call/.test(mentionsFail.out)
+             && /The ledger records that migration but the schema installed is older .* re-apply the recorded migrations with the migrator/.test(mentionsFail.out),
+             `…and the thought mentions row names the entity graph's writes the role lacks and the re-queue's UPDATE, each with its group; the re-queue's alone once the graph is granted; ok with both; the function gone, a skip with no ledger and a failure while the ledger records 162, its remedy the migrator's re-run (${mentionsLine(missingBoth.out).slice(0, 200)} | ${mentionsLine(graphOnly.out).slice(0, 160)} | ${mentionsLine(mentionsOk.out)} | ${mentionsLine(mentionsFail.out).slice(0, 160)})`);
       // 153 and 155's subject-key repository (SMD-3887 PR 3b-1): ok with none set; the role unable to read it, a stored
       // value the refusal names, and a repository set without 155's link rule, each a warning; a repository set, ok.
       const repoLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+subject repository\s/.test(l))?.trim() ?? "(no subject repository row)";
