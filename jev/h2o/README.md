@@ -450,8 +450,9 @@ To try it by hand instead:
   (migration 151), and a whole-thought proposal is the exception
   (`db/README.md`, "Decide mode"). Whole-thought proposals are reviewed as
   the judge's are (`bun db/consolidate.ts --list`, then `--accept` or
-  `--reject`); the surfaces that list and decide a part are a later cut of
-  that ticket (its PR 3). Each row's lineage records the decider, the
+  `--reject`); the parts are listed (`bun db/consolidate.ts --parts`, the
+  `list_settled_parts` tool and `GET /v1/settled-parts`), and the surface
+  that decides one is a later cut of that ticket (its PR 3b). Each row's lineage records the decider, the
   writer, decide mode's prompt hash, and what each model said.
 - **Memory and co-load** (measured 2026-11-09 on the dogfood Mac, 64 GB:
   `evals/eval-jev-coload.ts --n 30` against the deployed :8022, beside
