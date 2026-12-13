@@ -110,10 +110,10 @@ try {
   console.log(`${perCount.size} thoughts with no item yet hold ${plan.length} action items to open; ${tooLong} past 1000 characters and ${capped} past ${perThought} on one thought left out`);
 
   // The opener: a name the registry has never seen is made an agent's (set_agent_kind, 046), so its items stand at
-  // agent trust. A key the registry knows is the operator's to classify (CLAUDE.md, Keys), never this script's
-  // (review pass 1). One it knows with no kind stops the run before anything is written, the dry run's included: an
-  // item's trust is stamped as it opens, and a run after the key is classified passes its thoughts over (review
-  // pass 2: they stood with no trust for good).
+  // agent trust. A key the registry knows is the operator's to classify (docs/work-claims.md, Keys), never this
+  // script's (review pass 1). One it knows with no kind stops the run before anything is written, the dry run's
+  // included: an item's trust is stamped as it opens, and a run after the key is classified passes its thoughts over
+  // (review pass 2: they stood with no trust for good).
   const [known] = await sql`SELECT kind FROM ob1_agents WHERE label = ${as}` as { kind: string | null }[];
   if (known && !known.kind) {
     console.error(`${as}: the registry knows this key with no kind, and an item's trust is stamped as it opens; classify it first (SELECT set_agent_kind('${as}', 'agent')) or name another key with --as`);

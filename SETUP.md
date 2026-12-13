@@ -442,6 +442,49 @@ custom connectors are URL-only, so Daemonic Brain keeps that form — but query
 strings reach access logs, browser history and shell history. A read-only key limits what
 a leak is worth. See [issue #216](https://github.com/NateBJones-Projects/OB1/issues/216).
 
+#### Giving someone else access
+
+Someone you share the brain with gets a key of their own, never a copy of
+yours:
+
+```bash
+cd server-portable
+bun keygen.ts --name household --scope read   # reads, changes nothing
+```
+
+Its line joins the others in `MCP_ACCESS_KEYS` in `deploy/.env` ("Configure"
+below), and the `up` of "Bring it up" runs again so the servers read it: a
+`restart` keeps the environment they started with. Their client connects to
+`/mcp` with their key. Unless they use this machine, that is through a TLS
+proxy or tunnel, as "Connect a client" says, since by default nothing outside
+your machine can reach the stack. A key of their own records their writes as
+theirs in the audit, and you can revoke it alone (`revoke_agent_key`, as
+"Configure" says) without touching your own clients.
+
+Classify it `agent` (`SELECT set_agent_kind('household', 'agent');`, as
+"Configure" says), never `operator`. The operator kind is yours. Its writes
+carry the highest trust, and it alone does the owner's acts, among them
+force-releasing a claim, setting the priority weights or the work-claim cap,
+resetting a capture stamp, and listing every key's logged searches.
+
+Pick the scope knowing it is the whole of what they get:
+- **`read`** reads everything the brain keeps but other keys' searches, and
+  changes none of it: every thought and to-do, the claims and priorities, the
+  records of every plugin named in `OB1_PLUGINS` (the meal plan, the calendar,
+  the contacts), and, with `OB1_QUERY_LOG` on, the searches it made itself.
+- **`capture`** adds thoughts, keeps its own to-dos and calls the plugins'
+  capture operations, and cannot search or read what the brain holds.
+- **`write`** does what your own write key does, update and delete included,
+  but at its own kind's trust and without the operator's powers.
+
+There is no narrower key: no scope for one plugin, one table or one person's
+thoughts. Every key that may read sees every row, the logged searches aside
+(SMD-5056), since a brain is one operator's (SMD-1716), and a plugin's
+operations take these same scopes. That
+is why meal-planning's household server, whose key could read the list and
+tick items off and do nothing else, was not ported (SMD-2920). Someone who
+should see only part of what you keep needs a brain of their own.
+
 ## Prerequisites
 
 - podman or docker, with compose
