@@ -33,7 +33,7 @@ import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets }
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { maskTokens, oneLine, scrubPaths, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubPaths, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
@@ -1083,7 +1083,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     workerReport,
     reviewFindings,
     sizeCapBytes,
-    hostPaths: [[dir, "<run>"], ...deps.hostPaths],
+    hostPaths: [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths],
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
   const summary: GateSummary = { pass: result.pass, failed: result.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: result.ciCheckFiles };

@@ -64,7 +64,7 @@ import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
 import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
-import { hostPathList, type HostPath } from "./text.ts";
+import { hostPathList, realOrNull, type HostPath } from "./text.ts";
 
 /** The commit identity a run's sessions use while the config names no GitHub App, or not its bot user's id: a placeholder, under which nothing could be published as the App's. */
 export const PLACEHOLDER_BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" } as const;
@@ -749,15 +749,6 @@ export type ExecCtx = {
 
 /** Temp directories every user's programs share: no path of this host's alone, and a line naming one is no leak. */
 const SHARED_TMP = new Set(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]);
-
-/** A path's real path, or null where it can't be read (one not made yet, or gone). */
-const realOrNull = (p: string): string | null => {
-  try {
-    return realpathSync(p);
-  } catch {
-    return null;
-  }
-};
 
 /**
  * This host's own paths, each with the placeholder the PR body shows for it (SMD-5199): the home, the runner's state

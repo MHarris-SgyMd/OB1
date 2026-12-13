@@ -14,6 +14,8 @@
  * facts.ts keeps jsonOf and NOT_JSON, for claims.ts beside it.
  */
 
+import { realpathSync } from "node:fs";
+
 /**
  * A claim token masked wherever it appears in a text: `wc_` and its hex, and the markdown-escaped `wc\_` a server's
  * error or a model's report can carry (parity with the session hook's scrubber). One rule for every place the runner
@@ -39,13 +41,23 @@ export type HostPath = [path: string, placeholder: string];
 /** The paths worth looking for, longest first, so a path under another (the run's directory under the home) is found as its own; one of a character or none (`/`, an unset one) is no path. */
 const longestFirst = (paths: HostPath[]): HostPath[] => paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length);
 
-/** Text with each path given replaced by its placeholder, longest first (SMD-4998's, moved here from suites.ts by SMD-5199). */
+/**
+ * A path where it ends as a path does (SMD-5199 review pass 1): not where a name goes on past it, so the home
+ * `/Users/x` is no match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old`. A `/` after it, a space, a quote, the
+ * text's end, or a `.` ending a sentence does end it.
+ */
+const pathPattern = (p: string): RegExp => new RegExp(`${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`, "g");
+
+/** Text with each path given replaced by its placeholder, longest first, where the path ends as a path (SMD-4998's, moved here from suites.ts by SMD-5199). */
 export function scrubPaths(text: string, paths: HostPath[]): string {
-  return longestFirst(paths).reduce((t, [p, w]) => t.split(p).join(w), text);
+  return longestFirst(paths).reduce((t, [p, w]) => t.replace(pathPattern(p), () => w), text);
 }
 
-/** Any run's temp directory (live-run.ts `shortTmp`, `/private/tmp/obr-<8 hex>`), as given or through `/tmp`'s link. */
-const RUN_TMP = /(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g;
+/**
+ * Any run's temp directory (live-run.ts `shortTmp`, `/private/tmp/obr-<8 hex>`), as given or through `/tmp`'s link,
+ * and not the end of a longer path (`/var/tmp/obr-…` is no run's).
+ */
+const RUN_TMP = /(?<![\w.-])(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g;
 
 /**
  * Text bound for the PR body with this host's paths replaced (SMD-5179, SMD-5199): each path given (scrubPaths), then
@@ -58,18 +70,30 @@ export function scrubHost(text: string, paths: HostPath[]): string {
 /**
  * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path
  * it can't replace. A path found is taken out before the shorter ones are looked for, so the run's directory is named
- * as `<run>`, not as the home it is under too.
+ * as `<run>`, not as the home it is under too; a line end stands in its place, so the text either side can't join
+ * into a path that wasn't there.
  */
 export function hostPathsIn(text: string, paths: HostPath[]): string[] {
   const found: string[] = [];
   let rest = text;
   for (const [p, w] of longestFirst(paths)) {
     if (!rest.includes(p)) continue;
+    const taken = rest.replace(pathPattern(p), "\n");
+    if (taken === rest) continue;
     if (!found.includes(w)) found.push(w);
-    rest = rest.split(p).join("");
+    rest = taken;
   }
   return found;
 }
+
+/** A path's real path, or null where it can't be read (one not made yet, or gone): `hostPathList`'s `real`. */
+export const realOrNull = (p: string): string | null => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+};
 
 /**
  * The host's paths each as given and as its real path (`real`, null where it can't be read), and each under

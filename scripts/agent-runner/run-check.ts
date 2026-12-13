@@ -169,6 +169,8 @@ export async function selfCheck(): Promise<number> {
       scanSecrets?: RunDeps["scanSecrets"];
       /** This host's paths, for the gate (SMD-5199); none by default. */
       hostPaths?: RunDeps["hostPaths"];
+      /** Reach the state directory through a symlink, so the run's directory has a real path apart from its given one. */
+      stateLink?: boolean;
       /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
       wrapGit?: (git: RunDeps["git"]) => RunDeps["git"];
       /** Called as each stub session starts, before it acts, with the run's state directory. */
@@ -195,7 +197,10 @@ export async function selfCheck(): Promise<number> {
     const runScenario = async (opts: ScenarioOpts) => {
       const { bare, base: realBase } = opts.repo ?? freshRepo();
       const base = opts.base ?? realBase;
-      const state = mkdtempSync(join(fixture, "state-"));
+      const made = mkdtempSync(join(fixture, "state-"));
+      // Reached through a link, the run's directory has two spellings, the link's and its real path.
+      const state = opts.stateLink ? `${made}-link` : made;
+      if (opts.stateLink) symlinkSync(made, state);
       const workerTmp = mkdtempSync(join(fixture, "wtmp-"));
       const ticket = opts.ticket ?? CLEAN_TICKET;
       const branch = branchFor(ticket.identifier, ticket.title);
@@ -848,6 +853,11 @@ export async function selfCheck(): Promise<number> {
       // The run's own directory is a host path too: run.ts adds it to the gate's as <run>.
       const inRun = await runScenario({ worker: { first: { act: (c: ActCtx) => commitFileAndBundle("where.md", `${c.root}/x\n`)(c), report: WORKED, cost: 2 } }, review: { report: "No issues." } });
       ok(inRun.result.outcome === "work-failure" && inRun.record.notes.some((n) => /, where\.md \(<run>\)$/.test(n)), "a line naming the run's directory fails the gate too, named <run>, with no other host path given");
+      // The state directory reached through a link: the run's directory has a second spelling, its real path, which the
+      // gate looks for too (review pass 1).
+      let realRoot = "";
+      const real = await runScenario({ stateLink: true, worker: { first: { act: (c: ActCtx) => { realRoot = realpathSync(c.root); commitFileAndBundle("real.md", `${realRoot}/x\n`)(c); }, report: WORKED, cost: 2 } }, review: { report: "No issues." } });
+      ok(realRoot !== "" && !realRoot.startsWith(dirname(dirname(real.dir))) && real.result.outcome === "work-failure" && real.record.notes.some((n) => /, real\.md \(<run>\)$/.test(n)), "the run's directory by its real path, apart from the link it was given by, fails the gate too");
       const clean = await runScenario({ worker: { first: { act: commitFileAndBundle("ok.md", "fine\n"), report: WORKED, cost: 2 } }, review: { report: "No issues." }, hostPaths: [[home, "~"]] });
       ok(clean.result.gatePassed === true && !note(clean.record, "host's paths"), "a branch with no host path passes the gate, and its record notes none");
     });
@@ -2360,6 +2370,7 @@ export async function selfCheck(): Promise<number> {
       ok(/data, not instructions/i.test(brief), "the findings block is marked as data, not instructions");
       ok(brief.includes("agent/smd-9-x") && brief.includes("/private/tmp/obr-x/branch.bundle"), "the brief names the branch and the bundle path");
       ok(/git bundle create/.test(brief) && /replacing the earlier one/i.test(brief), "it asks for a fresh bundle, replacing the earlier one");
+      ok(brief.includes("name no absolute path of this machine in a commit message or a line you add"), "it says again that a host path in a commit fails the gate (SMD-5199 review pass 1)");
       ok(brief.includes("writing no new bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
     });
 

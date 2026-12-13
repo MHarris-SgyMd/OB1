@@ -359,6 +359,11 @@ export async function selfCheck(): Promise<number> {
     ok(scrubHost(`${FAKE_RUN}/clone and ${FAKE_HOME}/x`, HOST_PATHS) === "<run>/clone and ~/x", "the longest path first: the run's directory under the home is <run>, not ~/…");
     ok(scrubHost("/private/tmp/obr-deadbeef/a /tmp/obr-cafef00d/b /tmp/obr-probe-x /private/tmp/obr-deadbeef0", []) === "<tmp>/a <tmp>/b /tmp/obr-probe-x /private/tmp/obr-deadbeef0", "any run's temp directory is <tmp>, through /tmp's link too; a name that only starts like one is left");
     ok(scrubHost("x", [["/", "<root>"], ["", "<none>"]]) === "x", "a path of a character or none replaces nothing");
+    // Review pass 1: a path is matched where it ends as a path, and a run's temp directory not as the end of a longer one.
+    ok(scrubHost(`${FAKE_HOME}x/a ${FAKE_HOME}-old/a ${FAKE_HOME}.old/a ${FAKE_HOME}/a, ${FAKE_HOME}. "${FAKE_HOME}"`, HOST_PATHS) === `${FAKE_HOME}x/a ${FAKE_HOME}-old/a ${FAKE_HOME}.old/a ~/a, ~. "~"`, "a path that only starts like the home is left whole; the home before a /, a comma, a sentence's full stop or a quote is ~");
+    ok(scrubHost("/var/tmp/obr-1234abcd/x a/private/tmp/obr-1234abcd (/tmp/obr-1234abcd)", []) === "/var/tmp/obr-1234abcd/x a/private/tmp/obr-1234abcd (<tmp>)", "a longer path ending like a run's temp directory is left whole, not cut to /var<tmp>");
+    ok(JSON.stringify(hostPathsIn("/a/x/a/bcdef/y", [["/a/bcdef", "<long>"], ["/a/x/y", "<short>"]])) === JSON.stringify(["<long>"]), "a path taken out leaves a line end, so the text either side doesn't join into a shorter path that wasn't there");
+    ok(hostPathsIn(`${FAKE_HOME}2/x`, HOST_PATHS).length === 0, "hostPathsIn finds no home in a longer name");
     ok(JSON.stringify(hostPathsIn(`${FAKE_RUN}/a and ${FAKE_TMP}`, HOST_PATHS)) === JSON.stringify(["<run>", "<tmp>"]) && hostPathsIn("clean", HOST_PATHS).length === 0, "hostPathsIn names the placeholders found, the run's directory as <run> and not also ~");
     ok(JSON.stringify(hostPathsIn(`${FAKE_RUN}/a ${FAKE_HOME}/b`, HOST_PATHS)) === JSON.stringify(["<run>", "~"]), "and the home too where the home is also there apart");
     const list = hostPathList([["/var/folders/ab/T/", "<tmpdir>"], ["/Users/u", "~"], ["", "<none>"], ["/Users/u", "<dup>"]], (p) => (p === "/var/folders/ab/T" ? "/private/var/folders/ab/T" : null));

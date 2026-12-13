@@ -484,6 +484,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("blob")), "each commit's changes read", "content couldn't be read"), "a blob whose content can't be read is a failed read");
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("commit")), MESSAGE_CHECK, "couldn't be read"), "a commit object that can't be read is a failed check");
       await ok(() => readFails(failing((a) => a.includes("show")), "no secret in the commits, messages or report", "couldn't be read"), "a commit's changes the secret scan can't read fail it");
+      await ok(() => gate(input({ deps: failing((a) => a.includes("show")) })).checks.find((c) => c.name === HOST_PATH_CHECK)?.pass === true, "and the host-path check, whose detail names only paths found, doesn't call an unread commit a host path (SMD-5199 review pass 1)");
       await ok(() => readFails(failing((a) => a.includes("ls-tree")), "each commit's changes read", "the names in"), "a tree whose names can't be listed (for the case check) is a failed read");
       await ok(() => { const r = checkDiff(input(), [{ hash: base, parents: 2, an: "", ae: "", cn: "", ce: "", sign: "N" }]); return r.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("2 parents") === true; }, "a commit of two parents (which diff-tree prints nothing for) is a failed read, not a clean one");
       await ok(() => checkDiff(input(), []).checks.find((c) => c.name === "each commit's changes read")?.pass === false, "no commits to read is a failed read");
@@ -631,6 +632,7 @@ export async function selfCheck(): Promise<number> {
           for (const [f, t] of Object.entries(c.files)) {
             if (t === null) git(["rm", "-q", f], w);
             else {
+              mkdirSync(join(w, f, ".."), { recursive: true });
               writeFileSync(join(w, f), t);
               git(["add", f], w);
             }
@@ -653,8 +655,12 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-addremovepath" })); return !r.pass && /, p\.txt \(~\)$/.test(named(r)); }, "a path added in one commit and removed in the next still fails: the push carries every commit");
 
       // Only this host's paths: a fixture naming some other run's temp directory, or a home like it, is no leak of this one.
-      branchOf("agent/smd-9-otherpath", [{ files: { "fixture.ts": "const tmp = \"/private/tmp/obr-deadbeef\";\nconst home = \"/Users/someone-else\";\n" }, msg: "[core] a fixture (SMD-9)" }]);
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-otherpath" })); return r.pass && hostCheck(r)?.pass === true; }, "a path that is not this host's own passes");
+      branchOf("agent/smd-9-otherpath", [{ files: { "fixture.ts": `const tmp = "/private/tmp/obr-deadbeef";\nconst home = "/Users/someone-else";\nconst near = "${FAKE_HOME}x/a";\n` }, msg: "[core] a fixture (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-otherpath" })); return r.pass && hostCheck(r)?.pass === true; }, "a path that is not this host's own passes, one that only starts like the home among them");
+
+      // A file whose name holds the path: the detail shows the name with the path replaced (review pass 1).
+      branchOf("agent/smd-9-namedpath", [{ files: { "x/private/tmp/obr-0123abcd/out.txt": "out\n" }, msg: "[core] a file (SMD-9)" }]);
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-namedpath" }))); return /, x<tmp>\/out\.txt \(<tmp>\)$/.test(d) && !d.includes("obr-0123abcd"); }, "a file whose name holds the path is named with the path replaced, so the detail holds no path");
 
       // Many places: the first HOST_PATH_PLACES named, the rest counted.
       const files: Record<string, string> = {};
