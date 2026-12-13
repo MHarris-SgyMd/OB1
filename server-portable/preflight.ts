@@ -536,7 +536,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -3899,6 +3899,61 @@ if (configFailed) {
             add("subject repository", "ok", typeof setting?.repo === "string"
               ? `${setting.repo}: a bare pr: or version: key is scoped to it, and a pr: key whose GitHub link names another repository to that one`
               : "none set: pr: and version: keys stay unscoped; the server's role reads the setting");
+          }
+        }
+
+        /**
+         * Migration 162's statement of a thought's mentions (SMD-3339 PR 2): record_thought_mentions under 162's
+         * signature, which the record_thought_mentions operation calls, and what only this row can say of the grants
+         * it runs with. It is SECURITY INVOKER: the server's role writes the entity graph as the extraction group does
+         * (its three tables from ROLE_GRANTS; without them every call faults, review pass 2), and reads
+         * priority_assertions to spare an entity an open priority statement rests on when a call prunes it (141's rule;
+         * without it the entity is deleted and the statement left open, review pass 4). The capture path's grants it
+         * also writes with (the thoughts row lock, thought_audit, derivations) are the write privileges row's.
+         * The withdrawal's re-queue moves a claim only while entity_extraction_key is set, and then 016's trigger
+         * already makes the claims' grants the capture path's (the write privileges row again). This row checks the
+         * one trap left: with the claims' UPDATE and ob1_config's SELECT held, 162's guard runs the re-queue, and
+         * without SELECT on the claim columns its WHERE reads, every withdrawal faults, whatever the key (SMD-5196;
+         * read per column, as Postgres checks it, review pass 4). Before 162 a skip; the function missing where the
+         * ledger records 162, a failure, and where the role cannot read the ledger, a warning.
+         */
+        {
+          const GRAPH = new Set(["ob1_entities", "thought_entities", "ob1_entity_edges"]);
+          const GRAPH_GRANTS = ROLE_GRANTS.extraction.flatMap((g) => (g.table && GRAPH.has(g.table) ? g.privileges.map((p) => [g.table as string, p] as const) : []));
+          // CASE, not OR, as the items row's: the text form raises for a table not there.
+          const held = (t: string, p: string, absent: "true" | "false") => `CASE WHEN to_regclass('public.${t}') IS NULL THEN ${absent} ELSE has_table_privilege('public.${t}', '${p}') END`;
+          const mRows = await sql.unsafe(`
+            SELECT to_regprocedure('public.record_thought_mentions(uuid, text, jsonb, jsonb)') IS NOT NULL AS has_fn,
+                   ARRAY(SELECT g.t || ' ' || g.p FROM (VALUES ${GRAPH_GRANTS.map(([t, p]) => `('${t}', '${p}')`).join(", ")}) g(t, p)
+                          WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.t, g.p) END) AS ungranted,
+                   ${held("priority_assertions", "SELECT", "true")} AS reads_priority,
+                   ${held("thought_work_claims", "UPDATE", "false")} AND ${held("ob1_config", "SELECT", "false")} AS requeue_runs,
+                   CASE WHEN to_regclass('public.thought_work_claims') IS NULL THEN true
+                        ELSE has_column_privilege('public.thought_work_claims', 'thought_id', 'SELECT') AND has_column_privilege('public.thought_work_claims', 'status', 'SELECT')
+                             AND has_column_privilege('public.thought_work_claims', 'work_type', 'SELECT') END AS reads_claims`)
+            .then((r) => r as { has_fn: boolean; ungranted: string[]; reads_priority: boolean; requeue_runs: boolean; reads_claims: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const tm = Array.isArray(mRows) ? mRows[0] : null;
+          const APPLY_162 = "Apply db/migrations/162_thought_mentions.sql.";
+          const EXTRACTION_FIX = "Grant the extraction group (SMD-3339): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups extraction (db/README.md, Grants for a capturing role).";
+          if (!tm) {
+            add("thought mentions", "warn", `could not verify: ${(mRows as Error).message}`, "The check reads record_thought_mentions and the grants it runs with in public; the message says why it failed.");
+          } else if (!tm.has_fn && ledger.has("162")) {
+            add("thought mentions", "fail", "migration 162's record_thought_mentions(uuid, text, jsonb, jsonb) missing though the ledger records 162; record_thought_mentions faults on every call",
+                ledgerRemedy("162", APPLY_162));
+          } else if (!tm.has_fn && ledgerPresent && !ledgerRead) {
+            add("thought mentions", "warn", `record_thought_mentions(uuid, text, jsonb, jsonb) missing, and ${whyUnread}, so whether migration 162 is recorded is unknown; record_thought_mentions faults until it is there`,
+                ledgerRemedy("162", APPLY_162));
+          } else if (!tm.has_fn) {
+            add("thought mentions", "skip", "not checked — record_thought_mentions does not exist (migration 162 not applied); the operation faults until it is");
+          } else if (tm.ungranted.length) {
+            add("thought mentions", "warn", `the server's role holds no ${tm.ungranted.join(", ")}: record_thought_mentions fails on every call naming the table`, EXTRACTION_FIX);
+          } else if (tm.requeue_runs && !tm.reads_claims) {
+            add("thought mentions", "warn", "the server's role holds UPDATE on thought_work_claims and SELECT on ob1_config but no SELECT on the claim columns a re-queue reads: 162's guard runs the re-queue, whose WHERE raises, so every call that withdraws a mention faults naming thought_work_claims (SMD-5196)",
+                "Grant SELECT on thought_work_claims beside its UPDATE: GRANT SELECT ON thought_work_claims TO <role>; (SMD-5196 is to make 162's guard ask for it).");
+          } else if (!tm.reads_priority) {
+            add("thought mentions", "warn", "the server's role cannot SELECT priority_assertions: a call that prunes an entity deletes one an open priority statement rests on, the statement left open on its id (141 spares such an entity only where it can read them)", EXTRACTION_FIX);
+          } else {
+            add("thought mentions", "ok", "record_thought_mentions present; the server's role writes the entity graph and reads the priority statements a prune spares (the capture path's grants are the write privileges row's)");
           }
         }
 
