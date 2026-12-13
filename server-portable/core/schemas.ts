@@ -383,7 +383,7 @@ export const SPECS = {
   thought_changes: {
     title: "What Changed",
     description:
-      "List what changed in the brain — every capture, edit and deletion, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. " +
+      "List what changed in the brain — every capture, edit and deletion, and each statement of a thought's entity mentions, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. " +
       "Start from `since`: an ISO-8601 time with Z or an offset (2026-09-22T08:00:00Z), a date (read as UTC midnight), or the cursor a previous call ended with (its last line) to continue where you left off with no repeats; leave it out for the most recent changes. " +
       "`others_only` leaves out this key's own writes — what everyone else did while you were away.",
     annotations: {
@@ -393,7 +393,7 @@ export const SPECS = {
       since: z.string().optional().describe("An ISO-8601 time with its zone (changes at or after it; a clock with no Z or offset is refused), a date (UTC midnight), or the cursor the previous page ended with (changes after that row). Omit for the most recent changes."),
       others_only: z.boolean().optional().default(false).describe("Leave out this key's own writes"),
       agent: z.string().optional().describe("Only this writer's changes, by access-key name"),
-      actions: z.array(z.enum(["capture", "update", "delete"])).optional().describe("Only these kinds of change"),
+      actions: z.array(z.enum(["capture", "update", "delete", "mentions"])).optional().describe("Only these kinds of change: mentions is a caller stating a thought's entity mentions"),
       limit: z.number().int().min(1).max(200).optional().default(50).describe("Changes per page, 1–200 (default 50); the reply's last line says whether more follow"),
     },
   },
@@ -720,6 +720,22 @@ export const SPECS = {
       limit: z.number().int().min(1).max(1000).optional().default(100).describe("At most this many, by ticket, piece and claim time. Default 100"),
       // 2048, not the other cursors' 512: this one carries its selection (ticket, holder) and position (issue, piece_key), each up to 200 chars, so a max-length cursor reaches ~1200 (SMD-3606 PR 2).
       after: z.string().max(2048).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same `ticket`, `holder` and `include_ended`; omit for the first page"),
+    },
+  },
+  claimed_neighbours: {
+    title: "Claimed Neighbours",
+    description:
+      "The tickets near one ticket that hold an unreleased work claim (SMD-5137), as the agenda's `claimedNeighbours` note says them for its rows: " +
+      "one Linear link away (parent or child, blocks, relates, duplicate), or two through a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates or blocks links at each hop. " +
+      "Use it before claiming or starting a ticket: a live claim next door is code another session may be changing, and a lapsed one, never released, may be work paused elsewhere. " +
+      "Answers `ticket` (read as claim_work reads one: case, surrounding white space and invisible marks don't matter; a value that is no ticket key is refused REFUSED_CLAIM_INPUT, never answered with none) and `neighbours`, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first), " +
+      "each with its `key`, `relation` (how it stands to the ticket, or at two links to `via`), `via` (`{key, relation}`, the settled ticket between and how it stands to the ticket; null at one link) " +
+      "and `claims`, a lapsed one first (`holder`, `piece`, `label`, `state` live or lapsed, `expiresAt`, `waiting`); none is an empty list. " +
+      "`waitingRead` false means the claims' `waiting` state could not be read, `waitingUnread` saying why (`before_158`, `ungranted`), as list_claims says it. " +
+      "Refused CLAIMS_UNREADABLE where this server's database role may not read claims. The read runs under a 2-second ceiling, as the agenda's does; past it the call fails rather than answer none. Never a token.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      ticket: z.string().min(1).max(200).describe("The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, surrounding white space and invisible marks don't matter; anything that is no ticket key is refused"),
     },
   },
   claim_work: {
