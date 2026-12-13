@@ -163,10 +163,10 @@ import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { heartbeatKeyCarried } from "../server-portable/brain-info.ts";
 import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { AbortedInHand, admitted, callWaitsFor, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, inHandCalls, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
-import { blankProblem, commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
+import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
+import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
+import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
 import { parseRetagKey, RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_DUE_SQL, RETAG_TAGS_ROW_SQL, retagKey } from "./config.mjs";
 
 /** Every argument accounted for (db/cli.ts): an unknown flag, or one given twice, is refused before anything is read (SMD-2015). */
@@ -300,67 +300,33 @@ export async function run(opts: RetagOptions): Promise<number> {
   return asPass("retag", () => runPass(opts));
 }
 
+/** run's body, inside its pass's label: the start every claim pass makes (claim-loop.ts's passRun), then the pass. */
 async function runPass(opts: RetagOptions): Promise<number> {
-  const { err } = opts.writer ?? consoleWriter;
-  /** A refusal of the run's input: said, reported to `onStart` as usage (SMD-2752), 2. */
-  const usage = (line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: "usage" });
-    return 2;
-  };
-  const blank = blankProblem(FLAGS, { job: opts.job });
-  if (blank !== null) {
-    return usage(`${blank}\n${flagList(FLAGS, HINTS)}`);
-  }
-  const noUrl = opts.url == null || opts.url.trim() === "";
-  const urlProblem = noUrl ? (opts.sql == null ? NO_DATABASE_URL : null) : databaseUrlProblem(opts.url as string);
-  if (urlProblem !== null) {
-    return usage(urlProblem);
-  }
-  const settled = numbers(opts);
-  if (typeof settled === "string") {
-    return usage(settled);
-  }
-  if (opts.job != null && parseRetagKey(opts.job) === null) {
-    return usage(`retag.ts: --job names a re-tag pool, retag:<metadata model>@p<prompt version>; this one is of another shape (nothing of it is printed).\n${flagList(FLAGS, HINTS)}`);
-  }
-  if (opts.sql != null) {
-    const handle = opts.sql as { release?: unknown; savepoint?: unknown };
-    if (typeof handle.release === "function" || typeof handle.savepoint === "function") {
-      return usage("retag.ts needs a pool, not a reserved connection or a transaction's handle. Pass the client itself, or a URL.");
-    }
-    const max = Number((opts.sql as { options?: { max?: number } }).options?.max ?? 10);
-    if (max < settled.workers + 1) {
-      return usage(`retag.ts needs a client of at least ${settled.workers + 1} connections for ${settled.workers} worker(s): one each and a spare the heartbeat beats through (db/lease.ts).`);
-    }
-    if (noUrl && (opts.env ?? process.env).OB1_WORKER_KEY && !opts.status && !opts.dryRun) {
-      return usage("retag.ts resolves OB1_WORKER_KEY on a connection of its own (db/worker-bootstrap.ts): pass url beside sql, or run without the key.");
-    }
-  }
-  if (opts.check && (!settled.follow || opts.status || opts.dryRun)) return usage("retag.ts: check is a follower run's start — pass follow beside it, and no --status or --dry-run.");
-  if (opts.session != null && opts.sql != null) return usage("retag.ts: session settings reach the run's own client only: pass url without sql beside them.");
-  if (opts.signal?.aborted && !opts.status && !opts.dryRun) {
-    err(STOPPED_EARLY);
-    return 130;
-  }
-  const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, ...(opts.session ? { session: opts.session } : {}) });
-  const detach = new AbortController();
-  // The start's refusal ends a follower's own row with its kind, as the other followers' run() does (SMD-3214); never a
-  // caller's stamper's, and never a row under a key no reader takes — the refusal of a model name outside the
-  // alphabet, or a --job outside it — which would only leave a row nothing reads (SMD-2298 PR 4b-2, review pass 4).
-  let refusedAt: StartRefusal | null = null;
-  const heard: RetagOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
-  try {
-    const code = await retagWith(sql, heard, settled, detach.signal);
-    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
+  return passRun(opts, {
+    script: "retag.ts",
+    worker: "retag",
+    flags: FLAGS,
+    hints: HINTS,
+    blank: { job: opts.job },
+    numbers: () => numbers(opts),
+    // --job's shape, then check's rule: check is a follower run's start.
+    refusal: (settled) => {
+      if (opts.job != null && parseRetagKey(opts.job) === null) return `retag.ts: --job names a re-tag pool, retag:<metadata model>@p<prompt version>; this one is of another shape (nothing of it is printed).\n${flagList(FLAGS, HINTS)}`;
+      if (opts.check && (!settled.follow || opts.status || opts.dryRun)) return "retag.ts: check is a follower run's start — pass follow beside it, and no --status or --dry-run.";
+      return null;
+    },
+    writes: () => !opts.status && !opts.dryRun,
+    workerKey: true,
+    stopped: () => STOPPED_EARLY,
+    // null where no reader takes the job's key, as after the refusal of a
+    // model name outside the alphabet, or of a --job outside it: a row ended
+    // under that key would be one nothing reads (SMD-2298 PR 4b-2, review pass 4).
+    refusedJob: () => {
       const job = opts.job ?? retagKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv).metadataModel, METADATA_PROMPT_VERSION);
-      if (heartbeatKeyCarried(stampKey("retag", job))) await endOnRefusal({ sql, worker: "retag", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("retag", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
-    }
-    return code;
-  } finally {
-    detach.abort();
-    if (opts.sql == null) await sql.close().catch(() => {});
-  }
+      return heartbeatKeyCarried(stampKey("retag", job)) ? job : null;
+    },
+    body: (sql, heard, settled, _out, _err, signal) => retagWith(sql, heard, settled, signal),
+  });
 }
 
 /** A row the pass works on: the thought as claimed, and whether it is still in the backlog. */
@@ -548,12 +514,6 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     out(`  backlog: ${total} thought(s) — ${b.missing} tagged with no tags row (before 061), ${b.marked} with the row marked stale, ${b.stale} with the row at other text, ${b.recipe} with the row under another model or prompt version, ${b.fallback} whose capture fell back; ` +
       `${b.unpooled} not yet in the pool, ${b.due} re-tagged before and due again${asKey ? ` — as a run recording ${asKey} finds it` : ""}`);
   };
-  async function printFailures(limit = 10): Promise<void> {
-    const rows = (await sql`
-      SELECT thought_id, attempt_count, last_error FROM thought_work_claims
-       WHERE work_type = ${JOB} AND status = 'failed' ORDER BY finished_at DESC LIMIT ${limit}`) as { thought_id: string; attempt_count: number; last_error: string | null }[];
-    for (const r of rows) err(`    ${r.thought_id}  attempt ${r.attempt_count}  ${r.last_error ?? "(no error recorded)"}`);
-  }
 
   const [rec] = (await sql`SELECT value AS key FROM ob1_config WHERE key = ${RETAG_CONFIG_KEY}`) as { key: string }[];
   const recordedKey: string | undefined = rec?.key;
@@ -589,7 +549,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
     if (c.failed > 0) {
       err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}) — --retry-failed returns them to the pool:`);
-      await printFailures();
+      await printFailures(sql, JOB, err);
     }
     if (DRY_RUN) {
       const todo = c.pending + b.unpooled + b.due + (opts.retryFailed ? c.failed : 0);
@@ -1206,7 +1166,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   if (SUMMARY) printCounts(after, "after");
   if (after.failed > 0 && SUMMARY) {
     err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-    await printFailures();
+    await printFailures(sql, JOB, err);
   }
   if (after.claimed > 0 && !stopping) {
     tellErr(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${TTL} s of the holder's last heartbeat.`);
@@ -1217,7 +1177,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   if (configError) {
     if (!SUMMARY && after.failed > before0.failed) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}):`);
-      await printFailures();
+      await printFailures(sql, JOB, err);
     }
     err(`\n  The provider refused the request itself: ${configError.slice(0, 400)}\n` +
       "  Check the chat endpoint (OB1_CHAT_BASE_URL and OB1_CHAT_API_KEY, or OB1_LLM_BASE_URL and OB1_LLM_API_KEY when those are unset) and OB1_METADATA_MODEL against the provider. " +
