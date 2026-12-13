@@ -68,9 +68,9 @@ async function until(cond: () => boolean, ms = 2000): Promise<boolean> {
   return true;
 }
 
-/** The broker's liveness clock in the rows that wait on it, not the registry's 8 s at least ([10]'s second case waits on
- *  the registry's own, beside a 12 s wait it has anyway): a silent socket is passed over at half of IDLE_MS and ended
- *  at it, and a probed one ended at PROBE (SMD-4715). */
+/** The broker's liveness clock in the rows that wait on it, not the registry's 8 s at least ([10]'s second case waits
+ *  on the registry's own, beside a 12 s wait it has anyway): a silent socket is passed over at half of IDLE_MS and
+ *  ended at it, and a probed one ended at PROBE (SMD-4715). */
 const IDLE_MS = 4000, PROBE = 500;
 
 async function withBroker(reg: Registry, fn: (b: Broker, lines: string[]) => Promise<void>, keepMs = 0, twinLapseMs?: number, clocks: { idleMs?: number; probeMs?: number } = {}): Promise<void> {
@@ -513,8 +513,8 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 8 }), async (b) => {
   raw.send({ op: "ask", id: "q", base: BASE, model: "qwen3:8b", cls: "background" });
   const queued = await until(() => pool(b).waiting.third === 1, 2000);
   await sleep(12_000);
-  // Ended within about a second of idle_s; the up to 4 s more is for a loaded host, and still fails an end at 32 s
-  // (idle_s read four times over).
+  // Ended within about a second of idle_s; the wait of up to 4 s more is for a loaded host, and still fails an end
+  // at 32 s (idle_s read four times over).
   const ended = await until(() => raw.closed() && !pool(b).waiting.third, 4000);
   ok(queued && ended, "a socket with an ask queued, answering no pings, is ended on the registry's idle_s of 8 by 16 s, its ask withdrawn", { queued, closed: raw.closed(), pool: pool(b) });
   raw.destroy();
