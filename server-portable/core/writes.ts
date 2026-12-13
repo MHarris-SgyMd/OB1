@@ -86,14 +86,17 @@ function valueProblem(v: unknown, depth: number): MetadataProblem | null {
 
 /**
  * update_thought's `metadata_patch` as jsonb will take it (SMD-2534): the refusal for a string or an object's key, at
- * any depth, that it cannot hold (a NUL, a lone surrogate) — `key` the top-level key whose value holds it, absent when
- * the top-level key is itself the one — or null. The patch's keys and values are otherwise the caller's, as before;
- * the cast raised these as a fault. Walked without recursion, since the patch's depth is the caller's too.
+ * any depth, that it cannot hold (a NUL, a lone surrogate) — `key` the top-level key whose value holds it, or null. A
+ * patch's keys are held to no shape, so a key is named only when it has the shape a metadata key is named by
+ * (META_KEY_RE: 2–40 lower-case letters, digits and underscores); any other, the bad text itself among them, is the
+ * caller's raw input, which a refusal's facts leave out (refusal.ts's FACTS, as for `bad_key`). The patch's keys and
+ * values are otherwise the caller's, as before; the cast raised these as a fault. Walked without recursion, since the
+ * patch's depth is the caller's too.
  */
 function patchTextProblem(patch: Record<string, unknown>): Refusal | null {
-  const at = (key?: string): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "bad_text", ...(key !== undefined ? { key } : {}) });
+  const at = (key: string): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "bad_text", ...(META_KEY_RE.test(key) ? { key } : {}) });
   for (const [key, value] of Object.entries(patch)) {
-    if (!storable(key)) return at();
+    if (!storable(key)) return at(key);
     const stack: unknown[] = [value];
     while (stack.length) {
       const v = stack.pop();

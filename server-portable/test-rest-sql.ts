@@ -910,9 +910,11 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
   const NUL = String.fromCharCode(0);
   const cases: [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown][] = [
     // SMD-2534: text jsonb cannot hold in an edit's metadata_patch, deep in a value or as a key, refused as capture's
-    // metadata is, naming the top-level key — none where that key is itself the text — where it was jsonb's 500.
+    // metadata is, naming the top-level key when it has a metadata key's shape — none where that key is itself the text,
+    // or is any other raw input — where it was jsonb's 500.
     ["update_thought", { id: ids[2], metadata_patch: { note: { deep: [`a${NUL}b`] } } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { note: { deep: [`a${NUL}b`] } } }],
     ["update_thought", { id: ids[2], metadata_patch: { [`k${NUL}`]: 1 } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { [`k${NUL}`]: 1 } }],
+    ["update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } }],
     ["fetch", { id: missing }, "GET", `/v1/thoughts/${missing}`, undefined],
     ["thought_changes", { since: "not-a-time" }, "GET", "/v1/changes?since=not-a-time", undefined],
     ["list_thought_ids", { after: "not-a-uuid" }, "GET", "/v1/thought-ids?after=not-a-uuid", undefined],
@@ -1019,6 +1021,12 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
     assert(r.status === 400 && r.body.code === "REFUSED_INPUT" && issues.some((i) => i.path === field) && m.isError && !/FAILED|invalid input syntax|invalid byte sequence|timestamp|0x00/.test(said) && !said.includes("not-a-time-smd2534") && !said.includes(NUL),
       `${tool}, ${why}: REST's 400 REFUSED_INPUT naming ${field}, MCP's refusal, neither the store's words nor the text back (${r.status} ${String(r.body.code)} ${JSON.stringify(issues).slice(0, 120)} | ${m.text.slice(0, 80)})`);
   }
+  // A patch key without a metadata key's shape is the caller's raw input: named in neither door's facts nor said back.
+  const unshapedR = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  const unshapedM = await mcp("update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  assert(unshapedR.status === 400 && unshapedR.body.code === "REFUSED_METADATA_SHAPE" && unshapedR.body.problem === "bad_text" && !("key" in unshapedR.body) && !("key" in unshapedM.sc)
+      && !(JSON.stringify(unshapedR.body) + unshapedM.text).includes("Not A Key"),
+    `a NUL under a patch key of no metadata key's shape: 400 bad_text, the key in neither door's facts nor text (${JSON.stringify(unshapedR.body)} | ${unshapedM.text.slice(0, 80)})`);
   const [written] = await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE 'smd2534 never written%'`;
   assert(written.n === 0, `…and nothing was written (${written.n})`);
   // A time with its zone past what the cast reads (+16:00) is read by its instant, never the cast's 500: here a stale one.
