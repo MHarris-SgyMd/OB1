@@ -510,13 +510,17 @@ await withBroker(registry({ slots: 1, reserve: 0, idle: 8 }), async (b) => {
   // Beside it, a socket that stops answering (a raw client, no pongs) with an ask queued. No test idleMs here: it is
   // ended on the registry's own idle_s, by the broker's liveness check or Bun's idle timeout, both set from it.
   const raw = await rawBrain(b, KEYS.third);
+  const sent = performance.now();
   raw.send({ op: "ask", id: "q", base: BASE, model: "qwen3:8b", cls: "background" });
   const queued = await until(() => pool(b).waiting.third === 1, 2000);
-  await sleep(12_000);
+  // Not ended before half its idle_s, 4 s from its last frame: a clock read at a quarter of idle_s ends it at 2 s.
+  await sleep(sent + 4000 - performance.now());
+  const early = raw.closed();
+  await sleep(sent + 12_000 - performance.now());
   // Ended within about a second of idle_s; the wait of up to 4 s more is for a loaded host, and still fails an end
   // at 32 s (idle_s read four times over).
   const ended = await until(() => raw.closed() && !pool(b).waiting.third, 4000);
-  ok(queued && ended, "a socket with an ask queued, answering no pings, is ended on the registry's idle_s of 8 by 16 s, its ask withdrawn", { queued, closed: raw.closed(), pool: pool(b) });
+  ok(queued && !early && ended, "a socket with an ask queued, answering no pings, is ended on the registry's idle_s of 8, not before 4 s and by 16 s, its ask withdrawn", { queued, early, closed: raw.closed(), pool: pool(b) });
   raw.destroy();
   ok(pool(b).background === 1, "a socket silent 12 s past an idle_s of 8, answering pings, keeps its grant");
   done(s, "long");
