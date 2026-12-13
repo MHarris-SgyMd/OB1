@@ -33379,22 +33379,33 @@ if (want("38p")) await (async () => {
       let manUntil: number | null = null, manMarkS = -1, manMarkLate: boolean | null = null;
       const sinceOf = (row: unknown) => { const s = (row as { reembedWait?: { since: string } } | null)?.reembedWait?.since; return s === undefined ? null : Date.parse(s); };
       const RESUMED = /^ {2}resumed: no live write/;
+      const PAUSED = /^ {2}paused: a live write/;
+      /** How many pauses the live writes made: one, unless a gap between them outlasted the 1 s capture (review pass 2). */
+      let manPauses = 0;
       const manStop = follow({ reembedThoughtProbeMs: 500, reembedThoughtWaitMs: 6000, reembedThoughtBackoffMs: 30_000 });
       try {
         manLeft = await pollUntil(async () => lines.some((l) => LEFT.test(l)), 30_000);
         await pollUntil(async () => (manSince0 = sinceOf(await beat())) !== null, 30_000);
-        for (let i = 0; i < 8; i++) {
+        // Live writes for about 8 s, 500 ms apart: under the scaffold's 1 s capture, so a slow write does not end the
+        // pause between two of them (review pass 2: 1 s apart, a loaded write could, and the row read the first, short
+        // pause as the whole). Should one still, every pause is counted below.
+        const fromLine = lines.length;
+        for (let i = 0; i < 16; i++) {
           await liveWrite(sql, `mandrake pause ${i}`);
-          await Bun.sleep(1000);
+          await Bun.sleep(500);
         }
         // At the resume the left wait's start on the row moves past the pause, by the pause's length: the wait counts on
-        // re-embed's clock, which the pause holds. The row is stamped after the resume's line, and a stamp mid-pause (any
-        // pass's wait stamps it) carries a start part-moved, so the read waits up to 30 s for a start moved at least the
-        // pause less the check's 1.5 s, which only the resume's stamp carries; a start that never moves reads as it is.
-        // Not "two reads alike": each stamp takes the database's clock afresh, so two stamps of one start can differ by
-        // that read's jitter (review pass 1).
-        if (await pollUntil(async () => lines.some((l) => RESUMED.test(l)), 30_000)) {
-          manPausedS = Number(/\(paused (\d+) s/.exec(lines.find((l) => RESUMED.test(l)) ?? "")?.[1] ?? -1);
+        // re-embed's clock, which the pause holds. The pauses are read once each has its resume, their seconds summed.
+        // The row is stamped after the resume's line, and a stamp mid-pause (any pass's wait stamps it) carries a start
+        // part-moved, so the read waits up to 30 s for a start moved at least the pauses less the check's 1.5 s: a
+        // stamp mid-pause reaches that only in its last 1.5 s, where it passes the check too. A start that never moves
+        // reads as it is. Not "two reads alike": each stamp takes the database's clock afresh, so two stamps of one
+        // start can differ by that read's jitter (review pass 1).
+        const after = () => lines.slice(fromLine);
+        if (await pollUntil(async () => { const r = after().filter((l) => RESUMED.test(l)).length; return r > 0 && r === after().filter((l) => PAUSED.test(l)).length; }, 30_000)) {
+          const resumes = after().filter((l) => RESUMED.test(l));
+          manPauses = resumes.length;
+          manPausedS = resumes.reduce((n, l) => n + Number(/\(paused (\d+) s/.exec(l)?.[1] ?? NaN), 0);
           // The last start read is kept: the wait ends at its limit, its mark then gone from the row.
           await pollUntil(async () => {
             const s = sinceOf(await beat());
@@ -33423,25 +33434,27 @@ if (want("38p")) await (async () => {
             manTryLines = periodOf(at + 1);
           }
         }
-        // A mark never read in 30 s, read once more now, a period later: late, or never written (SMD-4473).
+        // A mark never read in 30 s, looked for once more now, after the next period: whether one is on the row by then
+        // (SMD-4473). Not "late or never": that period's own back-off stamps a mark too (review pass 2).
         if (manUntil === null) manMarkLate = ((await beat()) as { reembedBackoff?: unknown } | null)?.reembedBackoff !== undefined;
       } finally {
         sw.embedCrashOn = null;
         sw.embedCrashLeft = null;
         manCode = await manStop();
       }
-      // The start moved by the pause its line says (rounded to the second), a pause of the live writes' 8 s or more; the
+      // The start moved by the pauses their lines say (each rounded to the second, so half a second more allowed for each
+      // pause past the first), the live writes' 8 s or more; the
       // back-off's until 36 s after the moved start (the 6 s bound, then the 30 s window, both on the scheduler's clock),
       // plus the loop's own lag. Begun on re-embed's clock, which the pause held back, the until is a pause nearer (review
       // pass 4's mutant), so the bound sits half a pause short of 36 s; a start that never moved, a whole pause short.
       const manMoved = manSince0 !== null && manSince1 !== null ? (manSince1 - manSince0) / 1000 : -1;
       const manUntilFromStart = manUntil !== null && manSince1 !== null ? (manUntil - manSince1) / 1000 : -1;
-      const manMark = manUntil !== null ? `read ${manMarkS.toFixed(1)} s after the limit's line` : `not read in 30 s after the limit's line, ${manMarkLate ? "but there a period later: late" : "nor a period later: never written"}`;
-      assert(manLeft && manPaused && manLimit && BACKS_OFF.exec(manLine)?.[1] === "30" && manPausedS >= 7 && Math.abs(manMoved - manPausedS) <= 1.5
+      const manMark = manUntil !== null ? `read ${manMarkS.toFixed(1)} s after the limit's line was seen` : `not read in 30 s after the limit's line was seen; a back-off mark on the row after the next period: ${manLimit ? (manMarkLate ? "yes" : "no") : "not looked for, no limit said"}`;
+      assert(manLeft && manPaused && manLimit && BACKS_OFF.exec(manLine)?.[1] === "30" && manPausedS >= 7 && Math.abs(manMoved - manPausedS) <= 1.5 + 0.5 * (manPauses - 1)
           && manUntilFromStart >= 36 - manPausedS / 2 && manUntilFromStart <= 56 && manCode === 0,
-        `a pause before a try's limit: the back-off runs its whole window from the limit on the scheduler's clock, not on re-embed's, which the pause held back (left ${manLeft}; paused ${manPaused}, for ${manPausedS} s by its line; limit ${manLimit}: ${manLine.trim().slice(0, 260)}; the left wait's start moved ${manMoved.toFixed(1)} s at the resume; the back-off's mark ${manMark}, its until ${manUntilFromStart.toFixed(1)} s after the moved start, ${manAhead.toFixed(1)} s ahead when read; exit ${manCode})`);
+        `a pause before a try's limit: the back-off runs its whole window from the limit on the scheduler's clock, not on re-embed's, which the pause held back (left ${manLeft}; paused ${manPaused}, for ${manPausedS} s in ${manPauses} pause(s) by their lines; limit ${manLimit}: ${manLine.trim().slice(0, 260)}; the left wait's start moved ${manMoved.toFixed(1)} s at the resume; the back-off's mark ${manMark}, its until ${manUntilFromStart.toFixed(1)} s after the moved start, ${manAhead.toFixed(1)} s ahead when read; exit ${manCode})`);
       assert(manTry && manTryLines.some((l) => LEFT.test(l)) && manTryLines.some((l) => BACKS_OFF.exec(l)?.[1] === "60" && PAST_BOUND.test(l)) && !manTryLines.some((l) => BACKED_OFF.test(l)),
-        `a period begun just past the back-off's end, after a pause: a try, left waiting, its limit backing off 60 s — the back-off read on the scheduler's clock, not on re-embed's, which the pause holds behind (${told(manTryLines) || "nothing said"}${manTry ? "" : `; its last lines: ${lines.slice(-16).map((l) => l.trim().slice(0, 160)).join(" | ")}`}${manUntil === null ? "; no back-off mark was read, so the window was not moved out on it: this follows the row above's miss" : ""})`);
+        `a period begun just past the back-off's end, after a pause: a try, left waiting, its limit backing off 60 s — the back-off read on the scheduler's clock, not on re-embed's, which the pause holds behind (${told(manTryLines) || "nothing said"}${manTry ? "" : `; its last lines: ${lines.slice(-16).map((l) => l.trim().slice(0, 160)).join(" | ")}`}${manUntil === null ? "; no back-off mark was read in 30 s, so the window may not have been moved out on it: this follows the row above's miss" : ""})`);
     }
 
     // A steady inflow of thoughts with no vector (SMD-4384): one every 300 ms, each embedding 400 ms and each extraction
