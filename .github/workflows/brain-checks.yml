@@ -818,6 +818,16 @@ jobs:
         working-directory: evals
         run: bun eval-little.ts --self-check
 
+      # What a compaction hands the next window that has gone stale or is
+      # another session's (SMD-5185 PR 1): the references a summary names,
+      # each one's state at a time, the observed, restore and end times read
+      # from a transcript's lines, and the five measures at their edges —
+      # probed with hand-known answers. No transcripts, no brain; the census
+      # itself reads a maintainer's own transcripts, so it runs by hand.
+      - name: Compaction census rules
+        working-directory: evals
+        run: bun compaction-census.ts --self-check
+
       # The orchestration profile's provisioning rules (SMD-2210), with no real
       # n8n:
       # - the brain-key rule (write refused, the declared scope held, a key
