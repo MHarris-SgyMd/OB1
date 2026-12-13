@@ -890,12 +890,16 @@ function proposalSide(r: Record<string, unknown>, side: "older" | "newer"): Prop
 
 /**
  * One row of the change feed — migration 052's thought_changes over
- * thought_audit (SMD-1296): what one capture, update or delete did, bounded
- * for a reply. `head` is at most 240 characters of the text the row is about
+ * thought_audit (SMD-1296): what one capture, update or delete did, or a
+ * caller's statement of the thought's entity mentions (migration 162,
+ * SMD-3339: `mentions`, the row unmoved), bounded for a reply.
+ * `head` is at most 240 characters of the text the row is about
  * (a capture's current content — null once the thought is deleted — an
- * update's new content when it moved, a delete's previous content).
- * `changed` is an update's diff keys and `metadataKeys` the metadata keys
- * whose value moved; both empty on a capture or a delete. The supersedes
+ * update's new content when it moved, a delete's previous content, the
+ * current text of a thought whose mentions were stated).
+ * `changed` is an update's diff keys, or which of added, changed and removed
+ * a mentions event holds, and `metadataKeys` the metadata keys whose value
+ * moved; both empty on a capture or a delete. The supersedes
  * pointer before and after is read from the diff for every action, so a
  * capture that superseded, an update that set or cleared the pointer and a
  * delete's prior pointer all say so. `present` is whether the thought still
@@ -904,7 +908,7 @@ function proposalSide(r: Record<string, unknown>, side: "older" | "newer"): Prop
 export type AuditChange = {
   id: string;
   createdAt: string;
-  action: "capture" | "update" | "delete";
+  action: "capture" | "update" | "delete" | "mentions";
   thoughtId: string;
   actorName: string | null;
   actorKind: string | null;
@@ -1027,6 +1031,21 @@ export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRel
  * waiting state is absent from those claims when it could not be read (null when it was), as ClaimPage says.
  */
 export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null };
+/**
+ * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
+ * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.
+ */
+export type NeighbourClaim = { holder: string; piece: string | null; label: string | null; state: "live" | "lapsed"; expiresAt: string; waiting: ClaimWaiting | null };
+/**
+ * A claimed ticket near an agenda row (SMD-4517 PR 2), as claimedNeighbours finds it: `key` stands to the row's ticket
+ * as `relation` says at one hop; at two, `via` is the settled ticket between, `relation` how `key` stands to it and
+ * `via.relation` how it stands to the row's ticket. `claims`, the unreleased claims `key` holds.
+ */
+export type AgendaNeighbour = {
+  key: string; relation: NeighbourRelation; via: { key: string; relation: NeighbourRelation } | null; claims: NeighbourClaim[];
+  /** How many of its claims a reply's budget left out (plan_context's board), present only then. */
+  claimsMore?: number;
+};
 
 /** A path row of claimedNeighbours' read → ClaimedNeighbour, or null for a key or a relation the read does not make. */
 export function normaliseClaimedNeighbour(r: Record<string, unknown>): ClaimedNeighbour | null {
@@ -1184,12 +1203,12 @@ export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   return out;
 }
 
-const CHANGE_ACTIONS = new Set(["capture", "update", "delete"]);
+const CHANGE_ACTIONS = new Set(["capture", "update", "delete", "mentions"]);
 
 /** thought_changes's row → AuditChange. */
 export function normaliseChange(r: Record<string, unknown>): AuditChange {
   const action = String(r.action);
-  // 008's CHECK admits only the three; a fourth word here is a changed function.
+  // 162's CHECK admits the four (008's the first three); a fifth word here is a changed function.
   if (!CHANGE_ACTIONS.has(action)) throw new Error(`thought_changes returned an unknown action ${JSON.stringify(action)}`);
   const strOrNull = (v: unknown) => (v == null ? null : String(v));
   // A text[] arrives as an array from both drivers; NULL (no keys) as null.
@@ -2331,6 +2350,14 @@ export type AgendaItem = {
   unreviewed: UnreviewedMark;
   /** The items among its marks, its own and its sources', past the read's reach, not checked (review pass 3), present when any. */
   unreviewedUnchecked?: { kind: string; key: string }[];
+  /**
+   * The claimed tickets near it (SMD-4517 PR 2), a note that never moves its place: the core reads it beside the
+   * agenda (core/neighbours.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not
+   * answer (out of time, failed, or not asked where claims cannot be read); absent from the store's own answer, and
+   * from a board ticket past the reply's first 15. The nearest come first, one link ahead of two; among the equally
+   * near, one holding a lapsed claim first; and a lapsed claim first among a neighbour's claims (review pass 3).
+   */
+  claimedNeighbours?: AgendaNeighbour[] | null;
 };
 /** An agenda (migrations 123 and 124): the first `limit` items, how many passed the filters, how many carry no priority, what was left out and why, board-sync's last heartbeat, and the live claims the brain records. */
 export type AgendaResult = {
@@ -3387,10 +3414,11 @@ export interface ThoughtStore {
    * or a Duplicate) linked to at most NEIGHBOUR_HUB_LINKS Linear keys, over relates_to or blocks at each hop. The
    * links followed are 053's link facets of parent/child, blocks, relates and duplicate, read at both ends; a
    * description's mention (`references`) is not one. Read from the claimed tickets inward, so its cost follows the
-   * claims, not the board; one statement, `timeoutMs` its statement-timeout ceiling, as the agenda's. It runs a second
-   * time, without 158's waiting state, where that state was remembered readable and has gone since (a grant revoked,
-   * withWaiting), so the read can take up to twice `timeoutMs` once. With the paths picked (pickClaimedNeighbours),
-   * the unreleased claims those tickets hold. Never a token.
+   * claims, not the board; one statement, `timeoutMs` its deadline, as the agenda's, which also bounds the catalog's
+   * question before it. It runs a second time, without 158's waiting state, where that state was remembered readable
+   * and has gone since (a grant revoked, withWaiting): the second run has what is left of `timeoutMs`, and none left
+   * rejects as a cancelled statement (57014). With the paths picked (pickClaimedNeighbours), the unreleased claims
+   * those tickets hold. Never a token.
    */
   claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */

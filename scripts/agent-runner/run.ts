@@ -2,17 +2,18 @@
  * run.ts — the run orchestrator (SMD-4087 cut 2b-2b-2; docs/agent-runner.md, "A run, step by step" steps 4-7 and 10).
  * It ties the pieces the earlier cuts built into one local run on the record: the per-run clone (clone.ts), the worker's
  * brief (brief.ts), the worker session, the bundle's verify and import (bundle.ts), the diff, the review session, the
- * one resume and the review's second read of it (SMD-4573), and the gate (gate.ts) — recording each step as it goes
- * (record.ts).
+ * one resume and the review's second read of it (SMD-4573), the gate (gate.ts), and after it the container suites
+ * (suites.ts, SMD-4998) — recording each step as it goes (record.ts).
  *
  * It drives the sessions through a narrow seam (`runWorker`/`runReview`): the caller turns each SessionRequest into a
  * SessionSpec (paths, settings, the pinned binary, the stand-in Messages API) and calls cut 2a's `runSession`, and the
  * self-check stubs the pair. So run.ts holds the orchestration — the order, the bundle gate, the resume decision, the
  * recording, the failure paths and the cleanup — and nothing of the profile's layout, which cut 2a already proves.
  *
- * The run stops at the gate: the claim, the Linear moves and the hand-back are live.ts's (cut 2c), the push and the
- * PR publish.ts's (cut 3). A run that passes the gate leaves its branch in the runner's bare repository and its record
- * at step "gate" with the verdict and no outcome — publishing is what's left. A run that fails records "work-failure"
+ * The run stops after the gate and its container suites: the claim, the Linear moves and the hand-back are live.ts's
+ * (cut 2c), the push and the PR publish.ts's (cut 3). A run that passes the gate leaves its branch in the runner's bare
+ * repository and its record at step "gate" with the verdict, the suites' endings and no outcome — publishing is what's
+ * left. A run that fails records "work-failure"
  * or "env-failure" as the design's hand-back says, and only records it.
  *
  * A session finished only if its result is a plain success (`sessionEnding`, SMD-4490): Claude Code ends a session it
@@ -20,17 +21,19 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import { lstatSync, renameSync, rmSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
+import { SUITES, installsFor, scrubPaths, type Suite, type SuitesOutcome } from "./suites.ts";
 import { gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
-import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
+import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { oneLine } from "./text.ts";
+import { maskTokens, oneLine } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
@@ -55,6 +58,12 @@ export type RunDeps = {
   git: GitRun;
   /** One install of the base's packages in a directory of the clone (packages.ts `bunInstaller`); a test stands in. */
   install: InstallRun;
+  /**
+   * The runner's own suites after the gate (suites.ts `runSuites`, SMD-4998): the two checkouts to make (the install's
+   * at the base, the suites' at the gated commit), the suites and the directories to install, and the step's deadline.
+   * The real one finds podman and its cache; a test stands in.
+   */
+  suites: (req: SuitesRequest) => Promise<SuitesOutcome>;
   /** Runs a worker session — the first run, or the resume when `req.resume` is set. */
   runWorker: RunSession;
   /** Runs a review session — its first read, or its second (SMD-4573) when `req.resume` is set. */
@@ -84,6 +93,8 @@ export type RunLimits = {
   secondReviewMinUsd: number;
   /** The prepare phase's time, the clone and the installs together (5 minutes, docs "Limits"): the installs stop at it. */
   prepareMs: number;
+  /** The runner's container suites after the gate (5 minutes, docs "Limits"; SMD-4998). */
+  suitesMs: number;
   workerMs: number;
   /** The review's time, over both its reads. */
   reviewMs: number;
@@ -153,7 +164,32 @@ export type Publishable = {
   checks: CheckRun[];
   /** How many earlier checks the cap left out, which the PR body says. */
   checksOmitted: number;
+  /** Whether the runner couldn't read the review's first report (SMD-5130): empty, or in neither form; null when it read it, or the review didn't finish. The PR body says it in the runner's words. */
+  reviewUnread: ReviewUnread;
+  /** The suites the runner ran itself after the gate, in containers with no network (SMD-4998). */
+  suites: SuitesOutcome;
 };
+
+/** A first report the run couldn't read (SMD-5130): `empty`, or `unparsed` (no line in the form its brief asks for); null when it read it. */
+export type ReviewUnread = "empty" | "unparsed" | null;
+
+/** What a run asks of the container suites' seam (RunDeps `suites`). */
+export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number };
+
+/**
+ * The runner's container suites for a gated commit (SMD-4998): every listed suite (suites.ts SUITES), whatever the
+ * branch changed, run through the seam within `suitesMs`. The gate has refused any change to a package file, so the
+ * install is the base's. A seam that throws is said as not run: the step never stops a publish.
+ */
+async function containerSuites(dir: string, base: string, head: string, branch: string, input: RunInput, deps: RunDeps): Promise<SuitesOutcome> {
+  // The reason goes into the public PR body: the host's paths in git's words or an error's are placeholders.
+  const scrub = (t: string): string => scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]);
+  try {
+    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs });
+  } catch (e) {
+    return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
+  }
+}
 
 /**
  * One check the worker ran: a Bash call of `bun` or `bunx` (a typecheck, a suite, a self-check, or any script), as the
@@ -236,20 +272,64 @@ export function resolveHead(git: GitRun, bareRepo: string, branch: string): stri
   return commitAt(git, bareRepo, refOf(branch));
 }
 
-/** A lone "nothing found" review report, in the one line the review brief asks for. */
-const NOTHING_FOUND = /^(no (findings|issues|problems|concerns)|nothing (found|to report|of note|wrong)|looks good|lgtm|all (good|clear))\b/i;
+/**
+ * What the review's first read said (`parseFindings`): its findings; that it found none; or a report in neither form
+ * the brief asks for, which the run can't read as either (SMD-5130). Beside findings or "no findings", the lines that
+ * started with the code but were neither are kept in `unread`.
+ */
+export type ReviewReading =
+  | { kind: "findings"; findings: string[]; saidNone: boolean; unread: string[] }
+  | { kind: "none"; unread: string[] }
+  | { kind: "unparsed" };
 
 /**
- * The review's findings from its report: each non-blank line is one finding, unless the whole report is a single
- * "nothing found" line. Best-effort over free text — the review brief asks for one finding per line, and the gate only
- * needs each listed finding to carry text (a fenced summary for the PR body). A structured findings format is a later
- * refinement (SMD-4087 follow-up).
+ * The review's first report (brief.ts buildReviewBrief), read in the form its brief asks for (SMD-5130). The run reads
+ * only lines that start with this read's code (`code`, made after the worker ended, so nothing in the diff can hold
+ * it), after markup alone, as `parseSecondReview` does; every other line is ignored, so a prose verdict and the bullets
+ * of what was checked are never taken for findings, as they were in the pilot's first two runs.
+ * - `<code> finding: what is wrong, and where` is one finding; one with no text, or saying there is none, is no line.
+ * - `<code> no findings`, its markup and full stop aside, says it found none.
+ * A colon after the code is taken (`<code>: finding: …`), and a table cell's closing bar is no part of a finding.
+ * A report with a finding line has those findings, a "no findings" line beside them notwithstanding (`saidNone`, for
+ * the record): a finding is never dropped on the review's word. One with a "no findings" line alone found none. One
+ * with neither is `unparsed`: no finding is taken from it and the worker is not resumed, and the run lists its text
+ * open for a person instead. Beside findings or "no findings", a line that starts with the code but is neither
+ * (`<code> Finding 1: …`) is kept in `unread`, which the run lists open, so nothing the review marked is lost
+ * (review pass 1); it resumes nothing.
  */
-export function parseFindings(report: string): string[] {
-  const lines = report.split("\n").map((l) => l.trim()).filter((l) => l !== "");
-  if (lines.length === 0) return [];
-  if (lines.length === 1 && NOTHING_FOUND.test(lines[0])) return [];
-  return lines;
+export function parseFindings(report: string, code: string): ReviewReading {
+  if (code === "") return { kind: "unparsed" };
+  const findings: string[] = [];
+  const unread: string[] = [];
+  let saidNone = false;
+  for (const raw of report.split(LINE_END)) {
+    const line = raw.replace(FORMAT_CHARS, "").trimEnd();
+    const at = line.indexOf(code);
+    const lead = line.slice(0, at);
+    if (at < 0 || !CODE_LEAD.test(lead)) continue;
+    const opened = openedWith(lead);
+    // A colon straight after the code, as a model may write it (`<code>: finding: …`), is no part of the line.
+    const rest = line.slice(at + code.length);
+    const after = rest.startsWith(":") ? ` ${rest.slice(1)}` : rest;
+    // A table cell's line (`| <code> finding: x |`) closes with its bar, which no finding holds.
+    const bare = lead.includes("|") ? after.replace(/\s*\|\s*$/, "") : after;
+    const f = FINDING_TAIL.exec(bare);
+    if (f !== null) {
+      // `**finding:** text` closes its label's markup after the colon: that run goes, and markup in the text stays.
+      const said = unwrapped(opened, f[1]!).replace(/^[*_]+\s+/, "");
+      const trimmed = trimMarkup(said);
+      if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) findings.push(said);
+      continue;
+    }
+    if (BARE_NO_FINDINGS.test(bareOf(bare))) {
+      saidNone = true;
+      continue;
+    }
+    const said = unwrapped(opened, bare);
+    if (trimMarkup(said) !== "") unread.push(said);
+  }
+  if (findings.length > 0) return { kind: "findings", findings, saidNone, unread };
+  return saidNone ? { kind: "none", unread } : { kind: "unparsed" };
 }
 
 /** Whether to resume the worker, and with what budget: only with findings to address and at least `resumeMinUsd` of the worker's budget left after its first run (docs, "Limits"). */
@@ -287,6 +367,10 @@ const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
 const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
 /** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
 const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
+/** What follows the code on a first read's finding: `finding`, markdown allowed around it, a colon and the finding (SMD-5130). */
+const FINDING_TAIL = /^[*_`]*\s+[*_`]*finding[*_`]*\s*:(.*)$/i;
+/** A first read's line saying it found none, once its markup and trailing punctuation are off (bareOf). */
+const BARE_NO_FINDINGS = /^no findings$/i;
 /** The one answer that counts a finding as addressed, once its markup and trailing punctuation are off (bareOf). */
 const BARE_ADDRESSED = /^addressed$/i;
 /** A new problem's text saying there is none: it lists nothing. */
@@ -431,10 +515,143 @@ const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 /** A clean one-line fragment of git's or an error's output, for a note. */
 const trunc = (s: string, n = 200): string => oneLine(s ?? "", n);
 
-/** Delete the clone and the review checkout (docs step 10); the bundle, the diff, the transcripts, the logs and the record stay. Step 0's reconcile calls it for a run that died before it could (reconcile.ts). */
-export function cleanup(dir: string): void {
-  rmSync(clonePath(dir), { recursive: true, force: true });
-  rmSync(reviewCheckout(dir), { recursive: true, force: true });
+/**
+ * How long deleting a run's work trees may take, every pass together. A tree planted deep (2,046 levels, as deep as a
+ * container's `mkdir` and `cd` went; a rename goes deeper) took Bun's rmSync 283 s on this Mac (measured, SMD-4998): a
+ * run's end, or step 0's tick, would stall that long, the bare repository's lock held. `/bin/rm` is no better bounded,
+ * so the bound is the fix.
+ */
+export const CLEANUP_MS = 120_000;
+
+/**
+ * A command a cleanup runs, killed at its bound; whether it exited 0, else how it ended. Its output is not read: a tree
+ * of unreadable directories makes a line of it per directory, each naming its whole path, without bound.
+ */
+function bounded(cmd: string[], timeoutMs: number, cwd?: string): string | null {
+  try {
+    const r = Bun.spawnSync(cmd, { cwd, stdout: "ignore", stderr: "ignore", timeout: timeoutMs, killSignal: "SIGKILL" });
+    if (r.exitCode === 0) return null;
+    return r.exitCode === null ? `didn't finish within ${Math.round(timeoutMs / 1000)} s` : `exited ${r.exitCode}`;
+  } catch (e) {
+    return oneLine(String((e as Error)?.message ?? e), 200);
+  }
+}
+
+/**
+ * A path's lstat: undefined when it isn't there, null when it is but can't be read. An ACL can deny even the owner
+ * lstat (`deny readsecurity` on the entry, shown, SMD-4998), and lstat then throws EACCES whatever `throwIfNoEntry` says.
+ */
+function lstatOf(p: string): import("node:fs").Stats | undefined | null {
+  try {
+    return lstatSync(p, { throwIfNoEntry: false });
+  } catch {
+    return null;
+  }
+}
+
+/** The work trees a cleanup deletes, by name: the clone, the review checkout and the suites' two checkouts. */
+const workTrees = (dir: string): string[] => [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)];
+
+/**
+ * Delete the clone, the review checkout and the suites' two checkouts (docs step 10), each tried (`rm -rf` goes on past
+ * one it can't delete), within `timeoutMs`; the bundle, the diff, the transcripts, the logs and the record stay. Throws
+ * when any is left, read after the delete: `rm` exits 0 and says nothing over a tree whose paths outgrow about 60 KB
+ * (measured, SMD-4998), the tree still there. It crosses no mount point (`-x`, GNU's `--one-file-system`), so a disk or
+ * a share mounted in a tree is neither emptied nor waited on. Step 0's reconcile calls it for a run that died before it
+ * could (reconcile.ts).
+ */
+export function cleanup(dir: string, timeoutMs: number = CLEANUP_MS): void {
+  const ended = bounded(["/bin/rm", "-rf", process.platform === "darwin" ? "-x" : "--one-file-system", "--", ...workTrees(dir)], timeoutMs);
+  const left = workTrees(dir).filter((t) => lstatOf(t) !== undefined).map((t) => basename(t));
+  if (ended !== null || left.length > 0) throw new Error(`the delete ${ended ?? "exited 0"}${left.length ? `, ${left.join(", ")} left` : ""}`);
+}
+
+/**
+ * The entries of `p` each pass of the cleanup's fallback acts on, as `find`'s arguments: only those that need it, so a
+ * pass starts a process for those alone. Run in every directory holding an entry, as `-execdir` must, a round took
+ * about 260 s over 20,000 directories; selected, about 3 s (measured, SMD-4998). Locks and ACLs only on directories and
+ * entries with one link, so a file with a second link (perhaps outside) is left as it is; access given back to
+ * directories alone. `p` is a name in the directory find runs in (its `-execdir` runs a starting point's command in
+ * find's own directory: given an absolute path, a tree's root was acted on as `./<name>` in the runner's working
+ * directory). A starting directory find can't read it acts on nothing in, so removeWorkTrees opens each root itself
+ * first.
+ */
+export function fallbackSelections(p: string): { unflagged: string[]; unacled: string[]; opened: string[] } {
+  const single = ["(", "-type", "d", "-o", "-links", "1", ")"];
+  return {
+    unflagged: ["/usr/bin/find", p, "-xdev", ...single, "-flags", "+uchg,uappnd"],
+    unacled: ["/usr/bin/find", p, "-xdev", ...single, "-acl"],
+    opened: ["/usr/bin/find", p, "-xdev", "-type", "d", "!", "-perm", "-700"],
+  };
+}
+
+/** At most this many rounds of giving access back, each reaching one level further into nested locks (SMD-4998). */
+export const CLEANUP_ROUNDS = 8;
+
+/**
+ * Delete a run's clone, review checkout and suites' checkouts (cleanup): at a run's end, and for a dead run in step 0's
+ * reconcile. The agent, or the install's container, may have set a user flag (`uchg`, `uappnd`) or an ACL, or left a
+ * directory it can't be written in or searched, which `rm` can't pass: then, in rounds, the flags are cleared and the
+ * ACLs removed on directories and on entries with one link, and access given back to directories alone (`chmod u+rwx`,
+ * a directory before its contents), and the delete tried again. A round reaches one level further into directories
+ * locked inside locked ones; at most `CLEANUP_ROUNDS`. Nothing reaches outside: no walk follows a link; a file with a
+ * second link (perhaps outside) is left as it is; each command runs from the entry's own directory on `./name`
+ * (`-execdir`, find run in the run's directory on the tree's name), with `-h` on macOS, so a directory swapped for a
+ * symbolic link meanwhile is acted on as the link, not followed (the runner runs on macOS; GNU chmod before coreutils
+ * 9.5 has no `-h`, and the self-check runs on Linux too). Every pass shares the one bound, `timeoutMs`: a first delete
+ * that takes it all leaves the tree. A problem, not a throw, if it still can't: the run is settled all the same, the
+ * tree left and said so.
+ */
+export function removeWorkTrees(dir: string, timeoutMs: number = CLEANUP_MS): string | null {
+  // Never a throw: at a run's end one would lose a run the gate passed before its publish, and step 0 would stop on it
+  // at every tick, never settling it.
+  try {
+    return removeWorkTreesOrThrow(dir, timeoutMs);
+  } catch (e) {
+    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${oneLine(maskTokens(String((e as Error)?.message ?? e)), 160)}), so it is left in the run's directory`;
+  }
+}
+
+function removeWorkTreesOrThrow(dir: string, timeoutMs: number): string | null {
+  const end = Date.now() + timeoutMs;
+  const rest = (): number => Math.max(1, end - Date.now());
+  const h = process.platform === "darwin" ? ["-h"] : [];
+  let last: unknown;
+  try {
+    cleanup(dir, rest());
+    return null;
+  } catch (first) {
+    last = first;
+    for (let round = 0; round < CLEANUP_ROUNDS && Date.now() < end; round++) {
+      for (const p of workTrees(dir)) {
+        const st = lstatOf(p);
+        if (st === undefined) continue;
+        const name = `./${basename(p)}`;
+        // The tree's root first, by name from the run's directory: find reports a starting directory it can't read as
+        // an error and acts on nothing in it, so a root closed or locked was never opened. Only a directory (no link),
+        // or on macOS one lstat can't read (an ACL denying it), each command with `-h`, so a link is acted on as itself.
+        if (st === null ? h.length > 0 : st.isDirectory()) {
+          const root = process.platform === "darwin" ? [["/usr/bin/chflags", ...h, "nouchg,nouappnd", name], ["/bin/chmod", ...h, "-N", name], ["/bin/chmod", ...h, "u+rwx", name]] : [["/bin/chmod", "u+rwx", name]];
+          for (const cmd of root) bounded(cmd, rest(), dir);
+        }
+        const sel = fallbackSelections(basename(p));
+        // Flags and `chmod -N` are macOS's: on Linux, where only the self-check runs this, access is given back alone.
+        // Each entry as `./name`, one at a time: a bare name could read as an option, and macOS's chmod takes a `--`
+        // after its mode as a file, so an entry named `--` there, perhaps a hard link to a file outside, was changed too.
+        const unflagged = [...sel.unflagged, "-execdir", "/usr/bin/chflags", ...h, "nouchg,nouappnd", "./{}", ";"];
+        const unacled = [...sel.unacled, "-execdir", "/bin/chmod", ...h, "-N", "./{}", ";"];
+        const opened = [...sel.opened, "-execdir", "/bin/chmod", ...h, "u+rwx", "./{}", ";"];
+        for (const cmd of process.platform === "darwin" ? [unflagged, unacled, opened] : [opened]) bounded(cmd, rest(), dir);
+      }
+      try {
+        cleanup(dir, rest());
+        return null;
+      } catch (e) {
+        last = e; // Another round, while there's time; the note says what the latest delete left.
+      }
+    }
+    return `a work tree (its clone, the review's or the suites' checkout) couldn't be deleted (${maskTokens(String((last as Error)?.message ?? last)).slice(0, 160)}), so it is left in the run's directory`;
+  }
 }
 
 /**
@@ -623,7 +840,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
 
-  /** Set the terminal state, clean up the clone and review checkout, and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
+  /** Set the terminal state, delete the clone, the review checkout and the suites' two checkouts (removeWorkTrees: one it can't is left and said in a note), and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
   const finish = (step: Step, outcome: Outcome | null, note: string, gatePassed: boolean): RunResult => {
     const record = updateRecord(dir, (r) => {
       r.step = step;
@@ -631,8 +848,9 @@ export async function run(input: RunInput): Promise<RunResult> {
       if (outcome !== null) r.endedAt = deps.now().toISOString();
       if (note) r.notes.push(note);
     });
-    cleanup(dir);
-    return { outcome, gatePassed, record, dir, publishable: null };
+    // A tree left behind (a directory the agent or the install locked) is said, not thrown: the run's outcome stands.
+    const left = removeWorkTrees(dir);
+    return { outcome, gatePassed, record: left === null ? record : updateRecord(dir, (r) => { r.notes.push(left); }), dir, publishable: null };
   };
 
   // The ticket must be briefable: a malformed id or a character that doesn't show is a work failure before any session (brief.ts).
@@ -709,7 +927,10 @@ export async function run(input: RunInput): Promise<RunResult> {
   const review = reviewCheckout(dir);
   const rc = prepareReviewCheckout(git, bareRepo, base, review);
   if (!rc.ok) return finish("review", "work-failure", `the review checkout failed: ${rc.problem}`, false);
-  const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review });
+  // The first read's answer code (SMD-5130), made now, after the worker ended: nothing in its diff can hold it, so no
+  // line of the diff the review quotes can be read as a finding or as "no findings".
+  const reviewCode = answerCode();
+  const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review, code: reviewCode });
   const reviewStarted = deps.now().getTime();
   startSession(dir, "review");
   const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs });
@@ -718,8 +939,21 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Only a review that finished has findings. An error result's text is the API's or Claude Code's, not the review's
   // (SMD-4490): parsed, "Invalid API key" would be one finding, the worker resumed to address it.
   const reviewed = revEnd.kind === "finished";
-  const findings = reviewed ? parseFindings(rev.report) : [];
+  const reading: ReviewReading | null = reviewed ? parseFindings(rev.report, reviewCode) : null;
+  const findings = reading?.kind === "findings" ? reading.findings : [];
+  // A report in neither form (SMD-5130) gives no findings and resumes nothing: its text is listed open on the PR for a
+  // person, as the review's own words, since the run can't tell its findings from its prose.
+  const unparsed = reading?.kind === "unparsed" ? rev.report.trim() : null;
+  // Lines that started with the code beside findings or "no findings" but were neither: listed open, resuming nothing.
+  const unreadLines = reading !== null && reading.kind !== "unparsed" ? reading.unread : [];
+  // What the PR body says of a review it couldn't read, in the runner's own words (review pass 1): an empty report, or
+  // one in neither form. The listed text alone can be withheld or cut from the body, so it can't be the only sign.
+  const reviewUnread: ReviewUnread = unparsed === null ? null : unparsed === "" ? "empty" : "unparsed";
   if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); no findings taken, the worker is not resumed`); });
+  else if (reviewUnread === "empty") updateRecord(dir, (r) => { r.notes.push("review: its report was empty, so it is recorded unparsed: no findings taken, the worker is not resumed"); });
+  else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report has no line in the form its brief asks for (a finding or "no findings" after the read's code), so it is recorded unparsed: no findings taken, the worker is not resumed, and its text is listed open for a person`); });
+  else if (reading?.kind === "findings" && reading.saidNone) updateRecord(dir, (r) => { r.notes.push(`review: its report says "no findings" beside ${findings.length} finding line(s); the findings are taken`); });
+  if (unreadLines.length > 0) updateRecord(dir, (r) => { r.notes.push(`review: ${unreadLines.length} line(s) of its report start with the read's code but are neither a finding nor "no findings"; they are listed open, and resume nothing`); });
 
   // The one resume (docs step 6): with findings, at least resumeMinUsd of the worker's budget left, and room for the
   // review's second read, resume the worker to address them. The review session, resumed, then reads the resume's own
@@ -810,14 +1044,17 @@ export async function run(input: RunInput): Promise<RunResult> {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open, the worker not resumed: no second read could follow (${unread})`); });
   } else if (findings.length > 0) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (no budget to resume: $${decision.leftover.toFixed(2)} left)`); });
-  } else if (reviewed) {
+  } else if (reading?.kind === "none") {
     updateRecord(dir, (r) => { r.notes.push("review: no findings"); });
   }
   // The review's own findings, each addressed only as its second read said, an open one with that read's answer
-  // (`not a finding` included, so a person sees it); then the second read's new ones, open.
+  // (`not a finding` included, so a person sees it); then the second read's new ones, open; and an unparsed report's
+  // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130).
   const reviewFindings = [
     ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
     ...added.map((summary) => ({ summary, fixed: false })),
+    ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${unparsed}`, fixed: false }] : []),
+    ...unreadLines.map((line) => ({ summary: `A line of the review's report the runner couldn't read as a finding: ${line}`, fixed: false })),
   ];
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
@@ -846,6 +1083,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.gate = summary; });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
 
+  // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
+  // with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
+  const suites = await containerSuites(dir, base, gated, branch, input, deps);
+  updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms, note }) => ({ suite, ok, ms, note })) } : suites; });
+
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
   const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
@@ -867,6 +1109,8 @@ export async function run(input: RunInput): Promise<RunResult> {
       installed,
       checks: checks.slice(-CHECKS_CAP),
       checksOmitted: Math.max(0, checks.length - CHECKS_CAP),
+      reviewUnread,
+      suites,
     },
   };
 }

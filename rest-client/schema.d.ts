@@ -242,7 +242,7 @@ export interface paths {
         };
         /**
          * What Changed
-         * @description List what changed in the brain — every capture, edit and deletion, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. Start from `since`: an ISO-8601 time with Z or an offset (2026-09-22T08:00:00Z), a date (read as UTC midnight), or the cursor a previous call ended with (its last line) to continue where you left off with no repeats; leave it out for the most recent changes. `others_only` leaves out this key's own writes — what everyone else did while you were away.
+         * @description List what changed in the brain — every capture, edit and deletion, and each statement of a thought's entity mentions, oldest first, with who made it (by access-key name), the thought's ID, what moved, and whether it now supersedes another thought. Start from `since`: an ISO-8601 time with Z or an offset (2026-09-22T08:00:00Z), a date (read as UTC midnight), or the cursor a previous call ended with (its last line) to continue where you left off with no repeats; leave it out for the most recent changes. `others_only` leaves out this key's own writes — what everyone else did while you were away.
          */
         get: operations["thought_changes"];
         put?: never;
@@ -511,6 +511,26 @@ export interface paths {
          * @description Claim a ticket — or one piece of it, such as `PR 1b-2` — so no other agent builds the same change. Call it when you create the branch, before writing code. The reply carries a `token` (`wc_` and 64 hex digits), shown this once: keep it where only you read it (a git-ignored file in your worktree) — anyone holding it under your key acts as the holder — and pass it to renew_claim while you work and to release_claim when the work merges or is abandoned. Refused (WORK_CLAIMED) while a live claim covers the work — another key's, another session's of your key, or your own on overlapping work; the reply names each and when its lease ends. A whole ticket and any of its pieces are the same work; two different pieces are not. The lease defaults to four hours (60 seconds to a week); a lapsed claim is taken over by the next claim on exactly that work, so a lost token is recovered by claiming again after it lapses, or by an operator's forced release. Claiming again with your token renews your unreleased claim on exactly this work (and sets its label), the reply saying, as renew_claim's does, when a claim it revived had lapsed and any claim made or renewed on its work meanwhile; your token for exactly this work whose claim ended (released, or taken over after it lapsed) is refused (CLAIM_RELEASED), as renew_claim refuses it — pass no token when claiming other work; otherwise you get a new claim and a new token — keep the new one. An ingested (importer's) key cannot claim. A ticket the brain records as Done, Canceled or a Duplicate keeps no claim: board-sync releases every claim on it at its next pass, and a claim on one says so (`ticketClosed`, the status); work still to do there needs the ticket reopened, or a ticket of its own.
          */
         post: operations["claim_work"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/claims/neighbours": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Claimed Neighbours
+         * @description The tickets near one ticket that hold an unreleased work claim (SMD-5137), as the agenda's `claimedNeighbours` note says them for its rows: one Linear link away (parent or child, blocks, relates, duplicate), or two through a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates or blocks links at each hop. Use it before claiming or starting a ticket: a live claim next door is code another session may be changing, and a lapsed one, never released, may be work paused elsewhere. Answers `ticket` (read as claim_work reads one: case, surrounding white space and invisible marks don't matter; a value that is no ticket key is refused REFUSED_CLAIM_INPUT, never answered with none) and `neighbours`, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first), each with its `key`, `relation` (how it stands to the ticket, or at two links to `via`), `via` (`{key, relation}`, the settled ticket between and how it stands to the ticket; null at one link) and `claims`, a lapsed one first (`holder`, `piece`, `label`, `state` live or lapsed, `expiresAt`, `waiting`); none is an empty list. `waitingRead` false means the claims' `waiting` state could not be read, `waitingUnread` saying why (`before_158`, `ungranted`), as list_claims says it. Refused CLAIMS_UNREADABLE where this server's database role may not read claims. The read runs under a 2-second ceiling, as the agenda's does; past it the call fails rather than answer none. Never a token.
+         */
+        get: operations["claimed_neighbours"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -798,7 +818,7 @@ export interface paths {
         };
         /**
          * Agenda
-         * @description What matters now: open tickets and open items, ranked by effective priority — the stated level (or one inherited from a parent ticket or the ticket a thought is about, or unknown, read as medium), then, within a level and under the built-in weights, urgency from the due time (+0.4 by the end of tomorrow, +0.2 within the week, +0.6 overdue) and what it unblocks (+0.1, or +0.2 for three or more), which never lift an item past the next level — each with the terms behind its place. Among items of one level and urgency the order is the sooner due time, then what an item gates, weighed and not counted (SMD-4594): the highest stated level, then the soonest due time, of one open item behind it along blocks links (its `gates`: that item's `key`, `level`, `dueAt` and `hops`; null for none), then the unblocks term, then the item that unblocks more (its `unblocks` count). So the list does not always follow `effective`: `scoreRank` is the place the score alone gave a row, and `movedBy` says what put it above any row whose score's place is better: `gates` (what it gates), `due` (its own due time, read before the unblocks term), both, or neither (`[]`); over MCP such a row says it in words. No score moves. By default only startable, unclaimed, unstarted work: blocked items, items under a live claim (this brain's own claims), started tickets and items not yet startable are left out and counted; each ticket carries its Linear `status` and `statusType`. A blocked item whose level is at or above the first listed row's is named all the same, in `blockedAbove` (SMD-4594; null with `include_blocked`): `floor` (that row's level, an unknown one read as medium; null when no row is listed, and every blocked item counts), `total`, and `items`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed` and `startable`: the first 5 rows of this agenda at the end of its chains of blockers, the tickets to start to free it, each with its `rank` and `hops` (`startableTotal` counts them all; `roots` also counts the ends that are no row: claimed, started, not yet startable or out of scope), and `noWayOut`, its own blockers that nothing can finish because blockers behind them block each other. Scope by `source` (linear, items, or a plugin's name), Linear `project` or `label`, or `holder: "mine"` (work this key holds a live claim on). `order: "due"` lists the dated items first, soonest first, for a question about deadlines; the answer's `order` says which was applied. `weights` reweighs the terms for this call alone — any caller of the agenda may pass them; the brain's defaults are its built-in weights under the operator's (set_priority_weights) — and a weight of yours can make a term cross a level; the answer's `weights` echoes them (null: the defaults). `unknown` counts the items in `total` with no priority, stated or inherited; `boardSync` is board-sync's last heartbeat (its time and its last pass's outcome), `claimsRead` false means claims could not be read, so nothing was left out for a claim and claimed started work counts as started, and `claimsLive` is how many live claims this brain records: 0 means no claim could leave anything out, as on a brain whose work is claimed through another brain. Each item carries `unreviewed` as search_thoughts' priorities do (SMD-3671): sleep's pending stale finding on it, false for none, null when not checked (a failed read, or past the read's reach, named in its `unreviewedUnchecked`), and its level's sources their own — `inheritedFrom.unreviewed`, `fromItem.unreviewed` (the open item its level is read from); over MCP its line says `<level> by "<maker>", stated <n> days ago, unreviewed`, a source's in brackets after the term naming it. A mark, read after the agenda decided its list: it moves no place. It orders and explains; the caller decides.
+         * @description What matters now: open tickets and open items, ranked by effective priority — the stated level (or one inherited from a parent ticket or the ticket a thought is about, or unknown, read as medium), then, within a level and under the built-in weights, urgency from the due time (+0.4 by the end of tomorrow, +0.2 within the week, +0.6 overdue) and what it unblocks (+0.1, or +0.2 for three or more), which never lift an item past the next level — each with the terms behind its place. Among items of one level and urgency the order is the sooner due time, then what an item gates, weighed and not counted (SMD-4594): the highest stated level, then the soonest due time, of one open item behind it along blocks links (its `gates`: that item's `key`, `level`, `dueAt` and `hops`; null for none), then the unblocks term, then the item that unblocks more (its `unblocks` count). So the list does not always follow `effective`: `scoreRank` is the place the score alone gave a row, and `movedBy` says what put it above any row whose score's place is better: `gates` (what it gates), `due` (its own due time, read before the unblocks term), both, or neither (`[]`); over MCP such a row says it in words. No score moves. By default only startable, unclaimed, unstarted work: blocked items, items under a live claim (this brain's own claims), started tickets and items not yet startable are left out and counted; each ticket carries its Linear `status` and `statusType`. A blocked item whose level is at or above the first listed row's is named all the same, in `blockedAbove` (SMD-4594; null with `include_blocked`): `floor` (that row's level, an unknown one read as medium; null when no row is listed, and every blocked item counts), `total`, and `items`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed` and `startable`: the first 5 rows of this agenda at the end of its chains of blockers, the tickets to start to free it, each with its `rank` and `hops` (`startableTotal` counts them all; `roots` also counts the ends that are no row: claimed, started, not yet startable or out of scope), and `noWayOut`, its own blockers that nothing can finish because blockers behind them block each other. Scope by `source` (linear, items, or a plugin's name), Linear `project` or `label`, or `holder: "mine"` (work this key holds a live claim on). `order: "due"` lists the dated items first, soonest first, for a question about deadlines; the answer's `order` says which was applied. `weights` reweighs the terms for this call alone — any caller of the agenda may pass them; the brain's defaults are its built-in weights under the operator's (set_priority_weights) — and a weight of yours can make a term cross a level; the answer's `weights` echoes them (null: the defaults). `unknown` counts the items in `total` with no priority, stated or inherited; `boardSync` is board-sync's last heartbeat (its time and its last pass's outcome), `claimsRead` false means claims could not be read, so nothing was left out for a claim and claimed started work counts as started, and `claimsLive` is how many live claims this brain records: 0 means no claim could leave anything out, as on a brain whose work is claimed through another brain. Each item carries `unreviewed` as search_thoughts' priorities do (SMD-3671): sleep's pending stale finding on it, false for none, null when not checked (a failed read, or past the read's reach, named in its `unreviewedUnchecked`), and its level's sources their own — `inheritedFrom.unreviewed`, `fromItem.unreviewed` (the open item its level is read from); over MCP its line says `<level> by "<maker>", stated <n> days ago, unreviewed`, a source's in brackets after the term naming it. A mark, read after the agenda decided its list: it moves no place. Each listed ticket (`items`) also carries `claimedNeighbours` (SMD-4517): the tickets near it that hold an unreleased claim, live or lapsed — one Linear link away (parent or child, blocks, relates, duplicate), or two through a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates or blocks links at each hop — the nearest first (one link ahead of two, among the equally near, one holding a lapsed claim first, and a lapsed claim first among a neighbour's claims), each with its `key`, `relation` (how it stands to this ticket, or at two links to `via`), `via` (`{key, relation}`, the settled ticket between and how it stands to this one; null at one link) and `claims` (`holder`, `piece`, `label`, `state` live or lapsed, `expiresAt`, `waiting`); an open item's is empty, and null when the read did not answer, `neighboursUnread` saying why (`deadline`, `failed`, or `claims_unread` where `claimsRead` is false). Where the notes hold a live claim, `neighboursWaitingUnread` says why their claims carry no `waiting` state, if they do not; a waiting state read from a week's lease, not a stamp, is said so. Over MCP a line says `claimed neighbour: <key>, which <how it stands>, claimed by "<holder>" until <time>: check before starting`. A note, read after the list was decided: it moves no place, and a ticket with a claimed neighbour stays listed. It orders and explains; the caller decides.
          */
         get: operations["agenda"];
         put?: never;
@@ -820,7 +840,7 @@ export interface paths {
         put?: never;
         /**
          * Plan Context
-         * @description Everything the brain holds for a request, in one read, so you can judge whether and how to do it before you plan: not a planner, and no verdict. Sections: `knowledge`, a search of the request with current work ranked first, each hit labelled as search_thoughts labels it (who wrote it and its trust, superseded, moved, claimed, priority, relations) and its text fenced; `board`, the tickets those hits name, in agenda order — blocked, claimed and started ones included, each with its status, blockers, claims, effective priority and `unreviewed` mark, as the agenda's (read for the first 15 tickets, under what is left of the deadline; out of time or failed, a note in `notes`, `{note: "unreviewed_not_read", section, reason}`, as for the knowledge hits' marks out of their share of it) — with `others` (the named ones it does not rank: settled, or a status type unknown here) and `waiting` (those not yet startable, with when they will be); `specs` and `procedures`, not available here yet, each saying the ticket it waits on; `tools`, the tools this key's scope may call (core and enabled plugins; another server's are unknown here); and `gaps`, what it could not find, as values: no hit at all, every hit superseded or outside text, a named ticket the brain does not hold, tickets past the board's reach (500 named, 100 listed), semantic search unavailable, a board that ran out of time or failed, or little on this: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024 (on another embedding, a `little_not_measured` note says the bar is not measured there: a note, not a coverage gap, as `trimmed` is a cut). A gap is a coverage signal, not a verdict: the search keeps its nearest matches, each with its similarity. One deadline bounds the two waits: an embedding past it is answered by exact matches alone, and a board past it is a gap, not a failure. The reply is held to a budget: each hit's text cut to its head (`fetch` reads the whole), a hit's labels to its first few, the board to its first 15 open tickets with short titles (the rest by key) and its other lists to their first few, and a `trimmed` entry among the gaps counts every cut — a cut, not a coverage gap. Logged as one query_log row when the log is on.
+         * @description Everything the brain holds for a request, in one read, so you can judge whether and how to do it before you plan: not a planner, and no verdict. Sections: `knowledge`, a search of the request with current work ranked first, each hit labelled as search_thoughts labels it (who wrote it and its trust, superseded, moved, claimed, priority, relations) and its text fenced; `board`, the tickets those hits name, in agenda order — blocked, claimed and started ones included, each with its status, blockers, claims, effective priority and `unreviewed` mark, as the agenda's (read for the first 15 tickets, under what is left of the deadline; out of time or failed, a note in `notes`, `{note: "unreviewed_not_read", section, reason}`, as for the knowledge hits' marks out of their share of it), and its `claimedNeighbours` as the agenda's (SMD-4517; for the same first 15, in the same time; not read, each null and a note `{note: "neighbours_not_read", section: "board", reason}`; read without their claims' waiting state where a live claim is still said once the budget has cut the board, `{note: "neighbour_waiting_not_read", section: "board", reason}`; a line keeps its nearest neighbour and one of its claims, a lapsed one first, the rest counted in `ticketMore` (`neighbours`, and `neighboursLapsed`, those holding a lapsed claim) and the neighbour's `claimsMore`) — with `others` (the named ones it does not rank: settled, or a status type unknown here) and `waiting` (those not yet startable, with when they will be); `specs` and `procedures`, not available here yet, each saying the ticket it waits on; `tools`, the tools this key's scope may call (core and enabled plugins; another server's are unknown here); and `gaps`, what it could not find, as values: no hit at all, every hit superseded or outside text, a named ticket the brain does not hold, tickets past the board's reach (500 named, 100 listed), semantic search unavailable, a board that ran out of time or failed, or little on this: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024 (on another embedding, a `little_not_measured` note says the bar is not measured there: a note, not a coverage gap, as `trimmed` is a cut). A gap is a coverage signal, not a verdict: the search keeps its nearest matches, each with its similarity. One deadline bounds the two waits: an embedding past it is answered by exact matches alone, and a board past it is a gap, not a failure. The reply is held to a budget: each hit's text cut to its head (`fetch` reads the whole), a hit's labels to its first few, the board to its first 15 open tickets with short titles (the rest by key) and its other lists to their first few, and a `trimmed` entry among the gaps counts every cut — a cut, not a coverage gap. Logged as one query_log row when the log is on.
          */
         post: operations["plan_context"];
         delete?: never;
@@ -2763,7 +2783,7 @@ export interface operations {
                 since?: string;
                 others_only?: boolean;
                 agent?: string;
-                actions?: ("capture" | "update" | "delete")[];
+                actions?: ("capture" | "update" | "delete" | "mentions")[];
                 limit?: number;
             };
             header?: never;
@@ -4337,6 +4357,111 @@ export interface operations {
                 };
             };
         };
+        responses: {
+            /** @description The operation's value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description The input does not fit the schema, or is sent the way the route does not read it (REFUSED_INPUT); or a refusal the caller can mend: REFUSED_FILTER, REFUSED_SINCE, REFUSED_CURSOR, REFUSED_THREAD_INPUT, REFUSED_SUPERSEDES_SHAPE, REFUSED_DERIVED_FROM_SHAPE, REFUSED_METADATA_SHAPE, REFUSED_CLIENT_KEY_SHAPE, REFUSED_SOURCE_RESERVED, REFUSED_NOTHING_TO_UPDATE, REFUSED_CONFIRM, REFUSED_CLAIM_INPUT, REFUSED_SUBJECT_REPO_INPUT, REFUSED_PRIORITY_INPUT, REFUSED_ITEM_INPUT, REFUSED_WEIGHTS, REFUSED_FINDING_INPUT, REFUSED_REVIEW_ARGUMENT, REFUSED_DIRECTION_REQUIRED, REFUSED_EMPTY_WORK_TYPE, REFUSED_LIVE_LEASE_NEEDS_WORKER. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No key, a wrong key (UNAUTHORIZED) or a revoked one (REVOKED, naming the key as `name` where the forwarder slot holds a forward-scope key); with `credential: "forwarder"`, the forwarder slot held something other than a forward-scope key, or a revoked one; with `credential: "token"` (and `WWW-Authenticate: Bearer error="invalid_token"`), a bearer token that is not one the authorization server issued for this REST core (SMD-2286); and REVOKED with `credential: "token"`, a token whose subject the agent registry revoked, which no new sign-in clears. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Nothing there: NOT_FOUND, CLAIM_NOT_FOUND, ITEM_NOT_FOUND, ORIGIN_NOT_FOUND, EVIDENCE_NOT_FOUND, PROPOSAL_NOT_FOUND, NOT_A_DELIVERABLE. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The state conflicts: REFUSED_STALE_READ, REFUSED_DUPLICATE_CONTENT, REFUSED_WOULD_CYCLE, REFUSED_CITED, FORGOTTEN, REFUSED_NOT_CAPTURE_STAMP, REFUSED_THOUGHT_EVIDENCE, WORK_CLAIMED, CLAIM_LIMIT, CLAIM_RELEASED, SUBJECT_REPO_TOO_MANY_KEYS, LISTEN_ORDER_TOO_SOON, ITEM_SETTLED, PROPOSAL_DECIDED, SPEC_IS_SELF, ALREADY_A_DELIVERABLE, OUTPUT_EXISTS, ILLEGAL_TRANSITION, REFUSED_FINDING_DECISION, REFUSED_EDITED_SINCE, REFUSED_LINEAGE_PAIR, REFUSED_WRITER, REFUSED_ALREADY_ACCEPTED, REFUSED_ALREADY_SUPERSEDES, REFUSED_PROPOSAL_WOULD_CYCLE. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A reference to nothing, or a refusal the store named: REFUSED_SUPERSEDES_UNKNOWN, DERIVED_FROM_MISSING, REFUSED, SPEC_NOT_FOUND, REFUSED_SUPERSEDED_GONE. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED and LOGGED_SEARCHES_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    claimed_neighbours: {
+        parameters: {
+            query: {
+                ticket: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description The operation's value. */
             200: {

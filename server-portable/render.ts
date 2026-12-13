@@ -23,6 +23,10 @@ import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, U
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
+import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
+// A type alone: a value from core/neighbours.ts would bring reads.ts, and through it zod, into the import graph of
+// every db/ and evals/ file that imports this one (the boyscout's first try; test-server's dependency row).
+import type { ClaimedNeighboursCode, ClaimedNeighboursResult, NeighboursUnread } from "./core/neighbours.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
@@ -1297,12 +1301,18 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
  * whose queue the listing reads — fails naming that form (`p_lineage` was
  * PostgREST's word for it, before SMD-3152); the driver's message is the same
  * either way, so one hint names both files (cold read, first and fourth review
- * passes).
+ * passes). SMD-4632: the listing runs as the caller, so a role without the
+ * server group's SELECT on supersession_proposals (SMD-2680) is denied the
+ * table on a brain that holds every migration — that denial names the group,
+ * as reviewHint's does, and the migrations' hint is kept for a message that
+ * names the function or relation missing.
  */
 export const proposalsHint = (msg: string): string =>
-  /list_supersession_proposals|supersession_proposals|p_lineage/.test(msg)
-    ? " — the migrations through 110 are not applied (029, db/migrations/029_supersession_proposals.sql, creates the queue; 110, db/migrations/110_listing_pages.sql, its current listing)"
-    : "";
+  /permission denied for (table|relation) supersession_proposals/.test(msg)
+    ? " — this server's database role may not read the proposal queue: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection> --grant <role> --groups server), which holds SELECT on supersession_proposals since SMD-2680"
+    : /list_supersession_proposals|supersession_proposals|p_lineage/.test(msg) && /does not exist|could not find/i.test(msg)
+      ? " — the migrations through 110 are not applied (029, db/migrations/029_supersession_proposals.sql, creates the queue; 110, db/migrations/110_listing_pages.sql, its current listing)"
+      : "";
 
 export function renderThoughtStats(o: Outcome<ThoughtStats>): Reply {
   return render(o, ({ total, oldest, newest, types, topics, people, aggregated }) => {
@@ -1383,7 +1393,8 @@ function renderChange(c: AuditChange, n: number): string {
   const declined = c.action === "update" && c.changed.includes("restamp_declined");
   // 086's (SMD-2744): the operator reset such a label.
   const reset = c.action === "update" && c.changed.includes("restamp_reset");
-  const verb = c.action === "capture" ? "captured" : c.action === "update" ? (reset ? "reset" : restamped || declined ? "re-captured" : marksOnly ? "marked" : "edited") : "deleted";
+  const verb = c.action === "capture" ? "captured" : c.action === "update" ? (reset ? "reset" : restamped || declined ? "re-captured" : marksOnly ? "marked" : "edited")
+    : c.action === "mentions" ? "mentions stated" : "deleted";
   const gone = c.action !== "delete" && !c.present ? " (deleted since)" : "";
   const lines = [`${n}. ${when} — ${verb} ${who} — ID: ${c.thoughtId}${gone}`];
   const text = c.head === null ? null : snipText(c.head, 200);
@@ -1393,6 +1404,13 @@ function renderChange(c: AuditChange, n: number): string {
   // is in its delete row, not gone (both caught: cold-read, pass 1).
   if (c.action === "capture") lines.push(text === null ? "   (the text is in its delete row)" : `   now: "${text}"`);
   if (c.action === "delete" && text !== null) lines.push(`   was: "${text}"`);
+  // 162 (SMD-3339): a caller stated the thought's entity mentions; the row is
+  // unmoved, so the head is the thought's current text, and the lists the
+  // event holds say what moved (the entities themselves are in its diff).
+  if (c.action === "mentions") {
+    const moved = ([["added", "added"], ["changed", "changed"], ["removed", "removed"]] as const).filter(([k]) => c.changed.includes(k)).map(([, w]) => w);
+    lines.push(`   entity mentions ${moved.length ? moved.join(", ") : "stated"}${text === null ? "" : ` on: "${text}"`}`);
+  }
   if (reset) {
     const keys = c.metadataKeys.filter((k) => ACTOR_MARKS.has(k));
     lines.push(`   the capture-only key's label ${keys.length ? `restored (metadata: ${keys.join(", ")})` : "unsettled"}: the next re-capture by a classified key that can read is weighed again`);
@@ -3149,8 +3167,110 @@ function blockedAboveLines(b: AgendaBlockedAbove | null | undefined, shown: numb
     return `- ${what} ${quoted(i.title)} — ${i.effective}, ${level}${i.overdue ? ", OVERDUE" : i.dueAt ? `, due ${dueText(i.dueAt)}` : ""}: ${start}${held}${stuck} [blocked by ${i.blockers.slice(0, 10).map((k) => quoted(k, 80)).join(", ")}${more(i.blockers.length - 10)}${claimed}]`;
   })];
 }
+/** How one ticket stands to `b`, in words (SMD-4517 PR 2): the verb phrase after the ticket's key. */
+const standsWords = (rel: NeighbourRelation, b: string): string => {
+  switch (rel) {
+    case "parent": return `is the parent of ${b}`;
+    case "child": return `is a child of ${b}`;
+    case "blocks": return `blocks ${b}`;
+    case "blocked_by": return `is blocked by ${b}`;
+    case "relates_to": return `relates to ${b}`;
+    case "duplicate": return `duplicates ${b}`;
+    case "original": return `is the original ${b} duplicates`;
+  }
+};
+/**
+ * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, and its state
+ * when it waits on the maintainer or is parked. Its holder and piece are other keys' words, quoted.
+ */
+const neighbourClaimWords = (c: NeighbourClaim): string => {
+  // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
+  const piece = c.piece ? ` (piece ${quoted(c.piece, 40)})` : "";
+  // Where the state comes from, as the claimed label says it (review pass 1: a week's lease, every open PR's, read as
+  // waiting with no stamp behind it).
+  const w = c.waiting;
+  const waits = w?.state === "maintainer" || w?.state === "parked" ? `, ${WAITING_WORDS[w.state]}${w.source === "lease" ? " (from its lease, not a stamp)" : ""}` : "";
+  return c.state === "lapsed"
+    ? `a lapsed claim by ${quoted(c.holder, 80)}${piece}, never released`
+    : `claimed by ${quoted(c.holder, 80)}${piece} until ${c.expiresAt}${waits}`;
+};
+/** At most this many claims said for one neighbour, and this many neighbours for one row, the rest counted. */
+const NEIGHBOUR_CLAIMS_SAID = 2;
+const NEIGHBOURS_SAID = 3;
+/**
+ * The lines a list of rows takes when its claimed neighbours' notes were not read (SMD-4517 PR 2): out of time or
+ * failed, every row's note is null (none where claims could not be read, which the claims line says); or read without
+ * their claims' waiting state, said only where a row says a live claim (saidClaims).
+ */
+function neighbourNotes(unread: NeighboursUnread | null | undefined, waitingUnread: WaitingUnread | null | undefined, rows: readonly { claimedNeighbours?: readonly AgendaNeighbour[] | null }[]): string[] {
+  // Claims not readable: the claims line says it, and that no neighbour is noted.
+  if (unread === "claims_unread") return [];
+  if (unread) {
+    return [`Claimed neighbours were not read (${unread === "deadline" ? "out of the read's time" : "the read failed; the server's log says why"}): no row says whether a ticket near it is under a claim.`];
+  }
+  // Only where a row says a live claim (review passes 2 and 3): a lapsed claim's state is never said, nor a claim's
+  // past the first few, so with no live claim said no waiting state was missed.
+  if (waitingUnread && rows.some((r) => saidClaims(r.claimedNeighbours).some((c) => c.state === "live"))) {
+    return [`The claimed neighbours' waiting states could not be read (${waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer, or parked, is said as any live claim.`];
+  }
+  return [];
+}
+/** The claims a row's note says: the first NEIGHBOUR_CLAIMS_SAID of each of its first NEIGHBOURS_SAID neighbours. */
+const saidClaims = (ns: readonly AgendaNeighbour[] | null | undefined): NeighbourClaim[] =>
+  (ns ?? []).slice(0, NEIGHBOURS_SAID).flatMap((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID));
+/**
+ * A row's claimed neighbours as one note (SMD-4517 PR 2): each neighbour, how it stands to this ticket (at two links,
+ * through the settled ticket between), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
+ * NEIGHBOURS_SAID neighbours said and the rest counted, with `more` the ones a reply's budget already left out and
+ * `moreLapsed` how many of those hold a lapsed claim. Those counted say how many hold a lapsed claim (the maintainer's
+ * call, review pass 3), and any lapsed claim, said or counted, brings the paused-work hint. Keys are ticket keys (the
+ * read holds them to the shape), not quoted.
+ */
+function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more = 0, moreLapsed = 0): string | null {
+  if (!ns?.length) return null;
+  const one = (n: AgendaNeighbour) => {
+    const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
+    const claims = n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID).map(neighbourClaimWords).join(" and ");
+    // Past those said, and those a reply's budget already left out (its `claimsMore`).
+    const rest = Math.max(0, n.claims.length - NEIGHBOUR_CLAIMS_SAID) + (n.claimsMore ?? 0);
+    return `${n.key}, which ${how}, ${claims}${rest > 0 ? ` and ${rest} more claim${rest === 1 ? "" : "s"}` : ""}`;
+  };
+  const left = Math.max(0, ns.length - NEIGHBOURS_SAID) + more;
+  const leftLapsed = ns.slice(NEIGHBOURS_SAID).filter((n) => n.claims.some((c) => c.state === "lapsed")).length + moreLapsed;
+  const counted = left === 0 ? "" : `; and ${left} more${leftLapsed === 0 ? "" : leftLapsed === left ? `, ${left === 1 ? "with" : "each with"} a lapsed claim` : `, ${leftLapsed} with a lapsed claim`}`;
+  // The paused-work hint wherever a lapsed claim is said, or counted (review passes 1 and 3).
+  const lapsed = leftLapsed > 0 || saidClaims(ns).some((c) => c.state === "lapsed");
+  return `claimed neighbour${ns.length + more === 1 ? "" : "s"}: ${ns.slice(0, NEIGHBOURS_SAID).map(one).join("; ")}${counted}: ${lapsed ? "check before starting, a lapsed claim may be work paused elsewhere" : "check before starting"}`;
+}
+
+/**
+ * claimed_neighbours (SMD-5137): one ticket's claimed neighbours in the agenda note's words, every one and every claim
+ * said (a read of one ticket needs no budget), the nearest first; none said as none. The waiting state not read is a
+ * line where a live claim is said. The value is the JSON. A ticket that is no ticket key, which the op refuses before
+ * any read, is still quoted on one line (a guard).
+ */
+export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
+  const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
+  // What the brain's links show, as synced from the board (review pass 1: the words had said it as a fact of the board).
+  if (v.neighbours.length === 0) return `The brain's links show no ticket near ${t} holding an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
+  const lines = [`${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
+    ...v.neighbours.map((n) => {
+      const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
+      return `- ${n.key}, which ${how}: ${n.claims.map(neighbourClaimWords).join("; ")}`;
+    })];
+  const claims = v.neighbours.flatMap((n) => n.claims);
+  lines.push(claims.some((c) => c.state === "lapsed") ? "Check each before starting: a lapsed claim, never released, may be work paused elsewhere." : "Check each before starting.");
+  if (v.waitingUnread && claims.some((c) => c.state === "live")) {
+    lines.push(`Their waiting states could not be read (${v.waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer, or parked, is said as any live claim.`);
+  }
+  return lines.join("\n");
+}, (r) => r.code === "CLAIMS_UNREADABLE"
+  ? "Refused: this server's database role cannot read claims (the claims group), so a ticket's claimed neighbours are not known here"
+  : r.code === "REFUSED_CLAIM_INPUT" ? `Refused: ${oneLine(snipText(r.message, 240))}`
+  : unknownRefusal(r), AS_JSON);
+
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */
-function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
+function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number; neighbours?: number; neighboursLapsed?: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {
   // `more`: what plan_context's budget left out of this line (SMD-4191), said as "and N more"; the agenda's own lines pass none.
   const and = (n: number) => (n > 0 ? ` and ${n} more` : "");
   // A ticket's status is its board's word (124): quoted and cut, as a title is.
@@ -3171,6 +3291,8 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     // SMD-3671 PR 3: sleep's pending stale finding on it, a mark: its place above is unchanged.
     markText(i.unreviewed),
     i.unreviewedUnchecked?.length ? uncheckedWords(i.unreviewedUnchecked.length) : null,
+    // SMD-4517 PR 2: the claimed tickets near it, a note: its place above is unchanged.
+    neighbourNote(i.claimedNeighbours, more.neighbours ?? 0, more.neighboursLapsed ?? 0),
   ].filter(Boolean);
   // A level's source carries its own mark (SMD-3671 PR 3 review pass 2), said on the term that names it.
   return `${i.rank}. ${what} ${quoted(i.title)} — ${i.effective}: ${i.terms.map((t) => sourcedTerm(i, t, agendaTerm(t))).join("; ")}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
@@ -3198,9 +3320,10 @@ export const renderAgenda = (o: Outcome<AgendaAnswer, AgendaCode>): Reply => ren
   lines.push(...blockedAboveLines(v.blockedAbove, v.items.length));
   if (v.total) lines.push(v.unknown ? `${v.unknown} of ${v.total} carry no priority, stated or inherited (read as medium, not low).` : "Every item listed carries a priority.");
   lines.push(...unreviewedNotes(markFacts(itemGroups(v.items))));
+  lines.push(...neighbourNotes(v.neighboursUnread, v.neighboursWaitingUnread, v.items));
   // The heartbeat's time is its last stamp (a pass running or idle stamps it too), so its outcome is said beside it.
   lines.push(v.boardSync ? `Board-sync last stamped ${v.boardSync.at}${typeof v.boardSync.outcome === "string" ? `, its last pass ${quoted(v.boardSync.outcome, 40)}` : ""}.` : "No board-sync heartbeat: tickets may be missing or stale.");
-  if (!v.claimsRead) lines.push("Claims could not be read (the server's database role lacks the claims group): nothing was left out for a claim, no holder is named, and claimed started work counts as started.");
+  if (!v.claimsRead) lines.push("Claims could not be read (the server's database role lacks the claims group): nothing was left out for a claim, no holder is named, no claimed neighbour is noted, and claimed started work counts as started.");
   else if (v.claimsLive === 0) lines.push("This brain records no live claim, so none left anything out: work claimed through another brain is not seen here.");
   return lines.join("\n");
 }, (r) => r.code === "CLAIMS_UNREADABLE" ? "Refused: holder mine needs the claims this server's database role cannot read (the claims group); ask without holder"
@@ -3293,7 +3416,7 @@ const gapWords = (g: PlanGap): string => {
     case "trimmed": return `Cut to keep this reply readable: ${[
       g.hitText ? `${g.hitText} hit${g.hitText === 1 ? "'s" : "s'"} text to its head (fetch the id for the whole)` : null,
       g.labels ? `${g.labels} label${g.labels === 1 ? "" : "s"} or metadata item${g.labels === 1 ? "" : "s"} past a hit's first few (list_claims, relations and fetch read them)` : null,
-      g.boardLabels ? `${g.boardLabels} blocker${g.boardLabels === 1 ? "" : "s"} or holder${g.boardLabels === 1 ? "" : "s"} past a board line's first few, each line saying how many (list_claims and the ticket read them)` : null,
+      g.boardLabels ? `${g.boardLabels} blocker${g.boardLabels === 1 ? "" : "s"}, holder${g.boardLabels === 1 ? "" : "s"}, claimed neighbour${g.boardLabels === 1 ? "" : "s"} or their claims past a board line's first few, each line saying how many (list_claims, the agenda and the ticket read them)` : null,
       g.tickets ? `${g.tickets} open ticket${g.tickets === 1 ? "" : "s"} past the board's first 15, listed by key alone` : null,
       g.titles ? `${g.titles} title${g.titles === 1 ? "" : "s"} shortened or left off` : null,
       g.unlisted ? `${g.unlisted} settled, not yet startable or unknown ticket${g.unlisted === 1 ? "" : "s"} past the lists, counted and not named` : null,
@@ -3360,10 +3483,15 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
       if (b.othersMore) out.push(`- and ${b.othersMore} more, not listed.`);
     }
     out.push(b.boardSync ? `Board-sync last stamped ${b.boardSync.at}${typeof b.boardSync.outcome === "string" ? `, its last pass ${quoted(b.boardSync.outcome, 40)}` : ""}.` : "No board-sync heartbeat: tickets may be missing or stale.");
-    if (b.claimsRead === false) out.push("Claims could not be read (the server's database role lacks the claims group): no holder is named.");
+    if (b.claimsRead === false) out.push("Claims could not be read (the server's database role lacks the claims group): no holder is named, and no claimed neighbour is noted.");
     else if (b.claimsLive === 0) out.push("This brain records no live claim: work claimed through another brain is not seen here.");
     // The board's marks not read are its note's to say (deadline or failed), not the grant's hint.
     out.push(...unreviewedNotes({ ...markFacts(itemGroups(b.tickets)), failed: false }).filter((n) => !knowledgeMarkNotes.includes(n)));
+    // SMD-4517 PR 2: the board's claimed neighbours not read, or their waiting states, as the agenda says them.
+    type Note = PlanContextResult["notes"][number];
+    const nNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbours_not_read" }> => n.note === "neighbours_not_read");
+    const wNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbour_waiting_not_read" }> => n.note === "neighbour_waiting_not_read");
+    out.push(...neighbourNotes(nNote?.reason, wNote?.reason, b.tickets));
     if (bNote) out.push(`Whether the board's priorities are unreviewed was not read (${bNote.reason === "deadline" ? "out of the read's time" : "its read failed; the server's log says why"}), so a ticket not marked unreviewed may still be.`);
   }
   out.push(`\n## Specs and deliverables: not available here (${v.specs.reason}; waits on ${v.specs.waitsOn.join(", ")}).`);
@@ -3393,6 +3521,10 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
         // Counts as the ticket has them, not as the budget listed them (review pass 3).
         tickets: v.board.tickets.map((i) => ({ rank: i.rank, key: i.key, statusType: i.statusType, effective: i.effective, blockers: i.blockers.length + ((v.board.available && v.board.ticketMore?.[i.key]?.blockers) || 0),
                                               claimed: i.claimed.length > 0, lapsedClaim: i.lapsedClaim.length > 0,
+                                              // SMD-4517 PR 2: how many claimed neighbours, counted as the ticket
+                                              // has them; null when not read, absent past the first 15.
+                                              ...(i.claimedNeighbours === undefined ? {} : { claimedNeighbours: i.claimedNeighbours === null ? null
+                                                : i.claimedNeighbours.length + ((v.board.available && v.board.ticketMore?.[i.key]?.neighbours) || 0) }),
                                               // SMD-3671 PR 3: only a mark present; marks not read are the board note's.
                                               ...unreviewedField(i.unreviewed), ...uncheckedField(i.unreviewedUnchecked),
                                               // A level's source's mark, present alone, as the compact value carries the item's (review pass 3).

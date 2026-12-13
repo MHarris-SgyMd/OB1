@@ -2442,6 +2442,32 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
       "under a loose deadline the same answer; no keys, nothing read");
     // Its own assertion (review pass 3): were a runner ever fast enough to beat 1 ms, this alone would fail.
     assert(code === "57014", `a 1 ms deadline cancels the statement (57014) (${code || "no error"})`);
+
+    // PR 2 review pass 1: the waiting state gone from under a store that remembered it readable (a grant revoked). The
+    // read under a deadline runs again without it, in what is left of that one deadline, and answers the same notes,
+    // each claim's state null and the answer saying why; no real-Postgres row met this path before.
+    const { grantStatements } = await import("../db/config.mjs");
+    await admin.unsafe(`DROP ROLE IF EXISTS smd4517_neighbour_reader`);
+    await admin.unsafe(`CREATE ROLE smd4517_neighbour_reader LOGIN PASSWORD 'neighbour'`);
+    // The cleanup opens as the role is made (PR 2 review pass 4): a grant that fails still drops it.
+    let reader: SqlStore | null = null;
+    try {
+      await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4517_neighbour_reader`);
+      for (const st of grantStatements("smd4517_neighbour_reader", { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
+      reader = new SqlStore(URL_!.replace(/\/\/[^@]*@/, "//smd4517_neighbour_reader:neighbour@"), { max: 1 });
+      const readable = await reader.claimedNeighbours(page, { timeoutMs: 5000 });
+      await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4517_neighbour_reader`);
+      let gone: Awaited<ReturnType<SqlStore["claimedNeighbours"]>> | string;
+      try { gone = await reader.claimedNeighbours(page, { timeoutMs: 5000 }); } catch (e) { gone = `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 120)}`; }
+      assert(readable.waitingUnread === null && readable.claims.every((c) => c.waiting != null) && typeof gone !== "string"
+          && gone.waitingUnread === "ungranted" && gone.claims.length === readable.claims.length && gone.claims.every((c) => c.waiting === null)
+          && JSON.stringify(gone.neighbours) === JSON.stringify(readable.neighbours),
+        `the waiting state's grant gone under a store that had read it: the read under its deadline runs again without it and answers the same notes, each state null, saying ungranted (${typeof gone === "string" ? gone : gone.waitingUnread})`);
+    } finally {
+      await reader?.close();
+      await admin.unsafe(`DROP OWNED BY smd4517_neighbour_reader`);
+      await admin.unsafe(`DROP ROLE smd4517_neighbour_reader`);
+    }
   } finally {
     for (const m of made) {
       try { await store.releaseClaim({ id: String(m.claim?.id), token: String(m.token), reason: "[25] done", actor }); } catch { /* released already */ }
