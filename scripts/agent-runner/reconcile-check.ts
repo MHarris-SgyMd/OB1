@@ -116,11 +116,13 @@ function stubGql(s: GqlScenario, seq: string[]): { gql: Gql; calls: { query: str
       const who = (name: string | null | undefined) => (name === undefined || name === null ? null : { id: `u-${name}`, name });
       return data({ issue: { identifier: variables.id, state: s.state ?? IN_PROGRESS, labelIds: s.labels ?? [READY, "other"], assignee: who(s.assignee), delegate: who(s.delegate) } });
     }
-    if (query.includes("issue(id")) return data({ issue: { id: "uuid-1", labelIds: s.labels ?? [READY, "other"] } });
+    // The assignee is answered only when the scenario names one (null for no one), as Linear answers board.ts's read.
+    if (query.includes("issue(id")) return data({ issue: { id: "uuid-1", labelIds: s.labels ?? [READY, "other"], ...("assignee" in s ? { assignee: s.assignee ? { id: `u-${s.assignee}` } : null } : {}) } });
     if (query.includes("issueUpdate")) {
       s.onUpdate?.();
-      const input = variables.input as { stateId?: string; labelIds?: string[] };
+      const input = variables.input as { stateId?: string; labelIds?: string[]; assigneeId?: string | null };
       seq.push(`update:${input.stateId ?? "-"}:${input.labelIds ? "labels" : "-"}`);
+      if ("assigneeId" in input) seq.push(`assignee:${input.assigneeId === null ? "none" : String(input.assigneeId)}`);
       return data({ issueUpdate: { success: s.updateOk ?? true } });
     }
     if (query.includes("commentCreate")) {
@@ -600,6 +602,10 @@ export async function selfCheck(): Promise<number> {
       const a = pub([READY], { name: "Backlog", type: "backlog" });
       await reconcile(a.t.d);
       ok(a.t.seq.includes("update:st-ip:-") && readRecord(a.w.dir).owed.length === 0 && readRecord(a.w.dir).outcome === null, "in Backlog, still labelled agent-ready: moved to In Progress; the run stays open for its PR to be read");
+      const unassigned = world((r) => { r.step = "publish"; r.pr = 77; r.owed = [{ kind: "move", why: "x", at: "t", to: "In Progress" }]; });
+      const u = deps(unassigned, {}, { state: { name: "Backlog", type: "backlog" }, labels: [READY], assignee: null }, [], {}, { pr: "open" });
+      await reconcile(u.d);
+      ok(u.seq.join().includes("update:st-ip:-,assignee:none"), "the owed move of a ticket assigned to no one sets its assignee to no one in the same write, so Linear's assignment of the mover doesn't hand the run over at the next tick (SMD-5173)");
       const b = pub([READY, HANDED], { name: "Backlog", type: "backlog" });
       await reconcile(b.t.d);
       ok(!b.t.seq.some((s) => s.startsWith("update")) && readRecord(b.w.dir).owed.length === 0, "labelled for a person since: dropped, so a person's hand-back isn't undone");

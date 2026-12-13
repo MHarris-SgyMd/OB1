@@ -9,7 +9,7 @@
  */
 
 import { LinearRateLimited, type Gql, type GqlResult } from "../../db/linear-api.ts";
-import { BACKLOG, IN_PROGRESS, comment, handBack, linearDown, linearRefused, markedLinear, moveToInProgress, ticketNow } from "./board.ts";
+import { BACKLOG, IN_PROGRESS, ISSUE_QUERY, comment, handBack, linearDown, linearRefused, markedLinear, moveToInProgress, ticketNow } from "./board.ts";
 import type { Config } from "./facts.ts";
 
 const CFG = { team: "SMD" } as unknown as Config;
@@ -19,8 +19,8 @@ const HANDED = "label-handed-back";
 type Scenario = {
   /** The nodes STATES_QUERY answers (default: one In Progress and one Backlog, both the right type). */
   states?: { id: string; name: string; type: string }[];
-  /** The issue ISSUE_QUERY answers; `null` for none; omitted for a default issue with no labels. */
-  issue?: { id: string; labelIds: string[] } | null;
+  /** The issue ISSUE_QUERY answers; `null` for none; omitted for a default issue with no labels. Its assignee only when given. */
+  issue?: { id: string; labelIds: string[]; assignee?: { id: string } | null } | null;
   /** issueUpdate's `success` (default true). */
   updateSuccess?: boolean;
   /** commentCreate's `success` (default true). */
@@ -89,6 +89,23 @@ export async function selfCheck(): Promise<number> {
     const mut = s.calls.find((c) => c.query.includes("issueUpdate"));
     ok(mut?.variables.id === "uuid-1", "the mutation targets the issue's uuid, not its identifier");
     ok(JSON.stringify(mutationInput(s.calls)) === JSON.stringify({ stateId: "st-ip" }), "the input sets the In Progress state and nothing else");
+  });
+
+  await section("moveToInProgress sets the assignee to no one only on an issue read as assigned to no one (SMD-5173)", async () => {
+    ok(/assignee \{ id \}/.test(ISSUE_QUERY), "the issue's read asks for its assignee");
+    const none = stub({ issue: { id: "uuid-1", labelIds: [READY], assignee: null } });
+    const rNone = await moveToInProgress(none.gql, CFG, "SMD-9");
+    const noneInput = mutationInput(none.calls) ?? {};
+    ok(rNone.ok === true && JSON.stringify(noneInput) === JSON.stringify({ stateId: "st-ip", assigneeId: null }) && none.calls.filter((c) => c.query.includes("issueUpdate")).length === 1, "assigned to no one: one write sets In Progress and the assignee to no one, so Linear doesn't assign the issue to the key that moved it");
+    const someone = stub({ issue: { id: "uuid-1", labelIds: [READY], assignee: { id: "u-ada" } } });
+    const rSome = await moveToInProgress(someone.gql, CFG, "SMD-9");
+    ok(rSome.ok === true && JSON.stringify(mutationInput(someone.calls)) === JSON.stringify({ stateId: "st-ip" }), "assigned to someone: moved by state alone, the person's assignment never cleared");
+    const unsaid = stub({ issue: { id: "uuid-1", labelIds: [READY] } });
+    await moveToInProgress(unsaid.gql, CFG, "SMD-9");
+    ok(JSON.stringify(mutationInput(unsaid.calls)) === JSON.stringify({ stateId: "st-ip" }), "a reply without the assignee says nothing of it: moved by state alone");
+    const back = stub({ issue: { id: "uuid-1", labelIds: [READY], assignee: null } });
+    await handBack(back.gql, CFG, { identifier: "SMD-9", kind: "work", readyLabelId: READY, handedBackLabelId: HANDED });
+    ok(!("assigneeId" in (mutationInput(back.calls) ?? {})), "a hand-back never touches the assignee");
   });
 
   await section("handBack on a work failure relabels for a person and moves to Backlog", async () => {
