@@ -11623,11 +11623,12 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
     neighbours: [two("SMD-9", "SMD-11", "relates_to", "SMD-10", "relates_to"), one("SMD-9", "SMD-12", "blocks"), one("SMD-8", "SMD-13", "parent")],
     claims: [claim("SMD-11", "live", { piece: "PR 2" }), claim("SMD-12", "lapsed"), claim("SMD-13"), claim("SMD-11", "released", { piece: "PR 1" })],
     waitingUnread: null as string | null,
+    known: ["SMD-9"],
   };
   const got = await neighboursOp(ctxOf(answer) as never, P, { ticket: "  smd-9 " } as never);
   const gotAsk = asks.splice(0);
   const keys = got.ok ? got.value.neighbours.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => `${c.state}${c.piece ? ` ${c.piece}` : ""}`).join(",")}]`).join(" ") : "refused";
-  assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } }])
+  assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS, known: true } }])
       && keys === "SMD-12:blocks[lapsed] SMD-11:relates_to@SMD-10[live PR 2]" && got.value.waitingRead === true && !("waitingUnread" in got.value) && !JSON.stringify(got.value).includes("\"id\""),
     `the ticket read as claim_work reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, waitingRead true, no claim id (${keys})`);
   // Review pass 1: a ticket that is no key is refused, never answered "none", and nothing is asked; 115's marks and
@@ -11646,14 +11647,32 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
       && cancelled === "57014",
     `a ticket that is no key is refused REFUSED_CLAIM_INPUT, nothing asked (blank, words, a piece after it, a long s, a leading zero, a one-letter team, eleven digits, a key 201 characters long with its spaces); the soft hyphen and zero-width space read away, and a C0 and a C1 control (review pass 3); a read past the ceiling fails the call (${refusals.map((x) => (x.ok ? "ok" : x.refusal.code)).join(" ")} | ${cancelled})`);
   const unread = await neighboursOp(ctxOf({ ...answer, waitingUnread: "ungranted" }) as never, P, { ticket: "SMD-9" } as never);
-  const none = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null }) as never, P, { ticket: "SMD-9" } as never);
+  const none = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null, known: ["SMD-9"] }) as never, P, { ticket: "SMD-9" } as never);
   const noClaims = await neighboursOp(ctxOf(Object.assign(new Error("permission denied for table work_claims"), { errno: "42501" })) as never, P, { ticket: "SMD-9" } as never);
   let otherThrew = "";
   try { await neighboursOp(ctxOf(Object.assign(new Error("permission denied for table thought_facets"), { errno: "42501" })) as never, P, { ticket: "SMD-9" } as never); } catch (e) { otherThrew = String((e as Error).message); }
   asks.splice(0);
-  assert(unread.ok && unread.value.waitingRead === false && unread.value.waitingUnread === "ungranted" && none.ok && none.value.neighbours.length === 0
+  assert(unread.ok && unread.value.waitingRead === false && unread.value.waitingUnread === "ungranted" && unread.value.known === true && none.ok && none.value.neighbours.length === 0
       && !noClaims.ok && noClaims.refusal.code === "CLAIMS_UNREADABLE" && /thought_facets/.test(otherThrew),
-    `waitingRead false and waitingUnread where the state was not read; none an empty list; work_claims not readable refused CLAIMS_UNREADABLE; another table's refusal thrown (${noClaims.ok ? "ok" : noClaims.refusal.code} | ${otherThrew.slice(0, 50)})`);
+    `waitingRead false and waitingUnread where the state was not read, the ticket still known; none an empty list; work_claims not readable refused CLAIMS_UNREADABLE; another table's refusal thrown (${noClaims.ok ? "ok" : noClaims.refusal.code} | ${otherThrew.slice(0, 50)})`);
+  // SMD-5137 PR 2: whether the brain holds the ticket's own row. Not held, `known` is false and the words never say
+  // none; held, true. An answer from a server before PR 2 has no `known`, and its words are as they were.
+  const unknown = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null, known: [] }) as never, P, { ticket: "SMD-9" } as never);
+  const otherKnown = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null, known: ["SMD-10"] }) as never, P, { ticket: "SMD-9" } as never);
+  const unknownNear = await neighboursOp(ctxOf({ ...answer, known: [] }) as never, P, { ticket: "SMD-9" } as never);
+  asks.splice(0);
+  const unknownText = unknown.ok ? text(say.renderClaimedNeighbours(unknown)) : "";
+  const unknownNearLines = unknownNear.ok ? text(say.renderClaimedNeighbours(unknownNear)).split("\n") : [];
+  const olderText = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: [], waitingRead: true } } as never));
+  const olderNear = got.ok ? text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: got.value.neighbours, waitingRead: true } } as never)) : "";
+  assert(got.ok && got.value.known === true && none.ok && none.value.known === true && unknown.ok && unknown.value.known === false && unknown.value.neighbours.length === 0
+      && otherKnown.ok && otherKnown.value.known === false
+      && unknownText === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so whether a ticket near it is claimed is not known here."
+      && unknownNear.ok && unknownNear.value.known === false && unknownNear.value.neighbours.length === 2
+      && unknownNearLines[0] === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so a ticket near it may be claimed beyond those below."
+      && unknownNearLines[1] === "SMD-9 has 2 claimed neighbours, the nearest first:"
+      && olderText.startsWith("The brain's links show no ticket near SMD-9") && olderNear.split("\n")[0] === "SMD-9 has 2 claimed neighbours, the nearest first:",
+    `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; not held but with neighbours other links reach, the neighbours still listed under a line saying there may be more; an answer with no known reads as before, with neighbours or none (${olderNear.split("\n")[0]} | ${unknownText.slice(0, 60)} | ${unknownNearLines.slice(0, 2).join(" / ").slice(0, 160)})`);
   // The words.
   const gotText = got.ok ? text(say.renderClaimedNeighbours(got)) : "";
   const unreadText = unread.ok ? text(say.renderClaimedNeighbours(unread)) : "";
