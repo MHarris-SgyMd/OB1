@@ -3513,7 +3513,7 @@ if (configFailed) {
             const only143 = tc.missing.every((f) => f.startsWith("list_work_claims"));
             // 152 (SMD-4540) in the by-hand remedy unless the ledger reads it not applied yet: the migrator applies it then.
             const with152 = !(ledgerRead && !ledger.has("152"));
-            add("ticket claims", "fail", `${tc.missing.join(", ")} missing under ${only143 ? "143's" : "115's"} signature; claim_work, renew_claim, release_claim and list_claims call them`,
+            add("ticket claims", "fail", `${tc.missing.join(", ")} missing under ${only143 ? "143's" : "115's"} signature; claim_work, renew_claim, release_claim, list_claims and claimed_neighbours call them`,
                 only143 ? ledgerRemedy("143", "Apply db/migrations/143_work_claims_cursor.sql.")
                   // 115 by hand puts its claim_work, renew_work_claim and ob1_work_claim_json back over their last definers'
                   // (140's cap, 152's renewal count, SMD-4540) and 143's list beside its own: the files after it name them.
@@ -3526,7 +3526,8 @@ if (configFailed) {
               : tc.ungranted.includes("UPDATE") ? "claim_work, renew_claim and release_claim" : "claim_work";
             // SELECT is every read's too since SMD-3599: the claimed label says its claims could not be read (review pass 2).
             // The agenda (SMD-3669) answers unfiltered by claims without SELECT, and refuses holder mine.
-            const also = tc.ungranted.includes("SELECT") ? ", and every read's claimed label says its claims could not be read (SMD-3599); agenda answers unfiltered by claims and refuses holder mine (SMD-3669)" : ", and nothing else does";
+            // claimed_neighbours (SMD-5137) answers its own refusal, CLAIMS_UNREADABLE, not a fault naming the table (review pass 3).
+            const also = tc.ungranted.includes("SELECT") ? ", and every read's claimed label says its claims could not be read (SMD-3599); agenda answers unfiltered by claims and refuses holder mine (SMD-3669); claimed_neighbours is refused CLAIMS_UNREADABLE (SMD-5137)" : ", and nothing else does";
             // 158's table too, where it is there and ungranted: the one grant gives both.
             const waitsToo = tc.waits_ungranted?.length ? `; nor ${tc.waits_ungranted.join(", ")} on work_claim_waits (migration 158), which the same grant gives` : "";
             add("ticket claims", "warn", `the server's role holds no ${tc.ungranted.join(", ")} on work_claims: ${failing} ${failing === "claim_work" ? "fails" : "fail"} naming the table${also}${waitsToo}`,
