@@ -44,10 +44,12 @@
  *              then ended. A row keeps only its last lease, so a lapse later revived by a renewal is not seen.
  *
  * Times, per summary:
- *   T_o  observed: the last entry before the summary, in the same transcript, whose text names the reference (an
- *        earlier summary counts: a reference carried from summary to summary reads as observed then, which
- *        undercounts staleness). The sensitivity row reads tool results only (what the world answered).
- *        A reference no earlier entry names is counted unobserved and left out of measure 1.
+ *   T_o  named: the latest time an entry above the summary, in the same transcript, names the reference, never after
+ *        the summary (an earlier summary counts: a reference carried from summary to summary reads as named then).
+ *        Naming is not observing: a memory file Read, a grep hit or the session's own prose names a PR without
+ *        reading its state, so this row and the tool-results row both undercount staleness. The strict row takes T_o
+ *        from a state query's result alone (`isStateQuery`: gh pr/run/api, git log, the claim and issue tools), what
+ *        the world said of the reference. A reference no entry names is counted unobserved and left out of the row.
  *   T_r  restore: the first entry after the summary.
  *   T_e  the window's end: the next summary in the transcript, else the transcript's last entry.
  * Entries with no timestamp (titles, modes) and subagent entries (`isSidechain`) are skipped. Entries are read in
@@ -68,8 +70,8 @@
  *                             It counts names, not how the summary describes them: "held by another session" and
  *                             "my next step" count alike. Whether a session then acted on one as its own is PR 3's.
  *   4  memory index           each index line naming a PR or claim: its state when the linked file was last
- *                             modified (its frontmatter `modified:`, else the file's mtime) against its state at
- *                             --now.
+ *                             changed (the later of its frontmatter `modified:` and its mtime: edits don't move the
+ *                             stamp) against its state at --now. The file's date stands for the line's.
  *   5  recall proxy           in the first 50 tool calls after T_r, the Reads of a path the transcript read before
  *                             the summary. Exploratory: a re-read can be a sound re-check as well as lost detail.
  *
@@ -77,7 +79,8 @@
  * is SMD-5185's PR 3, a labelled sample.
  */
 
-import { lstatSync, readdirSync, readFileSync, createReadStream } from "node:fs";
+import { createReadStream, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { basename, dirname, join } from "node:path";
 import { claimsFromText, nowOf, type ClaimRow } from "../db/claim-report.ts";
@@ -176,10 +179,21 @@ export function named(text: string, refs: Refs): Named {
   return { prs, unresolvedPrs: unresolved.size, claims, ambiguousClaims: ambiguous.size, tickets };
 }
 
-type Tool = { name: string; path: string | null };
-/** An entry's text (every part a window would hold), its tool results' text alone, and its tool calls. */
-export function partsOf(d: Record<string, unknown>): { text: string; results: string; tools: Tool[] } {
-  const parts: string[] = [], results: string[] = [], tools: Tool[] = [];
+/**
+ * A call that reads a PR's or a claim's state from its record, not from prose: GitHub's PR and run reads, git's log
+ * (a merge commit names its PR), and the brain's claim and the board's issue tools. Naming a reference is not
+ * observing it (a Read of a memory file names PRs without reading their state), so measure 1's strict row takes T_o
+ * from these alone (review pass 2).
+ */
+const QUERY_TOOL_RE = /(?:^|__)(?:list_claims|claim_work|renew_claim|release_claim|set_claim_waiting|claimed_neighbours|review_list|get_issue|list_issues)$/;
+const QUERY_BASH_RE = /\bgh\s+(?:pr|run|api)\b|\bgit\s+(?:-C\s+\S+\s+)?(?:log|ls-remote)\b/;
+export const isStateQuery = (name: string, input: Record<string, unknown> | null): boolean =>
+  QUERY_TOOL_RE.test(name) || (name === "Bash" && typeof input?.command === "string" && QUERY_BASH_RE.test(input.command));
+
+type Tool = { name: string; path: string | null; id: string | null; query: boolean };
+/** An entry's text (every part a window would hold), its tool results' text alone and by call, and its tool calls. */
+export function partsOf(d: Record<string, unknown>): { text: string; results: string; resultsById: { id: string | null; text: string }[]; tools: Tool[] } {
+  const parts: string[] = [], results: string[] = [], resultsById: { id: string | null; text: string }[] = [], tools: Tool[] = [];
   if (typeof d.content === "string") parts.push(d.content);
   if (d.attachment !== undefined) parts.push(JSON.stringify(d.attachment));
   const m = d.message as { content?: unknown } | undefined;
@@ -193,16 +207,20 @@ export function partsOf(d: Record<string, unknown>): { text: string; results: st
       else if (p.type === "tool_use") {
         const input = (p.input ?? null) as Record<string, unknown> | null;
         parts.push(JSON.stringify(input));
-        tools.push({ name: String(p.name ?? ""), path: input && typeof input.file_path === "string" ? input.file_path : null });
+        const name = String(p.name ?? "");
+        const inputObj = input && typeof input === "object" ? input : null;
+        tools.push({ name, path: inputObj && typeof inputObj.file_path === "string" ? inputObj.file_path : null,
+          id: typeof p.id === "string" ? p.id : null, query: isStateQuery(name, inputObj) });
       } else if (p.type === "tool_result") {
         const t = typeof p.content === "string" ? p.content
           : Array.isArray(p.content) ? (p.content as { text?: unknown }[]).map((x) => (typeof x?.text === "string" ? x.text : "")).join("\n") : "";
         parts.push(t);
         results.push(t);
+        resultsById.push({ id: typeof p.tool_use_id === "string" ? p.tool_use_id : null, text: t });
       }
     }
   }
-  return { text: parts.join("\n"), results: results.join("\n"), tools };
+  return { text: parts.join("\n"), results: results.join("\n"), resultsById, tools };
 }
 
 /** One summary as the census measures it. */
@@ -210,26 +228,36 @@ export type Summary = {
   session: string; uuid: string | null; at: number; cwd: string | null; branch: string | null; restoreAt: number | null; endAt: number;
   /** The claims this transcript made before the summary: claim_work's replies among its tool results. */
   madeHere: Set<string>;
-  /** Each reference with its T_o (any entry) and its T_o from tool results alone; null where none named it. */
-  prs: Map<number, { seen: number | null; seenResult: number | null }>;
-  claims: Map<string, { seen: number | null; seenResult: number | null }>;
+  /**
+   * Each reference with its T_o three ways: any entry naming it (as registered), a tool result naming it, and a state
+   * query's result naming it (`isStateQuery`); null where none did. Each is the latest time seen, never after the
+   * summary: file order is not time order in a transcript.
+   */
+  prs: Map<number, Seen>;
+  claims: Map<string, Seen>;
   tickets: Set<string>;
   unresolvedPrs: number; ambiguousClaims: number;
   postCalls: number; postReads: number; rereads: number;
 };
+export type Seen = { seen: number | null; seenResult: number | null; seenQuery: number | null };
 export type TranscriptRead = { summaries: Summary[]; entries: number; unparsed: number };
+/** Keep the latest time for a key: a transcript's entries can step back in time. */
+const setLatest = <K>(m: Map<K, number>, k: K, at: number) => { const v = m.get(k); if (v === undefined || at > v) m.set(k, at); };
 const CLAIM_MADE_RE = /"outcome"\s*:\s*"[a-z_]+"\s*,\s*"claim"\s*:\s*\{\s*"id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
 
 /**
  * One transcript's summaries, read from its lines in order. Entries at or after `until` are not read, so a window
- * ends at the cut and a census of transcripts still being written reads the same twice.
+ * ends at its last entry before the cut, and a census of transcripts still being written reads the same twice.
+ * File order is not time order (an entry can be stamped before the one above it, the restore's first entries before
+ * their summary), so each time kept is the latest seen, a restore is never before its summary, and T_o never after.
  */
 export async function readTranscript(lines: AsyncIterable<string> | Iterable<string>, refs: Refs, session: string, until = Infinity): Promise<TranscriptRead> {
   const summaries: Summary[] = [];
-  const lastPr = new Map<number, number>(), lastPrResult = new Map<number, number>();
-  const lastClaim = new Map<string, number>(), lastClaimResult = new Map<string, number>();
+  const lastPr = new Map<number, number>(), lastPrResult = new Map<number, number>(), lastPrQuery = new Map<number, number>();
+  const lastClaim = new Map<string, number>(), lastClaimResult = new Map<string, number>(), lastClaimQuery = new Map<string, number>();
   const firstRead = new Map<string, number>();
   const made = new Set<string>();
+  const queryCalls = new Set<string>();
   let entries = 0, unparsed = 0;
   for await (const line of lines) {
     if (!line.trim()) continue;
@@ -241,22 +269,29 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
     const at = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
     if (!Number.isFinite(at) || at >= until) continue;
     entries++;
-    const { text, results, tools } = partsOf(e);
+    const { text, results, resultsById, tools } = partsOf(e);
     const open = summaries.at(-1);
     if (e.isCompactSummary === true) {
-      if (open) open.endAt = at;
+      // The window before ends here; a summary straight after another is the first entry after it, so its restore.
+      if (open) {
+        if (open.restoreAt === null) open.restoreAt = Math.max(at, open.at);
+        open.endAt = Math.max(open.endAt, at);
+      }
       const n = named(text, refs);
+      const upTo = (v: number | undefined) => (v === undefined ? null : Math.min(v, at));
+      const seenOf = <K>(k: K, any: Map<K, number>, res: Map<K, number>, q: Map<K, number>): Seen =>
+        ({ seen: upTo(any.get(k)), seenResult: upTo(res.get(k)), seenQuery: upTo(q.get(k)) });
       summaries.push({
         session, uuid: typeof e.uuid === "string" ? e.uuid : null, at, cwd: typeof e.cwd === "string" ? e.cwd : null,
         branch: typeof e.gitBranch === "string" ? e.gitBranch : null, restoreAt: null, endAt: at, madeHere: new Set(made),
-        prs: new Map([...n.prs].map((p) => [p, { seen: lastPr.get(p) ?? null, seenResult: lastPrResult.get(p) ?? null }])),
-        claims: new Map([...n.claims].map((c) => [c, { seen: lastClaim.get(c) ?? null, seenResult: lastClaimResult.get(c) ?? null }])),
+        prs: new Map([...n.prs].map((p) => [p, seenOf(p, lastPr, lastPrResult, lastPrQuery)])),
+        claims: new Map([...n.claims].map((c) => [c, seenOf(c, lastClaim, lastClaimResult, lastClaimQuery)])),
         tickets: n.tickets, unresolvedPrs: n.unresolvedPrs, ambiguousClaims: n.ambiguousClaims,
         postCalls: 0, postReads: 0, rereads: 0,
       });
     } else if (open) {
-      if (open.restoreAt === null) open.restoreAt = at;
-      open.endAt = at;
+      if (open.restoreAt === null) open.restoreAt = Math.max(at, open.at);
+      open.endAt = Math.max(open.endAt, at);
       for (const t of tools) {
         if (open.postCalls >= RECALL_CALLS) break;
         open.postCalls++;
@@ -269,28 +304,51 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
     }
     // What this entry names is observed from now on (a summary's own references too, for the next summary).
     const n = named(text, refs);
-    for (const p of n.prs) lastPr.set(p, at);
-    for (const c of n.claims) lastClaim.set(c, at);
+    for (const p of n.prs) setLatest(lastPr, p, at);
+    for (const c of n.claims) setLatest(lastClaim, c, at);
     if (results) {
       const r = named(results, refs);
-      for (const p of r.prs) lastPrResult.set(p, at);
-      for (const c of r.claims) lastClaimResult.set(c, at);
+      for (const p of r.prs) setLatest(lastPrResult, p, at);
+      for (const c of r.claims) setLatest(lastClaimResult, c, at);
       // claim_work's reply, and only its: an outcome beside the claim (list_claims lists `claims`, renew_claim no outcome).
       for (const m of results.matchAll(CLAIM_MADE_RE)) made.add(m[1].toLowerCase());
+      for (const r of resultsById) {
+        if (r.id === null || !queryCalls.has(r.id)) continue;
+        const q = named(r.text, refs);
+        for (const p of q.prs) setLatest(lastPrQuery, p, at);
+        for (const c of q.claims) setLatest(lastClaimQuery, c, at);
+      }
     }
-    for (const t of tools) if (t.name === "Read" && t.path && !firstRead.has(t.path)) firstRead.set(t.path, at);
+    for (const t of tools) {
+      if (t.query && t.id) queryCalls.add(t.id);
+      if (t.name === "Read" && t.path) { const v = firstRead.get(t.path); if (v === undefined || at < v) firstRead.set(t.path, at); }
+    }
   }
   return { summaries, entries, unparsed };
 }
 
 type Tally = { refs: number; unobserved: number; stale: number; buckets: Record<Bucket, number> };
+export type Gap = { n: number; p50: number | null; p90: number | null };
+/** `own`, `summariesWithAnyOther` (added in review pass 2): the stale references on the session's own work, as measure 2 reads it. */
+export type M1Row = { pr: Tally; claim: Tally; summariesWithAny: number; gap: Gap; own: { pr: number; claim: number }; summariesWithAnyOther: number };
+/** Percentiles of hours, rounded to 0.01. */
+export function gapOf(ms: number[]): Gap {
+  const s = [...ms].sort((a, b) => a - b);
+  const at = (p: number) => (s.length ? Math.round((s[Math.floor(p * (s.length - 1))] / H) * 100) / 100 : null);
+  return { n: s.length, p50: at(0.5), p90: at(0.9) };
+}
 const tally = (): Tally => ({ refs: 0, unobserved: 0, stale: 0, buckets: Object.fromEntries(BUCKETS.map((b) => [b, 0])) as Record<Bucket, number> });
 export type Report = {
   transcripts: number; entries: number; unparsed: number; summaries: number; firstAt: string | null; lastAt: string | null;
   unrestored: number; unresolvedPrs: number; ambiguousClaims: number;
-  /** Measure 1, by kind, with T_o from any entry (as registered) and from tool results alone (sensitivity). */
-  staleAtRestore: { pr: Tally; claim: Tally; summariesWithAny: number };
-  staleAtRestoreResults: { pr: Tally; claim: Tally; summariesWithAny: number };
+  /**
+   * Measure 1, by kind, with T_o three ways: any entry naming it (as registered), a tool result naming it, and a state
+   * query's result naming it (added in review pass 2: naming is not observing, so only this row reads what the world
+   * said of the reference). Each with how long before the summary T_o was, in hours (`gap`).
+   */
+  staleAtRestore: M1Row;
+  staleAtRestoreResults: M1Row;
+  staleAtRestoreQuery: M1Row;
   /**
    * Measure 2. `own` (added after the first run, SMD-5185's disclosure): of the changes, those on the session's own
    * work, which it may have made itself: a PR whose branch is the session's, or whose ticket the session's own claim
@@ -342,9 +400,10 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
   const byTicket = new Map<string, Claim[]>();
   for (const c of refs.claims) byTicket.set(c.issue.toUpperCase(), [...(byTicket.get(c.issue.toUpperCase()) ?? []), c]);
   const firstClaimAt = refs.claims.length ? Math.min(...refs.claims.map((c) => c.claimedAt)) : Infinity;
-  const m1 = { pr: tally(), claim: tally(), summariesWithAny: 0 };
-  const m1r = { pr: tally(), claim: tally(), summariesWithAny: 0 };
-  const m2 = { pr: tally(), claim: tally(), summariesWithAny: 0, own: { pr: 0, claim: 0 }, summariesWithAnyOther: 0 };
+  const row = (): M1Row => ({ pr: tally(), claim: tally(), summariesWithAny: 0, gap: { n: 0, p50: null, p90: null }, own: { pr: 0, claim: 0 }, summariesWithAnyOther: 0 });
+  const m1 = row(), m1r = row(), m1q = row();
+  const gaps = new Map<M1Row, number[]>([[m1, []], [m1r, []], [m1q, []]]);
+  const m2 ={ pr: tally(), claim: tally(), summariesWithAny: 0, own: { pr: 0, claim: 0 }, summariesWithAnyOther: 0 };
   const m3 = {
     beforeClaims: 0, measured: 0, tickets: 0, foreign: 0, unknown: 0, own: 0, summariesWithAny: 0,
     worktrees: { measured: 0, tickets: 0, foreign: 0, summariesWithAny: 0 },
@@ -354,12 +413,13 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
   /** Per summary with a foreign ticket, the worktrees whose claims made it foreign. */
   const holders: Set<string>[] = [];
   for (const s of restored) {
-    let any1 = false, any1r = false, any2 = false, any2Other = false;
+    let any2 = false, any2Other = false;
+    const any1 = new Set<M1Row>(), any1Other = new Set<M1Row>();
     const mine = worktreeOfCwd(s.cwd);
     const own = (c: Claim) => ownClaim(c, mine, s.madeHere);
     const heldHere = (ticket: string | null) => ticket !== null
       && (byTicket.get(ticket) ?? []).some((c) => own(c) && claimStateAt(c, s.restoreAt) === "live");
-    const items: { kind: "pr" | "claim"; seen: number | null; seenResult: number | null; state: (t: number) => State; changes: number[]; own: boolean }[] = [
+    const items: ({ kind: "pr" | "claim"; state: (t: number) => State; changes: number[]; own: boolean } & Seen)[] = [
       ...[...s.prs].map(([n, o]) => {
         const p = refs.prs.get(n)!;
         return { kind: "pr" as const, ...o, state: (t: number) => prStateAt(p, t), changes: prChanges(p), own: (p.branch !== null && p.branch === s.branch) || heldHere(p.ticket) };
@@ -370,14 +430,17 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
       }),
     ];
     for (const it of items) {
-      for (const [m, seen] of [[m1, it.seen], [m1r, it.seenResult]] as const) {
+      for (const [m, seen] of [[m1, it.seen], [m1r, it.seenResult], [m1q, it.seenQuery]] as const) {
         const t = m[it.kind];
         t.refs++;
         if (seen === null) { t.unobserved++; continue; }
+        gaps.get(m)!.push(s.at - seen);
         if (it.state(seen) !== it.state(s.restoreAt)) {
           t.stale++;
+          // seen <= the summary <= T_r, so a state that differs has a change in (seen, T_r].
           t.buckets[bucketOf(firstChange(it.changes, seen, s.restoreAt)! - seen)]++;
-          if (m === m1) any1 = true; else any1r = true;
+          any1.add(m);
+          if (it.own) m.own[it.kind]++; else any1Other.add(m);
         }
       }
       const t2 = m2[it.kind];
@@ -390,8 +453,8 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
         if (it.own) m2.own[it.kind]++; else any2Other = true;
       }
     }
-    if (any1) m1.summariesWithAny++;
-    if (any1r) m1r.summariesWithAny++;
+    for (const m of any1) m.summariesWithAny++;
+    for (const m of any1Other) m.summariesWithAnyOther++;
     if (any2) m2.summariesWithAny++;
     if (any2Other) m2.summariesWithAnyOther++;
 
@@ -439,7 +502,8 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
     lastAt: times.length ? new Date(times[times.length - 1]).toISOString() : null,
     unrestored: all.length - restored.length,
     unresolvedPrs: all.reduce((a, s) => a + s.unresolvedPrs, 0), ambiguousClaims: all.reduce((a, s) => a + s.ambiguousClaims, 0),
-    staleAtRestore: m1, staleAtRestoreResults: m1r, goesStale: m2, foreign: m3, recall: m5, duplicates,
+    staleAtRestore: { ...m1, gap: gapOf(gaps.get(m1)!) }, staleAtRestoreResults: { ...m1r, gap: gapOf(gaps.get(m1r)!) },
+    staleAtRestoreQuery: { ...m1q, gap: gapOf(gaps.get(m1q)!) }, goesStale: m2, foreign: m3, recall: m5, duplicates,
   };
 }
 
@@ -467,19 +531,30 @@ export function measureMemory(index: string, refs: Refs, now: number, modifiedOf
   return out;
 }
 
-/** A memory file's `modified:` from its frontmatter, else its mtime; null where it can't be read. */
+/** A frontmatter's `modified:` stamp, from a closed `---` block at the file's head; null where there is none. */
+export function frontmatterModified(text: string): number | null {
+  const head = text.split("\n", 80);
+  if (head[0]?.trim() !== "---") return null;
+  const end = head.findIndex((l, i) => i > 0 && l.trim() === "---");
+  if (end < 0) return null;
+  for (const l of head.slice(1, end)) {
+    const m = /^\s*modified:\s*(.+?)\s*$/.exec(l);
+    const v = m ? m[1].replace(/^["']|["']$/g, "") : null;
+    if (v && Number.isFinite(Date.parse(v))) return Date.parse(v);
+  }
+  return null;
+}
+/**
+ * When a memory file was last changed: the later of its frontmatter's `modified:` and its mtime; null where it can't
+ * be read. The stamp alone is not it (review pass 2): edits to a memory file don't move the stamp, so six files edited
+ * after their PR merged read as dated before the merge, and measure 4 flagged six lines that were current.
+ */
 export function modifiedOfFile(path: string): number | null {
   try {
     const st = lstatSync(path);
     if (!st.isFile()) return null;
-    const head = readFileSync(path, "utf8").split("\n");
-    if (head[0]?.trim() === "---") {
-      for (let i = 1; i < head.length && head[i].trim() !== "---"; i++) {
-        const m = /^\s*modified:\s*["']?([^"'\s]+)/.exec(head[i]);
-        if (m && Number.isFinite(Date.parse(m[1]))) return Date.parse(m[1]);
-      }
-    }
-    return st.mtimeMs;
+    const stamp = frontmatterModified(readFileSync(path, "utf8"));
+    return stamp === null ? st.mtimeMs : Math.max(stamp, st.mtimeMs);
   } catch { return null; }
 }
 
@@ -507,6 +582,7 @@ export function render(r: Report): string {
   const tl = (t: Tally) => `${t.stale} of ${t.refs - t.unobserved} (${pct(t.stale, t.refs - t.unobserved)}; ${t.unobserved} unobserved)`;
   const tl2 = (t: Tally) => `${t.stale} of ${t.refs} (${pct(t.stale, t.refs)})`;
   const bk = (a: Tally, b: Tally) => BUCKETS.map((k) => `${k} ${a.buckets[k] + b.buckets[k]}`).join(", ");
+  const gp = (g: Gap) => `${g.p50 ?? "-"} / ${g.p90 ?? "-"} (n ${g.n})`;
   const n = r.summaries - r.unrestored;
   const out = [
     `Compaction census: ${r.summaries} summaries in ${r.transcripts} transcripts, ${r.firstAt ?? "-"} to ${r.lastAt ?? "-"}`,
@@ -519,6 +595,10 @@ export function render(r: Report): string {
     `   summaries with any: ${r.staleAtRestore.summariesWithAny} of ${n} (${pct(r.staleAtRestore.summariesWithAny, n)})`,
     `   time from T_o to the change: ${bk(r.staleAtRestore.pr, r.staleAtRestore.claim)}`,
     `   sensitivity, T_o from tool results only: PRs ${tl(r.staleAtRestoreResults.pr)}; claims ${tl(r.staleAtRestoreResults.claim)}; summaries with any ${r.staleAtRestoreResults.summariesWithAny}`,
+    `   strict, T_o from state queries only (review pass 2): PRs ${tl(r.staleAtRestoreQuery.pr)}; claims ${tl(r.staleAtRestoreQuery.claim)}; summaries with any ${r.staleAtRestoreQuery.summariesWithAny} of ${n} (${pct(r.staleAtRestoreQuery.summariesWithAny, n)})`,
+    `   strict, on the session's own work: PRs ${r.staleAtRestoreQuery.own.pr}, claims ${r.staleAtRestoreQuery.own.claim}; summaries with one not its own: ${r.staleAtRestoreQuery.summariesWithAnyOther} of ${n} (${pct(r.staleAtRestoreQuery.summariesWithAnyOther, n)})`,
+    `   strict, time from T_o to the change: ${bk(r.staleAtRestoreQuery.pr, r.staleAtRestoreQuery.claim)}`,
+    `   hours from T_o to the summary, p50 / p90: any entry ${gp(r.staleAtRestore.gap)}; tool results ${gp(r.staleAtRestoreResults.gap)}; state queries ${gp(r.staleAtRestoreQuery.gap)}`,
     `2. Goes stale in the window (T_r to T_e)`,
     `   PRs ${tl2(r.goesStale.pr)}; claims ${tl2(r.goesStale.claim)}`,
     `   summaries with any: ${r.goesStale.summariesWithAny} of ${n} (${pct(r.goesStale.summariesWithAny, n)})`,
@@ -533,8 +613,8 @@ export function render(r: Report): string {
   if (r.memory) {
     const m = r.memory;
     out.push(`4. Memory index: ${m.lines} lines, ${m.linesWithRefs} naming a PR or claim (${m.refs} references, ${m.undated} lines undated)`,
-      `   changed since the linked file was modified: ${m.stale} references on ${m.staleLines} lines`,
-      "   (the file's date, not the line's: an index line edited after its file reads older than it is, so this overcounts; read the lines)");
+      `   changed since the linked file was last changed: ${m.stale} references on ${m.staleLines} lines`,
+      "   (the file's date stands for the line's: a line edited without its file reads older than it is, so read the flagged lines)");
   } else out.push("4. Memory index: not read (no --memory)");
   out.push(`5. Recall proxy (first ${RECALL_CALLS} tool calls after T_r; exploratory)`,
     `   ${r.recall.calls} calls, ${r.recall.reads} Reads, ${r.recall.rereads} of a path read before the summary (${pct(r.recall.rereads, r.recall.reads)}); summaries with any: ${r.recall.summariesWithAny} of ${r.recall.summaries}`);
@@ -612,10 +692,14 @@ export async function selfCheck(): Promise<number> {
   // One transcript: observations, a summary at h 10, restore at h 10.1, a second summary at h 40, last entry at h 60.
   const L = (o: Record<string, unknown>) => JSON.stringify(o);
   const u = (h: number, text: string, more: Record<string, unknown> = {}) => L({ type: "user", timestamp: iso(h), cwd: "/r/.claude/worktrees/calm-fox", message: { content: text }, ...more });
-  const tool = (h: number, name: string, input: Record<string, unknown>, result: string) => [
-    L({ type: "assistant", timestamp: iso(h), message: { content: [{ type: "tool_use", name, input }] } }),
-    L({ type: "user", timestamp: iso(h), message: { content: [{ type: "tool_result", content: [{ type: "text", text: result }] }] } }),
-  ];
+  let callNo = 0;
+  const tool = (h: number, name: string, input: Record<string, unknown>, result: string) => {
+    const id = `call-${++callNo}`;
+    return [
+      L({ type: "assistant", timestamp: iso(h), message: { content: [{ type: "tool_use", id, name, input }] } }),
+      L({ type: "user", timestamp: iso(h), message: { content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: result }] }] } }),
+    ];
+  };
   const lines = [
     "not json",
     L({ type: "mode", mode: "x" }), // no timestamp: skipped
@@ -715,6 +799,49 @@ export async function selfCheck(): Promise<number> {
   ok(rep.duplicates === 0 && rep.foreign.topHolder.worktree === "other-tree" && rep.foreign.topHolder.summaries === 1 && rep.foreign.topHolder.summariesWithoutIt === 0,
     "the top holder is the worktree behind the most foreign summaries, and the count without it");
 
+  // Review pass 2: naming is not observing; file order is not time order.
+  ok(isStateQuery("Bash", { command: "gh pr view 1049 --json state" }) && isStateQuery("Bash", { command: "git -C /r log --oneline -3" })
+    && isStateQuery("mcp__brain__list_claims", {}) && isStateQuery("mcp__linear__get_issue", {}), "gh pr/run/api, git log and the claim and issue tools are state queries");
+  ok(!isStateQuery("Read", { file_path: "/m/MEMORY.md" }) && !isStateQuery("Bash", { command: "grep -n 'PR 101' notes.md" }), "a Read or a grep names a reference without querying its state");
+  ok(rep.staleAtRestoreQuery.pr.stale === 2 && rep.staleAtRestoreQuery.pr.unobserved === 5 && rep.staleAtRestoreQuery.claim.unobserved === 1,
+    "the strict row takes T_o from the gh pr view result alone (PRs 101, 105 and the claim)");
+  ok(rep.staleAtRestoreQuery.own.pr === 0 && rep.staleAtRestoreQuery.summariesWithAnyOther === 1, "measure 1's split: PRs 101 and 105 are not the session's own work");
+  const ownStale = measure([await readTranscript([...tool(1, "Bash", { command: "gh pr view 102" }, "PR 102 open"),
+    u(31, "S: PR 102", { isCompactSummary: true, gitBranch: "me/work" }), u(31.1, "r")], refs, "s17")], refs, Infinity);
+  ok(ownStale.staleAtRestoreQuery.pr.stale === 1 && ownStale.staleAtRestoreQuery.own.pr === 1 && ownStale.staleAtRestoreQuery.summariesWithAnyOther === 0,
+    "measure 1's split: a PR on the session's own branch that merged after its last query is its own");
+  const readOnly = measure([await readTranscript([...tool(1, "Read", { file_path: "/m/MEMORY.md" }, "PR 101 open"), u(10, "S: PR 101", { isCompactSummary: true }), u(10.1, "r")], refs, "s11")], refs, Infinity);
+  ok(readOnly.staleAtRestoreResults.pr.stale === 1 && readOnly.staleAtRestoreQuery.pr.unobserved === 1 && readOnly.staleAtRestoreQuery.pr.stale === 0,
+    "a Read's result naming a PR sets the tool-results T_o but not the strict one");
+  ok(rep.staleAtRestore.gap.n === 7 && rep.staleAtRestore.gap.p50 !== null && rep.staleAtRestoreQuery.gap.n === 3 && rep.staleAtRestoreQuery.gap.p50 === 9,
+    "the gap from T_o to the summary is reported per row, in hours (gh pr view at h 1, summary at h 10)");
+  const backwards = await readTranscript([u(1, "x"), u(6, "PR 101"), u(4, "S: PR 101", { isCompactSummary: true }), u(4.5, "r"), u(8, "z"), u(7, "late")], refs, "s12");
+  const b0 = backwards.summaries[0];
+  ok(b0.prs.get(101)?.seen === at(4) && b0.restoreAt === at(4.5) && b0.endAt === at(8), "T_o is never after its summary, and the window ends at the latest entry, not the last line");
+  ok(measure([backwards], refs, Infinity).staleAtRestore.pr.stale === 0, "an entry stamped after the summary but above it doesn't make a reference stale");
+  const earlyRestore = await readTranscript([u(1, "PR 102"), u(10, "S: PR 102", { isCompactSummary: true }), u(9.5, "restore stamped early"), u(20, "z")], refs, "s13");
+  ok(earlyRestore.summaries[0].restoreAt === at(10), "a restore stamped before its summary reads as at the summary");
+  const latestSeen = await readTranscript([u(3, "PR 102"), u(2, "PR 102 again"), u(10, "S: PR 102", { isCompactSummary: true }), u(11, "r")], refs, "s14");
+  ok(latestSeen.summaries[0].prs.get(102)?.seen === at(3), "T_o is the latest time a reference was named, not the last line naming it");
+  const firstByTime = await readTranscript([...tool(5, "Read", { file_path: "/r/x.ts" }, "x"), ...tool(1, "Read", { file_path: "/r/x.ts" }, "x"),
+    u(3, "S", { isCompactSummary: true }), u(3.1, "r"), ...tool(4, "Read", { file_path: "/r/x.ts" }, "x")], refs, "s16");
+  ok(firstByTime.summaries[0].rereads === 1, "a path's first Read is its earliest by time, so one stamped before the summary makes a later Read a re-read");
+  const backToBack = await readTranscript([u(1, "x"), u(2, "S1", { isCompactSummary: true }), u(3, "S2", { isCompactSummary: true }), u(4, "y")], refs, "s15");
+  ok(backToBack.summaries[0].restoreAt === at(3) && backToBack.summaries[0].endAt === at(3) && measure([backToBack], refs, Infinity).unrestored === 0,
+    "a summary straight after another is the first entry after it: the first is restored, its window empty");
+  ok(frontmatterModified("---\nname: x\nmetadata:\n  modified: 2026-12-13 04:30:00Z\n---\nbody") === Date.parse("2026-12-13T04:30:00Z"), "a nested `modified:` with a space in its time reads whole");
+  ok(frontmatterModified("---\nmodified: 2026-12-13T04:30:00Z\nbody, never closed") === null && frontmatterModified("no frontmatter\nmodified: 2026-12-13T04:30:00Z") === null,
+    "an unclosed frontmatter, or none, gives no stamp");
+  const tmp = mkdtempSync(join(tmpdir(), "census-"));
+  try {
+    const f = join(tmp, "m.md");
+    writeFileSync(f, "---\nmetadata:\n  modified: 2026-01-01T00:00:00Z\n---\nedited since\n");
+    const mtime = lstatSync(f).mtimeMs;
+    ok(modifiedOfFile(f) === mtime, "a memory file edited after its stamp is dated by its mtime, the later of the two");
+    utimesSync(f, new Date("2025-06-01T00:00:00Z"), new Date("2025-06-01T00:00:00Z"));
+    ok(modifiedOfFile(f) === Date.parse("2026-01-01T00:00:00Z"), "a stamp later than the mtime dates the file");
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+
   // Measure 4.
   const index = [
     "- [A](a.md) — PR 101 next: merge",
@@ -764,14 +891,19 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (before === null || now === null) return 2;
   const claimsText = read("claims"), prsText = read("prs");
   if (claimsText === null || prsText === null) return 2;
+  // The memory index is read before the transcripts, so a wrong path is refused before minutes of reading.
+  const index = cli.has("memory") ? read("memory") : null;
+  if (cli.has("memory") && index === null) return 2;
   const got = claimsFromText(claimsText);
   if (got === "truncated") { console.error("compaction-census.ts: --claims's last page says more follow: walk list_claims to the end"); return 2; }
   if (!got) { console.error("compaction-census.ts: --claims is no claims list (what db/claim-report.ts --from reads)"); return 2; }
+  if (!got.rows.length) { console.error("compaction-census.ts: --claims holds no claim it can read: every summary would read as before claims began"); return 2; }
   const claims = got.rows.map(claimOf);
   let prsJson: unknown;
   try { prsJson = JSON.parse(prsText); } catch { prsJson = null; }
   const prs = prsOf(prsJson, new Set(claims.map((c) => c.issue)));
   if (!prs) { console.error("compaction-census.ts: --prs is not gh pr list's JSON (number, createdAt, mergedAt, closedAt, headRefName)"); return 2; }
+  if (!prs.length) { console.error("compaction-census.ts: --prs holds no PR"); return 2; }
   const refs = refsOf(prs, claims);
   let files: string[];
   try { files = transcriptFiles(cli.value("transcripts")!, cli.value("projects")!); } catch (e) { console.error(`compaction-census.ts: --transcripts could not be read (${(e as NodeJS.ErrnoException).code ?? "unreadable"})`); return 2; }
@@ -782,14 +914,14 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     reads.push(await readTranscript(rl, refs, basename(f, ".jsonl"), before));
   }
   let memory: Report["memory"] = null;
-  if (cli.has("memory")) {
-    const index = read("memory");
-    if (index === null) return 2;
+  if (index !== null) {
     const dir = dirname(cli.value("memory")!);
-    memory = measureMemory(index, refs, now, (file) => (file.includes("/") ? null : modifiedOfFile(join(dir, file))));
+    // A link is a file beside the index (`x.md`, `./x.md`); one elsewhere is left undated, not followed.
+    memory = measureMemory(index, refs, now, (file) => { const f = file.replace(/^\.\//, ""); return f.includes("/") ? null : modifiedOfFile(join(dir, f)); });
   }
   const report: Report = { transcripts: files.length, ...measure(reads, refs, before), memory };
   if (got.warning) console.error(`compaction-census.ts: --claims: ${got.warning}`);
+  if (got.unread) console.error(`compaction-census.ts: --claims: ${got.unread} entries could not be read as claims and are left out`);
   console.log(cli.has("json") ? JSON.stringify(report, null, 2) : render(report));
   return 0;
 }
