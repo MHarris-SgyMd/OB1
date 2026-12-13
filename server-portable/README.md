@@ -1591,14 +1591,14 @@ and MCP alike:
   optionally, a piece (`PR 1b-2`), a label, a lease (60 seconds to a week, four
   hours by default) and the caller's token to renew. On success the value carries
   a **token**, `wc_` and 64 hex digits, shown this once. It and `renew_claim` take
-  where the holder works, `worktree`, `branch` and `session` (migration 166,
+  where the holder works, `worktree`, `branch` and `session` (migration 167,
   SMD-5193): a new claim records them; `claim_work` again with the holder's
   token sets those it passes, as it sets the label, so a holder can correct a
   place; `renew_claim` fills only those the claim has none of, never
-  overwriting one. A blank field is none given. The store calls 166's
+  overwriting one. A blank field is none given. The store calls 167's
   `fill_work_claim_place` once the claim or renewal lands. Where the place is not
   recorded, the claim stands and the answer says why: `placeUnrecorded` is
-  `before_166` (a brain without 166's columns) or `not_filled` (the fill failed,
+  `before_167` (a brain without 167's columns) or `not_filled` (the fill failed,
   or is missing beside the columns), in the MCP reply's text too.
 - **`renew_claim`** (`POST /v1/claims/{id}/renew`) and **`release_claim`**
   (`POST /v1/claims/{id}/release`), write scope: the caller's own claim, by its key
@@ -1619,8 +1619,8 @@ and MCP alike:
   session hook's timer where the claims hook is pasted; the agent runner when it
   publishes), and a live claim is held whatever it reads. Each claim also carries
   `waiting`, whose move it is (migration 158, SMD-4596; below), and its place,
-  `worktree`, `branch` and `session` (migration 166), each null where none was
-  given or the brain is before 166.
+  `worktree`, `branch` and `session` (migration 167), each null where none was
+  given or the brain is before 167.
 - **`claimed_neighbours`** (`GET /v1/claims/neighbours?ticket=…`, read scope;
   SMD-5137): the tickets near one ticket that hold an unreleased claim, live or
   lapsed, as the agenda's `claimedNeighbours` note says them for its rows (SMD-4517):

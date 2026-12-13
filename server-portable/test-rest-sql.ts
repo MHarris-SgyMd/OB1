@@ -1600,17 +1600,17 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   assert(before158.status === 200 && before158Claims.length === listed.length && before158Claims.every((c) => "waiting" in c && waitingOf(c) === null) && before158.body.waitingRead === false && before158.body.waitingUnread === "before_158"
       && countOf(before158Claims.find((c) => c.id === mine?.id)) === 2,
     `…and on a brain before migration 158 the listing still answers, each claim's waiting null and the page saying before_158, not a missing function (${before158.status}; ${JSON.stringify([before158.body.waitingRead, before158.body.waitingUnread, before158Claims.map(waitingOf)])})`);
-  // Migration 166 (SMD-5193): where the holder works. Given on a renewal over MCP, the place is recorded; over REST a
-  // renewal fills only the field still null; the listing carries it; a field past its bound answers 400. A server newer
-  // than its brain (before 166, no fill): the renewal lands and the answer says before_166.
+  // Migration 167 (SMD-5193): where the holder works. Given on a renewal over MCP, the place is recorded; over REST a
+  // renewal fills only the field still null; the listing carries it; a field past its bound answers 400. With 167's
+  // columns and no fill, the renewal lands and the answer says not_filled.
   const placeOf = (c: unknown) => { const o = c as { worktree?: unknown; branch?: unknown; session?: unknown } | undefined; return o ? [o.worktree, o.branch, o.session].join("|") : "no claim"; };
   const placedMcp = await mcp("renew_claim", { id: String(mine?.id), token, worktree: "calm-fox", branch: "smd-9301-pr1" });
   const placedRest = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: "other-tree", session: "sess-1" });
   const placedList = await rest("GET", "/v1/claims?ticket=smd-9301", undefined, KEYS.reader);
   const tooLong = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: "w".repeat(201) });
   await sql`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, boolean, jsonb) RENAME TO fill_work_claim_place_away`;
-  // 166's columns there and no fill: the renewal lands, and the answer says not_filled, over REST and in the text an
-  // agent reads over MCP (review pass 1). (before_166, from a brain without the columns: test-store-sql [20e], and its
+  // 167's columns there and no fill: the renewal lands, and the answer says not_filled, over REST and in the text an
+  // agent reads over MCP (review pass 1). (before_167, from a brain without the columns: test-store-sql [20e], and its
   // text test-server [33].)
   let notFilled: Awaited<ReturnType<typeof rest>>, notFilledMcp: Awaited<ReturnType<typeof mcp>>;
   try {

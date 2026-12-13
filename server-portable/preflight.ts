@@ -3573,17 +3573,17 @@ if (configFailed) {
           } else if (tc.missing.length) {
             // 115 added all four claim functions; 143 redefined list_work_claims with its keyset cursor (a new, eight-argument signature). A brain missing that signature alone is behind 143, not 115.
             const only143 = tc.missing.every((f) => f.startsWith("list_work_claims"));
-            // 152 (SMD-4540) and 166 (SMD-5193) in the by-hand remedy unless the ledger reads each not applied yet: the
+            // 152 (SMD-4540) and 167 (SMD-5193) in the by-hand remedy unless the ledger reads each not applied yet: the
             // migrator applies it then.
             const with152 = !(ledgerRead && !ledger.has("152"));
-            const with166 = with152 && !(ledgerRead && !ledger.has("166"));
+            const with167 = with152 && !(ledgerRead && !ledger.has("167"));
             add("ticket claims", "fail", `${tc.missing.join(", ")} missing under ${only143 ? "143's" : "115's"} signature; claim_work, renew_claim, release_claim, list_claims and claimed_neighbours call them`,
                 only143 ? ledgerRemedy("143", "Apply db/migrations/143_work_claims_cursor.sql.")
                   // 115 by hand puts its claim_work, renew_work_claim and ob1_work_claim_json back over their last definers'
-                  // (140's cap, 152's renewal count, SMD-4540, 166's place, SMD-5193) and 143's list beside its own: the
+                  // (140's cap, 152's renewal count, SMD-4540, 167's place, SMD-5193) and 143's list beside its own: the
                   // files after it name them.
-                  : ledgerRemedy("115", with166
-                    ? "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql, 143_work_claims_cursor.sql, 152_claim_renewals.sql and 166_claim_place.sql (152 the last definer of claim_work and renew_work_claim, 166 of ob1_work_claim_json, 143 of list_work_claims)."
+                  : ledgerRemedy("115", with167
+                    ? "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql, 143_work_claims_cursor.sql, 152_claim_renewals.sql and 167_claim_place.sql (152 the last definer of claim_work and renew_work_claim, 167 of ob1_work_claim_json, 143 of list_work_claims)."
                     : with152
                     ? "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql, 143_work_claims_cursor.sql and 152_claim_renewals.sql (152 the last definer of claim_work, renew_work_claim and ob1_work_claim_json, 143 of list_work_claims)."
                     : "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql and 143_work_claims_cursor.sql (140 the last definer of claim_work, 143 of list_work_claims)."));

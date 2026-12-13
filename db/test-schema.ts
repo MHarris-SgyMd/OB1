@@ -275,11 +275,11 @@ function definedIn(file: string): string[] {
  * function 154 defines, settle_stale_part, it still last defines and no
  * earlier file holds, so no re-apply reverts it and no restore of the read
  * has to run 154 first. A restore that reaches 154 through 151 reaches 165
- * by the closure: 154 defines thought_validity, which 165 last defines. 166 is 152's ob1_work_claim_json with the
+ * by the closure: 154 defines thought_validity, which 165 last defines. 167 is 152's ob1_work_claim_json with the
  * claim's place (SMD-5193), and carries 152: a restore re-runs 115, 140 and
- * 152 (152 carries the first two), then 166.
+ * 152 (152 carries the first two), then 167.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "166": ["152"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -4964,11 +4964,13 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
     `SELECT p.oid::regprocedure::text AS sig, p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND NOT has_function_privilege('ob1_community', p.oid, 'EXECUTE') ORDER BY 1`)).rows;
   // Every group's: since 118 one core function is held from PUBLIC too, granted by closedclaims (SMD-3600); since 144
   // forget_thought and ob1_forget_leftovers, granted by the server group (SMD-1723).
+  // Since 166 two more are held from PUBLIC and granted to no group: 166's helpers, which only the migrator, their owner, runs (SMD-4742).
   const lockedFns = grantedFunctions([...ROLE_GRANT_GROUPS]);
-  const lockedOids = new Set(await fnOids(lockedFns));
+  const migratorFns = ["ob1_capture_function_acl(integer, text, text[])", "ob1_replay_function_acl(regprocedure, text)"];
+  const lockedOids = new Set(await fnOids([...lockedFns, ...migratorFns]));
   const unlistedFns = definersWithoutPublic.filter((f) => !lockedOids.has(f.oid)).map((f) => f.sig);
-  assert(definersWithoutPublic.length === lockedFns.length && unlistedFns.length === 0 && lockedFns.length === listedFns.length + 3,
-    `every function the files REVOKEd FROM PUBLIC is in a grant group — the community group's, 118's release in closedclaims and 144's forget_thought and ob1_forget_leftovers in server — and nothing else is (${definersWithoutPublic.length}: ${definersWithoutPublic.map((f) => f.sig.split("(")[0]).join(", ")}; unlisted: ${unlistedFns.join(", ") || "none"})`);
+  assert(definersWithoutPublic.length === lockedFns.length + migratorFns.length && unlistedFns.length === 0 && lockedFns.length === listedFns.length + 3 && lockedOids.size === lockedFns.length + migratorFns.length,
+    `every function the files REVOKEd FROM PUBLIC is in a grant group — the community group's, 118's release in closedclaims and 144's forget_thought and ob1_forget_leftovers in server — or is one of 166's two migrator's helpers, and nothing else is (${definersWithoutPublic.length}: ${definersWithoutPublic.map((f) => f.sig.split("(")[0]).join(", ")}; unlisted: ${unlistedFns.join(", ") || "none"})`);
 
   // Tables alone, first: the bigserial tables are still refused — on the
   // sequence, not the table — and the identity table is not. That is the
@@ -8273,8 +8275,13 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
   const namedTables = new Set(grantedTables(migrationGroups));
   assert(migrationGroups.includes("structure") && migrationGroups.includes("capture") && !migrationGroups.includes("community") && !namedTables.has("entities"),
     `the migrations' groups are the ones dated by migration number (${migrationGroups.join(", ")}), so a community-only table (entities) is not counted as named`);
-  const ungranted = (await q<{ t: string }>(`SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`)).map((r) => r.t).filter((t) => !namedTables.has(t));
-  assert(ungranted.length === 0 && namedTables.has("schema_migrations"), `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger (unnamed: ${ungranted.join(", ") || "none"})`);
+  // Since 166 one table is the migrator's alone and named by no group: ob1_function_forms, which only the migrator's
+  // grant helpers read and write (SMD-4742).
+  const migratorTables = ["ob1_function_forms"];
+  const publicTables = (await q<{ t: string }>(`SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`)).map((r) => r.t);
+  const ungranted = publicTables.filter((t) => !namedTables.has(t) && !migratorTables.includes(t));
+  assert(ungranted.length === 0 && namedTables.has("schema_migrations") && migratorTables.every((t) => publicTables.includes(t) && !namedTables.has(t)),
+    `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger, but for 166's ob1_function_forms, which is the migrator's alone and named by none (unnamed: ${ungranted.join(", ") || "none"})`);
   // The community row for 016's mention table is issued on every migrated
   // brain, so it is held to the extraction row's privileges, no wider and now
   // no narrower (config.mjs, the schemas/entity-extraction comment).
@@ -16358,7 +16365,7 @@ console.log("\n[103] Migration 115: work claims — a ticket or one piece of it 
 
   // The shape: the table and its comment, the one-per-work index, the sentinels, a token hash and no session that
   // proves anything. 115's review pass 1 replaced a session string a refusal printed, which let any agent act as the
-  // holder, with the token. 166's `session` (SMD-5193) is where the holder said it works, data only: the holder test
+  // holder, with the token. 167's `session` (SMD-5193) is where the holder said it works, data only: the holder test
   // reads the key and the token's hash alone, never it.
   const idx = (await db.query<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass('work_claims_one_unreleased')) AS d`)).rows[0].d ?? "";
   const tc = (await db.query<{ c: string | null }>(`SELECT obj_description('work_claims'::regclass, 'pg_class') AS c`)).rows[0].c ?? "";
@@ -16367,8 +16374,8 @@ console.log("\n[103] Migration 115: work claims — a ticket or one piece of it 
   const holderTest = (await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'ob1_work_claim_is_holder(work_claims, text, uuid, bytea)'::regprocedure`)).rows[0].s;
   assert(/^CREATE UNIQUE INDEX work_claims_one_unreleased ON public\.work_claims USING btree \(issue, piece_key\) WHERE \(released_at IS NULL\)$/.test(idx) && /Migration 115 \/ SMD-3597/.test(tc)
     && /ob1:work-claim-holder-from-the-envelope/.test(src) && /ob1:work-claim-one-per-work/.test(src) && cols.includes("token_hash") && !cols.includes("token")
-    && (!cols.includes("session") || /Migration 166 \/ SMD-5193/.test(sessionCol ?? "")) && /token_hash/.test(holderTest) && !/session/.test(holderTest),
-    `work_claims stands, its comment naming the migration, one unreleased claim per ticket and piece, the file's two sentinels, a token's hash and never the token, and no session the holder test reads (166's is data) (${idx || "no index"})`);
+    && (!cols.includes("session") || /Migration 167 \/ SMD-5193/.test(sessionCol ?? "")) && /token_hash/.test(holderTest) && !/session/.test(holderTest),
+    `work_claims stands, its comment naming the migration, one unreleased claim per ticket and piece, the file's two sentinels, a token's hash and never the token, and no session the holder test reads (167's is data) (${idx || "no index"})`);
 
   // A claim: the key normalised, the holder from the envelope, the default lease, the token returned once and only its hash kept.
   const a = await claim(" smd-9001 ", AGENT, null, "claude-code on the mac");
@@ -28093,14 +28100,234 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
   assert(left.parts === 0 && left.rows === 0, `the section leaves no part and no part's lineage row behind (${left.parts}, ${left.rows})`);
 }
 
-console.log("\n[151] Migration 166: a work claim records where its holder works — work_claims.worktree, branch and session, nullable text, commented; ob1_work_claim_place reading the three from one object, cleaning and bounding each, refusing anything but an object, a key outside the three (by its length, never echoed) and a value that is no string; fill_work_claim_place filling the holder's own unreleased claim only where a field is NULL, never overwriting, moving neither lease nor count, refusing another key's claim (showing nothing of it), a wrong token, a released claim and an unknown one; ob1_work_claim_json carrying the three; claim_work and renew_work_claim left as 152 made them, one form each; the listing as the server reads it carrying them; a re-apply keeping every value, and a re-apply of 152 put right by the restore (SMD-5193)");
+console.log("\n[151] Migration 166: two helpers carry a function's grants across a change of its signature — ob1_capture_function_acl reads the grants of the form that stands, none where the new form stands or none does, and where one of that name stands in no listed form raises unless ob1_function_forms says a later migration made it (a re-apply); ob1_replay_function_acl refuses a capture naming another new form, records the form it carries grants to, and puts each EXECUTE grant back, a grant option kept; all three the migrator's alone (SMD-4742)");
+{
+  type Capture = { migration: number; form: string; acl: string };
+  const file = files.find((f) => /^\d{3}_function_acl_helpers\.sql$/.test(f)) ?? "no NNN_function_acl_helpers.sql";
+  // The file itself first, as [1] applied it: the section runs on its bodies whatever an earlier section left.
+  await reapply(file.slice(0, 4));
+  const val = async <T>(sql: string, params: unknown[] = []) => (await db.query<{ v: T }>(sql, params)).rows[0]?.v;
+  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return `${(e as { code?: string }).code ?? "?"}: ${(e as Error).message}`; } };
+  // Each call here is migration 500's unless it passes another number.
+  const AT = 500;
+  const captureRaw = (name: string, sigs: string[], at = AT) => val<string>(`SELECT ob1_capture_function_acl($1, $2, $3::text[]) AS v`, [at, name, sigs]);
+  const capture = async (name: string, sigs: string[], at = AT) => JSON.parse((await captureRaw(name, sigs, at)) ?? "null") as Capture;
+  const captureRefused = (name: string | null, sigs: string[] | null, at: number | null = AT) => refused(`SELECT ob1_capture_function_acl($1, $2, $3::text[])`, [at, name, sigs]);
+  const replay = (target: string, cap: Capture | string | null) => db.query(`SELECT ob1_replay_function_acl($1::regprocedure, $2)`, [target, typeof cap === "string" || cap === null ? cap : JSON.stringify(cap)]);
+  const can = (role: string, fn: string, priv = "EXECUTE") => val<boolean>(`SELECT has_function_privilege($1, $2, $3) AS v`, [role, fn, priv]);
+  const acl = (fn: string) => val<string | null>(`SELECT proacl::text AS v FROM pg_proc WHERE oid = $1::regprocedure`, [fn]);
+  const made = async (args: string) => val<number | null>(`SELECT migration AS v FROM ob1_function_forms WHERE function_name = $1 AND arg_types = $2`, [F, args]);
+  const F = "ob1_t151_f";
+  // A role whose name must be quoted, as an operator's may be.
+  const ODD = `"ob1_t151 Ops-Reader"`;
+  const owner = (await val<string>(`SELECT current_user AS v`)) ?? "?";
+  try {
+    await db.exec(`CREATE ROLE ob1_t151_a NOLOGIN; CREATE ROLE ob1_t151_b NOLOGIN; CREATE ROLE ${ODD} NOLOGIN;`);
+
+    // The shape: the table, granted to no role, and two invoker functions held from PUBLIC, each comment naming the file.
+    const shape = (await db.query<{ n: string; d: boolean; pub: boolean; c: string }>(
+      `SELECT p.proname AS n, p.prosecdef AS d, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, obj_description(p.oid, 'pg_proc') AS c
+         FROM pg_proc p WHERE p.oid IN ('ob1_capture_function_acl(integer, text, text[])'::regprocedure, 'ob1_replay_function_acl(regprocedure, text)'::regprocedure) ORDER BY 1`)).rows;
+    const table = (await db.query<{ acl: string | null; c: string; cols: string }>(
+      `SELECT c.relacl::text AS acl, obj_description(c.oid, 'pg_class') AS c,
+              (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS cols
+         FROM pg_class c WHERE c.oid = 'ob1_function_forms'::regclass`)).rows[0];
+    const zero = await refused(`INSERT INTO ob1_function_forms (function_name, arg_types, migration) VALUES ('ob1_t151_zero', '', 0)`);
+    assert(shape.length === 2 && shape.every((r) => !r.d && !r.pub && /Migration 166 \(SMD-4742\)/.test(r.c))
+           && (table?.acl ?? "{}").replace(/^\{|\}$/g, "").split(",").filter(Boolean).every((e) => e.startsWith(`${owner}=`)) && /Migration 166 \(SMD-4742\)/.test(table?.c ?? "") && table.cols === "function_name,arg_types,migration,recorded_at" && /^23514: /.test(zero),
+      `both helpers stand, SECURITY INVOKER, EXECUTE not PUBLIC's, and ob1_function_forms with its four columns, granted to no role and refusing a migration of 0; each comment names 166 (${JSON.stringify(shape.map((r) => [r.n, r.d, r.pub]))}; ${table?.acl}; ${table?.cols}; ${zero})`);
+
+    // An old form held from PUBLIC, granted to one role with the grant option, to another without, and to one whose
+    // name needs quoting; the signature changes through the helpers, as a migration changes one.
+    await db.exec(`CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a';
+      REVOKE ALL ON FUNCTION ${F}(int) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t151_a WITH GRANT OPTION;
+      GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t151_b, ${ODD};`);
+    const held = await capture(F, ["int, text", "int"]);
+    await db.exec(`DROP FUNCTION ${F}(int); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    const fresh = await can("public", `${F}(int, text)`);
+    await replay(`${F}(int, text)`, held);
+    const after = [await can("ob1_t151_a", `${F}(int, text)`, "EXECUTE WITH GRANT OPTION"), await can("ob1_t151_b", `${F}(int, text)`),
+      await can("ob1_t151_b", `${F}(int, text)`, "EXECUTE WITH GRANT OPTION"), await can("ob1_t151 Ops-Reader", `${F}(int, text)`), await can("public", `${F}(int, text)`)];
+    const roundAcl = (await acl(`${F}(int, text)`)) ?? "";
+    assert(held.migration === AT && held.form === `${F}(int, text)` && /ob1_t151_a=X\*/.test(held.acl) && /ob1_t151_b=X\//.test(held.acl) && fresh === true
+           && JSON.stringify(after) === "[true,true,false,true,false]" && roundAcl.includes(`${owner}=X/`) && (await made("pg_catalog.int4, pg_catalog.text")) === AT,
+      `the capture names its migration, the new form and the old form's grants; the replay puts them on the new form — the first role's grant option kept, the second's grant without one, the quoted role's, the owner's own, and PUBLIC's EXECUTE that a new form starts with taken back — and records the form under 500, its argument types by schema and internal name (${JSON.stringify(held)}; then ${roundAcl}; ${JSON.stringify(after)})`);
+
+    // The new form stands, as on a re-apply: nothing to carry, and nothing replayed over what it holds.
+    const again = await capture(F, ["int, text", "int"]);
+    await replay(`${F}(int, text)`, again);
+    assert(again.acl === "" && JSON.stringify([await can("ob1_t151_a", `${F}(int, text)`, "EXECUTE WITH GRANT OPTION"), await can("public", `${F}(int, text)`)]) === "[true,false]",
+      `where the new form stands the capture carries nothing, and its replay leaves the form's grants as they are (${JSON.stringify(again)}; ${await acl(`${F}(int, text)`)})`);
+
+    // A replay onto a form that already holds grants the owner made, ones the capture lacks, takes them back: the result
+    // is what was captured, not the two together.
+    await db.exec(`DROP FUNCTION ${F}(int, text); CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a';
+      REVOKE ALL ON FUNCTION ${F}(int) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t151_b;`);
+    const onlyB = await capture(F, ["int, text", "int"]);
+    await db.exec(`DROP FUNCTION ${F}(int); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';
+      REVOKE ALL ON FUNCTION ${F}(int, text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int, text) TO ob1_t151_a, ${ODD};`);
+    await replay(`${F}(int, text)`, onlyB);
+    const swapped = [await can("ob1_t151_a", `${F}(int, text)`), await can("ob1_t151 Ops-Reader", `${F}(int, text)`), await can("ob1_t151_b", `${F}(int, text)`)];
+    assert(JSON.stringify(swapped) === "[false,false,true]",
+      `a replay onto a form holding grants the owner made to other roles, the quoted one's among them, leaves only what was captured (${onlyB.acl}; then ${await acl(`${F}(int, text)`)}; ${JSON.stringify(swapped)})`);
+
+    // Two earlier forms stand: the newer, listed first, is the one read.
+    await db.exec(`DROP FUNCTION ${F}(int, text);
+      CREATE FUNCTION ${F}(a int, b int) RETURNS int LANGUAGE sql AS 'SELECT a'; REVOKE ALL ON FUNCTION ${F}(int, int) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int, int) TO ob1_t151_b;
+      CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a'; REVOKE ALL ON FUNCTION ${F}(int) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t151_a;`);
+    const newest = await capture(F, ["int, text", "int, int", "int"]);
+    await db.exec(`DROP FUNCTION ${F}(int, int); DROP FUNCTION ${F}(int); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    // One earlier form stands, listed third: read all the same.
+    await db.exec(`DROP FUNCTION ${F}(int, text); CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a';
+      REVOKE ALL ON FUNCTION ${F}(int) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t151_a;`);
+    const third = await capture(F, ["int, text", "int, int", "int"]);
+    await db.exec(`DROP FUNCTION ${F}(int); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    assert(/ob1_t151_b=X\//.test(newest.acl) && !/ob1_t151_a=/.test(newest.acl) && /ob1_t151_a=X\//.test(third.acl),
+      `with two earlier forms standing, the capture reads the newer one's grants, the first listed after the new form; one standing, listed third, is read too (${newest.acl}; ${third.acl})`);
+
+    // A list copied from an earlier file, its own new form not put first: the capture finds the listed "new" form
+    // standing and carries nothing, the migration drops that form, and the replay onto the real new form is refused
+    // rather than leaving it PUBLIC's.
+    await replay(`${F}(int, text)`, await capture(F, ["int, text", "int"]));
+    await db.exec(`REVOKE ALL ON FUNCTION ${F}(int, text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int, text) TO ob1_t151_a;`);
+    const copied = await capture(F, ["int, text", "int"], 600);
+    await db.exec(`DROP FUNCTION ${F}(int, text); CREATE FUNCTION ${F}(a int, b text, c bool) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    const copiedReplay = await refused(`SELECT ob1_replay_function_acl($1::regprocedure, $2)`, [`${F}(int, text, bool)`, JSON.stringify(copied)]);
+    assert(copied.acl === "" && /^22023: .*the capture named ob1_t151_f\(int, text\) as the new form, not ob1_t151_f\(integer,text,boolean\)/.test(copiedReplay),
+      `a capture whose list names another new form than the replay's target is refused at the replay (${JSON.stringify(copied)}; ${copiedReplay})`);
+
+    // A list that misses the form that stands: a mistyped earlier signature, or one left out. Before 166 the ladder
+    // carried nothing here and the grants were lost with no error. The capture raises whether the form that stands was
+    // made through the helpers by an earlier migration or by the caller's own, or before the helpers (no row).
+    await db.exec(`DROP FUNCTION ${F}(int, text, bool); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    await replay(`${F}(int, text)`, await capture(F, ["int, text", "int"], 500));
+    const mistyped = await captureRefused(F, ["int, text, bool", "int, int"], 600);
+    const missing = await captureRefused(F, ["int, text, bool"], 600);
+    const ownMade = await captureRefused(F, ["int, text, bool", "int, int"], 500);
+    // Now its row is gone, and a later migration's row names a form of that name that no longer stands.
+    await db.exec(`DELETE FROM ob1_function_forms WHERE function_name = '${F}';
+      INSERT INTO ob1_function_forms (function_name, arg_types, migration) VALUES ('${F}', 'pg_catalog.bool', 900);`);
+    const unrecorded = await captureRefused(F, ["int, text, bool", "int, int"], 600);
+    assert(/^22023: .*no signature listed for ob1_t151_f matches a form that stands \(ob1_t151_f\(integer,text\)\)/.test(mistyped) && [missing, ownMade, unrecorded].every((m) => /^22023: .*no signature listed/.test(m)),
+      `a function of that name standing in no listed form is refused (22023), naming the form that stands — made by an earlier migration through the helpers, by the caller's own, or with no row of ob1_function_forms while a later migration's row names a form that no longer stands (${mistyped}; ${missing}; ${ownMade}; ${unrecorded})`);
+
+    // The chain review pass 1 found. 500 moves f(int) to f(int, text), and 600 moves it on to f(int, text, bool), each
+    // through the helpers. Then both are applied again on their own, in order, as an operator following preflight's
+    // remedies or a suite's per-file re-apply runs them. (A full --reapply first re-runs the file that made f(int), so
+    // 500's capture finds that form listed.) 500's capture finds 600's form, which ob1_function_forms says 600 made, and
+    // carries nothing. One form stands after, its grants kept.
+    const step = async (at: number, from: string[], to: string) => {
+      const c = await captureRaw(F, from, at);
+      for (const old of from.slice(1)) await db.exec(`DROP FUNCTION IF EXISTS ${F}(${old})`);
+      // Each form is held from PUBLIC, as a core form is. An earlier form re-made beside the new one then holds other
+      // grants, so a capture that read it, instead of finding the new form standing, would replay them over the operator's.
+      await db.exec(`CREATE OR REPLACE FUNCTION ${F}(${to}) RETURNS int LANGUAGE sql AS 'SELECT 1'; REVOKE ALL ON FUNCTION ${F}(${to}) FROM PUBLIC`);
+      await replay(`${F}(${from[0]})`, c ?? null);
+    };
+    await db.exec(`DROP FUNCTION ${F}(int, text); CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a';
+      REVOKE ALL ON FUNCTION ${F}(int) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t151_a WITH GRANT OPTION;`);
+    await step(500, ["int, text", "int"], "a int, b text");
+    await step(600, ["int, text, bool", "int, text", "int"], "a int, b text, c bool");
+    const later = await capture(F, ["int, text", "int"], 500);
+    let chained = "";
+    try {
+      await step(500, ["int, text", "int"], "a int, b text");
+      await step(600, ["int, text, bool", "int, text", "int"], "a int, b text, c bool");
+    } catch (e) {
+      chained = (e as Error).message;
+    }
+    const forms = (await db.query<{ s: string }>(`SELECT p.oid::regprocedure::text AS s FROM pg_proc p WHERE p.proname = $1 ORDER BY 1`, [F])).rows.map((r) => r.s);
+    assert(later.acl === "" && chained === "" && JSON.stringify(forms) === JSON.stringify(["ob1_t151_f(integer,text,boolean)"]) && (await made("pg_catalog.int4, pg_catalog.text, pg_catalog.bool")) === 600
+           && (await can("ob1_t151_a", `${F}(int, text, bool)`, "EXECUTE WITH GRANT OPTION")) === true && (await can("public", `${F}(int, text, bool)`)) === false,
+      `two changes of a signature through the helpers, applied again on their own in order: the first file's capture finds the form the second made and carries nothing rather than raising; one form stands after, recorded under 600, its grants kept (${JSON.stringify(later)}; ${chained || "ran"}; ${forms.join(", ")}; ${await acl(`${F}(int, text, bool)`)})`);
+
+    // A third file, 700, goes back to f(int, text), which 500 made first. The form is now recorded under 700, the
+    // migration that made the one standing, and it carries the grants 600's form held.
+    await step(700, ["int, text", "int, text, bool"], "a int, b text");
+    assert((await made("pg_catalog.int4, pg_catalog.text")) === 700 && (await can("ob1_t151_a", `${F}(int, text)`, "EXECUTE WITH GRANT OPTION")) === true,
+      `a form made again by a later migration is recorded under it (${await made("pg_catalog.int4, pg_catalog.text")}; ${await acl(`${F}(int, text)`)})`);
+    await db.exec(`DROP FUNCTION ${F}(int, text); CREATE FUNCTION ${F}(a int, b text, c bool) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+
+    // The recorded argument types do not move with the search path: a form whose type lives in another schema,
+    // recorded with that schema on the path, is found by a capture run with it off.
+    const G = "ob1_t151_g";
+    const path = (await val<string>(`SELECT current_setting('search_path') AS v`)) ?? "public";
+    await db.exec(`CREATE SCHEMA ob1_t151_t; CREATE DOMAIN ob1_t151_t.d148 AS int;
+      SET search_path TO ob1_t151_t, ${path};
+      CREATE FUNCTION public.${G}(a d148) RETURNS int LANGUAGE sql AS 'SELECT 1';`);
+    await db.query(`SELECT ob1_replay_function_acl($1::regprocedure, ob1_capture_function_acl(500, $2, ARRAY['d148']))`, [`${G}(d148)`, G]);
+    await db.exec(`SET search_path TO ${path}`);
+    const offPathType = (JSON.parse((await captureRaw(G, ["int, text"], 400)) ?? "null") as Capture | null)?.acl;
+    const gRow = await val<string>(`SELECT arg_types AS v FROM ob1_function_forms WHERE function_name = $1`, [G]);
+    await db.exec(`DROP FUNCTION public.${G}(ob1_t151_t.d148); DROP DOMAIN ob1_t151_t.d148; DROP SCHEMA ob1_t151_t; DELETE FROM ob1_function_forms WHERE function_name = '${G}';`);
+    assert(gRow === "ob1_t151_t.d148" && offPathType === "",
+      `a form's argument types are recorded by schema and name, so a capture with that schema off the search path still finds the later migration's row (${gRow}; ${JSON.stringify(offPathType)})`);
+
+    // No function of that name (a file applied again after a later one dropped it): nothing to carry. One of that name
+    // in a schema off the path is not this brain's. The capture refuses an empty or NULL list, no number, a NULL name,
+    // or one that is not a plain identifier. The replay refuses a NULL target, and a capture missing, not JSON or not
+    // the capture's shape.
+    const none = await capture("ob1_t151_none", ["int", "text"]);
+    await db.exec(`CREATE SCHEMA ob1_t151_s; CREATE FUNCTION ob1_t151_s.ob1_t151_none(a int) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    const offPath = await capture("ob1_t151_none", ["int, text", "int, int"]);
+    const capRefusals = [await captureRefused(F, []), await captureRefused(F, null), await captureRefused(F, ["int"], null), await captureRefused(null, ["int"])];
+    const names: string[] = [];
+    for (const n of [`public.${F}`, `"${F}"`, F.toUpperCase()]) names.push(await captureRefused(n, ["int, text, bool"]));
+    const target = `${F}(int, text, bool)`;
+    const noTarget = await refused(`SELECT ob1_replay_function_acl(NULL, '{}')`);
+    const repRefusals = [];
+    for (const c of [null, "", "not json", JSON.stringify({ migration: 600, form: target }), JSON.stringify({ form: target, acl: "" }), JSON.stringify([1])]) repRefusals.push(await refused(`SELECT ob1_replay_function_acl($1::regprocedure, $2)`, [target, c]));
+    assert(none.acl === "" && offPath.acl === "" && capRefusals.every((m) => /^22023: .*needs the calling migration's number, a function name and its signatures/.test(m))
+           && names.every((m) => /^22023: .*is not a plain lower-case function name/.test(m)) && /^22023: .*needs the function/.test(noTarget)
+           && /^22023: .*nothing was captured/.test(repRefusals[0]) && /^22023: .*nothing was captured/.test(repRefusals[1]) && repRefusals.slice(2).every((m) => /^22023: .*is not what ob1_capture_function_acl returns/.test(m)),
+      `no function of that name carries nothing, nor one in a schema off the path; the capture refuses an empty or NULL list, no number, a NULL name, and a qualified, quoted or upper-case one; the replay a NULL target and a capture missing, not JSON, short of a field or not an object (${none.acl}; ${offPath.acl}; ${capRefusals.join(" | ")}; ${names.join(" | ")}; ${noTarget}; ${repRefusals.join(" | ")})`);
+
+    // The default grants (proacl NULL) carry nothing, and the new form keeps PUBLIC's EXECUTE; PUBLIC's grant written
+    // out beside a role's (proacl not NULL) is replayed to PUBLIC.
+    await db.exec(`DROP FUNCTION ${F}(int, text, bool); CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    const dflt = await capture(F, ["int, text", "int"]);
+    await db.exec(`DROP FUNCTION ${F}(int); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    await replay(`${F}(int, text)`, dflt);
+    const dfltPublic = await can("public", `${F}(int, text)`);
+    await db.exec(`DROP FUNCTION ${F}(int, text); CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a';
+      GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t151_b;`);
+    const withPublic = await capture(F, ["int, text", "int"]);
+    await db.exec(`DROP FUNCTION ${F}(int); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';`);
+    await replay(`${F}(int, text)`, withPublic);
+    // The first role reaches it through PUBLIC, so its absence is read from the grants themselves.
+    const replayed = await acl(`${F}(int, text)`);
+    const kept = [await can("public", `${F}(int, text)`), await can("ob1_t151_b", `${F}(int, text)`), /ob1_t151_a=/.test(replayed ?? "")];
+    assert(dflt.acl === "" && dfltPublic === true && /(^|[{,])=X\//.test(withPublic.acl) && JSON.stringify(kept) === "[true,true,false]",
+      `the default grants carry nothing and leave the new form PUBLIC's; PUBLIC's grant written out is replayed to PUBLIC beside the role's, and nothing else (${dflt.acl}; ${withPublic.acl}; then ${replayed}; ${JSON.stringify(kept)})`);
+
+    // A re-apply keeps the table's rows, replaces both functions and holds them from PUBLIC again.
+    const rows = await val<number>(`SELECT count(*)::int AS v FROM ob1_function_forms WHERE function_name = '${F}'`);
+    await db.exec(`GRANT EXECUTE ON FUNCTION ob1_replay_function_acl(regprocedure, text) TO PUBLIC`);
+    await reapply(file.slice(0, 4));
+    assert((await can("public", "ob1_replay_function_acl(regprocedure, text)")) === false && (await can("public", "ob1_capture_function_acl(integer, text, text[])")) === false
+           && (rows ?? 0) > 0 && (await val<number>(`SELECT count(*)::int AS v FROM ob1_function_forms WHERE function_name = '${F}'`)) === rows,
+      `a re-apply keeps ob1_function_forms' rows and holds both functions from PUBLIC again (${rows} rows)`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DROP FUNCTION IF EXISTS ${F}(int); DROP FUNCTION IF EXISTS ${F}(int, int); DROP FUNCTION IF EXISTS ${F}(int, text); DROP FUNCTION IF EXISTS ${F}(int, text, bool);`).catch(() => {});
+    await db.exec(`DROP FUNCTION IF EXISTS ob1_t151_s.ob1_t151_none(int); DROP SCHEMA IF EXISTS ob1_t151_s;`).catch(() => {});
+    await db.exec(`DROP FUNCTION IF EXISTS public.ob1_t151_g(ob1_t151_t.d148); DROP DOMAIN IF EXISTS ob1_t151_t.d148; DROP SCHEMA IF EXISTS ob1_t151_t;`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_function_forms WHERE function_name = 'ob1_t151_g'`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_function_forms WHERE function_name = '${F}'`).catch(() => {});
+    await db.exec(`DROP ROLE IF EXISTS ob1_t151_a; DROP ROLE IF EXISTS ob1_t151_b; DROP ROLE IF EXISTS ${ODD};`).catch(() => {});
+  }
+}
+
+console.log("\n[152] Migration 167: a work claim records where its holder works — work_claims.worktree, branch and session, nullable text, commented; ob1_work_claim_place reading the three from one object, cleaning and bounding each, refusing anything but an object, a key outside the three (by its length, never echoed) and a value that is no string; fill_work_claim_place filling the holder's own unreleased claim only where a field is NULL, never overwriting, moving neither lease nor count, refusing another key's claim (showing nothing of it), a wrong token, a released claim and an unknown one; ob1_work_claim_json carrying the three; claim_work and renew_work_claim left as 152 made them, one form each; the listing as the server reads it carrying them; a re-apply keeping every value, and a re-apply of 152 put right by the restore (SMD-5193)");
 {
   type Claim = { id: string; renewals: number | null; expires_at: string; worktree: string | null; branch: string | null; session: string | null };
   type Answer = { outcome: string; code: string | null; claim: Claim | null; token: string | null };
   const file = files.find((f) => /^\d{3}_claim_place\.sql$/.test(f)) ?? "no NNN_claim_place.sql";
   await restoreShipped("ob1_work_claim_json");
-  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[151] a', 'agent'), ('[151] b', 'agent')`);
-  const A = JSON.stringify({ name: "[151] a" }), B = JSON.stringify({ name: "[151] b" });
+  await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[152] a', 'agent'), ('[152] b', 'agent')`);
+  const A = JSON.stringify({ name: "[152] a" }), B = JSON.stringify({ name: "[152] b" });
   const ans = async (sql: string, params: unknown[]): Promise<Answer> => {
     try { return (await db.query<{ r: Answer }>(sql, params)).rows[0].r; }
     catch (e) { return { outcome: `raised: ${(e as Error).message.split("\n")[0]}`, code: null, claim: null, token: null }; }
@@ -28121,7 +28348,7 @@ console.log("\n[151] Migration 166: a work claim records where its holder works 
       `SELECT column_name AS c, data_type AS t, is_nullable AS n,
               col_description('work_claims'::regclass, (SELECT attnum FROM pg_attribute WHERE attrelid = 'work_claims'::regclass AND attname = column_name)) AS d
          FROM information_schema.columns WHERE table_name = 'work_claims' AND column_name IN ('worktree', 'branch', 'session') ORDER BY column_name`)).rows;
-    assert(cols.length === 3 && cols.every((c) => c.t === "text" && c.n === "YES" && /Migration 166 \/ SMD-5193/.test(c.d ?? "")),
+    assert(cols.length === 3 && cols.every((c) => c.t === "text" && c.n === "YES" && /Migration 167 \/ SMD-5193/.test(c.d ?? "")),
       `work_claims.worktree, branch and session are nullable text, each commented (${JSON.stringify(cols.map((c) => [c.c, c.t, c.n]))})`);
 
     // The reader: cleaned and bounded, null for absent or blank; refusals by shape, a stray key by its length alone.
@@ -28200,7 +28427,7 @@ console.log("\n[151] Migration 166: a work claim records where its holder works 
       `the listing, read as the server reads it, carries each claim's place, and list_work_claims keeps 143's columns (${JSON.stringify(listed)})`);
 
     // A re-apply keeps every value. 152 applied again puts its ob1_work_claim_json back, without the place; the restore
-    // (CARRIES: 166 carries 152) makes 166's again.
+    // (CARRIES: 167 carries 152) makes 167's again.
     const places = async () => (await db.query<{ id: string; p: string }>(`SELECT id::text AS id, concat_ws('|', worktree, branch, session) AS p FROM work_claims WHERE issue LIKE 'SMD-875%' ORDER BY id`)).rows;
     const before = JSON.stringify(await places());
     const again = await reapply(file.slice(0, 4));
@@ -28211,12 +28438,12 @@ console.log("\n[151] Migration 166: a work claim records where its holder works 
     const under166 = await renew(c1.claim!.id, c1.token!, A);
     assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && restored.at(-1) === file && under166.claim!.worktree === "calm-fox"
         && (await functionsNamed("claim_work")) === 1 && (await functionsNamed("renew_work_claim")) === 1,
-      `a re-apply keeps every place; 152 re-applied answers without it, and the restore ends with 166, whose answer carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under166.claim?.worktree})`);
+      `a re-apply keeps every place; 152 re-applied answers without it, and the restore ends with 167, whose answer carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under166.claim?.worktree})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
     await db.exec(`DELETE FROM work_claims WHERE issue LIKE 'SMD-875%'`).catch(() => {});
-    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[151]%'`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[152]%'`).catch(() => {});
   }
 }
 

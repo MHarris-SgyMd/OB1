@@ -2525,7 +2525,7 @@ console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration
   }
 }
 
-console.log("\n[20e] A claim's place through the store (SMD-5193, migration 166): claimWork and renewClaim call 152's functions, then 166's fill where a place is given and the call landed; a new claim records it, a renewal by either path fills only the fields still null; no place, no fill; a refusal fills nothing; listClaims carries it; on a brain before 166 the claim stands and the answer says before_166; a fill that fails leaves the claim and its token standing and says not_filled");
+console.log("\n[20e] A claim's place through the store (SMD-5193, migration 167): claimWork and renewClaim call 152's functions, then 167's fill where a place is given and the call landed; a new claim records it, a renewal by either path fills only the fields still null; no place, no fill; a refusal fills nothing; listClaims carries it; on a brain before 167 the claim stands and the answer says before_167; a fill that fails leaves the claim and its token standing and says not_filled");
 {
   const actor = { name: "smd-5193-store", via: "test" } as never;
   const other = { name: "smd-5193-other", via: "test" } as never;
@@ -2560,10 +2560,10 @@ console.log("\n[20e] A claim's place through the store (SMD-5193, migration 166)
     assert(refused.outcome === "refused" && refused.code === "WORK_CLAIMED" && !("placeUnrecorded" in refused) && listed.claims.length === 1 && place(listed.claims[0]) === "moved-tree|smd-9362-x|sess-1",
       `a refusal fills nothing, and the listing carries the place (${refused.code} | ${listed.claims.map((c) => place(c)).join(",")})`);
 
-    // A brain before 166: neither the fill nor its columns are there. The claim stands, its token answered, and the answer
-    // says so. The fill alone away (166's columns there) is no brain before 166: its fill is what failed (review pass 1).
-    // A brain before 166 is made for real: 152 re-applied puts back its ob1_work_claim_json, which reads no place, and
-    // the column goes; after, the column and the fill come back and 166 is applied again.
+    // A brain before 167: neither the fill nor its columns are there. The claim stands, its token answered, and the answer
+    // says so. The fill alone away (167's columns there) is no brain before 167: its fill is what failed (review pass 1).
+    // A brain before 167 is made for real: 152 re-applied puts back its ob1_work_claim_json, which reads no place, and
+    // the column goes; after, the column and the fill come back and 167 is applied again.
     const SHAPE = { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL };
     await admin`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, boolean, jsonb) RENAME TO fill_work_claim_place_away`;
     let before: Awaited<ReturnType<typeof store.claimWork>>, fillGone: Awaited<ReturnType<typeof store.claimWork>>;
@@ -2577,9 +2577,9 @@ console.log("\n[20e] A claim's place through the store (SMD-5193, migration 166)
       await admin`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, boolean, jsonb) RENAME TO fill_work_claim_place`;
       await applyMigrations(URL_, { ...SHAPE, only: (f) => /^\d{3}_claim_place\.sql$/.test(f) });
     }
-    assert(before.outcome === "claimed" && typeof before.token === "string" && before.placeUnrecorded === "before_166"
+    assert(before.outcome === "claimed" && typeof before.token === "string" && before.placeUnrecorded === "before_167"
         && fillGone.outcome === "claimed" && typeof fillGone.token === "string" && fillGone.placeUnrecorded === "not_filled",
-      `on a brain before 166 the claim stands with its token, and the answer says before_166; with 166's columns and no fill, not_filled (${before.outcome}, ${before.placeUnrecorded}; ${fillGone.placeUnrecorded})`);
+      `on a brain before 167 the claim stands with its token, and the answer says before_167; with 167's columns and no fill, not_filled (${before.outcome}, ${before.placeUnrecorded}; ${fillGone.placeUnrecorded})`);
 
     // A fill that fails (its reader gone): the claim and its token stand, and the answer says not_filled.
     await admin`ALTER FUNCTION ob1_work_claim_place(jsonb, text) RENAME TO ob1_work_claim_place_away`;

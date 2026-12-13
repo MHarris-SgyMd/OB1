@@ -3323,11 +3323,11 @@ const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.t
   ? ` ${v.claim.issue} is closed (${oneLine(snipText(v.ticketClosed.status ?? "", 60)) || v.ticketClosed.statusType}): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.`
   : "";
 /**
- * A place given and not recorded (migration 166, SMD-5193), said in the text as well as the value: an agent reads the
+ * A place given and not recorded (migration 167, SMD-5193), said in the text as well as the value: an agent reads the
  * text (review pass 1: the value alone left it believing the place was there).
  */
-const placeText = (v: { placeUnrecorded?: "before_166" | "not_filled" }) =>
-  v.placeUnrecorded === "before_166" ? " Its place (worktree, branch, session) was not recorded: this brain is before migration 166. The claim stands."
+const placeText = (v: { placeUnrecorded?: "before_167" | "not_filled" }) =>
+  v.placeUnrecorded === "before_167" ? " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands."
   : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; a renewal with the place tries again."
   : "";
 /**

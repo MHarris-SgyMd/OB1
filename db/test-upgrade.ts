@@ -8538,7 +8538,7 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20db] Migration 166: onto a populated brain at the file before it — refused by name without 152's renewals column, no place column added; then applied: the claims standing keep their place NULL and every other field, and answer it so through a renewal; their holder's fill records it, never overwriting; claim_work and renew_work_claim keep 152's one form each; the server's listing (143's columns, the place read by each claim's id) carries it; a re-apply keeps every value (SMD-5193)");
+console.log("\n[20db] Migration 167: onto a populated brain at the file before it — refused by name without 152's renewals column, no place column added; then applied: the claims standing keep their place NULL and every other field, and answer it so through a renewal; their holder's fill records it, never overwriting; claim_work and renew_work_claim keep 152's one form each; the server's listing (143's columns, the place read by each claim's id) carries it; a re-apply keeps every value (SMD-5193)");
 {
   const the166 = MIGRATIONS.find((f) => /^\d{3}_claim_place\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   await dropSchema(URL_);
@@ -8559,15 +8559,15 @@ console.log("\n[20db] Migration 166: onto a populated brain at the file before i
     const forms = async () => (await sql`SELECT count(*) FILTER (WHERE proname = 'claim_work')::int AS c, count(*) FILTER (WHERE proname = 'renew_work_claim')::int AS r FROM pg_proc WHERE pronamespace = 'public'::regnamespace`)[0] as { c: number; r: number };
     const apply166 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the166 });
 
-    // A claim made before 166, renewed once there.
+    // A claim made before 167, renewed once there.
     const old = await claim("SMD-7351");
     await renew(old.claim!.id, old.token!);
 
-    // Without 152's renewals column (166 carries 152's ob1_work_claim_json, which reads it): refused by name, nothing added.
+    // Without 152's renewals column (167 carries 152's ob1_work_claim_json, which reads it): refused by name, nothing added.
     await sql`ALTER TABLE work_claims RENAME COLUMN renewals TO renewals_away`;
     const without = await apply166().then(() => "applied", (e: Error) => e.message);
     await sql`ALTER TABLE work_claims RENAME COLUMN renewals_away TO renewals`;
-    assert(/^migration 166 needs 152 \(work_claims\.renewals\); this schema lacks it/.test(without) && (await columns()) === 0,
+    assert(/^migration 167 needs 152 \(work_claims\.renewals\); this schema lacks it/.test(without) && (await columns()) === 0,
       `without 152's renewals column the file is refused by name, and no place column is added (${without.slice(0, 80)})`);
 
     await apply166();

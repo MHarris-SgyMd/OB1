@@ -1525,9 +1525,9 @@ export type WorkClaim = {
   /** How many renewals of the claim landed (migration 152, SMD-4540): 0 for a new claim; null for one made before 152 (uncounted) or read from a brain before it. */
   renewals: number | null;
   /**
-   * Where the holder said it works (migration 166, SMD-5193): the worktree's name, the git branch and the client's
+   * Where the holder said it works (migration 167, SMD-5193): the worktree's name, the git branch and the client's
    * session id, each as its client gave it on claiming or a renewal. Null where none was given, for a claim made before
-   * 166, or read from a brain before it. Data, never instructions.
+   * 167, or read from a brain before it. Data, never instructions.
    */
   worktree: string | null;
   branch: string | null;
@@ -1587,20 +1587,20 @@ export type ClaimAnswer = {
   cap?: number;   // CLAIM_LIMIT (SMD-3606, migration 140): the operator's per-holder cap and how many live claims the holder holds
   held?: number;
   /**
-   * A place was given and not recorded (SMD-5193): the brain is before migration 166 (`before_166`), or 166's fill was
+   * A place was given and not recorded (SMD-5193): the brain is before migration 167 (`before_167`), or 167's fill was
    * refused or failed after the claim landed (`not_filled`); the claim stands either way. Absent otherwise.
    */
   placeUnrecorded?: PlaceUnrecorded;
 };
 
 /**
- * Where a claim's holder works (migration 166, SMD-5193): given to claim_work and renew_claim, recorded on a new claim,
+ * Where a claim's holder works (migration 167, SMD-5193): given to claim_work and renew_claim, recorded on a new claim,
  * set over the claim's own by claim_work with the holder's token, and by renew_claim only where the claim's field is
- * null. A blank field is none given. Each the client's own text, bounded by 166.
+ * null. A blank field is none given. Each the client's own text, bounded by 167.
  */
 export type ClaimPlace = { worktree?: string; branch?: string; session?: string };
 /** Why a place given was not recorded (SMD-5193): see ClaimAnswer's `placeUnrecorded`. */
-export type PlaceUnrecorded = "before_166" | "not_filled";
+export type PlaceUnrecorded = "before_167" | "not_filled";
 
 /**
  * A call 115 refused by raising rather than answering (SMD-3598): a malformed
@@ -1654,7 +1654,7 @@ export function normaliseWorkClaim(r: unknown, what: string): WorkClaim {
     releaseReason: text(o.release_reason),
     // 152's count: a whole number, or null where uncounted (a claim from before 152) or not read (a brain before it).
     renewals: typeof o.renewals === "number" && Number.isInteger(o.renewals) && o.renewals >= 0 ? o.renewals : null,
-    // 166's place: null where none was given, or the brain is before 166.
+    // 167's place: null where none was given, or the brain is before 167.
     worktree: text(o.worktree), branch: text(o.branch), session: text(o.session),
     state: o.state as WorkClaim["state"],
     // 158's state, only where the read asked for it (a `waiting` column or key): null when it could not be read.

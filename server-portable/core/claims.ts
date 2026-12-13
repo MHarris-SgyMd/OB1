@@ -33,7 +33,7 @@ export type ClaimLapse = { at: string | null; claimedSince: (HeldClaim & { renew
 /** How many of the claims made since a lapse a reply names (review pass 1: a long lapse could list without end). */
 const SINCE_MAX = 10;
 /** claim_work's value: the claim, and on `claimed` the token that proves it — shown this once. `ticketClosed` when the brain records its ticket as closed: board-sync releases the claim at its next pass (SMD-3600). */
-/** `placeUnrecorded`: a place was given and not recorded — the brain is before migration 166, or its fill did not land (SMD-5193). */
+/** `placeUnrecorded`: a place was given and not recorded — the brain is before migration 167, or its fill did not land (SMD-5193). */
 export type ClaimWorkResult = { outcome: "claimed" | "renewed"; claim: WorkClaim; token?: string; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket; placeUnrecorded?: PlaceUnrecorded };
 export type ClaimWorkCode = "WORK_CLAIMED" | "CLAIM_LIMIT" | "REFUSED_CLAIM_INPUT" | "REFUSED_CLAIM_KEY" | "CLAIM_RELEASED" | "CLAIM_UNATTRIBUTED";
 export type RenewClaimResult = { claim: WorkClaim; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket; placeUnrecorded?: PlaceUnrecorded };
@@ -145,7 +145,7 @@ async function closedOf(ctx: Ctx, issue: string): Promise<ClosedTicket | null> {
   }
 }
 
-/** Where the caller works, from its input (SMD-5193): the fields given, or none. 166 cleans and bounds each. */
+/** Where the caller works, from its input (SMD-5193): the fields given, or none. 167 cleans and bounds each. */
 const placeOf = (input: { worktree?: string; branch?: string; session?: string }): ClaimPlace | undefined =>
   input.worktree === undefined && input.branch === undefined && input.session === undefined
     ? undefined

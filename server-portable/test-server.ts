@@ -7862,20 +7862,20 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   assert(text(lapsedClosed).endsWith(`or files the rest as a ticket of its own.${CLAIM_RULES(LAPSE)}${CLAIM_RULES("ticketClosed")}`)
       && (text(lapsedClosed).match(/\(claim rules: /g) ?? []).length === 2 && text(lapsedClosed).indexOf("stop, and tell the user before carrying on.") < text(lapsedClosed).indexOf(" is closed (Done)"),
     `a renewal both lapsed and on a closed ticket says the lapse, then the closed ticket, then both pointers together (${text(lapsedClosed).slice(-170)})`);
-  // A place given and not recorded (migration 166, SMD-5193 review pass 1): said in the text an agent reads, after the
+  // A place given and not recorded (migration 167, SMD-5193 review pass 1): said in the text an agent reads, after the
   // claim's own words and before the closed ticket and the pointers; nothing said where it was recorded.
-  const BEFORE = " Its place (worktree, branch, session) was not recorded: this brain is before migration 166. The claim stands.";
+  const BEFORE = " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands.";
   const NOT_FILLED = " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; a renewal with the place tries again.";
-  const placeClaimed = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "before_166" } } as never);
+  const placeClaimed = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "before_167" } } as never);
   const placeRenewedByClaim = say.renderClaimWork({ ok: true, value: { outcome: "renewed", claim: claim(), placeUnrecorded: "not_filled" } } as never);
   const placeRenewed = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "not_filled", ticketClosed: { status: "Done", statusType: "completed" } } } as never);
-  const placeLapsed = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "before_166", lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [] } } } as never);
+  const placeLapsed = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "before_167", lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [] } } } as never);
   assert(text(placeClaimed).endsWith(`never write it into a thought, a commit, a PR, a ticket or a log.${BEFORE}`)
       && text(placeRenewedByClaim).endsWith(`(claim 11111111-1111-4111-8111-111111111111).${NOT_FILLED}`)
       && text(placeRenewed).includes(`(claim 11111111-1111-4111-8111-111111111111).${NOT_FILLED} SMD-3379 is closed (Done)`) && text(placeRenewed).endsWith(CLAIM_RULES("ticketClosed"))
       && text(placeLapsed).includes(`no other claim was made or renewed on its work meanwhile.${BEFORE}${CLAIM_RULES(LAPSE)}`)
       && !/was not recorded/.test(text(live)) && !/was not recorded/.test(text(claimed)),
-    `a place not recorded is said in the text, before_166 or not_filled, after the claim's words and before a closed ticket and the pointers; nothing where it was (${text(placeRenewed).slice(-200)})`);
+    `a place not recorded is said in the text, before_167 or not_filled, after the claim's words and before a closed ticket and the pointers; nothing where it was (${text(placeRenewed).slice(-200)})`);
   // The core, over a store that answers as told: renew_claim reads the lease by id and token; a lease read that fails
   // is said as unknown, not as nothing; a lapse with more than ten claims since names ten and counts the rest (review pass 1).
   {
