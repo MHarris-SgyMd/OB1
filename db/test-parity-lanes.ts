@@ -3,9 +3,10 @@
  * test-parity-lanes.ts — db/ci-parity.sh's lanes record their own exit status,
  * and a lane's verdict is that status, not bash's wait's (SMD-5095); and a
  * stop that lands in a lane's container removal leaves no container
- * (SMD-4774). No database, no container: ci-parity.sh's lane functions (lane,
- * lane_status, wait_lane, start_lanes, pair_rows, stop_tree, drop_lanes,
- * stop_lanes) are read from the script by name and run in bash beside
+ * (SMD-4774); and a row near its limit is named (SMD-4788). No database, no
+ * container: ci-parity.sh's lane functions (lane, lane_status, wait_lane,
+ * start_lanes, pair_rows, stop_tree, drop_lanes, stop_lanes) and its row and
+ * near_limit are read from the script by name and run in bash beside
  * stand-ins for what they start, and [10] to [13] run the real
  * with-postgres.sh beside a stand-in for podman.
  *
@@ -34,6 +35,12 @@
  *       and reports a container still there after the third.
  *  [13] stop_lanes during the removal of a with-postgres.sh whose command
  *       never ran (readiness failed): a second try removes the container.
+ *  [14] row and near_limit: a row that passed within a tenth of the limit,
+ *       at 600 s and at 470 s, is named in the run's last lines, a
+ *       typecheck's with what it ran; a failed row and one with no seconds
+ *       are not, a file with no row in it prints no heading, and a lane
+ *       with no file to write to, or whose file main removed, writes none.
+ *       drop_lanes removes the file its run made, not one it inherited.
  *
  * [8] and [9] hold their moment with a pgrep shadowed by a bash function.
  *
@@ -72,13 +79,21 @@ function fn(text: string, name: string): string {
 type Run = { child: ChildProcess; out: string; done: Promise<{ code: number | null; signal: string | null }> };
 let runs = 0;
 const started: Run[] = [];
+/**
+ * This process's environment less the run's near-limit file's names: as a ci-parity row the suite inherits PARITY_NEAR,
+ * and would inherit NEAR_MADE were main() to export it, and its stop_lanes cases run drop_lanes, which removes the file
+ * NEAR_MADE names (SMD-4882 review pass 1).
+ */
+const OWN_ENV: Record<string, string | undefined> = { ...process.env };
+delete OWN_ENV.PARITY_NEAR;
+delete OWN_ENV.NEAR_MADE;
 /** /bin/bash (bash 3.2 on the Mac, as ci-parity.sh runs there), else the first bash on PATH, running SCRIPT after the lane functions, in a process group of its own. */
 function bash(script: string): Run {
   const out = join(SCRATCH, `run-${++runs}.out`);
   const shell = existsSync("/bin/bash") ? "/bin/bash" : "bash";
   // $0 is the stand-in for ci-parity.sh, which start_lanes runs as each lane's script by its name.
   const child = spawn(shell, ["-c", `exec > "$OUT" 2>&1; set -u; . "$SCRATCH/fns.sh"; ${script}`, "stand-in-parity.sh"], {
-    detached: true, stdio: "ignore", env: { ...process.env, OUT: out, SCRATCH },
+    detached: true, stdio: "ignore", env: { ...OWN_ENV, OUT: out, SCRATCH },
   });
   const done = new Promise<{ code: number | null; signal: string | null }>((res) => child.on("exit", (code, signal) => res({ code, signal })));
   const run = { child, out, done };
@@ -110,7 +125,7 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] a
 
 try {
   const text = readFileSync(PARITY, "utf8");
-  const names = ["lane", "lane_status", "wait_lane", "start_lanes", "pair_rows", "stop_tree", "drop_lanes", "stop_lanes"];
+  const names = ["lane", "lane_status", "wait_lane", "start_lanes", "pair_rows", "stop_tree", "drop_lanes", "stop_lanes", "row", "near_limit"];
   const fns = names.map((n) => fn(text, n));
   names.forEach((n, i) => assert(fns[i] !== "", `ci-parity.sh defines ${n}() as this suite reads it`));
   writeFileSync(join(SCRATCH, "fns.sh"), fns.join("\n") + "\n");
@@ -462,6 +477,66 @@ try {
     assert(e?.code === 0 && out.includes("STOPPED") && !out.includes("still ending")
       && read(join(SCRATCH, "stop-unready", "db.status")).trim() === "1",
       "stop_lanes ends with the lane, which records with-postgres.sh's 1", { out, lane });
+  }
+
+  console.log("\n[14] row and near_limit: a row that passed within a tenth of the limit is named in the run's last lines (SMD-4788)");
+  {
+    // Nine tenths of a 600 s limit is 540 s: a row at 539 s is not named, one
+    // at 540 s is, and so is a typecheck's; a failed row and one with no
+    // seconds are not.
+    const near = join(SCRATCH, "near");
+    writeFileSync(near, "");
+    const r = bash(`ROW_LIMIT=600 PARITY_NEAR="${near}"; ` +
+      `row ok "a row of 539 s" "1 assertions: 1 passed, 0 failed · 539 s"; ` +
+      `row ok "a row of 540 s" "1 assertions: 1 passed, 0 failed · 540 s"; ` +
+      `row bad "a failed row" "1 assertions: 0 passed, 1 failed, exit 1 · 599 s"; ` +
+      `row ok "a typecheck" "tsc --noEmit · 580 s"; ` +
+      `row ok "a row with no seconds" "exit 0"; ` +
+      `echo LISTED; near_limit; echo END`);
+    await ended(r);
+    const out = read(r.out);
+    const listed = out.slice(out.indexOf("LISTED"), out.indexOf("END"));
+    assert(out.includes("a row of 539 s") && listed.includes("within a tenth of the 600 s limit")
+      && listed.includes("a row of 540 s, 540 s") && listed.includes("a typecheck (tsc --noEmit), 580 s")
+      && !listed.includes("539") && !listed.includes("a failed row") && !listed.includes("no seconds"),
+      "rows that passed in 540 s or more of a 600 s limit are listed, each with its seconds and a typecheck with what it ran; a 539 s row, a failed one and one with no seconds are not", out);
+    // With no file to write to, as a lane run by hand: the row prints, nothing
+    // is listed; and a file main has removed (a hangup) is not made again.
+    const gone = join(SCRATCH, "near-gone");
+    const r2 = bash(`ROW_LIMIT=600; unset PARITY_NEAR; row ok "unfiled" "exit 0 · 590 s"; near_limit; ` +
+      `PARITY_NEAR="${gone}"; row ok "after the file went" "exit 0 · 590 s"; near_limit; echo END`);
+    const e2 = await ended(r2);
+    const out2 = read(r2.out);
+    assert(e2?.code === 0 && out2.includes("unfiled") && out2.includes("after the file went") && out2.includes("END")
+      && !out2.includes("within a tenth") && !existsSync(gone),
+      "with no file, or with main's removed, the row prints, nothing is listed, and no file is made", out2);
+    // drop_lanes removes the file main made, by NEAR_MADE, which main does not
+    // export: a process that inherited PARITY_NEAR alone, as this suite does
+    // when ci-parity runs it, leaves the run's file be. The first draft
+    // removed it by PARITY_NEAR, and this suite's stop_lanes cases did so
+    // mid-run, so no row after them was named.
+    const kept = join(SCRATCH, "near-kept"), made = join(SCRATCH, "near-made");
+    writeFileSync(kept, "a row, 590 s\n");
+    writeFileSync(made, "a row, 590 s\n");
+    const r3 = bash(`LANES=''; PARITY_NEAR="${kept}"; drop_lanes; NEAR_MADE="${made}" PARITY_NEAR="${made}"; drop_lanes; echo END`);
+    const e3 = await ended(r3);
+    assert(e3?.code === 0 && read(r3.out).includes("END") && existsSync(kept) && !existsSync(made),
+      "drop_lanes leaves a near-limit file it only inherited, and removes the one its run made", read(r3.out));
+    // A tenth of the limit, not a fixed margin: at 470 s, 423 s is listed and
+    // 422 s is not (a margin of 60 s would list from 410 s). And a run with
+    // no row near its limit, its file there but empty, prints no heading
+    // (SMD-4882 review pass 2).
+    const n470 = join(SCRATCH, "near-470"), empty = join(SCRATCH, "near-empty");
+    writeFileSync(n470, "");
+    writeFileSync(empty, "");
+    const r4 = bash(`ROW_LIMIT=470 PARITY_NEAR="${n470}"; row ok "a row of 422 s" "exit 0 · 422 s"; row ok "a row of 423 s" "exit 0 · 423 s"; ` +
+      `echo LISTED; near_limit; echo EMPTY; PARITY_NEAR="${empty}"; near_limit; echo END`);
+    await ended(r4);
+    const out4 = read(r4.out);
+    const at470 = out4.slice(out4.indexOf("LISTED"), out4.indexOf("EMPTY")), atEmpty = out4.slice(out4.indexOf("EMPTY"), out4.indexOf("END"));
+    assert(at470.includes("within a tenth of the 470 s limit") && at470.includes("a row of 423 s, 423 s") && !at470.includes("422")
+      && out4.includes("END") && !atEmpty.includes("within a tenth"),
+      "at a 470 s limit a row of 423 s is listed and one of 422 s is not; a file with no row in it prints no heading", out4);
   }
 } finally {
   cleanUp();
