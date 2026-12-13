@@ -726,6 +726,8 @@ export async function selfCheck(): Promise<number> {
     ok(green.ok && green.finished && green.failed.length === 0 && green.runs === 2, "every run on the commit finished and passed (another commit's run not counted)");
     const red = await runsOf([run("Brain Checks", "completed", "failure"), run("Lint", "completed", "cancelled"), run("Docs", "completed", "neutral")]);
     ok(red.ok && red.finished && red.failed.join() === "Brain Checks,Lint", "the runs that didn't pass, by name (cancelled among them)");
+    const cutAndGoing = await runsOf([run("Brain Checks", "in_progress", null), run("Lint", "completed", "cancelled")]);
+    ok(red.ok && red.cancelled.join() === "Lint" && green.ok && green.cancelled.length === 0 && cutAndGoing.ok && !cutAndGoing.finished && cutAndGoing.cancelled.length === 0 && cutAndGoing.failed.length === 0, "and which of them GitHub cut short, for a report of the run: none named, as none is failed, while CI is unfinished (SMD-4091)");
     const wf = (name: string, conclusion: string | null, workflow_id: number, run_number: number, status = "completed") => ({ name, status, conclusion, head_sha: sha, workflow_id, run_number });
     const superseded = await runsOf([wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "success", 7, 42)]);
     ok(superseded.ok && superseded.finished && superseded.failed.length === 0 && superseded.runs === 1, "a run cancelled when a newer one started on the same commit was superseded: each workflow's newest run alone is judged");
@@ -745,6 +747,42 @@ export async function selfCheck(): Promise<number> {
     ok(!shape.ok, "an answer that isn't a list of runs isn't read as none");
     const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ci("main");
     ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
+  });
+
+  await section("prReads: a PR's commits, oldest first, each with how many parents it has (SMD-4091)", async () => {
+    const id = (i: number): string => i.toString(16).padStart(40, "0");
+    const row = (i: number, parents = 1) => ({ sha: id(i), parents: Array.from({ length: parents }, () => ({ sha: id(0) })), commit: { message: "ignored" } });
+    const paged = (pages: unknown[][]) => {
+      const f = stubFetch((m, u) => {
+        const page = /^https:\/\/api\.github\.com\/repos\/MHarris-SgyMd\/OB1\/pulls\/901\/commits\?per_page=100&page=(\d+)$/.exec(u);
+        return page ? json(pages[Number(page[1]) - 1] ?? []) : json({ message: "unrouted" }, 404);
+      });
+      return { r: prReads({ fetch: f.fetch, app: APP, token: null }), f };
+    };
+    const few = paged([[row(1), row(2, 2), row(3, 0)]]);
+    const got = await few.r.commits(901);
+    ok(got.ok && got.commits.map((c) => `${c.sha === id(got.commits.indexOf(c) + 1)}:${c.parents}`).join() === "true:1,true:2,true:0" && !got.more && few.f.sent.length === 1, "a short page is the whole list: each commit's id and its parents counted, in GitHub's order");
+    const hundreds = Array.from({ length: 100 }, (_, i) => row(i + 1));
+    const two = paged([hundreds, [row(101)]]);
+    const twoGot = await two.r.commits(901);
+    ok(twoGot.ok && twoGot.commits.length === 101 && !twoGot.more && two.f.sent.length === 2, "a full page is followed by the next");
+    const exact = paged([hundreds, []]);
+    const exactGot = await exact.r.commits(901);
+    ok(exactGot.ok && exactGot.commits.length === 100 && !exactGot.more, "a full page that was the last: the empty one after it ends the list");
+    const capped = paged([hundreds, hundreds, hundreds.slice(0, 50), [row(999)]]);
+    const cappedGot = await capped.r.commits(901);
+    ok(cappedGot.ok && cappedGot.commits.length === 250 && cappedGot.more && capped.f.sent.length === 3, "as many as GitHub lists for a PR (250): said to have more, and no fourth page asked for");
+    const endless = paged([hundreds, hundreds, hundreds, hundreds, hundreds]);
+    const endlessGot = await endless.r.commits(901);
+    ok(endlessGot.ok && endlessGot.commits.length === 300 && endlessGot.more && endless.f.sent.length === 3, "a GitHub that went on listing full pages is read three pages and no further");
+    for (const [what, bad] of [["no id", { parents: [] }], ["an id that isn't a commit's", { sha: "main", parents: [] }], ["no parents", { sha: id(1) }]] as const) {
+      const r = await paged([[row(1), bad]]).r.commits(901);
+      ok(!r.ok && r.detail.includes("no id or no parents"), `a commit with ${what} is refused, the list not read short`);
+    }
+    const notList = await prReads({ fetch: stubFetch(() => json({ message: "x" })).fetch, app: APP, token: null }).commits(901);
+    ok(!notList.ok && notList.detail.includes("isn't a list"), "an answer that isn't a list isn't read as none");
+    const down = await prReads({ fetch: stubFetch(() => json({ message: "Server Error" }, 502)).fetch, app: APP, token: null }).commits(901);
+    ok(!down.ok && down.detail.includes("502"), "a refusal comes back as words, never thrown");
   });
 
   /** A PR client over a routed stand-in, minting from the token route. */

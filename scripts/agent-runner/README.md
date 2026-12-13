@@ -406,6 +406,35 @@ bun scripts/agent-runner/schedule-check.ts --self-check # offline, launchctl sto
 
   launchd opens the log at each tick's start, so a rotation between ticks loses nothing, and newsyslog signals no process (`N`).
 
+## The report of the runs (`report.ts`)
+
+How the runs fared (SMD-4091 PR 1; docs, "The pilot"): a row for each run, then a summary over them.
+
+```bash
+bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts                      # every run on record
+bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --since 2026-12-14   # the runs started on that Central day or later
+bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --no-github          # the records alone
+bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --json               # the same, for a program
+bun scripts/agent-runner/report-check.ts --self-check                                    # offline, GitHub stood in for; CI runs it
+```
+
+It is read-only. It writes nothing and takes no lock, so it can run while a tick does, from any checkout that holds it.
+
+* **What it reads:**
+  * each run's record under `runs/<run>/`;
+  * what is left beside the record, by name alone: the run's work trees, and whether its claim's token file is still there (no token is opened);
+  * for a run that opened a PR, GitHub, as step 0 reads it (a public repository's reads, with the read token in `github.token` when there is one, never the App's): the PR's state, its commits, and CI's runs on the commit the runner pushed.
+* **How a run fared.** A run that opened a PR is `merged unchanged`, `merged after changes`, `closed unmerged` or `PR open`, by GitHub's state now. A run with none is said by its outcome (`work failure`, `environment failure`, `handed over`, `no-op`, `gate passed, not published`), with where it stopped in the runner's words: the gate's failed checks, a bound, or the step.
+* **Merged unchanged** means no commit was made on the PR after the commit the runner pushed, merges aside: a branch kept up with main gathers merges, and they count as no change. The row's `+N` is the count of those commits. A PR whose history no longer holds the runner's commit counts as changed. A merge that itself carries a person's edit is not told apart from a clean one.
+* **CI passed first time** is CI's result on the commit the runner pushed. `cut short` means every run that didn't pass was cancelled, as a later push to the PR does to the runs before it: neither a pass nor a failure, and outside the share.
+* **Time and cost.** A run's time is from its start to the end of its own work (its sessions, gate and container suites), not to its PR's end. Its cost is what its sessions reported; `at least` marks a run with a session whose cost the record doesn't hold. The summary gives the cost of every run over each merged PR.
+* **The review and the checks** are counts the run keeps in its record: the review's findings, those fixed and those left open, and the worker's checks that passed. A finding's text and a command stay out of the record. A record made before the install held this change has none (`–`), and a published one from before it has no time.
+* **Rules broken**, as far as a record shows one: a work tree left behind once a run's work was over, a claim's token still kept by a settled run that owes no release, a claim that couldn't be released because its token was lost, and a branch outside `agent/` that reached GitHub.
+* **What it can't see** is on the summary's last line every time: a touch of stable or the canary, a push the records don't know of, and tokens (a record keeps each session's cost and turns).
+* **When GitHub doesn't answer,** the record's own last word stands in where it has one (its PR's end as step 0 read it, CI's result as step 0 said it), the rest is `unread`, and each failed read is listed under the summary. Once three PRs in a row couldn't be read, GitHub is read no further, and the report says after which run. Nothing printed is model text: a record's notes are never printed.
+
+Still to come on SMD-4091: the runner writing each run's report beside its record and capturing it on stable (step 10's "capture the run's summary"), and the bar an unattended run must pass, written into the brief.
+
 ## The GitHub App (`github.ts`)
 
 The runner pushes and opens PRs as a GitHub App of its own (decision 13, amended by the maintainer 2026-11-24, in place of a machine account's fork). `github.ts`'s `appClient` is publish.ts's GitHub client:
@@ -468,4 +497,4 @@ Cut 2's local run is built: the sessions' profile and its probes (2a, SMD-4088),
 
 * **2c:** the outward steps, over the runner's own keys (SMD-4089): the claim and its release with a reason, and the ticket's moves on Linear. It also covers the brain's identity, CLAUDE.md's amendment for a runner (decision 6), and a first real run with a model.
 * **3:** publishing, reconciliation and the launchd schedule, in three PRs — **3a, the publish step (`publish.ts`), is built** (offline); **3b** in three: **3b-1, the App's client (`github.ts`), is built** (offline); **3b-2** the wiring, in two: **3b-2a, what the publish needs, is built** (the gated commit resolved once and recorded, the reads before a publish, the App's commit identity), and **3b-2b** `publish` on the live run (its gates SMD-4573, SMD-4574 and SMD-4635 met): **3b-2b-1, the publish path in `live.ts`, is built** (offline), and **3b-2b-2, `live-run.ts --publish`, is built**; **3b-3** reconcile, in four: **3b-3a, dead runs and owed steps (`reconcile.ts`), 3b-3b, published runs, and 3b-3c, an owed publish retried, are built**, and **3b-3d, step 0 in `live-run.ts --execute`, is built**. **3c** the launchd schedule (SMD-3606 is done), in three: **3c-1, the gates and the tick lock (`gates.ts`), is built** (offline), then 3c-2 the tick, in two (**3c-2a, the execute path shared, and 3c-2b, the tick (`tick.ts`), are built**), and **3c-3, the launchd job (`schedule.ts`, `setup.ts schedule`), is built**. A live publish needs the App (SMD-4089) and its fence (`.github/rulesets/main-merge.json` and `tags.json`).
-* **4:** the pilot and its report (SMD-4091).
+* **4:** the pilot and its report (SMD-4091): **the report of the runs (`report.ts`) is built**, read-only; the runner writing each run's report and capturing it on stable, and the bar in the brief, are still to come.

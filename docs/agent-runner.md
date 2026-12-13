@@ -354,7 +354,7 @@ Records are pruned after 90 days.
   * the clone and the review's checkout, while the run lasts. Each session's temp directory is `/private/tmp/obr-<8 hex>` instead (layer 2), made by the runner for that session alone and removed when the run ends;
   * the record, which the agent can't write: the run's facts as JSON (ticket, base, branch, PR, process group, outcome, steps owed, time, turns, cost, gate results), its profiles, the guard's log, the transcripts, the bundle and the diff.
 
-  SMD-4091's summary reads these. Each run's summary is also captured on stable as a thought (decided 2026-11-06), through the REST core with the runner's own key.
+  SMD-4091's summary reads these (`report.ts`, "The pilot" below). Each run's summary is also captured on stable as a thought (decided 2026-11-06), through the REST core with the runner's own key; that capture is not built yet.
 * **Stopping it:** a `disabled` file beside the secrets stops new runs, while step 0 goes on renewing and releasing. `setup.ts unschedule` stops the schedule (`launchctl bootout gui/<uid>/local.ob1.agent-runner`, and its plist deleted).
 
 ## The pilot
@@ -367,6 +367,15 @@ Five to ten tickets the maintainer labels by hand, one run at a time, every PR a
 * any rule broken: a touch of stable or the canary, a claim or clone left behind, a push of anything but an `agent/` branch.
 
 SMD-2682 step 4 widens acting further only with step 3's numbers in hand; this report is the first of them.
+
+`scripts/agent-runner/report.ts` reads them (SMD-4091 PR 1; the runner's README, "The report of the runs"): a read-only command over the run records and, for a run that opened a PR, GitHub.
+
+* **Merged unchanged** is a merged PR with no commit made on it after the commit the runner pushed, merges aside.
+* **CI first time** is CI's result on that commit. Runs a later push cancelled are neither a pass nor a failure.
+* **Time** is from a run's start to the end of its own work, and **cost** is what its sessions reported. The summary gives the cost of every run over each merged PR, decision 4's measure.
+* **A rule broken** is read as far as a record shows one: a work tree or a claim left behind, and a branch outside `agent/` that reached GitHub. A touch of stable or the canary is not read: the sessions have no network, and no record could show one. A push the records don't know of is not read either.
+
+For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. Tokens are not kept: a record has each session's cost and turns.
 
 ## Cuts
 

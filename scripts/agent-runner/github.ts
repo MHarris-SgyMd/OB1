@@ -611,6 +611,19 @@ const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
 const PASSED = new Set(["success", "skipped", "neutral"]);
 /** How many pages of reviews or workflow runs a read takes before it says there are more than it reads. */
 const READ_PAGES = 5;
+/** The most commits GitHub lists for a PR (its REST API's own limit); a PR with as many is said to have more than were read. */
+export const PR_COMMITS_LISTED = 250;
+
+/**
+ * `prReads`' reads: step 0's (reconcile.ts `PublishedGitHub`, its branch deletion aside), and for a report of a run
+ * (SMD-4091, report.ts) CI's runs with those GitHub cut short named, and a PR's commits, oldest first, each by its id
+ * and how many parents it has (two or more: a merge); `more` when the PR has as many as GitHub lists, so some may be
+ * missing.
+ */
+export type PrReads = Omit<PublishedGitHub, "deleteBranch" | "ci"> & {
+  ci: (sha: string) => Promise<{ ok: true; finished: boolean; runs: number; failed: string[]; cancelled: string[] } | { ok: false; detail: string }>;
+  commits: (n: number) => Promise<{ ok: true; commits: { sha: string; parents: number }[]; more: boolean } | { ok: false; detail: string }>;
+};
 
 /**
  * The reads step 0's reconcile makes of a published run (cut 3b-3b, reconcile.ts `PublishedGitHub`): the run's PR, who
@@ -619,7 +632,7 @@ const READ_PAGES = 5;
  * unauthenticated; never with the App's token, which holds no read of CI (decision 13). Nothing they return is the
  * agent's text: GitHub's words go through `said`, and a login only when it is shaped like one. None throws.
  */
-export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
+export function prReads(d: ReadDeps): PrReads {
   const repo = d.app.repo;
   const get = async (path: string, what: string): Promise<{ ok: true; body: unknown } | { ok: false; detail: string }> => {
     try {
@@ -716,7 +729,29 @@ export function prReads(d: ReadDeps): Omit<PublishedGitHub, "deleteBranch"> {
       // is not (review passes 3, 4).
       const parked = (w: (typeof runs)[number]): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
       const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
-      return { ok: true, finished, runs: judged.length, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
+      // `cancelled`, for a report of the run (SMD-4091): those of `failed` that GitHub cut short, as a later push to the
+      // PR does to the runs on the commit before it. Step 0's reconcile reads `failed` alone.
+      return {
+        ok: true,
+        finished,
+        runs: judged.length,
+        failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [],
+        cancelled: finished ? judged.filter((w) => w.conclusion === "cancelled").map((w) => w.name) : [],
+      };
+    },
+    async commits(n) {
+      const commits: { sha: string; parents: number }[] = [];
+      for (let page = 1; page <= Math.ceil(PR_COMMITS_LISTED / 100); page++) {
+        const r = await get(`pulls/${n}/commits?per_page=100&page=${page}`, `PR #${n}'s commits`);
+        if (!r.ok) return r;
+        if (!Array.isArray(r.body)) return { ok: false, detail: `GitHub answered PR #${n}'s commits with something that isn't a list` };
+        for (const c of r.body as { sha?: unknown; parents?: unknown }[]) {
+          if (typeof c?.sha !== "string" || !COMMIT_ID.test(c.sha) || !Array.isArray(c.parents)) return { ok: false, detail: `GitHub answered PR #${n}'s commits with one that has no id or no parents` };
+          commits.push({ sha: c.sha, parents: c.parents.length });
+        }
+        if (r.body.length < 100) break;
+      }
+      return { ok: true, commits, more: commits.length >= PR_COMMITS_LISTED };
     },
   };
 }

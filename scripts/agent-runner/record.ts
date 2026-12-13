@@ -73,6 +73,20 @@ export type SessionCost = {
 };
 
 /**
+ * A review as the record keeps it (SMD-4091): `read` is how the first report read (`unfinished`: the review session did
+ * not finish, so no report was read; `empty` and `unparsed`: run.ts `ReviewUnread`), and `resume` what became of the
+ * worker's resume (run.ts `ResumeKind`).
+ */
+export type ReviewCounts = {
+  read: "findings" | "none" | "unparsed" | "empty" | "unfinished";
+  findings: number;
+  addressed: number;
+  added: number;
+  open: number;
+  resume: "none" | "taken" | "way-out" | "no-commit" | "not-taken";
+};
+
+/**
  * The `ended` of a session the run started but whose end it never recorded: run.ts writes the session so, with no cost
  * or turns, before it starts, and puts the session's own entry in its place once it ends. A record that still holds
  * one is of a run that stopped during that session, whose spend the record can't vouch for (gates.ts `runSpend`,
@@ -203,6 +217,13 @@ export type RunRecord = {
   startedAt: string;
   endedAt: string | null;
   /**
+   * When the run's own work was over (SMD-4091, run.ts `finish`): its sessions, its gate and its container suites done,
+   * however it ended. `endedAt` is when the record got its outcome, which for a published run is when its PR ended,
+   * days on; a report reads a run's time from this. A record without the field was made before it was kept, or stopped
+   * before its work was over.
+   */
+  workEndedAt?: string;
+  /**
    * The install of the base's packages before the worker started (SMD-4973, packages.ts): whether it finished, the
    * directories installed, in order, and the one it failed in (null when it finished, or failed before any install:
    * the workflow unread, or a directory refused). The hand-back comment says it. A record without the field never
@@ -225,6 +246,21 @@ export type RunRecord = {
    * record written before has none: it ran under the defaults, which stand in (gates.ts `UNRECORDED_CEILINGS`).
    */
   ceilings?: { workerUsd: number; reviewUsd: number };
+  /**
+   * What the review came to, as counts (SMD-4091, run.ts): how its first report read, its findings, those its second
+   * read found a taken resume addressed, the problems that read found new, everything listed open on the PR (the
+   * findings not addressed, the new ones, and a report or line the runner couldn't read), and what became of the
+   * resume. Counts and the runner's own words alone: a finding's text is model text, which the record never holds. A
+   * record without the field never reached its review's end, or was made before this was kept.
+   */
+  review?: ReviewCounts;
+  /**
+   * The checks the worker ran, as counts (SMD-4091, run.ts `checksRan`): each `bun` or `bunx` call of the worker's and
+   * of a taken resume's, by how it ended (`unended`: no result, the session ended first). Every one, not only the
+   * CHECKS_CAP the PR body lists. A record without the field never reached its review's end, or was made before this
+   * was kept.
+   */
+  checks?: { ran: number; passed: number; failed: number; unended: number };
   /** The gate's verdict, once it has run. */
   gate: GateSummary | null;
   /**
