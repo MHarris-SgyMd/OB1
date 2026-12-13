@@ -2825,6 +2825,54 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
   }
 }
 
+console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET /v1/claims/neighbours and MCP's claimed_neighbours give one value for one ticket — the measured case's claimed ticket through the Done one, a lapsed claim said as lapsed, a released one not listed; the ticket read in any case; none an empty list; a read key reads it, a capture-only key does not");
+{
+  const PN = "Neighbours rest [17d]";
+  const ticket = async (issue: string, st: string, links: [string, string][] = []) => {
+    const content = `${issue} — [17d] ${issue}`;
+    const [{ id }] = await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: st, status_type: st, project: PN })}::text)::jsonb) RETURNING id`;
+    await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+    if (links.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
+  };
+  // A relates to B, Done; C, claimed, relates to B; D blocks A, its claim lapsed; E relates to A, its claim released.
+  await ticket("SMD-99691", "backlog", [["relates_to", "SMD-99692"]]);
+  await ticket("SMD-99692", "completed");
+  await ticket("SMD-99693", "started", [["relates_to", "SMD-99692"]]);
+  await ticket("SMD-99694", "started", [["blocks", "SMD-99691"]]);
+  await ticket("SMD-99695", "started", [["relates_to", "SMD-99691"]]);
+  await ticket("SMD-99696", "backlog");
+  const claimOn = (t: string) => rest("POST", "/v1/claims", { ticket: t, label: "test-rest-sql [17d]", lease_seconds: 3600 });
+  const idOf = (c: Answer) => String((c.body as { claim?: { id: string } }).claim?.id);
+  const tokenOf = (c: Answer) => (c.body as { token?: string }).token;
+  const made: Answer[] = [];
+  const claimed = async (t: string) => { const c = await claimOn(t); made.push(c); return c; };
+  try {
+    const live = await claimed("SMD-99693");
+    const lapsing = await claimed("SMD-99694");
+    const gone = await claimed("SMD-99695");
+    const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17d] released" });
+    await sql`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${idOf(lapsing)}::uuid`;
+    const [r, m] = [await rest("GET", "/v1/claims/neighbours?ticket=smd-99691"), await mcp("claimed_neighbours", { ticket: "smd-99691" })];
+    type Near = { key: string; relation: string; via: { key: string; relation: string } | null; claims: { holder: string; state: string }[] };
+    const ns = (r.body.neighbours ?? []) as Near[];
+    const said = ns.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}[${n.claims.map((c) => `${c.holder} ${c.state}`).join(",")}]`).join(" ");
+    assert(live.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.ticket === "SMD-99691" && r.body.waitingRead === true
+        && said === "SMD-99694:blocks[writer lapsed] SMD-99693:relates_to@SMD-99692:relates_to[writer live]" && !JSON.stringify(r.body).includes("wc_")
+        && !m.isError && same(m.sc, r.body),
+      `REST and MCP give one value: the lapsed blocker one link away first, the claimed ticket through the Done one after it, the released claim not listed, no token (${said})`);
+    const out = rendered((v) => say.renderClaimedNeighbours(ok(v)), r.body);
+    assert(out.content[0].text === m.text && m.text.startsWith("SMD-99691 has 2 claimed neighbours, the nearest first:\n- SMD-99694, which blocks this ticket: a lapsed claim by \"writer\", never released\n- SMD-99693, which relates to SMD-99692 (settled), which relates to this ticket: claimed by \"writer\" until ")
+        && m.text.endsWith("\nCheck each before starting: a lapsed claim, never released, may be work paused elsewhere."),
+      `the MCP text is the REST answer rendered, each neighbour as the agenda says it (${m.text.split("\n")[0]})`);
+    const [none, reader, hook] = [await rest("GET", "/v1/claims/neighbours?ticket=SMD-99696"), await rest("GET", "/v1/claims/neighbours?ticket=SMD-99691", undefined, KEYS.reader), await rest("GET", "/v1/claims/neighbours?ticket=SMD-99691", undefined, KEYS.hook)];
+    const missing = await rest("GET", "/v1/claims/neighbours");
+    assert(none.status === 200 && same(none.body.neighbours, []) && reader.status === 200 && same(reader.body.neighbours, r.body.neighbours) && hook.status === 403 && missing.status === 400,
+      `a ticket with no claimed neighbour answers an empty list; a read key reads the same; a capture-only key is refused; no ticket is refused 400 (${none.status} ${reader.status} ${hook.status} ${missing.status})`);
+  } finally {
+    for (const c of made) if (c.status === 200) await rest("POST", `/v1/claims/${idOf(c)}/release`, { token: tokenOf(c), reason: "test-rest-sql [17d] done" });
+  }
+}
+
 console.log("\n[18] Judged relations through both doors (SMD-2726; SMD-3306 PR 7a-2b): a thought's standing judged relations from both sides, strongest first — related, evolves, duplicate and distinct, each word as it reads from its side, the confidence, a relation edited since judged marked stale, the other thought superseded — paged by its cursor and filtered by word; a work thread's edge and a closed relation never shown; the labels on search_thoughts, search_thoughts_keyword, list_thoughts and fetch (none on search), the first five on a page and the rest counted, twenty on a fetch; no title in MCP's value; null when they cannot be read; each refusal by its rule");
 {
   const caseIds: string[] = [];

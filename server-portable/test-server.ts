@@ -10962,4 +10962,56 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   }
 }
 
+console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an operation (SMD-5137 PR 1): the ticket read as list_claims reads one, asked once; the agenda's grouping and order; waitingRead and waitingUnread as list_claims says them; a role without the claims group refused CLAIMS_UNREADABLE, any other failure thrown; the words: none, each neighbour and claim, the hint, the waiting line, a ticket asked that is no key quoted");
+{
+  const { claimedNeighbours: neighboursOp } = await import("./core/neighbours.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const UNTIL = "2026-12-20T00:00:00.000Z";
+  const claim = (issue: string, state = "live", over: Record<string, unknown> = {}) => ({ id: `00000000-0000-4000-8000-${String(issue.length).padStart(12, "0")}`, issue, piece: null, holder: "claude-code", holderAgentId: null, holderKind: "agent",
+    label: "a branch", claimedAt: "2026-12-12T00:00:00.000Z", renewedAt: null, expiresAt: UNTIL, releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, renewals: 0, state, waiting: null, ...over });
+  const one = (of: string, key: string, relation: string) => ({ of, key, relation, via: null });
+  const two = (of: string, key: string, relation: string, via: string, viaRelation: string) => ({ of, key, relation, via: { key: via, relation: viaRelation } });
+  const asks: unknown[] = [];
+  const ctxOf = (answer: unknown) => ({ store: async () => ({ claimedNeighbours: async (keys: string[], opts?: unknown) => { asks.push({ keys, opts: opts ?? null }); if (answer instanceof Error) throw answer; return structuredClone(answer); } }) });
+  const P = { name: "k", scope: "read", agentId: undefined } as never;
+  // SMD-9: a two-link neighbour with a live claim, a one-link one with a lapsed claim (it comes first, the nearer),
+  // a neighbour of another ticket (not this one's), and a released claim (not listed).
+  const answer = {
+    neighbours: [two("SMD-9", "SMD-11", "relates_to", "SMD-10", "relates_to"), one("SMD-9", "SMD-12", "blocks"), one("SMD-8", "SMD-13", "parent")],
+    claims: [claim("SMD-11", "live", { piece: "PR 2" }), claim("SMD-12", "lapsed"), claim("SMD-13"), claim("SMD-11", "released", { piece: "PR 1" })],
+    waitingUnread: null as string | null,
+  };
+  const got = await neighboursOp(ctxOf(answer) as never, P, { ticket: "  smd-9 " } as never);
+  const gotAsk = asks.splice(0);
+  const keys = got.ok ? got.value.neighbours.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => `${c.state}${c.piece ? ` ${c.piece}` : ""}`).join(",")}]`).join(" ") : "refused";
+  assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: null }])
+      && keys === "SMD-12:blocks[lapsed] SMD-11:relates_to@SMD-10[live PR 2]" && got.value.waitingRead === true && !("waitingUnread" in got.value) && !JSON.stringify(got.value).includes("\"id\""),
+    `the ticket read as list_claims reads one and asked once with no deadline; its neighbours alone, the nearest first, a released claim not listed, no claim id (${keys})`);
+  const unread = await neighboursOp(ctxOf({ ...answer, waitingUnread: "ungranted" }) as never, P, { ticket: "SMD-9" } as never);
+  const none = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null }) as never, P, { ticket: "SMD-9" } as never);
+  const noClaims = await neighboursOp(ctxOf(Object.assign(new Error("permission denied for table work_claims"), { errno: "42501" })) as never, P, { ticket: "SMD-9" } as never);
+  let otherThrew = "";
+  try { await neighboursOp(ctxOf(Object.assign(new Error("permission denied for table thought_facets"), { errno: "42501" })) as never, P, { ticket: "SMD-9" } as never); } catch (e) { otherThrew = String((e as Error).message); }
+  asks.splice(0);
+  assert(unread.ok && unread.value.waitingRead === false && unread.value.waitingUnread === "ungranted" && none.ok && none.value.neighbours.length === 0
+      && !noClaims.ok && noClaims.refusal.code === "CLAIMS_UNREADABLE" && /thought_facets/.test(otherThrew),
+    `waitingRead false and waitingUnread where the state was not read; none an empty list; work_claims not readable refused CLAIMS_UNREADABLE; another table's refusal thrown (${noClaims.ok ? "ok" : noClaims.refusal.code} | ${otherThrew.slice(0, 50)})`);
+  // The words.
+  const gotText = got.ok ? text(say.renderClaimedNeighbours(got)) : "";
+  const unreadText = unread.ok ? text(say.renderClaimedNeighbours(unread)) : "";
+  const noneText = none.ok ? text(say.renderClaimedNeighbours(none)) : "";
+  const oddText = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "NOT A KEY\nX", neighbours: [], waitingRead: true } } as never));
+  const refusedText = text(say.renderClaimedNeighbours(noClaims as never));
+  const liveOnly = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: [{ key: "SMD-11", relation: "relates_to", via: null, claims: [{ holder: "h", piece: null, label: null, state: "live", expiresAt: UNTIL, waiting: null }] }], waitingRead: true } } as never));
+  const lapsedOnlyUnread = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: [{ key: "SMD-12", relation: "blocks", via: null, claims: [{ holder: "h", piece: null, label: null, state: "lapsed", expiresAt: UNTIL, waiting: null }] }], waitingRead: false, waitingUnread: "before_158" } } as never));
+  assert(gotText === `SMD-9 has 2 claimed neighbours, the nearest first:\n- SMD-12, which blocks this ticket: a lapsed claim by "claude-code", never released\n- SMD-11, which relates to SMD-10 (settled), which relates to this ticket: claimed by "claude-code" (piece "PR 2") until ${UNTIL}\nCheck each before starting: a lapsed claim, never released, may be work paused elsewhere.`
+      && unreadText.endsWith("\nTheir waiting states could not be read (the server's database role may not read work_claim_waits): a claim waiting on the maintainer, or parked, is said as any live claim.")
+      && noneText === "No ticket near SMD-9 holds an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket)."
+      && oddText.startsWith(`No ticket near "NOT A KEY`) && !oddText.includes("\n")
+      && liveOnly.endsWith("\nCheck each before starting.") && !lapsedOnlyUnread.includes("waiting states could not be read")
+      && refusedText.startsWith("Refused: this server's database role cannot read claims (the claims group)"),
+    `the words: each neighbour and claim, the nearest first, the hint with a lapsed claim, the waiting line beside a live claim alone, none said as none, a ticket that is no key quoted on one line, the refusal (${gotText.split("\n")[0]})`);
+}
+
 report();

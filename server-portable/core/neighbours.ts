@@ -3,8 +3,12 @@
 // after the agenda decided its list, it never moves a place, and a ticket with a claimed neighbour is listed as it
 // was. Best-effort, as the unreviewed mark: a read that does not answer leaves every row's note null, never a failure.
 
-import type { AgendaNeighbour, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
+import type { AgendaNeighbour, ClaimedNeighbours, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
 import { sqlState } from "./reads.ts";
+import type { Principal } from "../auth.ts";
+import type { Ctx } from "./context.ts";
+import { ok, refuse, type Outcome } from "./refusal.ts";
+import type { Input } from "./schemas.ts";
 
 /**
  * The agenda's ceiling on the read, in milliseconds (the agenda takes no deadline of its own): the read took 65 to 125
@@ -40,38 +44,46 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
   if (opts.timeoutMs !== undefined && opts.timeoutMs <= 0) return { by, failed: "deadline", waitingUnread: null };
   try {
     const r = await store.claimedNeighbours(page, opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs });
-    const claimsOf = new Map<string, NeighbourClaim[]>();
-    for (const c of r.claims) {
-      if (c.state === "released") continue;
-      const list = claimsOf.get(c.issue) ?? [];
-      list.push({ holder: c.holder, piece: c.piece, label: c.label, state: c.state, expiresAt: c.expiresAt, waiting: c.waiting ?? null });
-      claimsOf.set(c.issue, list);
-    }
-    for (const n of r.neighbours) {
-      const claims = claimsOf.get(n.key) ?? [];
-      // A guard: the read lists a neighbour and its claims from one snapshot, so each has one. With none it names no
-      // claim to check, and is no note.
-      if (claims.length === 0) continue;
-      const list = by.get(n.of) ?? [];
-      list.push({ key: n.key, relation: n.relation, via: n.via, claims: lapsedFirst(claims) });
-      by.set(n.of, list);
-    }
-    // The nearest first, one link ahead of two as the store's pick orders them; among the equally near, a neighbour
-    // holding a lapsed claim ahead of one with live claims alone, each kind in the read's order (the maintainer's call,
-    // 2026-12-11, review pass 3: pass 2's lapsed-first-however-far put a paused claim two links away ahead of a live
-    // one on the ticket's parent). The words say the first few, and how many of those past them hold a lapsed claim.
-    const near = (n: AgendaNeighbour) => n.via === null;
-    for (const [of, list] of by) {
-      by.set(of, [...list.filter((n) => near(n) && holdsLapsed(n)), ...list.filter((n) => near(n) && !holdsLapsed(n)),
-                  ...list.filter((n) => !near(n) && holdsLapsed(n)), ...list.filter((n) => !near(n) && !holdsLapsed(n))]);
-    }
-    return { by, failed: null, waitingUnread: r.waitingUnread };
+    return { by: groupNeighbours(r), failed: null, waitingUnread: r.waitingUnread };
   } catch (e) {
     const code = sqlState(e);
     if (opts.timeoutMs !== undefined && code === "57014") return { by: new Map(), failed: "deadline", waitingUnread: null };
     console.error(`neighbours: the claimed neighbours read failed (${code || "no code"}): ${String((e as { message?: unknown } | null | undefined)?.message ?? e).slice(0, 200)}; rows carry claimedNeighbours: null`);
     return { by: new Map(), failed: "failed", waitingUnread: null };
   }
+}
+
+/**
+ * The store's answer grouped by the ticket each neighbour is near, each with its unreleased claims (SMD-4517 PR 2; a
+ * function of its own since SMD-5137, so the agenda's note and claimed_neighbours order alike). A neighbour with no
+ * claim listed is a guard's case: the read lists a neighbour and its claims from one snapshot, so each has one, and
+ * one with none names no claim to check. The nearest come first, one link ahead of two as the store's pick orders
+ * them; among the equally near, a neighbour holding a lapsed claim ahead of one with live claims alone, each kind in
+ * the read's order (the maintainer's call, 2026-12-11, review pass 3: pass 2's lapsed-first-however-far put a paused
+ * claim two links away ahead of a live one on the ticket's parent); and a lapsed claim first among a neighbour's claims.
+ */
+export function groupNeighbours(r: Pick<ClaimedNeighbours, "neighbours" | "claims">): Map<string, AgendaNeighbour[]> {
+  const by = new Map<string, AgendaNeighbour[]>();
+  const claimsOf = new Map<string, NeighbourClaim[]>();
+  for (const c of r.claims) {
+    if (c.state === "released") continue;
+    const list = claimsOf.get(c.issue) ?? [];
+    list.push({ holder: c.holder, piece: c.piece, label: c.label, state: c.state, expiresAt: c.expiresAt, waiting: c.waiting ?? null });
+    claimsOf.set(c.issue, list);
+  }
+  for (const n of r.neighbours) {
+    const claims = claimsOf.get(n.key) ?? [];
+    if (claims.length === 0) continue;
+    const list = by.get(n.of) ?? [];
+    list.push({ key: n.key, relation: n.relation, via: n.via, claims: lapsedFirst(claims) });
+    by.set(n.of, list);
+  }
+  const near = (n: AgendaNeighbour) => n.via === null;
+  for (const [of, list] of by) {
+    by.set(of, [...list.filter((n) => near(n) && holdsLapsed(n)), ...list.filter((n) => near(n) && !holdsLapsed(n)),
+                ...list.filter((n) => !near(n) && holdsLapsed(n)), ...list.filter((n) => !near(n) && !holdsLapsed(n))]);
+  }
+  return by;
 }
 
 /** Whether a neighbour holds a lapsed claim, which its note says, or counts among those past the ones said. */
@@ -96,3 +108,33 @@ export function withNeighbours<T extends { kind: string; key: string }>(rows: re
 
 /** The ticket keys of a list's rows, the ones a read asks. */
 export const ticketKeys = (rows: readonly { kind: string; key: string }[]): string[] => rows.filter((r) => r.kind === "ticket").map((r) => r.key);
+
+// ── claimed_neighbours (SMD-5137 PR 1) ──────────────────────────────────────
+
+/**
+ * One ticket's claimed neighbours as an operation (SMD-5137, the maintainer's calls of 2026-12-12: a REST route and
+ * a tool of the manifest), for the agent runner, which reads the board from Linear and asks the brain by ticket, and
+ * for a session about to claim. The agenda's note for one ticket: the same read (store.claimedNeighbours) and the
+ * same grouping and order (groupNeighbours). `waitingRead` and `waitingUnread` as list_claims says them. Unlike the
+ * note it is no best-effort label: a read that fails is the call's failure, and a role without the claims group is
+ * refused CLAIMS_UNREADABLE, as the agenda's `holder: mine` is.
+ */
+export type ClaimedNeighboursResult = { ticket: string; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
+export type ClaimedNeighboursCode = "CLAIMS_UNREADABLE";
+
+export async function claimedNeighbours(ctx: Ctx, _principal: Principal, input: Input<"claimed_neighbours">): Promise<Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>> {
+  // The ticket as list_claims reads one: case and surrounding white space do not matter.
+  const ticket = input.ticket.trim().toUpperCase();
+  let r: ClaimedNeighbours;
+  try {
+    r = await (await ctx.store()).claimedNeighbours([ticket]);
+  } catch (e) {
+    // A role without the claims group: the read's own refusal on work_claims, by the table's name (another table's
+    // 42501 stays a fault naming that table).
+    if (sqlState(e) === "42501" && /\bwork_claims\b/.test(String((e as { message?: unknown } | null | undefined)?.message ?? ""))) {
+      return refuse({ code: "CLAIMS_UNREADABLE", retryable: false });
+    }
+    throw e;
+  }
+  return ok({ ticket, neighbours: groupNeighbours(r).get(ticket) ?? [], waitingRead: r.waitingUnread === null, ...(r.waitingUnread ? { waitingUnread: r.waitingUnread } : {}) });
+}
