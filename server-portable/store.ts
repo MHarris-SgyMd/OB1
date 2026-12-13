@@ -1032,7 +1032,11 @@ export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRel
  */
 export type ClaimedNeighbours = {
   neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null;
-  /** The tickets asked that the brain holds a Linear source row for (SMD-5137 PR 2): one it never took in answers no neighbour, and this tells the two apart. */
+  /**
+   * The tickets asked that the brain holds its own Linear row for (SMD-5137 PR 2): a source row whose thought still
+   * carries the key as `metadata.issue`, the key the links are read under. One it never took in answers no neighbour
+   * of its own links, and this tells the two apart.
+   */
   known: string[];
 };
 /**

@@ -1322,11 +1322,13 @@ export class SqlStore implements ThoughtStore {
              COALESCE((SELECT jsonb_agg(jsonb_build_object('j', ob1_work_claim_json(w, now()), 'w', ${waiting ? q`ob1_work_claim_waiting(w, now())` : q`NULL::jsonb`})
                                         ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
                          FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims,
-             -- SMD-5137 PR 2: the page's tickets the brain holds a Linear source row for (053's identity, which board-sync
-             -- writes; not metadata.issue, which a write key can patch: SMD-5123), so an empty answer can be told from
-             -- one about a ticket it never took in. One probe of thought_sources' (system, identity) key.
-             COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s
-                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page)), '[]'::jsonb) AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
+             -- SMD-5137 PR 2: the page's tickets the brain holds its own Linear row for, so an empty answer can be told
+             -- from one about a ticket it never took in: 053's source identity, which board-sync writes, AND that row's
+             -- thought still carrying the key as metadata.issue, under which the links above are read (review pass 1: a
+             -- row whose metadata.issue a write key had patched read as known, its links read under another key, and its
+             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its key.
+             COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s JOIN thoughts t ON t.id = s.thought_id
+                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page) AND t.metadata->>'issue' = s.identity), '[]'::jsonb) AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
     // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what

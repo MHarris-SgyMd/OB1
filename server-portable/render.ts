@@ -3252,11 +3252,14 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
 export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
   const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
   // What the brain's links show, as synced from the board (review pass 1: the words had said it as a fact of the board).
-  // SMD-5137 PR 2: a ticket the brain never took in has no links here to show; said apart from none, never as none.
+  // SMD-5137 PR 2: a ticket the brain holds no row of its own for is said apart from none, never as none. Its
+  // neighbours through other tickets' links to it are still listed (review pass 1: the line came first and hid them).
   // `known` absent is an answer from a server before PR 2, which said nothing of it either.
-  if (v.known === false) return `The brain holds no row for ${t} (board-sync has not taken it in, or it is no ticket of this board), so whether a ticket near it is claimed is not known here.`;
+  const why = "(board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten)";
+  if (v.known === false && v.neighbours.length === 0) return `The brain holds no row of its own for ${t} ${why}, so whether a ticket near it is claimed is not known here.`;
+  const unknownLine = `The brain holds no row of its own for ${t} ${why}, so its own links are not read here.`;
   if (v.neighbours.length === 0) return `The brain's links show no ticket near ${t} holding an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
-  const lines = [`${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
+  const lines = [...(v.known === false ? [unknownLine] : []), `${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}${v.known === false ? " through other tickets' links to it" : ""}, the nearest first:`,
     ...v.neighbours.map((n) => {
       const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
       return `- ${n.key}, which ${how}: ${n.claims.map(neighbourClaimWords).join("; ")}`;

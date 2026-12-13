@@ -1372,8 +1372,11 @@ and MCP alike:
   first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
   `waitingRead` and `waitingUnread` as `list_claims` says them, and `known`, whether
   the brain holds the ticket's own Linear row (053's source identity; SMD-5137 PR 2):
-  false, the brain never took it in, and an empty list then says nothing about the
-  board. The ticket is
+  false, the brain holds no row of its own for it (not taken in, no ticket of this
+  board, or deleted or forgotten), and an empty list then says nothing about the
+  board; neighbours through other tickets' links are still listed. A ticket counts as
+  known only where its row still carries its key as `metadata.issue`, the key its
+  links are read under. It needs SELECT on `thought_sources`, as the agenda does. The ticket is
   read as `claim_work` reads one (migration 115's rule); a value that is no ticket
   key is refused `REFUSED_CLAIM_INPUT` (400), never answered with none. None is an
   empty list: what the brain's synced links show. The read runs under the agenda's

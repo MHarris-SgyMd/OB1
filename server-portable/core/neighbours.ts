@@ -114,12 +114,12 @@ export const ticketKeys = (rows: readonly { kind: string; key: string }[]): stri
 
 // ── claimed_neighbours (SMD-5137 PR 1) ──────────────────────────────────────
 
-/** claimed_neighbours' answer: the ticket as read, its claimed neighbours, and whether their waiting state was read. */
 /**
  * claimed_neighbours' answer: the ticket as read, its claimed neighbours, whether their waiting state was read, and
- * `known`, whether the brain holds the ticket's own Linear source row (SMD-5137 PR 2, the maintainer's call of
- * 2026-12-13): false, the brain never took the ticket in (board-sync has not, or it is no ticket of this board), and
- * an empty `neighbours` says nothing about the board.
+ * `known`, whether the brain holds the ticket's own Linear row (SMD-5137 PR 2, the maintainer's call of 2026-12-13):
+ * false, the brain holds none (board-sync has not taken it in, it is no ticket of this board, or its row was deleted
+ * or forgotten), and an empty `neighbours` says nothing about the board. Not known, `neighbours` can still hold claimed
+ * tickets through other tickets' links to it.
  */
 export type ClaimedNeighboursResult = { ticket: string; known: boolean; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
 export type ClaimedNeighboursCode = "CLAIMS_UNREADABLE" | "REFUSED_CLAIM_INPUT";

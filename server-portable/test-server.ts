@@ -11043,14 +11043,19 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   // none; held, true. An answer from a server before PR 2 has no `known`, and its words are as they were.
   const unknown = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null, known: [] }) as never, P, { ticket: "SMD-9" } as never);
   const otherKnown = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null, known: ["SMD-10"] }) as never, P, { ticket: "SMD-9" } as never);
+  const unknownNear = await neighboursOp(ctxOf({ ...answer, known: [] }) as never, P, { ticket: "SMD-9" } as never);
   asks.splice(0);
   const unknownText = unknown.ok ? text(say.renderClaimedNeighbours(unknown)) : "";
+  const unknownNearLines = unknownNear.ok ? text(say.renderClaimedNeighbours(unknownNear)).split("\n") : [];
   const olderText = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: [], waitingRead: true } } as never));
   assert(got.ok && got.value.known === true && none.ok && none.value.known === true && unknown.ok && unknown.value.known === false && unknown.value.neighbours.length === 0
       && otherKnown.ok && otherKnown.value.known === false
-      && unknownText === "The brain holds no row for SMD-9 (board-sync has not taken it in, or it is no ticket of this board), so whether a ticket near it is claimed is not known here."
+      && unknownText === "The brain holds no row of its own for SMD-9 (board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so whether a ticket near it is claimed is not known here."
+      && unknownNear.ok && unknownNear.value.known === false && unknownNear.value.neighbours.length === 2
+      && unknownNearLines[0] === "The brain holds no row of its own for SMD-9 (board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so its own links are not read here."
+      && unknownNearLines[1] === "SMD-9 has 2 claimed neighbours through other tickets' links to it, the nearest first:"
       && olderText.startsWith("The brain's links show no ticket near SMD-9"),
-    `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; an answer with no known reads as before (${unknownText.slice(0, 60)})`);
+    `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; not held but reached through other tickets' links, the neighbours still listed under a line saying its own links are not read; an answer with no known reads as before (${unknownText.slice(0, 60)} | ${unknownNearLines.slice(0, 2).join(" / ").slice(0, 160)})`);
   // The words.
   const gotText = got.ok ? text(say.renderClaimedNeighbours(got)) : "";
   const unreadText = unread.ok ? text(say.renderClaimedNeighbours(unread)) : "";
