@@ -197,6 +197,11 @@ assert(writerAgentId !== undefined, "the writer's key has its agent id, for the 
   // both doors: each door rounds its own read's age, and two reads either side
   // of a half second answered 0 and 1 (SMD-3195 review pass 2, under load).
   await sql`UPDATE supersession_proposals SET judged_at = now() + interval '1 hour' WHERE status = 'pending'`;
+  // The settled parts likewise, for brain_info's Settled parts row (SMD-4446 PR 3a-3), each an hour on from its own
+  // time so their order stands. A part keeps its judgement (151's trigger refuses a judged_at that moves), so the
+  // fixture sets that trigger aside for this one statement.
+  await sql.unsafe("ALTER TABLE settled_parts DISABLE TRIGGER settled_parts_keep_judgement");
+  try { await sql`UPDATE settled_parts SET judged_at = judged_at + interval '1 hour' WHERE status = 'pending'`; } finally { await sql.unsafe("ALTER TABLE settled_parts ENABLE TRIGGER settled_parts_keep_judgement"); }
   await sql`INSERT INTO thought_work_claims (thought_id, work_type, status, worker_id, finished_at, last_error) VALUES
     (${ids[0]}::uuid, 'extract:rest@p1', 'failed', 'w', now(), 'boom'),
     (${ids[1]}::uuid, 'extract:mcp@p1', 'failed', 'w', now(), 'boom')`;
@@ -344,6 +349,11 @@ console.log("\n[2] Every read: the MCP reply is what render.ts makes of the REST
   const providerOf = (v: unknown) => (((v as { value?: unknown })?.value ?? v) as { provider?: { status?: string; by?: string } }).provider;
   assert(providerOf(b.body)?.status === "answering" && providerOf(b.body)?.by === "call" && providerOf(m.sc)?.status === "answering" && /^Provider:\s+answering \(an embedding call answered /m.test(m.text),
     `…and the REST core's provider state answering, by a call, after the searches above, through either door (${JSON.stringify(providerOf(b.body))} | ${JSON.stringify(providerOf(m.sc))})`);
+  // The settled parts' queue (SMD-4446 PR 3a-3): the two seeded parts, both pending, in the record and in its row.
+  const partsQueue = ((b.body.database ?? {}) as { settledParts?: unknown }).settledParts;
+  assert(same(partsQueue, { pending: 2, stale: 0, oldestPendingS: 0 })
+      && /^Settled parts:\s+2 pending, the oldest judged 0 s ago — the list_settled_parts tool, or cd db && bun consolidate\.ts --url \$DATABASE_URL --parts, shows each with its two quotes$/m.test(m.text),
+    `…and the settled parts' queue: the two seeded parts pending, none stale, in the record and in the table's row (${JSON.stringify(partsQueue)} | ${m.text.split("\n").find((l) => l.startsWith("Settled parts"))})`);
   covered.add("brain_info");
   // task_status (SMD-3476 PR 3): over a planted heartbeat row, the same tasks
   // through either door and a core of this suite's own — the ages aside, each
@@ -1033,7 +1043,14 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
 {
   const missing = "00000000-0000-4000-8000-000000000000";
   const filter = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`k${i}`, "v"]));
+  const NUL = String.fromCharCode(0);
   const cases: [tool: string, args: Record<string, unknown>, method: string, path: string, body: unknown][] = [
+    // SMD-2534: text jsonb cannot hold in an edit's metadata_patch, deep in a value or as a key, refused as capture's
+    // metadata is, naming the top-level key when it has a metadata key's shape — none where that key is itself the text,
+    // or is any other raw input — where it was jsonb's 500.
+    ["update_thought", { id: ids[2], metadata_patch: { note: { deep: [`a${NUL}b`] } } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { note: { deep: [`a${NUL}b`] } } }],
+    ["update_thought", { id: ids[2], metadata_patch: { [`k${NUL}`]: 1 } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { [`k${NUL}`]: 1 } }],
+    ["update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } }],
     ["fetch", { id: missing }, "GET", `/v1/thoughts/${missing}`, undefined],
     ["thought_changes", { since: "not-a-time" }, "GET", "/v1/changes?since=not-a-time", undefined],
     ["list_thought_ids", { after: "not-a-uuid" }, "GET", "/v1/thought-ids?after=not-a-uuid", undefined],
@@ -1120,6 +1137,37 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
     assert(out.content[0].text === m.text && same(out.structuredContent, m.sc) && out.isError === m.isError,
       `…and render.ts makes of it the MCP reply (${out.content[0].text === m.text ? "same text" : `REST→ ${out.content[0].text.slice(0, 80)} | MCP ${m.text.slice(0, 80)}`}; first difference: ${firstDiff(out.structuredContent, m.sc)})`);
   }
+
+  // SMD-2534: what was a 500 quoting the caller's text — an if_unchanged_since that is no time with its zone, which
+  // reached the ::timestamptz cast, and a NUL in a capture's or an edit's content, which reached the write after the
+  // model calls — is the schema's 400 REFUSED_INPUT naming the field, and over MCP the tool's refusal; neither door
+  // says the text back.
+  const shapes: [why: string, tool: string, args: Record<string, unknown>, method: string, path: string, body: Record<string, unknown>, field: string][] = [
+    ["an if_unchanged_since that is no time", "update_thought", { id: ids[2], metadata_patch: { a: 1 }, if_unchanged_since: "not-a-time-smd2534" }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "not-a-time-smd2534" }, "if_unchanged_since"],
+    ["an if_unchanged_since that is a date alone", "update_thought", { id: ids[2], metadata_patch: { a: 1 }, if_unchanged_since: "2026-01-01" }, "PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "2026-01-01" }, "if_unchanged_since"],
+    ["an if_unchanged_since whose day is none", "update_thought", { id: ids[2], content: "smd2534 never written", if_unchanged_since: "2026-02-30T00:00:00Z" }, "PATCH", `/v1/thoughts/${ids[2]}`, { content: "smd2534 never written", if_unchanged_since: "2026-02-30T00:00:00Z" }, "if_unchanged_since"],
+    ["a NUL in a capture's content", "capture_thought", { content: `smd2534 never written${NUL}` }, "POST", "/v1/thoughts", { content: `smd2534 never written${NUL}` }, "content"],
+    ["a NUL in an edit's content", "update_thought", { id: ids[2], content: `smd2534 never written${NUL}` }, "PATCH", `/v1/thoughts/${ids[2]}`, { content: `smd2534 never written${NUL}` }, "content"],
+  ];
+  for (const [why, tool, args, method, path, body, field] of shapes) {
+    const r = await rest(method, path, body);
+    const m = await mcp(tool, args);
+    const issues = (r.body.issues ?? []) as { path: string; message: string }[];
+    const said = JSON.stringify(r.body) + m.text;
+    assert(r.status === 400 && r.body.code === "REFUSED_INPUT" && issues.some((i) => i.path === field) && m.isError && !/FAILED|invalid input syntax|invalid byte sequence|timestamp|0x00/.test(said) && !said.includes("not-a-time-smd2534") && !said.includes(NUL),
+      `${tool}, ${why}: REST's 400 REFUSED_INPUT naming ${field}, MCP's refusal, neither the store's words nor the text back (${r.status} ${String(r.body.code)} ${JSON.stringify(issues).slice(0, 120)} | ${m.text.slice(0, 80)})`);
+  }
+  // A patch key without a metadata key's shape is the caller's raw input: named in neither door's facts nor said back.
+  const unshapedR = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  const unshapedM = await mcp("update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
+  assert(unshapedR.status === 400 && unshapedR.body.code === "REFUSED_METADATA_SHAPE" && unshapedR.body.problem === "bad_text" && !("key" in unshapedR.body) && unshapedM.sc !== undefined && !("key" in unshapedM.sc)
+      && !(JSON.stringify(unshapedR.body) + unshapedM.text).includes("Not A Key"),
+    `a NUL under a patch key of no metadata key's shape: 400 bad_text, the key in neither door's facts nor text (${JSON.stringify(unshapedR.body)} | ${unshapedM.text.slice(0, 80)})`);
+  const [written] = await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE 'smd2534 never written%'`;
+  assert(written.n === 0, `…and nothing was written (${written.n})`);
+  // A time with its zone past what the cast reads (+16:00) is read by its instant, never the cast's 500: here a stale one.
+  const far = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { a: 1 }, if_unchanged_since: "2020-01-01T12:00:00+16:00" });
+  assert(far.status === 409 && far.body.code === "REFUSED_STALE_READ", `an if_unchanged_since at +16:00 is read as its instant: stale, 409 (${far.status} ${String(far.body.code)})`);
 }
 
 console.log("\n[6] test-auth's cases against REST: a read key cannot write, a capture key cannot read, a wrong or revoked key is a 401");

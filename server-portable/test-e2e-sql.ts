@@ -2902,9 +2902,18 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
     const asServer = new SQL({ url: URL_.replace(/\/\/[^@]*@/, "//e2e_server_only:server@"), max: 1 });
     try {
       const f = await (await import("./brain-info.ts")).readDatabaseFacts(asServer);
+      const [wantParts] = (await sql`SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending, count(*) FILTER (WHERE status = 'stale')::int AS stale FROM settled_parts`) as { pending: number; stale: number }[];
       assert(f.proposals?.pending === want.pending && f.proposals?.boardPairs === want.board && !("proposals" in f.unread) && f.relations?.related === wantRel.related && !("relations" in f.unread)
-          && f.findings?.accepted === 1 && !("findings" in f.unread),
-        `a role granted capture and server alone reads the queue, the relations and what became of the findings posted (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.unread)})`);
+          && f.findings?.accepted === 1 && !("findings" in f.unread)
+          // SMD-4446 PR 3a-3, review pass 3: and the settled parts' queue, the server group's SELECT on settled_parts
+          // (151). The fact was read as the owner alone, and refused only under a role granted by hand.
+          // Review pass 4: to the owner's own counts, as the proposals beside it are (it was held to "a queue was
+          // read" by three clauses that cannot fail once one was). Review pass 5: what this clause holds is the
+          // grant, that the role's read answers. The table is empty here (the parts made above went with their
+          // thoughts), so both counts are 0 and a read that swapped them passes: which status each count is, the
+          // preflight suite's queue row holds, over two pending parts and one stale.
+          && f.settledParts?.pending === wantParts.pending && f.settledParts.stale === wantParts.stale,
+        `a role granted capture and server alone reads the queue, the relations, what became of the findings posted and the settled parts' queue (${JSON.stringify(f.proposals)}, ${JSON.stringify(f.settledParts)}, ${JSON.stringify(f.unread)})`);
     } finally {
       await asServer.close();
       await sql.unsafe(`DROP OWNED BY e2e_server_only`);
@@ -3516,6 +3525,46 @@ console.log("\n[16] Every write tool answers its typed result beside the text, a
   const stale = await result("update_thought", { id: capId, metadata_patch: { a: 1 }, if_unchanged_since: "2000-01-01T00:00:00Z" });
   assert(stale.isError && stale.sc?.code === "REFUSED_STALE_READ" && stale.text.startsWith(`Refused: ${capId} changed after the if_unchanged_since you passed`), "a stale edit is REFUSED_STALE_READ, in its old words");
   holds("update_thought's stale read", stale);
+  // SMD-2534: what reached Postgres as a fault, refused first and in the brain's words — an if_unchanged_since that is
+  // no time with its zone (the cast's 22007), a NUL in a capture's or an edit's text (22021), a NUL or a lone surrogate
+  // in an edit's metadata_patch (jsonb's) — none paying a model call, none saying the caller's text back.
+  {
+    const NUL = String.fromCharCode(0);
+    const never = `${marker} smd2534 never written`;
+    const notTimes = ["not-a-time-smd2534", "2026-01-01", "2026-01-01T12:00:00", "2026-02-30T00:00:00Z", "0000-01-01T00:00:00Z", capId!];
+    const timeR = await Promise.all(notTimes.map((t) => result("update_thought", { id: capId, content: never, if_unchanged_since: t })));
+    assert(timeR.every((r) => r.isError && r.text.includes("must be an ISO-8601 time with its zone") && !/FAILED|timestamp|22007/.test(r.text)) && !timeR[0].text.includes(notTimes[0]),
+      `update_thought refuses an if_unchanged_since that is no time with its zone by the schema, never the cast's fault nor the text said back (${timeR.map((r) => r.text.slice(0, 60)).join(" | ")})`);
+    const nulCap = await result("capture_thought", { content: `${never}${NUL}` });
+    const nulUp = await result("update_thought", { id: capId, content: `${never}${NUL}` });
+    assert([nulCap, nulUp].every((r) => r.isError && r.text.includes("may not hold a NUL character") && !/FAILED|invalid byte sequence|0x00/.test(r.text) && !r.text.includes(NUL)),
+      `a NUL in capture_thought's or update_thought's content is the schema's refusal, not Postgres's 22021 (${nulCap.text.slice(0, 60)} | ${nulUp.text.slice(0, 60)})`);
+    const patches: [Record<string, unknown>, string | undefined][] = [
+      [{ note: `a${NUL}b` }, "note"], [{ list: [1, { deep: [`x${NUL}`] }] }, "list"], [{ obj: { [`k${NUL}`]: 1 } }, "obj"],
+      [{ [`k${NUL}`]: 1 }, undefined], [{ note: `a${String.fromCharCode(0xd800)}` }, "note"],
+      [{ "Not A Key smd2534": `a${NUL}` }, undefined], [{ ["k".repeat(41)]: `a${NUL}` }, undefined],
+    ];
+    const patchR = await Promise.all(patches.map(([metadata_patch]) => result("update_thought", { id: capId, content: never, metadata_patch })));
+    assert(patchR.every((r, i) => r.isError && r.sc?.code === "REFUSED_METADATA_SHAPE" && r.sc?.problem === "bad_text" && r.sc?.key === patches[i][1] && r.text.includes(patches[i][1] === undefined ? "`metadata_patch` holds" : `\`metadata_patch.${patches[i][1]}\` holds`) && !r.text.includes(NUL) && !r.text.includes("Not A Key") && !r.text.includes("k".repeat(41))),
+      `a NUL or a lone surrogate in metadata_patch, at any depth or in a key, is REFUSED_METADATA_SHAPE bad_text naming its top-level key when it has a metadata key's shape, and none otherwise — the key itself the text, one with a space, one of 41 characters — never said back (${patchR.map((r) => `${r.sc?.code}/${r.sc?.key}`).join(" ")})`);
+    holds("update_thought's metadata_patch text refusal", patchR[0]);
+    assert(!stubBodies.some((b) => b.includes("smd2534 never written")), "…each refused before the embedding a change of text pays");
+    const sql = new SQL({ url: URL_, max: 1 });
+    try {
+      const [row] = await sql`SELECT content FROM thoughts WHERE id = ${capId}::uuid`;
+      assert(row?.content === `${marker}: a write answered in two forms`, `…and the thought keeps its text (${String(row?.content).slice(0, 60)})`);
+    } finally {
+      await sql.close();
+    }
+    // A time the cast reads only in its normal form: at +16:00, past Postgres's ±15:59, the brain's own updated_at
+    // passes the guard, and an hour before it is stale — the instant the caller named, never the cast's 22009.
+    const at16 = (iso: string, lessMs = 0) => new Date(Date.parse(iso) + 16 * 3600e3 - lessMs).toISOString().replace("Z", "+16:00");
+    const current = String(stale.sc?.currentUpdatedAt);
+    const earlier = await result("update_thought", { id: capId, metadata_patch: { offset: 16 }, if_unchanged_since: at16(current, 3600e3) });
+    const atNow = await result("update_thought", { id: capId, metadata_patch: { offset: 16 }, if_unchanged_since: at16(current) });
+    assert(earlier.isError && earlier.sc?.code === "REFUSED_STALE_READ" && !atNow.isError && atNow.sc?.metadataMerged === true,
+      `an if_unchanged_since at +16:00 is read as the instant it names: an hour before updated_at stale, updated_at itself passing (${earlier.sc?.code}, ${atNow.isError ? atNow.text.slice(0, 80) : "updated"})`);
+  }
   const missing = "00000000-0000-4000-8000-000000000000";
   const gone = await result("update_thought", { id: missing, metadata_patch: { a: 1 } });
   assert(gone.isError && gone.sc?.code === "NOT_FOUND" && gone.text.startsWith(`No thought with id ${missing}.`), "an edit of no thought is NOT_FOUND");
