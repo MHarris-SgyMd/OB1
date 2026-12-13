@@ -2525,7 +2525,7 @@ console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration
   }
 }
 
-console.log("\n[20e] A claim's place through the store (SMD-5193, migration 167): claimWork and renewClaim call 152's functions, then 167's fill where a place is given and the call landed; a new claim records it, a renewal by either path fills only the fields still null; no place, no fill; a refusal fills nothing; listClaims carries it; on a brain before 167 the claim stands and the answer says before_167; a fill that fails leaves the claim and its token standing and says not_filled");
+console.log("\n[20e] A claim's place through the store (SMD-5193, migration 167): claimWork and renewClaim call 152's functions, then 167's fill where a place is given and the call landed; a new claim records it, and each field a renewal by either path passes replaces the claim's own (the latest wins); the store calls no fill where the claim holds the place given; a field the fill does not record named with why, the others recorded; no place, no fill; a refusal fills nothing; listClaims carries it; on a brain before 167 the claim stands and the answer says before_167; a fill that fails leaves the claim and its token standing and says not_filled");
 {
   const actor = { name: "smd-5193-store", via: "test" } as never;
   const other = { name: "smd-5193-other", via: "test" } as never;
@@ -2540,27 +2540,30 @@ console.log("\n[20e] A claim's place through the store (SMD-5193, migration 167)
         && given.outcome === "claimed" && place(given.claim) === "calm-fox|smd-9362-x|" && !("placeUnrecorded" in given) && typeof given.token === "string",
       `no place, no fill; a new claim given one records it and keeps its token (${place(plain.claim)} | ${place(given.claim)})`);
 
-    // A renewal fills only the fields still null, by renewClaim and by claimWork with the holder's token.
+    // The latest wins (review pass 3), by renewClaim and by claimWork with the holder's token: each field passed replaces
+    // the claim's own, one left out is kept. A blank field is none given: no fill, nothing said unrecorded.
     const r1 = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "other-tree", session: "sess-1" } });
     const r2 = await store.claimWork({ issue: "SMD-9361", token: plain.token!, actor, place: { branch: "smd-9361" } });
-    assert(r1.outcome === "renewed" && place(r1.claim) === "calm-fox|smd-9362-x|sess-1" && r2.outcome === "renewed" && place(r2.claim) === "|smd-9361|",
-      `renew_claim fills only what is null; claim_work with the token sets what it gives (${place(r1.claim)} | ${place(r2.claim)})`);
-    // claim_work with the holder's token sets each field given, as it sets the label (review pass 1: a place could not
-    // be corrected); renew_claim never overwrites. A blank field is none given: no fill, nothing said unrecorded.
     const moved = await store.claimWork({ issue: "SMD-9362", token: given.token!, actor, place: { worktree: "moved-tree" } });
-    const kept = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "hook-tree", branch: "hook-branch" } });
+    const hook = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "hook-tree", branch: "hook-branch" } });
     const blank = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "", session: "  " } });
-    // Invisible marks or control characters alone: the fill cleans them to nothing, and the answer says so (review pass 2).
+    assert(r1.outcome === "renewed" && place(r1.claim) === "other-tree|smd-9362-x|sess-1" && r2.outcome === "renewed" && place(r2.claim) === "|smd-9361|"
+        && moved.outcome === "renewed" && place(moved.claim) === "moved-tree|smd-9362-x|sess-1" && hook.outcome === "renewed" && place(hook.claim) === "hook-tree|hook-branch|sess-1"
+        && blank.outcome === "renewed" && !("placeUnrecorded" in blank) && place(blank.claim) === "|smd-9361|",
+      `each field a renewal passes replaces the claim's own by either call, one left out kept, and a blank field is none given (${[r1, r2, moved, hook, blank].map((x) => place(x.claim)).join(" | ")})`);
+    // A field the fill does not record is named with why, the others recorded (review pass 3: one past its bound lost all
+    // three, and one of invisible marks alone was inferred from the claim): invisible marks or control characters alone,
+    // and a session past its 100 characters.
     const unseen = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "\u200b\u2060", session: "\u0001" } });
-    assert(moved.outcome === "renewed" && place(moved.claim) === "moved-tree|smd-9362-x|sess-1" && place(kept.claim) === "moved-tree|smd-9362-x|sess-1"
-        && blank.outcome === "renewed" && !("placeUnrecorded" in blank) && place(blank.claim) === "|smd-9361|"
-        && unseen.outcome === "renewed" && unseen.placeUnrecorded === "not_filled" && place(unseen.claim) === "|smd-9361|",
-      `claim_work with the token overwrites the fields it gives, renew_claim does not, a blank field is none given, and one of invisible marks alone is not recorded and said so (${place(moved.claim)} | ${place(kept.claim)} | ${place(blank.claim)} | ${unseen.placeUnrecorded})`);
+    const long = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "ok-tree", session: "s".repeat(101) } });
+    assert(unseen.outcome === "renewed" && unseen.placeUnrecorded === "not_filled" && JSON.stringify(unseen.placeFields) === JSON.stringify({ worktree: "empty", session: "empty" }) && place(unseen.claim) === "|smd-9361|"
+        && long.outcome === "renewed" && long.placeUnrecorded === "not_filled" && JSON.stringify(long.placeFields) === JSON.stringify({ session: "past_bound" }) && place(long.claim) === "ok-tree|smd-9361|",
+      `a field cleaned to nothing or past its bound is named with why, the others recorded, and the claim renewed (${JSON.stringify([unseen.placeFields, long.placeFields, place(long.claim)])})`);
 
     // A refusal fills nothing: another key on claimed work.
     const refused = await store.claimWork({ issue: "SMD-9362", actor: other, place: { session: "theirs" } });
     const listed = await store.listClaims({ issue: "SMD-9362" });
-    assert(refused.outcome === "refused" && refused.code === "WORK_CLAIMED" && !("placeUnrecorded" in refused) && listed.claims.length === 1 && place(listed.claims[0]) === "moved-tree|smd-9362-x|sess-1",
+    assert(refused.outcome === "refused" && refused.code === "WORK_CLAIMED" && !("placeUnrecorded" in refused) && listed.claims.length === 1 && place(listed.claims[0]) === "hook-tree|hook-branch|sess-1",
       `a refusal fills nothing, and the listing carries the place (${refused.code} | ${listed.claims.map((c) => place(c)).join(",")})`);
 
     // A brain before 167: neither the fill nor its columns are there. The claim stands, its token answered, and the answer
@@ -2568,21 +2571,24 @@ console.log("\n[20e] A claim's place through the store (SMD-5193, migration 167)
     // A brain before 167 is made for real: 152 re-applied puts back its ob1_work_claim_json, which reads no place, and
     // the column goes; after, the column and the fill come back and 167 is applied again.
     const SHAPE = { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL };
-    await admin`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, boolean, jsonb) RENAME TO fill_work_claim_place_away`;
-    let before: Awaited<ReturnType<typeof store.claimWork>>, fillGone: Awaited<ReturnType<typeof store.claimWork>>;
+    await admin`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away`;
+    let before: Awaited<ReturnType<typeof store.claimWork>>, fillGone: Awaited<ReturnType<typeof store.claimWork>>, held: Awaited<ReturnType<typeof store.renewClaim>>;
     try {
       fillGone = keep(await store.claimWork({ issue: "SMD-9365", actor, place: { worktree: "w" } }));
+      // The claim already holds the place given: no fill is called, so the fill's absence says nothing (review pass 3).
+      held = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "hook-tree", branch: "hook-branch" } });
       await applyMigrations(URL_, { ...SHAPE, only: (f) => /^\d{3}_claim_renewals\.sql$/.test(f) });
       await admin`ALTER TABLE work_claims RENAME COLUMN worktree TO worktree_away`;
       try { before = keep(await store.claimWork({ issue: "SMD-9363", actor, place: { worktree: "w" } })); }
       finally { await admin`ALTER TABLE work_claims RENAME COLUMN worktree_away TO worktree`; }
     } finally {
-      await admin`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, boolean, jsonb) RENAME TO fill_work_claim_place`;
+      await admin`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place`;
       await applyMigrations(URL_, { ...SHAPE, only: (f) => /^\d{3}_claim_place\.sql$/.test(f) });
     }
     assert(before.outcome === "claimed" && typeof before.token === "string" && before.placeUnrecorded === "before_167"
-        && fillGone.outcome === "claimed" && typeof fillGone.token === "string" && fillGone.placeUnrecorded === "not_filled",
-      `on a brain before 167 the claim stands with its token, and the answer says before_167; with 167's columns and no fill, not_filled (${before.outcome}, ${before.placeUnrecorded}; ${fillGone.placeUnrecorded})`);
+        && fillGone.outcome === "claimed" && typeof fillGone.token === "string" && fillGone.placeUnrecorded === "not_filled" && !("placeFields" in fillGone)
+        && held.outcome === "renewed" && !("placeUnrecorded" in held),
+      `on a brain before 167 the claim stands with its token, and the answer says before_167; with 167's columns and no fill, not_filled; a renewal with the place the claim holds calls no fill (${before.outcome}, ${before.placeUnrecorded}; ${fillGone.placeUnrecorded}; ${held.placeUnrecorded ?? "none"})`);
 
     // A fill that fails (its reader gone): the claim and its token stand, and the answer says not_filled.
     await admin`ALTER FUNCTION ob1_work_claim_place(jsonb, text) RENAME TO ob1_work_claim_place_away`;

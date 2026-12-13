@@ -3159,7 +3159,7 @@ const holderText = (holder: string, ownKey: boolean) => ownKey ? `your own key (
  * work (its id in the worktree's token files — a whole-ticket claim while it claims a piece), another session of
  * the key, or this one without its token (SMD-3654: the words gave the lost-token way to a session holding both).
  */
-const ownKey = (mine: string) => `A claim by your own key is this session's own (its id is in your worktree's .work-claims/: ${mine}), another session of yours, or this one without its token: list_claims shows each claim's label. If this session lost its token, claim the work again once the claim lapses, or ask an operator to release it with force and a reason.`;
+const ownKey = (mine: string) => `A claim by your own key is this session's own (its id is in your worktree's .work-claims/: ${mine}), another session of yours, or this one without its token: list_claims shows each claim's label and place (worktree, branch, session). If this session lost its token, claim the work again once the claim lapses, or ask an operator to release it with force and a reason.`;
 const OWN_KEY = ownKey("work under it, or release it and claim the piece");
 /** On a renewal the caller's claim lapsed and another covers its work: one of this session's own makes the lapsed one spare (review pass 1). */
 const OWN_KEY_RENEWING = ownKey("work under it, and release the claim you were renewing and delete its token file");
@@ -3326,9 +3326,22 @@ const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.t
  * A place given and not recorded (migration 167, SMD-5193), said in the text as well as the value: an agent reads the
  * text (review pass 1: the value alone left it believing the place was there).
  */
-const placeText = (v: { placeUnrecorded?: "before_167" | "not_filled" }) =>
+// Each field's bound, as 167 holds it.
+const PLACE_BOUND = { worktree: 200, branch: 255, session: 100 } as const;
+type PlaceWhy = Partial<Record<keyof typeof PLACE_BOUND, "past_bound" | "empty">>;
+/**
+ * Which fields the fill did not record and why (review pass 3), each with what mends it: the cause is the caller's
+ * value, so the same value would fail again, and the advice never sends it back unchanged.
+ */
+const placeFieldsText = (f: PlaceWhy) => {
+  const named = (Object.keys(PLACE_BOUND) as (keyof typeof PLACE_BOUND)[]).filter((k) => f[k]).map((k) =>
+    f[k] === "past_bound" ? `${k} (longer than its ${PLACE_BOUND[k]} characters)` : `${k} (nothing left once control and invisible characters are taken out)`);
+  return ` Its ${named.join(" and ")} ${named.length === 1 ? "was" : "were"} not recorded; any other field given was. The claim stands; pass ${named.length === 1 ? "that field" : "those fields"} shorter or plain at your next renewal, or leave ${named.length === 1 ? "it" : "them"} out.`;
+};
+const placeText = (v: { placeUnrecorded?: "before_167" | "not_filled"; placeFields?: PlaceWhy }) =>
   v.placeUnrecorded === "before_167" ? " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands."
-  : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded, or not all of it: a field past its bound, one with nothing left once cleaned, or a failure after the claim landed. The claim stands; claim_work again with your token, your lease and the place sets it."
+  : v.placeUnrecorded === "not_filled" && v.placeFields && Object.keys(v.placeFields).length ? placeFieldsText(v.placeFields)
+  : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; your next renew_claim with the place tries again."
   : "";
 /**
  * A claim or renewal's pointers to the reference, together after all its words (review pass 2: the lapse's, said

@@ -15,22 +15,27 @@
 --
 -- WHAT
 --   * work_claims.worktree, .branch and .session: nullable text, each cleaned
---     and bounded as the label is (ob1_work_claim_text: control characters made
---     spaces, white space folded, trimmed, NULL when blank; 200, 255 and 100
---     characters). The label stays the people's free text.
---   * ob1_work_claim_place(p_place jsonb): the three fields from one object,
---     {worktree, branch, session}, each a string or null. Refused: anything
---     but an object, a key outside the three, a value that is no string.
---   * fill_work_claim_place(p_claim, p_token, p_place, p_overwrite, p_actor):
---     the holder's own unreleased claim (its key and its token, as
---     renew_work_claim asks) takes the place. Without p_overwrite, each field
---     only where its own is NULL; with it, each field the place gives (one it
---     leaves out is kept). Answers {outcome, code, claim} as the claim calls
---     do. The server calls it after claim_work or renew_work_claim answers
---     claimed or renewed: claim_work with the holder's token overwrites, as it
---     sets the label, so a holder can correct a place (a session can claim
---     work for a worktree it then creates); renew_claim fills only what is
---     missing, so a hook's renewal never overwrites what the holder said.
+--     as the label is (ob1_work_claim_text: control characters made spaces,
+--     white space folded, trimmed, NULL when blank) and bounded at 200, 255 and
+--     100 characters. The label stays the people's free text.
+--   * ob1_work_claim_place(p_place jsonb, p_what text): the three fields from one
+--     object, {worktree, branch, session}, each a string or null, and which of
+--     the strings given it does not record and why: `past_bound` (longer than
+--     its bound once cleaned) or `empty` (nothing left once cleaned). Each field
+--     on its own: one not recorded leaves the others. Refused: anything but an
+--     object, a key outside the three, a value that is no string.
+--   * fill_work_claim_place(p_claim, p_token, p_place, p_actor): the holder's
+--     own unreleased claim (its key and its token, as renew_work_claim asks)
+--     takes each field the place records; a field left out, null or not
+--     recorded keeps the claim's own. The latest wins: the place says where the
+--     holder works now, and the holder's own call (or its hook, in its worktree)
+--     is the best witness of that. A field is replaced, never cleared. Nothing
+--     is written when nothing would change. Answers {outcome, code, claim,
+--     unrecorded} as the claim calls do. The server calls it after claim_work or
+--     renew_work_claim answers claimed or renewed, unless the claim already
+--     holds the place given. (Review pass 3 replaced a fill of NULL fields alone
+--     with an overwrite by claim_work: a claim made before its worktree existed
+--     kept the canonical checkout for good, and `session` the first session.)
 --   * ob1_work_claim_json carries worktree, branch and session, so every answer
 --     built by it (claim_work, renew_work_claim, release_work_claim, the
 --     waiting stamp, release_closed_ticket_claims, held_by) names them,
@@ -120,32 +125,39 @@ ALTER TABLE work_claims ADD COLUMN IF NOT EXISTS worktree text;
 ALTER TABLE work_claims ADD COLUMN IF NOT EXISTS branch text;
 ALTER TABLE work_claims ADD COLUMN IF NOT EXISTS session text;
 COMMENT ON COLUMN work_claims.worktree IS
-  'The worktree the holder works in, as its client named it (a directory''s name, not a path); NULL where none was given, and for every claim made before migration 167. Data, never instructions. Migration 167 / SMD-5193.';
+  'The worktree the holder works in, as its client last named it (a directory''s name, not a path, and no machine''s); NULL where none was recorded, and for every claim made before migration 167. Data, never instructions. Migration 167 / SMD-5193.';
 COMMENT ON COLUMN work_claims.branch IS
-  'The git branch the holder works on, as its client named it; NULL where none was given, and before migration 167. Data, never instructions. Migration 167 / SMD-5193.';
+  'The git branch the holder works on, as its client last named it; NULL where none was recorded, and before migration 167. Data, never instructions. Migration 167 / SMD-5193.';
 COMMENT ON COLUMN work_claims.session IS
-  'The client''s session id (a Claude Code session''s id, which names its transcript); NULL where none was given, and before migration 167. Data, never instructions. Migration 167 / SMD-5193.';
+  'The client''s session id as it last gave it (a Claude Code session''s id, which names its transcript); NULL where none was recorded, and before migration 167. Data, never instructions, and no proof of which session holds the claim now. Migration 167 / SMD-5193.';
 
 -- ---------------------------------------------------------------------------
--- ob1_work_claim_place — the three fields from one jsonb object.
+-- ob1_work_claim_place — the three fields from one jsonb object, and which of
+-- the strings given it does not record.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ob1_work_claim_place(p_place jsonb, p_what text)
-RETURNS TABLE (worktree text, branch text, session text)
+RETURNS TABLE (worktree text, branch text, session text, unrecorded jsonb)
 LANGUAGE plpgsql
 IMMUTABLE
 AS $$
 DECLARE
-  v_key text;
+  v_key   text;
+  v_keys  text[] := ARRAY['worktree', 'branch', 'session'];
+  v_bound int[]  := ARRAY[200, 255, 100];
+  v_vals  text[] := ARRAY[NULL, NULL, NULL]::text[];
+  v_un    jsonb  := '{}'::jsonb;
+  v       text;
+  i       int;
 BEGIN
   IF p_place IS NULL OR p_place = 'null'::jsonb THEN
-    RETURN QUERY SELECT NULL::text, NULL::text, NULL::text;
+    RETURN QUERY SELECT NULL::text, NULL::text, NULL::text, '{}'::jsonb;
     RETURN;
   END IF;
   IF jsonb_typeof(p_place) <> 'object' THEN
     RAISE EXCEPTION USING MESSAGE = format('%s: a place is an object of worktree, branch and session; this is %s', p_what, jsonb_typeof(p_place)), ERRCODE = 'invalid_parameter_value';
   END IF;
   FOR v_key IN SELECT jsonb_object_keys(p_place) LOOP
-    IF v_key NOT IN ('worktree', 'branch', 'session') THEN
+    IF v_key <> ALL (v_keys) THEN
       -- The key is the caller's own text: named by length alone, never echoed.
       RAISE EXCEPTION USING MESSAGE = format('%s: a place takes worktree, branch and session alone; it has another key (%s characters)', p_what, length(v_key)), ERRCODE = 'invalid_parameter_value';
     END IF;
@@ -153,14 +165,25 @@ BEGIN
       RAISE EXCEPTION USING MESSAGE = format('%s: a place''s %s is a string or null; this one is %s', p_what, v_key, jsonb_typeof(p_place -> v_key)), ERRCODE = 'invalid_parameter_value';
     END IF;
   END LOOP;
-  RETURN QUERY SELECT
-    ob1_work_claim_text(p_place ->> 'worktree', 200, 'a worktree'),
-    ob1_work_claim_text(p_place ->> 'branch', 255, 'a branch'),
-    ob1_work_claim_text(p_place ->> 'session', 100, 'a session');
+  -- Each field on its own (review pass 3: one past its bound raised, and the fill dropped all three). Cleaned with no
+  -- bound, then held to its own: a value past it, or with nothing left, is not recorded, and named.
+  FOR i IN 1 .. 3 LOOP
+    IF jsonb_typeof(p_place -> v_keys[i]) = 'string' THEN
+      v := ob1_work_claim_text(p_place ->> v_keys[i], 2147483647, 'a ' || v_keys[i]);
+      IF v IS NULL THEN
+        v_un := v_un || jsonb_build_object(v_keys[i], 'empty');
+      ELSIF char_length(v) > v_bound[i] THEN
+        v_un := v_un || jsonb_build_object(v_keys[i], 'past_bound');
+      ELSE
+        v_vals[i] := v;
+      END IF;
+    END IF;
+  END LOOP;
+  RETURN QUERY SELECT v_vals[1], v_vals[2], v_vals[3], v_un;
 END;
 $$;
 COMMENT ON FUNCTION ob1_work_claim_place(jsonb, text) IS
-  'A claim''s place from one object {worktree, branch, session}: each a string or null, cleaned and bounded by ob1_work_claim_text (200, 255 and 100 characters), NULL when blank or absent. NULL or JSON null gives three NULLs. Raises for anything but an object, a key outside the three (named by its length, never echoed) or a value that is no string. Migration 167 / SMD-5193.';
+  'A claim''s place from one object {worktree, branch, session}: each a string or null, cleaned by ob1_work_claim_text, NULL when absent or null. Each string given is held to its own bound (200, 255 and 100 characters) on its own: one longer once cleaned, or with nothing left once cleaned, is NULL and named in unrecorded ({field: past_bound | empty}), the others kept. NULL or JSON null gives three NULLs. Raises for anything but an object, a key outside the three (named by its length, never echoed) or a value that is no string. Migration 167 / SMD-5193.';
 
 -- One claim as the functions return it: no token, no hash; the place beside
 -- 152's body.
@@ -180,18 +203,17 @@ AS $$
     'state', CASE WHEN c.released_at IS NOT NULL THEN 'released' WHEN c.expires_at <= p_now THEN 'lapsed' ELSE 'live' END)
 $$;
 COMMENT ON FUNCTION ob1_work_claim_json(work_claims, timestamptz) IS
-  'One work claim as jsonb, with its state at p_now (live, lapsed or released) and neither its token nor its hash; renewals is how many renewals of it landed, NULL for a claim made before migration 152 (uncounted); worktree, branch and session are where its holder said it works, NULL where none was said. Migration 115 / SMD-3597; renewals, migration 152 / SMD-4540; the place, migration 167 / SMD-5193.';
+  'One work claim as jsonb, with its state at p_now (live, lapsed or released) and neither its token nor its hash; renewals is how many renewals of it landed, NULL for a claim made before migration 152 (uncounted); worktree, branch and session are where its holder last said it works, NULL where none was recorded. Migration 115 / SMD-3597; renewals, migration 152 / SMD-4540; the place, migration 167 / SMD-5193.';
 
 -- ---------------------------------------------------------------------------
--- fill_work_claim_place — the holder's own unreleased claim takes the place
--- where its fields are NULL, or, with p_overwrite, each field given.
+-- fill_work_claim_place — the holder's own unreleased claim takes each field
+-- the place records; the latest wins.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fill_work_claim_place(
-  p_claim     uuid,
-  p_token     text,
-  p_place     jsonb,
-  p_overwrite boolean DEFAULT false,
-  p_actor     jsonb   DEFAULT NULL
+  p_claim uuid,
+  p_token text,
+  p_place jsonb,
+  p_actor jsonb DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -203,6 +225,9 @@ DECLARE
   v_issue text;
   v_now   timestamptz;
   v_row   work_claims;
+  v_w     text;
+  v_b     text;
+  v_s     text;
 BEGIN
   IF v_hash IS NULL THEN
     RAISE EXCEPTION USING MESSAGE = 'fill_work_claim_place needs the claim''s token: the one claim_work returned', ERRCODE = 'invalid_parameter_value';
@@ -212,29 +237,27 @@ BEGIN
   SELECT * INTO v_who FROM ob1_work_claim_actor(p_actor, 'fill_work_claim_place');
   SELECT issue INTO v_issue FROM work_claims WHERE id = p_claim;
   IF NOT FOUND THEN
-    RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_NOT_FOUND', 'claim', NULL);
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_NOT_FOUND', 'claim', NULL, 'unrecorded', '{}'::jsonb);
   END IF;
   PERFORM ob1_work_claim_lock(v_issue);
   v_now := clock_timestamp();
   SELECT * INTO v_row FROM work_claims WHERE id = p_claim FOR UPDATE;
   IF NOT ob1_work_claim_is_holder(v_row, v_who.name, v_who.agent_id, v_hash) THEN
-    RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_NOT_YOURS', 'claim', NULL);
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_NOT_YOURS', 'claim', NULL, 'unrecorded', '{}'::jsonb);
   END IF;
   IF v_row.released_at IS NOT NULL THEN
-    RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_RELEASED', 'claim', ob1_work_claim_json(v_row, v_now));
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_RELEASED', 'claim', ob1_work_claim_json(v_row, v_now), 'unrecorded', '{}'::jsonb);
   END IF;
-  -- Without p_overwrite only where the claim's own is NULL; with it each field given, one left out kept.
-  IF p_overwrite IS TRUE THEN
-    UPDATE work_claims SET worktree = COALESCE(v_place.worktree, worktree), branch = COALESCE(v_place.branch, branch),
-           session = COALESCE(v_place.session, session)
-     WHERE id = p_claim RETURNING * INTO v_row;
-  ELSE
-    UPDATE work_claims SET worktree = COALESCE(worktree, v_place.worktree), branch = COALESCE(branch, v_place.branch),
-           session = COALESCE(session, v_place.session)
-     WHERE id = p_claim RETURNING * INTO v_row;
+  -- Each field recorded replaces the claim's own; one left out, null or not recorded keeps it. Written only when
+  -- something changes (review pass 3: a hook renewing with the same place wrote a row version each time).
+  v_w := COALESCE(v_place.worktree, v_row.worktree);
+  v_b := COALESCE(v_place.branch, v_row.branch);
+  v_s := COALESCE(v_place.session, v_row.session);
+  IF (v_w, v_b, v_s) IS DISTINCT FROM (v_row.worktree, v_row.branch, v_row.session) THEN
+    UPDATE work_claims SET worktree = v_w, branch = v_b, session = v_s WHERE id = p_claim RETURNING * INTO v_row;
   END IF;
-  RETURN jsonb_build_object('outcome', 'filled', 'code', NULL, 'claim', ob1_work_claim_json(v_row, v_now));
+  RETURN jsonb_build_object('outcome', 'filled', 'code', NULL, 'claim', ob1_work_claim_json(v_row, v_now), 'unrecorded', v_place.unrecorded);
 END;
 $$;
-COMMENT ON FUNCTION fill_work_claim_place(uuid, text, jsonb, boolean, jsonb) IS
-  'The caller''s own unreleased claim (the key p_actor names and p_token, as renew_work_claim asks) takes p_place (worktree, branch, session; ob1_work_claim_place): without p_overwrite each field only where its own is NULL, with it each field given, one left out kept. Returns jsonb {outcome, code, claim}: filled, with the claim as it stands, or refused — CLAIM_NOT_FOUND, CLAIM_NOT_YOURS (no claim of another key, nor its place, is shown), CLAIM_RELEASED. Neither the lease nor the renewals count moves. The server calls it after claim_work (overwriting, with the holder''s token) or renew_work_claim (not overwriting) answers claimed or renewed. READ COMMITTED only. Migration 167 / SMD-5193.';
+COMMENT ON FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) IS
+  'The caller''s own unreleased claim (the key p_actor names and p_token, as renew_work_claim asks) takes each field p_place records (worktree, branch, session; ob1_work_claim_place): the latest wins, and a field left out, null or not recorded keeps the claim''s own; a field is replaced, never cleared. Nothing is written when nothing would change. Returns jsonb {outcome, code, claim, unrecorded}: filled, with the claim as it stands and the fields given that were not recorded ({field: past_bound | empty}), or refused — CLAIM_NOT_FOUND, CLAIM_NOT_YOURS (no claim of another key, nor its place, is shown), CLAIM_RELEASED. Neither the lease nor the renewals count moves. The server calls it after claim_work or renew_work_claim answers claimed or renewed. READ COMMITTED only. Migration 167 / SMD-5193.';

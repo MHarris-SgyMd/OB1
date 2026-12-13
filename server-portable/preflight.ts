@@ -536,7 +536,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -1887,6 +1887,7 @@ if (configFailed) {
     // The review list's check ran and had nothing to say (a brain before migration 159): the catch below must not
     // then call it unreached.
     let reviewListQuiet = false;
+    let claimPlaceQuiet = false;
     // Every schema check below reads the catalog over a direct connection.
     if (conn) {
       try {
@@ -3533,9 +3534,8 @@ if (configFailed) {
                         ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) x WHERE NOT has_table_privilege('public.work_claims', x)) END AS ungranted,
                    -- CASE, not OR: the text form raises for a table that is not there (a brain before 158).
                    CASE WHEN to_regclass('public.work_claim_waits') IS NULL THEN NULL
-                        ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT']) x WHERE NOT has_table_privilege('public.work_claim_waits', x)) END AS waits_ungranted,
-                   to_regprocedure('public.fill_work_claim_place(uuid,text,jsonb,boolean,jsonb)') IS NOT NULL AS has_fill`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; waits_ungranted: string[] | null; has_fill: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                        ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT']) x WHERE NOT has_table_privilege('public.work_claim_waits', x)) END AS waits_ungranted`)
+            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; waits_ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const tc = Array.isArray(tcRows) ? tcRows[0] : null;
           // The log settings, read apart: a role that may not read one says nothing here rather than failing the row.
           const LOG_SETTINGS = ["log_statement", "log_min_duration_statement", "log_min_duration_sample", "log_statement_sample_rate", "log_transaction_sample_rate",
@@ -3612,14 +3612,39 @@ if (configFailed) {
           } else if (logging.length) {
             add("ticket claims", "warn", `${logging.join("; ")}: a renewal's or a release's token, a bind value, is logged`,
                 "As a superuser: ALTER SYSTEM SET log_parameter_max_length = 0; ALTER SYSTEM SET log_parameter_max_length_on_error = 0; (and auto_explain.log_parameter_max_length = 0, auto_explain.log_verbose = off, pgaudit.log_parameter = off where loaded; debug_print_plan = off) SELECT pg_reload_conf(); — or turn that logging off (SMD-3598).");
-          } else if (!tc.has_fill && ledger.has("167")) {
-            // 167's fill (SMD-5193) recorded and not there (a by-hand schema): every claim and renewal stands, and each one
-            // given a place answers not_filled, which names no remedy (review pass 2). A warning: the claims themselves are
-            // unaffected. A brain before 167 has no fill and nothing to say.
-            add("ticket claims", "warn", "migration 167's fill_work_claim_place missing though the ledger records 167: claims and renewals stand, and each one given a place (worktree, branch, session) answers placeUnrecorded: not_filled, the place not recorded",
-                ledgerRemedy("167", "Apply db/migrations/167_claim_place.sql."));
           } else {
             add("ticket claims", "ok", `claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; ${logs ? "the logging settings read print no bind value" : "the logging settings could not be read"}`);
+          }
+        }
+
+        /**
+         * Migration 167's claim place (SMD-5193): the fill the server calls after a claim or renewal given a place, and
+         * the columns and ob1_work_claim_json that carry it. A row of its own (review pass 3: a branch of the ticket
+         * claims row was hidden behind any warning before it). Something missing where the ledger records 167 is a
+         * warning: claims and renewals stand, and each one given a place answers not_filled. ob1_work_claim_json without
+         * the place (152 or 115 applied again by hand over 167) is a warning however the ledger reads: every answer's
+         * claim then reads its place as null, though the fill wrote it. On a brain before 167 the row is not there.
+         */
+        {
+          const APPLY_167 = "Apply db/migrations/167_claim_place.sql.";
+          const cpRows = await sql.unsafe(`
+            SELECT to_regprocedure('public.fill_work_claim_place(uuid,text,jsonb,jsonb)') IS NOT NULL AS has_fill,
+                   EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.work_claims') AND attname = 'worktree' AND NOT attisdropped) AS has_cols,
+                   COALESCE((SELECT prosrc LIKE '%worktree%' FROM pg_proc WHERE oid = to_regprocedure('public.ob1_work_claim_json(work_claims,timestamptz)')), false) AS json_place`)
+            .then((r) => r as { has_fill: boolean; has_cols: boolean; json_place: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const cp = Array.isArray(cpRows) ? cpRows[0] : null;
+          const recorded = ledger.has("167");
+          if (!cp) {
+            add("claim place", "warn", `could not verify: ${(cpRows as Error).message}`, "The check reads fill_work_claim_place, work_claims' columns and ob1_work_claim_json in public; the message says why it failed.");
+          } else if (cp.has_fill && cp.has_cols && cp.json_place) {
+            add("claim place", "ok", "fill_work_claim_place present; work_claims and ob1_work_claim_json carry the place (worktree, branch, session)");
+          } else if (recorded || cp.has_fill || cp.has_cols) {
+            const gone = [!cp.has_fill && "fill_work_claim_place", !cp.has_cols && "work_claims' place columns", !cp.json_place && "place in ob1_work_claim_json"].filter(Boolean).join(", ");
+            add("claim place", "warn", `migration 167's ${gone} missing${recorded ? " though the ledger records 167" : ""}: claims and renewals stand, and each one given a place (worktree, branch, session) answers placeUnrecorded, or its answer's claim reads the place as null`,
+                ledgerRemedy("167", APPLY_167));
+          } else {
+            // A brain before 167: nothing to say.
+            claimPlaceQuiet = true;
           }
         }
 
@@ -6881,7 +6906,7 @@ if (configFailed) {
         // check that has not reported carries the error as a warning, and
         // every later one says it was not reached — never a second row for a
         // check that already reported, never silence for one that did not.
-        const missing = DIRECT_CHECKS.filter((name) => !results.some((r) => r.name === name) && !(name === "review list" && reviewListQuiet));
+        const missing = DIRECT_CHECKS.filter((name) => !results.some((r) => r.name === name) && !(name === "review list" && reviewListQuiet) && !(name === "claim place" && claimPlaceQuiet));
         if (missing.length) add(missing[0], "warn", `could not verify: ${(e as Error).message}`);
         else add("direct connection", "warn", `every check reported, then the connection failed to close: ${(e as Error).message}`);
         for (const name of missing.slice(1)) add(name, "skip", `not checked — the direct connection failed before it: ${(e as Error).message}`);

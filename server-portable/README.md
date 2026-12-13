@@ -1592,17 +1592,19 @@ and MCP alike:
   hours by default) and the caller's token to renew. On success the value carries
   a **token**, `wc_` and 64 hex digits, shown this once. It and `renew_claim` take
   where the holder works, `worktree`, `branch` and `session` (migration 167,
-  SMD-5193): a new claim records them; `claim_work` again with the holder's
-  token sets those it passes, as it sets the label, so a holder can correct a
-  place; `renew_claim` fills only those the claim has none of, never
-  overwriting one. A place field never refuses the call: null or blank is none
+  SMD-5193): each claim or renewal that passes a field sets it (the latest
+  wins), so a renewal from the worktree keeps the place current, the session
+  included; a field left out is kept, and a field is replaced, never cleared.
+  A place field never refuses the call: null or blank is none
   given, one past its bound is not recorded while the claim or renewal lands,
   and only one over 4000 characters is refused. The store calls 167's
-  `fill_work_claim_place` once the claim or renewal lands. Where the place is not
-  recorded, the claim stands and the answer says why: `placeUnrecorded` is
-  `before_167` (a brain without 167's columns) or `not_filled` (a field past its
-  bound, one with nothing left once cleaned, the fill failed, or is missing
-  beside the columns), in the MCP reply's text too.
+  `fill_work_claim_place` once the claim or renewal lands, unless the claim
+  already holds the place given; the fill writes nothing when nothing would
+  change. Where the place is not all recorded, the claim stands and the answer
+  says why: `placeUnrecorded` is `before_167` (a brain without 167's columns)
+  or `not_filled`, with `placeFields` naming each field past its bound or with
+  nothing left once cleaned (the others recorded), or none named where the fill
+  failed or is missing beside the columns; in the MCP reply's text too.
 - **`renew_claim`** (`POST /v1/claims/{id}/renew`) and **`release_claim`**
   (`POST /v1/claims/{id}/release`), write scope: the caller's own claim, by its key
   and its token. `release_claim` takes `force` with a `reason` for an operator key,

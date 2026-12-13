@@ -1596,20 +1596,26 @@ export type ClaimAnswer = {
   cap?: number;   // CLAIM_LIMIT (SMD-3606, migration 140): the operator's per-holder cap and how many live claims the holder holds
   held?: number;
   /**
-   * A place was given and not recorded (SMD-5193): the brain is before migration 167 (`before_167`), or 167's fill was
-   * refused or failed after the claim landed (`not_filled`); the claim stands either way. Absent otherwise.
+   * A place was given and not all of it recorded (SMD-5193): the brain is before migration 167 (`before_167`), or
+   * 167's fill did not record a field, was refused, or failed after the claim landed (`not_filled`); the claim stands
+   * either way. Absent otherwise.
    */
   placeUnrecorded?: PlaceUnrecorded;
+  /** Beside `not_filled` where the fill named them: the fields given that it did not record, and why (SMD-5193 review pass 3). */
+  placeFields?: PlaceFields;
 };
 
 /**
- * Where a claim's holder works (migration 167, SMD-5193): given to claim_work and renew_claim, recorded on a new claim,
- * set over the claim's own by claim_work with the holder's token, and by renew_claim only where the claim's field is
- * null. A blank field is none given. Each the client's own text, bounded by 167.
+ * Where a claim's holder works (migration 167, SMD-5193): given to claim_work and renew_claim, each field given
+ * replacing the claim's own (the latest wins). A blank field is none given; a field is replaced, never cleared. Each
+ * the client's own text, bounded by 167.
  */
 export type ClaimPlace = { worktree?: string; branch?: string; session?: string };
 /** Why a place given was not recorded (SMD-5193): see ClaimAnswer's `placeUnrecorded`. */
 export type PlaceUnrecorded = "before_167" | "not_filled";
+export type PlaceField = "worktree" | "branch" | "session";
+/** A field given that 167's fill did not record: longer than its bound once cleaned, or nothing left once cleaned. */
+export type PlaceFields = Partial<Record<PlaceField, "past_bound" | "empty">>;
 
 /**
  * A call 115 refused by raising rather than answering (SMD-3598): a malformed
