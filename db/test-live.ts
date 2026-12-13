@@ -18611,7 +18611,7 @@ if (want("16")) {
   // SMD-3311: consolidate's follower reads the judge's errors as extract's does
   // in [10] (`fault`): a 408 mid-pass is waited out, not exit 2; a 400 saying
   // "timed out" stays the pair's; a streak that began with a 500 and ended on a
-  // gateway's 503 is the suspect. Its 429 rows, [10]'s twins, went with
+  // gateway's 503 is the suspect. This case's 429 rows, [10]'s twins, went with
   // SMD-5170: their path is shared code, held by [10]'s rows and
   // test-worker-bootstrap. The SMD-2636 PR 2 case below, whose follower polls
   // again at once, still meets a 429 (`judge429`).
