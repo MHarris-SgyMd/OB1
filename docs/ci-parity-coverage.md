@@ -1,6 +1,6 @@
 # What ci-parity spends its time on, and which rows catch nothing another does
 
-Measured 2026-12-09 on main at f36da460, on the maintainer's Mac (18 cores), for SMD-4984. A record of what was measured on that date: rows are added and removed with every pull request, so the numbers age.
+Measured 2026-12-09 on main at f36da460, on the maintainer's Mac (18 cores), for SMD-4984. A record of what was measured on that date: rows are added and removed with every pull request, so the numbers age. A second pass, for SMD-5073 on 2026-12-11 at f82c9128, covers most of what this one did not reach. It is the [Second pass](#second-pass-2026-12-11-smd-5073) section, after "What to do".
 
 ## The question
 
@@ -164,6 +164,228 @@ Nothing ci-parity runs is missing from CI. Of what CI runs that ci-parity does n
 | test-worker-bootstrap's outage rows | database-free | 1 to 3 | P1 to P7 | keep: they fail every mutant of the shared outage logic, the live rows fewer |
 
 Neither follow-up shortens a run by much. The two shards that set its length lose 10.7 s (rest, by SMD-5024) and nothing (sweep). The sweep shard's length is [38p]'s scenarios, which, of the suites run against them, alone hold the scheduler's limits; the rest shard's largest part is [16], whose consolidation-specific wiring this spike did not mutate. What the run spends beyond those two shards is load on every other lane's timing rows (SMD-4712), and the flakes that load brings: both rows SMD-5024 removes are open flake tickets, and one failed in this spike's own quiet run.
+
+## Second pass (2026-12-11, SMD-5073)
+
+Measured on main at f82c9128. The first pass's mutants reached [38p], [16] and [10] through the outage logic the workers share, and no further. This pass took the parts it left: [38s], the rest shard beyond [16], consolidation's own wiring in [16], the pair lane's migrator and preflight checks, and the database-free lane's longest suites. It removes no row.
+
+Since SMD-5058 ci-parity no longer runs before every push; a draft pull request's Brain Checks is the full run. So the times here are CI's, from main's Brain Checks. The Mac ran sections alone only for the mutants.
+
+A **candidate**, as the ticket defines it, is a row where every mutant that fails it also fails some other row. A candidate is cleared when a mutant aimed at its own path fails it alone. One that no aimed mutant clears is filed for removal only where named rows hold everything it holds, for the same reason. A row that is a candidate only because a broad mutant fails it beside rows of other scenarios is reported, not filed.
+
+Each filed removal was then made in a scratch tree, and the mutants that had failed it were run again. Each still failed a row there. That check alone is not enough. A removal can pass it and still lose what only the row held, if no mutant was aimed there. SMD-5169 passed it, and was withdrawn when a mutant aimed at its row's own check failed that row alone.
+
+### Result
+
+- **The sweep cell, which sets Brain Checks' length, has no removal.**
+  - The sweep cell was the longest job in each of main's eight push runs ending at 48872192110: 536 to 568 s, median 554 s. The next were rest (median 478.5 s), sleep (464 s) and claims (457.5 s). Of its 539 s of suite, [38p] took 349 s and [38s] 128 s.
+  - Every long [38s] candidate was failed alone by a mutant aimed at it. That includes the two switch rows, whose directions `sleep.ts` treats differently: the longer limit is said only at a start under the judge model's pool.
+  - Eight [38s] candidates are left: 4.5 s together, each 1.5 s or less.
+  - SMD-5169, filed for one switch row, is withdrawn.
+- **[16] has one removal: SMD-5170, six rows, about 18 to 21 s.** They are its three 429 rows, the row the second of them feeds, its deadlock row and its 403 row.
+  - Each mutant that fails them fails [10]'s twins, a unit suite or other [16] rows too.
+  - Two mutants of `db/consolidate.ts` fail them: one of its fault host's follower flag, one of its probe. Each fails other [16] rows as well.
+  - [16]'s longest rows are its own: mutants of consolidation's code fail them alone. That corrects the first pass, whose mutants were all of the shared code.
+  - Of 32 [16] candidates (62.6 s), the other 26 (38.5 s) are reported below, not filed.
+- **[38t] holds re-tag's scheduling, of the two sections its mutants ran against.** Its two long candidates were each failed alone by a mutant aimed at them; four rows, 3.4 s together, are left. No [38s] row fails a re-tag mutant; [29], `db/retag.ts`'s own section, met none of them.
+- **The pair lane's suites do not overlap.** No migrator mutant failed `test-preflight`, though it runs `migrate.ts --reapply` and `--grant`. No preflight mutant failed both of its shards. Neither `test-upgrade` nor `test-preflight` sets Brain Checks' length.
+- **The database-free lane has one removal: SMD-5163, 9 s.** `test-broker` [5]'s silent-process row, with the row before it that grants its child a slot, holds what [13]'s idle rows and the close rows hold. The Repo consistency job ran 309 to 406 s in the same eight runs, so this eases load; it does not shorten Brain Checks.
+- **The pair lane and the database-free lane hold the rest of their candidates within single scenarios.** One mutant fails each scenario's steps together. They are named below, with their counts.
+- **Together the two removals save about 27 to 30 s of rows, none of it in the cell that sets Brain Checks' length.** The sweep cell leads the next by 57 to 101 s. A shorter Brain Checks needs shorter scenarios in [38p] and [38s] (SMD-4882's question), then in the rest, sleep and claims cells. Fewer rows will not do it.
+
+### Time from CI (step 1)
+
+The times are from Brain Checks run 48872192110, main's push of f82c9128 on 2026-12-11, read two ways. Each section is timed from its header's timestamp to the next, in the job logs (read through `gh api --allow-escape-sequences`); each background leg is timed from its own stamps:
+
+| Part | Brain Checks job | Seconds |
+|---|---|---|
+| [38s] | Schema against real Postgres (sweep) | 128 |
+| The rest shard's sections other than [16] | Schema against real Postgres (rest) | 227 (its 434 less [16]'s 207) |
+| [16] | Schema against real Postgres (rest) | 207 |
+| `test-upgrade` | SQL data layer, a background leg | 160 |
+| `test-preflight`, first shard | SQL data layer, a background leg | 182 |
+| `test-preflight`, rest shard | The deploy gate's rest shard | 180 |
+| `test-session-capture` | Repo consistency | 69 |
+| `test-broker` | Repo consistency | 81 |
+| run-check's self-check | Repo consistency | 15 |
+
+The first pass's table gave the Mac's figures under ci-parity's load; run-check's 79 s there is 15 s on CI. Of the rest shard's other sections, [38t] (64 s) and [29] (59 s) are the long ones; every other is under 10 s.
+
+The longest jobs over main's eight successful push runs ending at 48872192110 (from 48820243970, oldest first), and Repo consistency:
+
+| Job | Seconds, each run | Median |
+|---|---|---|
+| Schema against real Postgres (sweep) | 552, 567, 554, 549, 557, 568, 536, 554 | 554 |
+| Schema against real Postgres (rest) | 495, 455, 493, 461, 495, 490, 467, 462 | 478.5 |
+| Schema against real Postgres (sleep) | 468, 461, 467, 460, 459, 469, 464, 464 | 464 |
+| Schema against real Postgres (claims) | 453, 466, 458, 467, 470, 453, 457, 457 | 457.5 |
+| Repo consistency | 318, 328, 406, 309, 365, 361, 400, 322 | 344.5 |
+
+### Rows a pull request must edit (step 2)
+
+The first pass counted these over every script. This one took only the lines added since f36da460 to the 46 suites changed since. Each added line still in the tree had its digits collapsed, as the first pass's count did. It was then looked up among the lines the same files' commits have removed since 2026-09-01, and counted by distinct ticket. As a positive control, the same script was run over 2fa070413, migration 161's commit, which bumped SMD-4728's count guard in `test-upgrade`. It finds that guard at 102 tickets.
+
+On main it finds no line of that shape. Its hits are anchors that gather many different lines once the digits are gone: `await reapply("#")` (22 tickets) and test-preflight's `only:` filters naming migrations (25). Two more, both in test-schema, are assertions whose earlier text held last-definer pins that SMD-5022 took out: `functionsNamed("upsert_thought") === 3 …` (11) and the `upsert_thought(p_content, p_payload, p_embedding)` match (6). Their counts are the pinned lines' edits, matched on the first 90 characters; the pins' removal left those characters the same. Its search for a literal count compared for equality finds exit codes, the code's own constants, lower bounds and counts of what a row's fixture made. One row it lists is of the first pass's sentinel shape, though no count of tickets has gathered on it yet. In test-schema, `/[Mm]igration 160 \/ SMD-4493/` is matched against `order_listen_streams_end`'s comment: a migration that redefines that function must edit it.
+
+### Rows that repeat each other (step 3)
+
+The kit is the first pass's: scratch copies of the tree outside this one, one-section test-live shards (`x10`, `x16`, `x29`, `x38s`, `x38t`, `x2`, `x44`) added to each copy's `SHARDS`, each target on a Postgres of its own, and the tree restored after each mutant from copies kept outside it. Its files' hashes were checked equal before and after each kill map. Each target's first kill map began with two unmutated runs, except `test-thoughts`'s. Of the targets run so, every one but two passed both. `test-search-path`'s first two failed because the copy lacked `server-portable`'s packages. With those installed, its next two passed, and only runs after that are used. `test-plugins-sql` failed both, and is not used. `test-thoughts` had no unmutated run; it passed under each of the three mutants run against it.
+
+130 mutants ran, besides the removal checks; two are void and not counted below. K7's edit did not parse. F9 changed two things at once and failed 16 rows.
+
+**[38s], the subject sweep in the sleep scheduler (`db/sleep.ts`), against [38s].**
+
+Round 1:
+
+- Eighteen mutants (W1 to W18) of the sweep's turn, holds, set-downs, re-arming, bound and limits. Fifteen failed rows.
+- Most failed only the one or two rows named for their path.
+- W12, the key hold never read, failed eight; W8, consolidation's limit not widened, four; W7, a switch read as an end, three.
+
+Later rounds aimed sixteen mutants (A1 to A15, and A17) at the candidates those left. Most were the mutant the row's comment names.
+
+| Row | Mutant | Rows failed |
+|---|---|---|
+| "…and the rules' pool drained by the hand run, the period ends ok" (6.3 s) | A1: the switched run's failed word kept | that row alone |
+| "the period after a set-down reads ok on the row" (3.0 s) | A2: a period's start keeps the sweep's word | that row alone |
+| "the sweep set down mid-period leaves the polls at their pace" (4.1 s) | A3: the pass-ended signal left aborted | that row alone |
+| "a lift that leaves a pooling due is read whole at the next poll" | A5: a lift read at the rescan | that row alone |
+| "the rules' pool named while idle … pooled at the next poll" (1.5 s) | A6: a switch read at the rescan | that row alone |
+| "another pool named between the hold's read and the check reads as the key hold" (1.0 s) | A7: the check's key refusal not read again | that row alone |
+| "…and --follow reads the hold again each idle poll, on its row" (3.8 s) | A13: the idle poll's changed hold not written to the row | that row alone |
+| "a pair consolidation judges after a mid-period switch to the judge model's pool gets the longer limit, said as the sweep starts under it" (6.8 s) | A15: the longer limit marked said at every start, a rules start included | that row alone |
+| "a switch to the rules' pool while the sweep asks starts it again under that pool" (4.8 s) | A17: no start again after a switch to the rules' pool | that row alone |
+
+A4 (the longer limit read after the sweep's run ended) failed nothing. The sweep's run leaves the scheduler's list in the poll it ends, so the term it drops is read only for that moment. A8 to A10 (the idle poll's read, a held sweep's one-shot exit, the hold's words) failed four rows each.
+
+The two switch rows run one restart path in opposite directions, and A11, A12 and A14 each failed one of them only beside another row. The directions differ in one place: the longer limit is said only at a start under the judge model's pool. So whether it is said at the next start depends on the pool before it, which only the 6.8 s row tests. A15 failed that row alone. A17, aimed at the restart under the rules' pool, failed the 4.8 s row alone. SMD-5169, filed for the 6.8 s row before A15 ran, is withdrawn. Its removal check had passed: each of its five mutants still failed a row with the row gone. The eight candidates left are 1.5 s or less each, 4.5 s together, and are kept.
+
+Three first-round mutants failed no [38s] row: W3 (the both-held end, when extraction is parked, gives the sweep no turn), W17 (the period's end reads no sweep claims) and W18 (the sweep does not wait for extraction's whole pool after a join on the backlog).
+
+**[38t], re-tag in the sleep scheduler, against [38t] and [38s].**
+
+- R1 to R13, of re-tag's statement hold, re-arming, key hold, start, judge wait, yield, period's end and refusals. No [38s] row failed any; ten failed [38t] rows.
+- Two long candidates were then failed alone by mutants aimed at them:
+  - "…one-shot, the run exits 0" (9.8 s), by R14, a lifted hold leaving re-tag's pool left;
+  - "the key put back in the period" (10.6 s), by R16, a lift mid-period not written to the row. R16 is the bug the row's own fix took out (commit 97ed49534). R15, the idle poll's write instead, failed nothing.
+- Four rows that only R4 fails (another key recorded not holding re-tag) are left, 3.4 s together. Each names a different part of the hold.
+- R1 (the statement hold), R7 (re-tag's yield to extraction) and R9 (the period's end reading re-tag's claims) failed nothing.
+
+**[16], consolidation through the claims.** The shared fault logic is in two places: `db/claim-loop.ts` (SMD-4308), which extraction ([10]) and re-tag ([29]) run too, and the status classification in `db/worker-bootstrap.ts`. Which suites each round ran against:
+
+| Round | Mutants | Run against |
+|---|---|---|
+| 1 | C1 to C14 (`claim-loop.ts`), K1 to K9 (`db/consolidate.ts`) | `test-engines`, [10], [16], [29] |
+| 2 | K7b, K11 to K18 (`db/consolidate.ts`) | `test-engines`, [16] |
+| 3 | J1 to J3 (`judgePair`, `server-portable/consolidate.ts`) | `test-thoughts`, [16] |
+| 4 | X1 to X6 (`worker-bootstrap.ts`), K19, K20 (`db/consolidate.ts`) | `test-worker-bootstrap`, `test-engines`, [10], [16] |
+| 5 | K22, K23, K24 (`db/consolidate.ts`) | [16] |
+
+Rounds 2, 3 and 5 were not run against [10]: [10] runs neither `db/consolidate.ts` nor `judgePair`.
+
+- **The C mutants:** `test-engines` failed thirteen of the fourteen; C8 (an alone-blamed outage not marked the thought's doing) failed nothing. C4 (one pause more before an outage) failed 22 rows of [10], 21 of [16] and 3 of [29]; every other C mutant failed at most three rows of any suite.
+- **The K mutants:** there are 22 valid ones of `db/consolidate.ts`, and 16 failed [16] rows. K14 (the wait not woken by a stop) hung its run and was stopped at 985 s. K5, K9, K12, K18 and K22 failed nothing. K22 gives the fault probe 1 ms, probably enough for the suite's local stub to answer in.
+- **The J mutants:** J1 failed 23 [16] rows and J2 10; J3 nothing; `test-thoughts` failed none of them.
+
+Rows failed alone, and the mutant that did it:
+
+| Row | Mutant |
+|---|---|
+| "polls again at once after the judge answers a wait … and once" (14.6 s) | K19: a follower polls at once for ever after an answer |
+| "a judge crashing … three times … fails no thought" (13.1 s) | K20: the pass after an isolated one waits the interval |
+| the database cut on a failure's record (12.8 s) | K4: an unrecorded failure stays counted |
+| the poison pair (10.3 s) | K8: no isolated retry |
+| the suspect whose pair times out, blamed on that probe (8.5 s) | K2: processRow's probe not told to the blame |
+| "a thought whose first pair is judged each cycle" (7.3 s) | K11: the wait's schedule counts a thought finished with no call |
+| the refused wait probe (4.4 s), the stop mid-probe (4.0 s) | K15, K16 |
+| the reasoning_effort 400, the tier's refusal | K1, K3 |
+
+Six rows are filed: SMD-5170. They are the three 429 rows (9.9, 4.8 and 3.8 s), the follow-on row the second feeds (0.0 s), the deadlock at a pair's write (3.3 s) and the 403 probed first (2.3 s). Each has a twin in [10].
+
+- **The shared classification:**
+  - X1 (a 429 left to the probe) and X4 (backpressure making a suspect) fail the 429 rows with [10]'s twins and `test-worker-bootstrap`'s classification tables.
+  - C1 (a database moment read as the thought's) fails the deadlock row with [10]'s twin and `test-engines`.
+  - C3 (a probe that answered not said) fails the 403 row with [10]'s twin and `test-engines`.
+- **Consolidation's own part:**
+  - For the 429 rows it is the status on the judge call's error, which J1 and J2 fail with 19 and 8 other [16] rows.
+  - For the 429 rows and the deadlock it is the fault host's follower flag, which K23 fails with 20 other [16] rows.
+  - For the 403 it is the fault host's probe, which K24 (the probe always finding no answer) fails with four other [16] rows. K22 (the probe given 1 ms) failed nothing; the suite's local stub probably answers inside that.
+  - No other `db/consolidate.ts` mutant fails any of the six.
+- **The other killers:** X6 (an engine's own Error's status not read) and C4 fail them with a dozen rows or more.
+- **The removal checks:** three scratch trees, each passing [16]:
+  - The three 429 rows and the follow-on gone: X1, X4, X6, J1, J2 and C4 still failed 4, 2, 12, 19, 8 and 17 [16] rows.
+  - With the deadlock gone too: K23 still failed 20 rows, and `tsc --noEmit` in `db/` passed.
+  - With the 403 gone as well: K24 still failed 4 rows.
+
+The 408 row is not among them: X3 (a 408 left to the probe) fails it and the unit tables, and not [10]'s 408 row.
+
+The other 26 [16] candidates, 38.5 s, are kept. Each is a candidate because the mutant failing it fails a row of another scenario too, not a row holding what it holds. The longest are:
+
+- the follower whose pair's timeout the probe cannot get past (7.0 s, K6, which fails the 8.5 s row too);
+- the database cut while running (5.8 s, K17, with five rows of another scenario);
+- the follower's row while it waits (4.5 s) and its failed stamp (3.5 s), K13's pair;
+- the 408 (4.3 s);
+- the 401 whose probe meets a 503 (3.3 s, J2);
+- the 500-then-503 streak (2.5 s).
+
+A set of 30 [16] rows, 59.1 s, could go together with every mutant here still failed. But it rests on that coarseness: it would take the database cut's row because a summary row of another scenario fails under K17 as well. So no ticket is filed beyond SMD-5170.
+
+**The pair lane: the migrator.** Eight mutants of `db/migrate.ts` (G1 to G8) were run against `test-upgrade` and `test-cli`, then against `test-search-path` and both `test-preflight` shards. G1 and G3 were also run against test-live's [2] and [44]. `test-schema` applies the files bare and never runs the migrator. `test-preflight` runs it (`--reapply`, `--grant`) but failed no G mutant.
+
+- **`test-upgrade`:** G2 (a plain run reruns applied files), G4 (`--reapply` takes a drifted file), G5 (`--reapply` records nothing new), G6 (a schema with no ledger migrated plainly), G7 (a failed migration exits 0) and G8 (a file applied without its ledger row) failed its rows.
+- **Elsewhere:** G1 (a file changed after it was applied, passed over) failed four rows of [2]; G3 (the lock never refused) one row of [44]; G8 one row of `test-search-path` ("…and the real runner recorded the ledger") as well.
+- **`test-cli`:** failed none.
+
+G7 failed 51 `test-upgrade` rows. Fifty are one migration's declared prerequisite each ("a plain run fails at NNN naming MMM and --reapply"), so they are not copies of each other. The other is "a held lock on thoughts fails a plain run's 021". `test-upgrade`'s time is spread over its sections, [7] at 35 s and every other under 7 s.
+
+**The pair lane: preflight's checks.** Eight mutants of `server-portable/preflight.ts` were run against `test-preflight`'s two shards. Each reports one database check's first failing path, or, lacking one, its first warning, as ok. The shards are [5] (the first, against a real database) and [5b] with the rest (from a fresh apply). No mutant failed rows in both shards:
+
+- write privileges failed 18 rows of the rest shard;
+- thought indexes failed rows of the rest shard;
+- fingerprint backfill failed two rows of the rest shard;
+- keyword search failed two rows of the first;
+- the migration ledger failed two rows of the first;
+- the vector extension, the audit trail and worker claims failed none.
+
+Where one mutant failed many rows, they are one check's cases: each role's missing grant, each of the eight indexes. `test-search-path` and test-live's [9] and [29] run preflight too; these mutants were not run against them.
+
+**The database-free lane: `test-broker`.** Eleven mutants of `deploy/federated/broker.ts` were run against it:
+
+- F1 to F8: seven failed rows; F7 (a `done` that does not free a kept grant) failed none.
+- F9: void.
+- F10: a close that neither keeps nor gives back a grant where keeping is off.
+- F11: the registry's own idle_s read four times over.
+
+[5]'s "a silent socket's grant comes back after idle_s" spawns a child brain, SIGSTOPs it and waits a real 9.0 s on CI. Each of its two killers fails other rows:
+
+- **F8 (a silent socket never ended):** [13]'s "and is ended at idle_s, its ask withdrawn".
+- **F10:** [5]'s "a closed socket's grants go to the next brain at once", [8]'s close rows, and [13]'s "its grant given back for another brain", where a silent raw socket's grant goes to another brain.
+
+F11 was aimed at the one thing only this row does: end a silent socket on the broker's clock from the registry's own idle_s. It failed no row, this one included.
+
+So the row is filed: SMD-5163. The suite's 21 other candidates are rows within its scenarios, each about 3 s or less. For example, F2 (grants never kept) fails thirteen rows of the keeping, in [13] and [15].
+
+**The database-free lane: `test-session-capture`.** Seven mutants of the session hook's `lib/claims.mjs` (H1 to H7) were run against it: the two stamp windows, the agent's own stamp, a lapsed record, a marker after the token moved, an ended claim's file and the renewal's floor. Each failed its own one to four rows, and no row failed under two of them. The 13 candidates are rows of one scenario failing together under one mutant: H1's three rows, for example, are one stamp's steps. None was aimed at alone.
+
+**Not reached.** run-check's self-check (15 s on CI) was not mutated. Nor was `db/retag.ts`'s own code: [29], 59 s of the rest shard, met only the shared `claim-loop.ts` mutants.
+
+### What to do (second pass)
+
+| Rows | Brain Checks job | Seconds | Evidence | What to do |
+|---|---|---|---|---|
+| [16]'s three 429 rows, the follow-on the second feeds, its deadlock row and its 403 row | rest | about 18 to 21 (24.1 of the rows' own) | X1, X4, C1 and C3 fail [10]'s twins and a unit suite; J1 and J2 (`judgePair`'s) and K23 and K24 (`db/consolidate.ts`'s) fail other [16] rows; no other `db/consolidate.ts` mutant fails them; three scratch removals, the last of all six, kept each mutant caught | remove: **SMD-5170** |
+| `test-broker` [5]'s silent-process row and its child's grant row | Repo consistency | 9.0 | F8 fails [13]'s idle row too; F10 the close rows; F11, aimed at what only it does, fails nothing; the scratch removal kept F8, F10 and F1 caught | remove: **SMD-5163** |
+| [38s]'s two switch rows | sweep | 6.8 and 4.8 | A15 and A17 fail one each, alone | keep; SMD-5169 withdrawn |
+| [38s]'s other eight candidates | sweep | 4.5 | each a step of a scenario a broad mutant fails whole (W5, W12, W13, W15, A9, A10) | keep |
+| [16]'s other 26 candidates | rest | 38.5 | each shares its mutant with a row of another scenario | keep |
+| [38t]'s four R4 rows | rest | 3.4 | R4 | keep: one hold's parts |
+| [2]'s four drift rows | rest | under 1 each | G1 fails the four and nothing else | keep: one run's steps |
+| `test-search-path`'s "…and the real runner recorded the ledger" | rest | under 1 | G8, which fails five `test-upgrade` rows too | keep, not aimed at: the migrator's run in an off-path session, which `test-upgrade`'s rows do not make |
+| `test-upgrade`'s rows under G2, G4, G5, G6 and G8 | SQL data layer | spread | each mutant fails 2 to 9 rows of the migrator's runs, some across scenarios | keep, not aimed at one by one: a background leg of a job that does not set the run's length |
+| `test-upgrade`'s prerequisite rows | SQL data layer | spread | G7 | keep: one declaration each |
+| `test-preflight`'s rows under the five check mutants that failed any | SQL data layer; the deploy gate's rest shard | spread | each mutant fails one check's cases in one shard | keep: no mutant failed both shards |
+| `test-session-capture`'s 13 and `test-broker`'s 21 other candidates | Repo consistency | each about 3 or less | H1 to H7, F1 to F11, each failing its rows together | keep, not aimed at one by one: a job that does not set the run's length |
+
+The mutants no row failed are listed under each part: W3, W17, W18, A4, R1, R7, R9, R15, C8, K5, K9, K12, K18, K22, J3, F7, F11, and the vector extension, audit trail and worker claims mutants of preflight. A4 is probably equivalent, for the reason given; K22 may be too, on the suite's local stub. The others mark paths that no row run here holds. A suite this pass did not run them against may hold them, as [2] and [44] held G1 and G3. Whether to hold them is a coverage question, not this spike's. No ticket is filed for them here.
 
 ## The rows by lane
 
