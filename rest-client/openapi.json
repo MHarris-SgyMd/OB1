@@ -353,7 +353,7 @@
                     "additionalProperties": {}
                   },
                   "if_unchanged_since": {
-                    "description": "The updated_at from your last read. The update is refused as STALE_READ if the thought changed since",
+                    "description": "The updated_at from your last read: an ISO-8601 time with its zone, as the brain gives it. The update is refused as STALE_READ if the thought changed since",
                     "type": "string"
                   },
                   "supersedes": {

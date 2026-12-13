@@ -2467,9 +2467,13 @@ stripped (`X-Forwarded-Prefix`).
   naming each field and zod's reason. A fault is a 500 `FAILED` with its message, as the MCP tool's text
   gives it, and no `retryable` until SMD-2461 — but capture's is a 503
   `STORE_UNAVAILABLE`, retryable, the verdict the session hook keys on. Every
-  retryable 503 carries `Retry-After`. Loose core inputs that reach Postgres (a non-UUID id
-  on update or delete) are still faults through both doors (SMD-2534);
-  `list_thoughts`' limit, `days` and `after` are bounded in its schema since SMD-2995.
+  retryable 503 carries `Retry-After`. A core input Postgres would refuse is refused
+  before it, through both doors (SMD-2534): `list_thoughts`' limit, `days` and `after` are
+  bounded in its schema since SMD-2995; a non-UUID id on update or delete is `NOT_FOUND`;
+  `update_thought`'s `if_unchanged_since` is a time with its zone by `core/since.ts`'s rule
+  and a NUL in a capture's or an edit's `content` is refused, each by the schema; and text
+  jsonb cannot hold in an edit's `metadata_patch` (a NUL, a lone surrogate) is
+  `REFUSED_METADATA_SHAPE`, as in a capture's `metadata`.
 - **The log** is one JSON line per request (`telemetry.ts`, SMD-1849) — the
   method, the route's template, the operation, the key's name, the status, an
   error answer's code and the time — with no query string, key, id or content
