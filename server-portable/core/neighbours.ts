@@ -2,6 +2,8 @@
 // an unreleased claim, so a session does not start in code another session is changing. A note, not a term: read
 // after the agenda decided its list, it never moves a place, and a ticket with a claimed neighbour is listed as it
 // was. Best-effort, as the unreviewed mark: a read that does not answer leaves every row's note null, never a failure.
+// The claimed_neighbours tool at the end (SMD-5137) reads the same for one ticket, and is no best-effort: it fails or
+// refuses where the note would be null.
 
 import type { AgendaNeighbour, ClaimedNeighbours, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
 import { sqlState } from "./reads.ts";
@@ -111,23 +113,50 @@ export const ticketKeys = (rows: readonly { kind: string; key: string }[]): stri
 
 // ── claimed_neighbours (SMD-5137 PR 1) ──────────────────────────────────────
 
+/** claimed_neighbours' answer: the ticket as read, its claimed neighbours, and whether their waiting state was read. */
+export type ClaimedNeighboursResult = { ticket: string; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
+export type ClaimedNeighboursCode = "CLAIMS_UNREADABLE" | "REFUSED_CLAIM_INPUT";
+
+/** 115's free-text marks (ob1_work_claim_text): the soft hyphen, zero-width space, word joiner and byte-order mark. */
+const CLAIM_TEXT_MARKS = /[\u00AD\u200B\u2060\uFEFF]/g;
+/** 115's runs of white space, Unicode's included. */
+const CLAIM_TEXT_SPACE = /[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g;
+/** 115's ticket key (ob1_work_claim_issue), matched as ASCII before it is upper-cased. */
+const CLAIM_TICKET_KEY = /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/;
+
+/**
+ * A ticket key as migration 115's ob1_work_claim_issue reads one, which claim_work and list_claims read through:
+ * control characters made spaces, the four marks deleted, white space collapsed and trimmed, matched as ASCII and then
+ * upper-cased; null for anything else, and past 200 characters (review pass 1: trimmed and upper-cased alone, `SMD-9`
+ * with a zero-width space read as no key, `ſmd-9` as SMD-9, and a non-key answered no neighbours, not a refusal).
+ */
+export function claimTicketKey(p: string): string | null {
+  if (p.length > 200) return null;
+  const v = p.replace(/[\u0000-\u001F\u007F-\u009F]/g, " ").replace(CLAIM_TEXT_MARKS, "").replace(CLAIM_TEXT_SPACE, " ").trim();
+  return CLAIM_TICKET_KEY.test(v) ? v.toUpperCase() : null;
+}
+
 /**
  * One ticket's claimed neighbours as an operation (SMD-5137, the maintainer's calls of 2026-12-12: a REST route and
  * a tool of the manifest), for the agent runner, which reads the board from Linear and asks the brain by ticket, and
  * for a session about to claim. The agenda's note for one ticket: the same read (store.claimedNeighbours) and the
- * same grouping and order (groupNeighbours). `waitingRead` and `waitingUnread` as list_claims says them. Unlike the
- * note it is no best-effort label: a read that fails is the call's failure, and a role without the claims group is
- * refused CLAIMS_UNREADABLE, as the agenda's `holder: mine` is.
+ * same grouping and order (groupNeighbours). `waitingRead` and `waitingUnread` as list_claims says them.
+ *
+ * Unlike the note it is no best-effort label, so "none" is never an answer it could not stand behind (review pass 1):
+ * a ticket that is no key is refused REFUSED_CLAIM_INPUT, as claim_work refuses one; the read runs under the
+ * agenda's ceiling (NEIGHBOURS_CEILING_MS: its cost grows with the board's links, SMD-5120), and past it the statement
+ * is cancelled and the call fails; any other failed read is the call's failure; and a role without the claims group
+ * is refused CLAIMS_UNREADABLE, as the agenda's `holder: mine` is.
  */
-export type ClaimedNeighboursResult = { ticket: string; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
-export type ClaimedNeighboursCode = "CLAIMS_UNREADABLE";
-
 export async function claimedNeighbours(ctx: Ctx, _principal: Principal, input: Input<"claimed_neighbours">): Promise<Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>> {
-  // The ticket as list_claims reads one: case and surrounding white space do not matter.
-  const ticket = input.ticket.trim().toUpperCase();
+  const ticket = claimTicketKey(input.ticket);
+  if (ticket === null) {
+    return refuse({ code: "REFUSED_CLAIM_INPUT", retryable: false, problem: "ticket",
+      message: `not a ticket key: ${JSON.stringify(input.ticket.slice(0, 80))} (a team key of at most 16 letters and digits, a hyphen and a number with no leading zero, such as SMD-3379)` });
+  }
   let r: ClaimedNeighbours;
   try {
-    r = await (await ctx.store()).claimedNeighbours([ticket]);
+    r = await (await ctx.store()).claimedNeighbours([ticket], { timeoutMs: NEIGHBOURS_CEILING_MS });
   } catch (e) {
     // A role without the claims group: the read's own refusal on work_claims, by the table's name (another table's
     // 42501 stays a fault naming that table).

@@ -2868,6 +2868,19 @@ console.log("\n[17d] claimed_neighbours through both doors (SMD-5137 PR 1): GET 
     const missing = await rest("GET", "/v1/claims/neighbours");
     assert(none.status === 200 && same(none.body.neighbours, []) && reader.status === 200 && same(reader.body.neighbours, r.body.neighbours) && hook.status === 403 && missing.status === 400,
       `a ticket with no claimed neighbour answers an empty list; a read key reads the same; a capture-only key is refused; no ticket is refused 400 (${none.status} ${reader.status} ${hook.status} ${missing.status})`);
+    // Review pass 1: a ticket that is no key is refused over both doors, never answered "none"; and the server's own
+    // reading of a key is migration 115's (ob1_work_claim_issue), input for input, on this database.
+    const [badRest, badMcp] = [await rest("GET", `/v1/claims/neighbours?ticket=${encodeURIComponent("SMD-99691 PR 1")}`), await mcp("claimed_neighbours", { ticket: "SMD-99691 PR 1" })];
+    const { claimTicketKey } = await import("./core/neighbours.ts");
+    const inputs = ["SMD-3379", " smd-3379 ", "smd-3379\u200B", "SMD\u00AD-3379", "\tSMD-3379\n", "\u017Fmd-3379", "SMD-03379", "S-1", "SMD-3379 PR 1", "SMD 3379", "", "   ", `SMD-${"9".repeat(11)}`, "AB12345678901234Z-1", "ABCDEFGHIJKLMNOP-1", "smd-3379\uFEFF\u2060", `${" ".repeat(196)}SMD-3379`.slice(0, 201), `${" ".repeat(192)}SMD-3379`];
+    const mismatches: string[] = [];
+    for (const x of inputs) {
+      let db: string | null;
+      try { db = String((await sql`SELECT ob1_work_claim_issue(${x}::text) AS k`)[0].k); } catch { db = null; }
+      if (db !== claimTicketKey(x)) mismatches.push(`${JSON.stringify(x)}: database ${db}, server ${claimTicketKey(x)}`);
+    }
+    assert(badRest.status === 400 && badRest.body.code === "REFUSED_CLAIM_INPUT" && badRest.body.problem === "ticket" && badMcp.isError && /^Refused: not a ticket key: "SMD-99691 PR 1"/.test(badMcp.text) && mismatches.length === 0,
+      `a ticket that is no key is refused 400 REFUSED_CLAIM_INPUT over REST and said over MCP; the server reads a key as 115's ob1_work_claim_issue does, for each of ${inputs.length} inputs (${badRest.status} ${badRest.body.code} | ${mismatches.join("; ") || "no mismatch"})`);
   } finally {
     for (const c of made) if (c.status === 200) await rest("POST", `/v1/claims/${idOf(c)}/release`, { token: tokenOf(c), reason: "test-rest-sql [17d] done" });
   }

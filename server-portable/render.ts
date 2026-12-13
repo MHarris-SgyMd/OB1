@@ -3236,7 +3236,8 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
  */
 export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
   const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
-  if (v.neighbours.length === 0) return `No ticket near ${t} holds an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
+  // What the brain's links show, as synced from the board (review pass 1: said as a fact of the board).
+  if (v.neighbours.length === 0) return `The brain's links show no ticket near ${t} holding an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
   const lines = [`${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
     ...v.neighbours.map((n) => {
       const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
@@ -3250,6 +3251,7 @@ export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, Clai
   return lines.join("\n");
 }, (r) => r.code === "CLAIMS_UNREADABLE"
   ? "Refused: this server's database role cannot read claims (the claims group), so a ticket's claimed neighbours are not known here"
+  : r.code === "REFUSED_CLAIM_INPUT" ? `Refused: ${oneLine(snipText(r.message, 240))}`
   : unknownRefusal(r), AS_JSON);
 
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */

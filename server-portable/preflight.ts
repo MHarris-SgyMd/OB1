@@ -3499,7 +3499,7 @@ if (configFailed) {
                     : "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql and 143_work_claims_cursor.sql (140 the last definer of claim_work, 143 of list_work_claims)."));
           } else if (tc.ungranted?.length) {
             // INSERT is claim_work's alone; UPDATE claim_work's (a renewal or a takeover), renew's and release's; SELECT every call's.
-            const failing = tc.ungranted.includes("SELECT") ? "claim_work, renew_claim, release_claim and list_claims"
+            const failing = tc.ungranted.includes("SELECT") ? "claim_work, renew_claim, release_claim, list_claims and claimed_neighbours"
               : tc.ungranted.includes("UPDATE") ? "claim_work, renew_claim and release_claim" : "claim_work";
             // SELECT is every read's too since SMD-3599: the claimed label says its claims could not be read (review pass 2).
             // The agenda (SMD-3669) answers unfiltered by claims without SELECT, and refuses holder mine.
