@@ -21,19 +21,21 @@
 --   * ob1_work_claim_place(p_place jsonb): the three fields from one object,
 --     {worktree, branch, session}, each a string or null. Refused: anything
 --     but an object, a key outside the three, a value that is no string.
---   * fill_work_claim_place(p_claim, p_token, p_place, p_actor): the holder's
---     own unreleased claim (its key and its token, as renew_work_claim asks)
---     takes each field of the place only where its own is NULL, never
---     overwritten; answers {outcome, code, claim} as the claim calls do. The
---     server calls it after claim_work or renew_work_claim answers claimed or
---     renewed, so a new claim records the place given (its fields are all
---     NULL) and a renewal fills only what is missing: a hook can stamp an
---     older claim's place without overwriting what the claiming agent said,
---     which matters because a session can claim work for a worktree it then
---     creates.
+--   * fill_work_claim_place(p_claim, p_token, p_place, p_overwrite, p_actor):
+--     the holder's own unreleased claim (its key and its token, as
+--     renew_work_claim asks) takes the place. Without p_overwrite, each field
+--     only where its own is NULL; with it, each field the place gives (one it
+--     leaves out is kept). Answers {outcome, code, claim} as the claim calls
+--     do. The server calls it after claim_work or renew_work_claim answers
+--     claimed or renewed: claim_work with the holder's token overwrites, as it
+--     sets the label, so a holder can correct a place (a session can claim
+--     work for a worktree it then creates); renew_claim fills only what is
+--     missing, so a hook's renewal never overwrites what the holder said.
 --   * ob1_work_claim_json carries worktree, branch and session, so every answer
 --     built by it (claim_work, renew_work_claim, release_work_claim, the
---     waiting stamp, release_closed_ticket_claims, held_by) names them.
+--     waiting stamp, release_closed_ticket_claims, held_by) names them,
+--     another holder's claim in a refusal's held_by included, as it names its
+--     label.
 --   * claim_work, renew_work_claim and list_work_claims are left as 152 and 143
 --     made them: no signature moves, so no older form is left beside a newer
 --     one when an earlier file is applied again by itself. The server reads the
@@ -44,10 +46,11 @@
 --   115's review pass 1 removed a session string that proved ownership: a
 --   refusal printed it, and any agent could copy it and act as the holder. The
 --   token replaced it. This `session` proves nothing: ob1_work_claim_is_holder
---   reads the key and the token's hash alone, as before, and a refusal shows
---   another holder's claim without its place (the server's HeldClaim, as it
---   leaves out the label; the fill's CLAIM_NOT_YOURS shows no claim at all). A
---   listing shows it, as it shows the label, which has often named the session.
+--   reads the key and the token's hash alone, as before. In SQL a refusal's
+--   held_by carries another holder's place, as it has always carried its
+--   label; the server's refusal shows neither (its HeldClaim), and the fill's
+--   own CLAIM_NOT_YOURS shows no claim at all. A listing shows it, as it shows
+--   the label, which has often named the session.
 --
 -- NO BACKFILL
 --   Claims made before this migration keep NULL. Parsing their labels would
@@ -181,13 +184,14 @@ COMMENT ON FUNCTION ob1_work_claim_json(work_claims, timestamptz) IS
 
 -- ---------------------------------------------------------------------------
 -- fill_work_claim_place — the holder's own unreleased claim takes the place
--- where its fields are NULL.
+-- where its fields are NULL, or, with p_overwrite, each field given.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fill_work_claim_place(
-  p_claim uuid,
-  p_token text,
-  p_place jsonb,
-  p_actor jsonb DEFAULT NULL
+  p_claim     uuid,
+  p_token     text,
+  p_place     jsonb,
+  p_overwrite boolean DEFAULT false,
+  p_actor     jsonb   DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -219,12 +223,18 @@ BEGIN
   IF v_row.released_at IS NOT NULL THEN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'CLAIM_RELEASED', 'claim', ob1_work_claim_json(v_row, v_now));
   END IF;
-  -- Only where the claim's own is NULL: never overwritten.
-  UPDATE work_claims SET worktree = COALESCE(worktree, v_place.worktree), branch = COALESCE(branch, v_place.branch),
-         session = COALESCE(session, v_place.session)
-   WHERE id = p_claim RETURNING * INTO v_row;
+  -- Without p_overwrite only where the claim's own is NULL; with it each field given, one left out kept.
+  IF p_overwrite IS TRUE THEN
+    UPDATE work_claims SET worktree = COALESCE(v_place.worktree, worktree), branch = COALESCE(v_place.branch, branch),
+           session = COALESCE(v_place.session, session)
+     WHERE id = p_claim RETURNING * INTO v_row;
+  ELSE
+    UPDATE work_claims SET worktree = COALESCE(worktree, v_place.worktree), branch = COALESCE(branch, v_place.branch),
+           session = COALESCE(session, v_place.session)
+     WHERE id = p_claim RETURNING * INTO v_row;
+  END IF;
   RETURN jsonb_build_object('outcome', 'filled', 'code', NULL, 'claim', ob1_work_claim_json(v_row, v_now));
 END;
 $$;
-COMMENT ON FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) IS
-  'The caller''s own unreleased claim (the key p_actor names and p_token, as renew_work_claim asks) takes each field of p_place (worktree, branch, session; ob1_work_claim_place) only where its own is NULL, never overwriting one. Returns jsonb {outcome, code, claim}: filled, with the claim as it stands, or refused — CLAIM_NOT_FOUND, CLAIM_NOT_YOURS (no claim of another key, nor its place, is shown), CLAIM_RELEASED. Neither the lease nor the renewals count moves. The server calls it after claim_work or renew_work_claim answers claimed or renewed. READ COMMITTED only. Migration 166 / SMD-5193.';
+COMMENT ON FUNCTION fill_work_claim_place(uuid, text, jsonb, boolean, jsonb) IS
+  'The caller''s own unreleased claim (the key p_actor names and p_token, as renew_work_claim asks) takes p_place (worktree, branch, session; ob1_work_claim_place): without p_overwrite each field only where its own is NULL, with it each field given, one left out kept. Returns jsonb {outcome, code, claim}: filled, with the claim as it stands, or refused — CLAIM_NOT_FOUND, CLAIM_NOT_YOURS (no claim of another key, nor its place, is shown), CLAIM_RELEASED. Neither the lease nor the renewals count moves. The server calls it after claim_work (overwriting, with the holder''s token) or renew_work_claim (not overwriting) answers claimed or renewed. READ COMMITTED only. Migration 166 / SMD-5193.';

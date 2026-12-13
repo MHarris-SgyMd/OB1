@@ -8554,7 +8554,7 @@ console.log("\n[20db] Migration 166: onto a populated brain at the file before i
     const renew = async (id: string, token: string) =>
       (await sql`SELECT renew_work_claim(${id}::uuid, ${token}, 14400, (${H}::text)::jsonb) AS r`)[0].r as Answer;
     const fill = async (id: string, token: string, place: Record<string, string>) =>
-      (await sql`SELECT fill_work_claim_place(${id}::uuid, ${token}, (${JSON.stringify(place)}::text)::jsonb, (${H}::text)::jsonb) AS r`)[0].r as Answer;
+      (await sql`SELECT fill_work_claim_place(${id}::uuid, ${token}, (${JSON.stringify(place)}::text)::jsonb, false, (${H}::text)::jsonb) AS r`)[0].r as Answer;
     const columns = async () => Number((await sql`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'work_claims' AND column_name IN ('worktree', 'branch', 'session')`)[0].n);
     const forms = async () => (await sql`SELECT count(*) FILTER (WHERE proname = 'claim_work')::int AS c, count(*) FILTER (WHERE proname = 'renew_work_claim')::int AS r FROM pg_proc WHERE pronamespace = 'public'::regnamespace`)[0] as { c: number; r: number };
     const apply166 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the166 });

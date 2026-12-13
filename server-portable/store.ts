@@ -1595,7 +1595,8 @@ export type ClaimAnswer = {
 
 /**
  * Where a claim's holder works (migration 166, SMD-5193): given to claim_work and renew_claim, recorded on a new claim,
- * and on a renewal filled only where the claim's field is null. Each the client's own text, bounded by 166.
+ * set over the claim's own by claim_work with the holder's token, and by renew_claim only where the claim's field is
+ * null. A blank field is none given. Each the client's own text, bounded by 166.
  */
 export type ClaimPlace = { worktree?: string; branch?: string; session?: string };
 /** Why a place given was not recorded (SMD-5193): see ClaimAnswer's `placeUnrecorded`. */

@@ -455,7 +455,7 @@ const FUNCTIONS = [
   "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
   // 166 (SMD-5193): a claim's place — its validator and the holder's fill.
   "ob1_work_claim_place(jsonb, text)",
-  "fill_work_claim_place(uuid, text, jsonb, jsonb)",
+  "fill_work_claim_place(uuid, text, jsonb, boolean, jsonb)",
   // 159 (SMD-4596): the review list over the claims that wait on the maintainer.
   "review_list(integer, numeric, jsonb, timestamp with time zone)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the

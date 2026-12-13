@@ -28108,8 +28108,8 @@ console.log("\n[151] Migration 166: a work claim records where its holder works 
   const claim = (issue: string, actor: string, token: string | null = null) => ans(`SELECT claim_work($1, NULL, NULL, 14400, $2, $3::jsonb) AS r`, [issue, token, actor]);
   const renew = (id: string, token: string, actor: string) => ans(`SELECT renew_work_claim($1::uuid, $2, 14400, $3::jsonb) AS r`, [id, token, actor]);
   const release = (id: string, token: string, actor: string) => ans(`SELECT release_work_claim($1::uuid, $2, 'done', false, $3::jsonb) AS r`, [id, token, actor]);
-  const fill = (id: string, token: string | null, place: unknown, actor: string) =>
-    ans(`SELECT fill_work_claim_place($1::uuid, $2, $3::jsonb, $4::jsonb) AS r`, [id, token, place === undefined ? null : JSON.stringify(place), actor]);
+  const fill = (id: string, token: string | null, place: unknown, actor: string, overwrite = false) =>
+    ans(`SELECT fill_work_claim_place($1::uuid, $2, $3::jsonb, $5, $4::jsonb) AS r`, [id, token, place === undefined ? null : JSON.stringify(place), actor, overwrite]);
   const placeOf = async (id: string) => (await db.query<{ p: string }>(`SELECT concat_ws('|', coalesce(worktree, '-'), coalesce(branch, '-'), coalesce(session, '-')) AS p FROM work_claims WHERE id = $1::uuid`, [id])).rows[0]?.p;
   const placeRead = async (place: unknown) => {
     try { return JSON.stringify((await db.query(`SELECT * FROM ob1_work_claim_place($1::jsonb, 'the test')`, [JSON.stringify(place)])).rows[0]); }
@@ -28162,6 +28162,12 @@ console.log("\n[151] Migration 166: a work claim records where its holder works 
     const r1 = await renew(c1.claim!.id, c1.token!, A);
     assert(f2.outcome === "filled" && (await placeOf(c1.claim!.id)) === "calm-fox|smd-8751-x|sess-1" && r1.claim!.worktree === "calm-fox" && r1.claim!.session === "sess-1",
       `a fill takes only the fields still NULL, and a renewal answers the place (${await placeOf(c1.claim!.id)}; ${r1.claim?.worktree})`);
+    // With p_overwrite (claim_work with the holder's token): each field given is set, one left out kept; the lease and count unmoved.
+    const renewedAs = r1.claim!;
+    const f3 = await fill(c1.claim!.id, c1.token, { worktree: "moved-tree", session: null }, A, true);
+    assert(f3.outcome === "filled" && (await placeOf(c1.claim!.id)) === "moved-tree|smd-8751-x|sess-1" && f3.claim!.expires_at === renewedAs.expires_at && f3.claim!.renewals === renewedAs.renewals,
+      `with p_overwrite each field given is set and one left out or null kept, the lease and count unmoved (${await placeOf(c1.claim!.id)})`);
+    await fill(c1.claim!.id, c1.token, { worktree: "calm-fox" }, A, true);
 
     // Refusals write nothing and show nothing of another's claim.
     const c2 = await claim("SMD-8752", A);
