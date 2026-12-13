@@ -2499,12 +2499,19 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     const repointed = await ticket("SMD-99995", "backlog");
     await admin`UPDATE thoughts SET metadata = metadata || '{"issue":"SMD-99994"}'::jsonb WHERE id = ${repointed}::uuid`;
     const [{ n: repointedSources }] = await admin`SELECT count(*)::int AS n FROM thought_sources WHERE thought_id = ${repointed}::uuid AND system = 'linear' AND identity = 'SMD-99995'`;
-    const knownRead = await store.claimedNeighbours(["SMD-9971", "SMD-99999", "SMD-99998", "SMD-99997", "SMD-99996", "SMD-99995", "SMD-99994"], { known: true });
+    // Review pass 4: a held key that extends an asked one is not the asked one; a row whose metadata.issue was
+    // lower-cased is not its key's; and another row carrying the patched-away key, with no source row, makes it known
+    // no more than its own row did.
+    await ticket("SMD-999930", "backlog");
+    const lowered = await ticket("SMD-99991", "backlog");
+    await admin`UPDATE thoughts SET metadata = metadata || '{"issue":"smd-99991"}'::jsonb WHERE id = ${lowered}::uuid`;
+    await admin`INSERT INTO thoughts (content, metadata) VALUES ('[25] SMD-99995 again', '{"source":"linear","issue":"SMD-99995"}'::jsonb)`;
+    const knownRead = await store.claimedNeighbours(["SMD-9971", "SMD-99999", "SMD-99998", "SMD-99997", "SMD-99996", "SMD-99995", "SMD-99994", "SMD-99993", "SMD-99991"], { known: true });
     const knownAsked = await store.claimedNeighbours(page, { known: true });
     assert((sectionWrite as { ok?: unknown }).ok === true && (otherWrite as { ok?: unknown }).ok === true && repointedSources === 1,
       `the fixture's source rows were written, the patched row's own among them (${JSON.stringify(sectionWrite)} | ${JSON.stringify(otherWrite)} | ${repointedSources})`);
     assert(JSON.stringify(knownRead.known) === '["SMD-9971"]' && got.known.length === 0 && knownAsked.known.includes("SMD-9971") && !knownAsked.known.includes("not a key"),
-      `known: a ticket board-sync wrote is held; one never written, one with metadata.issue and no source row (${String(patched).slice(0, 8)}), a section's identity, another system's row, and a row whose metadata.issue was patched away (nor the key it was patched to) are not; not asked, not read: the agenda's read answers none known (${JSON.stringify(knownRead.known)} | ${JSON.stringify(got.known)})`);
+      `known: a ticket board-sync wrote is held; one never written, one with metadata.issue and no source row (${String(patched).slice(0, 8)}), a section's identity, another system's row, a row whose metadata.issue was patched away (nor the key it was patched to, nor another row carrying the old key), a key a held one extends, and a row whose key was lower-cased are not; not asked, not read: the agenda's read answers none known (${JSON.stringify(knownRead.known)} | ${JSON.stringify(got.known)})`);
 
     // PR 2 review pass 1: the waiting state gone from under a store that remembered it readable (a grant revoked). The
     // read under a deadline runs again without it, in what is left of that one deadline, and answers the same notes,
@@ -2518,14 +2525,15 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
       await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4517_neighbour_reader`);
       for (const st of grantStatements("smd4517_neighbour_reader", { groups: ["capture", "server", "claims"] })) await admin.unsafe(st);
       reader = new SqlStore(URL_!.replace(/\/\/[^@]*@/, "//smd4517_neighbour_reader:neighbour@"), { max: 1 });
-      const readable = await reader.claimedNeighbours(page, { timeoutMs: 5000 });
+      const readable = await reader.claimedNeighbours(page, { timeoutMs: 5000, known: true });
       await admin.unsafe(`REVOKE ALL ON work_claim_waits FROM smd4517_neighbour_reader`);
       let gone: Awaited<ReturnType<SqlStore["claimedNeighbours"]>> | string;
-      try { gone = await reader.claimedNeighbours(page, { timeoutMs: 5000 }); } catch (e) { gone = `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 120)}`; }
+      try { gone = await reader.claimedNeighbours(page, { timeoutMs: 5000, known: true }); } catch (e) { gone = `threw: ${String((e as { errno?: unknown }).errno ?? "")} ${(e as Error).message.slice(0, 120)}`; }
       assert(readable.waitingUnread === null && readable.claims.every((c) => c.waiting != null) && typeof gone !== "string"
           && gone.waitingUnread === "ungranted" && gone.claims.length === readable.claims.length && gone.claims.every((c) => c.waiting === null)
-          && JSON.stringify(gone.neighbours) === JSON.stringify(readable.neighbours),
-        `the waiting state's grant gone under a store that had read it: the read under its deadline runs again without it and answers the same notes, each state null, saying ungranted (${typeof gone === "string" ? gone : gone.waitingUnread})`);
+          && JSON.stringify(gone.neighbours) === JSON.stringify(readable.neighbours)
+          && readable.known.includes("SMD-9971") && JSON.stringify(gone.known) === JSON.stringify(readable.known),
+        `the waiting state's grant gone under a store that had read it: the read under its deadline runs again without it and answers the same notes and the same known tickets, each state null, saying ungranted (${typeof gone === "string" ? gone : gone.waitingUnread})`);
     } finally {
       await reader?.close();
       await admin.unsafe(`DROP OWNED BY smd4517_neighbour_reader`);

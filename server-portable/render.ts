@@ -3622,7 +3622,8 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
 
 /**
  * claimed_neighbours (SMD-5137): one ticket's claimed neighbours in the agenda note's words, every one and every claim
- * said (a read of one ticket needs no budget), the nearest first; none said as none for a ticket the brain holds, and as not known for one it does not. The waiting state not read is a
+ * said (a read of one ticket needs no budget), the nearest first; none said as none for a ticket the brain holds, and
+ * as not known for one it does not. The waiting state not read is a
  * line where a live claim is said. The value is the JSON. A ticket that is no ticket key, which the op refuses before
  * any read, is still quoted on one line (a guard).
  */

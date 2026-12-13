@@ -11245,9 +11245,9 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   let otherThrew = "";
   try { await neighboursOp(ctxOf(Object.assign(new Error("permission denied for table thought_facets"), { errno: "42501" })) as never, P, { ticket: "SMD-9" } as never); } catch (e) { otherThrew = String((e as Error).message); }
   asks.splice(0);
-  assert(unread.ok && unread.value.waitingRead === false && unread.value.waitingUnread === "ungranted" && none.ok && none.value.neighbours.length === 0
+  assert(unread.ok && unread.value.waitingRead === false && unread.value.waitingUnread === "ungranted" && unread.value.known === true && none.ok && none.value.neighbours.length === 0
       && !noClaims.ok && noClaims.refusal.code === "CLAIMS_UNREADABLE" && /thought_facets/.test(otherThrew),
-    `waitingRead false and waitingUnread where the state was not read; none an empty list; work_claims not readable refused CLAIMS_UNREADABLE; another table's refusal thrown (${noClaims.ok ? "ok" : noClaims.refusal.code} | ${otherThrew.slice(0, 50)})`);
+    `waitingRead false and waitingUnread where the state was not read, the ticket still known; none an empty list; work_claims not readable refused CLAIMS_UNREADABLE; another table's refusal thrown (${noClaims.ok ? "ok" : noClaims.refusal.code} | ${otherThrew.slice(0, 50)})`);
   // SMD-5137 PR 2: whether the brain holds the ticket's own row. Not held, `known` is false and the words never say
   // none; held, true. An answer from a server before PR 2 has no `known`, and its words are as they were.
   const unknown = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null, known: [] }) as never, P, { ticket: "SMD-9" } as never);
@@ -11257,14 +11257,15 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   const unknownText = unknown.ok ? text(say.renderClaimedNeighbours(unknown)) : "";
   const unknownNearLines = unknownNear.ok ? text(say.renderClaimedNeighbours(unknownNear)).split("\n") : [];
   const olderText = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: [], waitingRead: true } } as never));
+  const olderNear = got.ok ? text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: got.value.neighbours, waitingRead: true } } as never)) : "";
   assert(got.ok && got.value.known === true && none.ok && none.value.known === true && unknown.ok && unknown.value.known === false && unknown.value.neighbours.length === 0
       && otherKnown.ok && otherKnown.value.known === false
       && unknownText === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so whether a ticket near it is claimed is not known here."
       && unknownNear.ok && unknownNear.value.known === false && unknownNear.value.neighbours.length === 2
       && unknownNearLines[0] === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so a ticket near it may be claimed beyond those below."
       && unknownNearLines[1] === "SMD-9 has 2 claimed neighbours, the nearest first:"
-      && olderText.startsWith("The brain's links show no ticket near SMD-9"),
-    `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; not held but with neighbours other links reach, the neighbours still listed under a line saying there may be more; an answer with no known reads as before (${unknownText.slice(0, 60)} | ${unknownNearLines.slice(0, 2).join(" / ").slice(0, 160)})`);
+      && olderText.startsWith("The brain's links show no ticket near SMD-9") && olderNear.split("\n")[0] === "SMD-9 has 2 claimed neighbours, the nearest first:",
+    `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; not held but with neighbours other links reach, the neighbours still listed under a line saying there may be more; an answer with no known reads as before, with neighbours or none (${olderNear.split("\n")[0]} | ${unknownText.slice(0, 60)} | ${unknownNearLines.slice(0, 2).join(" / ").slice(0, 160)})`);
   // The words.
   const gotText = got.ok ? text(say.renderClaimedNeighbours(got)) : "";
   const unreadText = unread.ok ? text(say.renderClaimedNeighbours(unread)) : "";
