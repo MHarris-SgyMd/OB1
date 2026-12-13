@@ -394,7 +394,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 163 SMD-4446).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -2810,6 +2810,44 @@ alone, so a restatement of the one a racing delete left open is `unchanged`. Nee
 115, 116, 117, 122 and 133, refusing
 by name without any function the writers call; a re-apply is a no-op. test-schema
 [125], test-upgrade [20cc].
+
+Migration 162 gives a thought's entity mentions a role and names the caller who
+states them (SMD-3339, its first pull request; the REST operation is the second).
+`thought_entities` gains `mention_role`: author, recipient, cc or participant, NULL
+for a plain mention (the extraction worker states none); one role per (thought,
+entity).
+`record_thought_entities`, 141's body carried, reads an entity's `role`, refuses one
+outside the four before writing anything, and lets a structured pass re-role its
+own standing row; the same set twice still writes nothing. A new
+`record_thought_mentions(thought, source, mentions, actor)` records a caller's set
+under `source:api:<source>`: a structured pass, so an extraction never replaces it
+and naming fewer removes the rest under that source, but its names go through
+056's gate as an extraction's do, and `apply_entity_type_gate` (141's body) re-gates
+them as an extraction's. `merge_entities` and the gate's merge (141's bodies) keep
+053's rule across a merge: a structured row on a thought stands over an
+extraction's, its key and role moving with it, and a key whose rows on a thought
+a merge empties loses its lineage row there, under any key. The new function
+takes no aliases, and its pass adds none to an entity, the caller's spelling
+included. It takes the supersession advisory lock, as `forget_thought`,
+`delete_thought` and an acceptance take it first (a forget locks entities before
+the thoughts it touches, and deadlocked against a statement holding one), then
+locks the thought's row as `update_thought` does; every lock wait in the call is
+a second at most, and one that runs out rolls the call back whole and answers
+`BUSY`. When the set moved it appends one `thought_audit` event, action
+`mentions`, under the caller: the entities added (one that took over an
+extraction's row marked `took_over`), removed and re-stated with another role or
+confidence. A withdrawal sends the thought's succeeded claim under the recorded
+extraction key back to the pool, as the extraction may have named the entity.
+The row is not touched. The log learns the fourth action: the CHECK
+admits it, `ob1_thought_events_in_order` (095's body) leaves it out of the fold,
+`ob1_audit_redacted_diff` (139's) turns its entity names into the marker and
+nulls their ids on a forget, and `thought_changes` (052's) lists it. This amends
+the event-log decision (`docs/event-log-as-truth.md`), at the maintainer's word
+of 2026-12-11. Needs 006, 008, 015, 016, 052, 055, 056, 060, 061, 139 and 141, refusing by
+name without them (095's body is carried, not required); a re-apply keeps the
+column, drops and adds the CHECK again the same, and replaces each function as
+it was.
+test-schema [147].
 
 Migration 161 tightens two points in 158's `set_work_claim_waiting` (SMD-4716).
 The writer skips a stamp that says what the last one said, but it compared the
@@ -9623,7 +9661,7 @@ bun test-schema.ts                          # PGlite, no container
 OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
 OB1_LIVE_SHARD=long ./with-postgres.sh bun test-live.ts
-OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38s], the subject sweep under sleep, alone at first (SMD-3306 PR 6b-2)
+OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38s], the subject sweep under sleep, alone at first (SMD-3306 PR 6b-2); since SMD-4882 [38p], [50]-[52] and four short sections, with [38s] back in the rest
 OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10] from the rest, which was the longest cell by ~110 s, and [38b] from long (SMD-4366); [38y] from sleep (SMD-4538)
 OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
 ./with-postgres.sh bun test-search-path.ts  # pgvector installed OFF the search_path (managed-Postgres shape)
@@ -9635,7 +9673,7 @@ bun test-worker-bootstrap.ts                # every claim worker's egress and id
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database
 bun test-parity-lock.ts                     # ci-parity.sh's lock, one per user (parity-lock.sh): one run at a time, a waiter naming its holder, kill -9 and Ctrl-C leaving no lock (SMD-4712) — no database
-bun test-parity-lanes.ts                    # ci-parity.sh's lanes record their own exit status, and a lane's verdict is that status, not bash's wait's (SMD-5095); a stop during a lane's container removal leaves no container, with-postgres.sh trying again a removal a TERM cut short (SMD-4774) — no database
+bun test-parity-lanes.ts                    # ci-parity.sh's lanes record their own exit status, and a lane's verdict is that status, not bash's wait's (SMD-5095); a stop during a lane's container removal leaves no container, with-postgres.sh trying again a removal a TERM cut short (SMD-4774); a row that passes within a tenth of its limit is named in the run's last lines (SMD-4788) — no database
 bunx tsc --noEmit                           # every .ts here, strict, against the server's exports — no database
 ```
 
