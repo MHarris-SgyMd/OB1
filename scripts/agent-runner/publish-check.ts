@@ -367,10 +367,18 @@ export async function selfCheck(): Promise<number> {
     const spelled = hostPathList([[FAKE_RUN, "<run>"], [FAKE_HOME, "~"]], () => null);
     const report = `saved at /private/tmp/obr-9b299e5d/claude-501/${FAKE_RUN.replace(/[^A-Za-z0-9]/g, "-")}-clone/t/x.output; config "${FAKE_HOME.replaceAll("/", "\\/")}\\/.claude"; project -Users-maintainer-5199-Projects-OB1`;
     const shown = scrubHost(report, spelled);
-    ok(shown === `saved at <tmp>/claude-501/<run>-clone/t/x.output; config "~\\/.claude"; project ~-Projects-OB1` && !shown.toLowerCase().includes("maintainer-5199"), "Claude Code's directory names after a path (-Users-x--local-…) and JSON's escaped spelling (\\/Users\\/x) are replaced too, so the user's name doesn't show");
+    ok(shown === `saved at <tmp>/claude-501/<run>-clone/t/x.output; config "~\\/.claude"; project ~-Projects-OB1` && !shown.toLowerCase().includes("maintainer-5199"), "Claude Code's directory names after a path (-Users-x--local-…) and JSON's escaped spelling (\\/Users\\/x) are replaced too, so no spelling of the home's path shows");
+    // Review pass 3: a spelling stands as a path, not inside a host's or a word's text; another run's temp directory in
+    // JSON's or Claude Code's spelling is <tmp> too.
+    const inWords = `https://api.example.com${FAKE_HOME.replace("/Users/", "/users/")}/repos list${FAKE_HOME.replace(/[^A-Za-z0-9]/g, "-").toLowerCase()}alpha`;
+    ok(scrubHost(inWords, spelled) === inWords && hostPathsIn(inWords, spelled).length === 0, "the home's text inside a URL, or Claude Code's spelling inside a word in another case, is left whole and not found");
+    const encHome = FAKE_HOME.replace(/[^A-Za-z0-9]/g, "-");
+    ok(hostPathsIn(`list${encHome}alpha`, spelled).length === 0 && scrubHost(`list${encHome}alpha`, spelled) === `list${encHome}alpha`, "Claude Code's spelling in its own case but inside a word is left whole: a letter or digit on either side bounds it");
+    ok(hostPathsIn(`a ${encHome.toLowerCase()}-x`, spelled).length === 0 && JSON.stringify(hostPathsIn(`a ${encHome}-x`, spelled)) === JSON.stringify(["~"]), "Claude Code's spelling is matched in its own case only: Claude Code keeps the path's case");
+    ok(scrubHost(`file:///Users/maintainer-5199/x "\\/private\\/tmp\\/obr-deadbeef\\/x" -private-tmp-obr-deadbeef-claude-501`, spelled) === `file://~/x "<tmp>\\/x" <tmp>-claude-501`, "a file URL's path is replaced; another run's temp directory escaped, or in Claude Code's spelling, is <tmp>");
     ok(JSON.stringify(hostPathsIn("a fixture: -Users-maintainer-5199-Projects-OB1", spelled)) === JSON.stringify(["~"]) && JSON.stringify(hostPathsIn(`a fixture: "${FAKE_HOME.replaceAll("/", "\\/")}\\/x"`, spelled)) === JSON.stringify(["~"]), "and the gate finds both: Claude Code's spelling with its next part after a -, and the escaped one");
     ok(scrubHost("/var/tmp/obr-1234abcd/x a/private/tmp/obr-1234abcd (/tmp/obr-1234abcd)", []) === "/var/tmp/obr-1234abcd/x a/private/tmp/obr-1234abcd (<tmp>)", "a longer path ending like a run's temp directory is left whole, not cut to /var<tmp>");
-    ok(JSON.stringify(hostPathsIn("/a/x/a/bcdef/y", [["/a/bcdef", "<long>"], ["/a/x/y", "<short>"]])) === JSON.stringify(["<long>"]), "a path taken out leaves a line end, so the text either side doesn't join into a shorter path that wasn't there");
+    ok(JSON.stringify(hostPathsIn("/a/x//a/bcdef/y", [["/a/bcdef", "<long>"], ["/a/x//y", "<short>"]])) === JSON.stringify(["<long>"]), "a path taken out leaves a line end, so the text either side doesn't join into a shorter path that wasn't there");
     ok(hostPathsIn(`${FAKE_HOME}2/x`, HOST_PATHS).length === 0, "hostPathsIn finds no home in a longer name");
     ok(JSON.stringify(hostPathsIn(`${FAKE_RUN}/a and ${FAKE_TMP}`, HOST_PATHS)) === JSON.stringify(["<run>", "<tmp>"]) && hostPathsIn("clean", HOST_PATHS).length === 0, "hostPathsIn names the placeholders found, the run's directory as <run> and not also ~");
     ok(JSON.stringify(hostPathsIn(`${FAKE_RUN}/a ${FAKE_HOME}/b`, HOST_PATHS)) === JSON.stringify(["<run>", "~"]), "and the home too where the home is also there apart");

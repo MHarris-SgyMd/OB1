@@ -42,19 +42,24 @@ export type HostPath = [path: string, placeholder: string];
 const longestFirst = (paths: HostPath[]): HostPath[] => paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length);
 
 /**
- * A path in any case (a Mac's filesystem reads `/users/x` as `/Users/x`), where it ends as a path (SMD-5199 review
- * passes 1 and 2). Two ends, one for each use:
- *   - `strict`, for the gate, which fails a commit on a find: not where a name goes on past the path, so the home
- *     `/Users/x` is no match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old`, and only a `/` after it, a space, a
- *     quote, the text's end or a sentence's full stop ends it;
+ * A path where it stands as a path (SMD-5199 review passes 1 to 3). A path spelled with `/` (or JSON's `\/`) is
+ * matched in any case, since a Mac's filesystem reads `/users/x` as `/Users/x`, and only where nothing of a name or a
+ * host comes just before it (a letter, a digit, `_`, `.` or `-`), so `api.github.com/users/x` is no home. Its end
+ * differs by use:
+ *   - `strict`, for the gate, which fails a commit on a find: a letter, a digit, `_` or `-` after the path, or a `.`
+ *     followed by one, means a name goes on past it, so the home `/Users/x` is no match in `/Users/xavier`,
+ *     `/Users/x-old` or `/Users/x.old` (nor in `/Users/x.Then`, a sentence run on without a space); anything else
+ *     after it ends it;
  *   - loose, for the PR body, where replacing too much costs nothing and too little names the maintainer: any but a
  *     letter or a digit ends it, so `/Users/x-old` shows as `~-old` and only `/Users/xavier` is left whole.
- * A spelling Claude Code's directory names use (`-Users-x--local-…`, hostPathList) has no end to look for: `-` is its
- * separator, so it is matched wherever it is.
+ * Claude Code's directory-name spelling (`-Users-x--local-…`, hostPathList) is matched in its own case, with no letter
+ * or digit just before or after it: `-` is its separator, so `-Users-x-Projects` holds the home, and `list-users-xy`
+ * doesn't.
  */
 const pathPattern = (p: string, strict: boolean): RegExp => {
-  const end = p.startsWith("-") ? "" : strict ? "(?![\\w-]|\\.\\w)" : "(?![A-Za-z0-9])";
-  return new RegExp(`${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${end}`, "gi");
+  const body = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (p.startsWith("-")) return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "g");
+  return new RegExp(`(?<![\\w.-])${body}${strict ? "(?![\\w-]|\\.\\w)" : "(?![A-Za-z0-9])"}`, "gi");
 };
 
 /** Text with each path given replaced by its placeholder, longest first, for text a person reads (the PR body, a record): the loose end (SMD-4998's, moved here from suites.ts by SMD-5199). */
@@ -64,16 +69,21 @@ export function scrubPaths(text: string, paths: HostPath[]): string {
 
 /**
  * Any run's temp directory (live-run.ts `shortTmp`, `/private/tmp/obr-<8 hex>`), as given or through `/tmp`'s link,
- * and not the end of a longer path (`/var/tmp/obr-…` is no run's).
+ * and not the end of a longer path (`/var/tmp/obr-…` is no run's); also as JSON escapes it and as Claude Code names a
+ * directory after it (`-private-tmp-obr-<hex>`), the spellings hostPathList gives this run's (review pass 3).
  */
-const RUN_TMP = /(?<![\w.-])(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g;
+const RUN_TMPS = [
+  /(?<![\w.-])(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
+  /(?<![\w.-])(?:\\\/private)?\\\/tmp\\\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
+  /(?<![A-Za-z0-9])-(?:private-)?tmp-obr-[0-9a-f]{8}(?![0-9A-Za-z])/g,
+];
 
 /**
  * Text bound for the PR body with this host's paths replaced (SMD-5179, SMD-5199): each path given (scrubPaths), then
  * any run's temp directory as `<tmp>`, so a report naming another run's directory shows none either.
  */
 export function scrubHost(text: string, paths: HostPath[]): string {
-  return scrubPaths(text, paths).replace(RUN_TMP, "<tmp>");
+  return RUN_TMPS.reduce((t, re) => t.replace(re, "<tmp>"), scrubPaths(text, paths));
 }
 
 /**

@@ -658,9 +658,14 @@ export async function selfCheck(): Promise<number> {
       branchOf("agent/smd-9-otherpath", [{ files: { "fixture.ts": `const tmp = "/private/tmp/obr-deadbeef";\nconst home = "/Users/someone-else";\nconst near = "${FAKE_HOME}x/a";\n` }, msg: "[core] a fixture (SMD-9)" }]);
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-otherpath" })); return r.pass && hostCheck(r)?.pass === true; }, "a path that is not this host's own passes, one that only starts like the home among them");
 
-      // A file whose name holds the path: the detail shows the name with the path replaced (review pass 1).
-      branchOf("agent/smd-9-namedpath", [{ files: { "x/private/tmp/obr-0123abcd/out.txt": "out\n" }, msg: "[core] a file (SMD-9)" }]);
-      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-namedpath" }))); return /, x<tmp>\/out\.txt \(<tmp>\)$/.test(d) && !d.includes("obr-0123abcd"); }, "a file whose name holds the path is named with the path replaced, so the detail holds no path");
+      // A file whose name holds the path, as Claude Code spells a directory after it (a relative name can't hold the
+      // absolute one where it stands as a path): the detail shows the name with the path replaced (review passes 1, 3).
+      const encodedHome = FAKE_HOME.replace(/[^A-Za-z0-9]/g, "-");
+      branchOf("agent/smd-9-namedpath", [{ files: { [`notes/${encodedHome}-x.txt`]: "out\n" }, msg: "[core] a file (SMD-9)" }]);
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-namedpath", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] }))); return /, notes\/~-x\.txt \(~\)$/.test(d) && !d.includes("host-fixture-5199"); }, "a file whose name holds the path is named with the path replaced, so the detail holds no path");
+      // Review pass 3: the path inside a host's or a word's text is no path of this host's.
+      branchOf("agent/smd-9-inword", [{ files: { "u.ts": `fetch("https://api.example.com${FAKE_HOME.replace("/Users/", "/users/")}/repos");\nconst id = "list${encodedHome.toLowerCase()}alpha";\n` }, msg: "[core] a url (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inword", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] })); return r.pass && hostCheck(r)?.pass === true; }, "the home's text inside a URL, or Claude Code's spelling inside a word, passes");
 
       // Many places: the first HOST_PATH_PLACES named, the rest counted.
       const files: Record<string, string> = {};
