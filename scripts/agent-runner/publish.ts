@@ -31,7 +31,7 @@ import { claimsDir, renewClaim, stampWaiting, writeToken, type ClaimReply, type 
 import type { Fetch } from "./facts.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { PrecheckAnswer } from "./precheck.ts";
-import type { CheckRun, ResumeKind } from "./run.ts";
+import type { CheckRun, ResumeKind, ReviewUnread } from "./run.ts";
 import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
@@ -73,9 +73,22 @@ export type PrBodyInput = {
   checks: CheckRun[];
   /** How many earlier checks the cap left out. */
   checksOmitted: number;
+  /** Whether the runner couldn't read the review's first report (run.ts, SMD-5130): the body says so in its own words, since the report's listed text can be withheld or cut. */
+  reviewUnread: ReviewUnread;
   /** The suites the runner ran itself after the gate, in containers with no network (run.ts, SMD-4998): each one's ending is the runner's reading, a failure's output tail the branch's code's text. */
   suites: SuitesOutcome;
 };
+
+/**
+ * The sentence for a run whose review finished but whose first report the runner couldn't read (SMD-5130), or null.
+ * Its text, when there is any, is listed with the open findings; but the scan can withhold that section and the body's
+ * cap can drop it, so this line, the runner's own, is what says the branch had no review the runner could act on.
+ */
+export function unreadReviewLine(unread: ReviewUnread): string | null {
+  if (unread === "empty") return "**The review's report was empty, so the runner took no findings from it** and did not resume the worker. Read the diff as unreviewed.";
+  if (unread === "unparsed") return "**The runner couldn't read the review's report as findings** (it had no line in the form the review's brief asks for), so it took none and did not resume the worker. The report's text is listed with the open findings below, when the body holds it.";
+  return null;
+}
 
 /** GitHub's cap on a PR title, in characters. */
 export const TITLE_CAP = 256;
@@ -315,6 +328,8 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   // means no review, not a review that found nothing (SMD-4490).
   const unreviewed = unreviewedLine(input.sessions);
   if (unreviewed !== null) parts.push(unreviewed);
+  const unread = unreadReviewLine(input.reviewUnread);
+  if (unread !== null) parts.push(unread);
   const resumed = resumeLine(input.resume, hasWords(input.resumeReport));
   if (resumed !== null) parts.push(resumed);
   const stat = input.diffStat.trimEnd();
