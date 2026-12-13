@@ -146,10 +146,11 @@ async function closedOf(ctx: Ctx, issue: string): Promise<ClosedTicket | null> {
 }
 
 /** Where the caller works, from its input (SMD-5193): the fields given, or none. 167 cleans and bounds each. */
-const placeOf = (input: { worktree?: string; branch?: string; session?: string }): ClaimPlace | undefined =>
-  input.worktree === undefined && input.branch === undefined && input.session === undefined
+/** The place given (migration 167): a field given as null is none given (review pass 2: a null refused the whole call). */
+const placeOf = (input: { worktree?: string | null; branch?: string | null; session?: string | null }): ClaimPlace | undefined =>
+  input.worktree == null && input.branch == null && input.session == null
     ? undefined
-    : { worktree: input.worktree, branch: input.branch, session: input.session };
+    : { worktree: input.worktree ?? undefined, branch: input.branch ?? undefined, session: input.session ?? undefined };
 
 /** An outcome 115 does not give for this call — said without the answer, which may carry the token. */
 const unread = (what: string): never => {

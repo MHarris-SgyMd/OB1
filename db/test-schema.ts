@@ -28320,7 +28320,7 @@ console.log("\n[151] Migration 166: two helpers carry a function's grants across
   }
 }
 
-console.log("\n[152] Migration 167: a work claim records where its holder works — work_claims.worktree, branch and session, nullable text, commented; ob1_work_claim_place reading the three from one object, cleaning and bounding each, refusing anything but an object, a key outside the three (by its length, never echoed) and a value that is no string; fill_work_claim_place filling the holder's own unreleased claim only where a field is NULL, never overwriting, moving neither lease nor count, refusing another key's claim (showing nothing of it), a wrong token, a released claim and an unknown one; ob1_work_claim_json carrying the three; claim_work and renew_work_claim left as 152 made them, one form each; the listing as the server reads it carrying them; a re-apply keeping every value, and a re-apply of 152 put right by the restore (SMD-5193)");
+console.log("\n[152] Migration 167: a work claim records where its holder works — work_claims.worktree, branch and session, nullable text, commented; ob1_work_claim_place reading the three from one object, cleaning and bounding each, refusing anything but an object, a key outside the three (by its length, never echoed) and a value that is no string; fill_work_claim_place filling the holder's own unreleased claim only where a field is NULL, or with p_overwrite each field given and one left out kept, moving neither lease nor count, refusing another key's claim (showing nothing of it), a wrong token, a released claim and an unknown one; ob1_work_claim_json carrying the three; claim_work and renew_work_claim left as 152 made them, one form each; the listing as the server reads it carrying them; a re-apply keeping every value, and a re-apply of 152 put right by the restore (SMD-5193)");
 {
   type Claim = { id: string; renewals: number | null; expires_at: string; worktree: string | null; branch: string | null; session: string | null };
   type Answer = { outcome: string; code: string | null; claim: Claim | null; token: string | null };
@@ -28435,10 +28435,10 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
     await reapply("152_");
     const under152 = await renew(c1.claim!.id, c1.token!, A);
     const restored = await restoreShipped("ob1_work_claim_json");
-    const under166 = await renew(c1.claim!.id, c1.token!, A);
-    assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && restored.at(-1) === file && under166.claim!.worktree === "calm-fox"
+    const under167 = await renew(c1.claim!.id, c1.token!, A);
+    assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && restored.at(-1) === file && under167.claim!.worktree === "calm-fox"
         && (await functionsNamed("claim_work")) === 1 && (await functionsNamed("renew_work_claim")) === 1,
-      `a re-apply keeps every place; 152 re-applied answers without it, and the restore ends with 167, whose answer carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under166.claim?.worktree})`);
+      `a re-apply keeps every place; 152 re-applied answers without it, and the restore ends with 167, whose answer carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under167.claim?.worktree})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {

@@ -1595,11 +1595,14 @@ and MCP alike:
   SMD-5193): a new claim records them; `claim_work` again with the holder's
   token sets those it passes, as it sets the label, so a holder can correct a
   place; `renew_claim` fills only those the claim has none of, never
-  overwriting one. A blank field is none given. The store calls 167's
+  overwriting one. A place field never refuses the call: null or blank is none
+  given, one past its bound is not recorded while the claim or renewal lands,
+  and only one over 4000 characters is refused. The store calls 167's
   `fill_work_claim_place` once the claim or renewal lands. Where the place is not
   recorded, the claim stands and the answer says why: `placeUnrecorded` is
-  `before_167` (a brain without 167's columns) or `not_filled` (the fill failed,
-  or is missing beside the columns), in the MCP reply's text too.
+  `before_167` (a brain without 167's columns) or `not_filled` (a field past its
+  bound, one with nothing left once cleaned, the fill failed, or is missing
+  beside the columns), in the MCP reply's text too.
 - **`renew_claim`** (`POST /v1/claims/{id}/renew`) and **`release_claim`**
   (`POST /v1/claims/{id}/release`), write scope: the caller's own claim, by its key
   and its token. `release_claim` takes `force` with a `reason` for an operator key,

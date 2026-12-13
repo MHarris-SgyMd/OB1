@@ -8540,9 +8540,9 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
 
 console.log("\n[20db] Migration 167: onto a populated brain at the file before it — refused by name without 152's renewals column, no place column added; then applied: the claims standing keep their place NULL and every other field, and answer it so through a renewal; their holder's fill records it, never overwriting; claim_work and renew_work_claim keep 152's one form each; the server's listing (143's columns, the place read by each claim's id) carries it; a re-apply keeps every value (SMD-5193)");
 {
-  const the166 = MIGRATIONS.find((f) => /^\d{3}_claim_place\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const the167 = MIGRATIONS.find((f) => /^\d{3}_claim_place\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the166 });
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the167 });
   const sql = new SQL({ url: URL_, max: 1 });
   try {
     await sql`SELECT set_agent_kind('up-place', 'agent')`;
@@ -8557,7 +8557,7 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
       (await sql`SELECT fill_work_claim_place(${id}::uuid, ${token}, (${JSON.stringify(place)}::text)::jsonb, false, (${H}::text)::jsonb) AS r`)[0].r as Answer;
     const columns = async () => Number((await sql`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'work_claims' AND column_name IN ('worktree', 'branch', 'session')`)[0].n);
     const forms = async () => (await sql`SELECT count(*) FILTER (WHERE proname = 'claim_work')::int AS c, count(*) FILTER (WHERE proname = 'renew_work_claim')::int AS r FROM pg_proc WHERE pronamespace = 'public'::regnamespace`)[0] as { c: number; r: number };
-    const apply166 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the166 });
+    const apply167 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the167 });
 
     // A claim made before 167, renewed once there.
     const old = await claim("SMD-7351");
@@ -8565,12 +8565,12 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
 
     // Without 152's renewals column (167 carries 152's ob1_work_claim_json, which reads it): refused by name, nothing added.
     await sql`ALTER TABLE work_claims RENAME COLUMN renewals TO renewals_away`;
-    const without = await apply166().then(() => "applied", (e: Error) => e.message);
+    const without = await apply167().then(() => "applied", (e: Error) => e.message);
     await sql`ALTER TABLE work_claims RENAME COLUMN renewals_away TO renewals`;
     assert(/^migration 167 needs 152 \(work_claims\.renewals\); this schema lacks it/.test(without) && (await columns()) === 0,
       `without 152's renewals column the file is refused by name, and no place column is added (${without.slice(0, 80)})`);
 
-    await apply166();
+    await apply167();
 
     // The claim from before: its place NULL, its count and label kept, answered so through a renewal; its holder fills it.
     const again = await renew(old.claim!.id, old.token!);
@@ -8593,7 +8593,7 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
       `the server's listing carries each claim's place, NULL for the one never filled (${JSON.stringify(listed)})`);
 
     // A re-apply keeps every value.
-    await apply166();
+    await apply167();
     const kept = (await sql`SELECT concat_ws('|', worktree, branch, session) AS p FROM work_claims WHERE id = ${old.claim!.id}::uuid`)[0] as { p: string };
     const later = await renew(fresh.claim!.id, fresh.token!);
     assert(kept.p === "up-tree|smd-7351|s-1" && later.outcome === "renewed" && later.claim!.worktree === null,

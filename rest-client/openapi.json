@@ -5544,19 +5544,40 @@
                     "maxLength": 200
                   },
                   "worktree": {
-                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data",
-                    "type": "string",
-                    "maxLength": 200
+                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "branch": {
-                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data",
-                    "type": "string",
-                    "maxLength": 255
+                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "session": {
-                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data",
-                    "type": "string",
-                    "maxLength": 100
+                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -5892,19 +5913,40 @@
                     "maximum": 604800
                   },
                   "worktree": {
-                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data",
-                    "type": "string",
-                    "maxLength": 200
+                    "description": "The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "branch": {
-                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data",
-                    "type": "string",
-                    "maxLength": 255
+                    "description": "The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "session": {
-                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data",
-                    "type": "string",
-                    "maxLength": 100
+                    "description": "Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place",
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 4000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [

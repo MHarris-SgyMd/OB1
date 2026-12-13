@@ -4628,12 +4628,12 @@ export interface operations {
                     lease_seconds?: number;
                     /** @description Your token for this exact work, to renew your claim rather than make a new one; omit for a new claim */
                     token?: string;
-                    /** @description The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data */
-                    worktree?: string;
-                    /** @description The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data */
-                    branch?: string;
-                    /** @description Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data */
-                    session?: string;
+                    /** @description The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place */
+                    worktree?: string | null;
+                    /** @description The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place */
+                    branch?: string | null;
+                    /** @description Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place */
+                    session?: string | null;
                 };
             };
         };
@@ -4853,12 +4853,12 @@ export interface operations {
                     token: string;
                     /** @description The new lease, in seconds from now: 60 to 604800. Default 14400 (four hours) */
                     lease_seconds?: number;
-                    /** @description The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data */
-                    worktree?: string;
-                    /** @description The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data */
-                    branch?: string;
-                    /** @description Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data */
-                    session?: string;
+                    /** @description The worktree you work in: its directory's name, not a path (e.g. calm-fox), at most 200 characters. Recorded with the claim (migration 167) so a reader can tell whose it is; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place */
+                    worktree?: string | null;
+                    /** @description The git branch you work on, at most 255 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place */
+                    branch?: string | null;
+                    /** @description Your client's session id (a Claude Code session's id), at most 100 characters. Recorded with the claim; shown to others as data. A place field never refuses the call: null or blank is none given, and one past its bound is not recorded (`placeUnrecorded`) while the claim or renewal lands. Only one over 4000 characters is refused, as no place */
+                    session?: string | null;
                 };
             };
         };

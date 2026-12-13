@@ -7865,7 +7865,7 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   // A place given and not recorded (migration 167, SMD-5193 review pass 1): said in the text an agent reads, after the
   // claim's own words and before the closed ticket and the pointers; nothing said where it was recorded.
   const BEFORE = " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands.";
-  const NOT_FILLED = " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; a renewal with the place tries again.";
+  const NOT_FILLED = " Its place (worktree, branch, session) was not recorded, or not all of it: a field past its bound, one with nothing left once cleaned, or a failure after the claim landed. The claim stands; claim_work again with your token, your lease and the place sets it.";
   const placeClaimed = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "before_167" } } as never);
   const placeRenewedByClaim = say.renderClaimWork({ ok: true, value: { outcome: "renewed", claim: claim(), placeUnrecorded: "not_filled" } } as never);
   const placeRenewed = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "not_filled", ticketClosed: { status: "Done", statusType: "completed" } } } as never);

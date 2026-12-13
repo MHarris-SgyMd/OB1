@@ -3328,7 +3328,7 @@ const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.t
  */
 const placeText = (v: { placeUnrecorded?: "before_167" | "not_filled" }) =>
   v.placeUnrecorded === "before_167" ? " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands."
-  : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; a renewal with the place tries again."
+  : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded, or not all of it: a field past its bound, one with nothing left once cleaned, or a failure after the claim landed. The claim stands; claim_work again with your token, your lease and the place sets it."
   : "";
 /**
  * A claim or renewal's pointers to the reference, together after all its words (review pass 2: the lapse's, said

@@ -3533,8 +3533,9 @@ if (configFailed) {
                         ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) x WHERE NOT has_table_privilege('public.work_claims', x)) END AS ungranted,
                    -- CASE, not OR: the text form raises for a table that is not there (a brain before 158).
                    CASE WHEN to_regclass('public.work_claim_waits') IS NULL THEN NULL
-                        ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT']) x WHERE NOT has_table_privilege('public.work_claim_waits', x)) END AS waits_ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; waits_ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                        ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT']) x WHERE NOT has_table_privilege('public.work_claim_waits', x)) END AS waits_ungranted,
+                   to_regprocedure('public.fill_work_claim_place(uuid,text,jsonb,boolean,jsonb)') IS NOT NULL AS has_fill`)
+            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; waits_ungranted: string[] | null; has_fill: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const tc = Array.isArray(tcRows) ? tcRows[0] : null;
           // The log settings, read apart: a role that may not read one says nothing here rather than failing the row.
           const LOG_SETTINGS = ["log_statement", "log_min_duration_statement", "log_min_duration_sample", "log_statement_sample_rate", "log_transaction_sample_rate",
@@ -3611,6 +3612,12 @@ if (configFailed) {
           } else if (logging.length) {
             add("ticket claims", "warn", `${logging.join("; ")}: a renewal's or a release's token, a bind value, is logged`,
                 "As a superuser: ALTER SYSTEM SET log_parameter_max_length = 0; ALTER SYSTEM SET log_parameter_max_length_on_error = 0; (and auto_explain.log_parameter_max_length = 0, auto_explain.log_verbose = off, pgaudit.log_parameter = off where loaded; debug_print_plan = off) SELECT pg_reload_conf(); — or turn that logging off (SMD-3598).");
+          } else if (!tc.has_fill && ledger.has("167")) {
+            // 167's fill (SMD-5193) recorded and not there (a by-hand schema): every claim and renewal stands, and each one
+            // given a place answers not_filled, which names no remedy (review pass 2). A warning: the claims themselves are
+            // unaffected. A brain before 167 has no fill and nothing to say.
+            add("ticket claims", "warn", "migration 167's fill_work_claim_place missing though the ledger records 167: claims and renewals stand, and each one given a place (worktree, branch, session) answers placeUnrecorded: not_filled, the place not recorded",
+                ledgerRemedy("167", "Apply db/migrations/167_claim_place.sql."));
           } else {
             add("ticket claims", "ok", `claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; ${logs ? "the logging settings read print no bind value" : "the logging settings could not be read"}`);
           }

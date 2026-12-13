@@ -2550,9 +2550,12 @@ console.log("\n[20e] A claim's place through the store (SMD-5193, migration 167)
     const moved = await store.claimWork({ issue: "SMD-9362", token: given.token!, actor, place: { worktree: "moved-tree" } });
     const kept = await store.renewClaim({ id: given.claim!.id, token: given.token!, actor, place: { worktree: "hook-tree", branch: "hook-branch" } });
     const blank = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "", session: "  " } });
+    // Invisible marks or control characters alone: the fill cleans them to nothing, and the answer says so (review pass 2).
+    const unseen = await store.renewClaim({ id: plain.claim!.id, token: plain.token!, actor, place: { worktree: "\u200b\u2060", session: "\u0001" } });
     assert(moved.outcome === "renewed" && place(moved.claim) === "moved-tree|smd-9362-x|sess-1" && place(kept.claim) === "moved-tree|smd-9362-x|sess-1"
-        && blank.outcome === "renewed" && !("placeUnrecorded" in blank) && place(blank.claim) === "|smd-9361|",
-      `claim_work with the token overwrites the fields it gives, renew_claim does not, and a blank field is none given (${place(moved.claim)} | ${place(kept.claim)} | ${place(blank.claim)})`);
+        && blank.outcome === "renewed" && !("placeUnrecorded" in blank) && place(blank.claim) === "|smd-9361|"
+        && unseen.outcome === "renewed" && unseen.placeUnrecorded === "not_filled" && place(unseen.claim) === "|smd-9361|",
+      `claim_work with the token overwrites the fields it gives, renew_claim does not, a blank field is none given, and one of invisible marks alone is not recorded and said so (${place(moved.claim)} | ${place(kept.claim)} | ${place(blank.claim)} | ${unseen.placeUnrecorded})`);
 
     // A refusal fills nothing: another key on claimed work.
     const refused = await store.claimWork({ issue: "SMD-9362", actor: other, place: { session: "theirs" } });

@@ -1248,7 +1248,11 @@ export class SqlStore implements ThoughtStore {
         SELECT fill_work_claim_place(${id}::uuid, ${token}::text, ${place}::jsonb, ${overwrite}::boolean, ${actorPayload(actor)}::jsonb) AS r`) as { r: unknown }[];
       const r = row?.r as Record<string, unknown> | undefined;
       if (r?.outcome !== "filled" || !r.claim) return { ...a, placeUnrecorded: "not_filled" };
-      return { ...a, claim: normaliseWorkClaim(r.claim, "fill_work_claim_place") };
+      const claim = normaliseWorkClaim(r.claim, "fill_work_claim_place");
+      // A field given that the claim still holds no value of was not recorded: the fill cleans a value of only invisible
+      // marks or control characters to NULL, which a JS trim does not see (review pass 2).
+      const lost = (Object.keys(place) as (keyof ClaimPlace)[]).some((k) => claim[k] === null);
+      return lost ? { ...a, claim, placeUnrecorded: "not_filled" } : { ...a, claim };
     } catch {
       // The fill's own fault, not the claim's: never its message, which may carry the caller's text.
       return { ...a, placeUnrecorded: "not_filled" };

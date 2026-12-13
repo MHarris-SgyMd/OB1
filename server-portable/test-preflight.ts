@@ -4613,6 +4613,31 @@ else {
                && goneUnread.out.includes(`Apply db/migrations/${REVIEW_FILE}.`) && !gone.out.includes(`Apply db/migrations/${REVIEW_FILE}.`),
                `…review_list gone while the ledger records its migration is a failure whose remedy is the re-run, and to a role that cannot read the ledger a warning that names the one file (${reviewLine(gone.out).slice(0, 130)} | ${reviewLine(goneUnread.out).slice(0, 110)})`);
         assert(reviewLine(goneBefore.out) === "(no review list row)", `…and on a brain before the file, its ledger not recording it, preflight says nothing of the review list (${reviewLine(goneBefore.out)})`);
+
+        // 167's fill (SMD-5193 review pass 2): gone while the ledger records 167, the ticket claims row warns, naming the
+        // file to apply, and the claims themselves stand; where the ledger does not record it, a brain before 167, the row
+        // is as it was. The ledger planted as above.
+        const PLACE_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_claim_place.sql")) ?? "no _claim_place.sql";
+        const PLACE_NUM = PLACE_FILE.slice(0, 3);
+        const ticketLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+ticket claims\s/.test(l))?.trim() ?? "(no ticket claims row)";
+        const plantedP = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+        if (plantedP) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        const heldP = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${PLACE_FILE}'`)).length > 0;
+        let fillGone: { code: number | string; out: string }, fillGoneBefore: { out: string };
+        await claims.unsafe("ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, boolean, jsonb) RENAME TO fill_work_claim_place_away_pf");
+        try {
+          if (heldP) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${PLACE_FILE}'`);
+          fillGoneBefore = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${PLACE_FILE}', 'test') ON CONFLICT DO NOTHING`);
+          fillGone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        } finally {
+          await claims.unsafe("ALTER FUNCTION fill_work_claim_place_away_pf(uuid, text, jsonb, boolean, jsonb) RENAME TO fill_work_claim_place");
+          if (plantedP) await claims.unsafe(`DROP TABLE schema_migrations`);
+          else if (!heldP) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${PLACE_FILE}' AND sha256 = 'test'`);
+        }
+        assert(new RegExp(`^!  ticket claims\\s+migration ${PLACE_NUM}'s fill_work_claim_place missing though the ledger records ${PLACE_NUM}: claims and renewals stand, and each one given a place \\(worktree, branch, session\\) answers placeUnrecorded: not_filled, the place not recorded$`).test(ticketLine(fillGone.out))
+               && /^✓  ticket claims\s+claim_work, renew_work_claim, release_work_claim and list_work_claims present/.test(ticketLine(fillGoneBefore.out)),
+               `…167's fill gone while the ledger records 167: the ticket claims row warns, and on a brain before 167 it is ok (${ticketLine(fillGone.out).slice(0, 160)} | ${ticketLine(fillGoneBefore.out).slice(0, 60)})`);
       }
       // The agenda (SMD-3669 review pass 6): without SELECT on priority_assertions the priority row names it; without
       // SELECT on open_items both the priority row and the items row do.
