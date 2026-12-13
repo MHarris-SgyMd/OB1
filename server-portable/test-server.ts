@@ -3715,6 +3715,17 @@ console.log("\n[16l] A supersession proposal names who wrote each side, and is f
     `a recorded key holding newlines is quoted on one line, its line breaks escaped: no forged ID line, no forged item (${keyForged.split("\n").find((l) => /judged by/.test(l))?.trim().slice(0, 140)})`);
   assert(/110, db\/migrations\/110_listing_pages\.sql/.test(proposalsHint("function list_supersession_proposals(text, integer, boolean, text, numeric, timestamp with time zone, uuid) does not exist")),
     "a listing that fails for want of 110's form is told to apply it");
+  // SMD-4632: the listing runs as the caller, so a role without the server group's SELECT is denied the table on a
+  // brain that holds every migration — told the group, never the migrations; a missing relation keeps the
+  // migrations' hint, and a message that names the queue but is neither gets none.
+  const denied = proposalsHint("permission denied for table supersession_proposals");
+  const deniedOld = proposalsHint("permission denied for relation supersession_proposals");
+  assert(denied.includes("--grant <role> --groups server") && /SELECT on supersession_proposals since SMD-2680/.test(denied) && !/migrations through 110|not applied/.test(denied)
+      && deniedOld === denied
+      && /migrations through 110 are not applied/.test(proposalsHint('relation "supersession_proposals" does not exist'))
+      && proposalsHint("list_supersession_proposals: the after-cursor is three values, p_after_confidence, p_after_judged_at and p_after_id, all set or none") === ""
+      && proposalsHint("connection refused") === "",
+    `a denial on the queue names the server group and not the migrations; a missing relation names the migrations; another message naming the queue, or none, gets no hint (${denied})`);
   // SMD-3249: a page's cursor and remaining (how many follow it). More following: the text ends with how many more and
   // the cursor to pass, and the value carries both (the guard keeps a proposals cursor by its own shape). None
   // following: no cursor, no line. A string in the cursor's place that is no cursor reads null in the value. Review
