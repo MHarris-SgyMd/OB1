@@ -26331,7 +26331,9 @@ if (want("26")) {
         const one = new SQL({ url: URL_!, max: 1 });
         try {
           const lines: string[] = [];
-          const writer = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l) };
+          // Every line of every in-process run, never cleared: a run that fails whole says why only there (SMD-4509).
+          const said: string[] = [];
+          const writer = { out: (l: string) => { lines.push(l); said.push(l); }, err: (l: string) => { lines.push(l); said.push(l); } };
           const cfg = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_API_KEY: "zq3-test-key", OB1_EGRESS_ALLOW: "marker:zq3-private" } as unknown as Parameters<typeof resolveEmbedConfig>[0]);
           const o3 = { cfg, model: "stub", sampleSize: 10, maxCalls: 5, days: 365, includePersonal: false };
           const capCode = await lintRun({ sql: one, tier: "3", report: join(scratch, "t3cap.md"), tier3: { ...o3, readMax: 7 }, writer });
@@ -26485,31 +26487,35 @@ if (want("26")) {
           // The run's own [tier 3] lines (a report path in between can be long), and its "tiers 1 and 2" line.
           const tier3Said = (joined: string) => joined.split(" / ").filter((l) => /^\[tier 3\]|tiers 1 and 2/.test(l)).join(" / ") || "no [tier 3] line";
           const stopOf = (text: string) => text.split("\n").find((l) => l.startsWith("*Stopped")) ?? "no stop";
+          // A run that failed whole (`lint-sweep FAILED`, no report), named by the report its start line gave.
+          const failedWhole = said.flatMap((l, i) => (l.startsWith("lint-sweep FAILED")
+            ? [`${/\/([^/]+)$/.exec(said.slice(0, i).filter((p) => p.startsWith("[lint-sweep] database")).pop() ?? "")?.[1] ?? "a run"}: ${l.slice(0, 300)}`] : [])).join(" / ") || "none";
+          const codePoints = (t: string) => [...t].map((c) => c.codePointAt(0)!.toString(16)).join(" ");
           const withheld = "(withheld: the model's words read as a secret)";
           assert(capCode === 0 && /\[tier 3\] skipped: 1 thought\(s\) left to send of 7 read in the last 365 days \(the read stopped at 7\)/.test(capLine)
                  && /\(the read stopped at its cap\)/.test(read(join(scratch, "t3cap.md"))),
-            `…in process: the read stops at its cap, 7 of 7, and its report says so (exit ${capCode}; ${capLine}; the report says so: ${/\(the read stopped at its cap\)/.test(read(join(scratch, "t3cap.md")))})`);
+            `…in process: the read stops at its cap, 7 of 7, and its report says so (exit ${capCode}; ${capLine}; the report says so: ${/\(the read stopped at its cap\)/.test(read(join(scratch, "t3cap.md")))}; runs failed whole: ${failedWhole})`);
           assert(failCode === 1 && /## Tier 1 — thoughts/.test(failText) && /## Tier 2 — the entity graph/.test(failText) && /\*Stopped: its sample's read: 22012 division by zero\.\*/.test(failText)
                  && /newest first, until the read failed\): \*\*20\*\*/.test(failText) && !/findings below|### Contradictions/.test(failText)
                  && /\[tier 3\] failed: its sample's read: 22012 division by zero \(20 read,/.test(failLines) && /The report was written with tiers 1 and 2\./.test(failLines),
-            `…in process: a read that fails on the server fails Tier 3 alone under its savepoint, the rows it read counted, tiers 1 and 2 reported, exit 1 (exit ${failCode}; ${stopOf(failText)}; tiers 1 and 2 in the report ${/## Tier 1 — thoughts/.test(failText)}, ${/## Tier 2 — the entity graph/.test(failText)}, findings in it ${/findings below|### Contradictions/.test(failText)}; ${tier3Lines(failText)}; ${tier3Said(failLines)})`);
+            `…in process: a read that fails on the server fails Tier 3 alone under its savepoint, the rows it read counted, tiers 1 and 2 reported, exit 1 (exit ${failCode}; ${stopOf(failText)}; tiers 1 and 2 in the report ${/## Tier 1 — thoughts/.test(failText)}, ${/## Tier 2 — the entity graph/.test(failText)}, findings in it ${/findings below|### Contradictions/.test(failText)}; ${tier3Lines(failText)}; ${tier3Said(failLines)}; runs failed whole: ${failedWhole})`);
           assert(recheckCode === 1 && /\*Stopped: batch 1 of 1, read again before its call: 22012 division by zero/.test(recheckText) && /when read again just before their call: \*\*0\*\*/.test(recheckText)
                  && /until the sample filled or the window ended\): /.test(recheckText),
-            `…in process: so does a batch's second read, before its call (exit ${recheckCode}; ${stopOf(recheckText)}; ${tier3Lines(recheckText)})`);
+            `…in process: so does a batch's second read, before its call (exit ${recheckCode}; ${stopOf(recheckText)}; ${tier3Lines(recheckText)}; runs failed whole: ${failedWhole})`);
           assert(flakyCode === 0 && flakyCalls === 2 && retryDropped && /\[tier 3\] a transient failure .*503.*retrying/.test(flakyLines) && /10 sent in 1 call\(s\): 2 finding\(s\)/.test(flakyLines),
-            `…in process: a 503 is retried, the retry reading its batch again, so a thought deleted while the 503 was out is not in it (exit ${flakyCode}; ${flakyCalls} call(s); the deleted thought in the first ${(prompts[flakyFrom] ?? "").includes("zq3 late twenty")}, in the retry ${(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty")}; ${tier3Said(flakyLines)})`);
+            `…in process: a 503 is retried, the retry reading its batch again, so a thought deleted while the 503 was out is not in it (exit ${flakyCode}; ${flakyCalls} call(s); the deleted thought in the first ${(prompts[flakyFrom] ?? "").includes("zq3 late twenty")}, in the retry ${(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty")}; ${tier3Said(flakyLines)}; runs failed whole: ${failedWhole})`);
           assert(downCode === 1 && downCalls === 2 && /\*Stopped: batch 1 of 1's call: 127\.0\.0\.1:\d+ answered 503/.test(downText),
-            `…in process (review pass 8): a 503 every time stops once the pauses run out, one retry for one pause, exit 1 (exit ${downCode}; ${downCalls} call(s); ${stopOf(downText)})`);
+            `…in process (review pass 8): a 503 every time stops once the pauses run out, one retry for one pause, exit 1 (exit ${downCode}; ${downCalls} call(s); ${stopOf(downText)}; runs failed whole: ${failedWhole})`);
           assert(oddCode === 1 && /127\.0\.0\.1:\d+: the request failed/.test(oddText) && !/zq3 provider words|zq3 bad code/.test(oddText),
-            `…in process (review pass 8): a failure off the allowlist is said in this code's words, never the error's (exit ${oddCode}; ${stopOf(oddText)}; the error's words printed: ${/zq3 provider words|zq3 bad code/.test(oddText)})`);
+            `…in process (review pass 8): a failure off the allowlist is said in this code's words, never the error's (exit ${oddCode}; ${stopOf(oddText)}; the error's words printed: ${/zq3 provider words|zq3 bad code/.test(oddText)}; runs failed whole: ${failedWhole})`);
           assert(slotDropped && /when read again just before their call: \*\*1\*\*/.test(slotText) && purposes.length > 0 && purposes.every((p) => p === "lint"),
-            `…in process (review pass 5): a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; the call's purpose "lint" (waited ${waited}; ${slotCalls} call(s); the deleted thought sent ${(prompts[slotFrom] ?? "").includes("typed, long enough")}; purposes ${purposes.join(", ") || "none"}; ${tier3Lines(slotText)})`);
+            `…in process (review pass 5): a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; the call's purpose "lint" (waited ${waited}; ${slotCalls} call(s); the deleted thought sent ${(prompts[slotFrom] ?? "").includes("typed, long enough")}; purposes ${purposes.join(", ") || "none"}; ${tier3Lines(slotText)}; runs failed whole: ${failedWhole})`);
           assert(cappedCode === 0 && /The read stopped at its cap with the sample not full/.test(cappedText) && /Read \(dated, the last 365 days, 20 characters or more, newest first, until the sample filled or the window ended\): \*\*15\*\*/.test(cappedText) && /\*\*13\*\* in \*\*1\*\* call/.test(cappedText),
-            `…in process: a capped read that still sends says so (exit ${cappedCode}; ${tier3Lines(cappedText)})`);
+            `…in process: a capped read that still sends says so (exit ${cappedCode}; ${tier3Lines(cappedText)}; runs failed whole: ${failedWhole})`);
           assert(window > 10 && !/stopped at/.test(atWindow) && new RegExp(`of ${window - 1} read .*\\(the read stopped at ${window - 1}\\)`).test(belowWindow),
-            `…in process: a window of exactly the cap is not called cut, and one row under it is (window ${window}; at it: ${atWindow}; under it: ${belowWindow})`);
+            `…in process: a window of exactly the cap is not called cut, and one row under it is (window ${window}; at it: ${atWindow}; under it: ${belowWindow}; runs failed whole: ${failedWhole})`);
           assert(capAtFetchEnd && !evenWindowCapped,
-            `…in process (review pass 5): the cap's peek both ways, a cap at a full fetch's last row with rows left cut, a window filling one fetch exactly and capped at its size not (span ${span}; at the fetch's end: ${peekLine}; the even window: ${evenLine})`);
+            `…in process (review pass 5): the cap's peek both ways, a cap at a full fetch's last row with rows left cut, a window filling one fetch exactly and capped at its size not (span ${span}; at the fetch's end: ${peekLine}; the even window: ${evenLine}; runs failed whole: ${failedWhole})`);
           assert(bySize === 3 && unsized === 1 && statements === 1,
             `…the patterns' whole-text read: three 10 MB rows read one a statement, three unsized in one, a 17 MB row alone (${bySize}, ${unsized}, ${statements})`);
           assert(shapesRead.join(",") === shapesWant.join(",") && readTier3Answer(`${good.slice(0, 30)}`, b5) === null
@@ -26520,7 +26526,7 @@ if (want("26")) {
                  && personalWords === "budget says $1200, the plan $900",
             `…the reader takes one JSON document (a fence or reasoning before </think> taken off) and nothing else; words safe as written are not withheld for the ids beside them; a key withheld wherever it starts, in the action alone (review pass 8), or where the report's cleaning would join it to a word; personal words printed (${shapesRead.join(", ")}; a cut document ${readTier3Answer(`${good.slice(0, 30)}`, b5) === null ? "none" : "read"}; ${readTier3Answer(JSON.stringify({ contradictions: [{ refs: ["t1"], issue: "a } in it" }] }), b5)?.findings[0]?.issue ?? "none"}; ${accountWords}; ${nonRefs?.issue}, ${nonRefs?.ids.length} id(s); ${lateKey}; ${splitKey}; ${actionKey?.issue}, action "${actionKey?.action}"; ${rawKey}; ${personalWords})`);
           assert(sanitizePreview(`a${supplement}b`) === "ab" && sensitivityText(`a${supplement}b`) === "ab" && sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`) === "ab" && hosts === "11111111100000",
-            `…variation selectors taken off a preview and the patterns' text, and the private hosts told from the public (${JSON.stringify(sanitizePreview(`a${supplement}b`))}, ${JSON.stringify(sensitivityText(`a${supplement}b`))}, ${JSON.stringify(sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`))}; hosts ${hosts})`);
+            `…variation selectors taken off a preview and the patterns' text, and the private hosts told from the public (code points ${codePoints(sanitizePreview(`a${supplement}b`))}, ${codePoints(sensitivityText(`a${supplement}b`))}, ${codePoints(sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`))}; hosts ${hosts})`);
         } finally {
           await one.close();
         }
