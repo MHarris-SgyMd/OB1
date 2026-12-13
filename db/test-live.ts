@@ -39202,7 +39202,7 @@ if (want("51")) {
     // deployed: `bun db/backfill-metadata.ts` with DATABASE_URL alone. Raw inserts plant every case; the importer's row goes
     // through upsert_thought under a key classified ingested, so its trust is the database's own stamp. The first phase
     // reads a brain without schemas/enhanced-thoughts' columns, the second adds them, and they stay: [52], after it in
-    // its shard, reads sensitivity_tier, as [19b]'s column is left in a full run (SMD-4882 review pass 1).
+    // its shard, reads sensitivity_tier, as [18]'s columns are left in a full run, which [18] cannot drop (SMD-4882).
     const sql = new SQL({ url: URL_, max: 2 });
     const scratch = mkdtempSync(join(tmpdir(), "ob1-live-3318-backfill-"));
     const env = (extra: Record<string, string>) => ({ PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...extra });

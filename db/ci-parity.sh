@@ -904,6 +904,8 @@ main() {
   FAILED=0
   LOAD_AT_START=$(load_now)
   echo "  … load average (1, 5, 15 min) at the start: ${LOAD_AT_START:-not read}"
+  # NEAR_MADE empty until the near-limit file is made (below), so an exit
+  # before then removes nothing, whatever the caller's shell set it to.
   FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES='' NEAR_MADE=''
   FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
   # A closed terminal's hangup reaches every process of this script's group,
