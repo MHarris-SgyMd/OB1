@@ -209,8 +209,22 @@ export type RunRecord = {
    * reached the install, or was made before it was built.
    */
   packages?: { ok: boolean; installed: string[]; failed: string | null };
+  /**
+   * The suites the runner ran itself after the gate, in containers with no network (SMD-4998, suites.ts): each suite's
+   * path, whether it passed (null: no exit), its time and the runner's note on an ending not an exit; or why the step
+   * didn't run. The outputs' tails go to the PR body, not here. A record without the field never passed the gate, or was
+   * made before it was built.
+   */
+  suites?: { kind: "ran"; results: { suite: string; ok: boolean | null; ms: number; note: string | null }[] } | { kind: "not-run"; why: string };
   /** Each session's turns and cost. */
   sessions: SessionCost[];
+  /**
+   * The ceilings the run's sessions were given (SMD-4963): the worker's and the review's `--max-budget-usd`, over both
+   * their sessions, as config.json's `limits` set them when it started. The day's count reads a role the record can't
+   * vouch for at these (gates.ts `runSpend`), and a report reads the run against its own limits after they change. A
+   * record written before has none: it ran under the defaults, which stand in (gates.ts `UNRECORDED_CEILINGS`).
+   */
+  ceilings?: { workerUsd: number; reviewUsd: number };
   /** The gate's verdict, once it has run. */
   gate: GateSummary | null;
   /**
@@ -238,6 +252,10 @@ export const runDir = (state: string, run: string): string => join(runsDir(state
 export const recordFile = (dir: string): string => join(dir, "record.json");
 export const clonePath = (dir: string): string => join(dir, "clone");
 export const reviewCheckout = (dir: string): string => join(dir, "review");
+/** The checkout of the gated commit the runner's container suites run in (SMD-4998, suites.ts): deleted with the clone. */
+export const suitesCheckout = (dir: string): string => join(dir, "suites");
+/** The install's own checkout, at the base (SMD-4998, suites.ts): only its node_modules leave it; deleted with the clone. */
+export const suitesInstallCheckout = (dir: string): string => join(dir, "suites-install");
 export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
 /** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */
@@ -262,8 +280,8 @@ export function branchFor(ticket: string, title: string): string {
 // (SMD-4325: the two were written out here as well), handed on to this module's importers.
 export { readNoFollow, writeNoFollow } from "./session.ts";
 
-/** A fresh record for a run, with only what the first steps know; the directory is made 0700. */
-export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string }): RunRecord {
+/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get when given; the directory is made 0700. */
+export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number } }): RunRecord {
   const dir = runDir(state, fields.run);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const record: RunRecord = {
@@ -281,6 +299,7 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     startedAt: new Date().toISOString(),
     endedAt: null,
     sessions: [],
+    ...(fields.ceilings ? { ceilings: { workerUsd: fields.ceilings.workerUsd, reviewUsd: fields.ceilings.reviewUsd } } : {}),
     gate: null,
     bound: null,
     notes: [],

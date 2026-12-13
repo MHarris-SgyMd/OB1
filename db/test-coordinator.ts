@@ -26,12 +26,10 @@ import { hashKey, parseRegistry, startBroker } from "../deploy/federated/broker.
 import { rowWriter } from "./pass-stamp.ts";
 import { relayKeyProblem } from "../server-portable/slots.ts";
 import { supervise } from "./supervise.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const names = (raw: string | undefined) => planPasses(raw).children.map((c) => c.name).join(",");
 
@@ -529,5 +527,4 @@ if (!root) {
     `without users of their own the reader reads the holder's secret, so the refusal is the users' doing (got ${shared.r?.got ?? "no answer"})`);
 }
 
-console.log(`\ntest-coordinator: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();

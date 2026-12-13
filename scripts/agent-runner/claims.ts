@@ -41,8 +41,9 @@ export type ClaimRow = {
 
 /**
  * A claim named in a WORK_CLAIMED refusal, or made on the work while a claim had lapsed. The REST core sends the fields
- * CLAUDE.md step 2/4 acts on and no token: `ownKey` (the holder is the caller's own key — another session of it, or this
- * one without its token) and `expiresAt` (the lease end). It sends no label or piece.
+ * the claim rule's `WORK_CLAIMED` (docs/work-claims.md) acts on and no token: `ownKey` (the holder is the caller's own
+ * key — another session of it, or this one without its token) and `expiresAt` (the lease end). It sends no label or
+ * piece.
  */
 export type HeldBy = { id: string; holder: string; holderKind: string | null; ownKey: boolean; expiresAt: string | null };
 
@@ -52,14 +53,15 @@ export type ClosedInfo = { status: string | null; statusType: string };
 /**
  * A renewal that revived a lapsed claim (SMD-3654, core `ClaimLapse`): when it had lapsed (`lapsedAt`), the claims made
  * or renewed on its work since (`others` — another agent may have built it), whether those couldn't be read
- * (`unreadable`), and how many more there are than named (`more`). CLAUDE.md step 4: with any of these, stop and tell
- * the user before carrying on.
+ * (`unreadable`), and how many more there are than named (`more`). The claim rule's "A lapse and its revival"
+ * (docs/work-claims.md): with any of these, stop and tell the user before carrying on.
  */
 export type Revived = { lapsedAt: string | null; others: HeldBy[]; unreadable: boolean; more: number };
 
 /**
- * One reply from a claim operation, mapped from the REST core's status and body to the cases CLAUDE.md's "Claim your
- * work" step 4 acts on. The orchestrator (cut 2c-3) turns each into an action; this cut only names them.
+ * One reply from a claim operation, mapped from the REST core's status and body to the cases the claim rule's
+ * reference acts on (docs/work-claims.md, "Reply codes"). The orchestrator (cut 2c-3) turns each into an action; this
+ * cut only names them.
  */
 export type ClaimReply =
   /** A new claim: keep the token. `ticketClosed` is set when the ticket was already closed — the brain still minted the token, so the runner keeps it and releases the claim at once (docs step 3). */

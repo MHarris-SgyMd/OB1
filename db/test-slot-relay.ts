@@ -15,13 +15,10 @@ import { join, resolve } from "node:path";
 import { hashKey, parseRegistry, startBroker, type Broker, type Registry } from "../deploy/federated/broker.ts";
 import { RELAY_PATH, serveRelay, startRelay, type Relay, type RelayPort } from "./slot-relay.ts";
 import { RELAY_URL, type RelayTimes } from "../server-portable/slots.ts";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-const ok = (cond: boolean, msg: string, detail?: unknown): void => {
-  if (cond) pass++;
-  else { fail++; console.error(`  ✗ ${msg}${detail === undefined ? "" : ` — ${JSON.stringify(detail)}`}`); }
-};
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 const section = (name: string) => console.log(`\n${name}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(cond: () => boolean, ms = 3000): Promise<boolean> {
@@ -1315,5 +1312,4 @@ await withBroker(registry({ slots: 2 }), async (b) => {
 }
 
 rmSync(DIR, { recursive: true, force: true });
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+report();

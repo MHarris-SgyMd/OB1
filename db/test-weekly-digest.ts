@@ -34,12 +34,10 @@ import {
 } from "./weekly-digest.ts";
 import type { PriorityTerm } from "../server-portable/store.ts";
 import type { SQL } from "bun";
+import { createAssert, type BooleanAssert } from "./test-support.ts";
 
-let pass = 0;
-let fail = 0;
-function ok(cond: boolean, msg: string): void {
-  if (cond) { pass++; } else { fail++; console.error(`  ✗ ${msg}`); }
-}
+const { assert, report } = createAssert();
+const ok: BooleanAssert = assert;
 
 const thought = (o: Partial<DigestThought>): DigestThought => ({
   id: o.id ?? "t",
@@ -422,5 +420,4 @@ const thought = (o: Partial<DigestThought>): DigestThought => ({
     "a user and password in OB1_TELEGRAM_API_BASE leave the base and are sent as Basic, as for every endpoint (SMD-2885)");
 }
 
-console.log(`\ntest-weekly-digest: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+report();
