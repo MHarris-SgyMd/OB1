@@ -1396,11 +1396,12 @@ and MCP alike:
   says the brain holds the row, not that board-sync has read the board lately. It
   needs SELECT on `thought_sources`, as the agenda does. The ticket is read as
   `claim_work` reads one (migration 115's rule); a value that is no ticket
-  key is refused `REFUSED_CLAIM_INPUT` (400), never answered with none. None is an
-  empty list: what the brain's synced links show. The read runs under the agenda's
-  2-second ceiling, and past it the call fails. A role without the claims group is
-  refused `CLAIMS_UNREADABLE` (503). The agent runner reads it before it picks a
-  ticket (SMD-5137 PR 2); a session can before it claims one. Never a token.
+  key is refused `REFUSED_CLAIM_INPUT` (400), never answered with none. For a known
+  ticket, none is an empty list: what the brain's synced links show. The read runs
+  under the agenda's 2-second ceiling, and past it the call fails. A role without
+  the claims group is refused `CLAIMS_UNREADABLE` (503). The agent runner is to read
+  it before it picks a ticket (SMD-5137 PR 3); a session can before it claims one.
+  Never a token.
 - **`set_claim_waiting`** (`POST /v1/claims/{id}/waiting`, write scope; SMD-4596,
   migration 158): a stamp saying whose move a claim is. `state` is `work` (in work)
   or `maintainer` (waiting on the maintainer), the holder's, with the claim's

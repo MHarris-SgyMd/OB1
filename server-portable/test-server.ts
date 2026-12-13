@@ -11087,9 +11087,9 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   const olderText = text(say.renderClaimedNeighbours({ ok: true, value: { ticket: "SMD-9", neighbours: [], waitingRead: true } } as never));
   assert(got.ok && got.value.known === true && none.ok && none.value.known === true && unknown.ok && unknown.value.known === false && unknown.value.neighbours.length === 0
       && otherKnown.ok && otherKnown.value.known === false
-      && unknownText === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, or its row was deleted or forgotten), so whether a ticket near it is claimed is not known here."
+      && unknownText === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so whether a ticket near it is claimed is not known here."
       && unknownNear.ok && unknownNear.value.known === false && unknownNear.value.neighbours.length === 2
-      && unknownNearLines[0] === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, or its row was deleted or forgotten), so a ticket near it may be claimed beyond those below."
+      && unknownNearLines[0] === "The brain holds no row of its own for SMD-9 (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), so a ticket near it may be claimed beyond those below."
       && unknownNearLines[1] === "SMD-9 has 2 claimed neighbours, the nearest first:"
       && olderText.startsWith("The brain's links show no ticket near SMD-9"),
     `known: true where the brain holds the ticket's own row, false where it does not (another ticket's row is not this one's), said apart from none; not held but with neighbours other links reach, the neighbours still listed under a line saying there may be more; an answer with no known reads as before (${unknownText.slice(0, 60)} | ${unknownNearLines.slice(0, 2).join(" / ").slice(0, 160)})`);
