@@ -274,7 +274,8 @@ export function resolveHead(git: GitRun, bareRepo: string, branch: string): stri
 
 /**
  * What the review's first read said (`parseFindings`): its findings; that it found none; or a report in neither form
- * the brief asks for, which the run can't read as either (SMD-5130).
+ * the brief asks for, which the run can't read as either (SMD-5130). Beside findings or "no findings", the lines that
+ * started with the code but were neither are kept in `unread`.
  */
 export type ReviewReading =
   | { kind: "findings"; findings: string[]; saidNone: boolean; unread: string[] }
@@ -1048,7 +1049,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   }
   // The review's own findings, each addressed only as its second read said, an open one with that read's answer
   // (`not a finding` included, so a person sees it); then the second read's new ones, open; and an unparsed report's
-  // text, open, so a person reads what the review said (SMD-5130).
+  // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130).
   const reviewFindings = [
     ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
     ...added.map((summary) => ({ summary, fixed: false })),

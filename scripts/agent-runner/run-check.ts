@@ -2373,7 +2373,7 @@ export async function selfCheck(): Promise<number> {
       ok(kind(`\`\`\`diff\n+${C} no findings\n\`\`\`\n${C} finding: the fence holds this line`) === "findings", "lines with the code are read inside a fence too, so no fence can hide one");
       ok(kind(`${C} finding: a​`) === "findings" && found(`${C} finding: a​`)[0] === "a", "a character that doesn't show is taken out first");
       ok(parseFindings(`${C} finding: x`, "").kind === "unparsed", "with no code, nothing is read");
-      // Review pass 1: a colon after the code, a table cell's bar, and coded lines that are neither form.
+      // Review pass 1: a colon after the code, a table cell's bar, and coded lines in neither form.
       ok(JSON.stringify(found(`${C}: finding: x`)) === JSON.stringify(["x"]) && kind(`${C}: no findings`) === "none", "a colon straight after the code is taken");
       ok(JSON.stringify(found(`| ${C} finding: x in a.ts |`)) === JSON.stringify(["x in a.ts"]) && found(`${C} finding: a | b`)[0] === "a | b", "a table cell's closing bar is no part of its finding; a bar inside a finding's text stays");
       const mixed = got(`${C} finding: rename x\n${C} Finding 2: add a test\n${C} findings: drop y`);
