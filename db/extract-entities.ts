@@ -231,11 +231,11 @@ import { decideEntities } from "../server-portable/hybrid-extract.ts";
 import { resolveJevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { asPass, withCallWaits, type CallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { blankProblem, commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
+import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
+import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
+import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
 import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm, REQUEUE_SET_SQL } from "./config.mjs";
-import { endOnRefusal, passStamper, stampKey, type MalformedBlock, type PassStamper } from "./pass-stamp.ts";
+import { passStamper, stampKey, type MalformedBlock, type PassStamper } from "./pass-stamp.ts";
 
 /**
  * Every argument accounted for (db/cli.ts): a flag this worker does not have,
@@ -426,7 +426,7 @@ function numbers(opts: ExtractOptions): Numbers | string {
   if (typeof batch === "string") return batch;
   // The lease is renewed on a heartbeat while the worker holds rows, so it has
   // to outlast a missed beat, not the batch — db/lease.ts holds the rule the
-  // three consumers share, and the refusal below is its.
+  // four claim passes share, and the refusal below is its.
   const ttl = read("--ttl", opts.ttl, DEFAULT_TTL_S);
   if (typeof ttl === "string") return ttl;
   const heartbeat = read("--heartbeat", opts.heartbeat, heartbeatFor(ttl));
@@ -484,80 +484,28 @@ export async function run(opts: ExtractOptions): Promise<number> {
   return asPass("extract", () => runPass(opts));
 }
 
-/** run's body, inside its pass's label. */
+/** run's body, inside its pass's label: the start every claim pass makes (claim-loop.ts's passRun), then the pass. */
 async function runPass(opts: ExtractOptions): Promise<number> {
-  const { out, err } = opts.writer ?? consoleWriter;
-  /** A refusal of the options themselves: said, reported as the start's `usage`, 2. */
-  const usage = (line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: "usage" });
-    return 2;
-  };
-  // A blank value where the CLI's scanner refuses one first, in its words and
-  // with its flag list: `--job ""` reaches no run (SMD-2425, as reembed's).
-  const blank = blankProblem(FLAGS, { dump: opts.dump, job: opts.job });
-  if (blank !== null) return usage(`${blank}\n${flagList(FLAGS, HINTS)}`);
-  // databaseUrl's two refusals without its exit, then the numbers. A URL beside
-  // a caller's client is the worker key's (above), so it is held to the rule too.
-  const noUrl = opts.url == null || opts.url.trim() === "";
-  const urlProblem = noUrl ? (opts.sql == null ? NO_DATABASE_URL : null) : databaseUrlProblem(opts.url as string);
-  if (urlProblem !== null) return usage(urlProblem);
-  const settled = numbers(opts);
-  if (typeof settled === "string") return usage(settled);
-  // The check is a follower's start, its probe included (SMD-2752).
-  // Beside --status or --dry-run the probe and the key are skipped, and a
-  // start reported through would be none (review pass 1).
-  if (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true)) return usage("extract-entities.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run.");
-  if (opts.sql != null && opts.session != null) return usage("extract-entities.ts applies session settings to a client of its own: pass url without sql, or no session.");
-  if (opts.sql != null) {
-    // A reserved connection or a transaction's handle reports its pool's max
-    // but is one connection, and a transaction keeps the run's claims from the
-    // other workers — and a rollback from the database (review pass 1).
-    const handle = opts.sql as { release?: unknown; savepoint?: unknown };
-    if (typeof handle.release === "function" || typeof handle.savepoint === "function") {
-      return usage("extract-entities.ts needs a pool, not a reserved connection or a transaction's handle: either is one connection whatever max it reports, and a transaction's claims are no other worker's until it commits. Pass the client itself, or a URL.");
-    }
-    // One connection per worker and one spare: the heartbeat (db/lease.ts)
-    // beats through the pool, and a worker parked on a lock or a long statement
-    // holds its own connection, so the spare is what keeps every worker's
-    // leases alive then. Tightening this to the workers would recreate the
-    // lapse 031 removed. Bun's default pool is ten.
-    const max = Number((opts.sql as { options?: { max?: number } }).options?.max ?? 10);
-    if (max < settled.workers + 1) {
-      return usage(`extract-entities.ts needs a client of at least ${settled.workers + 1} connections for ${settled.workers} worker(s): one each and a spare the heartbeat beats through (db/lease.ts). Pass a client opened with a larger max option, or a URL.`);
-    }
-    if (noUrl && (opts.env ?? process.env).OB1_WORKER_KEY && !opts.status && !opts.dryRun) {
-      return usage("extract-entities.ts resolves OB1_WORKER_KEY on a connection of its own (db/worker-bootstrap.ts): pass url beside sql, or run without the key.");
-    }
-  }
-  // A signal aborted before the call: nothing opened, nothing written. --status
-  // and --dry-run have no pass to stop, and read on (review pass 2).
-  if (opts.signal?.aborted && !opts.status && !opts.dryRun) {
-    err(STOPPED_EARLY);
-    return 130;
-  }
-  const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, session: opts.session ?? undefined });
-  // Aborted when the run returns, taking its listener off the caller's signal.
-  const detach = new AbortController();
-  // The start's refusal, as onStart hears it: a follower of its own ends its
-  // row on it, the kind named, so preflight gives the remedy — and the compose
-  // service's supervisor, which keeps the follower's word, says it is held for
-  // that cause (SMD-3214). Not the scheduler's check, nor a pass it drives,
-  // whose row is the scheduler's.
-  let refusedAt: StartRefusal | null = null;
-  const heard: ExtractOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
-  try {
-    const code = await extractWith(sql, heard, settled, out, err, detach.signal);
-    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
-      const job = opts.job ?? extractionKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv).metadataModel);
-      await endOnRefusal({ sql, worker: "extract", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("extract", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
-    }
-    return code;
-  } finally {
-    detach.abort();
-    // A failing close must not mask the run's own error.
-    if (opts.sql == null) await sql.close().catch(() => {});
-  }
+  // --status and --dry-run only read: they resolve no worker key, and have no
+  // pass to stop under an aborted signal (review pass 2).
+  const writes = !opts.status && !opts.dryRun;
+  return passRun(opts, {
+    script: "extract-entities.ts",
+    worker: "extract",
+    flags: FLAGS,
+    hints: HINTS,
+    blank: { dump: opts.dump, job: opts.job },
+    numbers: () => numbers(opts),
+    // The check is a follower's start, its probe included (SMD-2752).
+    // Beside --status or --dry-run the probe and the key are skipped, and a
+    // start reported through would be none (review pass 1).
+    refusal: (settled) => (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true) ? "extract-entities.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run." : null),
+    writes: () => writes,
+    workerKey: true,
+    stopped: () => STOPPED_EARLY,
+    refusedJob: () => opts.job ?? extractionKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv).metadataModel),
+    body: (sql, heard, settled, out, err, signal) => extractWith(sql, heard, settled, out, err, signal),
+  });
 }
 
 /** The run once its options are settled: the script's body as it was, printing through the Writer and returning where it exited. */
@@ -935,14 +883,6 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     );
   }
 
-  async function printFailures(limit = 10): Promise<void> {
-    const rows = (await sql`
-      SELECT thought_id, attempt_count, last_error FROM thought_work_claims
-      WHERE work_type = ${JOB} AND status = 'failed' ORDER BY finished_at DESC LIMIT ${limit}`) as
-      { thought_id: string; attempt_count: number; last_error: string | null }[];
-    for (const r of rows) err(`    ${r.thought_id}  attempt ${r.attempt_count}  ${r.last_error ?? "(no error recorded)"}`);
-  }
-
   /** The rows extracted in part, each with its caveat, one list per kind — succeeded, so on stdout, not among the failures. */
   async function printPartials(c: Counts, limit = 10): Promise<void> {
     const prefixOnly = c.partial - c.leftOut;
@@ -1058,7 +998,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     if (c.partial > 0) await printPartials(c);
     if (c.failed > 0) {
       err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}):`);
-      await printFailures();
+      await printFailures(sql, JOB, err);
     }
     await printKept();
     if (DRY_RUN) {
@@ -2246,7 +2186,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     if (after.partial > 0) await printPartials(after);
     if (after.failed > 0) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-      await printFailures();
+      await printFailures(sql, JOB, err);
     }
   }
   if (after.claimed > 0 && !stopping) {
