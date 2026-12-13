@@ -2825,21 +2825,21 @@ and naming fewer removes the rest under that source, but its names go through
 056's gate as an extraction's do, and `apply_entity_type_gate` (141's body) re-gates
 them as an extraction's. `merge_entities` and the gate's merge (141's bodies) keep
 053's rule across a merge: a structured row on a thought stands over an
-extraction's, its key and role moving with it. It takes the supersession advisory
-lock, as `forget_thought` and `delete_thought` take it first (a forget locks entities
-before the thoughts it touches, and deadlocked against a statement holding one), then
-locks the thought's row as `update_thought` does, and when the set moved appends one `thought_audit` event, action `mentions`,
-under the caller: the entities added, removed and re-stated with another role
-or confidence. The row is not
-touched. The log learns the fourth action: the CHECK admits it,
-`ob1_thought_events_in_order` (095's body) leaves it out of the fold,
+extraction's, its key and role moving with it. The new function takes the
+supersession advisory lock, as `forget_thought` and `delete_thought` take it first
+(a forget locks entities before the thoughts it touches, and deadlocked against a
+statement holding one), then locks the thought's row as `update_thought` does, and
+when the set moved appends one `thought_audit` event, action `mentions`, under the
+caller: the entities added, removed and re-stated with another role or
+confidence. The row is not touched. The log learns the fourth action: the CHECK
+admits it, `ob1_thought_events_in_order` (095's body) leaves it out of the fold,
 `ob1_audit_redacted_diff` (139's) turns its entity names into the marker and
-nulls their ids on a forget, and `thought_changes` (052's) lists it. This amends the event-log decision
-(`docs/event-log-as-truth.md`), at the maintainer's word of 2026-12-11. Needs 008,
-016, 052, 055, 056, 060, 061, 139 and 141, refusing by name without them (095's
-body is carried, not required); a
-re-apply keeps the column, drops and adds the CHECK again the same, and
-replaces each function as it was.
+nulls their ids on a forget, and `thought_changes` (052's) lists it. This amends
+the event-log decision (`docs/event-log-as-truth.md`), at the maintainer's word
+of 2026-12-11. Needs 008, 016, 052, 055, 056, 060, 061, 139 and 141, refusing by
+name without them (095's body is carried, not required); a re-apply keeps the
+column, drops and adds the CHECK again the same, and replaces each function as
+it was.
 test-schema [147].
 
 Migration 161 tightens two points in 158's `set_work_claim_waiting` (SMD-4716).

@@ -892,7 +892,8 @@ function proposalSide(r: Record<string, unknown>, side: "older" | "newer"): Prop
  * One row of the change feed — migration 052's thought_changes over
  * thought_audit (SMD-1296): what one capture, update or delete did, or a
  * caller's statement of the thought's entity mentions (migration 162,
- * SMD-3339: `mentions`, the row unmoved), bounded for a reply. `head` is at most 240 characters of the text the row is about
+ * SMD-3339: `mentions`, the row unmoved), bounded for a reply.
+ * `head` is at most 240 characters of the text the row is about
  * (a capture's current content — null once the thought is deleted — an
  * update's new content when it moved, a delete's previous content, the
  * current text of a thought whose mentions were stated).

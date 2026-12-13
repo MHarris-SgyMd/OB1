@@ -25936,7 +25936,7 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
   const refusedMsg = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   const ids: string[] = [];
   try {
-    // The shape: the column and its CHECK, the action CHECK, five functions naming 162.
+    // The shape: the column and its CHECK, the action CHECK, seven functions naming 162 (one new, six carried).
     const col = (await db.query<{ t: string; n: string }>(`SELECT data_type AS t, is_nullable AS n FROM information_schema.columns WHERE table_name = 'thought_entities' AND column_name = 'mention_role'`)).rows[0];
     const checks = (await db.query<{ n: string; d: string }>(`SELECT conname AS n, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid IN ('thought_entities'::regclass, 'thought_audit'::regclass) AND contype = 'c' AND (conname LIKE '%mention_role%' OR pg_get_constraintdef(oid) ~ 'capture') ORDER BY 1`)).rows;
     assert(col?.t === "text" && col.n === "YES" && checks.length === 2 && checks[0].n === "thought_audit_action_check" && /'mentions'/.test(checks[0].d) && /'author'.*'recipient'.*'cc'.*'participant'/.test(checks[1].d),
@@ -26090,7 +26090,8 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     await restoreShipped("ob1_thought_events_in_order");
     assert((await order()).every((e) => e.action !== "mentions"), "the restore puts 162's order back");
 
-    // The redaction: a mentions event's names become the marker, ids, types and roles kept; 139's body leaves them.
+    // The redaction: a mentions event's names become the marker and its entity ids null, the key, types and roles
+    // kept; 139's body leaves the names.
     const sample = { key: "source:api:x", added: [{ entity_id: "e1", type: "person", name: "Ana", role: "author" }], removed: [{ entity_id: "e2", type: "tool", name: "Dot", role: null }],
                      changed: [{ entity_id: "e3", type: "person", name: "Ben", role: { before: "recipient", after: "cc" } }] };
     const redact = async () => (await db.query<{ d: J }>(`SELECT ob1_audit_redacted_diff($1::jsonb, 'mentions') AS d`, [JSON.stringify(sample)])).rows[0].d;
@@ -26124,7 +26125,7 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     assert((await mentionRows(t3))[0]?.role === "author", "the restore puts 162's writer back: the same set now takes its role, a change of role");
 
     // The row lock (review pass 2: nothing held it): an identical repeat writes no row, so only the writer's FOR NO KEY
-    // UPDATE marks the thought's row with this transaction's id.
+    // UPDATE marks the thought's row.
     let mine: boolean | string = "unread";
     let review: boolean | string = "unread";
     try {
@@ -26171,24 +26172,25 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     await db.query(`DELETE FROM thought_entities WHERE thought_id = $1::uuid`, [t5]);
     await db.exec(`DELETE FROM ob1_entities WHERE name = '2032' AND entity_type = 'topic'`);
 
-    // A withdrawal of a mention the caller took over re-queues the extraction (review passes 5 and 6): the statement
-    // took the extraction's row over, and withdrawing it deleted that row and, its key then holding nothing, its
-    // lineage. Only the recorded key's succeeded row; a mention only the caller held costs no re-extraction.
+    // Any withdrawal re-queues the extraction (review passes 5 to 7): the extraction may have named the entity, and
+    // its row is gone with the caller's, taken over or dropped under 053's rule while the caller held the entity.
+    // Only the recorded key's succeeded claim; a pending, a failed or a retired key's claim is left.
     const keyWas = (await db.query<{ v: string }>(`SELECT value AS v FROM ob1_config WHERE key = 'entity_extraction_key'`)).rows[0]?.v ?? null;
     await db.query(`INSERT INTO ob1_config (key, value) VALUES ('entity_extraction_key', 'extract:m@p147') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
     try {
       const t6 = await thought("[147] Ana's note, extracted");
       ids.push(t6);
       const claimOf = async (key: string) => (await db.query<{ s: string; a: number }>(`SELECT status AS s, attempt_count AS a FROM thought_work_claims WHERE thought_id = $1::uuid AND work_type = $2`, [t6, key])).rows[0];
-      // 016's trigger pooled the capture under the recorded key already; both rows as an extraction under each key left them.
+      // 016's trigger pooled the capture under the recorded key already; both claims set succeeded, as an extraction
+      // under each key leaves them.
       await db.query(`INSERT INTO thought_work_claims (thought_id, work_type, status, finished_at) VALUES ($1::uuid, 'extract:m@p147', 'succeeded', now()), ($1::uuid, 'extract:old@p1', 'succeeded', now())
                       ON CONFLICT (thought_id, work_type) DO UPDATE SET status = 'succeeded', finished_at = now(), ttl_expires_at = NULL`, [t6]);
       await rte(t6, "extract:m@p147", [{ name: "[147] Ana", type: "person" }]);
       const took = await rtm(t6, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }, { name: "[147] Only Caller", type: "person" }]);
       const tookEv = (await events(t6)).filter((x) => x.action === "mentions").at(-1)!.diff;
       const tookRows = await mentionRows(t6);
-      // A withdrawal re-queues the recorded key's succeeded claim, the retired key's left (review pass 7: whatever the
-      // mention's history, as nothing kept tells one the extraction named from one only the caller held).
+      // Withdrawing the mention only the caller held re-queues all the same, the retired key's claim left (review
+      // pass 7: nothing kept tells it from one the extraction named).
       const callerOnly = await rtm(t6, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
       const afterCallerOnly = await claimOf("extract:m@p147"), oldAfter = await claimOf("extract:old@p1");
       // A claim already pending is not touched again: the second withdrawal re-queues nothing.
@@ -26208,7 +26210,7 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
       assert(again.removed === 1 && again.requeued === 0 && failed?.s === "failed" && failed.a === 3,
         `a withdrawal leaves a failed claim failed, its attempts counted (${JSON.stringify([again.requeued, failed])})`);
       // Review pass 7: the caller first, the extraction after — its Ana dropped under 053's rule — then the withdrawal:
-      // the extraction finished after the add, so it may hold Ana, and goes back to the pool.
+      // the extraction ran while the caller held Ana, so it may have named her, and goes back to the pool.
       const t8 = await thought("[147] Ana wrote first, extracted after");
       ids.push(t8);
       await rtm(t8, "gmail-header", [{ name: "[147] Ana", type: "person", role: "author" }]);
@@ -26247,7 +26249,7 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
     assert(spelt.added === 1 && JSON.stringify(await aliasesOf("[147] Ana")) === aliasBefore && (await mentionRows(t7))[0]?.name === "[147] Ana",
       `a caller's other spelling resolves to the entity and adds no alias to it (${aliasBefore} → ${JSON.stringify(await aliasesOf("[147] Ana"))})`);
 
-    // A re-apply is a no-op: the column, one action CHECK, the functions, every row and event as they were.
+    // A re-apply is a no-op: one action CHECK, one writer of each name, t3's rows and the log's length as they were.
     const state = async () => JSON.stringify([(await db.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'thought_audit'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ 'capture'`)).rows,
       await functionsNamed("record_thought_mentions"), await functionsNamed("record_thought_entities"), await mentionRows(t3), await audits()]);
     const kept = await state();

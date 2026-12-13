@@ -2041,8 +2041,8 @@ if (configFailed) {
             : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
             : (migration === "060" || migration === "061") && (byHand("073") || last162.length > 0) ? chain(...(byHand("073") ? [THEN_073] : []), ...last162)
             : migration === "139" && last162.length > 0 ? chain(...last162)
-            // 042's delete-signature remedy names 060 after it (THEN_060_DELETE), and
-            // 060 holds ob1_thought_events_in_order (review pass 4).
+            // 042's delete-signature remedy names 060 after it (THEN_060_DELETE),
+            // and 060 holds ob1_thought_events_in_order (review pass 4).
             : migration === "042" && last162.length > 0 ? chain(...last162)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).

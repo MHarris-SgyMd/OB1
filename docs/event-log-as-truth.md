@@ -213,19 +213,20 @@ the REST core (`record_thought_mentions`; the vendored repair and authorship
 scripts, SMD-2140 and SMD-2141) appends one event, action `mentions`, under
 its key, when the set it states moved: the entities added, removed and
 re-stated with another role or confidence, by id, type, name, role and
-confidence. The maintainer chose the log over the
-lineage row alone, which still records the pass (`derivations`, produced_by
-`source:api:<source>`). The rule above stands for everything a worker derives
-— an extraction, a chunking, a proposal stays off the log — and the log stays
-the log of the thought: a `mentions` event moves nothing on the row, the fold
-leaves it out (`ob1_thought_events_in_order`), the projector would refuse it
-as an action it does not know, and a forget redacts its entity names and
-nulls their ids (`ob1_audit_redacted_diff`): an entity another thought still
-mentions outlives the forget, and its id would name it again. What it changes is what reads "the newest event
-of any kind": a thought's version seq (claim-validity row 7 already reads it
-so), the sleep passes' newest live write, and the priority review's activity
-on a thought all count it, as a caller's statement about that thought. The
-verb is Expressed: a key stated it, at the trust its kind gives.
+confidence. The maintainer chose the log over the lineage row alone, which
+still records the pass (`derivations`, produced_by `source:api:<source>`).
+The rule above stands for everything a worker derives — an extraction, a
+chunking, a proposal stays off the log — and the log stays the log of the
+thought: a `mentions` event moves nothing on the row, the fold leaves it out
+(`ob1_thought_events_in_order`), the projector would refuse it as an action
+it does not know, and a forget redacts its entity names and nulls their ids
+(`ob1_audit_redacted_diff`): an entity another thought still mentions
+outlives the forget, and its id would name it again. What it changes is
+every reader of "the newest event of any kind": a thought's version seq
+(claim-validity row 7 already reads it so), the sleep passes' newest live
+write, and the priority review's activity on a thought all count it, as a
+caller's statement about that thought. The verb is Expressed: a key stated
+it, at the trust its kind gives.
 
 ## The write path
 

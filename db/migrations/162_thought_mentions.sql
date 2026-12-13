@@ -19,18 +19,16 @@
 --
 -- WHAT (the maintainer's choices, 2026-12-11)
 --   1. A ROLE ON A MENTION. thought_entities gains `mention_role`, NULL for a
---      plain mention (every row standing; the extraction worker states
---      none), else one
---      of author, recipient, cc, participant. The key stays (thought,
---      entity): one role per entity per thought. The extraction worker
---      states no role, so its rows stay NULL; the writer refuses no role by
---      key. record_thought_entities,
---      141's body carried, reads an entity's `role`, refuses one outside the
---      four before anything is written, keeps the higher confidence and then
---      the first role in that order for an entity named twice, and lets a
---      structured pass that states another role for its own standing row
---      rewrite it, as it does for another confidence. The same set twice
---      still writes nothing.
+--      plain mention (every row standing, and every extraction's: the
+--      worker states none), else one of author, recipient, cc, participant.
+--      The key stays (thought, entity): one role per entity per thought. The
+--      writer refuses no role by key: any pass may state one.
+--      record_thought_entities, 141's body carried, reads an entity's
+--      `role`, refuses one outside the four before anything is written, keeps
+--      the higher confidence and then the first role in that order for an
+--      entity named twice, and lets a structured pass that states another
+--      role for its own standing row rewrite it, as it does for another
+--      confidence. The same set twice still writes nothing.
 --   2. A REST CALLER'S PASS IS `source:api:<source>`. A structured pass (053)
 --      keeps its rows as a set, an extraction never replaces them, and an
 --      identical repeat writes nothing — what a caller re-running a repair
@@ -44,10 +42,12 @@
 --      merge_entities and the gate's merge, 141's bodies carried, keep 053's
 --      rule across a merge: where the loser's row on a thought is a
 --      structured pass's and the survivor's an extraction's, the structured
---      row moves and the extraction's goes (they dropped the loser's
---      whatever its key). A merge or a re-gate that moves or drops a
---      caller's mention appends no event: the event records what the caller
---      stated, by the entity id it resolved to then.
+--      row moves and the extraction's goes (before 162 they dropped the
+--      loser's row whatever its key). A row a merge drops takes with it any
+--      lineage row whose key then holds nothing on that thought, under any
+--      key, where the role may (review pass 7). A merge or a re-gate that
+--      moves or drops a caller's mention appends no event: the event records
+--      what the caller stated, by the entity id it resolved to then.
 --   3. THE CALLER ON THE THOUGHT'S LOG. record_thought_mentions(thought,
 --      source, mentions, actor) takes the supersession advisory lock, then
 --      locks the thought's row as the write functions do, records the set
@@ -70,14 +70,16 @@
 --      the supersession advisory lock first; so does this writer, before
 --      the row, so none of them runs beside it. Statements of mentions are
 --      serialised with one another and with those writers for the length of
---      a call, and a call waits for the thought's row a second at most before
---      it answers BUSY (review pass 5: held, the supersession lock stalled
---      every delete, forget and acceptance on the brain behind a statement
---      waiting on a row another transaction held; review pass 6: every wait
---      in the call, the supersession lock's and the entities' too, and a
---      wait that runs out rolls the call back whole, its locks with it). A
---      caller naming an entity the extraction found takes over its row, and
---      the event's added entry says so (took_over). A withdrawal sends the
+--      a call. Every lock wait in the call (the supersession lock's, the
+--      thought's row's, the entities') is a second at most, the caller's
+--      lock_timeout where shorter, and one that runs out rolls the call back
+--      whole, its locks with it, and answers BUSY (review pass 5: held, the
+--      supersession lock stalled every delete, forget and acceptance on the
+--      brain behind a statement waiting on a row another transaction held;
+--      review pass 6: every wait, not the row's alone, and the whole call
+--      rolled back). A caller naming an entity the extraction found takes
+--      over its row, and the event's added entry says so (took_over: an
+--      audit fact, which the re-queue does not read). A withdrawal sends the
 --      thought's succeeded claim under the recorded extraction key back to
 --      the pool, as the extraction may have named the entity and its row is
 --      gone with the caller's: taken over, or dropped because a structured
@@ -85,14 +87,13 @@
 --      a takeover lost the second kind, and nothing kept tells them apart).
 --      So a withdrawal costs one re-extraction of the thought.
 --      A caller states no aliases, and a `source:api:` pass adds none to an
---      entity, its spelling included: they would fold into the shared
---      entity, recorded in no event, and outlive a forget. A machine backfill
---      of mentions counts as activity on every thought it states them on
---      (the priority review's staleness, 142), as any write does. The maintainer chose the log over
---      the lineage row alone, amending the event-log decision
---      (docs/event-log-as-truth.md, "Comprehended, off the row"): the log
---      stays the log of the thought, and this one off-the-row write is named
---      on it because a caller stated it, as a capture is stated.
+--      entity, its spelling included (review passes 5 and 6): they would
+--      fold into the shared entity, recorded in no event, and outlive a
+--      forget. The maintainer chose the log over the lineage row alone,
+--      amending the event-log decision (docs/event-log-as-truth.md,
+--      "Comprehended, off the row"): the log stays the log of the thought,
+--      and this one off-the-row write is named on it because a caller stated
+--      it, as a capture is stated.
 --   4. THE LOG LEARNS THE FOURTH ACTION. The action CHECK (008's) admits
 --      `mentions`. Nothing on the row moves for one, so:
 --      * ob1_thought_events_in_order, 095's body carried, leaves them out: the
@@ -109,7 +110,9 @@
 --      Readers of "the newest event of any kind" count one, as claim-validity
 --      row 7 reads a version (thought_validity's seq), the sleep passes'
 --      newest live write and the priority review's activity: a caller stated
---      something about the thought.
+--      something about the thought. So a machine backfill of mentions counts
+--      as activity on every thought it states them on (the priority review's
+--      staleness, 142), as any write does.
 --
 -- WHO READS
 --   No grant changes. The column is on a table the extraction group holds;
@@ -118,21 +121,23 @@
 --   lock on thoughts, the append's INSERT on thought_audit, derivations,
 --   the registry it reads) and the extraction group (the entity tables); a
 --   role with less is refused 42501 at the first table it lacks (review
---   pass 3). A plain `migrate.ts --grant` issues both; the stack's REST
---   core connects as the owner.
+--   pass 3). The withdrawal's re-queue runs only where the role may update
+--   thought_work_claims and read ob1_config, and is skipped elsewhere. A
+--   plain `migrate.ts --grant` issues both groups; the stack's REST core
+--   connects as the owner.
 --
 -- SAFETY
 --   One column added (NULL, no rewrite), one CHECK replaced on thought_audit
 --   (validated over the rows standing, which hold the three old actions: one
 --   scan under the ACCESS EXCLUSIVE lock the DROP takes, held to the
 --   migration's commit — NOT VALID and a VALIDATE in the same transaction
---   would scan under the same lock),
---   six functions redefined with their signatures unchanged and one added;
---   no row written or rewritten. A server from before this file never calls
---   record_thought_mentions, and reads thought_changes as before until a
---   mentions event exists; a reader that knows three actions meets the
---   fourth only once a caller has stated mentions through this file's
---   writer. MINOR under MAINTAINING.md's versioning. test-schema [147].
+--   would scan under the same lock), six functions redefined with their
+--   signatures unchanged and one added; no row written or rewritten. A
+--   server from before this file never calls record_thought_mentions, and
+--   reads thought_changes as before until a mentions event exists; a reader
+--   that knows three actions meets the fourth only once a caller has stated
+--   mentions through this file's writer. MINOR under MAINTAINING.md's
+--   versioning. test-schema [147].
 --
 -- Prerequisites
 --   008 (thought_audit), 016 (thought_entities, ob1_entities,
@@ -235,8 +240,8 @@ COMMENT ON COLUMN thought_audit.action IS
   'What the event did to the thought: capture, update or delete (008) — the three a fold projects onto the row — or mentions (162 / SMD-3339): a caller stated the thought''s entity mentions through record_thought_mentions, the row unmoved; its diff {key, added, removed, changed} names the entities by id, type, name, role and confidence.';
 
 -- ---------------------------------------------------------------------------
--- 3. record_thought_entities — 141's body, carried, with the role (each
---    change marked 162 below) and a REST caller's names gated
+-- 3. record_thought_entities — 141's body, carried, with the role, a REST
+--    caller's names gated and no alias added (each change marked 162 below)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION record_thought_entities(
   p_thought_id          uuid,
@@ -621,9 +626,9 @@ BEGIN
   SELECT b.i, b.why INTO v_bad
     FROM (SELECT x.o - 1 AS i, CASE
            WHEN jsonb_typeof(x.e) <> 'object' THEN 'is not an object'
-           -- No aliases (review pass 5): record_thought_entities folds them into
-           -- the shared entity, where no event records them and a forget of
-           -- this thought would leave them.
+           -- No aliases (review pass 5): record_thought_entities folds them
+           -- into the shared entity, where no event records them and a
+           -- forget of this thought would leave them.
            WHEN EXISTS (SELECT 1 FROM jsonb_object_keys(x.e) k WHERE k NOT IN ('name', 'type', 'confidence', 'role'))
              THEN 'has a key other than name, type, confidence and role'
            WHEN jsonb_typeof(x.e->'name') IS DISTINCT FROM 'string' OR length(btrim(x.e->>'name')) NOT BETWEEN 1 AND 200
@@ -691,8 +696,8 @@ BEGIN
                     WHERE m.thought_id = p_thought AND m.extraction_key = v_key);
       -- The rows a pass that is no source's holds on the thought, by entity:
       -- one the caller names below it takes over (053's rule), and the
-      -- event says so (review pass 6), so a later withdrawal knows to send
-      -- the extraction back.
+      -- event's added entry says so, took_over (review pass 6). An audit
+      -- fact only: since review pass 7 the re-queue below reads none of it.
       v_extracted := (SELECT COALESCE(jsonb_object_agg(m.entity_id::text, m.extraction_key), '{}'::jsonb)
                         FROM thought_entities m
                        WHERE m.thought_id = p_thought AND m.extraction_key NOT LIKE 'source:%');
@@ -714,8 +719,9 @@ BEGIN
         SELECT COALESCE(jsonb_agg(b.e ORDER BY b.o), '[]'::jsonb) INTO v_removed
           FROM jsonb_array_elements(v_before) WITH ORDINALITY AS b(e, o)
          WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_after) a(e) WHERE a.e->'entity_id' = b.e->'entity_id');
-        -- A change: the same entity under this key, re-stated with another role or
-        -- confidence (record_thought_entities rewrites its own row for either).
+        -- A change: the same entity under this key, re-stated with another
+        -- role or confidence (record_thought_entities rewrites its own row
+        -- for either).
         SELECT COALESCE(jsonb_agg((a.e - 'role' - 'confidence')
                                   || jsonb_build_object('role', jsonb_build_object('before', b.e->'role', 'after', a.e->'role'),
                                                         'confidence', jsonb_build_object('before', b.e->'confidence', 'after', a.e->'confidence')) ORDER BY a.o), '[]'::jsonb)
@@ -724,18 +730,19 @@ BEGIN
           JOIN jsonb_array_elements(v_before) b(e) ON b.e->'entity_id' = a.e->'entity_id'
          WHERE b.e->'role' IS DISTINCT FROM a.e->'role' OR b.e->'confidence' IS DISTINCT FROM a.e->'confidence';
 
-        -- Any withdrawal sends the thought's extraction back to the pool (review
-        -- passes 5 to 7): the extraction may have named the entity, and its row
-        -- is gone with the caller's — taken over by this source, or dropped
-        -- under 053's rule because a structured row held the entity when the
-        -- extraction ran, whichever source's. What the brain keeps cannot tell
-        -- a mention only the caller held from one the extraction named too (a
-        -- dropped statement is kept nowhere), so a withdrawal costs one
-        -- re-extraction of the thought. The recorded key's row only
-        -- (ob1_config.entity_extraction_key, as 016's trigger and
-        -- rebuild_derived re-queue), and only a succeeded one: a claimed row is
-        -- a worker's live lease, and a failed one is the operator's to return
-        -- (015, --retry-failed). Where the caller may.
+        -- Any withdrawal sends the thought's extraction back to the pool
+        -- (review passes 5 to 7): the extraction may have named the entity,
+        -- and its row is gone with the caller's — taken over by this source,
+        -- or dropped under 053's rule because some source's structured row
+        -- held the entity when the extraction ran. What the brain keeps
+        -- cannot tell a mention only the caller held from one the extraction
+        -- named too (a dropped statement is kept nowhere), so a withdrawal
+        -- costs one re-extraction of the thought. The recorded key's row
+        -- only (ob1_config.entity_extraction_key, as 016's trigger and
+        -- rebuild_derived re-queue), and only a succeeded one: a claimed row
+        -- is a worker's live lease, and a failed one is the operator's to
+        -- return (015, --retry-failed). Only where the caller may update the
+        -- claims and read ob1_config; else none goes back.
         IF v_removed <> '[]'::jsonb
            AND has_table_privilege('thought_work_claims', 'UPDATE') AND has_table_privilege('ob1_config', 'SELECT') THEN
           WITH back AS (
@@ -748,8 +755,9 @@ BEGIN
           SELECT count(*) INTO v_requeued FROM back;
         END IF;
 
-        -- The event, when the set moved: the caller's statement on the thought's
-        -- log (the maintainer, 2026-12-11), its lists only where they hold one.
+        -- The event, when the set moved: the caller's statement on the
+        -- thought's log (the maintainer, 2026-12-11), its lists only where
+        -- they hold one.
         IF v_added <> '[]'::jsonb OR v_removed <> '[]'::jsonb OR v_changed <> '[]'::jsonb THEN
           v_diff := jsonb_build_object('key', v_key)
                  || CASE WHEN v_added   <> '[]'::jsonb THEN jsonb_build_object('added', v_added)     ELSE '{}'::jsonb END
@@ -762,8 +770,8 @@ BEGIN
           'ok', true, 'id', p_thought, 'source', p_source, 'key', v_key,
           'added', jsonb_array_length(v_added), 'removed', jsonb_array_length(v_removed), 'changed', jsonb_array_length(v_changed),
           'mentions', jsonb_array_length(v_after),
-          -- Named, resolved, and not standing under this key: another source's row
-          -- holds the (thought, entity) and stands (053's rule).
+          -- Named, resolved, and not standing under this key: another
+          -- source's row holds the (thought, entity) and stands (053's rule).
           'held_elsewhere', GREATEST(COALESCE((v_res->>'entities')::int, 0) - jsonb_array_length(v_after), 0),
           'took_over', (SELECT count(*)::int FROM jsonb_array_elements(v_added) a(e) WHERE a.e ? 'took_over'),
           'new_entities', COALESCE((v_res->>'new_entities')::int, 0),
@@ -1002,6 +1010,7 @@ COMMENT ON FUNCTION thought_changes(timestamptz, uuid, text, text, text[], int) 
 
 -- ---------------------------------------------------------------------------
 -- 8. merge_entities — 141's body, the structured row standing across a merge
+--    and a lineage row its dropped rows leave empty removed
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION merge_entities(p_survivor uuid, p_loser uuid)
 RETURNS jsonb
@@ -1014,7 +1023,9 @@ DECLARE
   v_edges int;
   v_restated uuid[];
   v_repointed uuid[];
-  -- 162: the extracted rows a structured row displaced, and their keys.
+  -- 162: the thoughts and keys of the mention rows the merge drops (an
+  -- extraction's a structured row displaced, then the loser's left behind),
+  -- for their lineage rows.
   v_gone_t uuid[];
   v_gone_k text[];
 BEGIN
@@ -1088,11 +1099,12 @@ BEGIN
   DELETE FROM ob1_entity_edges WHERE from_entity_id = p_loser OR to_entity_id = p_loser;
   -- The mentions the survivor already had, which did not move. Explicit, since
   -- the entity key restricts rather than cascades.
-  -- 162 (SMD-3339, review pass 7): the loser's rows left on a thought, which
-  -- did not move, take any lineage row whose key then holds nothing there
-  -- with them, under any key, as record_thought_entities aligns it; before,
-  -- only a displaced extraction's did, and preflight's lineage check read
-  -- the rest as orphans. When the role may delete there.
+  -- 162 (SMD-3339, review pass 7): the loser's rows that did not move go,
+  -- and with them any lineage row whose key then holds nothing on that
+  -- thought, under any key, as record_thought_entities aligns it (before
+  -- review pass 7 only a displaced extraction's went, and preflight's
+  -- lineage check read the rest as orphans). The lineage rows only where
+  -- the role may delete from derivations.
   WITH gone AS (DELETE FROM thought_entities WHERE entity_id = p_loser RETURNING thought_id, extraction_key)
   SELECT COALESCE(array_agg(g.thought_id), '{}'), COALESCE(array_agg(g.extraction_key), '{}') INTO v_gone_t, v_gone_k FROM gone g;
   IF cardinality(v_gone_t) > 0 AND has_table_privilege('derivations', 'DELETE') THEN
@@ -1129,7 +1141,8 @@ COMMENT ON FUNCTION merge_entities(uuid, uuid) IS
 
 -- ---------------------------------------------------------------------------
 -- 9. apply_entity_type_gate — 141's body, a caller's mention shielding no
---    entity, and its merge keeping the structured row
+--    entity, and its merge keeping the structured row and removing a
+--    lineage row its dropped rows leave empty
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION apply_entity_type_gate()
 RETURNS jsonb
@@ -1147,7 +1160,9 @@ DECLARE
   v_r        uuid[];
   v_target   uuid;
   r          record;
-  -- 162: the extracted rows a structured row displaced, and their keys.
+  -- 162: the thoughts and keys of the mention rows a merge drops (an
+  -- extraction's a structured row displaced, then the retyped entity's left
+  -- behind), for their lineage rows.
   v_gone_t   uuid[];
   v_gone_k   text[];
 BEGIN
@@ -1253,11 +1268,12 @@ BEGIN
     UPDATE thought_entities m SET entity_id = v_target
      WHERE m.entity_id = r.id
        AND NOT EXISTS (SELECT 1 FROM thought_entities s WHERE s.thought_id = m.thought_id AND s.entity_id = v_target);
-    -- 162 (SMD-3339, review pass 7): the loser's rows left on a thought, which
-    -- did not move, take any lineage row whose key then holds nothing there
-    -- with them, under any key, as record_thought_entities aligns it; before,
-    -- only a displaced extraction's did, and preflight's lineage check read
-    -- the rest as orphans. When the role may delete there.
+    -- 162 (SMD-3339, review pass 7): the loser's rows that did not move go,
+    -- and with them any lineage row whose key then holds nothing on that
+    -- thought, under any key, as record_thought_entities aligns it (before
+    -- review pass 7 only a displaced extraction's went, and preflight's
+    -- lineage check read the rest as orphans). The lineage rows only where
+    -- the role may delete from derivations.
     WITH gone AS (DELETE FROM thought_entities WHERE entity_id = r.id RETURNING thought_id, extraction_key)
     SELECT COALESCE(array_agg(g.thought_id), '{}'), COALESCE(array_agg(g.extraction_key), '{}') INTO v_gone_t, v_gone_k FROM gone g;
     IF cardinality(v_gone_t) > 0 AND has_table_privilege('derivations', 'DELETE') THEN
