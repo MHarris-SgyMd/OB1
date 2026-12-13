@@ -767,6 +767,7 @@ export async function selfCheck(): Promise<number> {
         review: { report: "Finding: do X." },
       });
       ok(result.outcome === "work-failure" && result.publishable === null && note(record, "couldn't be set to the commit to gate"), "the run ends as a work failure (the worker session had started), before its gate, and hands nothing on");
+      ok(record.review?.findings === 1 && record.checks?.ran === 0 && record.gate === null, "a run that stops between its review and its gate keeps the review's and the checks' counts: they are written before the gate (SMD-4091)");
     });
 
     await section("findings with budget but no session id to resume by are listed open, and the note says why", async () => {
@@ -1336,6 +1337,8 @@ export async function selfCheck(): Promise<number> {
       });
       ok(unTaken.result.publishable?.resume === "not-taken" && unTaken.result.publishable?.checks.map((c) => c.command).join() === "bunx tsc --noEmit" && unTaken.result.publishable?.checksOmitted === 0, "a resume not taken ran on changes the PR doesn't hold: its checks aren't listed, and can't push out the first run's");
       ok(record.checks?.ran === CHECKS_CAP + 6 && record.checks.passed + record.checks.failed + record.checks.unended === record.checks.ran && few.record.checks?.ran === 1 && unTaken.record.checks?.ran === 1 && unTaken.record.review?.resume === "not-taken", "the record counts every check of the first run and a taken resume, past the cap the PR lists, and none of a resume not taken (SMD-4091)");
+      const mixed = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, bash: [{ command: "bun a.ts" }, { command: "bun b.ts", isError: true }, { command: "bun c.ts", isError: true }, { command: "bun d.ts", noResult: true }, { command: "bun e.ts", noResult: true }, { command: "bun f.ts", noResult: true }] } }, review: { report: "No issues found." } });
+      ok(JSON.stringify(mixed.record.checks) === JSON.stringify({ ran: 6, passed: 1, failed: 2, unended: 3 }), "the record tells a check that passed, one that failed and one that never ended apart (SMD-4091)");
     });
 
     await section("installDirs reads the directories CI installs as YAML, and refuses an install it can't read (SMD-4973)", () => {

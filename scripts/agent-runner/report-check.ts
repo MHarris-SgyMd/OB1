@@ -7,14 +7,14 @@
  *   bun scripts/agent-runner/report-check.ts --self-check
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import { START_FLAGS } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
-import { FATES, GITHUB_FAILS, NOT_READ, OLD_RECORD_MAX_MIN, besideOf, changesAfter, githubFacts, main, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
-import { SESSION_UNENDED, clonePath, recordFile, runDir, runsDir, startRecord, suitesCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
+import { FATES, GITHUB_FAILS, NOT_READ, OLD_RECORD_MAX_MIN, REST_MIN, besideOf, changesAfter, githubFacts, main, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
+import { SESSION_UNENDED, clonePath, recordFile, reviewCheckout, runDir, runsDir, startRecord, suitesCheckout, suitesInstallCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -53,13 +53,16 @@ const rec = (more: Partial<RunRecord> = {}): RunRecord => ({
 });
 
 const NOTHING: Beside = { trees: [], token: "none" };
+/** When the fixtures' reports are made: days after their runs, so each run is long at rest. */
+const LATER = new Date("2026-12-20T00:00:00.000Z");
+const reportAt = (r: RunRecord, beside: Beside, gh: GitHubFacts | null, now: Date = LATER): Report => reportOf(r, beside, gh, now);
 const commit = (sha: string, parents = 1): { sha: string; parents: number } => ({ sha, parents });
 
 /** What GitHub said of a PR: its state, its commits, and CI on the runner's commit, each as given or as a plain pass. */
-const facts = (over: { state?: "open" | "merged" | "closed"; commits?: GitHubFacts["commits"]; ci?: GitHubFacts["ci"]; pr?: GitHubFacts["pr"] } = {}): GitHubFacts => ({
-  pr: over.pr ?? { ok: true, state: over.state ?? "merged", head: HEAD },
+const facts = (over: { state?: "open" | "merged" | "closed"; head?: string; commits?: GitHubFacts["commits"]; ci?: GitHubFacts["ci"]; pr?: GitHubFacts["pr"] } = {}): GitHubFacts => ({
+  pr: over.pr ?? { ok: true, state: over.state ?? "merged", head: over.head ?? HEAD },
   commits: over.commits === undefined ? { ok: true, commits: [commit(HEAD)], more: false } : over.commits,
-  ci: over.ci === undefined ? { ok: true, finished: true, runs: 1, failed: [], cancelled: [] } : over.ci,
+  ci: over.ci === undefined ? { ok: true, finished: true, runs: 1, failed: [], cancelled: [], rerun: [] } : over.ci,
 });
 
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -116,7 +119,7 @@ export async function selfCheck(): Promise<number> {
   const drive = async (d: { state: string; runner: string }, argv: string[], over: Partial<Io> = {}): Promise<{ code: number; out: string; err: string }> => {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await main({ argv, env: {}, runnerDir: d.runner, stateDir: d.state, home: root, execArgv: [...START_FLAGS], fetch: async () => json({ message: "unrouted" }, 404), out: (s) => out.push(s), err: (s) => err.push(s), ...over });
+    const code = await main({ argv, env: {}, runnerDir: d.runner, stateDir: d.state, home: root, execArgv: [...START_FLAGS], fetch: async () => json({ message: "unrouted" }, 404), now: () => LATER, out: (s) => out.push(s), err: (s) => err.push(s), ...over });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
 
@@ -135,66 +138,78 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("how a run fared: a PR by GitHub's word, a run with none by its outcome", () => {
-      const fate = (r: RunRecord, gh: GitHubFacts | null = null): string => reportOf(r, NOTHING, gh).fate;
+      const fate = (r: RunRecord, gh: GitHubFacts | null = null): string => reportAt(r, NOTHING, gh).fate;
       ok(fate(rec({ pr: 12 }), facts()) === "merged unchanged", "merged, nothing after the runner's commit: merged unchanged");
       ok(fate(rec({ pr: 12 }), facts({ commits: { ok: true, commits: [commit(HEAD), commit(OTHER)], more: false } })) === "merged after changes", "merged, a commit after it: merged after changes");
-      ok(fate(rec({ pr: 12 }), facts({ commits: { ok: false, detail: "GitHub answered 502" } })) === "merged, changes unread", "merged, its commits unread: said so, in neither share");
+      ok(fate(rec({ pr: 12 }), facts({ commits: { ok: false, detail: "GitHub answered 502" } })) === "merged, changes unread", "merged, its commits unread: said so, a fate of its own");
       ok(fate(rec({ pr: 12 }), facts({ state: "closed" })) === "closed unmerged" && fate(rec({ pr: 12 }), facts({ state: "open" })) === "PR open", "closed and open, as GitHub has them");
-      const handed = reportOf(rec({ pr: 12, outcome: "handed-over", prEnd: { state: "handed", at: "2026-12-14T16:00:00.000Z", to: "someone" } }), NOTHING, facts({ commits: { ok: true, commits: [commit(HEAD), commit(OTHER)], more: false } }));
+      const handed = reportAt(rec({ pr: 12, outcome: "handed-over", prEnd: { state: "handed", at: "2026-12-14T16:00:00.000Z", to: "someone" } }), NOTHING, facts({ commits: { ok: true, commits: [commit(HEAD), commit(OTHER)], more: false } }));
       ok(handed.fate === "merged after changes" && handed.pr?.letGo === "handed" && handed.pr.from === "github", "a PR the runner handed to a person, merged since: GitHub's state is how it fared, and the hand-over is kept beside it");
-      const byRecord = reportOf(rec({ pr: 12, outcome: "published", prEnd: { state: "merged", at: "2026-12-15T10:00:00.000Z" } }), NOTHING, null);
+      const byRecord = reportAt(rec({ pr: 12, outcome: "published", prEnd: { state: "merged", at: "2026-12-15T10:00:00.000Z" } }), NOTHING, null);
       ok(byRecord.fate === "merged, changes unread" && byRecord.pr?.from === "record" && byRecord.pr.changes === "unread", "GitHub not read: the record's own word that it merged, its changes unread");
       ok(fate(rec({ pr: 12, outcome: "handed-over", prEnd: { state: "taken", at: "2026-12-15T10:00:00.000Z" } })) === "PR open" && fate(rec({ pr: 12 })) === "PR open", "GitHub not read, the record's PR let go or still open: open, as last read");
       ok(fate(rec({ pr: 12, outcome: "published", prEnd: { state: "closed", at: "2026-12-15T10:00:00.000Z" } })) === "closed unmerged", "GitHub not read: the record's own word that it closed");
-      const failedRead = reportOf(rec({ pr: 12, outcome: "published", prEnd: { state: "merged", at: "2026-12-15T10:00:00.000Z" } }), NOTHING, facts({ pr: { ok: false, detail: "GitHub answered 502 (PR #12)" }, commits: null }));
+      const failedRead = reportAt(rec({ pr: 12, outcome: "published", prEnd: { state: "merged", at: "2026-12-15T10:00:00.000Z" } }), NOTHING, facts({ pr: { ok: false, detail: "GitHub answered 502 (PR #12)" }, commits: null }));
       ok(failedRead.fate === "merged, changes unread" && failedRead.pr?.from === "record" && failedRead.unread.includes("GitHub answered 502 (PR #12)"), "a PR GitHub didn't answer for: the record's word stands in, and the failed read is said");
       for (const [outcome, want] of [["work-failure", "work failure"], ["env-failure", "environment failure"], ["handed-over", "handed over"], ["no-op", "no-op"], ["passed", "gate passed, not published"]] as const) ok(fate(rec({ outcome })) === want, `no PR, outcome ${outcome}: ${want}`);
-      ok(fate(rec({ step: "publish" })) === "publish owed", "no PR, no outcome, at its publish: publish owed");
+      ok(fate(rec({ step: "publish" })) === "publish unfinished", "no PR, no outcome, at its publish (in flight, or owed to step 0): publish unfinished");
       ok(fate(rec({ step: "work" })) === "unsettled" && fate(rec({ outcome: "published" })) === "unsettled", "no PR, no outcome, at work, or an outcome the runner writes only with a PR: unsettled");
       ok(FATES.every((f) => typeof f === "string") && new Set(FATES).size === FATES.length && FATES.slice(0, 5).every((f) => /merged|closed|PR open/.test(f)) && FATES.slice(5).every((f) => !/merged|closed|PR open/.test(f)), "the first five fates are a PR's, the rest a run's with none (the summary's two groups)");
     });
 
     await section("where a run with no PR stopped: from the record's own fields, never a note", () => {
-      const why = (more: Partial<RunRecord>): string | null => reportOf(rec({ outcome: "work-failure", ...more }), NOTHING, null).why;
+      const why = (more: Partial<RunRecord>): string | null => reportAt(rec({ outcome: "work-failure", ...more }), NOTHING, null).why;
       ok(why({ gate: { pass: false, failed: ["no refused file type", "commit grammar"], ciCheckFiles: [] } }) === "the gate failed: no refused file type, commit grammar", "a failed gate: its failed checks by name");
       ok(why({ gate: null, bound: "file" }) === "over a bound: file", "a branch over a bound: the bound's key");
-      ok(reportOf(rec({ outcome: "passed" }), NOTHING, null).why === null && why({ outcome: "no-op", gate: null, step: "gate" }) === "at step gate", "a run that passed its gate and wasn't asked to publish stopped nowhere; a no-op says the step it reached");
+      ok(reportAt(rec({ outcome: "passed" }), NOTHING, null).why === null && why({ outcome: "no-op", gate: null, step: "gate" }) === "at step gate", "a run that passed its gate and wasn't asked to publish stopped nowhere; a no-op says the step it reached");
       ok(why({ gate: null, packages: { ok: false, installed: [], failed: "db" } }) === "the install of the base's packages failed", "a failed install");
       ok(why({ gate: null, died: { step: "work", at: "2026-12-14T15:10:00.000Z" } }) === "found dead at step work", "a run found dead: its step");
+      const deadPassed = reportAt(rec({ outcome: "passed", died: { step: "gate", at: "2026-12-14T16:10:00.000Z" } }), NOTHING, null);
+      ok(deadPassed.fate === "gate passed, not published" && deadPassed.why === "found dead at step gate" && why({ died: { step: "gate", at: "x" }, gate: { pass: false, failed: ["commit grammar"], ciCheckFiles: [] } }) === "found dead at step gate", "a run found dead after its gate passed says so, though it is settled as a pass: dead comes before every other word");
       ok(why({ gate: null, stop: { step: "push", final: true, acted: false, pushed: false } }) === "its publish stopped at push", "a publish that stopped: its step");
       ok(why({ gate: null, step: "review" }) === "at step review", "otherwise the step it reached");
-      ok(reportOf(rec({ pr: 12 }), NOTHING, facts()).why === null, "a run with a PR has none: how its PR fared says it");
-      const noted = reportOf(rec({ outcome: "work-failure", gate: null, step: "review", notes: ["the worker's branch is over the runner's bounds: SECRET-PATH/x.bin"] }), NOTHING, null);
+      ok(reportAt(rec({ pr: 12 }), NOTHING, facts()).why === null, "a run with a PR has none: how its PR fared says it");
+      const noted = reportAt(rec({ outcome: "work-failure", gate: null, step: "review", notes: ["the worker's branch is over the runner's bounds: SECRET-PATH/x.bin"] }), NOTHING, null);
       ok(!JSON.stringify(noted).includes("SECRET-PATH") && !render([noted], summaryOf([noted])).includes("SECRET-PATH"), "a note's text (a path a commit holds) is in no report and no line printed");
       // A record is JSON from disk: an escape sequence or a line end in one of its words reaches no terminal.
       const ESC = String.fromCharCode(27);
-      const odd = reportOf(rec({ run: `r${ESC}[2J`, ticket: `SMD-9${ESC}[31m`, outcome: "work-failure", gate: { pass: false, failed: [`commit${ESC}[0m\ngrammar`], ciCheckFiles: [] } }), NOTHING, null);
-      const oddPr = reportOf(rec({ pr: 12, ci: { head: HEAD, failed: [`Brain${ESC}[0m\nChecks`] } }), NOTHING, null);
+      const odd = reportAt(rec({ run: `r${ESC}[2J`, ticket: `SMD-9${ESC}[31m`, outcome: "work-failure", gate: { pass: false, failed: [`commit${ESC}[0m\ngrammar`], ciCheckFiles: [] } }), NOTHING, null);
+      const oddPr = reportAt(rec({ pr: 12, ci: { head: HEAD, failed: [`Brain${ESC}[0m\nChecks`] } }), NOTHING, null);
       const oddText = render([odd, oddPr], summaryOf([odd, oddPr]));
       ok(!oddText.includes(ESC) && !JSON.stringify([odd.run, odd.ticket, odd.why, oddPr.ci?.failed]).includes("\\u001b") && odd.why === "the gate failed: commit<U+001B>[0m grammar" && oddPr.ci?.failed.join() === "Brain<U+001B>[0m Checks" && oddText.split("\n").filter((l) => l.includes("grammar")).length === 1, "an escape sequence or a line end in a record's words is shown, never printed: each row stays one line");
-      for (const [what, r] of [["a bound", rec({ outcome: "work-failure", gate: null, bound: `files${ESC}` as RunRecord["bound"] })], ["the step a run died at", rec({ outcome: "work-failure", gate: null, died: { step: `work${ESC}` as RunRecord["step"], at: "x" } })], ["the step a publish stopped at", rec({ outcome: "handed-over", gate: null, stop: { step: `push${ESC}`, final: true, acted: false, pushed: false } })], ["the step reached", rec({ outcome: "work-failure", gate: null, step: `review${ESC}` as RunRecord["step"] })]] as const) ok(reportOf(r, NOTHING, null).why?.includes("<U+001B>") && !reportOf(r, NOTHING, null).why?.includes(ESC), `${what} is shown the same way`);
+      for (const [what, r] of [["a bound", rec({ outcome: "work-failure", gate: null, bound: `files${ESC}` as RunRecord["bound"] })], ["the step a run died at", rec({ outcome: "work-failure", gate: null, died: { step: `work${ESC}` as RunRecord["step"], at: "x" } })], ["the step a publish stopped at", rec({ outcome: "handed-over", gate: null, stop: { step: `push${ESC}`, final: true, acted: false, pushed: false } })], ["the step reached", rec({ outcome: "work-failure", gate: null, step: `review${ESC}` as RunRecord["step"] })]] as const) ok(reportAt(r, NOTHING, null).why?.includes("<U+001B>") && !reportAt(r, NOTHING, null).why?.includes(ESC), `${what} is shown the same way`);
     });
 
-    await section("CI on the commit the runner pushed: passed, failed, cut short, or not yet told", () => {
-      const ci = (c: GitHubFacts["ci"], r: Partial<RunRecord> = {}) => reportOf(rec({ pr: 12, ...r }), NOTHING, facts({ ci: c })).ci;
-      const said = (c: GitHubFacts["ci"], r: Partial<RunRecord> = {}): string => { const got = ci(c, r); return `${got?.result}|${got?.failed.join(",")}|${got?.from}`; };
-      ok(said({ ok: true, finished: true, runs: 2, failed: [], cancelled: [] }) === "passed||github", "every run passed: passed");
-      ok(said({ ok: true, finished: true, runs: 2, failed: ["Brain Checks"], cancelled: [] }) === "failed|Brain Checks|github", "a run failed: failed, by name");
-      ok(said({ ok: true, finished: true, runs: 2, failed: ["Brain Checks", "Release"], cancelled: ["Brain Checks", "Release"] }) === "cut short||github", "every run that didn't pass was cancelled (a later push cut them short): cut short, neither a pass nor a failure");
-      ok(said({ ok: true, finished: true, runs: 3, failed: ["Brain Checks", "Release"], cancelled: ["Release"] }) === "failed|Brain Checks|github", "one failed and one was cancelled: failed, the cancelled one not named");
-      ok(said({ ok: true, finished: true, runs: 2, failed: ["Checks", "Checks"], cancelled: ["Checks"] }) === "failed|Checks|github", "two workflows of one name, one cancelled and one failed: failed");
-      ok(said({ ok: true, finished: false, runs: 0, failed: [], cancelled: [] }) === "none||github", "no run on the commit: none");
-      ok(said({ ok: true, finished: false, runs: 1, failed: [], cancelled: [] }) === "unfinished||github", "a run still going: unfinished");
+    await section("CI on the commit the runner pushed: passed at its first go, on a re-run, failed, cut short, or not yet told", () => {
+      const said = (c: GitHubFacts["ci"], r: Partial<RunRecord> = {}, head = HEAD): string => {
+        const got = reportAt(rec({ pr: 12, ...r }), NOTHING, facts({ ci: c, head })).ci;
+        return `${got?.result}|${got?.failed.join(",")}|${got?.from}`;
+      };
+      const done = (failed: string[], cancelled: string[] = [], rerun: string[] = []): GitHubFacts["ci"] => ({ ok: true, finished: true, runs: 2, failed, cancelled, rerun });
+      ok(said(done([])) === "passed||github", "every run passed, each its workflow's first go: passed");
+      ok(said(done([], [], ["Brain Checks"])) === "passed on a re-run||github", "every run passes, one a later attempt or after a failed run of its workflow: passed on a re-run, no first-time pass");
+      ok(said(done([]), { ci: { head: HEAD, failed: ["Brain Checks"] } }) === "passed on a re-run||github", "every run passes now, and step 0 had recorded CI failed on this commit: passed on a re-run");
+      ok(said(done([]), { ci: { head: OTHER, failed: ["Brain Checks"] } }) === "passed||github" && said(done([]), { ci: { head: HEAD, failed: [] } }) === "passed||github", "step 0's failure on another commit, or its pass on this one, leaves a pass a pass");
+      ok(said(done(["Brain Checks"])) === "failed|Brain Checks|github" && said(done(["Brain Checks"], [], ["Release"])) === "failed|Brain Checks|github", "a run failed: failed, by name, whatever was re-run beside it");
+      ok(said(done(["Brain Checks", "Release"], ["Brain Checks", "Release"]), {}, THIRD) === "cut short||github", "every run that didn't pass was cancelled, and the PR's head has moved on (a later push cut them short): cut short, neither a pass nor a failure");
+      ok(said(done(["Brain Checks", "Release"], ["Brain Checks", "Release"])) === "failed|Brain Checks,Release|github", "the same with the PR's head still the runner's commit: nothing was pushed after it, so the cancelled runs failed (a job at its time limit, a person's cancel)");
+      ok(said(done(["Brain Checks", "Release"], ["Release"]), {}, THIRD) === "failed|Brain Checks|github", "one failed and one was cut short: failed, the cancelled one not named");
+      ok(said(done(["Checks", "Checks"], ["Checks"]), {}, THIRD) === "failed|Checks|github", "two workflows of one name, one cut short and one failed: failed");
+      ok(said({ ok: true, finished: false, runs: 0, failed: [], cancelled: [], rerun: [] }) === "none||github", "no run on the commit: none");
+      ok(said({ ok: true, finished: false, runs: 1, failed: [], cancelled: [], rerun: [] }) === "unfinished||github", "a run still going: unfinished");
       ok(said({ ok: false, detail: "GitHub answered 502" }, { ci: { head: HEAD, failed: [] } }) === "passed||record", "GitHub's CI unread, the record's word for this commit: passed, from the record");
       ok(said({ ok: false, detail: "GitHub answered 502" }, { ci: { head: HEAD, failed: ["Brain Checks"] } }) === "failed|Brain Checks|record", "and failed, from the record");
       ok(said({ ok: false, detail: "GitHub answered 502" }, { ci: { head: OTHER, failed: [] } }) === "unread||github", "the record's word is for another commit: unread");
-      ok(reportOf(rec({ pr: 12 }), NOTHING, facts({ ci: { ok: false, detail: "GitHub answered 502 (CI)" } })).unread.includes("GitHub answered 502 (CI)"), "a failed read of CI is said");
-      ok(said(null, { head: null }) === "unread||github" && reportOf(rec({ pr: 12, ci: { head: HEAD, failed: [] } }), NOTHING, null).ci?.from === "record", "no commit to read it on: unread; GitHub not read at all: the record's word");
-      ok(reportOf(rec(), NOTHING, null).ci === null, "a run with no PR has no CI");
+      ok(reportAt(rec({ pr: 12 }), NOTHING, facts({ ci: { ok: false, detail: "GitHub answered 502 (CI)" } })).unread.includes("GitHub answered 502 (CI)"), "a failed read of CI is said");
+      ok(said(null, { head: null }) === "unread||github" && reportAt(rec({ pr: 12, ci: { head: HEAD, failed: [] } }), NOTHING, null).ci?.from === "record", "no commit to read it on: unread; GitHub not read at all: the record's word");
+      ok(reportAt(rec(), NOTHING, null).ci === null, "a run with no PR has no CI");
+      // One world, read with GitHub and without: a cancelled run with nothing pushed after it failed both ways.
+      const limit = rec({ pr: 12, ci: { head: HEAD, failed: ["Brain Checks"] } });
+      ok(reportAt(limit, NOTHING, facts({ state: "open", ci: done(["Brain Checks"], ["Brain Checks"]) })).ci?.result === "failed" && reportAt(limit, NOTHING, null).ci?.result === "failed", "a job cancelled at its time limit reads failed with GitHub read and with the record alone, as step 0 says it on the ticket");
     });
 
-    await section("a run's time, cost and turns", () => {
-      const of = (more: Partial<RunRecord>, gh: GitHubFacts | null = null): Report => reportOf(rec(more), NOTHING, gh);
+    await section("a run's time and cost", () => {
+      const of = (more: Partial<RunRecord>, gh: GitHubFacts | null = null): Report => reportAt(rec(more), NOTHING, gh);
       ok(of({}).minutes === 30, "from its start to the end of its own work");
       ok(of({ pr: 12, outcome: "published", endedAt: "2026-12-17T15:00:00.000Z" }, facts()).minutes === 30, "a published run's time is its work's, not its PR's three days");
       ok(of({ pr: 12, outcome: "published", workEndedAt: undefined, endedAt: "2026-12-17T15:00:00.000Z" }, facts()).minutes === null, "a published run's record from before the work's end was kept: no time, never the PR's");
@@ -203,54 +218,69 @@ export async function selfCheck(): Promise<number> {
       const at = (min: number): string => new Date(Date.parse("2026-12-14T15:00:00.000Z") + min * 60_000).toISOString();
       ok(OLD_RECORD_MAX_MIN === 90 && of({ workEndedAt: undefined, outcome: "no-op", endedAt: at(90) }).minutes === 90 && of({ workEndedAt: undefined, outcome: "no-op", endedAt: at(91) }).minutes === null && of({ workEndedAt: undefined, outcome: "no-op", endedAt: at(36_654) }).minutes === null, "an old record whose end is further from its start than a run's own work lasts was settled by step 0 later (one read 36,654 minutes on the real records): no time");
       ok(of({ workEndedAt: at(200) }).minutes === 200, "a record that says when its work ended is believed, however long");
+      ok(of({ workEndedAt: null, outcome: "work-failure", endedAt: at(12) }).minutes === null && of({ workEndedAt: null, outcome: "no-op", endedAt: at(35) }).minutes === null, "a record made since the work's end was kept, still null there: its work never ended by the run's own hand, and its end is whoever settled it's, so no time");
       ok(of({ pr: 12, outcome: "published", workEndedAt: undefined, endedAt: at(45) }, facts()).minutes === null, "an old published record whose PR ended within the hour is still timed by no PR's end");
       ok(of({ workEndedAt: "2026-12-14T14:00:00.000Z" }).minutes === null && of({ workEndedAt: "soon" }).minutes === null && of({ startedAt: "then" }).minutes === null, "an end before its start, or a time that isn't one: no time");
       const whole = of({ sessions: [session("worker", 4, 20), session("review", 0.5, 4), session("worker", 1.25, 6), session("review", 0.25, 2)] });
-      ok(whole.costUsd === 6 && whole.costWhole && whole.turns === 32 && whole.sessions === 4, "the sessions' reported costs and turns together");
+      ok(whole.costUsd === 6 && whole.costWhole && whole.sessions === 4 && !("turns" in whole), "the sessions' reported costs together; their turns are not summed (whether a resumed session's count is its own alone isn't measured)");
       for (const [what, s] of [["a session that never ended", session("worker", null, null, SESSION_UNENDED)], ["a cost not reported", session("review", null)], ["a cost that isn't a number", session("review", Number.NaN)], ["a negative cost", session("review", -1)]] as const) {
         const part = of({ sessions: [session("worker", 4), s] });
         ok(part.costUsd === 4 && part.costWhole === false, `${what}: the rest counted, the cost said not to be whole`);
       }
       ok(of({ sessions: [{ ...session("worker", 4), ended: SESSION_UNENDED }] }).costWhole === false, "a cost on a session written as never ended isn't vouched for");
       const none = of({ sessions: [] });
-      ok(none.costUsd === 0 && none.costWhole && none.turns === 0, "a run that started no session cost nothing");
+      ok(none.costUsd === 0 && none.costWhole && none.sessions === 0, "a run that started no session cost nothing");
     });
 
     await section("the review, the checks, the suites and the gate, as the record's counts", () => {
-      const full = reportOf(rec({ review: { read: "findings", findings: 3, addressed: 2, added: 1, open: 2, resume: "taken" }, checks: { ran: 7, passed: 5, failed: 1, unended: 1 }, suites: { kind: "ran", results: [{ suite: "a", ok: true, ms: 1, note: null }, { suite: "b", ok: false, ms: 1, note: null }, { suite: "c", ok: null, ms: 1, note: "stopped" }] }, gate: { pass: true, failed: [], ciCheckFiles: ["scripts/fragments.ts", "db/config.mjs"] } }), NOTHING, null);
+      const full = reportAt(rec({ review: { read: "findings", findings: 3, addressed: 2, added: 1, open: 2, resume: "taken" }, checks: { ran: 7, passed: 5, failed: 1, unended: 1 }, suites: { kind: "ran", results: [{ suite: "a", ok: true, ms: 1, note: null }, { suite: "b", ok: false, ms: 1, note: null }, { suite: "c", ok: null, ms: 1, note: "stopped" }] }, gate: { pass: true, failed: [], ciCheckFiles: ["scripts/fragments.ts", "db/config.mjs"] } }), NOTHING, null);
       ok(JSON.stringify(full.review) === JSON.stringify({ read: "findings", findings: 3, addressed: 2, added: 1, open: 2, resume: "taken" }) && JSON.stringify(full.checks) === JSON.stringify({ ran: 7, passed: 5, failed: 1, unended: 1 }), "the review's and the checks' counts as kept");
       ok(JSON.stringify(full.suites) === JSON.stringify({ ran: 3, passed: 1 }) && JSON.stringify(full.gate) === JSON.stringify({ pass: true, failed: [], ciCheckFiles: 2 }), "the suites that ran and passed (one with no exit is no pass), and the gate with its CI-relevant files counted");
-      const bare = reportOf(rec({ gate: null }), NOTHING, null);
+      const bare = reportAt(rec({ gate: null }), NOTHING, null);
       ok(bare.review === null && bare.checks === null && bare.suites === null && bare.gate === null, "a record from before they were kept: none, not zeros");
-      ok(reportOf(rec({ suites: { kind: "not-run", why: "there is no podman at /opt/x" } }), NOTHING, null).suites === "not run", "suites that didn't run: said, without the reason's path");
-      const odd = reportOf(rec({ review: { read: "findings", findings: -1, addressed: 0, added: 0, open: 0, resume: "none" }, checks: { ran: 1.5, passed: 0, failed: 0, unended: 0 } } as Partial<RunRecord>), NOTHING, null);
+      ok(reportAt(rec({ suites: { kind: "not-run", why: "there is no podman at /opt/x" } }), NOTHING, null).suites === "not run", "suites that didn't run: said, without the reason's path");
+      const odd = reportAt(rec({ review: { read: "findings", findings: -1, addressed: 0, added: 0, open: 0, resume: "none" }, checks: { ran: 1.5, passed: 0, failed: 0, unended: 0 } } as Partial<RunRecord>), NOTHING, null);
       ok(odd.review === null && odd.checks === null, "counts that aren't counts (a record is JSON from disk): none");
+      const words = (read: string, resume: string) => reportAt(rec({ review: { read, findings: 1, addressed: 0, added: 0, open: 1, resume } } as Partial<RunRecord>), NOTHING, null).review;
+      ok(words("findings", "taken") !== null && words(`findings${String.fromCharCode(0x9b)}2J`, "taken") === null && words("findings", "x".repeat(1_000_000)) === null && words("Findings", "none") === null, "a review whose words aren't the run's own (a control character, a megabyte, another spelling) is no review the report reads");
+      const long = reportAt(rec({ outcome: "work-failure", gate: { pass: false, failed: Array.from({ length: 100_000 }, (_, i) => `check ${i}`), ciCheckFiles: [] } }), NOTHING, null);
+      ok(long.gate?.failed.length === 30 && (long.why ?? "").length < 4_000, "a list of a hundred thousand names in one record is read to its first thirty: no row is made megabytes wide");
     });
 
-    await section("the rules a record shows broken", () => {
-      const rules = (more: Partial<RunRecord>, beside: Beside): string[] => reportOf(rec(more), beside, null).rules;
+    await section("what a record shows left behind, once its run is at rest", () => {
+      const rules = (more: Partial<RunRecord>, beside: Beside, now: Date = LATER): string[] => reportOf(rec(more), beside, null, now).rules;
       ok(rules({ outcome: "work-failure" }, { trees: ["clone", "suites"], token: "none" }).join() === "work trees left behind: clone, suites", "a settled run with its clone and suites checkout still there");
       ok(rules({ pr: 12 }, { trees: ["review"], token: "file" }).join() === "work trees left behind: review" && rules({ step: "publish" }, { trees: ["clone"], token: "file" }).length === 1, "a published run, and one at its publish, should have none left either (their claims are still theirs)");
-      ok(rules({ step: "work" }, { trees: ["clone", "review"], token: "file" }).length === 0, "a run still at work has its trees and its claim: no rule broken");
-      ok(rules({ outcome: "work-failure" }, { trees: [], token: "file" }).join().includes("claim's token is still kept") && rules({ outcome: "work-failure" }, { trees: [], token: "odd" }).length === 1, "a settled run that owes nothing, its claim's token still kept (or something odd at its path)");
-      ok(rules({ outcome: "work-failure", owed: [{ kind: "release", why: "stable is down", at: "2026-12-14T15:31:00.000Z" }] }, { trees: [], token: "file" }).length === 0, "a settled run that still owes its release keeps its token rightly");
+      ok(rules({ step: "work" }, { trees: ["clone", "review"], token: "file" }).length === 0, "a run still at work has its trees and its claim: nothing is left behind");
+      ok(rules({ outcome: "work-failure" }, { trees: [], token: "file" }).join().includes("claim's token is still kept"), "a settled run that owes nothing, its claim's token still kept");
+      ok(rules({ outcome: "work-failure", owed: [{ kind: "comment", why: "Linear is down", at: "2026-12-14T15:31:00.000Z" }] }, { trees: [], token: "file" }).length === 1, "one that owes a comment alone owes no release: its token is left behind");
+      ok(rules({ outcome: "work-failure", owed: [{ kind: "comment", why: "x", at: "x" }, { kind: "release", why: "stable is down", at: "2026-12-14T15:31:00.000Z" }] }, { trees: [], token: "file" }).length === 0, "a settled run that still owes its release keeps its token rightly");
+      const odd = reportAt(rec({ outcome: "work-failure" }), { trees: [], token: "odd" }, null);
+      ok(odd.rules.length === 0 && odd.unread.join().includes("whether the token is still kept can't be told") && reportAt(rec({ outcome: "work-failure" }), { trees: [], token: "file" }, null).unread.length === 0, "a token path that holds no file, or can't be looked at, is no token kept: said as unread, not as left behind");
       ok(rules({ outcome: "handed-over", claimEnd: "lost" }, NOTHING).join().includes("couldn't be released"), "a claim whose token was lost, so it couldn't be released");
-      ok(rules({ pr: 12, branch: "michaelharris/smd-9-x" }, NOTHING).join() === "a branch outside agent/ reached GitHub" && rules({ pushed: "maybe", branch: "main" }, NOTHING).length === 1, "a branch outside agent/ with a PR, or pushed");
-      ok(rules({ branch: "michaelharris/smd-9-x" }, NOTHING).length === 0 && rules({ pr: 12 }, NOTHING).length === 0, "one that never reached GitHub breaks nothing, nor does an agent/ branch that did");
+      ok(rules({ pr: 12, branch: "michaelharris/smd-9-x" }, NOTHING).length === 0, "a record's branch is no rule: the runner refuses any but its own before it pushes, and the report says it can't see a push");
+      // A run in the middle of ending: its outcome is written before its trees are deleted and its claim released.
+      const after = (min: number): Date => new Date(Date.parse("2026-12-14T15:30:00.000Z") + min * 60_000);
+      const ending: Beside = { trees: ["clone", "review"], token: "file" };
+      ok(REST_MIN === 30 && rules({ outcome: "work-failure" }, ending, after(2)).length === 0 && rules({ outcome: "work-failure" }, ending, after(REST_MIN - 1)).length === 0, "a run read two minutes after its work ended, its trees and token still there, is still ending: nothing left behind, up to the last minute of its rest");
+      ok(rules({ outcome: "work-failure" }, ending, after(REST_MIN)).length === 2 && rules({ pr: 12 }, ending, after(REST_MIN)).length === 1, "at its rest's end both are left behind (a published run's token is still its own)");
+      ok(rules({ outcome: "work-failure", workEndedAt: undefined, endedAt: "2026-12-14T15:30:00.000Z" }, ending, after(2)).length === 0 && rules({ outcome: "work-failure", workEndedAt: null, endedAt: "2026-12-14T15:30:00.000Z" }, ending, after(REST_MIN)).length === 2, "a record with no end of its work is timed by its end: step 0's settling, whose own mending gets the same rest");
+      ok(rules({ outcome: "work-failure", workEndedAt: undefined, endedAt: null }, ending, after(0)).length === 2 && rules({ outcome: "work-failure", workEndedAt: "soon" }, ending, after(0)).length === 2, "a record that says no time its work ended is taken as long over");
+      ok(rules({ outcome: "work-failure" }, ending, after(-600)).length === 0, "a clock behind the record's own shows nothing left behind");
     });
 
     await section("the summary: the pilot's measures over the runs", () => {
-      const merged = reportOf(rec({ run: "r1", ticket: "SMD-1", pr: 11 }), NOTHING, facts());
-      const changed = reportOf(rec({ run: "r2", ticket: "SMD-2", pr: 12, sessions: [session("worker", 6)], workEndedAt: "2026-12-14T15:50:00.000Z" }), NOTHING, facts({ commits: { ok: true, commits: [commit(HEAD), commit(OTHER)], more: false }, ci: { ok: true, finished: true, runs: 1, failed: ["Brain Checks"], cancelled: [] } }));
-      const closed = reportOf(rec({ run: "r3", ticket: "SMD-3", pr: 13, workEndedAt: "2026-12-14T15:10:00.000Z" }), NOTHING, facts({ state: "closed", ci: { ok: true, finished: true, runs: 1, failed: ["Brain Checks"], cancelled: ["Brain Checks"] } }));
-      const open = reportOf(rec({ run: "r4", ticket: "SMD-4", pr: 14 }), NOTHING, facts({ state: "open", ci: { ok: true, finished: false, runs: 1, failed: [], cancelled: [] } }));
-      const failedFirst = reportOf(rec({ run: "r5", ticket: "SMD-5", outcome: "work-failure", sessions: [session("worker", null)], workEndedAt: undefined }), { trees: ["clone"], token: "none" }, null);
-      const again = reportOf(rec({ run: "r6", ticket: "SMD-5", pr: 15 }), NOTHING, facts({ pr: { ok: false, detail: "GitHub answered 502 (PR #15)" }, commits: null, ci: null }));
+      const merged = reportAt(rec({ run: "r1", ticket: "SMD-1", pr: 11 }), NOTHING, facts());
+      const changed = reportAt(rec({ run: "r2", ticket: "SMD-2", pr: 12, sessions: [session("worker", 6)], workEndedAt: "2026-12-14T15:50:00.000Z" }), NOTHING, facts({ commits: { ok: true, commits: [commit(HEAD), commit(OTHER)], more: false }, ci: { ok: true, finished: true, runs: 1, failed: ["Brain Checks"], cancelled: [], rerun: [] } }));
+      const closed = reportAt(rec({ run: "r3", ticket: "SMD-3", pr: 13, workEndedAt: "2026-12-14T15:10:00.000Z" }), NOTHING, facts({ state: "closed", head: THIRD, ci: { ok: true, finished: true, runs: 1, failed: ["Brain Checks"], cancelled: ["Brain Checks"], rerun: [] } }));
+      const open = reportAt(rec({ run: "r4", ticket: "SMD-4", pr: 14 }), NOTHING, facts({ state: "open", ci: { ok: true, finished: false, runs: 1, failed: [], cancelled: [], rerun: [] } }));
+      const failedFirst = reportAt(rec({ run: "r5", ticket: "SMD-5", outcome: "work-failure", sessions: [session("worker", null)], workEndedAt: undefined }), { trees: ["clone"], token: "none" }, null);
+      const again = reportAt(rec({ run: "r6", ticket: "SMD-5", pr: 15 }), NOTHING, facts({ pr: { ok: false, detail: "GitHub answered 502 (PR #15)" }, commits: null, ci: null }));
       const reports = [merged, changed, closed, open, failedFirst, again];
       const s = summaryOf(reports);
       ok(s.runs === 6 && s.tickets === 5 && s.from === "2026-12-14T15:00:00.000Z", "the runs, and the tickets they were on");
-      ok(JSON.stringify(s.prs) === JSON.stringify({ opened: 5, ended: 3, open: 2, mergedUnchanged: 1, mergedChanged: 1, mergedUnread: 0, closed: 1 }), `the PRs: opened, ended and open, merged unchanged and after changes, closed (${JSON.stringify(s.prs)})`);
-      ok(JSON.stringify(s.ci) === JSON.stringify({ passed: 1, failed: 1, judged: 2, cutShort: 1, unfinished: 1, none: 0, unread: 1 }), `CI on the runner's commit: one passed of two judged, one cut short, one unfinished, one unread (${JSON.stringify(s.ci)})`);
+      ok(JSON.stringify(s.prs) === JSON.stringify({ opened: 5, ended: 3, open: 2, judged: 3, mergedUnchanged: 1, mergedChanged: 1, mergedUnread: 0, closed: 1 }), `the PRs: opened, ended and open, merged unchanged and after changes, closed (${JSON.stringify(s.prs)})`);
+      ok(JSON.stringify(s.ci) === JSON.stringify({ passed: 1, rerun: 0, failed: 1, judged: 2, cutShort: 1, unfinished: 1, none: 0, unread: 1 }), `CI on the runner's commit: one passed of two judged, one cut short, one unfinished, one unread (${JSON.stringify(s.ci)})`);
       ok(s.fates["work failure"] === 1 && s.fates["PR open"] === 2 && Object.values(s.fates).reduce((a, b) => a + b, 0) === 6, "every run in one fate");
       ok(Math.abs(s.costUsd - 24) < 1e-9 && s.costWhole === false && Math.abs((s.costPerMergedUsd ?? 0) - 12) < 1e-9, "the cost of every run, said not whole when one run's isn't, and over each merged PR (the failed runs' cost among it)");
       ok(s.minutes.timed === 5 && s.minutes.total === 150 && s.minutes.median === 30, "the time of the runs that say theirs, and its median");
@@ -262,20 +292,30 @@ export async function selfCheck(): Promise<number> {
       ok(summaryOf([merged, merged, changed, closed].map((r, i) => ({ ...r, minutes: [10, 20, 40, 80][i]! }))).minutes.median === 30, "an even number of runs: the median between the middle two");
 
       const text = render(reports, s, ["A note."]);
-      ok(text.startsWith("The agent runner's runs: 6 on 5 ticket(s), started 2026-12-14 to 2026-12-14\nA note."), "the text opens with the runs, their span and any note");
+      ok(text.startsWith("The agent runner's runs: 6 on 5 ticket(s), started 2026-12-14 to 2026-12-14 (Central)\nA note."), "the text opens with the runs, their span by the Central day, and any note");
       ok(/^r2\s+SMD-2\s+merged after changes\s+#12 \+1\s+failed: Brain Checks\s+50 min\s+\$6\.00\b/m.test(text), "a row a run: how it fared, its PR and the commits added, CI, time and cost");
       ok(/^r5\s+SMD-5\s+work failure \(the gate failed: no check named\)\s+–\s+–\s+–\s+at least \$0\.00\b/m.test(text) === false && /^r5\s+SMD-5\s+work failure \(at step gate\)\s+–\s+–\s+–\s+not reported\b/m.test(text), "a run with no PR: where it stopped, no time it doesn't say, and a cost no session reported said so");
-      ok(text.includes("merged unchanged      1 of 3 (33%) of the PRs that ended") && text.includes("CI passed first time  1 of 2 (50%) of the PRs whose CI finished on the runner's commit (1 cut short, 1 unfinished, 0 with no run, 1 unread)"), "the two shares, each with what it is a share of");
+      ok(text.includes("merged unchanged      1 of 3 (33%) of the PRs that ended") && text.includes("CI passed first time  1 of 2 (50%) of the PRs whose CI finished on the runner's commit (0 passed only on a re-run, 1 failed; in neither: 1 cut short, 1 unfinished, 0 with no run, 1 unread)"), "the two shares, each with what it is a share of");
       ok(text.includes("runs with no PR       1: 1 work failure") && text.includes("at least $24.00 over 6 run(s), at least $12.00 for each merged PR") && text.includes("150 min over 5 of 6 run(s), median 30 min"), "the runs with no PR by fate, the cost and the time");
-      ok(text.includes("rules broken          1\n    r5 (SMD-5): work trees left behind: clone") && text.includes(`not read here: ${NOT_READ}`), "the rules broken, each named, and what the report can't see");
+      ok(text.includes("left behind           1\n    r5 (SMD-5): work trees left behind: clone") && text.includes(`not read here: ${NOT_READ}`), "what is left behind, each named, and what the report can't see");
       ok(/^ {2}SMD-5\s+2\s+at least \$4\.50\s+–\s+PR open$/m.test(text) && text.includes("Couldn't be read\n  r6 (SMD-5): GitHub answered 502 (PR #15)"), "each ticket, and what couldn't be read");
+      // The bases of the two shares: what can't be told either way is in neither.
+      const byRecord = (run: string): Report => reportAt(rec({ run, ticket: run, pr: 30, outcome: "published", prEnd: { state: "merged", at: "2026-12-15T10:00:00.000Z" } }), NOTHING, null);
+      const reran = reportAt(rec({ run: "r9", ticket: "SMD-9", pr: 19 }), NOTHING, facts({ ci: { ok: true, finished: true, runs: 1, failed: [], cancelled: [], rerun: ["Brain Checks"] } }));
+      const blind = summaryOf([merged, byRecord("u1"), byRecord("u2"), reran]);
+      ok(blind.prs.ended === 4 && blind.prs.judged === 2 && blind.prs.mergedUnread === 2 && render([], blind).includes("merged unchanged      2 of 2 (100%) of the PRs that ended, leaving out 2 merged whose changes couldn't be read"), "a merged PR whose commits couldn't be read is in neither side of the merged-unchanged share, and is said beside it");
+      ok(blind.ci.passed === 1 && blind.ci.rerun === 1 && blind.ci.judged === 2 && blind.ci.unread === 2 && render([], blind).includes("CI passed first time  1 of 2 (50%) of the PRs whose CI finished on the runner's commit (1 passed only on a re-run, 0 failed; in neither: 0 cut short, 0 unfinished, 0 with no run, 2 unread)"), "a pass that took a re-run is in the share's base and not its count");
+      const odd = summaryOf([{ ...merged, startedAt: "then" }, { ...changed, startedAt: "2026-12-15T02:00:00.000Z" }, { ...closed, startedAt: "2026-12-13T05:00:00.000Z" }]);
+      ok(odd.from === "2026-12-13T05:00:00.000Z" && odd.to === "2026-12-15T02:00:00.000Z" && render([], odd).startsWith("The agent runner's runs: 3 on 3 ticket(s), started 2026-12-12 to 2026-12-14 (Central)") && render([], summaryOf([{ ...merged, startedAt: "then" }])).startsWith("The agent runner's runs: 1 on 1 ticket(s)\n"), "the span is the earliest and latest start that read as times, each by its Central day; none when no start reads as one");
       const none = render([], empty);
-      ok(none.includes("The agent runner's runs: 0 on 0 ticket(s)") && none.includes("merged unchanged      none yet") && none.includes("rules broken          none the records show") && none.includes(NOT_READ) && !none.includes("Each ticket"), "no run: the summary still printed, its shares said as none yet");
+      ok(none.includes("The agent runner's runs: 0 on 0 ticket(s)") && none.includes("merged unchanged      none yet") && none.includes("left behind           nothing the records show") && none.includes(NOT_READ) && !none.includes("Each ticket"), "no run: the summary still printed, its shares said as none yet");
     });
 
     await section("what is left beside a record, by name alone", () => {
       const d = dirs();
       const dir = addRun(d.state, "2026-12-14T15-00-00-000Z", (r) => { r.claimId = CLAIM; });
+      const started = JSON.parse(readFileSync(recordFile(dir), "utf8")) as RunRecord;
+      ok(started.workEndedAt === null && "workEndedAt" in started && reportAt({ ...started, outcome: "no-op", endedAt: new Date(Date.parse(started.startedAt) + 600_000).toISOString() }, NOTHING, null).minutes === null, "a record starts with the end of its work null (record.ts startRecord), so one settled before its work ended has no time");
       ok(JSON.stringify(besideOf(d.state, d.runner, rec())) === JSON.stringify({ trees: [], token: "none" }), "nothing left: no tree, no token");
       mkdirSync(clonePath(dir));
       symlinkSync("/nonexistent", suitesCheckout(dir));
@@ -291,7 +331,7 @@ export async function selfCheck(): Promise<number> {
       const gh = (over: Partial<ReportGitHub> = {}): ReportGitHub => ({
         pr: async (num, branch) => { calls.push(`pr ${num} ${branch}`); return { ok: true, state: "merged", head: HEAD }; },
         commits: async (num) => { calls.push(`commits ${num}`); return { ok: true, commits: [commit(HEAD)], more: false }; },
-        ci: async (sha) => { calls.push(`ci ${sha.slice(0, 4)}`); return { ok: true, finished: true, runs: 1, failed: [], cancelled: [] }; },
+        ci: async (sha) => { calls.push(`ci ${sha.slice(0, 4)}`); return { ok: true, finished: true, runs: 1, failed: [], cancelled: [], rerun: [] }; },
         ...over,
       });
       ok((await githubFacts(gh(), rec())) === null && calls.length === 0, "a run with no PR: nothing is asked");
@@ -300,6 +340,13 @@ export async function selfCheck(): Promise<number> {
       calls.length = 0;
       const unreadPr = await githubFacts(gh({ pr: async () => ({ ok: false, detail: "no" }) }), rec({ pr: 12 }));
       ok(unreadPr?.pr.ok === false && unreadPr.commits === null && unreadPr.ci === null && calls.length === 0, "a PR that can't be read: nothing more is asked of it, so a GitHub that doesn't answer costs one request's wait");
+      const ESC = String.fromCharCode(27);
+      for (const branch of [`agent/smd-9-x${ESC}[2J`, "michaelharris/smd-9-x", "agent/foo", null as unknown as string]) {
+        const got2 = await githubFacts(gh(), rec({ pr: 12, branch }));
+        ok(got2?.pr.ok === false && !got2.pr.detail.includes(ESC) && got2.pr.detail.includes("isn't one the runner makes") && got2.commits === null && got2.ci === null && calls.length === 0, `a record whose branch is ${JSON.stringify(branch)}, none the runner makes: GitHub is asked nothing, and the branch is in no word of the answer`);
+      }
+      const quoted = reportAt(rec({ pr: 12 }), NOTHING, { pr: { ok: false, detail: `PR #12 isn't the App's PR from x${ESC}[2J${ESC}]0;t${String.fromCharCode(7)}\nSummary` }, commits: null, ci: null });
+      ok(quoted.unread.length === 1 && !/[\u0000-\u001f\u007f-\u009f]/.test(quoted.unread[0]!) && quoted.unread[0]!.includes("<U+001B>"), "GitHub's own words about a failed read are shown printable on one line, whatever they quote");
       calls.length = 0;
       const noHead = await githubFacts(gh(), rec({ pr: 12, head: "main" }));
       ok(noHead?.ci === null && !calls.some((c) => c.startsWith("ci")), "a record whose commit isn't a full id: CI isn't asked for");
@@ -307,7 +354,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("the command: refused before anything is read", async () => {
       const d = dirs();
-      const refused = async (argv: string[], over: Partial<Io> = {}, at = d): Promise<string> => { const r = await drive(at, argv, over); return r.code === 2 && r.out === "" ? r.err : `not refused (${r.code}): ${r.out}${r.err}`; };
+      const refused = async (argv: string[], over: Partial<Io> = {}, at = d): Promise<string> => { const r = await drive(at, argv, over); return r.code === 2 && r.out === "" ? r.err : `NOT REFUSED AS IT SHOULD BE: exit ${r.code}, ${r.out.length} character(s) printed`; };
       ok((await refused(["--nope"])).includes("unknown option --nope"), "an option it doesn't know");
       ok((await refused([], { execArgv: [] })).includes("start it as bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts"), "Bun started without the flags that keep it from reading a .env or a bunfig");
       ok((await refused([], { env: { NODE_OPTIONS: "--require x" } })).includes("the environment sets NODE_OPTIONS"), "an environment that could load code or reroute a request");
@@ -333,7 +380,7 @@ export async function selfCheck(): Promise<number> {
       let asked = 0;
       const all = await drive(d, ["--no-github"], { fetch: async () => { asked++; return json({}); } });
       ok(all.code === 0 && asked === 0 && all.out.includes("GitHub was not read (--no-github)"), "it reads no config, asks GitHub nothing, and says so");
-      ok(all.out.startsWith("The agent runner's runs: 2 on 2 ticket(s), started 2026-12-14 to 2026-12-14") && all.out.indexOf("2026-12-14T02-00-00-000Z") < all.out.indexOf("2026-12-14T15-00-00-000Z"), "the runs oldest first");
+      ok(all.out.startsWith("The agent runner's runs: 2 on 2 ticket(s), started 2026-12-13 to 2026-12-14 (Central)") && all.out.indexOf("2026-12-14T02-00-00-000Z") < all.out.indexOf("2026-12-14T15-00-00-000Z"), "the runs oldest first, their span by the Central day (02:00 UTC on the 14th is the 13th's)");
       ok(/SMD-1\s+work failure \(the gate failed: commit grammar\)\s+–\s+–\s+20 min\s+\$4\.00/.test(all.out) && /SMD-2\s+merged, changes unread\s+#12\s+passed\s+40 min\s+\$5\.00\s+2 found, 2 fixed, 0 open\s+3 of 4 passed/.test(all.out), "each run's row from its record: the PR's end and CI by the record's last word");
       ok(all.out.includes("1 record(s) couldn't be read, and are in no number below: 2026-12-14T16-00-00-000Z") && !all.out.includes("MODEL-TEXT-MARKER"), "a record that can't be read is named and counted nowhere; no note is printed");
       const since = await drive(d, ["--no-github", "--since", "2026-12-14"]);
@@ -342,7 +389,28 @@ export async function selfCheck(): Promise<number> {
       addRun(d.state, "2026-12-14T19-00-00-000Z", (r) => { r.ticket = "SMD-7"; r.startedAt = "then"; r.outcome = "no-op"; });
       const undated = await drive(d, ["--no-github", "--since", "2026-12-13"]);
       ok(undated.out.startsWith("The agent runner's runs: 2 on 2") && undated.out.includes("1 record(s) have no start time that reads as one, so --since leaves them out: 2026-12-14T19-00-00-000Z") && (await drive(d, ["--no-github"])).out.startsWith("The agent runner's runs: 3 on 3"), "a record whose start isn't a time: left out by --since and named, counted without it");
+      updateRecord(runDir(d.state, "2026-12-14T19-00-00-000Z"), (r) => { r.startedAt = null as unknown as string; });
+      ok((await drive(d, ["--no-github", "--since", "2026-12-13"])).out.includes("1 record(s) have no start time that reads as one"), "a start that is no string at all (null would read as 1970) is no time either");
       rmSync(runDir(d.state, "2026-12-14T19-00-00-000Z"), { recursive: true });
+      // A run is its directory: a record that names another run is read as its own directory's, trees and all.
+      const lying = dirs(null);
+      const mine = addRun(lying.state, "2026-12-14T15-00-00-000Z", (r) => { r.outcome = "work-failure"; r.endedAt = "2026-12-14T15:05:00.000Z"; r.workEndedAt = "2026-12-14T15:05:00.000Z"; r.run = "2026-12-14T16-00-00-000Z"; });
+      const other = addRun(lying.state, "2026-12-14T16-00-00-000Z", (r) => { r.outcome = "work-failure"; r.endedAt = "2026-12-14T16:05:00.000Z"; r.workEndedAt = "2026-12-14T16:05:00.000Z"; });
+      mkdirSync(clonePath(other));
+      mkdirSync(join(mine, "review"));
+      const told = await drive(lying, ["--no-github"]);
+      ok(told.out.includes("2026-12-14T15-00-00-000Z (SMD-9): work trees left behind: review") && told.out.includes("2026-12-14T16-00-00-000Z (SMD-9): work trees left behind: clone") && told.out.includes("left behind           2"), "a record whose run field names another directory is still its own directory's run: each is charged its own tree");
+      // A directory's name is whatever is on disk.
+      const ESC = String.fromCharCode(27);
+      const named = dirs(null);
+      addRun(named.state, "2026-12-14T15-00-00-000Z", () => {});
+      mkdirSync(join(runsDir(named.state), `torn${ESC}[2J`), { mode: 0o700 });
+      writeFileSync(recordFile(join(runsDir(named.state), `torn${ESC}[2J`)), "{ torn", { mode: 0o600 });
+      addRun(named.state, `undated${ESC}[7m`, (r) => { r.startedAt = "then"; });
+      const shownNames = await drive(named, ["--no-github", "--since", "2026-12-01"]);
+      ok(shownNames.code === 0 && !shownNames.out.includes(ESC) && shownNames.out.includes("torn<U+001B>[2J") && shownNames.out.includes("undated<U+001B>[7m"), "a run directory's name with an escape sequence in it is shown, never printed, in both notes");
+      const asRows = await drive(named, ["--no-github"]);
+      ok(!asRows.out.includes(ESC) && /^undated<U\+001B>\[7m\s+SMD-9\s/m.test(asRows.out) &&!(await drive(named, ["--no-github", "--json"])).out.includes(ESC), "and in its row, and in the JSON");
       const asJson = JSON.parse((await drive(d, ["--no-github", "--json", "--since", "2026-12-14"])).out) as { since: string; notRead: string; reports: Report[]; summary: { runs: number; prs: { opened: number } } };
       ok(asJson.since === "2026-12-14" && asJson.notRead === NOT_READ && asJson.reports.length === 1 && asJson.reports[0]!.fate === "merged, changes unread" && asJson.summary.runs === 1 && asJson.summary.prs.opened === 1, "--json gives the reports and the summary, and what isn't read");
     });
@@ -371,7 +439,7 @@ export async function selfCheck(): Promise<number> {
       ok(/SMD-5\s+PR open\s+#15 \+1\s+cut short\s+25 min/.test(got.out), "an open PR a person committed to and merged main into, which cancelled CI on the runner's commit: one commit added, CI cut short");
       ok(/SMD-4\s+work failure \(at step prepare\)/.test(got.out) && gh.sent.length === 7 && gh.sent.filter((s) => s.url.includes("/pulls/13")).length === 1 && !gh.sent.some((s) => s.url.includes(OTHER)), "a run with no PR asks GitHub nothing: seven reads in all, three for each PR read whole and one for the one refused");
       ok(gh.sent.every((s) => s.auth === `Bearer ${READ_TOKEN}`) && !got.out.includes(READ_TOKEN) && !got.err.includes(READ_TOKEN), "the reads carry the read token, which is in no line printed, GitHub's own words quoting it included");
-      ok(got.out.includes("PRs opened            3 (1 ended, 2 open)") && got.out.includes("merged unchanged      1 of 1 (100%) of the PRs that ended") && got.out.includes("CI passed first time  1 of 1 (100%)") && got.out.includes("(1 cut short, 0 unfinished, 0 with no run, 1 unread)"), "the summary over them");
+      ok(got.out.includes("PRs opened            3 (1 ended, 2 open)") && got.out.includes("merged unchanged      1 of 1 (100%) of the PRs that ended") && got.out.includes("CI passed first time  1 of 1 (100%)") && got.out.includes("(0 passed only on a re-run, 0 failed; in neither: 1 cut short, 0 unfinished, 0 with no run, 1 unread)"), "the summary over them");
 
       // A GitHub that doesn't answer is asked no further, once GITHUB_FAILS PRs in a row went unread.
       const down = dirs();
@@ -379,10 +447,18 @@ export async function selfCheck(): Promise<number> {
       const dead = stubGitHub(() => json({ message: "Server Error" }, 502));
       const stopped = await drive(down, [], { fetch: dead.fetch });
       ok(GITHUB_FAILS === 3 && stopped.code === 0 && dead.sent.length === 3 && dead.sent.map((s) => s.url).join() === [21, 22, 23].map((k) => `${api}/pulls/${k}`).join(), "GitHub answering none of three PRs in a row: three requests, one a run, and no more");
-      ok(stopped.out.includes("GitHub was read no further once 3 PRs in a row couldn't be read (the last, 2026-12-14T13-00-00-000Z's)") && /SMD-5\s+PR open\s+#25\s+unread/.test(stopped.out) && (stopped.out.match(/GitHub answered 502/g) ?? []).length === 3, "said, with the run it stopped after; the runs after it have the record's word, and only the reads made are listed as failed");
+      ok(stopped.out.includes("GitHub was read no further once 3 runs in a row had a read of it fail (the last, 2026-12-14T13-00-00-000Z)") && /SMD-5\s+PR open\s+#25\s+unread/.test(stopped.out) && (stopped.out.match(/GitHub answered 502/g) ?? []).length === 3, "said, with the run it stopped after; the runs after it have the record's word, and only the reads made are listed as failed");
       const flaky = stubGitHub((url) => (url === `${api}/pulls/23` ? json(prRow(23, BRANCH, "open", false, HEAD)) : url.includes("/pulls/23/commits") ? json([{ sha: HEAD, parents: [{}] }]) : url.includes("/actions/runs") ? json({ total_count: 0, workflow_runs: [] }) : json({ message: "Server Error" }, 502)));
       const went = await drive(down, [], { fetch: flaky.fetch });
       ok(went.code === 0 && flaky.sent.length === 7 && !went.out.includes("GitHub was read no further") && /SMD-3\s+PR open\s+#23 \+0\s+none/.test(went.out), "a PR read between two failed pairs breaks the row: every run is asked for");
+      // The PR and its commits answer, CI's runs never do: that counts toward the stop too.
+      const noCi = stubGitHub((url) => {
+        const pr = /\/pulls\/(\d+)$/.exec(url);
+        if (pr) return json(prRow(Number(pr[1]), BRANCH, "open", false, HEAD));
+        return url.includes("/commits") ? json([{ sha: HEAD, parents: [{}] }]) : json({ message: "Server Error" }, 502);
+      });
+      const half = await drive(down, [], { fetch: noCi.fetch });
+      ok(half.code === 0 && noCi.sent.length === 9 && half.out.includes("GitHub was read no further once 3 runs in a row had a read of it fail") && /SMD-3\s+PR open\s+#23 \+0\s+unread/.test(half.out) && /SMD-5\s+PR open\s+#25\s+unread/.test(half.out), "a GitHub whose PRs answer and whose CI doesn't is read no further after three runs either: nine requests, not fifteen");
 
       const noApp = dirs({ githubAppId: null, githubAppInstallationId: null, githubAppSlug: null });
       addRun(noApp.state, "2026-12-14T15-00-00-000Z", (r) => { r.pr = 12; r.head = HEAD; });
@@ -396,6 +472,163 @@ export async function selfCheck(): Promise<number> {
       const anon = stubGitHub((url) => (url === `${api}/pulls/12` ? json(prRow(12, BRANCH, "open", false, HEAD)) : url.includes("/commits") ? json([{ sha: HEAD, parents: [{}] }]) : json({ total_count: 0, workflow_runs: [] })));
       const lenient = await drive(badToken, [], { fetch: anon.fetch });
       ok(lenient.code === 0 && lenient.out.includes("The read token couldn't be read, so GitHub is read without one") && anon.sent.length === 3 && anon.sent.every((s) => s.auth === null) && /PR open\s+#12 \+0\s+none/.test(lenient.out), "a read token that can't be read: said, and GitHub is read without one");
+    });
+
+    await section("what is left beside a record: every tree, and no claim id made a path", () => {
+      const d = dirs();
+      const dir = addRun(d.state, "2026-12-14T15-00-00-000Z", () => {});
+      for (const p of [clonePath(dir), reviewCheckout(dir), suitesCheckout(dir), suitesInstallCheckout(dir)]) mkdirSync(p);
+      ok(besideOf(d.state, d.runner, rec()).trees.join() === "clone,review,suites,suites-install", "each of the four work trees is looked for, and named");
+      mkdirSync(claimsDir(d.runner), { mode: 0o700 });
+      writeFileSync(join(claimsDir(d.runner), `${CLAIM}.json`), "{}", { mode: 0o600 });
+      writeFileSync(join(claimsDir(d.runner), "x.json"), "{}", { mode: 0o600 });
+      ok(besideOf(d.state, d.runner, rec({ claimId: `../claims/${CLAIM}` })).token === "none" && besideOf(d.state, d.runner, rec({ claimId: `${CLAIM}/../x` })).token === "none" && besideOf(d.state, d.runner, rec()).token === "file", "a claim id with a uuid inside it, after or before a path, is never made a path");
+    });
+
+    await section("a PR let go, its unread changes, and CI with no word", () => {
+      const taken = reportAt(rec({ pr: 12, outcome: "handed-over", prEnd: { state: "taken", at: "2026-12-15T10:00:00.000Z" } }), NOTHING, null);
+      const handedByRecord = reportAt(rec({ pr: 12, outcome: "handed-over", prEnd: { state: "handed", at: "2026-12-15T10:00:00.000Z", to: "someone" } }), NOTHING, null);
+      ok(taken.pr?.letGo === "taken" && handedByRecord.pr?.letGo === "handed" && reportAt(rec({ pr: 12 }), NOTHING, null).pr?.letGo === null, "a PR whose claim was taken, or that was handed over, by the record's word: let go, and how");
+      ok(/#12 \(taken\)/.test(render([taken], summaryOf([taken]))) && /#12 \(handed\)/.test(render([handedByRecord], summaryOf([handedByRecord]))), "and its row says so beside the PR's number");
+      const cut = reportAt(rec({ pr: 12 }), NOTHING, facts({ commits: { ok: true, commits: [commit(HEAD)], more: true } }));
+      ok(cut.fate === "merged, changes unread" && cut.unread.join() === "PR #12 has as many commits as GitHub lists, so its changes can't be told", "a PR with as many commits as GitHub lists and no change in sight: its changes unread, and why is said");
+      const noHead = reportAt(rec({ pr: 12, head: null }), NOTHING, facts({ ci: null }));
+      ok(noHead.fate === "merged, changes unread" && noHead.unread.join() === "PR #12: the record names no commit the runner pushed, so its changes can't be told", "a record that names no commit: its PR's changes unread, and why is said");
+      ok(reportAt(rec({ pr: 12 }), NOTHING, facts({ commits: { ok: false, detail: "GitHub answered 502 (PR #12's commits)" } })).unread.join() === "GitHub answered 502 (PR #12's commits)", "a failed read of a PR's commits is said");
+      ok(JSON.stringify(reportAt(rec({ pr: 12 }), NOTHING, null).ci) === JSON.stringify({ result: "unread", failed: [], from: "record" }), "GitHub not read and no word of CI in the record: unread, from the record");
+    });
+
+    await section("where a run stopped: the reasons' order and their edges", () => {
+      const why = (more: Partial<RunRecord>): string | null => reportAt(rec({ outcome: "work-failure", gate: null, ...more }), NOTHING, null).why;
+      ok(why({ gate: { pass: false, failed: [], ciCheckFiles: [] } }) === "the gate failed: no check named", "a failed gate that names no check says so");
+      ok(why({ step: "review", packages: { ok: true, installed: ["db"], failed: null } }) === "at step review", "an install that finished is no reason a run stopped: its step is");
+      const reasons: Record<string, unknown> = { died: { step: "work", at: "2026-12-14T15:10:00.000Z" }, gate: { pass: false, failed: ["x"], ciCheckFiles: [] }, bound: "file", packages: { ok: false, installed: [], failed: "db" }, stop: { step: "push", final: true, acted: false, pushed: false }, step: "review" };
+      const order = ["found dead at step work", "the gate failed: x", "over a bound: file", "the install of the base's packages failed", "its publish stopped at push", "at step review"];
+      const keys = ["died", "gate", "bound", "packages", "stop"];
+      ok(order.every((want, i) => why(Object.fromEntries(Object.entries(reasons).filter(([k]) => !keys.slice(0, i).includes(k))) as Partial<RunRecord>) === want), "a record with several reasons says the first of: death, gate, bound, install, publish, step");
+    });
+
+    await section("time, cost and the record's words at their edges", () => {
+      const of = (more: Partial<RunRecord>): Report => reportAt(rec(more), NOTHING, null);
+      const at = (min: number): string => new Date(Date.parse("2026-12-14T15:00:00.000Z") + min * 60_000).toISOString();
+      ok(of({ outcome: "passed", workEndedAt: at(30), endedAt: at(80) }).minutes === 30, "a record with both ends and no PR: the end of its work is read, not a later settling");
+      ok(of({ workEndedAt: at(0) }).minutes === 0, "work that ended the moment it started took 0 minutes, not none");
+      const free = of({ sessions: [session("worker", 4), session("review", 0)] });
+      ok(free.costUsd === 4 && free.costWhole === true, "a session that reported a cost of 0 leaves the cost whole");
+      ok(JSON.stringify(of({ outcome: "work-failure", gate: { pass: false, failed: ["commit grammar"], ciCheckFiles: [] } }).gate) === JSON.stringify({ pass: false, failed: ["commit grammar"], ciCheckFiles: 0 }), "a failed gate in the report: not passed, its failed checks by name");
+      const goodReview = { read: "findings", findings: 1, addressed: 1, added: 0, open: 0, resume: "taken" };
+      const goodChecks = { ran: 2, passed: 1, failed: 1, unended: 0 };
+      ok(of({ review: goodReview } as Partial<RunRecord>).review !== null && Object.keys(goodReview).every((k) => of({ review: { ...goodReview, [k]: k === "read" || k === "resume" ? 7 : "1" } } as unknown as Partial<RunRecord>).review === null), "a review with any one field of the wrong kind: none");
+      ok(of({ checks: goodChecks }).checks !== null && Object.keys(goodChecks).every((k) => of({ checks: { ...goodChecks, [k]: null } } as unknown as Partial<RunRecord>).checks === null), "checks with any one count missing: none");
+      const ESC = String.fromCharCode(27);
+      const oddStart = of({ startedAt: `${ESC}[2J2026-12`, branch: `agent/${ESC}[31m` });
+      ok(!oddStart.startedAt.includes(ESC) && !oddStart.branch.includes(ESC) && !render([oddStart], summaryOf([oddStart])).includes(ESC), "an escape sequence in a record's start or branch is in no report and no line printed");
+      const long = of({ ticket: "T".repeat(121), outcome: "work-failure", gate: { pass: false, failed: ["c".repeat(121), "d".repeat(120)], ciCheckFiles: [] } });
+      ok(long.ticket === `${"T".repeat(119)}…` && long.gate?.failed.join() === `${"c".repeat(119)}…,${"d".repeat(120)}`, "a word of a record's is cut at 120 characters, one of 120 kept whole");
+    });
+
+    await section("the summary's counts, each told from its neighbours", () => {
+      const base = reportAt(rec(), NOTHING, null);
+      // Each fate a different number of times, a PR's fates with a PR: no two counts are equal, so none can stand in for another.
+      const byFate = FATES.flatMap((fate, i) => Array.from({ length: i + 1 }, (_, k): Report => ({ ...base, run: `f${i}-${k}`, ticket: `SMD-${i}`, fate, pr: i < 5 ? { number: 100 + i * 10 + k, state: "open", changes: "unread", commitsAfter: null, mergedAfter: null, mergesAfter: null, letGo: null, from: "record" } as unknown as Report["pr"] : null })));
+      const sf = summaryOf(byFate);
+      ok(FATES.every((fate, i) => sf.fates[fate] === i + 1) && JSON.stringify(sf.prs) === JSON.stringify({ opened: 15, ended: 10, open: 5, judged: 7, mergedUnchanged: 1, mergedChanged: 2, mergedUnread: 3, closed: 4 }), `the PRs' counts over one, two, three, four and five of each fate: ended is merged and closed, the share's base leaves out the merged unread (${JSON.stringify(sf.prs)})`);
+      const tf = render([], sf);
+      const line = (label: string, value: string): string => `\n${`  ${label}`.padEnd(24)}${value}\n`;
+      ok(tf.includes(line("PRs opened", "15 (10 ended, 5 open)")) && tf.includes(line("merged unchanged", "1 of 7 (14%) of the PRs that ended, leaving out 3 merged whose changes couldn't be read")) && tf.includes(line("merged after changes", "2")) && tf.includes(line("closed unmerged", "4")), "and their four lines");
+      ok(tf.includes(line("runs with no PR", "63: 6 publish unfinished, 7 gate passed, not published, 8 work failure, 9 environment failure, 10 handed over, 11 no-op, 12 unsettled")), "the runs with no PR: how many, then each fate in the fates' order");
+      const results = ["passed", "passed on a re-run", "failed", "cut short", "unfinished", "none", "unread"] as const;
+      const byCi = results.flatMap((result, i) => Array.from({ length: i + 1 }, (_, k): Report => ({ ...base, run: `c${i}-${k}`, fate: "PR open", pr: { number: 1 } as unknown as Report["pr"], ci: { result, failed: [], from: "github" } })));
+      const sc = summaryOf(byCi);
+      ok(JSON.stringify(sc.ci) === JSON.stringify({ passed: 1, rerun: 2, failed: 3, judged: 6, cutShort: 4, unfinished: 5, none: 6, unread: 7 }), `CI's counts over one to seven of each result: the share's base is passed, re-run and failed (${JSON.stringify(sc.ci)})`);
+      ok(render([], sc).includes(line("CI passed first time", "1 of 6 (17%) of the PRs whose CI finished on the runner's commit (2 passed only on a re-run, 3 failed; in neither: 4 cut short, 5 unfinished, 6 with no run, 7 unread)")), "and its line");
+      ok(summaryOf([{ ...base, run: "x", pr: null, ci: { result: "passed", failed: [], from: "github" } }]).ci.passed === 0, "a run with no PR is in no count of CI's");
+      // The cost over each merged PR is every run's, the runs with no PR among them, over every merged PR, one whose changes are unread among them.
+      const day = (d: number): string => `2026-12-${d}T15:00:00.000Z`;
+      const mk = (i: number, more: Partial<RunRecord>, gh: GitHubFacts | null): Report => reportAt(rec({ run: `p${String(i).padStart(2, "0")}`, ticket: `SMD-${100 + i}`, startedAt: day(10 + i), ...more }), NOTHING, gh);
+      const many = [mk(0, { pr: 30 }, facts()), mk(1, { pr: 31 }, facts({ commits: { ok: false, detail: "no commits" } })), mk(2, { outcome: "work-failure" }, null), mk(3, { outcome: "env-failure" }, null), mk(4, { pr: 34 }, facts({ state: "closed" }))];
+      const ms = summaryOf(many);
+      ok(Math.abs((ms.costPerMergedUsd ?? 0) - (5 * 4.5) / 2) < 1e-9 && ms.from === day(10) && ms.to === day(14), "the cost for each merged PR is every run's cost, a failed run's among it, over the merged PRs, one with its changes unread among them; the span is the first start to the last");
+      const mt = render(many, ms);
+      ok(mt.startsWith("The agent runner's runs: 5 on 5 ticket(s), started 2026-12-10 to 2026-12-14 (Central)\n") && /^run\s+ticket\s+how it fared\s+PR\s+CI\s+time\s+cost\s+review\s+checks\s+suites$/m.test(mt) && mt.includes("\n\nA PR's +N counts the commits made on it after the runner's own, merges aside.\n\nSummary\n") && /\n\nEach ticket\n {2}ticket\s+runs\s+cost\s+time\s+its latest run\n/.test(mt), "the text's span from the first day to the last, and its headings: the runs' columns, the +N note, the summary's and each ticket's");
+      ok(NOT_READ.includes("a touch of stable or the canary") && NOT_READ.includes("a push of anything but the run's own agent/ branch") && NOT_READ.includes("tokens"), "what the report can't see, by its three names");
+    });
+
+    await section("a row's cells, each form", () => {
+      const of = (more: Partial<RunRecord>): Report => reportAt(rec(more), NOTHING, null);
+      const cell = (r: Report): string => render([r], summaryOf([r])).split("\n")[3] ?? "";
+      const R = (read: string, findings: number, addressed: number, added: number, open: number): RunRecord["review"] => ({ read, findings, addressed, added, open, resume: "none" }) as RunRecord["review"];
+      ok(/\bdid not finish\s+–\s+–$/.test(cell(of({ review: R("unfinished", 0, 0, 0, 0) }))), "a review that did not finish");
+      ok(/\bunread, 1 open\s+–\s+–$/.test(cell(of({ review: R("unparsed", 0, 0, 0, 1) }))) && /\bunread, 0 open\s+–\s+–$/.test(cell(of({ review: R("empty", 0, 0, 0, 0) }))), "a report the runner couldn't read, unparsed or empty: unread, with what is listed open");
+      ok(/\bno findings\s+–\s+–$/.test(cell(of({ review: R("none", 0, 0, 0, 0) }))) && /\b0 found, 0 fixed, 1 open\s+–\s+–$/.test(cell(of({ review: R("none", 0, 0, 0, 1) }))), "no findings, unless a line is listed open");
+      ok(/\b3 found, 2 fixed, 4 open\s+–\s+–$/.test(cell(of({ review: R("findings", 3, 2, 1, 4) }))), "found, fixed and open, each its own count");
+      const suitesRan = of({ suites: { kind: "ran", results: [{ suite: "a", ok: true, ms: 1, note: null }, { suite: "b", ok: false, ms: 1, note: null }, { suite: "c", ok: null, ms: 1, note: "stopped" }] } });
+      ok(/\s1 of 3 passed$/.test(cell(suitesRan)) && /\snot run$/.test(cell(of({ suites: { kind: "not-run", why: "x" } }))), "the suites' cell: how many passed of those that ran, or that they did not run");
+      const twoFailed = reportAt(rec({ pr: 12 }), NOTHING, facts({ ci: { ok: true, finished: true, runs: 2, failed: ["Brain Checks", "Release"], cancelled: [], rerun: [] } }));
+      ok(cell(twoFailed).includes("  failed: Brain Checks, Release  "), "two failed workflows, each named");
+      ok(/\spassed on a re-run\s/.test(cell(reportAt(rec({ pr: 12 }), NOTHING, facts({ ci: { ok: true, finished: true, runs: 1, failed: [], cancelled: [], rerun: ["Brain Checks"] } })))), "a pass that took a re-run says so in its cell");
+      const noSession = of({ outcome: "work-failure", sessions: [], workEndedAt: "2026-12-14T15:12:36.000Z" });
+      ok(/\s13 min\s+\$0\.00\s/.test(cell(noSession)), "a run that started no session cost $0.00, and 12.6 minutes is said as 13");
+      const third = summaryOf([reportAt(rec({ run: "a", pr: 1 }), NOTHING, facts()), reportAt(rec({ run: "b", pr: 2 }), NOTHING, facts()), reportAt(rec({ run: "c", pr: 3 }), NOTHING, facts({ state: "closed" }))]);
+      ok(render([], third).includes("2 of 3 (67%) of the PRs that ended"), "a share is rounded to the nearest percent");
+      ok(summaryOf([5, 10, 100].map((minutes, i) => ({ ...noSession, run: `m${i}`, minutes }))).minutes.median === 10, "the median is of numbers, not of their text");
+      const none = render([], summaryOf([]));
+      const line = (label: string, value: string): string => `\n${`  ${label}`.padEnd(24)}${value}\n`;
+      ok(!none.includes("how it fared") && !none.includes("Couldn't be read") && none.includes(line("runs with no PR", "0")) && none.includes(line("time", "– over 0 of 0 run(s)")) && none.includes(line("cost", "$0.00 over 0 run(s)")), "no run: no table of runs, nothing listed unread, and the rows with no number say so");
+      const rules = (more: Partial<RunRecord>, beside: Beside): string[] => reportAt(rec(more), beside, null).rules;
+      ok(rules({ outcome: "work-failure" }, { trees: [], token: "file" }).join() === "its claim's token is still kept, though the run is settled and owes no release" && rules({ outcome: "handed-over", claimEnd: "lost" }, NOTHING).join() === "its claim couldn't be released: the token was lost, so the claim held until its lease ran out", "the two claim rules, word for word");
+    });
+
+    await section("the command's refusals by exit code, its notes, and what it reads beside a record", async () => {
+      const d = dirs();
+      const nope = await drive(d, ["--nope"]);
+      ok(nope.code === 2 && nope.out === "" && nope.err.startsWith("report: unknown option --nope"), "a refusal exits 2 and prints nothing but its reason");
+      for (const flag of START_FLAGS) {
+        const r = await drive(d, [], { execArgv: START_FLAGS.filter((f) => f !== flag) });
+        ok(r.code === 2 && r.err.includes("start it as bun"), `Bun started without ${flag} alone is refused`);
+      }
+      const oddDay = await drive(d, ["--since", "+010000-01"]);
+      ok(oddDay.code === 2 && oddDay.err.includes("--since takes a day"), "--since +010000-01, which reads back as itself, is not a day");
+      const early = await drive(dirs(null), ["--since", "yesterday"]);
+      ok(early.code === 2 && early.err.includes("--since takes a day") && !early.err.includes("no config"), "a bad --since is refused before the config is looked for");
+
+      const b = dirs(null);
+      const bdir = addRun(b.state, "2026-12-14T15-00-00-000Z", (r) => { r.outcome = "work-failure"; r.startedAt = "2026-12-14T15:00:00.000Z"; r.endedAt = "2026-12-14T15:05:00.000Z"; r.workEndedAt = "2026-12-14T15:05:00.000Z"; r.claimId = CLAIM; });
+      mkdirSync(clonePath(bdir));
+      mkdirSync(claimsDir(b.runner), { mode: 0o700 });
+      writeFileSync(join(claimsDir(b.runner), `${CLAIM}.json`), "{}", { mode: 0o600 });
+      const left = await drive(b, ["--no-github"]);
+      ok(left.out.includes(`\n${"  left behind".padEnd(24)}2\n    2026-12-14T15-00-00-000Z (SMD-9): work trees left behind: clone\n    2026-12-14T15-00-00-000Z (SMD-9): its claim's token is still kept`), "the command reads what is left beside each record: a clone and a claim's token left by a settled run, both said");
+      const soon = await drive(b, ["--no-github"], { now: () => new Date("2026-12-14T15:07:00.000Z") });
+      ok(soon.code === 0 && soon.out.includes(`\n${"  left behind".padEnd(24)}nothing the records show\n`), "read two minutes after that run's work ended, the same directories show nothing left behind: the command takes its own time");
+      for (const name of ["2026-12-14T16-00-00-000Z", "2026-12-14T17-00-00-000Z"]) {
+        mkdirSync(join(runsDir(b.state), name), { mode: 0o700 });
+        writeFileSync(recordFile(join(runsDir(b.state), name)), "{ torn", { mode: 0o600 });
+      }
+      addRun(b.state, "2026-12-14T19-00-00-000Z", (r) => { r.startedAt = "then"; r.outcome = "no-op"; });
+      const j = JSON.parse((await drive(b, ["--no-github", "--json", "--since", "2026-12-13"])).out) as { notes?: string[] };
+      ok(Array.isArray(j.notes) && j.notes.length === 4 && j.notes[0] === "GitHub was not read (--no-github): a PR's state and CI are the record's last word, and its changes are unread." && j.notes[1] === "Only the runs started on 2026-12-13 (Central) or later." && j.notes[2] === "1 record(s) have no start time that reads as one, so --since leaves them out: 2026-12-14T19-00-00-000Z" && j.notes[3] === "2 record(s) couldn't be read, and are in no number below: 2026-12-14T16-00-00-000Z, 2026-12-14T17-00-00-000Z", `--json carries the notes; unreadable records are named oldest first; an undated record is named once, not as unreadable too (${JSON.stringify(j.notes)})`);
+
+      const notesOf = async (at: { state: string; runner: string }, over: Partial<Io> = {}): Promise<string[]> => (JSON.parse((await drive(at, ["--json"], over)).out) as { notes: string[] }).notes;
+      const down = dirs();
+      for (let i = 1; i <= 3; i++) addRun(down.state, `2026-12-14T1${i}-00-00-000Z`, (r) => { r.pr = 20 + i; r.head = HEAD; });
+      ok((await notesOf(down, { fetch: stubGitHub(() => json({ message: "Server Error" }, 502)).fetch })).join("|") === "GitHub was read no further once 3 runs in a row had a read of it fail (the last, 2026-12-14T13-00-00-000Z): the runs after it have the record's last word.", "the note that GitHub was read no further, whole");
+      const noApp = dirs({ githubAppId: null, githubAppInstallationId: null, githubAppSlug: null });
+      addRun(noApp.state, "2026-12-14T15-00-00-000Z", () => {});
+      ok((await notesOf(noApp)).join("|") === "The config names no GitHub App, so no PR is the runner's to read: a PR's state and CI are the record's last word.", "the note that the config names no App, whole");
+      const badToken = dirs();
+      writeFileSync(join(badToken.runner, "github.token"), "not a token\n", { mode: 0o600 });
+      addRun(badToken.state, "2026-12-14T15-00-00-000Z", () => {});
+      const tokenNotes = await notesOf(badToken);
+      ok(tokenNotes.length === 1 && /^The read token couldn't be read, so GitHub is read without one: \S/.test(tokenNotes[0] ?? ""), "the note that the read token couldn't be read says why");
+
+      const m = dirs();
+      writeFileSync(join(m.runner, "github.token"), `${READ_TOKEN}\n`, { mode: 0o600 });
+      addRun(m.state, "2026-12-14T15-00-00-000Z", (r) => { r.pr = 12; r.head = HEAD; });
+      const api = `https://api.github.com/repos/${REPO}`;
+      const leaky = stubGitHub((url) => (url === `${api}/pulls/12` ? json(prRow(12, BRANCH, "open", false, HEAD)) : url.includes("/commits") ? json([{ sha: HEAD, parents: [{}] }]) : json({ total_count: 1, workflow_runs: [{ name: `Checks ${READ_TOKEN}`, status: "completed", conclusion: "failure", head_sha: HEAD, workflow_id: 7, run_number: 1 }] })));
+      const masked = await drive(m, [], { fetch: leaky.fetch });
+      ok(masked.code === 0 && masked.out.includes("failed: Checks <a key>") && !masked.out.includes(READ_TOKEN), "the read token in a workflow's name, which the GitHub reader does not scrub, is masked in what is printed");
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -219,10 +219,11 @@ export type RunRecord = {
   /**
    * When the run's own work was over (SMD-4091, run.ts `finish`): its sessions, its gate and its container suites done,
    * however it ended. `endedAt` is when the record got its outcome, which for a published run is when its PR ended,
-   * days on; a report reads a run's time from this. A record without the field was made before it was kept, or stopped
-   * before its work was over.
+   * days on, and for a run step 0 settled is that tick's time; a report reads a run's time from this. Null from the
+   * record's start until then, so a record still null stopped before its work was over; a record without the field
+   * was made before it was kept.
    */
-  workEndedAt?: string;
+  workEndedAt?: string | null;
   /**
    * The install of the base's packages before the worker started (SMD-4973, packages.ts): whether it finished, the
    * directories installed, in order, and the one it failed in (null when it finished, or failed before any install:
@@ -334,6 +335,7 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     owed: [],
     startedAt: new Date().toISOString(),
     endedAt: null,
+    workEndedAt: null,
     sessions: [],
     ...(fields.ceilings ? { ceilings: { workerUsd: fields.ceilings.workerUsd, reviewUsd: fields.ceilings.reviewUsd } } : {}),
     gate: null,

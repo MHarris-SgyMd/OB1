@@ -15,9 +15,8 @@
  * it has one (`prEnd`, `ci`). `--no-github` reads the records alone.
  *
  * What the summary gives (the pilot's measures): the PRs merged unchanged, merged after changes and closed unmerged;
- * CI's result on the runner's own commit; the rules a record shows broken; and each ticket's time and cost. What it
- * can't see is said on its last line, every time: a touch of stable or the canary, a push the records don't know of,
- * and tokens (a record keeps each session's cost and turns).
+ * whether CI passed on the runner's own commit at its first go; what a record shows left behind; and each ticket's
+ * time and cost. What it can't see is said on the summary's last line, every time (`NOT_READ`).
  *
  * Nothing printed is model text: a record's notes are never printed, a finding or a command only counted. The ticket
  * ids, branch names and gate check names are the runner's own; CI's workflow names come through `said` (github.ts).
@@ -31,7 +30,7 @@ import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { claimsDir, tokenState } from "./claims.ts";
-import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, shown } from "./dry-run.ts";
+import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
 import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
@@ -83,6 +82,8 @@ const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  */
 export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHubFacts | null> {
   if (typeof r.pr !== "number") return null;
+  // A record is JSON from disk: a branch that isn't one the runner makes is sent nowhere, and comes back in no answer.
+  if (typeof r.branch !== "string" || !PUSH_BRANCH.test(r.branch)) return { pr: { ok: false, detail: `PR #${r.pr}: the record's branch isn't one the runner makes, so GitHub isn't asked for it` }, commits: null, ci: null };
   const pr = await gh.pr(r.pr, r.branch);
   if (!pr.ok) return { pr, commits: null, ci: null };
   const commits = await gh.commits(r.pr);
@@ -93,8 +94,9 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
 // ── One run's report ────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * How a run fared, one of these for every run. The first four are a PR that ended or is open (the ticket's "merged
- * unchanged, merged after changes, closed"); the rest opened none, or none the record names.
+ * How a run fared, one of these for every run. The first five are a PR's (the ticket's "merged unchanged, merged
+ * after changes, closed", one merged whose commits couldn't be read, and one still open); the rest opened none, or
+ * none the record names. `publish unfinished`: at its publish with no PR recorded, in flight or owed to step 0.
  */
 export const FATES = [
   "merged unchanged",
@@ -102,7 +104,7 @@ export const FATES = [
   "merged, changes unread",
   "closed unmerged",
   "PR open",
-  "publish owed",
+  "publish unfinished",
   "gate passed, not published",
   "work failure",
   "environment failure",
@@ -129,11 +131,15 @@ export type PrReport = ChangesAfter & {
 export type ChangesAfter = { changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null };
 
 /**
- * CI on the commit the runner pushed, its first: `cut short` when every run that didn't pass was cancelled (a later
- * push to the PR cancels the runs on the commit before it), which is neither a pass nor a failure; `none` when GitHub
- * has no run on the commit; `failed` names the workflows that failed.
+ * CI on the commit the runner pushed. `passed`: every workflow's run passed, at its first go as far as GitHub and the
+ * record show. `passed on a re-run`: they pass now, but not at the first go: a run is a later attempt or follows a
+ * failed run of its workflow on the commit (github.ts `rerun`), or step 0 had recorded CI failed on this commit.
+ * `failed` names the workflows that failed, a cancelled one among them unless it was `cut short`: every run that
+ * didn't pass was cancelled AND the PR's head has moved on since, as a later push cancels the runs on the commit
+ * before it; that is neither a pass nor a failure. A run cancelled with nothing pushed after it (a job at its time
+ * limit, a person's cancel) failed. `none`: GitHub has no run on the commit.
  */
-export type CiReport = { result: "passed" | "failed" | "cut short" | "unfinished" | "none" | "unread"; failed: string[]; from: "github" | "record" };
+export type CiReport = { result: "passed" | "passed on a re-run" | "failed" | "cut short" | "unfinished" | "none" | "unread"; failed: string[]; from: "github" | "record" };
 
 /** One run's report: its record's facts, as counts and the runner's own words, and what GitHub said of its PR. */
 export type Report = {
@@ -146,27 +152,30 @@ export type Report = {
   why: string | null;
   pr: PrReport | null;
   ci: CiReport | null;
-  /** From its start to the end of its own work (record.ts `workEndedAt`, or an older record's `endedAt` where the run itself wrote it); null when the record doesn't say. */
+  /** From its start to the end of its own work (record.ts `workEndedAt`, or the `endedAt` of a record from before that was kept, where the run itself wrote it); null when the record doesn't say. */
   minutes: number | null;
   /** The sessions' reported cost; `costWhole` false when a session's cost isn't in the record, so the run cost more. */
   costUsd: number;
   costWhole: boolean;
-  turns: number;
   sessions: number;
   review: ReviewCounts | null;
   checks: { ran: number; passed: number; failed: number; unended: number } | null;
   /** The runner's container suites: how many ran and passed, or that the step didn't run. */
   suites: { ran: number; passed: number } | "not run" | null;
   gate: { pass: boolean; failed: string[]; ciCheckFiles: number } | null;
-  /** The rules the record shows broken, each in the runner's words. */
+  /** What the record shows left behind, each in the runner's words (`rulesOf`). */
   rules: string[];
   /** What couldn't be read for this run, in the runner's words. */
   unread: string[];
 };
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
-/** A record is JSON from disk: each string of a list, shown printable on one line (dry-run.ts `shown`), so nothing a record holds can write to the terminal. */
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => shown(x, 120)) : []);
+/** The most strings of one list of a record's that a report takes: the gate has about twenty checks, and a row is as wide as its longest cell. */
+const LIST_MAX = 30;
+/** How much of a failed read's words is kept: GitHub's, which may quote what was asked. */
+const DETAIL_MAX = 300;
+/** A record is JSON from disk: each string of a list, shown printable on one line (dry-run.ts `shown`), so nothing a record holds can write to the terminal; the first LIST_MAX of them. */
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, LIST_MAX).map((x) => shown(x, 120)) : []);
 /** One of a record's own words, shown the same way; `fallback` when it isn't a string. */
 const word = (v: unknown, fallback = ""): string => (typeof v === "string" ? shown(v, 120) : fallback);
 
@@ -196,10 +205,10 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
     if (gh.commits?.ok) {
       changes = changesAfter(head, gh.commits.commits, gh.commits.more);
       if (changes.changes === "unread") unread.push(head === null ? `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told` : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
-    } else if (gh.commits) unread.push(gh.commits.detail);
+    } else if (gh.commits) unread.push(shown(gh.commits.detail, DETAIL_MAX));
     return { number: r.pr, state: gh.pr.state, ...changes, letGo, from: "github" };
   }
-  if (gh && !gh.pr.ok) unread.push(gh.pr.detail);
+  if (gh && !gh.pr.ok) unread.push(shown(gh.pr.detail, DETAIL_MAX));
   // The record's own word: its PR ended as step 0 read it, or was open when last read.
   const state = r.prEnd?.state === "merged" ? "merged" : r.prEnd?.state === "closed" ? "closed" : "open";
   return { number: r.pr, state, changes: "unread", commitsAfter: null, mergesAfter: null, letGo, from: "record" };
@@ -207,27 +216,27 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
 
 function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport | null {
   if (typeof r.pr !== "number") return null;
+  // The record's own word, once step 0 said CI's result on the ticket for the commit the runner pushed: its first
+  // finished read of it (reconcile.ts), which counts a cancelled run as failed.
+  const recorded = r.ci && typeof r.ci.head === "string" && r.ci.head === r.head ? { failed: strings(r.ci.failed) } : null;
   if (gh?.ci?.ok) {
     const c = gh.ci;
     if (c.runs === 0) return { result: "none", failed: [], from: "github" };
     if (!c.finished) return { result: "unfinished", failed: [], from: "github" };
-    if (c.failed.length === 0) return { result: "passed", failed: [], from: "github" };
-    // A name is counted as cancelled once for each cancelled run of it: two workflows may share one.
-    const cut = [...c.cancelled];
+    if (c.failed.length === 0) return { result: c.rerun.length > 0 || recorded?.failed.length ? "passed on a re-run" : "passed", failed: [], from: "github" };
+    // A cancelled run was cut short only when something was pushed to the PR after the runner's commit: its head has
+    // moved on. A name is counted as cancelled once for each cancelled run of it: two workflows may share one.
+    const cut = gh.pr.ok && gh.pr.head !== r.head ? [...c.cancelled] : [];
     const failed = c.failed.filter((name) => {
       const at = cut.indexOf(name);
       if (at < 0) return true;
       cut.splice(at, 1);
       return false;
     });
-    return failed.length === 0 ? { result: "cut short", failed: [], from: "github" } : { result: "failed", failed, from: "github" };
+    return failed.length === 0 ? { result: "cut short", failed: [], from: "github" } : { result: "failed", failed: failed.map((name) => shown(name, 120)), from: "github" };
   }
-  if (gh?.ci && !gh.ci.ok) unread.push(gh.ci.detail);
-  // The record's own word, once step 0 said CI's result on the ticket for the commit the runner pushed.
-  if (r.ci && typeof r.ci.head === "string" && r.ci.head === r.head) {
-    const failed = strings(r.ci.failed);
-    return { result: failed.length ? "failed" : "passed", failed, from: "record" };
-  }
+  if (gh?.ci && !gh.ci.ok) unread.push(shown(gh.ci.detail, DETAIL_MAX));
+  if (recorded) return { result: recorded.failed.length ? "failed" : "passed", failed: recorded.failed, from: "record" };
   return { result: "unread", failed: [], from: gh ? "github" : "record" };
 }
 
@@ -241,39 +250,53 @@ function fateOf(r: RunRecord, pr: PrReport | null): Fate {
   if (r.outcome === "handed-over") return "handed over";
   if (r.outcome === "no-op") return "no-op";
   if (r.outcome === "passed") return "gate passed, not published";
-  if (r.outcome === null && r.step === "publish") return "publish owed";
+  if (r.outcome === null && r.step === "publish") return "publish unfinished";
   return "unsettled";
 }
 
 /**
  * Where a run with no PR stopped, from the record's own fields: never a note, which may hold a path of the commit's.
- * None for a run that passed its gate and was not asked to publish: it stopped nowhere.
+ * None for a run that passed its gate and was not asked to publish: it stopped nowhere, unless step 0 found it dead.
  */
 function whyOf(r: RunRecord): string | null {
+  if (r.died && typeof r.died.step === "string") return `found dead at step ${word(r.died.step)}`;
   if (r.outcome === "passed") return null;
   if (r.gate && r.gate.pass === false) return `the gate failed: ${strings(r.gate.failed).join(", ") || "no check named"}`;
   if (typeof r.bound === "string") return `over a bound: ${word(r.bound)}`;
   if (r.packages && r.packages.ok === false) return "the install of the base's packages failed";
-  if (r.died && typeof r.died.step === "string") return `found dead at step ${word(r.died.step)}`;
   if (r.stop && typeof r.stop.step === "string") return `its publish stopped at ${word(r.stop.step)}`;
   return typeof r.step === "string" ? `at step ${word(r.step)}` : null;
 }
 
 /**
- * The rules a record shows broken (docs, "The pilot"): a work tree left behind once the run's work was over, a claim
- * left behind (its token still kept by a settled run that owes no release, or lost so the claim couldn't be released),
- * and a branch outside `agent/` that reached GitHub. A run still at work has none of these yet.
+ * How long after a run's own work ended a tree or a token beside it is still no rule broken, in minutes. A run deletes
+ * its trees as it ends (run.ts `finish` writes the outcome first, then deletes, up to CLEANUP_MS) and releases its
+ * claim in its hand-back, written after that (live.ts); a hand-back that never began is step 0's at the next tick, a
+ * quarter hour on. Two ticks cover both.
  */
-function rulesOf(r: RunRecord, beside: Beside): string[] {
+export const REST_MIN = 30;
+
+/**
+ * The rules a record shows broken (docs, "The pilot"): a work tree left behind, and a claim left behind (its token
+ * still kept by a settled run that owes no release, or lost so the claim couldn't be released). A run still at work
+ * has neither yet, and nor has one whose work ended less than REST_MIN ago: it is still ending. A record that doesn't
+ * say when its work ended is taken as long over.
+ */
+function rulesOf(r: RunRecord, beside: Beside, now: Date): string[] {
   const rules: string[] = [];
   const atWork = r.outcome === null && typeof r.pr !== "number" && r.step !== "publish";
-  if (!atWork && beside.trees.length > 0) rules.push(`work trees left behind: ${beside.trees.join(", ")}`);
-  const owed = Array.isArray(r.owed) ? r.owed : [];
-  if (r.outcome !== null && owed.length === 0 && beside.token !== "none") rules.push("its claim's token is still kept, though the run is settled and owes no release");
+  const ended = Date.parse(typeof r.workEndedAt === "string" ? r.workEndedAt : typeof r.endedAt === "string" ? r.endedAt : "");
+  const atRest = !Number.isFinite(ended) || now.getTime() - ended >= REST_MIN * 60_000;
+  if (!atWork && atRest && beside.trees.length > 0) rules.push(`work trees left behind: ${beside.trees.join(", ")}`);
+  const owesRelease = Array.isArray(r.owed) && r.owed.some((o) => o?.kind === "release");
+  if (r.outcome !== null && atRest && !owesRelease && beside.token === "file") rules.push("its claim's token is still kept, though the run is settled and owes no release");
   if (r.claimEnd === "lost") rules.push("its claim couldn't be released: the token was lost, so the claim held until its lease ran out");
-  if ((typeof r.pr === "number" || r.pushed !== undefined) && !(typeof r.branch === "string" && PUSH_BRANCH.test(r.branch))) rules.push("a branch outside agent/ reached GitHub");
   return rules;
 }
+
+/** The words a review's record may hold (record.ts `ReviewCounts`): any other is no review the report can read. */
+const REVIEW_READS: readonly string[] = ["findings", "none", "unparsed", "empty", "unfinished"];
+const REVIEW_RESUMES: readonly string[] = ["none", "taken", "way-out", "no-commit", "not-taken"];
 
 /**
  * The longest a run's own work lasts, in minutes: its phases' time limits together (live-run.ts RUN_LIMITS) and 20
@@ -282,8 +305,8 @@ function rulesOf(r: RunRecord, beside: Beside): string[] {
  */
 export const OLD_RECORD_MAX_MIN = (RUN_LIMITS.prepareMs + RUN_LIMITS.workerMs + RUN_LIMITS.reviewMs + RUN_LIMITS.resumeMs + RUN_LIMITS.suitesMs) / 60_000 + 20;
 
-/** One run's report, from its record, what is left beside it, and what GitHub said of its PR (null: not asked, or no PR). */
-export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null): Report {
+/** One run's report, from its record, what is left beside it, what GitHub said of its PR (null: not asked, or no PR), and the time it is made at. */
+export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null, now: Date = new Date()): Report {
   const unread: string[] = [];
   const pr = prOf(r, gh, unread);
   const ci = ciOf(r, gh, unread);
@@ -292,24 +315,25 @@ export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null): 
     const end = Date.parse(typeof to === "string" ? to : "");
     return Number.isFinite(start) && Number.isFinite(end) && end >= start ? (end - start) / 60_000 : null;
   };
-  // A record from before `workEndedAt` was kept has only `endedAt`, which is the end of the run's work only when the
-  // run itself wrote it. A published run's is its PR's end, days on; one step 0 found dead has the time it was found;
-  // and an old record step 0 settled has the time of that tick, which may be weeks on (the first run on the real
-  // records read one as 36,654 minutes). So it is taken only for a run with no PR, not found dead, and within the
-  // longest a run's own work lasts.
-  const old = pr === null && r.died === undefined ? span(r.endedAt) : null;
+  // A record made since `workEndedAt` was kept has the field from its start, null until its work ends (record.ts
+  // `startRecord`): null still, its work never ended by the run's own hand, and whoever settled it wrote `endedAt`.
+  // A record from before has no such field, only `endedAt`, which is the end of the run's work only when the run
+  // itself wrote it. A published run's is its PR's end, days on; one step 0 found dead has the time it was found; and
+  // an old record step 0 settled has the time of that tick, which may be weeks on (the first run on the real records
+  // read one as 36,654 minutes). So it is taken only for a run with no PR, not found dead, and within the longest a
+  // run's own work lasts.
+  const old = r.workEndedAt === undefined && pr === null && r.died === undefined ? span(r.endedAt) : null;
   const minutes = typeof r.workEndedAt === "string" ? span(r.workEndedAt) : old !== null && old <= OLD_RECORD_MAX_MIN ? old : null;
   let costUsd = 0;
   let costWhole = true;
-  let turns = 0;
   const sessions = Array.isArray(r.sessions) ? r.sessions : [];
   for (const s of sessions) {
     if (s?.ended !== SESSION_UNENDED && typeof s?.costUsd === "number" && Number.isFinite(s.costUsd) && s.costUsd >= 0) costUsd += s.costUsd;
     else costWhole = false;
-    if (isCount(s?.turns)) turns += s.turns;
   }
+  if (beside.token === "odd") unread.push("what is at its claim's token path is no file, or can't be looked at, so whether the token is still kept can't be told");
   const rv = r.review;
-  const review = rv && typeof rv.read === "string" && isCount(rv.findings) && isCount(rv.addressed) && isCount(rv.added) && isCount(rv.open) && typeof rv.resume === "string" ? { read: rv.read, findings: rv.findings, addressed: rv.addressed, added: rv.added, open: rv.open, resume: rv.resume } : null;
+  const review = rv && REVIEW_READS.includes(rv.read) && isCount(rv.findings) && isCount(rv.addressed) && isCount(rv.added) && isCount(rv.open) && REVIEW_RESUMES.includes(rv.resume) ? { read: rv.read, findings: rv.findings, addressed: rv.addressed, added: rv.added, open: rv.open, resume: rv.resume } : null;
   const ck = r.checks;
   const checks = ck && isCount(ck.ran) && isCount(ck.passed) && isCount(ck.failed) && isCount(ck.unended) ? { ran: ck.ran, passed: ck.passed, failed: ck.failed, unended: ck.unended } : null;
   const suites = r.suites?.kind === "ran" && Array.isArray(r.suites.results) ? { ran: r.suites.results.length, passed: r.suites.results.filter((s) => s?.ok === true).length } : r.suites?.kind === "not-run" ? ("not run" as const) : null;
@@ -326,13 +350,12 @@ export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null): 
     minutes,
     costUsd,
     costWhole,
-    turns,
     sessions: sessions.length,
     review,
     checks,
     suites,
     gate,
-    rules: rulesOf(r, beside),
+    rules: rulesOf(r, beside, now),
     unread,
   };
 }
@@ -346,14 +369,20 @@ export type TicketRow = { ticket: string; runs: number; costUsd: number; costWho
 export type Summary = {
   runs: number;
   tickets: number;
-  /** The first and last run's start, or null with no run. */
+  /** The earliest and latest start among the runs whose start reads as a time, or null with none. */
   from: string | null;
   to: string | null;
   fates: Record<Fate, number>;
-  /** The PRs the runs opened: those that ended (merged or closed) and those still open. */
-  prs: { opened: number; ended: number; open: number; mergedUnchanged: number; mergedChanged: number; mergedUnread: number; closed: number };
-  /** CI on the runner's own commit, over the PRs: `judged` is passed and failed together, the share's base. */
-  ci: { passed: number; failed: number; judged: number; cutShort: number; unfinished: number; none: number; unread: number };
+  /**
+   * The PRs the runs opened: those that ended (merged or closed) and those still open. `judged` is the base of the
+   * merged-unchanged share: the PRs that ended, less those merged whose commits couldn't be read, which may be either.
+   */
+  prs: { opened: number; ended: number; open: number; judged: number; mergedUnchanged: number; mergedChanged: number; mergedUnread: number; closed: number };
+  /**
+   * CI on the runner's own commit, over the PRs: `judged` is the base of the passed-first-time share: those that
+   * passed, passed only on a re-run, or failed. The rest say nothing of a first go either way.
+   */
+  ci: { passed: number; rerun: number; failed: number; judged: number; cutShort: number; unfinished: number; none: number; unread: number };
   costUsd: number;
   costWhole: boolean;
   /** The cost of every run over each merged PR (decision 4's measure); null with none merged. */
@@ -381,6 +410,7 @@ export function summaryOf(reports: Report[]): Summary {
   const ciCount = (result: CiReport["result"]): number => withPr.filter((r) => r.ci?.result === result).length;
   const times = reports.map((r) => r.minutes).filter((m): m is number => m !== null);
   const costUsd = reports.reduce((a, r) => a + r.costUsd, 0);
+  const starts = reports.map((r) => Date.parse(r.startedAt)).filter((t) => Number.isFinite(t));
   const byTicket = new Map<string, Report[]>();
   for (const r of reports) byTicket.set(r.ticket, [...(byTicket.get(r.ticket) ?? []), r]);
   const perTicket: TicketRow[] = [...byTicket].map(([ticket, rs]) => {
@@ -390,11 +420,11 @@ export function summaryOf(reports: Report[]): Summary {
   return {
     runs: reports.length,
     tickets: byTicket.size,
-    from: reports.length ? reports[0].startedAt : null,
-    to: reports.length ? reports[reports.length - 1].startedAt : null,
+    from: starts.length ? new Date(Math.min(...starts)).toISOString() : null,
+    to: starts.length ? new Date(Math.max(...starts)).toISOString() : null,
     fates,
-    prs: { opened: withPr.length, ended: merged + fates["closed unmerged"], open: fates["PR open"], mergedUnchanged: fates["merged unchanged"], mergedChanged: fates["merged after changes"], mergedUnread: fates["merged, changes unread"], closed: fates["closed unmerged"] },
-    ci: { passed: ciCount("passed"), failed: ciCount("failed"), judged: ciCount("passed") + ciCount("failed"), cutShort: ciCount("cut short"), unfinished: ciCount("unfinished"), none: ciCount("none"), unread: ciCount("unread") },
+    prs: { opened: withPr.length, ended: merged + fates["closed unmerged"], open: fates["PR open"], judged: fates["merged unchanged"] + fates["merged after changes"] + fates["closed unmerged"], mergedUnchanged: fates["merged unchanged"], mergedChanged: fates["merged after changes"], mergedUnread: fates["merged, changes unread"], closed: fates["closed unmerged"] },
+    ci: { passed: ciCount("passed"), rerun: ciCount("passed on a re-run"), failed: ciCount("failed"), judged: ciCount("passed") + ciCount("passed on a re-run") + ciCount("failed"), cutShort: ciCount("cut short"), unfinished: ciCount("unfinished"), none: ciCount("none"), unread: ciCount("unread") },
     costUsd,
     costWhole: reports.every((r) => r.costWhole),
     costPerMergedUsd: merged > 0 ? costUsd / merged : null,
@@ -408,7 +438,7 @@ export function summaryOf(reports: Report[]): Summary {
 // ── As text ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** What no record and no read of GitHub's shows, said under every summary. */
-export const NOT_READ = "a touch of stable or the canary (the sessions have no network; no record could show one), a push the records don't know of, and tokens (a record keeps each session's cost and turns)";
+export const NOT_READ = "a touch of stable or the canary (the sessions have no network; no record could show one), a push of anything but the run's own agent/ branch (the runner refuses one before it pushes, and a record names only the branch it made), and tokens (a record keeps each session's cost)";
 
 /** A cost: `at least` when a session's isn't in the record, and `not reported` when none is. */
 const money = (usd: number, whole: boolean): string => (!whole && usd === 0 ? "not reported" : `${whole ? "" : "at least "}$${usd.toFixed(2)}`);
@@ -439,7 +469,8 @@ function table(rows: string[][]): string[] {
 /** The report as text: a row a run, oldest first, then the summary, each ticket, and what couldn't be read. */
 export function render(reports: Report[], s: Summary, notes: string[] = []): string {
   const lines: string[] = [];
-  const span = s.from && s.to ? `, started ${s.from.slice(0, 10)} to ${s.to.slice(0, 10)}` : "";
+  // By the Central day, as --since counts (gates.ts `central`).
+  const span = s.from && s.to ? `, started ${central(new Date(s.from)).day} to ${central(new Date(s.to)).day} (Central)` : "";
   lines.push(`The agent runner's runs: ${s.runs} on ${s.tickets} ticket(s)${span}`);
   for (const note of notes) lines.push(note);
   if (reports.length > 0) {
@@ -468,14 +499,14 @@ export function render(reports: Report[], s: Summary, notes: string[] = []): str
   lines.push(
     ...table([
       ["  PRs opened", `${s.prs.opened} (${s.prs.ended} ended, ${s.prs.open} open)`],
-      ["  merged unchanged", `${share(s.prs.mergedUnchanged, s.prs.ended)} of the PRs that ended`],
-      ["  merged after changes", `${s.prs.mergedChanged}${s.prs.mergedUnread ? `, and ${s.prs.mergedUnread} merged whose changes couldn't be read` : ""}`],
+      ["  merged unchanged", `${share(s.prs.mergedUnchanged, s.prs.judged)} of the PRs that ended${s.prs.mergedUnread ? `, leaving out ${s.prs.mergedUnread} merged whose changes couldn't be read` : ""}`],
+      ["  merged after changes", String(s.prs.mergedChanged)],
       ["  closed unmerged", String(s.prs.closed)],
-      ["  CI passed first time", `${share(s.ci.passed, s.ci.judged)} of the PRs whose CI finished on the runner's commit (${s.ci.cutShort} cut short, ${s.ci.unfinished} unfinished, ${s.ci.none} with no run, ${s.ci.unread} unread)`],
+      ["  CI passed first time", `${share(s.ci.passed, s.ci.judged)} of the PRs whose CI finished on the runner's commit (${s.ci.rerun} passed only on a re-run, ${s.ci.failed} failed; in neither: ${s.ci.cutShort} cut short, ${s.ci.unfinished} unfinished, ${s.ci.none} with no run, ${s.ci.unread} unread)`],
       ["  runs with no PR", noPr.length ? `${s.runs - s.prs.opened}: ${noPr.join(", ")}` : "0"],
       ["  cost", `${money(s.costUsd, s.costWhole)} over ${s.runs} run(s)${s.costPerMergedUsd === null ? "" : `, ${money(s.costPerMergedUsd, s.costWhole)} for each merged PR`}`],
       ["  time", `${mins(s.minutes.timed ? s.minutes.total : null)} over ${s.minutes.timed} of ${s.runs} run(s)${s.minutes.median === null ? "" : `, median ${mins(s.minutes.median)}`}`],
-      ["  rules broken", s.rules.length ? String(s.rules.length) : "none the records show"],
+      ["  left behind", s.rules.length ? String(s.rules.length) : "nothing the records show"],
     ]),
   );
   for (const b of s.rules) lines.push(`    ${b.run} (${b.ticket}): ${b.rule}`);
@@ -506,11 +537,13 @@ export type Io = {
   /** The flags Bun was started with (process.execArgv): START_FLAGS must be among them. */
   execArgv: string[];
   fetch: Fetch;
+  /** The time the report is made at (the self-check's, when it gives one): what is left beside a run is a rule broken only once the run is at rest. */
+  now?: () => Date;
   out: (s: string) => void;
   err: (s: string) => void;
 };
 
-/** How many PRs in a row GitHub may fail to answer for before the report reads it no further. */
+/** How many runs in a row may have a read of GitHub fail before the report reads it no further: each failed read may have waited out its time limit. */
 export const GITHUB_FAILS = 3;
 
 const OPTIONS: Record<string, "value" | "flag"> = { "--since": "value", "--json": "flag", "--no-github": "flag", "--self-check": "flag", "--help": "flag" };
@@ -589,31 +622,36 @@ export async function main(io: Io): Promise<number> {
   for (const name of [...listed.runs].reverse()) {
     try {
       const r = readRecord(runDir(io.stateDir, name));
+      // A run is its directory: what is left beside the record is looked for there, whatever name the record gives.
+      r.run = name;
       if (typeof since === "string") {
-        const started = new Date(r.startedAt);
-        if (!Number.isFinite(started.getTime())) {
+        const started = typeof r.startedAt === "string" ? Date.parse(r.startedAt) : Number.NaN;
+        if (!Number.isFinite(started)) {
           undated.push(name);
           continue;
         }
-        if (central(started).day < since) continue;
+        if (central(new Date(started)).day < since) continue;
       }
       const facts = gh && stoppedAfter === null ? await githubFacts(gh, r) : null;
       // A GitHub that doesn't answer is asked no further: each read waits out its time limit (facts.ts TIME_LIMITS).
       if (facts) {
-        failsInRow = facts.pr.ok ? 0 : failsInRow + 1;
+        const failed = !facts.pr.ok || facts.commits?.ok === false || facts.ci?.ok === false;
+        failsInRow = failed ? failsInRow + 1 : 0;
         if (failsInRow >= GITHUB_FAILS) stoppedAfter = name;
       }
-      reports.push(reportOf(r, besideOf(io.stateDir, io.runnerDir, r), facts));
+      reports.push(reportOf(r, besideOf(io.stateDir, io.runnerDir, r), facts, io.now ? io.now() : new Date()));
     } catch {
       unreadable.push(name);
     }
   }
   if (typeof since === "string") notes.push(`Only the runs started on ${since} (Central) or later.`);
-  if (undated.length > 0) notes.push(`${undated.length} record(s) have no start time that reads as one, so --since leaves them out: ${undated.join(", ")}`);
-  if (stoppedAfter !== null) notes.push(`GitHub was read no further once ${GITHUB_FAILS} PRs in a row couldn't be read (the last, ${shown(stoppedAfter, 80)}'s): the runs after it have the record's last word.`);
-  if (unreadable.length > 0) notes.push(`${unreadable.length} record(s) couldn't be read, and are in no number below: ${unreadable.sort().join(", ")}`);
+  // A directory's name is whatever is on disk: shown printable, as a record's words are.
+  const names = (list: string[]): string => list.map((n) => shown(n, 80)).sort().join(", ");
+  if (undated.length > 0) notes.push(`${undated.length} record(s) have no start time that reads as one, so --since leaves them out: ${names(undated)}`);
+  if (stoppedAfter !== null) notes.push(`GitHub was read no further once ${GITHUB_FAILS} runs in a row had a read of it fail (the last, ${shown(stoppedAfter, 80)}): the runs after it have the record's last word.`);
+  if (unreadable.length > 0) notes.push(`${unreadable.length} record(s) couldn't be read, and are in no number below: ${names(unreadable)}`);
   const summary = summaryOf(reports);
-  io.out(mask(opts["--json"] ? JSON.stringify({ since: since ?? null, notes, notRead: NOT_READ, reports, summary }, null, 2) : render(reports, summary, notes)));
+  io.out(mask(opts["--json"] ? safeJson({ since: since ?? null, notes, notRead: NOT_READ, reports, summary }) : render(reports, summary, notes)));
   return 0;
 }
 

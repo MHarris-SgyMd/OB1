@@ -731,6 +731,22 @@ export async function selfCheck(): Promise<number> {
     const wf = (name: string, conclusion: string | null, workflow_id: number, run_number: number, status = "completed") => ({ name, status, conclusion, head_sha: sha, workflow_id, run_number });
     const superseded = await runsOf([wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "success", 7, 42)]);
     ok(superseded.ok && superseded.finished && superseded.failed.length === 0 && superseded.runs === 1, "a run cancelled when a newer one started on the same commit was superseded: each workflow's newest run alone is judged");
+    // `rerun`, for a report of the run (SMD-4091): a pass that was not the workflow's first go at the commit.
+    const laterAttempt = await runsOf([{ ...wf("Brain Checks", "success", 7, 41), run_attempt: 2 }, wf("Release", "success", 8, 5)]);
+    ok(laterAttempt.ok && laterAttempt.finished && laterAttempt.failed.length === 0 && laterAttempt.rerun.join() === "Brain Checks", "a run that passed as its second attempt is named as a re-run (GitHub lists a run's latest attempt alone), the first-attempt run beside it not");
+    const afterFailure = await runsOf([wf("Brain Checks", "failure", 7, 41), wf("Brain Checks", "success", 7, 42)]);
+    ok(afterFailure.ok && afterFailure.finished && afterFailure.failed.length === 0 && afterFailure.rerun.join() === "Brain Checks", "a newer run that passed after an older run of its workflow failed on the commit is a re-run too");
+    const afterTimeout = await runsOf([wf("Brain Checks", "timed_out", 7, 41), wf("Brain Checks", "success", 7, 42), wf("Release", "skipped", 8, 4), wf("Release", "success", 8, 5)]);
+    ok(afterTimeout.ok && afterTimeout.rerun.join() === "Brain Checks", "any older ending that is no pass counts, an older pass or skip doesn't");
+    const cutThenFailed = await runsOf([wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "failure", 7, 42)]);
+    ok(superseded.ok && superseded.cancelled.length === 0 && cutThenFailed.ok && cutThenFailed.failed.join() === "Brain Checks" && cutThenFailed.cancelled.length === 0, "a superseded cancelled run is named cut short for no workflow: only the newest run's ending is");
+    ok(superseded.ok && superseded.rerun.length === 0 && green.ok && green.rerun.length === 0 && red.ok && red.rerun.length === 0, "a newer run after a cancelled one is no re-run (it was superseded, not failed), nor is a first attempt, passed or failed");
+    const otherFailed = await runsOf([wf("Brain Checks", "failure", 7, 41), wf("Release", "success", 8, 45)]);
+    ok(otherFailed.ok && otherFailed.failed.join() === "Brain Checks" && otherFailed.rerun.length === 0, "another workflow's earlier failed run makes this one's pass no re-run");
+    const failedAgain = await runsOf([{ ...wf("Brain Checks", "failure", 7, 41), run_attempt: 3 }]);
+    ok(failedAgain.ok && failedAgain.failed.join() === "Brain Checks" && failedAgain.rerun.join() === "Brain Checks", "a later attempt that failed is both failed and a re-run");
+    const goingAgain = await runsOf([{ ...wf("Brain Checks", null, 7, 41, "in_progress"), run_attempt: 2 }]);
+    ok(goingAgain.ok && !goingAgain.finished && goingAgain.rerun.length === 0, "none is named while CI is unfinished");
     const rerunning = await runsOf([wf("Brain Checks", "success", 7, 41), wf("Brain Checks", null, 7, 42, "in_progress")]);
     ok(rerunning.ok && !rerunning.finished, "the newest still running: not finished");
     const oldRerun = await runsOf([{ ...wf("Brain Checks", null, 7, 41, "in_progress"), run_attempt: 2 }, wf("Brain Checks", "success", 7, 42)]);
@@ -782,7 +798,9 @@ export async function selfCheck(): Promise<number> {
     const notList = await prReads({ fetch: stubFetch(() => json({ message: "x" })).fetch, app: APP, token: null }).commits(901);
     ok(!notList.ok && notList.detail.includes("isn't a list"), "an answer that isn't a list isn't read as none");
     const down = await prReads({ fetch: stubFetch(() => json({ message: "Server Error" }, 502)).fetch, app: APP, token: null }).commits(901);
-    ok(!down.ok && down.detail.includes("502"), "a refusal comes back as words, never thrown");
+    ok(!down.ok && down.detail.includes("502") && down.detail.includes("PR #901's commits"), "a refusal comes back as words that name the read, never thrown");
+    const underGot = await paged([hundreds, hundreds, hundreds.slice(0, 49)]).r.commits(901);
+    ok(underGot.ok && underGot.commits.length === 249 && !underGot.more, "one fewer than GitHub lists (249): the list is whole");
   });
 
   /** A PR client over a routed stand-in, minting from the token route. */

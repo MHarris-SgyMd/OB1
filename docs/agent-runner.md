@@ -370,12 +370,12 @@ SMD-2682 step 4 widens acting further only with step 3's numbers in hand; this r
 
 `scripts/agent-runner/report.ts` reads them (SMD-4091 PR 1; the runner's README, "The report of the runs"): a read-only command over the run records and, for a run that opened a PR, GitHub.
 
-* **Merged unchanged** is a merged PR with no commit made on it after the commit the runner pushed, merges aside.
-* **CI first time** is CI's result on that commit. Runs a later push cancelled are neither a pass nor a failure.
+* **Merged unchanged** is a merged PR with no commit made on it after the commit the runner pushed, merges aside. The share is over the PRs that ended, leaving out any merged whose commits couldn't be read.
+* **CI first time** is whether CI passed on that commit at its first go. A pass that took a re-run is counted apart, and so is not a first-time pass. Runs a later push cancelled are neither a pass nor a failure; a run cancelled with nothing pushed after it failed.
 * **Time** is from a run's start to the end of its own work, and **cost** is what its sessions reported. The summary gives the cost of every run over each merged PR, decision 4's measure.
-* **A rule broken** is read as far as a record shows one: a work tree or a claim left behind, and a branch outside `agent/` that reached GitHub. A touch of stable or the canary is not read: the sessions have no network, and no record could show one. A push the records don't know of is not read either.
+* **Left behind** is read as far as a record shows: a work tree or a claim's token still there 30 minutes after a run's work ended, and a claim that couldn't be released. A touch of stable or the canary is not read: the sessions have no network, and no record could show one. Nor is a push of anything but an `agent/` branch: the runner refuses one before it pushes, and a record names only the branch it made.
 
-For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. Tokens are not kept: a record has each session's cost and turns.
+For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. Tokens are not kept: a record has each session's cost.
 
 ## Cuts
 

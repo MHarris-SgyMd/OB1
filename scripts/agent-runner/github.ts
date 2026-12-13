@@ -616,12 +616,12 @@ export const PR_COMMITS_LISTED = 250;
 
 /**
  * `prReads`' reads: step 0's (reconcile.ts `PublishedGitHub`, its branch deletion aside), and for a report of a run
- * (SMD-4091, report.ts) CI's runs with those GitHub cut short named, and a PR's commits, oldest first, each by its id
+ * (SMD-4091, report.ts) CI's runs with those cancelled and those not at their first go named, and a PR's commits, oldest first, each by its id
  * and how many parents it has (two or more: a merge); `more` when the PR has as many as GitHub lists, so some may be
  * missing.
  */
 export type PrReads = Omit<PublishedGitHub, "deleteBranch" | "ci"> & {
-  ci: (sha: string) => Promise<{ ok: true; finished: boolean; runs: number; failed: string[]; cancelled: string[] } | { ok: false; detail: string }>;
+  ci: (sha: string) => Promise<{ ok: true; finished: boolean; runs: number; failed: string[]; cancelled: string[]; rerun: string[] } | { ok: false; detail: string }>;
   commits: (n: number) => Promise<{ ok: true; commits: { sha: string; parents: number }[]; more: boolean } | { ok: false; detail: string }>;
 };
 
@@ -729,14 +729,20 @@ export function prReads(d: ReadDeps): PrReads {
       // is not (review passes 3, 4).
       const parked = (w: (typeof runs)[number]): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
       const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
-      // `cancelled`, for a report of the run (SMD-4091): those of `failed` that GitHub cut short, as a later push to the
-      // PR does to the runs on the commit before it. Step 0's reconcile reads `failed` alone.
+      // For a report of the run (SMD-4091); step 0's reconcile reads `failed` alone.
+      // `cancelled`: those of `failed` whose run was cancelled: by a later push to the PR, as the workflows'
+      // concurrency does to the runs on the commit before it, but also by a job at its time limit or by a person.
+      // `rerun`: the workflows whose newest run was not the first go at the commit: it is a later attempt (GitHub
+      // lists a run by its latest attempt alone, so what attempt 1 came to isn't here), or an older run of the
+      // workflow on the commit finished without passing and wasn't cancelled.
+      const failedBefore = (w: (typeof runs)[number]): boolean => runs.some((o) => o.workflow === w.workflow && o.order < w.order && o.status === "completed" && o.conclusion !== null && o.conclusion !== "cancelled" && !PASSED.has(o.conclusion));
       return {
         ok: true,
         finished,
         runs: judged.length,
         failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [],
         cancelled: finished ? judged.filter((w) => w.conclusion === "cancelled").map((w) => w.name) : [],
+        rerun: finished ? judged.filter((w) => w.attempt > 1 || failedBefore(w)).map((w) => w.name) : [],
       };
     },
     async commits(n) {
