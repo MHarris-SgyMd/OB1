@@ -153,7 +153,12 @@ export type Publishable = {
   checks: CheckRun[];
   /** How many earlier checks the cap left out, which the PR body says. */
   checksOmitted: number;
+  /** Whether the runner couldn't read the review's first report (SMD-5130): empty, or in neither form; null when it read it, or the review didn't finish. The PR body says it in the runner's words. */
+  reviewUnread: ReviewUnread;
 };
+
+/** A first report the run couldn't read (SMD-5130): `empty`, or `unparsed` (no line in the form its brief asks for); null when it read it. */
+export type ReviewUnread = "empty" | "unparsed" | null;
 
 /**
  * One check the worker ran: a Bash call of `bun` or `bunx` (a typecheck, a suite, a self-check, or any script), as the
@@ -240,7 +245,10 @@ export function resolveHead(git: GitRun, bareRepo: string, branch: string): stri
  * What the review's first read said (`parseFindings`): its findings; that it found none; or a report in neither form
  * the brief asks for, which the run can't read as either (SMD-5130).
  */
-export type ReviewReading = { kind: "findings"; findings: string[]; saidNone: boolean } | { kind: "none" } | { kind: "unparsed" };
+export type ReviewReading =
+  | { kind: "findings"; findings: string[]; saidNone: boolean; unread: string[] }
+  | { kind: "none"; unread: string[] }
+  | { kind: "unparsed" };
 
 /**
  * The review's first report (brief.ts buildReviewBrief), read in the form its brief asks for (SMD-5130). The run reads
@@ -249,22 +257,31 @@ export type ReviewReading = { kind: "findings"; findings: string[]; saidNone: bo
  * of what was checked are never taken for findings, as they were in the pilot's first two runs.
  * - `<code> finding: what is wrong, and where` is one finding; one with no text, or saying there is none, is no line.
  * - `<code> no findings`, its markup and full stop aside, says it found none.
+ * A colon after the code is taken (`<code>: finding: …`), and a table cell's closing bar is no part of a finding.
  * A report with a finding line has those findings, a "no findings" line beside them notwithstanding (`saidNone`, for
  * the record): a finding is never dropped on the review's word. One with a "no findings" line alone found none. One
  * with neither is `unparsed`: no finding is taken from it and the worker is not resumed, and the run lists its text
- * open for a person instead.
+ * open for a person instead. Beside findings or "no findings", a line that starts with the code but is neither
+ * (`<code> Finding 1: …`) is kept in `unread`, which the run lists open, so nothing the review marked is lost
+ * (review pass 1); it resumes nothing.
  */
 export function parseFindings(report: string, code: string): ReviewReading {
   if (code === "") return { kind: "unparsed" };
   const findings: string[] = [];
+  const unread: string[] = [];
   let saidNone = false;
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
     const at = line.indexOf(code);
-    if (at < 0 || !CODE_LEAD.test(line.slice(0, at))) continue;
-    const opened = openedWith(line.slice(0, at));
-    const after = line.slice(at + code.length);
-    const f = FINDING_TAIL.exec(after);
+    const lead = line.slice(0, at);
+    if (at < 0 || !CODE_LEAD.test(lead)) continue;
+    const opened = openedWith(lead);
+    // A colon straight after the code, as a model may write it (`<code>: finding: …`), is no part of the line.
+    const rest = line.slice(at + code.length);
+    const after = rest.startsWith(":") ? ` ${rest.slice(1)}` : rest;
+    // A table cell's line (`| <code> finding: x |`) closes with its bar, which no finding holds.
+    const bare = lead.includes("|") ? after.replace(/\s*\|\s*$/, "") : after;
+    const f = FINDING_TAIL.exec(bare);
     if (f !== null) {
       // `**finding:** text` closes its label's markup after the colon: that run goes, and markup in the text stays.
       const said = unwrapped(opened, f[1]!).replace(/^[*_]+\s+/, "");
@@ -272,10 +289,15 @@ export function parseFindings(report: string, code: string): ReviewReading {
       if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) findings.push(said);
       continue;
     }
-    if (BARE_NO_FINDINGS.test(bareOf(after))) saidNone = true;
+    if (BARE_NO_FINDINGS.test(bareOf(bare))) {
+      saidNone = true;
+      continue;
+    }
+    const said = unwrapped(opened, bare);
+    if (trimMarkup(said) !== "") unread.push(said);
   }
-  if (findings.length > 0) return { kind: "findings", findings, saidNone };
-  return saidNone ? { kind: "none" } : { kind: "unparsed" };
+  if (findings.length > 0) return { kind: "findings", findings, saidNone, unread };
+  return saidNone ? { kind: "none", unread } : { kind: "unparsed" };
 }
 
 /** Whether to resume the worker, and with what budget: only with findings to address and at least `resumeMinUsd` of the worker's budget left after its first run (docs, "Limits"). */
@@ -756,9 +778,16 @@ export async function run(input: RunInput): Promise<RunResult> {
   // A report in neither form (SMD-5130) gives no findings and resumes nothing: its text is listed open on the PR for a
   // person, as the review's own words, since the run can't tell its findings from its prose.
   const unparsed = reading?.kind === "unparsed" ? rev.report.trim() : null;
+  // Lines that started with the code beside findings or "no findings" but were neither: listed open, resuming nothing.
+  const unreadLines = reading !== null && reading.kind !== "unparsed" ? reading.unread : [];
+  // What the PR body says of a review it couldn't read, in the runner's own words (review pass 1): an empty report, or
+  // one in neither form. The listed text alone can be withheld or cut from the body, so it can't be the only sign.
+  const reviewUnread: ReviewUnread = unparsed === null ? null : unparsed === "" ? "empty" : "unparsed";
   if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); no findings taken, the worker is not resumed`); });
-  else if (unparsed !== null) updateRecord(dir, (r) => { r.notes.push(`review: its report has no line in the form its brief asks for (a finding or "no findings" after the read's code), so it is recorded unparsed: no findings taken, the worker is not resumed, and its text is listed open for a person`); });
+  else if (reviewUnread === "empty") updateRecord(dir, (r) => { r.notes.push("review: its report was empty, so it is recorded unparsed: no findings taken, the worker is not resumed"); });
+  else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report has no line in the form its brief asks for (a finding or "no findings" after the read's code), so it is recorded unparsed: no findings taken, the worker is not resumed, and its text is listed open for a person`); });
   else if (reading?.kind === "findings" && reading.saidNone) updateRecord(dir, (r) => { r.notes.push(`review: its report says "no findings" beside ${findings.length} finding line(s); the findings are taken`); });
+  if (unreadLines.length > 0) updateRecord(dir, (r) => { r.notes.push(`review: ${unreadLines.length} line(s) of its report start with the read's code but are neither a finding nor "no findings"; they are listed open, and resume nothing`); });
 
   // The one resume (docs step 6): with findings, at least resumeMinUsd of the worker's budget left, and room for the
   // review's second read, resume the worker to address them. The review session, resumed, then reads the resume's own
@@ -859,6 +888,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
     ...added.map((summary) => ({ summary, fixed: false })),
     ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${unparsed}`, fixed: false }] : []),
+    ...unreadLines.map((line) => ({ summary: `A line of the review's report the runner couldn't read as a finding: ${line}`, fixed: false })),
   ];
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
@@ -908,6 +938,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       installed,
       checks: checks.slice(-CHECKS_CAP),
       checksOmitted: Math.max(0, checks.length - CHECKS_CAP),
+      reviewUnread,
     },
   };
 }

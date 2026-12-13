@@ -54,6 +54,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     installed: ["scripts", "server-portable"],
     checks: [],
     checksOmitted: 0,
+    reviewUnread: null,
     ...over,
   };
 }
@@ -229,6 +230,15 @@ export async function selfCheck(): Promise<number> {
     ok(!b.includes("was not reviewed"), "a review that finished draws no line about the review");
     const unreviewed = buildPrBody(body({ sessions: [SESSIONS[0], { role: "review", turns: 1, costUsd: 0, ended: "api-error" }] }), clean);
     ok(unreviewed.includes("review: 1 turns, $0.00 (ended api-error)") && unreviewed.includes("this branch was not reviewed by the runner"), "a review that did not finish is said plainly: the branch was not reviewed (SMD-4490)");
+    // A review that finished but whose report the runner couldn't read (SMD-5130 review pass 1): the runner's own line,
+    // since the listed text can be withheld by the scan or cut by the cap, and an empty report lists nothing at all.
+    ok(!b.includes("couldn't read the review's report") && !b.includes("report was empty"), "a report the runner read draws no such line");
+    const empty = buildPrBody(body({ reviewUnread: "empty" }), clean);
+    ok(empty.includes("The review's report was empty, so the runner took no findings from it") && empty.includes("Read the diff as unreviewed"), "an empty report is said in the runner's words, with nothing listed");
+    const prose = buildPrBody(body({ reviewUnread: "unparsed", openFindings: ["The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\nI found no defects."] }), clean);
+    ok(prose.includes("The runner couldn't read the review's report as findings") && prose.includes("I found no defects."), "a report in neither form is said in the runner's words, its text listed open");
+    const withheld = buildPrBody(body({ reviewUnread: "unparsed", openFindings: ["token ghp_" + "a".repeat(36)] }), (t) => (t.includes("ghp_") ? ["github token"] : []));
+    ok(withheld.includes("The runner couldn't read the review's report as findings") && !withheld.includes("ghp_"), "with the listed text withheld by the scan, the runner's line still says so");
     ok(b.includes("2 files changed"), "includes the diff stat");
   });
 
