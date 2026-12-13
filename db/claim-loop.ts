@@ -622,8 +622,8 @@ export interface PassRun<O extends PassRunOptions, N extends { workers: number; 
   workerKey: boolean;
   /** What a run that writes says when the signal was aborted before the call. */
   stopped: () => string;
-  /** The job whose heartbeat row a follower's refused start ends, or null to end none. */
-  refusedJob: () => string | null;
+  /** The job whose heartbeat row a follower's refused start ends, or null to end none: a run that is no follower of the pass (consolidate's review beside `follow`). */
+  refusedJob: (settled: N) => string | null;
   /**
    * The pass itself, on the run's client. `heard` is the options with onStart wrapped so passRun hears a refused
    * start; `signal` is aborted when the run returns.
@@ -703,7 +703,7 @@ export async function passRun<O extends PassRunOptions, N extends { workers: num
   try {
     const code = await pass.body(sql, heard, settled, out, err, detach.signal);
     if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
-      const job = pass.refusedJob();
+      const job = pass.refusedJob(settled);
       if (job !== null) await endOnRefusal({ sql, worker: pass.worker, job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey(pass.worker, job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
     }
     return code;
