@@ -93,7 +93,7 @@ if (import.meta.main && !edge.origin && env.OB1_AUTH_SECRET_MCP?.trim()) {
   console.warn(`OB1_AUTH_SECRET_MCP is set, but no OAuth token is traded: ${edge.configured ? originProblem(env.OB1_PUBLIC_ORIGIN) : "COMPOSE_PROFILES does not name auth"} (set COMPOSE_PROFILES and OB1_PUBLIC_ORIGIN as the REST core has them).`);
 }
 const exchanger = exchange ? createExchanger(exchange) : null;
-/** The listen streams this server holds open, where it holds any (listen-streams.ts, SMD-4347): the app counts them, and the stop closes them. */
+/** The listen streams this server holds open, where it holds any (listen-streams.ts, SMD-4347): they keep their own record, the app holds them, and the stop closes them. */
 const listenStreams = createListenStreams();
 /**
  * The pass (listen-pass.ts, SMD-4493): once a minute, while a stream is held, the REST core is asked whether each

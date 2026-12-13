@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 /**
  * test-parity-lanes.ts — db/ci-parity.sh's lanes record their own exit status,
- * and a lane's verdict is that status, not bash's wait's (SMD-5095). No
- * database, no container: ci-parity.sh's lane functions (lane, lane_status,
- * wait_lane, start_lanes, pair_rows, stop_tree, drop_lanes, stop_lanes) are
- * read from the script by name and run in bash beside stand-ins for what they
- * start.
+ * and a lane's verdict is that status, not bash's wait's (SMD-5095); and a
+ * stop that lands in a lane's container removal leaves no container
+ * (SMD-4774). No database, no container: ci-parity.sh's lane functions (lane,
+ * lane_status, wait_lane, start_lanes, pair_rows, stop_tree, drop_lanes,
+ * stop_lanes) are read from the script by name and run in bash beside
+ * stand-ins for what they start, and [10] to [13] run the real
+ * with-postgres.sh beside a stand-in for podman.
  *
  *   [1] A lane's verdict is the status it recorded: 0 passes, any other fails,
  *       and neither says the lane recorded none.
@@ -24,6 +26,14 @@
  *       and before its own TERM, gets a TERM of its own.
  *   [9] stop_lanes: a child listed before the lane's TERM is not walked
  *       again, so the rm its cleanup runs gets no TERM (SMD-4774).
+ *  [10] stop_lanes during a lane's container removal: the TERM ends the
+ *       runtime's rm mid-removal, and with-postgres.sh removes the container
+ *       on a second try (SMD-4774).
+ *  [11] stop_lanes mid-row: the lane exits 143, its container removed once.
+ *  [12] with-postgres.sh tries a failed removal again, three tries at most,
+ *       and reports a container still there after the third.
+ *  [13] stop_lanes during the removal of a with-postgres.sh whose command
+ *       never ran (readiness failed): a second try removes the container.
  *
  * [8] and [9] hold their moment with a pgrep shadowed by a bash function.
  *
@@ -325,6 +335,133 @@ try {
     assert(existsSync(join(SCRATCH, "rm.ran")), "the lane's command, TERMed once, runs its cleanup", out);
     assert(e?.code === 0 && out.includes("STOPPED") && existsSync(join(SCRATCH, "rm.done")) && !existsSync(join(SCRATCH, "rm.term")),
       "its cleanup's rm gets no TERM, and ends its own way", out);
+  }
+
+  // [10] to [13] run the real with-postgres.sh beside a stand-in for podman,
+  // first on PATH, which answers create, start and exec at once and, at each
+  // `rm -fv ID`, counts the try (rm.count, rm.N.ran) and, once it has removed,
+  // writes the ID to `removed`; `container inspect … ID` answers while the
+  // container is neither removed nor `gone`. PG_RM says how a removal goes:
+  // quick; held (the first try runs until a signal ends it, up to 30 s, as a
+  // removal under load does; later tries are quick); gone (someone removed
+  // the container first, and each try fails: a runtime that reports a
+  // container not there as a failure; podman's `rm -f` does not); local (the
+  // first try exits 1 with the container still there, as podman's local
+  // runtime exits after a TERM); twice (the first two tries die of a TERM, as
+  // a Ctrl-C's INT and stop_lanes' TERM can each end one under docker or
+  // podman's local runtime); or
+  // dies (of a TERM of its own, each try).
+  // PG_EXEC=fails fails readiness: exec fails, inspect says not running.
+  // podman's remote client is a Go program, which takes a TERM its default way
+  // even when started with TERM ignored, as with-postgres.sh's cleanup starts
+  // it; a bash keeps the ignore, so the stand-in starts again through perl,
+  // which restores the default, as parity-lock.sh's perl does for INT.
+  const WITH_PG = join(HERE, "with-postgres.sh");
+  mkdirSync(join(SCRATCH, "bin"));
+  writeFileSync(join(SCRATCH, "bin", "podman"), [
+    "#!/bin/bash",
+    `[ -n "\${PG_RESET:-}" ] || PG_RESET=1 exec perl -e '$SIG{TERM} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127' -- "$0" "$@"`,
+    'id="${!#}"',
+    'case "$1" in',
+    '  create) echo "cid-$$" ;;',
+    '  exec) [ "${PG_EXEC:-}" != fails ] || exit 1 ;;',
+    "  container)",
+    '    ! grep -qx -- "$id" "$PG_LOG/removed" "$PG_LOG/gone" 2>/dev/null || exit 1',
+    '    if [ "${PG_EXEC:-}" = fails ]; then echo false; else echo true; fi ;;',
+    "  rm)",
+    '    n=$(( $(cat "$PG_LOG/rm.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$PG_LOG/rm.count"; touch "$PG_LOG/rm.$n.ran"',
+    '    case "$PG_RM" in',
+    '      held) [ "$n" != 1 ] || { i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; } ;;',
+    '      gone) echo "$id" >> "$PG_LOG/gone"; exit 1 ;;',
+    '      local) [ "$n" != 1 ] || exit 1 ;;',
+    '      twice) [ "$n" -gt 2 ] || kill -TERM $$ ;;',
+    "      dies) kill -TERM $$ ;;",
+    "    esac",
+    '    echo "$id" >> "$PG_LOG/removed" ;;',
+    "esac",
+    "",
+  ].join("\n"), { mode: 0o755 });
+  /** A run's environment for with-postgres.sh beside the stand-in: its log in pg-NAME, removals going as RM goes, readiness failing with EXEC=fails. */
+  const pgEnv = (name: string, rm: string, exec = "") =>
+    `PATH="$SCRATCH/bin:$PATH" PG_LOG="$SCRATCH/pg-${name}" PG_RM=${rm} PG_EXEC=${exec} OB1_PG_PORT=15432; export PATH PG_LOG PG_RM PG_EXEC OB1_PG_PORT; mkdir -p "$PG_LOG";`;
+  const tries = (name: string) => read(join(SCRATCH, `pg-${name}`, "rm.count")).trim();
+  const removed = (name: string) => read(join(SCRATCH, `pg-${name}`, "removed")).split("\n").filter(Boolean);
+  // stop_lanes as main's Ctrl-C calls it, but drop_lanes a no-op: the lanes'
+  // directory is kept so the case can read what the lane recorded.
+  const keepLanes = `drop_lanes() { :; };`;
+
+  console.log("\n[10] stop_lanes during a lane's container removal (SMD-4774)");
+  {
+    // The lane's command ends at once, so with-postgres.sh is in its cleanup,
+    // its first `rm` held, when the stop comes; the TERM stop_tree sends that
+    // rm ends it mid-removal, as it ended podman's.
+    const r = bash(`${stopEnv("stop-removal")} ${pgEnv("removal", "held")} ${keepLanes} ` +
+      `lane "$LANES" db "${WITH_PG}" "$SCRATCH/exits.sh" 0; LIVE_PIDS=$! LANE_NAMES="$!:db"; ` +
+      `n=0; until [ -e "$PG_LOG/rm.1.ran" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ` +
+      `stop_lanes; echo STOPPED`);
+    const e = await ended(r);
+    const out = read(r.out);
+    const lane = read(join(SCRATCH, "stop-removal", "db.out"));
+    assert(existsSync(join(SCRATCH, "pg-removal", "rm.1.ran")) && tries("removal") === "2" && removed("removal").length === 1,
+      "the stop ends the first rm mid-removal, and with-postgres.sh removes the container on a second try", { out, lane, tries: tries("removal") });
+    assert(e?.code === 0 && out.includes("STOPPED") && !out.includes("still ending")
+      && read(join(SCRATCH, "stop-removal", "db.status")).trim() === "0",
+      "stop_lanes ends with the lane, which records its command's status, 0", { out, lane });
+  }
+
+  console.log("\n[11] stop_lanes mid-row: the container is removed once");
+  {
+    writeFileSync(join(SCRATCH, "row.sh"), [
+      "#!/bin/bash",
+      'touch "$SCRATCH/row.ran"',
+      "n=0; while [ $n -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const r = bash(`${stopEnv("stop-row")} ${pgEnv("row", "quick")} ${keepLanes} ` +
+      `lane "$LANES" db "${WITH_PG}" "$SCRATCH/row.sh"; LIVE_PIDS=$! LANE_NAMES="$!:db"; ` +
+      `n=0; until [ -e "$SCRATCH/row.ran" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ` +
+      `stop_lanes; echo STOPPED`);
+    const e = await ended(r);
+    const out = read(r.out);
+    assert(e?.code === 0 && out.includes("STOPPED") && !out.includes("still ending") && tries("row") === "1" && removed("row").length === 1
+      && read(join(SCRATCH, "stop-row", "db.status")).trim() === "143",
+      "the row ends at its TERM, with-postgres.sh exits 143 through its cleanup, and its one rm removes the container", { out, tries: tries("row") });
+  }
+
+  console.log("\n[12] with-postgres.sh tries a failed removal again, three tries at most, and reports a container still there");
+  {
+    const STILL = "is still there after three tries to remove it; remove it with: podman rm -fv";
+    for (const [mode, want, gone, said, what] of [
+      ["dies", "3", 0, true, "an rm a TERM ends every time is tried three times; the script names the container left and the command that removes it, and exits as its command did"],
+      ["local", "2", 1, false, "an rm that exits 1 with the container still there, as podman's local runtime does after a TERM, is tried again and removes it"],
+      ["twice", "3", 1, false, "two tries each ended by a TERM, as a Ctrl-C's INT and stop_lanes' TERM can end them: the third removes the container"],
+      ["gone", "3", 0, false, "an rm that fails because the container is already gone is tried three times, and nothing is reported"],
+    ] as const) {
+      const r = bash(`${pgEnv(mode, mode)} "${WITH_PG}" "$SCRATCH/exits.sh" 0; echo "EXIT=$?"`);
+      await ended(r);
+      const out = read(r.out);
+      assert(out.includes("EXIT=0") && tries(mode) === want && removed(mode).length === gone && out.includes(STILL) === said, what, { out, tries: tries(mode) });
+    }
+  }
+
+  console.log("\n[13] stop_lanes during the removal of a with-postgres.sh whose command never ran");
+  {
+    // Readiness fails, so with-postgres.sh exits 1 before its command, while
+    // its TERM trap is still the one that exits 143: its cleanup must ignore
+    // the stop's TERM all the same, or that trap ends it before the retry
+    // (SMD-4774 review pass 1).
+    const r = bash(`${stopEnv("stop-unready")} ${pgEnv("unready", "held", "fails")} ${keepLanes} ` +
+      `lane "$LANES" db "${WITH_PG}" "$SCRATCH/exits.sh" 0; LIVE_PIDS=$! LANE_NAMES="$!:db"; ` +
+      `n=0; until [ -e "$PG_LOG/rm.1.ran" ] || [ $n -ge 300 ]; do sleep 0.1; n=$((n + 1)); done; ` +
+      `stop_lanes; echo STOPPED`);
+    const e = await ended(r);
+    const out = read(r.out);
+    const lane = read(join(SCRATCH, "stop-unready", "db.out"));
+    assert(lane.includes("did not become ready") && !lane.includes("a row of the lane") && tries("unready") === "2" && removed("unready").length === 1,
+      "the stop ends the first rm of a with-postgres.sh that never ran its command, and a second try removes the container", { out, lane, tries: tries("unready") });
+    assert(e?.code === 0 && out.includes("STOPPED") && !out.includes("still ending")
+      && read(join(SCRATCH, "stop-unready", "db.status")).trim() === "1",
+      "stop_lanes ends with the lane, which records with-postgres.sh's 1", { out, lane });
   }
 } finally {
   cleanUp();

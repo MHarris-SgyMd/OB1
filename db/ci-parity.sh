@@ -779,11 +779,12 @@ stop_lanes() {
   # command it starts after that listing and before its own TERM gets none,
   # and would run its whole lane unreported. So each lane's children are
   # listed again after its TERM, and one not there before is stopped whole.
-  # Only a new one: one listed before has had its TERM, and a with-postgres.sh
-  # in its cleanup must not have its podman rm signalled (SMD-4774). A new one
-  # has had no TERM, so it is in no cleanup (SMD-5095 review pass 2). A
-  # function's lane dies at its TERM, so a row it started meanwhile has left
-  # it, and the second listing does not find it, as before.
+  # Only a new one: one listed before has had its TERM, and another would only
+  # cut short the retried removal of a with-postgres.sh in its cleanup
+  # (discard, SMD-4774). A new one has had no TERM, so it is in no cleanup
+  # (SMD-5095 review pass 2). A function's lane dies at its TERM, so a row it
+  # started meanwhile has left it, and the second listing does not find it,
+  # as before.
   for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
     seen=" $(pgrep -P "$pid" | tr '\n' ' ')"
     for child in $seen; do stop_tree "$child"; done
@@ -793,7 +794,9 @@ stop_lanes() {
     done
   done
   # Each with-postgres.sh removes its container as it exits, ignoring signals
-  # while it does; all are waited for within one 30 s deadline, so none
+  # while it does and trying the removal again if the TERM above cuts its
+  # runtime's client short, which once left the container running
+  # (SMD-4774); all are waited for within one 30 s deadline, so none
   # outlives the script and a stuck removal cannot hold the prompt (SMD-3688).
   # bash reaps an exited lane itself, so ps no longer shows it and wait
   # returns at once.
