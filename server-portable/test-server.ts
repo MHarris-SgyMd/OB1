@@ -6135,12 +6135,12 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
   // The cursors read back, and one of another shape refused.
   assert(JSON.stringify(parseThoughtEntitiesCursor(tc)) === JSON.stringify({ thought: T, confidence: "0.50", id: E })
       && JSON.stringify(parseEntityCursor(ec)) === JSON.stringify({ entity: E, role: "author", extractionKey: "source:api:gmail", at: "2026-11-01 00:00:00+00", id: T })
-      && parseEntityCursor(entityCursor({ entity: E, role: null, extractionKey: null, at: "infinity", id: T }))?.at === "infinity"
+      && parseEntityCursor(entityCursor({ entity: E, role: null, extractionKey: null, at: null, id: T }))?.at === null
       && parseThoughtEntitiesCursor(thoughtEntitiesCursor({ thought: T, confidence: "1.5", id: E })) === null && parseThoughtEntitiesCursor(ec) === null && parseEntityCursor(tc) === null
       && parseEntityCursor(entityCursor({ entity: E, role: "boss", extractionKey: null, at: "infinity", id: T })) === null
       && parseEntityCursor(entityCursor({ entity: E, role: null, extractionKey: "a b", at: "infinity", id: T })) === null
       && parseEntityCursor(entityCursor({ entity: E, role: null, extractionKey: null, at: "yesterday", id: T })) === null,
-    `each cursor reads back as made, an undated thought's at infinity; a confidence past 1, a role or pass key not of the rules, a time that is none, and each other's cursor refused`);
+    `each cursor reads back as made, an undated thought's at null; a confidence past 1, a role or pass key not of the rules, a time that is none, and each other's cursor refused`);
 
   // The core, its store stubbed and counted.
   const { createCore } = await import("./core/index.ts");
@@ -6151,7 +6151,7 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
   const stub = (over: Record<string, unknown> = {}) => createCore({ env: () => ({}) as never, door: "test", store: async () => ({
     thoughtEntities: async (...args: unknown[]) => { asked.push({ op: "thoughtEntities", args }); return { exists: true, total: 3, rows: [1, 2, 3].map((n) => ({ ...mention, id: `00000000-0000-4000-8000-00000000290${n}`, position: { confidence: "0.90", id: `00000000-0000-4000-8000-00000000290${n}` } })) }; },
     findEntities: async (...args: unknown[]) => { asked.push({ op: "findEntities", args }); return [entity]; },
-    entityPage: async (...args: unknown[]) => { asked.push({ op: "entityPage", args }); return { total: 1, thoughts: [{ id: T, created_at: null, content: "a note", trust: null, role: null, confidence: 0.5, extractionKey: "extract:x@p1", position: { at: "infinity", id: T } }], neighboursTotal: null, neighbours: [] }; },
+    entityPage: async (...args: unknown[]) => { asked.push({ op: "entityPage", args }); return { total: 1, thoughts: [{ id: T, created_at: null, content: "a note", trust: null, role: null, confidence: 0.5, extractionKey: "extract:x@p1", position: { at: null, id: T } }], neighboursTotal: null, neighbours: [] }; },
     supersededAmong: async (ids: string[]) => { asked.push({ op: "supersededAmong", args: [ids] }); return {}; },
     ...over,
   }) as never });
@@ -6187,7 +6187,9 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
   const eOther = await core.entity(reader, { id: E, after: ec, limit: 1, neighbours: 7 } as never);
   const twoTypes = await stub({ findEntities: async () => [{ ...entity, type: "person" }, { ...entity, id: E2, type: "place" }] }).entity(reader, { name: "Mercury", limit: 20, neighbours: 20 } as never);
   const noneFound = await stub({ findEntities: async () => [] }).entity(reader, { name: "Nobody", type: "person", limit: 20, neighbours: 20 } as never);
-  const unreadTime = await stub({ entityPage: async () => { throw new ListCursorRefused(); } }).entity(reader, { id: E, after: entityCursor({ entity: E, role: null, extractionKey: null, at: "99999-01-01 00:00:00+00", id: T }), limit: 1, neighbours: 0 } as never);
+  // Caught, so a refusal the core lets through fails this row rather than the suite.
+  const unreadTime = await stub({ entityPage: async () => { throw new ListCursorRefused(); } }).entity(reader, { id: E, after: entityCursor({ entity: E, role: null, extractionKey: null, at: "99999-01-01 00:00:00+00", id: T }), limit: 1, neighbours: 0 } as never)
+    .catch((e: Error) => ({ ok: true as const, thrown: e.message }));
   assert(!neither.ok && neither.refusal.code === "REFUSED_ENTITY_INPUT" && rf(neither).problem === "id_or_name" && !both.ok && rf(both).problem === "id_or_name"
       && !blankId.ok && rf(blankId).problem === "id_or_name"
       && !idType.ok && rf(idType).problem === "type_needs_name" && !eShape.ok && eShape.refusal.code === "REFUSED_CURSOR" && rf(eShape).reason === "shape" && askedForBad === 0

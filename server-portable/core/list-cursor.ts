@@ -124,13 +124,13 @@ export function parseThoughtEntitiesCursor(raw: string): ThoughtEntitiesCursorAt
   return { thought: thought.toLowerCase(), confidence, id: id.toLowerCase() };
 }
 
-/** What an entity cursor was made under and where its page ended (SMD-2993 PR 1): the entity, its role and extraction-key filters (null for none), and the last thought's position. */
-export type EntityCursorAt = { entity: string; role: string | null; extractionKey: string | null; at: string; id: string };
+/** What an entity cursor was made under and where its page ended (SMD-2993 PR 1): the entity, its role and extraction-key filters (null for none), and the last thought's position (`at` null for an undated thought). */
+export type EntityCursorAt = { entity: string; role: string | null; extractionKey: string | null; at: string | null; id: string };
 
 /**
  * entity's cursor (SMD-2993 PR 1): the entity and filters it was read under and the last thought's position in its
  * newest-first order, as base64url of `["entity", entity, role, extraction key, at, id]` — `at` Postgres's text of the
- * thought's created_at, `infinity` for an undated one. It carries its entity and filters so a cursor passed with
+ * thought's created_at, null for an undated one. It carries its entity and filters so a cursor passed with
  * others is refused.
  */
 export function entityCursor(c: EntityCursorAt): string {
@@ -145,7 +145,8 @@ export function parseEntityCursor(raw: string): EntityCursorAt | null {
   if (typeof entity !== "string" || !UUID_RE.test(entity) || typeof id !== "string" || !UUID_RE.test(id)) return null;
   if (role !== null && !(MENTION_ROLES as readonly unknown[]).includes(role)) return null;
   if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
-  return pgStamp(at) ? { entity: entity.toLowerCase(), role: role as string | null, extractionKey: extractionKey as string | null, at, id: id.toLowerCase() } : null;
+  if (at !== null && !pgStamp(at)) return null;
+  return { entity: entity.toLowerCase(), role: role as string | null, extractionKey: extractionKey as string | null, at: at as string | null, id: id.toLowerCase() };
 }
 
 /**

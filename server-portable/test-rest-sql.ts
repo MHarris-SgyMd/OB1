@@ -5610,6 +5610,7 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
 console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a thought's entities — GET /v1/thoughts/{id}/entities and MCP thought_entities, one reply — the most confident first, paged, a superseded thought's labelled; an entity by name (any case), by a name a reviewer merged in, and by id — GET /v1/entity and MCP entity, one reply — its thoughts newest first, the undated first, a superseded one labelled and listed, each mention's role, confidence and pass, filtered by role and by extraction key; its neighbours by relation, direction and support, from either end; a name under two types refused 400 ENTITY_AMBIGUOUS naming them, and read with a type; a walk of its thoughts by cursor reads each once while a mention of it is captured; each cursor refused under other filters; arguments that do not go together refused 400, no entity 404; a read key reads both, a capture key is refused");
 {
   const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
+  const at = (id: string, ts: string) => sql`UPDATE thoughts SET created_at = ${ts}::timestamptz WHERE id = ${id}::uuid`;
   const record = (id: string, entities: unknown[], relations: unknown[] = []) =>
     sql`SELECT record_thought_entities(${id}::uuid, 'extract:test36@p1', (${JSON.stringify(entities)}::text)::jsonb, (${JSON.stringify(relations)}::text)::jsonb, NULL, NULL, NULL)`;
   type Shown = { id: string; type: string; name?: string; role: string | null; confidence: number; extractionKey: string };
@@ -5670,12 +5671,13 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       `a caller's mention shows its role and source; a superseded thought's entities are read, labelled with the thought superseding it (${JSON.stringify(tbp.entities?.map((e) => [e.role, e.extractionKey]))} | ${tep.supersededBy})`);
     // Paged; a cursor under another thought, or none of this tool's, refused; no thought 404.
     const tp1 = (await rest("GET", `/v1/thoughts/${tA}/entities?limit=2`)).body as unknown as TEPage;
+    const tpOne = (await rest("GET", `/v1/thoughts/${tA}/entities?limit=1`)).body as unknown as TEPage;
     const tp2 = (await rest("GET", `/v1/thoughts/${tA}/entities?limit=2&after=${tp1.cursor}`)).body as unknown as TEPage;
     const [otherThought, badCursor, noThought, notUuid, entityCursorHere] = await Promise.all([
       rest("GET", `/v1/thoughts/${tB}/entities?after=${tp1.cursor}`), rest("GET", `/v1/thoughts/${tA}/entities?after=bm90LWEtY3Vyc29y`),
       rest("GET", "/v1/thoughts/00000000-0000-4000-8000-000000000036/entities"), rest("GET", "/v1/thoughts/not-a-thought/entities"),
       rest("GET", `/v1/thoughts/${tA}/entities?after=${relationsCursor({ thought: tA, relation: null, rank: "1", at: "2026-11-01 00:00:00+00", id: tA })}`)]);
-    assert(same(tp1.entities.map((e) => e.id), [ids.ada, ids.engine]) && typeof tp1.cursor === "string" && tp1.total === 3
+    assert(same(tp1.entities.map((e) => e.id), [ids.ada, ids.engine]) && typeof tp1.cursor === "string" && tp1.total === 3 && tpOne.total === 3 && tpOne.entities.length === 1
         && same(tp2.entities.map((e) => e.id), [ids.mercury_person]) && tp2.cursor === null
         && otherThought.status === 400 && otherThought.body.code === "REFUSED_CURSOR" && otherThought.body.reason === "filters"
         && badCursor.status === 400 && badCursor.body.reason === "shape" && entityCursorHere.status === 400 && entityCursorHere.body.reason === "shape"
@@ -5683,8 +5685,8 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       `a thought's entities paged two at a time, the cursor's page the rest; a cursor under another thought refused (filters), another tool's or none (shape); no thought 404 (${JSON.stringify([otherThought.status, otherThought.body.reason, badCursor.body.reason, entityCursorHere.body.reason, noThought.status, notUuid.status])})`);
 
     // An entity by name, in another case, through both doors: one reply.
-    const byName = `/v1/entity?${q({ name: "ada LOVELACE" })}`;
-    const [en, enMcp] = await Promise.all([rest("GET", byName), mcp("entity", { name: "ada LOVELACE" })]);
+    const byName = `/v1/entity?${q({ name: "\"ada-LOVELACE.\"" })}`;
+    const [en, enMcp] = await Promise.all([rest("GET", byName), mcp("entity", { name: "\"ada-LOVELACE.\"" })]);
     const ep = en.body as unknown as EPage;
     const enR = rendered((v) => say.renderEntity(ok(v)), en.body);
     const near = new Map(ep.neighbours?.map((n) => [`${n.relation} ${n.direction} ${n.id}`, n]) ?? []);
@@ -5700,7 +5702,12 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
         && enMcp.text.startsWith(`Entity "Ada Lovelace" — person (ID ${ids.ada}), first seen `) && enMcp.text.includes("5 thoughts mention it, newest first:")
         && enMcp.text.includes(`→ works_on "Analytical Engine" (project, ID ${ids.engine}): 3 thoughts, confidence up to 0.90`)
         && enMcp.text.includes(`↔ co_occurs_with "Mercury" (person, ID ${ids.mercury_person}): 1 thought`) && enMcp.text.includes(`⚠ superseded by ID ${tC}`),
-      `an entity by name in another case through both doors, one reply: its thoughts newest first (the undated first), the superseded one listed and labelled, each mention's role, confidence and pass; its neighbours, works_on out with the support of three thoughts first; names and titles in the text alone (${en.status} ${JSON.stringify(ep.thoughts?.map((t) => t.id === tD ? "D" : t.id === tC ? "C" : t.id === tB ? "B" : t.id === tA ? "A" : t.id === tE ? "E" : "?"))} ${JSON.stringify(ep.neighbours?.map((n) => [n.relation, n.direction, n.support]))} | first difference: ${firstDiff(enR.structuredContent, enMcp.sc)} | ${enMcp.text.slice(0, 200).replace(/\n/g, " | ")})`);
+      `an entity by name as a caller may write it (quoted, a hyphen, another case, a full stop) through both doors, one reply: its thoughts newest first (the undated first), the superseded one listed and labelled, each mention's role, confidence and pass; its neighbours, works_on out with the support of three thoughts first; names and titles in the text alone (${en.status} ${JSON.stringify(ep.thoughts?.map((t) => t.id === tD ? "D" : t.id === tC ? "C" : t.id === tB ? "B" : t.id === tA ? "A" : t.id === tE ? "E" : "?"))} ${JSON.stringify(ep.neighbours?.map((n) => [n.relation, n.direction, n.support]))} | first difference: ${firstDiff(enR.structuredContent, enMcp.sc)} | ${enMcp.text.slice(0, 200).replace(/\n/g, " | ")})`);
+
+    // One neighbour asked of three: the most supported.
+    const oneNear = (await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 1, neighbours: 1 })}`)).body as unknown as EPage;
+    assert(oneNear.neighboursTotal === 3 && same(oneNear.neighbours.map((n) => [n.id, n.support]), [[ids.engine, 3]]),
+      `one neighbour asked of three is the most supported, the count still three (${JSON.stringify(oneNear.neighbours?.map((n) => [n.relation, n.support]))} ${oneNear.neighboursTotal})`);
 
     // The same entity by id, and by a merged name; its neighbour's side.
     const [byId, merged, fromEngine] = await Promise.all([
@@ -5709,6 +5716,18 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     assert(byId.status === 200 && same(byId.body, en.body) && merged.status === 200 && same(merged.body, en.body)
         && fe.entity.type === "project" && fe.neighboursTotal === 1 && fe.neighbours[0].id === ids.ada && fe.neighbours[0].direction === "in" && fe.neighbours[0].support === 3,
       `the same entity by id (in capitals) and by a name merged into it, the same reply; from the project's side the relation runs in (${byId.status} ${merged.status} ${JSON.stringify(fe.neighbours)})`);
+
+    // A name standing as one entity's own and merged into another of its type (a raw write's residue, or a merge whose
+    // loser came back): read as the writer resolves it, the entity it was merged into — where a mention of it lands.
+    await own("[36] graph: Grace Hopper, as one entity's own name"); // a thought to hold nothing; the entities are planted
+    await sql`INSERT INTO ob1_entities (entity_type, name, normalized_name) VALUES ('person', 'Grace Hopper', 'grace hopper'), ('person', 'Amazing Grace', 'amazing grace')`;
+    await sql`UPDATE ob1_entities SET merged_from = ARRAY['grace hopper'] WHERE entity_type = 'person' AND normalized_name = 'amazing grace'`;
+    const tG = await own("[36] graph: a note naming Grace Hopper, written by the extraction");
+    await record(tG, [{ name: "Grace Hopper", type: "person", confidence: 0.8 }]);
+    const [written] = await sql`SELECT m.entity_id::text AS id, e.normalized_name AS n FROM thought_entities m JOIN ob1_entities e ON e.id = m.entity_id WHERE m.thought_id = ${tG}::uuid`;
+    const grace = (await rest("GET", `/v1/entity?${q({ name: "Grace Hopper", neighbours: 0 })}`)).body as unknown as EPage;
+    assert(written?.n === "amazing grace" && grace.entity?.id === written.id && same(grace.thoughts?.map((t) => t.id), [tG]),
+      `a name standing as one entity's own and merged into another reads as the writer resolves it: the entity it was merged into, where the mention of it was written (${JSON.stringify(written)} ${grace.entity?.name})`);
 
     // Filtered by role and by pass; none asked for no neighbours.
     const [authors, stated36, extracted, noNear, noNearMcp] = await Promise.all([
@@ -5757,6 +5776,77 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
         && [wrongRole, wrongEntity, wrongKey].every((r) => r.status === 400 && r.body.code === "REFUSED_CURSOR" && r.body.reason === "filters"),
       `a walk two at a time reads each thought once while one mentioning the entity is captured (newer, before the walk's place; counted at the end); a cursor under another role, entity or pass refused (${JSON.stringify(walk.map((id) => [tA, tB, tC, tD, tE, tF].indexOf(id)))} ${w3.total} ${JSON.stringify([wrongRole.status, wrongEntity.status, wrongKey.status])})`);
 
+    // The walk, a heavily mentioned entity's plan (12-13: the sort took 2.2 s a page for an entity on 415,046 of a
+    // million thoughts): forced, every page the sort's — walking whole windows of the brain's thoughts, then windows of
+    // two that leave a page short and hand it to the sort, then windows of two walked on until the page fills.
+    const { ENTITY_WALK } = await import("./store-sql.ts");
+    const walkAll = async (extra: Record<string, string | number> = {}) => {
+      const seen: string[][] = [], plans: string[] = [];
+      let after: string | null = null;
+      do {
+        const p = (await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0, ...extra, ...(after ? { after } : {}) })}`)).body as unknown as EPage;
+        plans.push(String(ENTITY_WALK.lastPlan));
+        seen.push((p.thoughts ?? []).map((t) => t.id));
+        after = p.cursor;
+      } while (after && seen.length < 20);
+      return { seen, plans };
+    };
+    // Two undated thoughts and a dated one naming Charles Babbage, a page of one: the undated first by id descending,
+    // a cursor on an undated thought read past it, by the sort and by the walk alike.
+    const babbage = [await own("[36] graph: an undated note on Charles Babbage"), await own("[36] graph: another undated note on Charles Babbage"), await own("[36] graph: a dated note on Charles Babbage")];
+    await sql`UPDATE thoughts SET created_at = NULL WHERE id IN (${babbage[0]}::uuid, ${babbage[1]}::uuid)`;
+    await at(babbage[2], "2026-11-05T00:00:00Z");
+    for (const b of babbage) await record(b, [{ name: "Charles Babbage", type: "person", confidence: 0.7 }]);
+    const [{ id: cb }] = await sql`SELECT id::text AS id FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'charles babbage'`;
+    const expected = [...babbage.slice(0, 2)].sort().reverse().concat(babbage[2]);
+    const onePerPage = async () => {
+      const seen: string[] = [];
+      let after: string | null = null;
+      do {
+        const p = (await rest("GET", `/v1/entity?${q({ id: cb, limit: 1, neighbours: 0, ...(after ? { after } : {}) })}`)).body as unknown as EPage;
+        seen.push(...(p.thoughts ?? []).map((t) => t.id));
+        after = p.cursor;
+      } while (after && seen.length < 10);
+      return seen;
+    };
+    const saved = { ...ENTITY_WALK };
+    let undatedSort: string[] = [], undatedWalk: string[] = [];
+    try {
+      ENTITY_WALK.force = "sort";
+      undatedSort = await onePerPage();
+      ENTITY_WALK.force = "walk";
+      undatedWalk = await onePerPage();
+    } finally {
+      Object.assign(ENTITY_WALK, saved);
+    }
+    assert(same(undatedSort, expected) && same(undatedWalk, expected),
+      `two undated thoughts first, by id descending, then the dated, a page of one: a cursor on an undated thought read past it, by the sort and by the walk (${JSON.stringify(undatedSort.map((id) => babbage.indexOf(id)))} ${JSON.stringify(undatedWalk.map((id) => babbage.indexOf(id)))} expected ${JSON.stringify(expected.map((id) => babbage.indexOf(id)))})`);
+
+    let bySort, byWalk, byShort, byLong, authorsSorted, authorsWalked;
+    try {
+      ENTITY_WALK.force = "sort";
+      bySort = await walkAll();
+      authorsSorted = await walkAll({ role: "author" });
+      ENTITY_WALK.force = "walk";
+      byWalk = await walkAll();
+      authorsWalked = await walkAll({ role: "author" });
+      Object.assign(ENTITY_WALK, { minWindow: 2, maxWindow: 2, windows: 1 });
+      byShort = await walkAll();
+      Object.assign(ENTITY_WALK, { windows: 100_000 });
+      byLong = await walkAll();
+    } finally {
+      Object.assign(ENTITY_WALK, saved);
+    }
+    assert(same(bySort.seen.flat(), [tD, tF, tC, tB, tA, tE]) && bySort.plans.every((p) => p === "sort")
+        && same(byWalk.seen, bySort.seen) && byWalk.plans.every((p) => p === "walk")
+        && same(byShort.seen, bySort.seen) && byShort.plans.includes("walk then sort")
+        && same(byLong.seen, bySort.seen) && byLong.plans.every((p) => p === "walk")
+        && same(authorsWalked.seen, authorsSorted.seen) && same(authorsSorted.seen.flat(), [tB]),
+      `the walk pages a heavily mentioned entity's thoughts as the sort does: by whole windows, by windows of two handing a short page to the sort, by windows of two walked on, and under a role (${JSON.stringify({ sort: bySort.seen.length, walk: byWalk.plans, short: byShort.plans, long: byLong.plans.length })})`);
+    // The plan chosen by the entity's mentions and its share of the brain: a few, the sort.
+    await rest("GET", `/v1/entity?${q({ id: ids.ada, neighbours: 0 })}`);
+    assert(ENTITY_WALK.lastPlan === "sort", `an entity on six thoughts is read by the sort (${ENTITY_WALK.lastPlan})`);
+
     // Scope: a read key reads both; a capture key is refused both.
     const [rTE, rE, hTE, hE] = await Promise.all([
       rest("GET", `/v1/thoughts/${tA}/entities`, undefined, KEYS.reader), rest("GET", `/v1/entity?${q({ id: ids.ada })}`, undefined, KEYS.reader),
@@ -5765,7 +5855,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       `a read key reads a thought's entities and an entity; a capture key is refused both 403 (${rTE.status} ${rE.status} ${hTE.status} ${hE.status})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[36] graph:%'`;
-    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('ada lovelace', 'analytical engine', 'london', 'mercury') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('ada lovelace', 'analytical engine', 'london', 'mercury', 'grace hopper', 'amazing grace', 'charles babbage') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }
 

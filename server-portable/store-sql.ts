@@ -262,6 +262,17 @@ export async function capListenOrdersRead(tx: (strings: TemplateStringsArray, ..
  * server process.
  */
 export const MENTIONS_GATE_WAIT_MS = 1_000;
+
+/**
+ * How the entity read pages a heavily mentioned entity's thoughts (SMD-2993 PR 1): by walking the brain's thoughts
+ * newest first and probing each for a mention, once the entity is on `minMentions` thoughts or more under the read's
+ * filters and on `minShare` of the brain; otherwise, by sorting its mentions. A walk reads windows of `minWindow` to `maxWindow` thoughts (about
+ * eight times the page over the entity's share of the brain) and hands the page to the sort after `windows` windows
+ * that left it short. `force` and `lastPlan` are the suites': one forces a plan, the other says which ran.
+ */
+export const ENTITY_WALK: { minMentions: number; minShare: number; minWindow: number; maxWindow: number; windows: number; force: "walk" | "sort" | null; lastPlan: string | null } = {
+  minMentions: 5_000, minShare: 0.01, minWindow: 1_000, maxWindow: 50_000, windows: 4, force: null, lastPlan: null,
+};
 export class MentionsGate {
   private held = false;
   private readonly waiters: (() => void)[] = [];
@@ -2321,16 +2332,16 @@ export class SqlStore implements ThoughtStore {
     }
     // By name: 016's (entity_type, normalized_name) key read once per type, so its unique index answers each probe
     // (no type leads the index otherwise), and merged_from by its GIN index (@>, which a GIN answers and `= ANY` is
-    // not). Per type, the entity whose own name it is before one it was merged into: a later extraction naming a
-    // merged-away name lands on the survivor, so both standing at once is a raw write's residue.
+    // not). Per type, as the writer resolves a name (record_thought_entities, 053 to 162): the entity a human merged
+    // the name into before one whose own name it is, so the read finds the entity a mention of the name is written to.
     const types = by.type === undefined ? [...MENTION_TYPES] : [by.type];
     const rows = await this.sql`
       WITH n AS (SELECT normalize_entity_name(${by.name}::text) AS n),
       hit AS (
-        SELECT e.id, 0 AS rank FROM ob1_entities e, n
+        SELECT e.id, 1 AS rank FROM ob1_entities e, n
          WHERE n.n IS NOT NULL AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]) AND e.normalized_name = n.n
         UNION ALL
-        SELECT e.id, 1 FROM ob1_entities e, n
+        SELECT e.id, 0 FROM ob1_entities e, n
          WHERE n.n IS NOT NULL AND e.merged_from @> ARRAY[n.n] AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]))
       SELECT DISTINCT ON (e.entity_type) e.id, e.entity_type, e.name, e.aliases, e.first_seen_at, e.last_seen_at
         FROM hit JOIN ob1_entities e ON e.id = hit.id
@@ -2342,33 +2353,108 @@ export class SqlStore implements ThoughtStore {
     const [entity] = idList([id]);
     if (entity === undefined) return { total: 0, thoughts: [], neighboursTotal: w.neighbours > 0 ? 0 : null, neighbours: [] };
     const role = w.role ?? null, key = w.extractionKey ?? null, after = w.after ?? null;
-    const filters = this.sql`m.entity_id = ${entity}::uuid
-         AND (${role}::text IS NULL OR m.mention_role = ${role}::text)
-         AND (${key}::text IS NULL OR m.extraction_key = ${key}::text)`;
-    // Newest first, the undated first (as list_thoughts' newest): the order's key is created_at with an undated
-    // thought's read as infinity. The entity's mentions come by 016's thought_entities_entity_idx and are sorted
-    // here; thoughts carry no index on the pair, so a page reads every mention past the cursor — stable's largest
-    // entity has 1,944 (12-13).
-    const cut = after === null ? this.sql`TRUE`
-      : this.sql`(COALESCE(t.created_at, 'infinity'::timestamptz), t.id) < (${after.at}::timestamptz, ${after.id}::uuid)`;
-    let rows: Record<string, unknown>[];
-    try {
-      rows = await this.sql`
-        SELECT t.id, t.created_at, COALESCE(t.created_at, 'infinity'::timestamptz)::text AS at,
-               left(t.content, ${THREAD_HEAD_CHARS}::int) AS content, t.metadata->>'trust' AS trust,
-               m.mention_role, m.confidence, m.extraction_key
+    // Each filter only where it is given: a clause naming a column the entity index lacks, even one a null parameter
+    // makes true, kept the count off an index-only scan, reading every mention's row (280 ms where the index answers
+    // in 15, for an entity on 414,390 of a million thoughts, 12-13).
+    const filters = this.sql`m.entity_id = ${entity}::uuid${role === null ? this.sql`` : this.sql` AND m.mention_role = ${role}::text`}${key === null ? this.sql`` : this.sql` AND m.extraction_key = ${key}::text`}`;
+    // Newest first, the undated first: 001's thoughts index order, `created_at DESC` (nulls first), ties by id, as
+    // list_thoughts' newest. A cursor's `at` is created_at's text, null for an undated thought.
+    const [counted] = await this.sql`SELECT count(*)::int AS total FROM thought_entities m WHERE ${filters}`;
+    const total = Number(counted?.total ?? 0);
+    const pick = this.sql`t.id, t.created_at, t.created_at::text AS at, left(t.content, ${THREAD_HEAD_CHARS}::int) AS content,
+               t.metadata->>'trust' AS trust, m.mention_role, m.confidence, m.extraction_key`;
+    // The sort: the entity's mentions by 016's thought_entities_entity_idx, joined to their thoughts and sorted. Every
+    // mention past the cursor is read, since thought_entities holds no time: an entity on 415,046 of a million
+    // thoughts took 2.2 s a page (12-13).
+    const sorted = async (): Promise<Record<string, unknown>[]> => {
+      const cut = after === null ? this.sql`TRUE`
+        : after.at === null ? this.sql`((t.created_at IS NULL AND t.id < ${after.id}::uuid) OR t.created_at IS NOT NULL)`
+          : this.sql`(t.created_at IS NOT NULL AND (t.created_at, t.id) < (${after.at}::timestamptz, ${after.id}::uuid))`;
+      return await this.sql`
+        SELECT ${pick}
           FROM thought_entities m JOIN thoughts t ON t.id = m.thought_id
          WHERE ${filters} AND ${cut}
-         ORDER BY COALESCE(t.created_at, 'infinity'::timestamptz) DESC, t.id DESC
+         ORDER BY t.created_at DESC NULLS FIRST, t.id DESC
          LIMIT ${w.limit}::int`;
+    };
+    // The walk, for an entity on many thoughts: the thoughts themselves newest first by 001's created_at index, a
+    // window of them at a time, each probed on 016's primary key (thought_id, entity_id) for a mention under the
+    // filters. Its cost is the thoughts walked past, about the page over the entity's share of the brain, where the
+    // sort's is every mention. Two runs, the undated and then the dated, each read by a plain index condition, as
+    // list_thoughts reads them. A window walked whole that did not fill the page — the entity's mentions sparse
+    // there, an older run of them — hands the page to the sort, so the answer is the sort's either way.
+    const walked = async (brain: number): Promise<Record<string, unknown>[] | null> => {
+      const cap = Math.min(ENTITY_WALK.maxWindow, Math.max(ENTITY_WALK.minWindow, Math.ceil(8 * w.limit * Math.max(brain, 1) / Math.max(total, 1))));
+      const window = async (undated: boolean, from: { at: string | null; id: string } | null, limit: number) => {
+        const bound = undated
+          ? this.sql`t0.created_at IS NULL AND (${from?.id ?? null}::uuid IS NULL OR t0.id < ${from?.id ?? null}::uuid)`
+          : from === null || from.at === null ? this.sql`t0.created_at IS NOT NULL`
+            : this.sql`t0.created_at <= ${from.at}::timestamptz AND (t0.created_at < ${from.at}::timestamptz OR t0.id < ${from.id}::uuid)`;
+        const order = undated ? this.sql`t0.id DESC` : this.sql`t0.created_at DESC, t0.id DESC`;
+        const got = await this.sql`
+          WITH win AS MATERIALIZED (SELECT t0.id FROM thoughts t0 WHERE ${bound} ORDER BY ${order} LIMIT ${cap}::int)
+          SELECT s.scanned, h.* FROM (SELECT count(*)::int AS scanned FROM win) s
+          LEFT JOIN LATERAL (
+            SELECT ${pick}
+              FROM win
+              -- Probed per thought, a correlated subquery Postgres cannot hash: as a join, the generic plan a prepared
+              -- statement takes after five runs hashed every mention of the entity (362 ms where the probe is 10, 12-13).
+              CROSS JOIN LATERAL (SELECT m.mention_role, m.confidence, m.extraction_key FROM thought_entities m WHERE m.thought_id = win.id AND ${filters} LIMIT 1) m
+              JOIN thoughts t ON t.id = win.id
+             ORDER BY t.created_at DESC NULLS FIRST, t.id DESC
+             LIMIT ${limit}::int) h ON true`;
+        const scanned = Number(got[0]?.scanned ?? 0);
+        return { rows: got.filter((r: Record<string, unknown>) => r.id != null), whole: scanned < cap };
+      };
+      const out: Record<string, unknown>[] = [];
+      // The runs left from the cursor: the undated first (from its id), then the dated (from its time).
+      const runs: { undated: boolean; from: { at: string | null; id: string } | null }[] =
+        after === null ? [{ undated: true, from: null }, { undated: false, from: null }]
+          : after.at === null ? [{ undated: true, from: after }, { undated: false, from: null }] : [{ undated: false, from: after }];
+      for (const run of runs) {
+        // A run walked by windows, each from the last thought the one before read, until the page is full or the run ends.
+        let from = run.from, windows = 0;
+        while (out.length < w.limit) {
+          const got = await window(run.undated, from, w.limit - out.length);
+          out.push(...got.rows);
+          if (got.whole) break;
+          if (out.length >= w.limit) break;
+          // A window walked whole that left the page short: the mentions are sparse here, and the sort answers.
+          if (++windows >= ENTITY_WALK.windows) return null;
+          const [last] = await this.sql`
+            SELECT t0.id::text AS id, t0.created_at::text AS at FROM thoughts t0
+             WHERE ${run.undated ? this.sql`t0.created_at IS NULL AND (${from?.id ?? null}::uuid IS NULL OR t0.id < ${from?.id ?? null}::uuid)`
+               : from === null || from.at === null ? this.sql`t0.created_at IS NOT NULL`
+                 : this.sql`t0.created_at <= ${from.at}::timestamptz AND (t0.created_at < ${from.at}::timestamptz OR t0.id < ${from.id}::uuid)`}
+             ORDER BY ${run.undated ? this.sql`t0.id DESC` : this.sql`t0.created_at DESC, t0.id DESC`} OFFSET ${cap - 1}::int LIMIT 1`;
+          if (!last) break;
+          from = { at: last.at == null ? null : String(last.at), id: String(last.id) };
+        }
+        if (out.length >= w.limit) break;
+      }
+      return out.slice(0, w.limit);
+    };
+    // The walk where it reads far fewer rows than the sort would: an entity on ENTITY_WALK.minMentions thoughts or
+    // more (under the filters) and on ENTITY_WALK.minShare of the brain (the planner's estimate of its thoughts), so a
+    // page's walk is short beside its mentions.
+    let brain = 0;
+    if (ENTITY_WALK.force === null && total >= ENTITY_WALK.minMentions) {
+      const [est] = await this.sql`SELECT greatest(reltuples, 0)::float8 AS n FROM pg_class WHERE oid = 'thoughts'::regclass`;
+      brain = Number(est?.n ?? 0);
+    }
+    const plan = ENTITY_WALK.force ?? (total >= ENTITY_WALK.minMentions && brain > 0 && total >= ENTITY_WALK.minShare * brain ? "walk" : "sort");
+    let rows: Record<string, unknown>[];
+    try {
+      const viaWalk = plan === "walk" ? await walked(Math.max(brain, total)) : null;
+      ENTITY_WALK.lastPlan = viaWalk === null ? (plan === "walk" ? "walk then sort" : "sort") : "walk";
+      rows = viaWalk ?? await sorted();
     } catch (e) {
       // A cursor's time Postgres cannot read is the caller's, as the relations read's is.
-      if (!after || !timeCastFailed(e)) throw e;
+      if (!after?.at || !timeCastFailed(e)) throw e;
       const unread = await this.sql`SELECT ${after.at}::timestamptz`.then(() => false, (p: unknown) => (timeCastFailed(p) ? true : Promise.reject(p)));
       if (unread) throw new ListCursorRefused();
       throw e;
     }
-    const [counted] = await this.sql`SELECT count(*)::int AS total FROM thought_entities m WHERE ${filters}`;
     let neighbours: EntityNeighbour[] = [], neighboursTotal: number | null = null;
     if (w.neighbours > 0) {
       // Both sides of 016's edges, by its from and to indexes; a symmetric relation is stored once, the lower id
@@ -2383,15 +2469,20 @@ export class SqlStore implements ThoughtStore {
           SELECT g.from_entity_id, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' ELSE 'in' END, g.confidence
             FROM ob1_entity_edges g WHERE g.to_entity_id = ${entity}::uuid),
         grouped AS (
-          SELECT other, relation, direction, count(*)::int AS support, max(confidence) AS confidence FROM s GROUP BY other, relation, direction)
-        SELECT grouped.*, e.entity_type, e.name, count(*) OVER ()::int AS total
-          FROM grouped JOIN ob1_entities e ON e.id = grouped.other
-         ORDER BY grouped.support DESC, grouped.other ASC, grouped.relation ASC, grouped.direction ASC
-         LIMIT ${w.neighbours}::int`;
+          SELECT other, relation, direction, count(*)::int AS support, max(confidence) AS confidence FROM s GROUP BY other, relation, direction),
+        -- The page first, then its names: joined before the limit, every group read its entity (465,000 for an entity
+        -- on 829,000 edge rows of a million thoughts, 12-13).
+        top AS (
+          SELECT grouped.*, count(*) OVER ()::int AS total FROM grouped
+           ORDER BY grouped.support DESC, grouped.other ASC, grouped.relation ASC, grouped.direction ASC
+           LIMIT ${w.neighbours}::int)
+        SELECT top.*, e.entity_type, e.name
+          FROM top JOIN ob1_entities e ON e.id = top.other
+         ORDER BY top.support DESC, top.other ASC, top.relation ASC, top.direction ASC`;
       neighbours = near.map(normaliseEntityNeighbour).filter((n: EntityNeighbour | null): n is EntityNeighbour => n !== null);
       neighboursTotal = near.length ? Number(near[0].total ?? 0) : 0;
     }
-    return { total: Number(counted?.total ?? 0), thoughts: rows.map(normaliseEntityThought), neighboursTotal, neighbours };
+    return { total, thoughts: rows.map(normaliseEntityThought), neighboursTotal, neighbours };
   }
 
   /**

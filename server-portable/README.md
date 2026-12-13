@@ -1532,9 +1532,18 @@ table in its contract, so a graph store can answer it later (SMD-2758).
   confidences, counts, times and pass keys; an entity's name, its aliases and a thought's
   title are the text's alone, quoted, as other reads keep outside text out of the value.
   REST answers the whole value.
+- **The server's role** needs `SELECT` on the three tables, which the extraction group
+  grants (`migrate.ts --grant <role> --groups extraction`); the compose stack's role holds
+  it. Without it both reads fault, the error naming the table, and preflight's `thought
+  mentions` row names the group's missing grants.
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
-  An entity's thoughts are sorted per page from all its mentions (`thought_entities` has
-  no time), so a page of a heavily mentioned entity reads every mention past the cursor.
+  Every read is a few milliseconds at both sizes but two, for an entity on a large share
+  of the brain. A page filtered by role counts each of its mentions' rows: 279 ms for one
+  on 414,390 of a million thoughts. Its neighbours group every edge it has: 1.9 s there,
+  until SMD-2248's `edge_w`; pass `neighbours: 0` to skip them. An entity on few thoughts
+  is paged by sorting its mentions. One on at least 5,000, and 1% of the brain, is paged
+  by walking the thoughts newest first by their `created_at` index and probing each
+  (`ENTITY_WALK` in `store-sql.ts`). The answer is the same either way.
 
 ## Deciding a supersession proposal (SMD-3338)
 

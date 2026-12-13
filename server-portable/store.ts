@@ -1178,10 +1178,10 @@ export type ThoughtEntitiesPage = { exists: boolean; total: number; rows: Though
 /** An entity as ob1_entities holds it: its type, name, the other forms the model offered (never resolved) and its first and last sighting. */
 export type EntityRecord = { id: string; type: string; name: string; aliases: string[]; firstSeenAt: string | null; lastSeenAt: string | null };
 /**
- * Where a page of an entity's thoughts ends, newest first: the thought's created_at as Postgres's text, an undated
- * thought's as `infinity` (it sorts first, as list_thoughts' newest puts the undated first), then its id, descending.
+ * Where a page of an entity's thoughts ends, newest first: the thought's created_at as Postgres's text, null for an
+ * undated thought (which sorts first, as list_thoughts' newest puts it), then its id, descending.
  */
-export type EntityThoughtPosition = { at: string; id: string };
+export type EntityThoughtPosition = { at: string | null; id: string };
 /** A thought that mentions the entity: the thought (its id, time, text's head and `metadata.trust`) and its mention. */
 export type EntityThoughtRow = {
   id: string; created_at: string | null; content: string; trust: string | null;
@@ -1232,7 +1232,7 @@ export function normaliseEntityThought(r: Record<string, unknown>): EntityThough
   return {
     id: String(r.id), created_at: isoTimestampOrNull(r.created_at ?? null), content: String(r.content ?? ""), trust: textOrNull(r.trust),
     role: textOrNull(r.mention_role), confidence: numberOr(r.confidence, 0), extractionKey: String(r.extraction_key ?? ""),
-    position: { at: String(r.at), id: String(r.id) },
+    position: { at: r.at == null ? null : String(r.at), id: String(r.id) },
   };
 }
 
@@ -3972,8 +3972,8 @@ export interface ThoughtStore {
   /**
    * The entities an id names, or a name (normalised by 016's normalize_entity_name, matched to an entity's own
    * normalised name or one a human merged into it) under a type or under any (SMD-2993 PR 1): at most one an id, one
-   * per type a name — the entity whose own name it is before one it was merged into — in type order. A name that
-   * normalises to nothing names none.
+   * per type a name — as the writer resolves it, the entity the name was merged into before one whose own name it is
+   * — in type order. A name that normalises to nothing names none.
    */
   findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]>;
 
