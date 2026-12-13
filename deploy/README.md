@@ -5334,8 +5334,8 @@ export in `imports/<pipeline>/`. A `COPY` of a file `.dockerignore` keeps
 out (step 2 without step 3) fails that build, and
 `scripts/check-consistency.ts` check 63 reports it in a checkout. A line
 whose emitter the image lacks fails the build too, naming the two files. An
-image started with such a line refuses to start, which stops every pipeline, not just that
-one: every door answers 502 until it is fixed.
+image started with such a line refuses to start, which stops every
+pipeline, not just that one: every door answers 502 until it is fixed.
 
 **Removing a pipeline.** Take its line out, recreate the runner (`compose up
 -d --force-recreate orchestration-runner`; a plain `up -d` sees no change

@@ -750,16 +750,16 @@
  *      name or by a `*` in a file's name, and is one the root .dockerignore
  *      leaves in the build's context; each file a COPY names is tracked,
  *      in the checkout and left in the context; and no file of the graph
- *      imports a package, by a tsconfig path, by a folder's name or a name
- *      with its ending left off in another case than git has it, or through
- *      a symbolic link or a folder's package.json, which the image does not
- *      resolve or may not. Only a build of the image said so before. One
- *      written form of the step, of a COPY and of an ignore rule is read,
+ *      imports a package, or a file by a tsconfig path, by a folder's name or
+ *      a name with its ending left off in another case than git has it, or
+ *      through a symbolic link or a folder's package.json, which the image
+ *      does not resolve or may not. Only a build of the image said so before.
+ *      One written form of the step, of a COPY and of an ignore rule is read,
  *      and a line in another is refused. Its probe pins what it refuses and
  *      passes, two trees of their own what the bundler lists, and each COPY
  *      and `!` line the tree's pass rests on is taken away in turn. Not
- *      held: a file read at run time by a built path, an import whose
- *      specifier is computed, a macro import, what a RUN other than the step
+ *      held: a file the code reads at run time by a path it builds, an import
+ *      whose specifier is computed, a macro import, what any RUN but the step
  *      does, and the emitters pipelines.json names
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
@@ -14887,34 +14887,36 @@ checkClaimRule();
 // result nothing uses), with that file's own imports, and under a
 // package.json that says `sideEffects: false`, which the image has not, much
 // more; the step still fails with any of them gone. So each file resolved
-// and not listed is bundled again as an entry, until none is new (review
-// pass 1). Where the bundler resolves nothing, this asks for
-// nothing: an import written with `type`, one only a type uses or nothing
-// uses, and one in a `try` whose file the checkout lacks (measured on Bun
-// 1.4.3 against the step's own `bun build`; the probe trees below hold the
-// reading). An import the bundler resolves by anything but a relative path
-// is refused: a package, since the image installs none, and a tsconfig path,
+// and not listed is bundled again as an entry, until none is new. Where the
+// bundler resolves nothing, this asks for nothing: an import written with
+// `type`, one only a type uses or nothing uses, and one in a `try` whose file
+// the checkout lacks (measured on Bun 1.4.3 against the step's own
+// `bun build`; the probe trees below hold the reading).
+//
+// An import the bundler resolves by anything but a relative path is
+// refused: a package, since the image installs none, and a tsconfig path,
 // since the ignore file keeps every tsconfig.json out. So is a name written
-// in another case than git has it where the image may not find it: a folder's
-// name, which a build of the image failed for, or a file's with its ending
-// left off, which a case-sensitive disk never found alone and found in some
+// in another case than git has it where the image may not find it. A folder's
+// name: a build of the image failed for one. A file's name with its ending
+// left off: a case-sensitive disk never found one alone, and found it in some
 // runs beside an importer that wrote the name as the file has it, on a Mac's
-// case-sensitive volume and on Linux alike; a Mac's own disk resolves both.
+// case-sensitive volume and on Linux alike. A Mac's own disk resolves both.
 // (A file's own name in full, where an import writes it, the bundler finds in
 // any case, on any disk, a build of the image among them, and that passes.
 // An entry's own name in another case it finds on a Mac and not on Linux.)
 // And so is a file found elsewhere than its name says: through a symbolic
 // link, which the bundler reads through and no COPY of the file it points at
-// brings, or through a folder's package.json. The name written is the file's
-// own, or it with one of the nine endings the bundler puts on, or with an
-// ending it changes (`.js` for a `.ts`), or the index of the folder so named
-// by one of the nine, each as measured.
+// brings, or through a folder's package.json. A file is where its name says
+// when its path is the name written, that name with one of the nine endings
+// the bundler puts on, that name with its ending changed as the bundler
+// changes one (`.js` for a `.ts`), or the index of the folder so named, by
+// one of the nine; each as measured.
 //
 // The image is read as laid out like the checkout: each COPY puts a file
 // where its path from the root says, under the step's WORKDIR. One written
 // form is read and a line in another is refused, not guessed at: check 57's
 // first form parsed every COPY and read a dozen shapes wrongly. The step is
-// read where `bun build` begins its RUN, the only one in the file: its
+// read where `bun build` begins its RUN, the two words once in the file: its
 // entries, then `--target=bun` and an `--outdir`, up to an `&&`. What could
 // be read two ways is refused whole, at the cost of some that would build:
 // any `<<`, which may open a here-document; an ENV or ARG above the step with
@@ -14929,20 +14931,22 @@ checkClaimRule();
 // line that is not in the one form read is refused though it may build: a
 // COPY to a file's name, into any folder but its own under the WORKDIR, by a
 // destination that is relative or has no slash at its end, or of a folder;
-// another flag on the step. The ignore file's rules are read as
-// moby/patternmatcher reads them, the library BuildKit matches with: a rule
-// matches a path or a folder above it, the last rule to match decides, a `*`
-// stops at a slash, and a `**/` at a rule's start is any folders or none. A
-// rule in any other shape is refused too. Check 57 reads no rule; this one
-// must, to say that a named file needs its `!` line before a build does.
+// another flag on the step.
 //
-// Stricter than the build, knowingly. An import in a `try` whose file the
-// checkout has is asked for, though the step passes without it. So is a
-// package that only a type uses or nothing uses, and a name Bun serves itself
-// that node:module does not list (node-fetch among them), a package asked for
-// in a `try` or with a `.catch`, and a file imported with a `.catch` that the
-// checkout has. And a folder's rule repeated below the exception for a file
-// in it keeps the file out here, where BuildKit's walk (fsutil,
+// The ignore file's rules are read as moby/patternmatcher reads them, the
+// library BuildKit matches with: a rule matches a path or a folder above it,
+// the last rule to match decides, a `*` stops at a slash, and a `**/` at a
+// rule's start is any folders or none. A rule in any other shape is refused
+// too. Check 57 reads no rule; this one must, to say that a named file needs
+// its `!` line before a build does.
+//
+// Stricter than the build, knowingly. A file the checkout has, imported in
+// a `try` or with a `.catch`, is asked for, though the step passes without
+// it. A package is refused where the step passes: one that only a type uses
+// or nothing uses, one asked for in a `try` or with a `.catch`, and a name
+// Bun serves itself that node:module does not list (node-fetch among them).
+// And a folder's rule repeated below the exception for a file in it keeps
+// the file out here, where BuildKit's walk (fsutil,
 // MatchesUsingParentResults) lets it in.
 //
 // Not held: a file the code reads at run time by a path it builds; an import
@@ -14951,7 +14955,7 @@ checkClaimRule();
 // graph has none); what any RUN but the step does, be it a second bundle run
 // some way this does not count or a file a COPY brought moved or removed; a
 // base image that sets NODE_ENV or BUN_ENV; BUN_OPTIONS, which check 60 holds
-// to `--no-install`; and the emitters pipelines.json names, which the image's
+// to `--no-install`; the emitters pipelines.json names, which the image's
 // own `--check-emitters` step holds, with whatever an emitter itself imports;
 // a folder's package.json, which the image has not, naming another index
 // than the one the bundler takes without it; a tsconfig.json's options, which
@@ -15001,7 +15005,7 @@ function dockerInstructions(text: string): DockerInstruction[] {
  * line the step begins on and its WORKDIR; each COPY source, cleaned as Docker cleans it, with the folder it is copied
  * into, its line and whether it stands above the step; and each thing not in the form read, in words. What could be
  * read two ways is refused whole, as the comment above lists: any `<<`, an ENV or ARG above the step that is not
- * plain, any `# escape=` line, a SHELL, the words `bun build` twice, a flag on a COPY, the step's own line outside plain
+ * plain, any `# escape=` line, a SHELL, the words `bun build` twice, a flag on a COPY, the step's own RUN outside plain
  * ASCII.
  */
 type ImageRead = { entries: string[]; buildLine: number; base: string; copies: { source: string; into: string; line: number; above: boolean }[]; unread: string[] };
@@ -15016,7 +15020,7 @@ function imageBuildRead(dockerfile: string): ImageRead {
     if (i.word === "SHELL") read.unread.push(`line ${i.line} is a SHELL: a RUN is read as run by the image's own shell`);
     if (i.text.includes("<<")) read.unread.push(`line ${i.line} holds \`<<\`: where that opens a here-document, Docker takes the lines under it for the instruction's own, and this check would read each as an instruction — write the line without one`);
   }
-  /** How many times a RUN's text holds the words `bun build`, the one after the other: bun by its name or by a path to it, with anything between and around them that no path holds, a blank, a quote, a bracket or a shell's mark. A count of words, not of builds: an `echo` of the two is one. */
+  /** How many times a RUN's text holds the words `bun build`, the one after the other, bun by its name or by a path to it. Words are parted at every character a path does not hold: a blank, a quote, a bracket or a shell's mark. A count of words, not of builds: an `echo` of the two is one. */
   const builds = (i: DockerInstruction) => {
     const words = i.word === "RUN" ? i.text.split(/[^\w.\/-]+/) : [];
     return words.filter((w, n) => /(?:^|\/)bun$/.test(w) && words[n + 1] === "build").length;
@@ -15098,7 +15102,7 @@ function folderTaken(source: string, tracked: ReadonlySet<string>): string | und
 type IgnoreRule = { said: string; line: number; except: boolean; test: RegExp };
 /**
  * An ignore file's rules as moby/patternmatcher reads them (ignorefile.ReadAll, then Pattern.compile): a line that
- * begins with `#` is a comment, a byte-order mark before the first aside; each rule is trimmed and its path cleaned;
+ * begins with `#` is a comment, a byte-order mark before the first dropped; each rule is trimmed and its path cleaned;
  * `*` is any run of characters but a slash, and a `**` followed by a slash at the rule's start is any folders or none.
  * A rule with `?`, a bracket, a backslash, a caret or a `**` anywhere else is not read, nor is an indented `#` line,
  * which Docker takes for a rule and a reader for a comment; each is listed in words.
@@ -15133,13 +15137,12 @@ type ImageGraph = Map<string, ImageImport[]>;
 /**
  * The graph `bun build <entries> --target=bun` reads under `root`, or what the bundler said when it could not: Bun's
  * own bundler, in memory, with every package left external and NODE_ENV and BUN_ENV as it takes them where neither is
- * set. The metafile
- * names a file by its path from the working directory; here each is from `root`. A file an import resolved to that the
- * metafile does not list is given back as an entry, until each is listed: the bundler lists no file whose code it
- * dropped, nor one a `require.resolve` names, and gives none of that file's own imports, which the step resolves all
- * the same. A specifier the runtime serves (`bun:wrap`, which a `require.resolve` leaves) is no file, whatever path
- * the metafile gives it. A build that fails gives no metafile, and its log says why; one the bundler throws for gives
- * its words. `entries` holds one at least: the bundler throws for none.
+ * set. The metafile names a file by its path from the working directory; here each is from `root`. A file an import
+ * resolved to that the metafile does not list is given back as an entry, until each is listed: the bundler lists no
+ * file whose code it dropped, nor one a `require.resolve` names, and gives none of that file's own imports, which the
+ * step resolves all the same. A specifier the runtime serves (`bun:wrap`, which a `require.resolve` leaves) is no file,
+ * whatever path the metafile gives it. A build that fails gives no metafile, and its log says why; one the bundler
+ * throws for gives its words. `entries` holds one at least: the bundler throws for none.
  */
 async function bundleGraph(root: string, entries: readonly string[]): Promise<ImageGraph | string[]> {
   const real = realpathSync(root);
@@ -15162,7 +15165,7 @@ async function bundleGraph(root: string, entries: readonly string[]): Promise<Im
 }
 /** The endings the bundler changes: for a name written with the first, a file with one of the second (measured on Bun 1.4.3). */
 const BUNDLER_ENDINGS: Record<string, string[]> = { ".js": [".ts", ".tsx", ".mts"], ".jsx": [".ts", ".tsx", ".mts"], ".mjs": [".mts"], ".cjs": [".cts"] };
-/** The endings the bundler puts on a name written with none, and finds a folder's index by (measured on Bun 1.4.3): no other, a `.toml` or a `.d.ts` among them. */
+/** The endings the bundler puts on a name written with none, and finds a folder's index by (measured on Bun 1.4.3). It uses no other: not a `.toml`, nor a `.d.ts`. */
 const BUNDLER_ADDS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 /**
  * Whether a file the bundler found is the name written, both from the root (the root itself is ""): the name itself,
@@ -15181,9 +15184,9 @@ function fits(found: string, written: string): boolean {
 /** One problem of an image's copy list: the file it is filed under, the Dockerfile or the root ignore file, and its words. */
 type ImageProblem = [where: string, said: string];
 /**
- * What is wrong with an image's copy list: the Dockerfile's name and its reading, the root ignore file's rules, the
- * files git tracks that the checkout holds, and the graph its build step reads (or the bundler's words). A thing not
- * in the form read comes first and alone: nothing is judged on a reading that guessed.
+ * What is wrong with an image's copy list, given the Dockerfile's name and its reading, the root ignore file's rules,
+ * the files git tracks that the checkout holds, and the graph its build step reads (or the bundler's words). A thing
+ * not in the form read comes first and alone: nothing is judged on a reading that guessed.
  */
 function imageCopyProblems(name: string, read: ImageRead, ignore: { rules: IgnoreRule[]; unread: string[] }, tracked: ReadonlySet<string>, graph: ImageGraph | string[]): ImageProblem[] {
   if (tracked.has(`${name}.dockerignore`)) return [[name, `has an ignore file of its own, ${name}.dockerignore, which BuildKit reads in place of the root's: fold its rules into the root ${IGNORE_FILE}, the one this check reads ${CHECK_63}`]];
@@ -15257,7 +15260,7 @@ function imageCopyProblems(name: string, read: ImageRead, ignore: { rules: Ignor
         const joined = posix.join(posix.dirname(file), i.said).replace(/\/+$/, "");
         const written = joined === "." ? "" : joined;
         const twin = twinOf(i.path);
-        // A name the bundler completes, with an ending or a folder's index, it gives by one path to every importer, as the first wrote it (a name in full it gives each importer as that one wrote it): an importer that wrote the name as git has it is not told of another's.
+        // The bundler gives a name it completes, with an ending or a folder's index, by one path to every importer, as the first wrote it; a name in full it gives each importer as that one wrote it. So an importer that wrote the name as git has it is not told of another's spelling.
         if (twin !== undefined) { if (!fits(twin, written)) out.push(`${file} imports ${i.said}, and git has the file as ${twin}: the case of the letters differs, which a Mac's disk forgives and the image's may not — write the name as git has it`); }
         else if (fits(i.path, written)) continue;
         else if (fits(i.path.toLowerCase(), written.toLowerCase())) out.push(`${file} imports ${i.said}, and the file is ${i.path}: the case of the letters differs, and with its ending left off or changed the image's disk may not find the name, as a Mac's does — write the name as the file has it`);
@@ -15569,9 +15572,9 @@ async function checkRunnerImage() {
   const graph = read.entries.length ? await bundleGraph(ROOT, read.entries) : [];
   const problems = imageCopyProblems(RUNNER_DOCKERFILE, read, rules, tracked, graph);
   for (const [where, said] of problems) fail(where, said);
-  // A graph that is the bundler's words is a problem above already: asking again tells the compiler so.
+  // A graph that is the bundler's words is a problem above already: asking again here only tells the compiler that what is left is a graph.
   if (problems.length || Array.isArray(graph)) return;
-  // The tree's own lines, held: a pass is the reading's only where each line it rests on, taken away, is a problem that names its file.
+  // The tree's own lines, held: each line the pass rests on is taken away in turn, and the problems must then name its file. Where they do not, the reading is broken, not the tree clean.
   const held = imageLinesHeld(RUNNER_DOCKERFILE, read, rules, tracked, graph);
   if (held.unheld.length) fail(SELF, `check 63 passes the tree and does not name a file with the line it rests on taken away: ${held.unheld.join("; ")} — the reading is broken, not the tree clean (SMD-5062)`);
 }
