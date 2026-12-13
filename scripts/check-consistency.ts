@@ -775,30 +775,30 @@
  *      builds, an import whose specifier is computed, a macro import, what
  *      any RUN but the step does, and the emitters pipelines.json names
  *  64. a migration numbered after 163 carries a function's grants across
- *      a change of its argument list through 163's helpers (SMD-4742):
- *      outside its `--` comments and any redefinition of a helper, it names
- *      no aclitem (148's hand-written replay casts the captured text back),
- *      sets an `ob1.acl_` setting only from a value calling
- *      ob1_capture_function_acl (148's CASE ladder, which lost the grants
- *      unsaid on a mistyped signature, being the setting set from anything
- *      else), passes the capture its own number as digits, under which the
- *      replay records the form it makes, replays a capture only as read
- *      back from a setting a capture earlier in the file set, and captures
- *      a function before it drops or creates it. The files through 163 are
- *      hashed and stay as written. Not held: a plugin's migrations, a
- *      rule's mark after a `--` inside a string on its line, a ladder or
+ *      a change of its argument list through 163's helpers (SMD-4742).
+ *      Outside its `--` comments and any redefinition of a helper, it names
+ *      no aclitem (148's hand-written replay casts the captured text back);
+ *      sets an `ob1.acl_` setting only from a value that calls
+ *      ob1_capture_function_acl (a setting set from anything else is 148's
+ *      CASE ladder, which lost the grants with no error on a mistyped
+ *      signature); passes the capture its own number as digits (the replay
+ *      records the form it makes under it); replays a capture only as read
+ *      back from a setting that a capture earlier in the same file set; and
+ *      captures a function before it drops or creates it. The files through
+ *      163 are hashed and stay as written. Not held: a plugin's migrations;
+ *      a rule's mark after a `--` inside a string on its line; a ladder or
  *      replay written with neither mark (a setting name built by format()
  *      or spelt E'…', a capture kept in a plpgsql variable or a temporary
- *      table, a CASE one arm of which calls the capture), and a helper's
+ *      table, a CASE one arm of which calls the capture); a helper's
  *      redefinition with a body in single quotes, which hides what follows
- *      it; for rule 5, a capture whose function is named by anything but a
- *      literal, and DDL that names the function quoted, in another schema
- *      than public, among several in one DROP, with no argument list, or
- *      built by format(). Reported though not a rule broken: a mark inside a
- *      block comment or a string (a COMMENT naming aclitem, a helper's
- *      signature passed to to_regprocedure), a call by named argument, and,
- *      rule 5 reading by name, DDL of another overload of the name before
- *      the capture
+ *      it; and, for the last rule, a capture whose function is named by
+ *      anything but a literal, and DDL that names the function quoted, in
+ *      another schema than public, among several in one DROP, with no
+ *      argument list, or built by format(). Reported though no rule is
+ *      broken: a mark inside a block comment or a string (a COMMENT naming
+ *      aclitem, a helper's signature passed to to_regprocedure), a call by
+ *      named argument, and, as the last rule reads by name, DDL of another
+ *      overload of the name before the capture
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -15912,34 +15912,35 @@ await checkRunnerImage();
 //
 // A migration that changes a function's argument list drops the old form and
 // creates the new one, which starts with the default grants. 18 files from
-// 020 to 148 kept an operator's grants with a CASE ladder over the old
-// signatures, read into an `ob1.acl_<fn>` setting, and a DO block running
-// aclexplode over that text cast back to aclitem[], each pasted from the last;
-// a signature mistyped in a ladder lost the grants with no error. Migration
-// 163's ob1_capture_function_acl raises on that, and ob1_replay_function_acl is
-// the DO block. So a migration numbered after 163, outside its `--` comments
-// and outside a redefinition of either helper:
-//   1. names no aclitem: the replay casts the captured text back to
-//      aclitem[], however it is spelt (an aclexplode over a catalog's own
-//      column, as the table-grant mirrors in 132 to 160 run, names none);
+// 020 to 148 kept an operator's grants by hand, each pasting the last: a CASE
+// ladder over the old signatures read them into an `ob1.acl_<fn>` setting,
+// and a DO block ran aclexplode over that text cast back to aclitem[]. A
+// signature mistyped in a ladder lost the grants with no error. Migration
+// 163's ob1_capture_function_acl raises on that, and ob1_replay_function_acl
+// is the DO block. So a migration numbered after 163, outside its `--`
+// comments and outside a redefinition of either helper:
+//   1. names no aclitem. A hand-written replay casts the captured text back
+//      to aclitem[], however it is spelt. An aclexplode over a catalog's own
+//      column, as the table-grant mirrors in 132 to 160 run, names none;
 //   2. sets an `ob1.acl_` setting only from a value that calls
-//      ob1_capture_function_acl, the ladder's mark being the setting set from
-//      anything else;
-//   3. passes the capture its own number, written as digits: the replay
-//      records the form it carries grants to under that number, and an
+//      ob1_capture_function_acl. A setting set from anything else is the
+//      ladder's mark;
+//   3. passes the capture its own number, written as digits. The replay
+//      records the form it is called on under that number, and an
 //      earlier file's capture reads it to tell a re-apply from a mistyped
 //      list, so a number left behind by a renumber misleads it. A statement
-//      that names the function (DROP [IF EXISTS], COMMENT ON, GRANT, REVOKE
-//      … FUNCTION) is no call;
-//   4. replays a capture only as read back from an `ob1.acl_` setting a
-//      capture earlier in the file set: one left in the session by another
-//      file's capture would carry that file's grants and record the form
-//      under its number, and a capture written into the replay's call runs
-//      after the CREATE;
-//   5. captures a function before it drops or creates it: after either the
+//      that names the function (CREATE, DROP [IF EXISTS], COMMENT ON, GRANT
+//      or REVOKE … FUNCTION) is no call;
+//   4. replays a capture only as read back from an `ob1.acl_` setting that a
+//      capture earlier in the same file set. A setting another file's capture
+//      left in the session would carry that file's grants and record the
+//      form under its number, and a capture written into the replay's call
+//      runs after the CREATE;
+//   5. captures a function before it drops or creates it: after either, the
 //      old form is gone or the new one stands, and the capture carries
-//      nothing. Read by name, not by overload, so DDL of another form of the
-//      name before the capture is reported too: a file captures at its top.
+//      nothing. The rule reads by name, not by overload, so DDL of another
+//      form of the name before the capture is reported too: a file captures
+//      at its top.
 // The files through 163 are hashed and stay as written; 163 is the helpers'
 // own.
 const ACL_HELPERS_AT = 163;
@@ -15975,22 +15976,22 @@ function handAclProblems(files: { name: string; text: string }[], after = ACL_HE
       const arg = m[1].trim();
       if (!/^\d+$/.test(arg) || Number(arg) !== Number(num[1])) out.push([name, lineAt(m.index ?? 0), "number"]);
     }
-    // A replay reads a setting this file's capture set, earlier in the file: one left from another file's capture in
-    // the session would carry its grants, and record the form under its number.
+    // Rule 4: a replay reads a setting that a capture earlier in this file set. One that another file's capture left in
+    // the session would carry that file's grants and record the form under its number.
     for (const m of code.matchAll(/\bob1_replay_function_acl\s*\(/gi)) {
       const at = m.index ?? 0;
       if (mine(at) || /\bFUNCTION\s+(?:IF\s+EXISTS\s+)?(?:public\.)?$/i.test(code.slice(Math.max(0, at - 60), at))) continue;
       const end = code.indexOf(";", at);
       const read = /\bcurrent_setting\s*\(\s*'(ob1\.acl_[^']*)'/i.exec(code.slice(at, end < 0 ? undefined : end));
-      // A capture written into the call, or a literal, is read back from no setting: it runs after the CREATE.
+      // A capture written into the call, which runs after the CREATE, or a literal reads back no setting.
       if (!read) { out.push([name, lineAt(at), "orphan"]); continue; }
       const setting = read[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       if (!new RegExp(`\\bset_config\\s*\\(\\s*'${setting}'\\s*,`, "i").test(code.slice(0, at))) out.push([name, lineAt(at), "orphan"]);
     }
-    // A capture runs before the file drops or creates the function: after either, it finds the old form gone or the
-    // new one standing, and carries nothing. Read by name, not by overload: DDL of another form of the name before the
-    // capture is reported too, so a file captures at its top. (A statement naming a helper has no quoted second
-    // argument, so this pattern never reads one as a call.)
+    // Rule 5: a capture runs before the file drops or creates the function. After either, it finds the old form gone
+    // or the new one standing, and carries nothing. Read by name, not by overload, so DDL of another form of the name
+    // before the capture is reported too. (A statement naming a helper has no quoted second argument, so this pattern
+    // never reads one as a call.)
     for (const m of code.matchAll(/\bob1_capture_function_acl\s*\(\s*[^,)]*,\s*'([a-z_][a-z0-9_]*)'/gi)) {
       const at = m.index ?? 0;
       if (mine(at)) continue;
@@ -16056,7 +16057,7 @@ function checkHandAcl() {
   const both = handAclProblems([{ name: "164_a.sql", text: REPLAY }, { name: "165_b.sql", text: LADDER }]).map(([name]) => name);
   if (JSON.stringify(both) !== JSON.stringify(["164_a.sql", "165_b.sql"])) fail(SELF, `check 64 no longer reports each of two files that break its rules (reported ${JSON.stringify(both)}) (SMD-4742)`);
   const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
-  // 148, the last hand-written ladder and replay, read through the check's own reader from 147 on: were neither found, the reading is broken, not the tree clean.
+  // 148 holds the last hand-written ladder and replay. Read from 147 on through the check's own reader, it must show both: were either missing, the reading is broken, not the tree clean.
   const at148 = handAclProblems(files, 147).filter(([name]) => name.startsWith("148_")).map(([, , rule]) => rule);
   if (!at148.includes("replay") || !at148.includes("ladder")) fail(SELF, `check 64 does not find both the ladder and the replay in migration 148, the last hand-written pair (found ${JSON.stringify(at148)}) — the reading is broken, not the tree clean (SMD-4742)`);
   for (const [name, line, rule] of handAclProblems(files)) {

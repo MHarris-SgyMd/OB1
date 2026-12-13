@@ -1,9 +1,9 @@
 -- =============================================================================
 -- Migration 163: two helpers carry a function's grants across a change of its
 --                signature — ob1_capture_function_acl and
---                ob1_replay_function_acl, with ob1_function_forms recording
---                which migration made each form they carry grants to
---                (SMD-4742)
+--                ob1_replay_function_acl — and ob1_function_forms, which
+--                records which migration made each form the replay is
+--                called on (SMD-4742)
 -- =============================================================================
 --
 -- WHY
@@ -25,48 +25,52 @@
 --   11-argument signature four times.
 --
 -- WHAT
---   1. ob1_function_forms: one row for each function form the replay put
---      grants on — its name and argument types, each by its schema and
---      internal name (`pg_catalog.int4, public.vector`), so the spelling
---      does not move with the search path — and the migration that made it.
---      Only the replay writes it.
+--   1. ob1_function_forms: one row for each function form the replay is
+--      called on, with the migration that made it. A form is its name and
+--      its argument types, each type by its schema and internal name
+--      (`pg_catalog.int4, public.vector`), so the spelling does not move
+--      with the search path. Only the replay writes it.
 --   2. ob1_capture_function_acl(migration, name, signatures): `migration` is
---      the calling file's number, `name` the function's, a plain lower-case
---      identifier, and `signatures` its argument types, the new form's first
---      and then each earlier form's, newest first. It returns a capture, a
---      JSON object as text: {"migration", "form" (the new form as listed),
---      "acl"}. The acl is '' when the new form stands (CREATE OR REPLACE
---      keeps its grants, so there is nothing to carry) or when no function
---      of that name stands (a file applied again after a later one dropped
---      the function, or a capture misplaced after the DROP — the reason it
---      runs before the DROP and the CREATE, which check 64 holds). Otherwise
---      it is the first earlier
---      form's proacl, '' where that is NULL (the default grants, which a new
---      form gets anyway). Where a function of that name stands but no listed
---      form matches, either a signature is mistyped or missing, or a later
---      file changed the signature again and this file is being re-applied
---      on its own (by hand, as preflight's remedies tell an operator, or by
---      a suite's per-file re-apply; a full `--reapply` runs the file that
---      made the first form again first, so the capture finds it listed).
---      ob1_function_forms tells the two apart:
---      where a form that stands was made by a migration numbered after the
---      caller's, the acl is '', as the hand-written ladder gave (the later
---      file drops the form this one makes, and carries the grants itself);
---      otherwise it raises (22023), naming the forms that stand, instead of
---      losing their grants. A name that is not a plain identifier is refused:
---      one qualified, quoted or upper-case would resolve for to_regprocedure
---      and match no pg_proc.proname, so the raise could never fire.
---   3. ob1_replay_function_acl(target, capture): refuses a capture that is
---      missing (the capture never ran, or another setting was read) or not
---      one, and a target that is not the form the capture named as new — a
---      list copied from an earlier file, its new form not put first, would
---      otherwise carry nothing and leave the new form PUBLIC's. It records
---      the target in ob1_function_forms under the capture's migration. With
---      an acl of '' it does nothing more. Otherwise it revokes every grant
---      the target holds, PUBLIC's included, then grants each EXECUTE item to
---      its grantee (PUBLIC for grantee 0), WITH GRANT OPTION where the item
---      held one: the DO block 148 runs.
---   A migration that changes a signature then reads, in its steps:
+--      the calling file's number; `name` is the function's name, a plain
+--      lower-case identifier; `signatures` lists its argument types, the new
+--      form's first, then each earlier form's, newest first. It returns a
+--      capture: a JSON object as text, {"migration", "form" (the new form as
+--      listed), "acl"}.
+--      - The acl is '' when the new form stands: CREATE OR REPLACE keeps its
+--        grants, so there is nothing to carry.
+--      - The acl is '' when no function of that name stands: a file applied
+--        again after a later one dropped the function, or a capture misplaced
+--        after the DROP. This is why the capture runs before the DROP and the
+--        CREATE, which check 64 holds.
+--      - Otherwise the acl is the proacl of the first listed earlier form
+--        that stands, or '' where that is NULL (the default grants, which a
+--        new form gets anyway).
+--      - A function of that name may stand in no listed form. Either a
+--        signature is mistyped or missing, or a later file changed the
+--        signature again and this file is re-applied on its own: by hand, as
+--        preflight's remedies tell an operator, or by a suite's per-file
+--        re-apply. (A full `--reapply` first re-runs the file that made the
+--        first form, so the capture finds that form listed.)
+--        ob1_function_forms tells the two apart. Where it says a migration
+--        numbered after the caller's made a form that stands, the acl is '',
+--        as the hand-written ladder gave: the later file drops the form this
+--        one makes and carries the grants itself. Otherwise the capture
+--        raises (22023), naming the forms that stand, instead of losing
+--        their grants.
+--      A name that is not a plain identifier is refused. A qualified, quoted
+--      or upper-case name would resolve for to_regprocedure but match no
+--      pg_proc.proname, so the raise could never fire.
+--   3. ob1_replay_function_acl(target, capture) refuses a capture that is
+--      missing (the capture never ran, or another setting was read) or
+--      malformed. It refuses a target that is not the form the capture named
+--      as new: a list copied from an earlier file, its new form not put
+--      first, would otherwise carry nothing and leave the new form PUBLIC's.
+--      It records the target in ob1_function_forms under the capture's
+--      migration. With an acl of '' it does nothing more. Otherwise it
+--      revokes every grant the target holds, PUBLIC's included, then grants
+--      each EXECUTE item to its grantee (PUBLIC for grantee 0), WITH GRANT
+--      OPTION where the item held one. This is the DO block 148 runs.
+--   A migration that changes a signature then runs these steps:
 --     SELECT set_config('ob1.acl_<fn>', ob1_capture_function_acl(<NNN>,
 --              '<fn>', ARRAY['<new arg types>', '<older arg types>', ...]),
 --              false);
@@ -77,11 +81,11 @@
 --   Both helpers are SECURITY INVOKER, so the replay's GRANT and REVOKE run
 --   as the migrator, which owns the function, as the DO blocks did. The
 --   files through 148 stay as written: they are hashed, and the forms they
---   made have no ob1_function_forms row. A migration after this one replays
---   no captured ACL by hand, sets an `ob1.acl_` setting only from the
---   capture, passes the capture its own number, captures a function before
---   it drops or creates it, and replays only a setting its capture set
---   (check 64).
+--   made have no ob1_function_forms row. Under check 64, a migration after
+--   this one replays no captured ACL by hand, sets an `ob1.acl_` setting
+--   only from the capture, passes the capture its own number, replays only
+--   a setting its own capture set, and captures a function before it drops
+--   or creates it.
 --
 -- WHO READS
 --   The migrator alone. EXECUTE on both functions is revoked from PUBLIC and
@@ -97,9 +101,9 @@
 --
 -- Prerequisites
 --   None: pg_proc, pg_type, aclexplode and to_regprocedure are Postgres's
---   own. Applied by `bun db/migrate.ts`. Re-applied: the table
---   and its rows are kept, both functions are replaced as they were, and
---   PUBLIC's EXECUTE is revoked again.
+--   own. Applied by `bun db/migrate.ts`. Re-applied: the table and its rows
+--   are kept, both functions are replaced as they were, and PUBLIC's EXECUTE
+--   is revoked again.
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS ob1_function_forms (
@@ -111,7 +115,7 @@ CREATE TABLE IF NOT EXISTS ob1_function_forms (
 );
 
 COMMENT ON TABLE ob1_function_forms IS
-  'Which migration made each function form that ob1_replay_function_acl carried grants to: the name, the argument types each by schema and internal name (pg_catalog.int4, public.vector), and the migration''s number. ob1_capture_function_acl reads it to tell a file applied again on its own under a later change of a signature from a list that misses the form that stands. Forms made before migration 163 have no row. Written only by the replay. Migration 163 (SMD-4742).';
+  'Which migration made each function form that ob1_replay_function_acl was called on: the name, the argument types each by schema and internal name (pg_catalog.int4, public.vector), and the migration''s number. ob1_capture_function_acl reads it to tell a file applied again on its own under a later change of a signature from a list that misses the form that stands. Forms made before migration 163 have no row. Written only by the replay. Migration 163 (SMD-4742).';
 
 CREATE OR REPLACE FUNCTION ob1_capture_function_acl(p_migration integer, p_name text, p_signatures text[])
 RETURNS text
@@ -150,11 +154,12 @@ BEGIN
                                 'acl', COALESCE((SELECT p.proacl::text FROM pg_proc p WHERE p.oid = v_oid), ''))::text;
     END IF;
   END LOOP;
-  -- No listed form stands. Where one of that name does, either the list
-  -- misses it, and carrying nothing would lose its grants without a word, or
-  -- a later file changed the signature again and this one is re-applied: the
-  -- later file made a form that stands, drops the one this file makes, and
-  -- carries the grants itself.
+  -- No listed form stands. Where a form of that name does, either the list
+  -- misses it, and carrying nothing would lose its grants with no error; or
+  -- a later file changed the signature again and this one is re-applied, and
+  -- that later file made the form that stands, drops the one this file
+  -- makes, and carries the grants itself. ob1_function_forms tells the two
+  -- apart.
   SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text),
          COALESCE(bool_or(f.migration > p_migration), false)
     INTO v_forms, v_later

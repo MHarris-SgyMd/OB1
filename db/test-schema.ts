@@ -4943,7 +4943,7 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
     `SELECT p.oid::regprocedure::text AS sig, p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND NOT has_function_privilege('ob1_community', p.oid, 'EXECUTE') ORDER BY 1`)).rows;
   // Every group's: since 118 one core function is held from PUBLIC too, granted by closedclaims (SMD-3600); since 144
   // forget_thought and ob1_forget_leftovers, granted by the server group (SMD-1723).
-  // Since 163 two more are held from PUBLIC and granted to no group: the migrator's helpers, which only an owner runs (SMD-4742).
+  // Since 163 two more are held from PUBLIC and granted to no group: 163's helpers, which only the migrator, their owner, runs (SMD-4742).
   const lockedFns = grantedFunctions([...ROLE_GRANT_GROUPS]);
   const migratorFns = ["ob1_capture_function_acl(integer, text, text[])", "ob1_replay_function_acl(regprocedure, text)"];
   const lockedOids = new Set(await fnOids([...lockedFns, ...migratorFns]));
@@ -26278,11 +26278,11 @@ console.log("\n[148] Migration 163: two helpers carry a function's grants across
 {
   type Capture = { migration: number; form: string; acl: string };
   const file = files.find((f) => /^\d{3}_function_acl_helpers\.sql$/.test(f)) ?? "no NNN_function_acl_helpers.sql";
-  // The file itself first, as [1] applied it.
+  // The file itself first, as [1] applied it: the section runs on its bodies whatever an earlier section left.
   await reapply(file.slice(0, 4));
   const val = async <T>(sql: string, params: unknown[] = []) => (await db.query<{ v: T }>(sql, params)).rows[0]?.v;
   const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return `${(e as { code?: string }).code ?? "?"}: ${(e as Error).message}`; } };
-  // The calls here are a migration numbered 500's unless a row says otherwise.
+  // Each call here is migration 500's unless it passes another number.
   const AT = 500;
   const captureRaw = (name: string, sigs: string[], at = AT) => val<string>(`SELECT ob1_capture_function_acl($1, $2, $3::text[]) AS v`, [at, name, sigs]);
   const capture = async (name: string, sigs: string[], at = AT) => JSON.parse((await captureRaw(name, sigs, at)) ?? "null") as Capture;
@@ -26334,8 +26334,8 @@ console.log("\n[148] Migration 163: two helpers carry a function's grants across
     assert(again.acl === "" && JSON.stringify([await can("ob1_t148_a", `${F}(int, text)`, "EXECUTE WITH GRANT OPTION"), await can("public", `${F}(int, text)`)]) === "[true,false]",
       `where the new form stands the capture carries nothing, and its replay leaves the form's grants as they are (${JSON.stringify(again)}; ${await acl(`${F}(int, text)`)})`);
 
-    // A replay onto a form that already holds grants the owner made, which the captured one lacks, takes them back: the
-    // result is what was captured, not the two together.
+    // A replay onto a form that already holds grants the owner made, ones the capture lacks, takes them back: the result
+    // is what was captured, not the two together.
     await db.exec(`DROP FUNCTION ${F}(int, text); CREATE FUNCTION ${F}(a int) RETURNS int LANGUAGE sql AS 'SELECT a';
       REVOKE ALL ON FUNCTION ${F}(int) FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${F}(int) TO ob1_t148_b;`);
     const onlyB = await capture(F, ["int, text", "int"]);
@@ -26372,30 +26372,30 @@ console.log("\n[148] Migration 163: two helpers carry a function's grants across
       `a capture whose list names another new form than the replay's target is refused at the replay (${JSON.stringify(copied)}; ${copiedReplay})`);
 
     // A list that misses the form that stands: a mistyped earlier signature, or one left out. Before 163 the ladder
-    // carried nothing here and the grants went unsaid. Raised whether the form that stands was made by an earlier
-    // migration through the helpers or before them.
+    // carried nothing here and the grants were lost with no error. The capture raises whether the form that stands was
+    // made through the helpers by an earlier migration or by the caller's own, or before the helpers (no row).
     await db.exec(`DROP FUNCTION ${F}(int, text, bool); CREATE FUNCTION ${F}(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT a';`);
     await replay(`${F}(int, text)`, await capture(F, ["int, text", "int"], 500));
     const mistyped = await captureRefused(F, ["int, text, bool", "int, int"], 600);
     const missing = await captureRefused(F, ["int, text, bool"], 600);
     const ownMade = await captureRefused(F, ["int, text, bool", "int, int"], 500);
-    // Its row gone, and a later migration's row standing for a form of the name that no longer stands.
+    // Now its row is gone, and a later migration's row names a form of that name that no longer stands.
     await db.exec(`DELETE FROM ob1_function_forms WHERE function_name = '${F}';
       INSERT INTO ob1_function_forms (function_name, arg_types, migration) VALUES ('${F}', 'pg_catalog.bool', 900);`);
     const unrecorded = await captureRefused(F, ["int, text, bool", "int, int"], 600);
     assert(/^22023: .*no signature listed for ob1_t148_f matches a form that stands \(ob1_t148_f\(integer,text\)\)/.test(mistyped) && [missing, ownMade, unrecorded].every((m) => /^22023: .*no signature listed/.test(m)),
       `a function of that name standing in no listed form is refused (22023), naming the form that stands — made by an earlier migration through the helpers, by the caller's own, or with no row of ob1_function_forms while a later migration's row names a form that no longer stands (${mistyped}; ${missing}; ${ownMade}; ${unrecorded})`);
 
-    // The chain review pass 1 found: 500 moves f(int) to f(int, text), 600 moves it on to f(int, text, bool), each
-    // through the helpers; then both are applied again on their own, in order, as an operator following preflight's
-    // remedies or a suite's per-file re-apply runs them (a full --reapply runs the file that made f(int) first, and
-    // 500's capture finds it listed). 500's capture finds 600's form, which ob1_function_forms says 600 made, and
-    // carries nothing; one form stands after, its grants kept.
+    // The chain review pass 1 found. 500 moves f(int) to f(int, text), and 600 moves it on to f(int, text, bool), each
+    // through the helpers. Then both are applied again on their own, in order, as an operator following preflight's
+    // remedies or a suite's per-file re-apply runs them. (A full --reapply first re-runs the file that made f(int), so
+    // 500's capture finds that form listed.) 500's capture finds 600's form, which ob1_function_forms says 600 made, and
+    // carries nothing. One form stands after, its grants kept.
     const step = async (at: number, from: string[], to: string) => {
       const c = await captureRaw(F, from, at);
       for (const old of from.slice(1)) await db.exec(`DROP FUNCTION IF EXISTS ${F}(${old})`);
-      // Held from PUBLIC, as a core form is: an earlier form re-made beside the new one then holds other grants, so a
-      // capture that read it rather than the new form standing would replay them over the operator's.
+      // Each form is held from PUBLIC, as a core form is. An earlier form re-made beside the new one then holds other
+      // grants, so a capture that read it, instead of finding the new form standing, would replay them over the operator's.
       await db.exec(`CREATE OR REPLACE FUNCTION ${F}(${to}) RETURNS int LANGUAGE sql AS 'SELECT 1'; REVOKE ALL ON FUNCTION ${F}(${to}) FROM PUBLIC`);
       await replay(`${F}(${from[0]})`, c ?? null);
     };
@@ -26416,8 +26416,8 @@ console.log("\n[148] Migration 163: two helpers carry a function's grants across
            && (await can("ob1_t148_a", `${F}(int, text, bool)`, "EXECUTE WITH GRANT OPTION")) === true && (await can("public", `${F}(int, text, bool)`)) === false,
       `two changes of a signature through the helpers, applied again on their own in order: the first file's capture finds the form the second made and carries nothing rather than raising; one form stands after, recorded under 600, its grants kept (${JSON.stringify(later)}; ${chained || "ran"}; ${forms.join(", ")}; ${await acl(`${F}(int, text, bool)`)})`);
 
-    // A third file, 700, goes back to f(int, text), which 500 made first: the form is recorded under 700 now, the
-    // migration that made the one standing, and carries 600's grants.
+    // A third file, 700, goes back to f(int, text), which 500 made first. The form is now recorded under 700, the
+    // migration that made the one standing, and it carries the grants 600's form held.
     await step(700, ["int, text", "int, text, bool"], "a int, b text");
     assert((await made("pg_catalog.int4, pg_catalog.text")) === 700 && (await can("ob1_t148_a", `${F}(int, text)`, "EXECUTE WITH GRANT OPTION")) === true,
       `a form made again by a later migration is recorded under it (${await made("pg_catalog.int4, pg_catalog.text")}; ${await acl(`${F}(int, text)`)})`);
@@ -26438,10 +26438,10 @@ console.log("\n[148] Migration 163: two helpers carry a function's grants across
     assert(gRow === "ob1_t148_t.d148" && offPathType === "",
       `a form's argument types are recorded by schema and name, so a capture with that schema off the search path still finds the later migration's row (${gRow}; ${JSON.stringify(offPathType)})`);
 
-    // No function of that name (a file applied again after a later one dropped it): nothing to carry; one of that name
-    // in a schema off the path is not this
-    // brain's. The capture refuses an empty or NULL list, no number, a NULL name or one that is not a plain
-    // identifier; the replay a NULL target, and a capture missing, not JSON or not the capture's shape.
+    // No function of that name (a file applied again after a later one dropped it): nothing to carry. One of that name
+    // in a schema off the path is not this brain's. The capture refuses an empty or NULL list, no number, a NULL name,
+    // or one that is not a plain identifier. The replay refuses a NULL target, and a capture missing, not JSON or not
+    // the capture's shape.
     const none = await capture("ob1_t148_none", ["int", "text"]);
     await db.exec(`CREATE SCHEMA ob1_t148_s; CREATE FUNCTION ob1_t148_s.ob1_t148_none(a int) RETURNS int LANGUAGE sql AS 'SELECT a';`);
     const offPath = await capture("ob1_t148_none", ["int, text", "int, int"]);
