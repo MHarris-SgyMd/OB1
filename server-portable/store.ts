@@ -1888,7 +1888,7 @@ export type StatedMention = { name: string; type: string; confidence?: number | 
  * names the entity gate refused or retyped; `prunedEntities` the entities left with no mention and removed;
  * `requeued` 1 when a withdrawal sent the thought's extraction back to the pool; `event` the audit event's id, null
  * when nothing moved. Refused: BAD_SOURCE and BAD_MENTIONS (in 162's words; `index` the mention, from 0, where one is
- * named), NOT_FOUND, BUSY (a lock wait ran out; nothing written).
+ * named), NOT_FOUND, BUSY (a lock wait ran out, or, mapped in the store, a deadlock ended the statement; nothing written).
  */
 export type RecordMentionsResult =
   | {

@@ -1247,7 +1247,7 @@ no edit can be checked against.
 (`POST /v1/thoughts/{id}/mentions` over REST), over migration 162's function of the
 same name. A caller states which entities a thought mentions, from one source: the
 vendored writers that recorded mentions in SQL (`recipes/atomizer`'s entity resolver,
-`recipes/authorship-edges`) become its clients (SMD-2140, SMD-2141). `mentions` is the
+`recipes/authorship-edges`) are to become its clients (SMD-2140, SMD-2141). `mentions` is the
 whole set the source states, at most 200, each a `name`, a `type` (person,
 organization, project, tool, topic or place), and optionally a `confidence` (0 to 1,
 two decimals; 0.5 when omitted) and a `role` (author, recipient, cc or participant;
@@ -1255,7 +1255,9 @@ an author is a role on the person's mention, not an entity of its own). The sour
 one lower-case word, and the set is recorded under the key `source:api:<source>`.
 
 - **A set, not a list of additions.** Naming fewer than last time removes the rest
-  under that source, and `[]` clears them; the same set again writes nothing. An
+  under that source, and `[]` clears them; the same set again writes nothing (162's
+  two exceptions: another source holding one of its entities has withdrawn it since,
+  so the repeat records the row, or a merge of one commits during the call). An
   extraction never replaces the caller's rows, and a second source's set leaves the
   first's standing. A set is at most 200 mentions: a larger one is refused whole, and
   two calls under one source do not add up (the second withdraws what the first stated
@@ -1296,7 +1298,8 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   entity extraction is on, and then uses the claims' grants the capture path already
   holds. A role holding `UPDATE` on `thought_work_claims` without `SELECT` faults every
   withdrawal, since 162's guard asks for the one alone (SMD-5196). Preflight's
-  `thought mentions` row names each of these. On a brain before 162 the
+  `thought mentions` row names the missing entity writes, the priority read and that
+  trap; the claims' grants the capture path needs are its `write privileges` row's. On a brain before 162 the
   call faults: over MCP its words name the migration, and over REST the `FAILED`
   message names the function.
 

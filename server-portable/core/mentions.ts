@@ -2,8 +2,8 @@
  * record_thought_mentions (SMD-3339 PR 2): a caller's statement of a thought's
  * entity mentions from one source, through migration 162's function of the
  * same name. The vendored writers that recorded mentions through SQL
- * (recipes/atomizer's entity-resolver, authorship-edges) become REST clients
- * of it (SMD-2140, SMD-2141).
+ * (recipes/atomizer's entity-resolver, authorship-edges) are to become REST
+ * clients of it (SMD-2140, SMD-2141).
  */
 
 import { UUID_RE } from "../store.ts";

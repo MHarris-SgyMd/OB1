@@ -5800,7 +5800,7 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
   const gone = refusal({ code: "NOT_FOUND", retryable: false, id: ID });
   assert(nothing.content[0].text === "Refused: mention 4 (counting from 0) has a name the brain's entity rule reduces to nothing (spaces, and the punctuation it ignores, such as -- or ...), which names no entity. Nothing was written: drop that mention, or give its name."
       && JSON.stringify(nothing.structuredContent) === JSON.stringify({ code: "REFUSED_MENTION", retryable: false, index: 4, problem: "name_normalises_to_nothing", text: nothing.content[0].text })
-      && busy.content[0].text === `Not yet: another write held ${ID}, or an entity the statement names, past the statement's wait, or the two deadlocked, so nothing was written. Retry in a moment: the same statement records once.`
+      && busy.content[0].text === `Not yet: another write held ${ID}, an entity the statement names, or the brain's supersession lock (a forget, delete or acceptance anywhere on the brain, or another statement of mentions) past the statement's wait, or the two deadlocked, so nothing was written. Retry in a moment: the same statement records once.`
       && (busy.structuredContent as { retryable?: unknown }).retryable === true && /^No thought with id /.test(gone.content[0].text),
     `a name that normalises to nothing by its place; a busy thought as a retry, retryable; no thought as an edit's (${nothing.content[0].text} | ${busy.content[0].text})`);
   assert(recordMentionsHint("function record_thought_mentions(uuid, text, jsonb, jsonb) does not exist") === " — migration 162 (db/migrations/162_thought_mentions.sql) is not applied"

@@ -4186,27 +4186,30 @@ else {
       // skip, and while the ledger records 162 a failure naming the re-run.
       const mentionsLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+thought mentions\s/.test(l))?.trim() ?? "(no thought mentions row)";
       const GRAPH_TABLES = "ob1_entities, thought_entities, ob1_entity_edges";
-      const heldClaimsUpdate = Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'thought_work_claims', 'UPDATE') AS r`)[0].r);
+      // The fixture's own grants read first, so each restore puts back what it found (review pass 5).
+      const had = async (t: string, p: string) => Boolean((await claims.unsafe(`SELECT has_table_privilege('ob1_pf_capture', '${t}', '${p}') AS r`))[0].r);
+      const heldClaimsUpdate = await had("thought_work_claims", "UPDATE"), heldClaimsRead = await had("thought_work_claims", "SELECT"), heldPriorityRead = await had("priority_assertions", "SELECT");
+      const heldGraph = await Promise.all(GRAPH_TABLES.split(", ").flatMap((t) => ["INSERT", "UPDATE", "DELETE"].map(async (p) => [t, p, await had(t, p)] as const)));
       let mentionsOk: { out: string }, noClaimsRead: { out: string }, columnsRead: { out: string }, noPriority: { out: string }, mentionsSkip: { out: string }, mentionsFail: { out: string };
       await claims.unsafe(`GRANT INSERT, UPDATE, DELETE ON ${GRAPH_TABLES} TO ob1_pf_capture`);
       try {
         mentionsOk = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
-        await claims.unsafe("GRANT UPDATE ON thought_work_claims TO ob1_pf_capture");
-        await claims.unsafe("REVOKE SELECT ON thought_work_claims FROM ob1_pf_capture");
         try {
+          await claims.unsafe("GRANT UPDATE ON thought_work_claims TO ob1_pf_capture");
+          await claims.unsafe("REVOKE SELECT ON thought_work_claims FROM ob1_pf_capture");
           noClaimsRead = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
           // The columns the re-queue's WHERE reads are enough, as Postgres checks them (review pass 4).
           await claims.unsafe("GRANT SELECT (thought_id, status, work_type) ON thought_work_claims TO ob1_pf_capture");
           columnsRead = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
         } finally {
           await claims.unsafe("REVOKE SELECT (thought_id, status, work_type) ON thought_work_claims FROM ob1_pf_capture");
-          await claims.unsafe("GRANT SELECT ON thought_work_claims TO ob1_pf_capture");
+          if (heldClaimsRead) await claims.unsafe("GRANT SELECT ON thought_work_claims TO ob1_pf_capture");
           if (!heldClaimsUpdate) await claims.unsafe("REVOKE UPDATE ON thought_work_claims FROM ob1_pf_capture");
         }
         await claims.unsafe("REVOKE SELECT ON priority_assertions FROM ob1_pf_capture");
-        try { noPriority = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON priority_assertions TO ob1_pf_capture"); }
+        try { noPriority = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { if (heldPriorityRead) await claims.unsafe("GRANT SELECT ON priority_assertions TO ob1_pf_capture"); }
       } finally {
-        await claims.unsafe(`REVOKE INSERT, UPDATE, DELETE ON ${GRAPH_TABLES} FROM ob1_pf_capture`);
+        for (const [t, p, was] of heldGraph) if (!was) await claims.unsafe(`REVOKE ${p} ON ${t} FROM ob1_pf_capture`);
       }
       const ledgerAbsent = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
       await claims.unsafe("ALTER FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions_away_pf");
@@ -4218,7 +4221,7 @@ else {
         mentionsFail = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
       } finally {
         await claims.unsafe("ALTER FUNCTION record_thought_mentions_away_pf(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions");
-        if (ledgerAbsent) await claims.unsafe(`DROP TABLE schema_migrations`);
+        if (ledgerAbsent) await claims.unsafe(`DROP TABLE IF EXISTS schema_migrations`);
         else if (added162) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '162_thought_mentions.sql' AND sha256 = 'test'`);
       }
       assert(/!  thought mentions\s+the server's role holds no ob1_entities INSERT, ob1_entities UPDATE, ob1_entities DELETE, thought_entities INSERT, thought_entities UPDATE, thought_entities DELETE, ob1_entity_edges INSERT, ob1_entity_edges UPDATE, ob1_entity_edges DELETE: record_thought_mentions fails on every call naming the table/.test(missingBoth.out)

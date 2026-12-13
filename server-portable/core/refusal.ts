@@ -70,7 +70,7 @@ export type Refusal =
   | { code: "THOUGHT_EVIDENCE_BUSY"; retryable: true; id: string } // other writes moved the thought under each of the append's EVIDENCE_LIMITS.tries reads: the same call can land a moment later
   // record_thought_mentions (162, SMD-3339 PR 2): the schema holds 162's rules but the one the database alone decides.
   | { code: "REFUSED_MENTION"; retryable: false; id: string; index: number; problem: "name_normalises_to_nothing" } // mention `index` (from 0) has a name 016's normalize_entity_name makes nothing of (punctuation and spaces alone); nothing was written
-  | { code: "THOUGHT_MENTIONS_BUSY"; retryable: true; id: string } // a lock the statement waits for (the thought's row, an entity it names, the supersession lock) was held past 162's second; nothing was written, and the same call can land a moment later
+  | { code: "THOUGHT_MENTIONS_BUSY"; retryable: true; id: string } // a lock the statement waits for (the thought's row, an entity it names, the supersession lock) was held past 162's second, or Postgres ended the statement as a deadlock's victim (40P01, mapped in the store); nothing was written, and the same call can land a moment later
   // Work claims (115, SMD-3598): claim_work, renew_claim, release_claim. Never a token: 115 returns one only to the
   // caller who claimed, in the value, and no refusal carries one.
   | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[] } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work

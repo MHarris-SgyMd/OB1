@@ -3862,7 +3862,7 @@ if (configFailed) {
             add("thought mentions", "warn", `the server's role holds no ${tm.ungranted.join(", ")}: record_thought_mentions fails on every call naming the table`, EXTRACTION_FIX);
           } else if (tm.requeue_runs && !tm.reads_claims) {
             add("thought mentions", "warn", "the server's role holds UPDATE on thought_work_claims and SELECT on ob1_config but no SELECT on the claim columns a re-queue reads: 162's guard runs the re-queue, whose WHERE raises, so every call that withdraws a mention faults naming thought_work_claims (SMD-5196)",
-                "Grant SELECT on thought_work_claims beside its UPDATE: GRANT SELECT ON thought_work_claims TO <role>; — or the worker group, which holds both (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups worker).");
+                "Grant SELECT on thought_work_claims beside its UPDATE: GRANT SELECT ON thought_work_claims TO <role>; (SMD-5196 makes 162's guard ask for it).");
           } else if (!tm.reads_priority) {
             add("thought mentions", "warn", "the server's role cannot SELECT priority_assertions: a call that prunes an entity deletes one an open priority statement rests on, the statement left open on its id (141 spares such an entity only where it can read them)", EXTRACTION_FIX);
           } else {
