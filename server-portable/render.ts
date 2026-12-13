@@ -52,6 +52,8 @@ import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type Cla
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
 import type { ReleaseLeasesCode, RetryFailedCode, RunWorkerCode } from "./core/workers.ts";
 import type { SubjectRepoSet, SubjectRepoSetCode, ThreadResult, ThreadShown } from "./core/threads.ts";
+import type { MentionsCode, MentionsRecorded } from "./core/mentions.ts";
+import { MENTION_SOURCE_RE } from "./mentions.ts";
 import { subjectKeyValid } from "./subject.ts";
 import { subjectRepoValid } from "./subject-repo.ts";
 import type { RelationShown, RelationsResult } from "./core/relations.ts";
@@ -141,6 +143,9 @@ function guard(v: unknown, key = ""): unknown {
   // set_subject_repo's repository, now and before (SMD-3887 PR 3b-2): 153's `<owner>/<repo>`, which carries no sentence,
   // beside the token any field takes, so another tool's `previous` keeps its word (review pass 1).
   if (typeof v === "string" && (key === "repo" || key === "previous") && subjectRepoValid(v)) return v;
+  // record_thought_mentions' source (SMD-3339 PR 2): 162's one lower-case word, which carries no sentence, up to 63
+  // characters where a token holds 40; beside the token any field takes, so another tool's `source` keeps its word.
+  if (typeof v === "string" && key === "source" && MENTION_SOURCE_RE.test(v)) return v;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -2913,6 +2918,61 @@ export function renderAppendThoughtEvidence(o: Outcome<EvidenceAppended, Evidenc
     }
   }, (v) => ({ id: v.id, ...(v.byClientKey ? { byClientKey: v.byClientKey } : {}), action: v.action, evidenceCount: v.evidenceCount, ...(v.updatedAt ? { updatedAt: v.updatedAt } : {}) }));
 }
+
+// ── record_thought_mentions (SMD-3339 PR 2, migration 162) ───────────────────
+
+/**
+ * record_thought_mentions' reply: what the statement moved under its source's key, and what stands there after; the
+ * entity gate's share, another source's rows that stand, the entities created and pruned, the re-extraction a
+ * withdrawal asks for, and the audit event. The thought by its id, and the client_key that named it.
+ */
+export function renderRecordThoughtMentions(o: Outcome<MentionsRecorded, MentionsCode>): Reply {
+  return render(o, (v) => {
+    const named = v.byClientKey ? `${v.id} (client_key ${v.byClientKey})` : v.id;
+    const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+    const standing = `${n(v.mentions, "mention stands", "mentions stand")} under ${v.key}`;
+    const held = v.heldElsewhere ? ` ${n(v.heldElsewhere, "entity it names is held by another source's mention, which stands", "entities it names are held by other sources' mentions, which stand")}.` : "";
+    const gate = v.refused || v.retyped
+      ? ` The entity gate ${[v.refused ? `refused ${n(v.refused, "name", "names")} (not recorded)` : "", v.retyped ? `retyped ${n(v.retyped, "name", "names")}` : ""].filter(Boolean).join(" and ")}.`
+      : "";
+    // No event: nothing under the key moved — a repeat, or a first statement whose names all stand elsewhere, were
+    // refused by the gate, or were none (review pass 1: "already holds that statement" was false for those).
+    if (v.event === null) return `Unchanged: the call added, withdrew and re-stated no mention of ${named} under ${v.key}, where ${n(v.mentions, "mention stands", "mentions stand")}. Nothing was written.${held}${gate}`;
+    const moved = [
+      v.added ? `${v.added} added${v.tookOver ? ` (${v.tookOver} taking over the extraction's ${v.tookOver === 1 ? "mention" : "mentions"})` : ""}` : "",
+      v.removed ? `${v.removed} withdrawn` : "",
+      v.changed ? `${v.changed} re-stated with another role or confidence` : "",
+    ].filter(Boolean).join(", ");
+    const created = v.newEntities ? ` ${n(v.newEntities, "entity was", "entities were")} new to the brain.` : "";
+    const pruned = v.prunedEntities ? ` ${n(v.prunedEntities, "entity", "entities")} no thought mentions any longer ${v.prunedEntities === 1 ? "was" : "were"} removed.` : "";
+    const back = v.requeued ? " The thought went back for re-extraction, since the extraction may have named what was withdrawn." : "";
+    return `Recorded ${v.source}'s mentions of ${named}: ${moved}; ${standing}.${held}${gate}${created}${pruned}${back} The audit trail holds the change as event ${v.event} (thought_changes lists it).`;
+  }, (r) => {
+    switch (r.code) {
+      case "REFUSED_MENTION":
+        return `Refused: mention ${r.index} (counting from 0) has a name the brain's entity rule reduces to nothing (spaces, and the punctuation it ignores, such as -- or ...), which names no entity. Nothing was written: drop that mention, or give it a name with more than spaces and punctuation.`;
+      case "THOUGHT_MENTIONS_BUSY":
+        return `Not yet: another write held ${r.id}, an entity the statement names, or the brain's supersession lock (a forget, delete or acceptance anywhere on the brain, or another statement of mentions) past the statement's wait, or it deadlocked with another write, so nothing was written. Retry in a moment: the same statement records once.`;
+      default: return mutationRefusalText(r);
+    }
+  }, (v) => ({
+    id: v.id, ...(v.byClientKey ? { byClientKey: v.byClientKey } : {}), source: v.source, added: v.added, removed: v.removed, changed: v.changed,
+    mentions: v.mentions, heldElsewhere: v.heldElsewhere, tookOver: v.tookOver, newEntities: v.newEntities, refused: v.refused, retyped: v.retyped,
+    prunedEntities: v.prunedEntities, requeued: v.requeued, eventId: v.event,
+  }));
+}
+
+/** record_thought_mentions' fault: a database before 162 has no such function, or the server's role lacks the grants it writes with. */
+export const recordMentionsHint = (msg: string): string =>
+  /record_thought_mentions/.test(msg) && /does not exist|could not find/i.test(msg)
+    ? " — migration 162 (db/migrations/162_thought_mentions.sql) is not applied"
+    // A withdrawal's re-queue on a role holding the claims' UPDATE without their SELECT: 162's guard asks for the
+    // UPDATE alone (SMD-5196), so the hint names the SELECT, not a group (review pass 4).
+    : /permission denied for table thought_work_claims/i.test(msg)
+    ? " — a withdrawal's re-queue reads the claim, and the server's role holds UPDATE on thought_work_claims without SELECT, which 162's guard does not ask for (SMD-5196): GRANT SELECT ON thought_work_claims TO <role>;"
+    : /permission denied for (table|relation|sequence|function) /i.test(msg)
+    ? " — the function runs as the server's database role, which needs the capture and extraction groups' grants (the thought, its audit and the entity tables): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups capture,extraction"
+    : "";
 
 // ── review_supersession_proposal (SMD-3338) ──────────────────────────────────
 
