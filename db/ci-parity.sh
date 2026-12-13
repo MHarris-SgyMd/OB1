@@ -76,9 +76,9 @@ export OB1_BACKGROUND_SLOTS=off
 # verdict) is also written to the file PARITY_NEAR names, which main() makes
 # and every lane writes to, so the run's last lines name it (near_limit,
 # SMD-4788). Only while that file is there: a lane left running after main
-# has gone (a hangup) writes nothing, but for a row that finds the file an
-# instant before main removes it, whose write then makes it again, left
-# behind in PARITY_TMP.
+# has gone (a hangup) writes nothing, bar a row that finds the file an
+# instant before main removes it, whose write then makes the file again and
+# leaves it behind in PARITY_TMP.
 row() {
   local name="$2" verdict="$3" colour=32 mark=✓ secs what
   [ "$1" = ok ] || colour=31 mark=✗
@@ -89,7 +89,8 @@ row() {
   if [ "$1" = ok ] && [ -n "${PARITY_NEAR:-}" ] && [ -f "$PARITY_NEAR" ] \
     && [[ "$secs" =~ ^[0-9]+$ ]] && [ $((secs * 10)) -ge $((ROW_LIMIT * 9)) ]; then
     # What the row ran, where its name alone does not say: a typecheck's
-    # "tsc --noEmit" beside its directory; a suite's tally is left off.
+    # "tsc --noEmit", or "bun run check" for a SvelteKit directory, beside
+    # its directory; a suite's tally, or its "exit 0", is left off.
     what=${verdict% · *}
     case "$what" in *" assertions: "* | "exit 0") what='' ;; esac
     printf '%s%s, %s s\n' "$name" "${what:+ ($what)}" "$secs" >> "$PARITY_NEAR"
@@ -97,8 +98,9 @@ row() {
   return 0
 }
 # near_limit: the rows that passed within a tenth of ROW_LIMIT, one line each,
-# so the shard or suite to cut next is seen before the limit stops it, which
-# would fail the run with no failed assertion (SMD-4788).
+# sorted, so the shard or suite to shorten or split next is seen before the
+# limit stops it, which would fail the run with no failed assertion
+# (SMD-4788).
 near_limit() {
   [ -s "${PARITY_NEAR:-}" ] || return 0
   echo "  … these rows passed within a tenth of the $ROW_LIMIT s limit, which would stop them with no failed assertion; shorten or split each before it does (a test-live shard: move sections between shards in test-live.ts's SHARDS):"
@@ -110,7 +112,8 @@ near_limit() {
 # test-live shard, took 501-556 s in SMD-4440's runs, so it was near the limit
 # (SMD-4472), until SMD-4882 moved sections so that every shard ended in
 # 405-434 s here at a load of 5; OB1_PARITY_ROW_LIMIT sets another. A
-# test-live shard that nears it is cut or its sections moved, in test-live.ts's SHARDS, rather than the
+# test-live shard that nears it is cut or its sections moved, in
+# test-live.ts's SHARDS, rather than the
 # limit raised, which would hide the next growth: the rest ran 515-578 s and
 # was stopped in seven runs of twenty before claims took [10] from it
 # (SMD-4366). A row that passes within a tenth of the limit is named in the
@@ -796,10 +799,11 @@ stop_tree() {
 # its next claim or is inside a row, writing no new file (SMD-4440 review
 # pass 3).
 drop_lanes() {
-  # The near-limit rows' file too (row), by the name main() keeps it under and
-  # does not export: a suite a row runs inherits PARITY_NEAR, and
-  # test-parity-lanes.ts's stop_lanes cases, which run this, removed the run's
-  # file mid-run, so no row after them was named (SMD-4788, a real run).
+  # The near-limit rows' file too (row), by NEAR_MADE, the name main() keeps
+  # it under and does not export; not by PARITY_NEAR, which a suite a row
+  # runs inherits: when this removed it by that name, test-parity-lanes.ts's
+  # stop_lanes cases, which run this, removed the run's file mid-run, so no
+  # row after them was named (SMD-4788, a real run).
   [ -z "${NEAR_MADE:-}" ] || rm -f "$NEAR_MADE"
   [ -n "$LANES" ] || return 0
   mv "$LANES/free-claims" "$LANES/free-claims.gone" 2>/dev/null
@@ -917,11 +921,11 @@ main() {
   trap 'exit 129' HUP
   trap 'stop_lanes; exit 130' INT QUIT TERM
   trap drop_lanes EXIT
-  # The rows near their limit, from every lane (row, near_limit): made once
-  # the traps are set, so any exit removes it, and exported before BASE_ENV is
-  # read, so no row's name carries it as a setting. NEAR_MADE, the name
-  # drop_lanes removes it by, is not exported, even when the caller's shell
-  # exported the name.
+  # The file of the rows near their limit, from every lane (row, near_limit):
+  # made once the traps are set, so any exit removes it, and exported before
+  # BASE_ENV is read, so no row's name carries it as a setting. NEAR_MADE,
+  # the name drop_lanes removes it by, is not exported, even when the
+  # caller's shell exported the name.
   PARITY_NEAR=$(mktemp "$PARITY_TMP/ci-parity-near.XXXXXX") || PARITY_NEAR=''
   NEAR_MADE=$PARITY_NEAR
   export -n NEAR_MADE

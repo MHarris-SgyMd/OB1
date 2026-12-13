@@ -35,9 +35,12 @@
  *       and reports a container still there after the third.
  *  [13] stop_lanes during the removal of a with-postgres.sh whose command
  *       never ran (readiness failed): a second try removes the container.
- *  [14] row and near_limit: a row that passed within a tenth of the limit
- *       is named in the run's last lines; a failed row is not, and a lane
- *       with no file to write to writes none.
+ *  [14] row and near_limit: a row that passed within a tenth of the limit,
+ *       at 600 s and at 470 s, is named in the run's last lines, a
+ *       typecheck's with what it ran; a failed row and one with no seconds
+ *       are not, a file with no row in it prints no heading, and a lane
+ *       with no file to write to, or whose file main removed, writes none.
+ *       drop_lanes removes the file its run made, not one it inherited.
  *
  * [8] and [9] hold their moment with a pgrep shadowed by a bash function.
  *
