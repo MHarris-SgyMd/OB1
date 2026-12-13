@@ -271,10 +271,10 @@ import { parseProposalCursor, proposalCursor, sameSelection, type ProposalSelect
 import { ingestedNotice, lapsesLine, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, reportLost, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
-import { blankProblem, commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
+import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { commandLine, optionReader, type Writer } from "./cli.ts";
+import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
+import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
 
 /**
  * Every argument accounted for (db/cli.ts): a flag this worker does not have
@@ -596,85 +596,32 @@ export async function run(opts: ConsolidateOptions): Promise<number> {
   return asPass("consolidate", () => runPass(opts));
 }
 
-/** run's body, inside its pass's label. */
+/** run's body, inside its pass's label: the start every claim pass makes (claim-loop.ts's passRun), then the pass. */
 async function runPass(opts: ConsolidateOptions): Promise<number> {
-  const { out, err } = opts.writer ?? consoleWriter;
-  /** A refusal of the options themselves: said, reported as the start's `usage`, 2. */
-  const usage = (line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: "usage" });
-    return 2;
-  };
-  // A blank value where the CLI's scanner refuses one first, in its words and
-  // with its flag list: `--job ""` reaches no run (SMD-2425, as reembed's).
-  const blank = blankProblem(FLAGS, { dump: opts.dump, list: opts.list, accept: opts.accept, reject: opts.reject, direction: opts.direction, note: opts.note });
-  if (blank !== null) return usage(`${blank}\n${flagList(FLAGS, HINTS)}`);
-  // databaseUrl's two refusals without its exit, then the numbers and the
-  // review flags. A URL beside a caller's client is the worker key's (above),
-  // so it is held to the rule too.
-  const noUrl = opts.url == null || opts.url.trim() === "";
-  const urlProblem = noUrl ? (opts.sql == null ? NO_DATABASE_URL : null) : databaseUrlProblem(opts.url as string);
-  if (urlProblem !== null) return usage(urlProblem);
-  const settled = numbers(opts);
-  if (typeof settled === "string") return usage(settled);
-  const review = reviewProblem(opts);
-  if (review !== null) return usage(review);
-  const reviewing = opts.list != null || opts.accept != null || opts.reject != null || settled.stale > 0;
-  // The check is a follower run's start, its probe included (SMD-2752).
-  if (opts.check && (!settled.follow || reviewing || opts.status === true || opts.dryRun === true)) return usage("consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run.");
   const deciding = opts.accept != null || opts.reject != null;
+  /** Whether the options ask for a review in the pass's place: a listing, a decision or --stale. */
+  const reviewing = (settled: Numbers): boolean => opts.list != null || deciding || settled.stale > 0;
   // A run and a decision write — resolve the key, and stop under an aborted
   // signal; --status, --dry-run, --list and --stale only read (review pass 2:
   // the two rules had drifted apart for a decision beside --dry-run).
-  const writes = deciding || !(opts.status === true || opts.dryRun === true || reviewing);
-  if (opts.sql != null && opts.session != null) return usage("consolidate.ts applies session settings to a client of its own: pass url without sql, or no session.");
-  if (opts.sql != null) {
-    // A reserved connection or a transaction's handle reports its pool's max
-    // but is one connection, and a transaction keeps the run's claims from the
-    // other workers — and a rollback from the database.
-    const handle = opts.sql as { release?: unknown; savepoint?: unknown };
-    if (typeof handle.release === "function" || typeof handle.savepoint === "function") {
-      return usage("consolidate.ts needs a pool, not a reserved connection or a transaction's handle: either is one connection whatever max it reports, and a transaction's claims are no other worker's until it commits. Pass the client itself, or a URL.");
-    }
-    // One connection per worker and one spare: the heartbeat (db/lease.ts)
-    // beats through the pool, and a worker parked on a lock or a long statement
-    // holds its own connection, so the spare is what keeps every worker's
-    // leases alive then. Tightening this to the workers would recreate the
-    // lapse 031 removed. Bun's default pool is ten.
-    const max = Number((opts.sql as { options?: { max?: number } }).options?.max ?? 10);
-    if (max < settled.workers + 1) {
-      return usage(`consolidate.ts needs a client of at least ${settled.workers + 1} connections for ${settled.workers} worker(s): one each and a spare the heartbeat beats through (db/lease.ts). Pass a client opened with a larger max option, or a URL.`);
-    }
-    if (noUrl && (opts.env ?? process.env).OB1_WORKER_KEY && writes) {
-      return usage("consolidate.ts resolves OB1_WORKER_KEY on a connection of its own (db/worker-bootstrap.ts): pass url beside sql, or run without the key.");
-    }
-  }
-  // A signal aborted before the call: nothing opened, nothing written. --status,
-  // --dry-run, --list and --stale only read, and read on; a decision writes, and
-  // stops as a run does (review pass 1).
-  if (opts.signal?.aborted && writes) {
-    err(deciding ? DECISION_STOPPED : STOPPED_EARLY);
-    return 130;
-  }
-  const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, session: opts.session ?? undefined });
-  // Aborted when the run returns, taking its listener off the caller's signal.
-  const detach = new AbortController();
-  // The start's refusal ends a follower's own row with its kind, as
-  // extract-entities.ts's run() does (SMD-3214); never the scheduler's.
-  let refusedAt: StartRefusal | null = null;
-  const heard: ConsolidateOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
-  try {
-    const code = await consolidateWith(sql, heard, settled, writes, out, err, detach.signal);
-    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
-      const job = consolidatePassKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv));
-      await endOnRefusal({ sql, worker: "consolidate", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("consolidate", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
-    }
-    return code;
-  } finally {
-    detach.abort();
-    // A failing close must not mask the run's own error.
-    if (opts.sql == null) await sql.close().catch(() => {});
-  }
+  const writes = (settled: Numbers): boolean => deciding || !(opts.status === true || opts.dryRun === true || reviewing(settled));
+  return passRun(opts, {
+    script: "consolidate.ts",
+    worker: "consolidate",
+    flags: FLAGS,
+    hints: HINTS,
+    blank: { dump: opts.dump, list: opts.list, accept: opts.accept, reject: opts.reject, direction: opts.direction, note: opts.note },
+    numbers: () => numbers(opts),
+    // The review flags' rule, then check's: a follower run's start, its probe
+    // included (SMD-2752).
+    refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null),
+    writes,
+    workerKey: true,
+    // A decision stops as a run does, in words that name no pass (review pass 1).
+    stopped: () => (deciding ? DECISION_STOPPED : STOPPED_EARLY),
+    refusedJob: () => consolidatePassKey(resolveEmbedConfig((opts.env ?? process.env) as EmbedEnv)),
+    body: (sql, heard, settled, out, err, signal) => consolidateWith(sql, heard, settled, writes(settled), out, err, signal),
+  });
 }
 
 /** The run once its options are settled: the script's body as it was, printing through the Writer and returning where it exited. */
@@ -1506,14 +1453,6 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     return repooled(async () => Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (SELECT requeue_thought_work($1, w.id) FROM (${partsToPoolSql()}) w) r`, [JOB])) as { n: number }[])[0].n));
   }
 
-  async function printFailures(limit = 10): Promise<void> {
-    const rows = (await sql`
-      SELECT thought_id, attempt_count, last_error FROM thought_work_claims
-      WHERE work_type = ${JOB} AND status = 'failed' ORDER BY finished_at DESC LIMIT ${limit}`) as
-      { thought_id: string; attempt_count: number; last_error: string | null }[];
-    for (const r of rows) err(`    ${r.thought_id}  attempt ${r.attempt_count}  ${r.last_error ?? "(no error recorded)"}`);
-  }
-
   /**
    * 079 (SMD-2448): the candidate rule leaves out pairs of two tickets
    * Linear links — where the body carries 079's sentinel, not merely where its
@@ -1678,7 +1617,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     if (c.thoughts === 0) out("  no thought has extracted entities yet — run db/extract-entities.ts first; this pass pairs thoughts by the entities they share");
     if (c.failed > 0) {
       err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}):`);
-      await printFailures();
+      await printFailures(sql, JOB, err);
     }
     if (DRY_RUN) {
       const restale = await staleToRepool();
@@ -3515,7 +3454,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     await printQueue();
     if (after.failed > 0) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-      await printFailures();
+      await printFailures(sql, JOB, err);
     }
   }
   if (after.claimed > 0 && !stopping) {

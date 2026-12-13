@@ -3,8 +3,9 @@
  * the one rule for sizing a lease against it, and the signals that stop a
  * pass (`stopOnSignals`, SMD-2304).
  *
- * Shared by the three consumers of migration 015's table — reembed.ts,
- * extract-entities.ts and consolidate.ts — so the rule lives once (SMD-1023).
+ * Shared by the four consumers of migration 015's table — reembed.ts,
+ * extract-entities.ts, consolidate.ts and retag.ts — so the rule lives once
+ * (SMD-1023).
  * Before migration 031 a lease was stamped per claim and could not be moved,
  * so each worker carried arithmetic of its own to keep a batch inside it:
  * reembed.ts grew its default lease to --batch × the timeout, the other two

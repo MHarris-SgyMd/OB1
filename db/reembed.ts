@@ -493,15 +493,15 @@ import { createEmbedder, isRedirect, PROVIDER_ERROR_CHARS, ProviderError, provid
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, mayLeaveBox, ROW_UNITS, type EgressSubject } from "../server-portable/egress.ts";
 import { ALONE_OUTAGES, blanketGate, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, isOut, modelMissing, probedFault, ProviderOutage, throughOutage, Unreturned, waitAtStart, waitForDatabase, waitOutProvider, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
-import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { heartbeatKeyCarried, shellWord } from "../server-portable/brain-info.ts";
 import { actorPayload, UUID_RE } from "../server-portable/store.ts";
 import { chunkRecipe } from "../server-portable/lineage.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_TTL_S, describeHolder, heartbeatFor, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, admitted, AbortedInHand, inHandCalls, callWaitsFor, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { blankProblem, commandLine, consoleWriter, flagList, numberIn, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, setBackAborted, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
+import { commandLine, numberIn, optionReader, type Writer } from "./cli.ts";
+import { claimWorker, passRun, printFailures, setBackAborted, type ReleaseHost } from "./claim-loop.ts";
+import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
 
 /**
  * Every argument accounted for (db/cli.ts): an id after another flag, a flag
@@ -827,80 +827,32 @@ export async function run(opts: ReembedOptions): Promise<number> {
   return asPass("reembed", () => runPass(opts));
 }
 
-/** run's body, inside its pass's label. */
+/** run's body, inside its pass's label: the start every claim pass makes (claim-loop.ts's passRun), then the pass. */
 async function runPass(opts: ReembedOptions): Promise<number> {
-  const { out, err } = opts.writer ?? consoleWriter;
-  /** A refusal of the options themselves: said, reported as the start's `usage`, 2 (extract-entities.ts's). */
-  const usage = (line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: "usage" });
-    return 2;
-  };
-  // A blank value where the CLI's scanner refuses one — `--job ""` reaches no
-  // run — first, in its words and with its flag list (review pass 1: run()
-  // pooled under the key ''; db/cli.ts's blankProblem since SMD-2425).
-  const blank = blankProblem(FLAGS, { job: opts.job, retire: opts.retire, "accept-failed": opts.acceptFailed });
-  if (blank !== null) return usage(`${blank}\n${flagList(FLAGS, HINTS)}`);
-  // databaseUrl's two refusals without its exit, then the numbers and the
-  // modes' rule. A URL beside a caller's client is held to the rule too.
-  const noUrl = opts.url == null || opts.url.trim() === "";
-  const urlProblem = noUrl ? (opts.sql == null ? NO_DATABASE_URL : null) : databaseUrlProblem(opts.url as string);
-  if (urlProblem !== null) return usage(urlProblem);
-  const settled = numbers(opts);
-  if (typeof settled === "string") return usage(settled);
-  const mode = modeProblem(opts);
-  if (mode !== null) return usage(mode);
-  // The check is a follower's start, its probe included; beside --status or
-  // --dry-run the probe is skipped, and a start reported through would be none.
-  if (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true)) return usage("reembed.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run.");
-  if (opts.sql != null && opts.session != null) return usage("reembed.ts applies session settings to a client of its own: pass url without sql, or no session.");
-  if (opts.sql != null) {
-    // A reserved connection or a transaction's handle reports its pool's max
-    // but is one connection, and a transaction keeps the run's claims from the
-    // other workers — and a rollback from the database.
-    const handle = opts.sql as { release?: unknown; savepoint?: unknown };
-    if (typeof handle.release === "function" || typeof handle.savepoint === "function") {
-      return usage("reembed.ts needs a pool, not a reserved connection or a transaction's handle: either is one connection whatever max it reports, and a transaction's claims are no other worker's until it commits. Pass the client itself, or a URL.");
-    }
-    // One connection per worker and one spare: the heartbeat (db/lease.ts)
-    // beats through the pool, and a worker parked on a lock or a long statement
-    // holds its own connection, so the spare is what keeps every worker's
-    // leases alive then. Tightening this to the workers would recreate the
-    // lapse 031 removed. Bun's default pool is ten.
-    const max = Number((opts.sql as { options?: { max?: number } }).options?.max ?? 10);
-    if (max < settled.workers + 1) {
-      return usage(`reembed.ts needs a client of at least ${settled.workers + 1} connections for ${settled.workers} worker(s): one each and a spare the heartbeat beats through (db/lease.ts). Pass a client opened with a larger max option, or a URL.`);
-    }
-  }
-  // A signal aborted before the call: nothing opened, nothing written.
-  // --status and --dry-run only read, and read on; --retire and
-  // --accept-failed write, and stop as a run does.
-  if (opts.signal?.aborted && opts.status !== true && opts.dryRun !== true) {
-    err(opts.retire != null ? stoppedBefore("--retire") : opts.acceptFailed != null ? stoppedBefore("--accept-failed") : STOPPED_EARLY);
-    return 130;
-  }
-  const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, session: opts.session ?? undefined });
-  // Aborted when the run returns, taking its listener off the caller's signal.
-  const detach = new AbortController();
-  // The start's refusal, as onStart hears it: a follower of its own ends its
-  // row on it, the kind named, so preflight gives the remedy and the compose
-  // service's supervisor holds it (extract-entities.ts's, SMD-3214). Not the
-  // check, nor a pass the sleep scheduler drives, whose row is the scheduler's.
-  let refusedAt: StartRefusal | null = null;
-  const heard: ReembedOptions = { ...opts, onStart: (r) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
-  try {
-    const code = await reembedWith(sql, heard, settled, out, err, detach.signal);
-    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
+  return passRun(opts, {
+    script: "reembed.ts",
+    worker: "reembed",
+    flags: FLAGS,
+    hints: HINTS,
+    // review pass 1: run() pooled under the key ''.
+    blank: { job: opts.job, retire: opts.retire, "accept-failed": opts.acceptFailed },
+    numbers: () => numbers(opts),
+    // The modes' rule, then check's: a follower's start, its probe included;
+    // beside --status or --dry-run the probe is skipped, and a start reported
+    // through would be none.
+    refusal: (settled) => modeProblem(opts) ?? (opts.check && (!settled.follow || opts.status === true || opts.dryRun === true) ? "reembed.ts: check is a follower's start — pass follow beside it, and no --status or --dry-run." : null),
+    // --status and --dry-run only read, and read on; --retire and
+    // --accept-failed write, and stop as a run does.
+    writes: () => opts.status !== true && opts.dryRun !== true,
+    // Re-embed resolves no worker key: a client alone is enough.
+    workerKey: false,
+    stopped: () => (opts.retire != null ? stoppedBefore("--retire") : opts.acceptFailed != null ? stoppedBefore("--accept-failed") : STOPPED_EARLY),
+    refusedJob: () => {
       const { model, dim } = embeddingContract(opts.env ?? process.env);
-      const job = opts.job ?? reembedKey(model, dim);
-      await endOnRefusal({ sql, worker: "reembed", job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey("reembed", job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
-    }
-    return code;
-  } finally {
-    detach.abort();
-    // A failing close must not mask the run's own error.
-    if (opts.sql == null) await sql.close().catch(() => {});
-  }
+      return opts.job ?? reembedKey(model, dim);
+    },
+    body: (sql, heard, settled, out, err, signal) => reembedWith(sql, heard, settled, out, err, signal),
+  });
 }
 
 /** The run once its options are settled: the script's body as it was, printing through the Writer and returning where it exited. */
@@ -1470,17 +1422,11 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     return total;
   }
 
-  async function printFailures(limit = 10): Promise<void> {
-    const rows = (await sql`
-      SELECT thought_id, attempt_count, worker_id, last_error FROM thought_work_claims
-      WHERE work_type = ${JOB} AND status = 'failed' ORDER BY finished_at DESC LIMIT ${limit}`) as
-      { thought_id: string; attempt_count: number; worker_id: string | null; last_error: string | null }[];
-    for (const r of rows) {
-      err(`    ${r.thought_id}  attempt ${r.attempt_count}  ${r.last_error ?? "(no error recorded)"}`);
-    }
+  /** The failed rows (claim-loop.ts's printFailures), then what this shell can do about them. */
+  async function failuresAndHint(): Promise<void> {
     // The hint names what THIS shell can do: acceptance is refused under a
     // model change and under a key naming another model (third review pass).
-    if (rows.length) {
+    if (await printFailures(sql, JOB, err)) {
       if (refusalJob) err(`    a pass to another model: once the revert stands, --retire ${JOB} removes its record; its failed rows are not this shell's to accept`);
       else if (modelChange) err(`    a row the provider refuses permanently: --accept-failed <thought-id…> once the switch is recorded (--switch-model) — it keeps its vector, and the row says so`);
       else err(`    a row the provider refuses permanently, that no retry will change: --accept-failed <thought-id…> — it keeps its vector, and the row says so`);
@@ -1709,7 +1655,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
     if (c.failed > 0) {
       err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}):`);
-      await printFailures();
+      await failuresAndHint();
     }
     if (c.fellBack > 0) await printFallbacks(c.fellBack);
     await printDuplicateGroups();
@@ -2018,7 +1964,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     out("\n  Nothing to do.");
     if (before.failed > 0) {
       err(`  ${before.failed} failed row(s) remain from an earlier run — pass --retry-failed to try them again:`);
-      await printFailures();
+      await failuresAndHint();
       if (corpusBefore !== null) printPreflightNote(before, corpusBefore, judgedAsPreflight(recordModel));
       return 1;
     }
@@ -2773,7 +2719,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
     if (after.fellBack > 0) await printFallbacks(after.fellBack);
     if (after.failed > 0) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-      await printFailures();
+      await failuresAndHint();
     }
     const corpusAfter = await printCorpusByModel();
     if (after.unpooled > 0) {

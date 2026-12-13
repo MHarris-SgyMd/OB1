@@ -22,13 +22,24 @@
  * changes under a running worker — the stop, the hard stop, the pass's gate,
  * whether the pass retries the last outage's suspects — is given as a function,
  * and a count the engine reports is told through `count`.
+ *
+ * Before the loop, the run itself (SMD-4727): `passRun` is the start every
+ * claim pass's run() makes — consolidate.ts, extract-entities.ts, reembed.ts
+ * and retag.ts each held a copy of it, and the copies had drifted. It refuses
+ * the options in one order, opens the client, runs the engine's body and
+ * closes the client; each engine passes its own refusals, what it counts as a
+ * write and its job key. `printFailures` is the failed rows' listing all four
+ * printed.
  */
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import type { SQL } from "bun";
 import { PROVIDER_ERROR_CHARS } from "../server-portable/embed.ts";
+import { blankProblem, consoleWriter, flagList, type FlagSpec, type Writer } from "./cli.ts";
+import { databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
 import { admitted, idleWhile, reportLost, setBack, setFront, sleepUnless, startHeartbeat, type Admit, type Heartbeat, type InHandCall } from "./lease.ts";
-import { ALONE_OUTAGES, databaseUnavailable, followClassify, isOut, probedFault, TRANSIENT_PAUSES_MS, type FollowerFault, type Probe, type ProviderOutage, type Unreturned } from "./worker-bootstrap.ts";
+import { endOnRefusal, stampKey, type PassStamper, type StampingWorker } from "./pass-stamp.ts";
+import { ALONE_OUTAGES, databaseUnavailable, followClassify, isOut, probedFault, TRANSIENT_PAUSES_MS, type FollowerFault, type Probe, type ProviderOutage, type StartRefusal, type StartResult, type Unreturned } from "./worker-bootstrap.ts";
 
 /** A row of claim_thoughts: the thought, and which attempt at it this claim is. */
 export type Claimed = { thought_id: string; attempt: number };
@@ -566,4 +577,138 @@ export async function releaseFinished(o: ReleaseHost, t: { id: string; workerId:
   o.outage.settled(id);
   o.progress();
   return "next";
+}
+
+/** The options every claim pass's run() takes alike, which its start reads. */
+export interface PassRunOptions {
+  url?: string;
+  sql?: SQL;
+  env?: Record<string, string | undefined>;
+  session?: SessionSettings;
+  writer?: Writer;
+  signal?: AbortSignal;
+  onStart?: (r: StartResult) => void;
+  stamper?: PassStamper | null;
+  check?: boolean;
+  status?: boolean;
+  dryRun?: boolean;
+}
+
+/** What a claim pass gives passRun: what is its own in the start every claim pass makes. */
+export interface PassRun<O extends PassRunOptions, N extends { workers: number; follow: number }, K extends string> {
+  /** The script's name, which begins each of the start's refusals: `consolidate.ts`. */
+  script: string;
+  /** The worker its heartbeat row is stamped under. */
+  worker: StampingWorker;
+  /** The CLI's flags and their hints, for a blank value's refusal. */
+  flags: FlagSpec<K>;
+  hints: Partial<Record<K, string>>;
+  /** The options whose blank value the CLI's scanner refuses, by flag. */
+  blank: Partial<Record<K, string | readonly string[] | null | undefined>>;
+  /** The run's numbers, or the refusal of the first that breaks its flag's rule. */
+  numbers: () => N | string;
+  /**
+   * The engine's own refusals of its options, after its numbers and before the caller's client is read: the review
+   * flags, the modes, --job's shape, and check's rule.
+   */
+  refusal: (settled: N) => string | null;
+  /** Whether this run writes. A run that writes resolves the worker key and stops under an aborted signal; a read reads on. */
+  writes: (settled: N) => boolean;
+  /** Whether the engine resolves OB1_WORKER_KEY. Re-embed resolves none, so a client alone is enough for it. */
+  workerKey: boolean;
+  /** What a run that writes says when the signal was aborted before the call. */
+  stopped: () => string;
+  /** The job whose heartbeat row a follower's refused start ends, or null to end none. */
+  refusedJob: () => string | null;
+  /** The pass itself, on the run's client, with onStart heard. */
+  body: (sql: SQL, heard: O, settled: N, out: Writer["out"], err: Writer["err"], signal: AbortSignal) => Promise<number>;
+}
+
+/**
+ * A claim pass's run(): its options refused in one order, then its client opened, its body run and the client closed.
+ * The order: a blank value, the URL, the numbers, the engine's own refusals, session beside a caller's client, the
+ * caller's client itself, the worker key, and an aborted signal. A refusal is said, reported to onStart as `usage`,
+ * and returns 2 before anything is opened.
+ */
+export async function passRun<O extends PassRunOptions, N extends { workers: number; follow: number }, K extends string>(opts: O, pass: PassRun<O, N, K>): Promise<number> {
+  const { out, err } = opts.writer ?? consoleWriter;
+  const usage = (line: string): number => {
+    err(line);
+    opts.onStart?.({ ok: false, refused: "usage" });
+    return 2;
+  };
+  const { script } = pass;
+  // A blank value where the CLI's scanner refuses one first, in its words and
+  // with its flag list: `--job ""` reaches no run (SMD-2425).
+  const blank = blankProblem(pass.flags, pass.blank);
+  if (blank !== null) return usage(`${blank}\n${flagList(pass.flags, pass.hints)}`);
+  // databaseUrl's two refusals without its exit. A URL beside a caller's
+  // client is the worker key's, so it is held to the rule too.
+  const noUrl = opts.url == null || opts.url.trim() === "";
+  const urlProblem = noUrl ? (opts.sql == null ? NO_DATABASE_URL : null) : databaseUrlProblem(opts.url as string);
+  if (urlProblem !== null) return usage(urlProblem);
+  const settled = pass.numbers();
+  if (typeof settled === "string") return usage(settled);
+  const own = pass.refusal(settled);
+  if (own !== null) return usage(own);
+  const writes = pass.writes(settled);
+  if (opts.sql != null && opts.session != null) return usage(`${script} applies session settings to a client of its own: pass url without sql, or no session.`);
+  if (opts.sql != null) {
+    // A reserved connection or a transaction's handle reports its pool's max
+    // but is one connection, and a transaction keeps the run's claims from the
+    // other workers — and a rollback from the database.
+    const handle = opts.sql as { release?: unknown; savepoint?: unknown };
+    if (typeof handle.release === "function" || typeof handle.savepoint === "function") {
+      return usage(`${script} needs a pool, not a reserved connection or a transaction's handle: either is one connection whatever max it reports, and a transaction's claims are no other worker's until it commits. Pass the client itself, or a URL.`);
+    }
+    // One connection per worker and one spare: the heartbeat (db/lease.ts)
+    // beats through the pool, and a worker parked on a lock or a long statement
+    // holds its own connection, so the spare is what keeps every worker's
+    // leases alive then. Tightening this to the workers would recreate the
+    // lapse 031 removed. Bun's default pool is ten.
+    const max = Number((opts.sql as { options?: { max?: number } }).options?.max ?? 10);
+    if (max < settled.workers + 1) {
+      return usage(`${script} needs a client of at least ${settled.workers + 1} connections for ${settled.workers} worker(s): one each and a spare the heartbeat beats through (db/lease.ts). Pass a client opened with a larger max option, or a URL.`);
+    }
+    if (pass.workerKey && noUrl && (opts.env ?? process.env).OB1_WORKER_KEY && writes) {
+      return usage(`${script} resolves OB1_WORKER_KEY on a connection of its own (db/worker-bootstrap.ts): pass url beside sql, or run without the key.`);
+    }
+  }
+  // A signal aborted before the call: nothing opened, nothing written. A run
+  // that only reads has nothing to stop, and reads on.
+  if (opts.signal?.aborted && writes) {
+    err(pass.stopped());
+    return 130;
+  }
+  const sql = opts.sql ?? openSql(opts.url as string, { max: settled.workers + 1, session: opts.session ?? undefined });
+  // Aborted when the run returns, taking its listener off the caller's signal.
+  const detach = new AbortController();
+  // The start's refusal, as onStart hears it: a follower of its own ends its
+  // row on it, the kind named, so preflight gives the remedy, and the compose
+  // service's supervisor, which keeps the follower's word, says it is held for
+  // that cause (SMD-3214). Not the check, nor a pass the sleep scheduler
+  // drives, whose row is the scheduler's.
+  let refusedAt: StartRefusal | null = null;
+  const heard: O = { ...opts, onStart: (r: StartResult) => { if (!r.ok) refusedAt = r.refused; opts.onStart?.(r); } };
+  try {
+    const code = await pass.body(sql, heard, settled, out, err, detach.signal);
+    if (code === 2 && refusedAt !== null && settled.follow && opts.stamper === undefined && !opts.check && !opts.status && !opts.dryRun) {
+      const job = pass.refusedJob();
+      if (job !== null) await endOnRefusal({ sql, worker: pass.worker, job, intervalS: settled.follow, kind: refusedAt, onError: (e) => err(`  heartbeat ${stampKey(pass.worker, job)} not ended on the refusal: ${e.message.split("\n")[0]}`) });
+    }
+    return code;
+  } finally {
+    detach.abort();
+    // A failing close must not mask the run's own error.
+    if (opts.sql == null) await sql.close().catch(() => {});
+  }
+}
+
+/** A pass's failed rows under `job`, the latest first, up to `limit`, each on stderr; returns how many it listed. */
+export async function printFailures(sql: SQL, job: string, err: Writer["err"], limit = 10): Promise<number> {
+  const rows = (await sql`
+    SELECT thought_id, attempt_count, last_error FROM thought_work_claims
+     WHERE work_type = ${job} AND status = 'failed' ORDER BY finished_at DESC LIMIT ${limit}`) as { thought_id: string; attempt_count: number; last_error: string | null }[];
+  for (const r of rows) err(`    ${r.thought_id}  attempt ${r.attempt_count}  ${r.last_error ?? "(no error recorded)"}`);
+  return rows.length;
 }
