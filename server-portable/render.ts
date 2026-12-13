@@ -28,7 +28,7 @@ import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.
 import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
 // A type alone: a value from core/neighbours.ts would bring reads.ts, and through it zod, into the import graph of
 // every db/ and evals/ file that imports this one (the boyscout's first try; test-server's dependency row).
-import type { NeighboursUnread } from "./core/neighbours.ts";
+import type { ClaimedNeighboursCode, ClaimedNeighboursResult, NeighboursUnread } from "./core/neighbours.ts";
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
@@ -3612,6 +3612,32 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
   const lapsed = leftLapsed > 0 || saidClaims(ns).some((c) => c.state === "lapsed");
   return `claimed neighbour${ns.length + more === 1 ? "" : "s"}: ${ns.slice(0, NEIGHBOURS_SAID).map(one).join("; ")}${counted}: ${lapsed ? "check before starting, a lapsed claim may be work paused elsewhere" : "check before starting"}`;
 }
+
+/**
+ * claimed_neighbours (SMD-5137): one ticket's claimed neighbours in the agenda note's words, every one and every claim
+ * said (a read of one ticket needs no budget), the nearest first; none said as none. The waiting state not read is a
+ * line where a live claim is said. The value is the JSON. A ticket that is no ticket key, which the op refuses before
+ * any read, is still quoted on one line (a guard).
+ */
+export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
+  const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
+  // What the brain's links show, as synced from the board (review pass 1: the words had said it as a fact of the board).
+  if (v.neighbours.length === 0) return `The brain's links show no ticket near ${t} holding an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
+  const lines = [`${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
+    ...v.neighbours.map((n) => {
+      const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
+      return `- ${n.key}, which ${how}: ${n.claims.map(neighbourClaimWords).join("; ")}`;
+    })];
+  const claims = v.neighbours.flatMap((n) => n.claims);
+  lines.push(claims.some((c) => c.state === "lapsed") ? "Check each before starting: a lapsed claim, never released, may be work paused elsewhere." : "Check each before starting.");
+  if (v.waitingUnread && claims.some((c) => c.state === "live")) {
+    lines.push(`Their waiting states could not be read (${v.waitingUnread === "before_158" ? "this brain predates migration 158" : "the server's database role may not read work_claim_waits"}): a claim waiting on the maintainer, or parked, is said as any live claim.`);
+  }
+  return lines.join("\n");
+}, (r) => r.code === "CLAIMS_UNREADABLE"
+  ? "Refused: this server's database role cannot read claims (the claims group), so a ticket's claimed neighbours are not known here"
+  : r.code === "REFUSED_CLAIM_INPUT" ? `Refused: ${oneLine(snipText(r.message, 240))}`
+  : unknownRefusal(r), AS_JSON);
 
 /** One agenda item's line: its place, what it is (a ticket's status quoted), its score, the terms behind it, and notes. Shared with plan_context's board (SMD-2684). */
 function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; lapsedClaim: number; neighbours?: number; neighboursLapsed?: number } = { blockers: 0, claimed: 0, lapsedClaim: 0 }, now = new Date().toISOString()): string {

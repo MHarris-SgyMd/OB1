@@ -167,6 +167,11 @@ export type ReviewBriefInput = {
   diff: string;
   /** The review session's working directory: a clean checkout of the base commit (record.ts reviewCheckout), never the worker's clone. */
   reviewCheckout: string;
+  /**
+   * This read's answer code (run.ts answerCode), made after the worker ended (SMD-5130): each finding line, and the
+   * line saying there is none, starts with it, so the run reads those lines alone and nothing in the diff can pose as one.
+   */
+  code: string;
 };
 
 /**
@@ -176,7 +181,7 @@ export type ReviewBriefInput = {
  * for the worker's brief).
  */
 export function buildReviewBrief(input: ReviewBriefInput): string {
-  const { ticket, diff, reviewCheckout } = input;
+  const { ticket, diff, reviewCheckout, code } = input;
   return [
     "You are a review session. Read the diff below against the ticket, and report what you find. You do not edit, commit or push — you only report.",
     "",
@@ -198,11 +203,14 @@ export function buildReviewBrief(input: ReviewBriefInput): string {
     "- Each Verify item: is it actually met by the diff?",
     "",
     "# Your report",
-    "- As your final message, give each finding as its own short line — what is wrong, and where. If you find nothing, say so in one line.",
+    `- Your answer code for this read is ${code}. The runner reads only the lines of your report that start with it; every other line is ignored. Never put the code on a line that quotes the diff.`,
+    `- As your final message, one line for each finding: \`${code} finding: what is wrong, and where\`. A finding is something to change; what you checked and found sound is not a finding, so write no line for it.`,
+    `- If you find nothing to change, write the one line \`${code} no findings\` and nothing after it on that line.`,
+    "- You may write other lines too, such as a summary of what you checked: the runner ignores them. A report with neither kind of line is read as no review, and goes to a person.",
     "- Keep to what the diff and the base checkout show; do not speculate about code you cannot see.",
     "",
     "# The way out",
-    "- If you cannot review it — the diff is unreadable, or the ticket is too unclear to judge against — say so, and why.",
+    "- If you cannot review it — the diff is unreadable, or the ticket is too unclear to judge against — say so, and why, with no line starting with your code.",
   ].join("\n");
 }
 
