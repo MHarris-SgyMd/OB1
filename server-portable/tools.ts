@@ -42,10 +42,14 @@ export const TOOLS = [
   { name: "job_status", scope: "read" },
   { name: "scan_thoughts", scope: "read" },
   { name: "list_supersession_proposals", scope: "read" },
+  // The settled parts' listing (SMD-4446 PR 3a, migration 163): any key that reads lists them, as it lists the proposals.
+  { name: "list_settled_parts", scope: "read" },
   { name: "thought_stats", scope: "read" },
   { name: "thought_changes", scope: "read" },
   { name: "brain_info", scope: "read" },
   { name: "list_claims", scope: "read" },
+  // The agenda's claimed-neighbour note for one ticket (SMD-5137), for the agent runner and a session about to claim.
+  { name: "claimed_neighbours", scope: "read" },
   { name: "priority_history", scope: "read" },
   // The priority review's findings (SMD-3671 PR 2, migration 142): any key that reads lists them.
   { name: "list_priority_findings", scope: "read" },

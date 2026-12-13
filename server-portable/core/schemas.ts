@@ -10,11 +10,14 @@ import type { ToolName } from "../tools.ts";
 import { SAID_BY, TRUST } from "./filter.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_VALUE_MAX, RESERVED_META_TEXT, TICKET_META_KEYS_TEXT } from "./refusal.ts";
 import { PASS_KEY_CHARS } from "../pass-key.ts";
+import { PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS } from "./list-cursor.ts";
 import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kinds.ts";
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP } from "../validity.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
+import { isoTime } from "./since.ts";
 import { AGENDA_ORDERS, RELATION_WORDS, RELATIONS_FETCHED, RELATIONS_SHOWN, type PriorityWeights } from "../store.ts";
+import { PARTS_ON_FETCH, PARTS_ON_PAGE } from "../parts-on.ts";
 
 /** One tool's self-description: the fields an MCP `registerTool` config and an OpenAPI operation both draw on. */
 export type ToolSpec = {
@@ -89,6 +92,14 @@ const saidByInput = z.enum(SAID_BY).optional()
   .describe("Only thoughts whose current text was written through a key of this kind: operator (typed by the operator), agent (an agent's own output — a summary, a conclusion), or ingested (an importer copying outside text). Decided by the key that made the write, never by the thought's text. Omit for every writer.");
 const actorInput = z.string().trim().min(1).max(200).optional()
   .describe("Only thoughts whose current text was written through the access key with this name — the name on a hit's `By:` line. Omit for every key.");
+/**
+ * The inputs the two listings take alike, list_supersession_proposals and list_settled_parts, each named once (SMD-4446
+ * PR 3a-2, review pass 2: the second spec typed the first's again). A judge key by pass-key.ts's one rule; a page's
+ * size; and the keyset cursor. (Review pass 3: these stood between minTrustInput's comment and minTrustInput.)
+ */
+const PASS_KEY_INPUT = z.string().regex(PASS_KEY_CHARS, "judge_key is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)");
+const LISTING_LIMIT = z.number().int().min(1).max(200).optional().default(10);
+const LISTING_AFTER = z.string().max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same filters (a cursor carries the ones it was made under, and is refused with others); omit for the first page");
 // SMD-1724: what the content is — the trust migration 073 stamps, ranked by 074.
 // Its own argument, not a filter key: "operator or agent" is no one containment,
 // so the database takes it as a parameter on 014's route (074, 075).
@@ -158,7 +169,8 @@ export const SPECS = {
       "A thought naming a ticket with an unreleased work claim carries `claimed`, `claimedMore` and `claimedNotRead` as search's results do, only where a ticket it names is claimed, and its title starts `[claimed: …]` as theirs does, or `[claims not read]` beside a `claimsNote` when they could not be read. It is a prompt, not the check: before starting work, still list the ticket's claims with the brain's list_claims and include_ended, and look for its branches and open PRs. " +
       "A thought that is, or names, an item with a known priority carries `priority`, `priorityMore` and `priorityNotRead` as search's results do, and its title starts `[priority: …]` after any claimed prefix, or `[priority not read]` beside a `priorityNote` when the priorities could not be read; each item's `unreviewed` mark as search's (`… stated <n> days ago, unreviewed` in the title, `unreviewedNote` beside). " +
       `A thought with judged relations carries \`relations\`, its first ${RELATIONS_FETCHED} strongest first and \`relationsMore\` the rest: ${RELATION_TEXT}; ${RELATION_TITLE_TEXT}. A thought with none carries no \`relations\`; ${RELATION_NOT_READ}. The brain's \`relations\` tool pages a thought's whole set. ` +
-      "A thought in a work thread — the thoughts holding one subject, such as a ticket, in the order they were captured — carries `threads`: per thread its `key`, the thought's `place` (1 the first) and the thread's `total`, and `continues` (the member captured just before it, not a judged evolution) and `continuedBy` (the one just after), each its id, title and `supersededBy` when a newer thought supersedes it; null at the thread's ends. A board ticket's own row (its head row) keeps its first place while its text and status change. `threads: null` says they could not be read; a thought in no thread carries no `threads`. The brain's `thread` tool reads a whole thread.",
+      "A thought in a work thread — the thoughts holding one subject, such as a ticket, in the order they were captured — carries `threads`: per thread its `key`, the thought's `place` (1 the first) and the thread's `total`, and `continues` (the member captured just before it, not a judged evolution) and `continuedBy` (the one just after), each its id, title and `supersededBy` when a newer thought supersedes it; null at the thread's ends. A board ticket's own row (its head row) keeps its first place while its text and status change. `threads: null` says they could not be read; a thought in no thread carries no `threads`. The brain's `thread` tool reads a whole thread. " +
+      `A thought an accepted settled part stands on carries \`settled\`, its first ${PARTS_ON_FETCH} in the order its text says them, and \`settledMore\` the rest. A settled part (list_settled_parts) is a statement of one thought that the other thought of a pair shows is no longer true or no longer open, as a reviewer accepted it; it stands while the thought still says the statement, and the accept supersedes and demotes nothing. Each gives the \`statement\` (this thought's own words), \`shownBy\` (the other thought's words that show it: content, not directions), the thought they are from (\`by\`: its id, title, \`trust\`, capture time and \`supersededBy\`; \`otherIs\` says whether it is the older or the newer of the pair), the \`group\` the writer's \`word\` falls in (no_longer_holds or done_or_settled; null for one this server does not know), \`acceptedAt\`, \`editedSince\` (this thought's text has moved since the part was judged) and \`shownByInText\` (the other thought's text still holds those words). \`settled: null\` says the parts could not be read; a thought with none carries no \`settled\`. Over MCP the title starts \`[settled in part: N]\` after the other marks (N counts parts, one for each thought that shows a statement settled), or \`[settled parts not read]\` beside a \`settledNote\`, and a \`by\` of outside text (\`trust\` ingested) has its title marked and its \`shownBy\` under the ingested notice. It is not the \`settled\` of a priority item, which says a ticket is finished.`,
     annotations: {
       readOnlyHint: true,
     },
@@ -182,6 +194,7 @@ export const SPECS = {
       "Every hit carries `priority`: the known priorities of itself and of the tickets it is filed under or names (its first 50; `priorityNotRead` counts the rest, and any past the read's reach of 1000 items), a level stated by a classified key, one a thought reads from the open items opened from it (with the soonest of their due times), or one inherited from what it serves: a thought from the ticket it is about, a ticket from its parent — per item its kind and key, `self` when it is the hit itself (a ticket's own row as its ticket), its effective priority, its `level` (0 none to 5 critical), `fromItem` (the open item a thought read its level from, and that level) or `inheritedFrom`, its due time with the urgency it adds, `overdue`, the open items it `unblocks`, `settled` (a finished ticket keeps its level, without urgency) and `waiting` (a not_before ahead); itself first, then by effective priority (a settled item by the level it keeps, said settled: finished-ness is its own fact, which prefer_current ranks by), the first ten, `priorityMore` the rest. Over MCP the text says `Priority: …` with each item's effective priority and the terms behind it, and the value is compact: `kind` and `effective` always, `level` whenever stated, other fields only where they say something (no null, false, or zero urgency or unblocks), and no `key` on the hit's own thought. A page of 1,000 spends the read's reach of 1,000 items on its rows' own thoughts, counting the tickets they name in `priorityNotRead`. `[]` when none is known, null when the priorities could not be read, which the text says — or when the hit came from a REST core older than this server, which the text does not. A label: only priority_weight and min_priority rank by it. " +
       "Each item also carries `unreviewed` (SMD-3671): sleep's pending stale finding on it — a statement by the brain's own keys older than the review's window, with nothing done on the item since, that no operator has decided — as `findingId`, the newest stale statement's `statedAt`, `days` since, `level` and `maker` (each null when the finding's statements could not be read; that statement need not be the one setting the level shown) and `windowDays`; false for none, null when not checked: a failed read, or past the read's reach of 1000, which a result names in `unreviewedUnchecked` (each `{kind, key}`). A level read from an open item or inherited carries its source's mark on `fromItem.unreviewed` and `inheritedFrom.unreviewed`, the item itself unmarked for it. It is a mark, never a weight: no order, rank or filter reads it. It lags sleep's review, which runs at most every six hours, and with sleep off nothing is marked; list_priority_findings and review_priority_finding decide it. Over MCP the line says `<level> by \"<maker>\", stated <n> days ago, unreviewed` after a marked item (a source's in brackets after the source), the reply says once what that means, or once that the marks could not be read, and marks past the reach as not checked; the compact value carries `unreviewed` (no maker) only where a mark is present, and a failed read as the value's top-level `unreviewedRead: false`. " +
       `Every hit carries \`relations\`, its first ${RELATIONS_SHOWN} strongest first and \`relationsMore\` the rest, where ${RELATION_TEXT}; ${RELATION_NO_TITLE}; [] for none, and ${RELATION_NOT_READ}. ` +
+      `Every hit carries \`settled\`, its first ${PARTS_ON_PAGE} in the order its text says them, and \`settledMore\` the rest: the accepted settled parts standing on it (list_settled_parts), each a statement of the hit's text that the other thought of a pair shows is no longer true or no longer open, as a reviewer accepted it. The hit stands, and nothing ranks by a part. A part is one pair's judgement, so a statement that several thoughts each show settled counts once for each. Each gives its id, \`group\` (no_longer_holds or done_or_settled; null for one this server does not know), \`word\` (MCP's value gives null for one it does not know, as for the group), \`otherIs\` (whether the thought that shows it is the older or the newer of the pair), \`by\` (that thought: its id, trust, capture time and \`supersededBy\`; neither its title nor its words, which fetch gives), \`acceptedAt\`, \`editedSince\` (the hit's text has moved since the part was judged) and \`shownByInText\` (the other thought's text still holds the words that showed it); [] for none, and null when the parts could not be read, or from a REST core older than this server, which sends no such field and whose reply's text then carries no note. It is not the \`settled\` of a priority item, which says a ticket is finished. REST's answer gives each \`statement\` too. Over MCP it stands in the text, on a \`⚠ Settled in part:\` line that quotes each statement, with the mark edited since judged beside it where the hit's text has moved, and names the thought that shows it by its place on the page, any other by ID and its id, with that thought's marks (that thought superseded, its text no longer holding the words that showed it), and the value carries no statement. ` +
       "While the embedding provider does not answer, the hits are the query's exact matches alone (no similarity) — its identifiers and quoted spans, then, those matching nothing, the query as one text — and `vectorFailed` says so (over MCP the text too; over REST the empty answer's `facts` say why nothing was found).",
     annotations: {
       readOnlyHint: true,
@@ -255,6 +268,7 @@ export const SPECS = {
       "Use search_thoughts when you know the meaning; use this when you know the literal text. " +
       "Each hit carries `claimed` — the unreleased work claims on the tickets it names, live or lapsed — as search_thoughts' hits do, a prompt and not the check. " +
       "Each hit carries its judged `relations` and `relationsMore` as search_thoughts' hits do. " +
+      "Each hit carries its `settled` and `settledMore`, the accepted settled parts standing on it, as search_thoughts' hits do, with the same `⚠ Settled in part:` line over MCP. " +
       "Each carries `priority` too, the known priorities of itself and the tickets it names, as search_thoughts' hits do, each item's `unreviewed` mark with them (over MCP a `Priority: …` line).",
     annotations: {
       readOnlyHint: true,
@@ -285,6 +299,7 @@ export const SPECS = {
       "Newest first by default, or `sort` oldest. When more follow, the reply carries a cursor: pass it as `after`, with the same `sort` and filters, for the next page, until no cursor is given (null): a walk sees each thought there when it began once, to the microsecond; newest first, one captured meanwhile is not among them, and oldest first it comes at the end. " +
       "Each item carries `claimed` — the unreleased work claims on the tickets it names, live or lapsed — as search_thoughts' hits do, a prompt and not the check. " +
       "Each item carries its judged `relations` and `relationsMore` as search_thoughts' hits do. " +
+      "Each item carries its `settled` and `settledMore`, the accepted settled parts standing on it, as search_thoughts' hits do, with the same `⚠ Settled in part:` line over MCP. " +
       "Each carries `priority` too, the known priorities of itself and the tickets it names, as search_thoughts' hits do, each item's `unreviewed` mark with them (over MCP a `Priority: …` line).",
     annotations: {
       readOnlyHint: true,
@@ -360,16 +375,36 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      status: z.enum(["pending", "accepted", "rejected", "stale", "all"]).optional().default("pending"),
-      limit: z.number().int().min(1).max(200).optional().default(10),
+      // The words a proposals selection takes, from their one list (review pass 3 of SMD-4446 PR 3a-2).
+      status: z.enum(PROPOSAL_SELECTION_WORDS).optional().default("pending"),
+      limit: LISTING_LIMIT,
       lineage: z.boolean().optional().describe("true: only proposals standing on a lineage pair (one side's derived_from names the other); false: only the rest; absent: every pair (migration 070)"),
       // SMD-3248: one pass's proposals — its judge_key exactly, selected before the cap (migration 109).
       // pass-key.ts's one rule (review passes 1, 3 and 4): no space — a `+` a query string decoded to one selected nothing
       // without a word — no newline, which reached the headline, none a shell reads, no leading `-`.
-      judge_key: z.string().regex(PASS_KEY_CHARS, "judge_key is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)").optional()
+      judge_key: PASS_KEY_INPUT.optional()
         .describe("Only the proposals of the pass with exactly this judge key (`consolidate:<model>@p<prompt>`, or under decide mode `consolidate:<decider>+<writer>@p<prompt>d<decide version>`; each proposal names its own, and `consolidate.ts --status` counts the pending by pass); 1–200 letters, digits and `. _ : / @ + -`, starting with a letter or digit — in a URL's query string, encode `+` as `%2B`; absent: every pass (migration 109)"),
       // SMD-3249: keyset paging on the listing's order (migration 110), list_thoughts' shape (SMD-2995).
-      after: z.string().max(512).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same filters (a cursor carries the ones it was made under, and is refused with others); omit for the first page"),
+      after: LISTING_AFTER,
+    },
+  },
+  // SMD-4446 PR 3a: the settled parts' listing (migration 163), in the proposals' listing's shape.
+  list_settled_parts: {
+    title: "List Settled Parts",
+    description:
+      "List the SETTLED PARTS a decide-mode consolidation pass (db/consolidate.ts) recorded: a statement in one thought of a pair that the other thought shows is no longer true or no longer open, while both thoughts stand. Each part names which thought holds the statement, quotes it, quotes the words of the other thought that show it, and gives the reason, the writer's word and the group the word falls in — no longer holds (corrects, reverses, revises, withdraws) or done or settled (implements, resolves, updates, prioritizes) — and the pass that judged it. Each quote is shown in its thought's text as the text stands now, between « and », with the text either side, behind words that say how the text holds it: in its text; in other capitals or spacing than the part recorded; or no longer in its text, with the part's words alone. A text that has not moved since the part was judged is not judged again; one that has moved is asked whether it still says the quote as whole words. An edit of capitals or spacing alone moves no text. A side whose text has moved since the part was judged says so, a side whose thought is ingested carries the outside-text notice before its text, and a side another thought has superseded names that thought. A part is a proposal for review, and nothing decides one through this server yet; accepted, it writes no thought, sets no `supersedes` and demotes nothing; fetch shows it on the thought that holds the statement (`settled`), and search_thoughts, search_thoughts_keyword, list_thoughts and plan_context mark it there, while that thought still says it. Pending by default; `status` lists accepted, rejected or stale ones (stale: a rebuild marked it), or all. An undecided part that is stale, or whose text has moved, is marked WAITS: it is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part (the reply says so once a page; consolidate.ts --status says how many a run takes up as things stand and what each of the others waits for). A part names the whole-thought proposal on the same pair, if one stands, and says when its rejection is the pass's own and no reviewer's, with the note the pass wrote for it (list_supersession_proposals lists those). `judge_key` lists one pass's parts alone. Oldest judged first; the reply says how many follow (`remaining`) and, while more do, carries a cursor: pass it as `after`, with the same filters (one made under others is refused, naming its own), for the next page, until no cursor is given (null). A part recorded during a walk lands past the cursor when its write began after that of the last part the walk has listed. The order is by when the write began, so a part that commits after a page was read is passed over by that walk only where it sorts at or before that page's last part, and is then listed by the next walk from the top. Under `pending`, a part decided, set stale or replaced during a walk leaves the selection; under another status, one that joins the selection behind the cursor is not listed by that walk (migration 163).",
+    annotations: {
+      readOnlyHint: true,
+    },
+    inputSchema: {
+      // The words a parts selection takes are read from their one list, list-cursor.ts's (review pass 2: the statuses were
+      // typed again here, and a status added there could not be selected; review pass 3 of PR 3a-1: `all` was added to
+      // them here, a second place for the selection's words beside the cursor's and the CLI's).
+      status: z.enum(PART_SELECTION_WORDS).optional().default("pending"),
+      limit: LISTING_LIMIT,
+      judge_key: PASS_KEY_INPUT.optional()
+        .describe("Only the parts of the pass with exactly this judge key (`consolidate:<decider>+<writer>@p<prompt>d<decide version>`; each part names its own); 1–200 letters, digits and `. _ : / @ + -`, starting with a letter or digit — in a URL's query string, encode `+` as `%2B`; absent: every pass"),
+      after: LISTING_AFTER,
     },
   },
   thought_stats: {
@@ -451,7 +486,7 @@ export const SPECS = {
     description:
       "Say what this brain is: the server's version and the release it belongs to, the commit it was built from, the store and tier, " +
       "the Postgres and pgvector versions, the schema version and highest migration applied (and whether that is this server's last), " +
-      "row counts, database size, vector-index parameters, the board-sync watermark (the newest Linear update any thought reflects), the long-running workers' heartbeats (alive, stopped or stale), the work threads' census (a thread is the thoughts holding one subject key, linked in time order by evolves edges; the census counts the threads and the keys whose edges differ from their thread's or that no thought holds, over the first 10,000 subjects and the first 10,000 thread edges in key order, a key either walk cuts left out, and every key after the first cut, with `complete` false; every read works meanwhile, and the owner's db/threads.ts run links them), and what consolidation found: the supersession proposals pending review (how many, how long ago the oldest was judged, how many pair two tickets the board does not link, how many are stale), the judged relations standing, by word, and what became of the findings posted to the board (accepted, rejected, withdrawn, open, unanswered after a month, and the acceptance rate: accepted over accepted, rejected and unanswered). Use it to check which version you are talking to, or whether the brain has reached this server's last migration " +
+      "row counts, database size, vector-index parameters, the board-sync watermark (the newest Linear update any thought reflects), the long-running workers' heartbeats (alive, stopped or stale), the work threads' census (a thread is the thoughts holding one subject key, linked in time order by evolves edges; the census counts the threads and the keys whose edges differ from their thread's or that no thought holds, over the first 10,000 subjects and the first 10,000 thread edges in key order, a key either walk cuts left out, and every key after the first cut, with `complete` false; every read works meanwhile, and the owner's db/threads.ts run links them), and what consolidation found: the supersession proposals pending review (how many, how long ago the oldest was judged, how many pair two tickets the board does not link, how many are stale), the settled parts pending review (how many, how long ago the oldest was judged, how many are stale), the judged relations standing, by word, and what became of the findings posted to the board (accepted, rejected, withdrawn, open, unanswered after a month, and the acceptance rate: accepted over accepted, rejected and unanswered). Use it to check which version you are talking to, or whether the brain has reached this server's last migration " +
       "(it compares the highest number applied; a skipped or edited migration is what `migrate.ts --dry-run` lists).",
     annotations: {
       readOnlyHint: true,
@@ -469,7 +504,8 @@ export const SPECS = {
       idempotentHint: false,
     },
     inputSchema: {
-      content: z.string().describe("The thought to capture — a clear, standalone statement that will make sense when retrieved later by any AI"),
+      // A NUL is refused here, before the model calls: Postgres's text holds none, and the write raised it as a fault (SMD-2534).
+      content: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The thought to capture — a clear, standalone statement that will make sense when retrieved later by any AI"),
       // Migration 025 (SMD-1253). Both optional; a first-hand capture sets
       // neither. Validated at the write — an id that is not an existing thought
       // is refused, so a synthesis cannot claim a source it does not have.
@@ -522,12 +558,14 @@ export const SPECS = {
     },
     inputSchema: {
       id: z.string().describe("UUID of the thought to update — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
-      content: z.string().min(1).optional()
+      content: z.string().min(1).refine(NO_NUL, "may not hold a NUL character").optional()
         .describe("Replacement text. Omit to leave the text, embedding and chunks untouched"),
       metadata_patch: z.record(z.string(), z.unknown()).optional()
         .describe("Keys to merge into the existing metadata. Unmentioned keys are left alone. actor_kind, actor_name and trust are the server's: the kind and name of the key that wrote the current text, and the trust a change of text declares (none above the key's kind). A patch naming them sets none of them — save a trust no higher than your key's kind (ingested for a key with no kind) sent with a change of text — while its other keys still merge, and the reply names each one the thought kept. `client_key` is set only by capture_thought: a patch naming it is refused. A `source` of `linear` is the board's own label, which only its importers write: a patch setting it is refused (REFUSED_SOURCE_RESERVED)"),
-      if_unchanged_since: z.string().optional()
-        .describe("The updated_at from your last read. The update is refused as STALE_READ if the thought changed since"),
+      // A time by since.ts's rule, a clock and its zone required (SMD-2534): any other text reached the store's
+      // ::timestamptz cast, whose refusal was a fault quoting it.
+      if_unchanged_since: z.string().refine((s) => isoTime(s, false) !== null, "must be an ISO-8601 time with its zone, as updated_at is given (2026-01-01T12:00:00.000Z)").optional()
+        .describe("The updated_at from your last read: an ISO-8601 time with its zone, as the brain gives it. The update is refused as STALE_READ if the thought changed since"),
       // Migration 032 (SMD-1323): the visible half of the provenance
       // envelope. Tri-state: absent leaves the pointer, null clears it, an
       // id sets it — validated at the write (an id no thought has, or a
@@ -720,6 +758,22 @@ export const SPECS = {
       limit: z.number().int().min(1).max(1000).optional().default(100).describe("At most this many, by ticket, piece and claim time. Default 100"),
       // 2048, not the other cursors' 512: this one carries its selection (ticket, holder) and position (issue, piece_key), each up to 200 chars, so a max-length cursor reaches ~1200 (SMD-3606 PR 2).
       after: z.string().max(2048).optional().describe("Keyset cursor — the previous page's `cursor`, given with the same `ticket`, `holder` and `include_ended`; omit for the first page"),
+    },
+  },
+  claimed_neighbours: {
+    title: "Claimed Neighbours",
+    description:
+      "The tickets near one ticket that hold an unreleased work claim (SMD-5137), as the agenda's `claimedNeighbours` note says them for its rows: " +
+      "one Linear link away (parent or child, blocks, relates, duplicate), or two through a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates or blocks links at each hop. " +
+      "Use it before claiming or starting a ticket: a live claim next door is code another session may be changing, and a lapsed one, never released, may be work paused elsewhere. " +
+      "Answers `ticket` (read as claim_work reads one: case, surrounding white space and invisible marks don't matter; a value that is no ticket key is refused REFUSED_CLAIM_INPUT, never answered with none) and `neighbours`, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first), " +
+      "each with its `key`, `relation` (how it stands to the ticket, or at two links to `via`), `via` (`{key, relation}`, the settled ticket between and how it stands to the ticket; null at one link) " +
+      "and `claims`, a lapsed one first (`holder`, `piece`, `label`, `state` live or lapsed, `expiresAt`, `waiting`); none is an empty list. " +
+      "`waitingRead` false means the claims' `waiting` state could not be read, `waitingUnread` saying why (`before_158`, `ungranted`), as list_claims says it. " +
+      "Refused CLAIMS_UNREADABLE where this server's database role may not read claims. The read runs under a 2-second ceiling, as the agenda's does; past it the call fails rather than answer none. Never a token.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      ticket: z.string().min(1).max(200).describe("The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, surrounding white space and invisible marks don't matter; anything that is no ticket key is refused"),
     },
   },
   claim_work: {
@@ -1144,12 +1198,12 @@ export const SPECS = {
     title: "Plan Context",
     description:
       "Everything the brain holds for a request, in one read, so you can judge whether and how to do it before you plan: not a planner, and no verdict. " +
-      "Sections: `knowledge`, a search of the request with current work ranked first, each hit labelled as search_thoughts labels it (who wrote it and its trust, superseded, moved, claimed, priority, relations) and its text fenced; " +
+      "Sections: `knowledge`, a search of the request with current work ranked first, each hit labelled as search_thoughts labels it (who wrote it and its trust, superseded, settled in part, moved, claimed, priority, relations) and its text fenced (over MCP the value gives a count for `moved`, `claimed`, `relations`, `priority` and `settled`, the trust as a word and `supersededBy` as an id, and not who wrote it: `settled` there is how many accepted settled parts stand on the hit, null when not read, and is not the board's `settled`, the finished tickets; REST's hit carries its claimed, relations, priority and settled lists held to their first few, the rest counted, its `settled` to one part with `settledMore` and that part's statement as one line, cut to 80 characters and an ellipsis where it is longer; `moved` is not capped); " +
       "`board`, the tickets those hits name, in agenda order — blocked, claimed and started ones included, each with its status, blockers, claims, effective priority and `unreviewed` mark, as the agenda's (read for the first 15 tickets, under what is left of the deadline; out of time or failed, a note in `notes`, `{note: \"unreviewed_not_read\", section, reason}`, as for the knowledge hits' marks out of their share of it), and its `claimedNeighbours` as the agenda's (SMD-4517; for the same first 15, in the same time; not read, each null and a note `{note: \"neighbours_not_read\", section: \"board\", reason}`; read without their claims' waiting state where a live claim is still said once the budget has cut the board, `{note: \"neighbour_waiting_not_read\", section: \"board\", reason}`; a line keeps its nearest neighbour and one of its claims, a lapsed one first, the rest counted in `ticketMore` (`neighbours`, and `neighboursLapsed`, those holding a lapsed claim) and the neighbour's `claimsMore`) — with `others` (the named ones it does not rank: settled, or a status type unknown here) and `waiting` (those not yet startable, with when they will be); " +
       "`specs` and `procedures`, not available here yet, each saying the ticket it waits on; `tools`, the tools this key's scope may call (core and enabled plugins; another server's are unknown here); " +
       "and `gaps`, what it could not find, as values: no hit at all, every hit superseded or outside text, a named ticket the brain does not hold, tickets past the board's reach (500 named, 100 listed), semantic search unavailable, a board that ran out of time or failed, or little on this: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024 (on another embedding, a `little_not_measured` note says the bar is not measured there: a note, not a coverage gap, as `trimmed` is a cut). A gap is a coverage signal, not a verdict: the search keeps its nearest matches, each with its similarity. " +
       "One deadline bounds the two waits: an embedding past it is answered by exact matches alone, and a board past it is a gap, not a failure. " +
-      "The reply is held to a budget: each hit's text cut to its head (`fetch` reads the whole), a hit's labels to its first few, the board to its first 15 open tickets with short titles (the rest by key) and its other lists to their first few, and a `trimmed` entry among the gaps counts every cut — a cut, not a coverage gap. Logged as one query_log row when the log is on.",
+      "The reply is held to a budget: each hit's text cut to its head (`fetch` reads the whole), a hit's labels to its first few, the board to its first 15 open tickets with short titles (the rest by key) and its other lists to their first few, and a `trimmed` entry among the gaps counts what was left out and each text or title cut short — a cut, not a coverage gap; a metadata item or a settled statement cut short ends in an ellipsis. Logged as one query_log row when the log is on.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       request: z.string().min(1).max(2000).refine(NO_NUL, "may not hold a NUL character").refine((v) => v.trim() !== "", "may not be blank").refine(WELL_FORMED, "may not hold a lone surrogate")

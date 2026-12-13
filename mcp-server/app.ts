@@ -339,6 +339,8 @@ const WORDS: Record<ToolName, Words> = {
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
   relations: { render: (o) => say.renderRelations(o), fault: readFault() },
   list_supersession_proposals: { render: (o) => say.renderSupersessionProposals(o), fault: readFault(() => say.proposalsHint) },
+  // The settled parts' listing (SMD-4446 PR 3a).
+  list_settled_parts: { render: (o) => say.renderSettledParts(o), fault: readFault(() => say.partsHint) },
   thought_stats: { render: (o) => say.renderThoughtStats(o), fault: readFault() },
   thought_changes: { render: (o) => say.renderThoughtChanges(o), fault: readFault(() => say.changesHint) },
   list_thought_ids: { render: (o) => say.renderThoughtIds(o), fault: readFault() },
@@ -364,6 +366,8 @@ const WORDS: Record<ToolName, Words> = {
   renew_claim: { render: (o) => say.renderRenewClaim(o), fault: writeFault("renew_claim failed: ") },
   release_claim: { render: (o) => say.renderReleaseClaim(o), fault: writeFault("release_claim failed: ") },
   list_claims: { render: (o) => say.renderListClaims(o), fault: readFault() },
+  // One ticket's claimed neighbours (SMD-5137).
+  claimed_neighbours: { render: (o) => say.renderClaimedNeighbours(o), fault: readFault() },
   // Whose move a claim is (SMD-4596, migration 158).
   set_claim_waiting: { render: (o) => say.renderSetClaimWaiting(o), fault: writeFault("set_claim_waiting failed: ", say.setClaimWaitingHint) },
   // The review list (SMD-4596 PR 3, migration 159).

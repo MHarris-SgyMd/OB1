@@ -33,7 +33,7 @@ import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
 import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding } from "./consolidate-decide.ts";
-import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
+import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
 import { LATEST_MIGRATION } from "./version.ts";
 import { drainBoundFrom } from "./shutdown.ts";
@@ -538,7 +538,7 @@ const DIRECT_CHECKS = [
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
   "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
-  "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
+  "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
 /**
  * 020 gave match_thoughts and search_thoughts_hybrid the forms the servers
@@ -760,6 +760,8 @@ const APPLY_067_PARTS = "Apply db/migrations/067_pass_settles_stale.sql, then db
  */
 const APPLY_149 = "Apply db/migrations/149_thought_validity.sql.";
 const APPLY_149_PARTS = "Apply db/migrations/149_thought_validity.sql, then db/migrations/154_stale_parts.sql — 154 last defines thought_validity (149's, with an arm for a settled part's lineage row), so 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided.";
+/** The parts' table, where no ledger says whether its file is recorded: the migrator applies it and the files after it that the ledger does not record. */
+const APPLY_151 = "Apply db/migrations/151_settled_parts.sql and the migrations after it: cd db && bun migrate.ts --url <the owner's connection string> applies each the ledger does not record.";
 /**
  * 046's rule — the kind from the key, never the payload — stands when the audit
  * trigger's body carries its sentinel (046) or calls ob1_append_thought_event
@@ -2983,8 +2985,9 @@ if (configFailed) {
                    -- read takes a part by that row, so a part without one stands unseen. And the parts that wait
                    -- (partsStanding, the pass's own read): the stale ones, the pending ones at a text that has moved
                    -- with no rebuild since, which no lineage row marks, and how many of them a decide-mode run does
-                   -- not take up as things are. Not bounded as this census is: it reads every part's row once, no
-                   -- index serving the status (SMD-4560), and bounds the pending parts it tests for a moved text and
+                   -- not take up as things are. Not bounded as this census is: it can read every part's row once
+                   -- (SMD-4560; 163's listing index leads with the status since, and this read's OR of the stale status
+                   -- and a sub-select does not go through it: waitingPartsSql, measured), and bounds the pending parts it tests for a moved text and
                    -- the waiting parts it places; its cut column says whether either bound was reached. Where the store
                    -- stands and this role may read it.
                    ${readsParts
@@ -3513,7 +3516,7 @@ if (configFailed) {
             const only143 = tc.missing.every((f) => f.startsWith("list_work_claims"));
             // 152 (SMD-4540) in the by-hand remedy unless the ledger reads it not applied yet: the migrator applies it then.
             const with152 = !(ledgerRead && !ledger.has("152"));
-            add("ticket claims", "fail", `${tc.missing.join(", ")} missing under ${only143 ? "143's" : "115's"} signature; claim_work, renew_claim, release_claim and list_claims call them`,
+            add("ticket claims", "fail", `${tc.missing.join(", ")} missing under ${only143 ? "143's" : "115's"} signature; claim_work, renew_claim, release_claim, list_claims and claimed_neighbours call them`,
                 only143 ? ledgerRemedy("143", "Apply db/migrations/143_work_claims_cursor.sql.")
                   // 115 by hand puts its claim_work, renew_work_claim and ob1_work_claim_json back over their last definers'
                   // (140's cap, 152's renewal count, SMD-4540) and 143's list beside its own: the files after it name them.
@@ -3526,7 +3529,8 @@ if (configFailed) {
               : tc.ungranted.includes("UPDATE") ? "claim_work, renew_claim and release_claim" : "claim_work";
             // SELECT is every read's too since SMD-3599: the claimed label says its claims could not be read (review pass 2).
             // The agenda (SMD-3669) answers unfiltered by claims without SELECT, and refuses holder mine.
-            const also = tc.ungranted.includes("SELECT") ? ", and every read's claimed label says its claims could not be read (SMD-3599); agenda answers unfiltered by claims and refuses holder mine (SMD-3669)" : ", and nothing else does";
+            // claimed_neighbours (SMD-5137) answers its own refusal, CLAIMS_UNREADABLE, not a fault naming the table (review pass 3).
+            const also = tc.ungranted.includes("SELECT") ? ", and every read's claimed label says its claims could not be read (SMD-3599); agenda answers unfiltered by claims and refuses holder mine (SMD-3669); claimed_neighbours is refused CLAIMS_UNREADABLE (SMD-5137)" : ", and nothing else does";
             // 158's table too, where it is there and ungranted: the one grant gives both.
             const waitsToo = tc.waits_ungranted?.length ? `; nor ${tc.waits_ungranted.join(", ")} on work_claim_waits (migration 158), which the same grant gives` : "";
             add("ticket claims", "warn", `the server's role holds no ${tc.ungranted.join(", ")} on work_claims: ${failing} ${failing === "claim_work" ? "fails" : "fail"} naming the table${also}${waitsToo}`,
@@ -5619,6 +5623,34 @@ if (configFailed) {
               : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject`
               : words);
           }
+        }
+
+        // The settled parts' queue (SMD-4446 PR 3a-3, migration 151): what a decide-mode pass recorded and no
+        // reviewer has decided. A queue, not a fault: a pending or a stale part never warns. Which parts wait for
+        // the pass, and for what, is the lineage row's.
+        //
+        // The row is decided in one function, settledPartsCheck (brain-info.ts), whose docblock is the account of
+        // every state: what it is given here is this run's own question to the catalog, whether the table stands in
+        // public, put after the ledger was read; whether that ledger records 151, or why it was not read; the
+        // record's read of the queue; and the by-the-ledger remedy.
+        //
+        // How it came to ask so. Review pass 3: a table not there while the ledger records 151 read "migration 151
+        // not applied", a skip with no remedy. Review pass 4: the table's absence was taken from the record's
+        // catalog read, made before the ledger's, so a preflight that overlapped the migrator's commit of 151 failed
+        // a brain mid-migration, and a namesake outside public sent a brain with no table of its own to the search
+        // path's warning. Review pass 5: a question that failed, and one that found a table the record had not,
+        // each fell to "not applied", and three of the arms were held by no row; the arms left this block for the
+        // function.
+        {
+          const stands = await sql.unsafe(`SELECT to_regclass('public.settled_parts') IS NOT NULL AS has_t`)
+            .then((r): boolean | { error: string } => (r as { has_t: boolean }[])[0]?.has_t === true, (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+          const r = settledPartsCheck({
+            stands,
+            recorded: ledger.has("151") ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false,
+            queue: facts.settledParts, unread: facts.unread.settledParts,
+            remedy: ledgerRemedy("151", APPLY_151),
+          });
+          add("settled parts", r.status, r.detail, r.fix);
         }
 
         /**

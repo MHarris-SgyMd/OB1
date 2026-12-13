@@ -145,6 +145,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   list_thought_ids: { method: "GET", path: "/v1/thought-ids", ok: 200, call: CALLS.list_thought_ids },
   list_logged_searches: { method: "GET", path: "/v1/logged-searches", ok: 200, call: CALLS.list_logged_searches },
   list_supersession_proposals: { method: "GET", path: "/v1/proposals", ok: 200, call: CALLS.list_supersession_proposals },
+  // The settled parts' listing (SMD-4446 PR 3a, migration 163): its filters and its cursor in the query.
+  list_settled_parts: { method: "GET", path: "/v1/settled-parts", ok: 200, call: CALLS.list_settled_parts },
   thought_stats: { method: "GET", path: "/v1/stats", ok: 200, call: CALLS.thought_stats },
   thought_changes: { method: "GET", path: "/v1/changes", ok: 200, call: CALLS.thought_changes },
   worker_status: { method: "GET", path: "/v1/workers", ok: 200, call: CALLS.worker_status },
@@ -164,6 +166,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   run_worker: { method: "POST", path: "/v1/workers/run", ok: 200, call: CALLS.run_worker },
   // Work claims (SMD-3598, migration 115): the token rides a JSON body, never a URL a log or a proxy may keep.
   list_claims: { method: "GET", path: "/v1/claims", ok: 200, call: CALLS.list_claims },
+  // SMD-5137: one ticket's claimed neighbours, read as the agenda's note is.
+  claimed_neighbours: { method: "GET", path: "/v1/claims/neighbours", ok: 200, call: CALLS.claimed_neighbours },
   claim_work: { method: "POST", path: "/v1/claims", ok: 200, call: CALLS.claim_work },
   renew_claim: { method: "POST", path: "/v1/claims/{id}/renew", ok: 200, call: CALLS.renew_claim },
   release_claim: { method: "POST", path: "/v1/claims/{id}/release", ok: 200, call: CALLS.release_claim },

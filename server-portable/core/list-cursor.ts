@@ -6,7 +6,8 @@
 // structuredContent stopped at page one).
 
 import { PASS_KEY_CHARS } from "../pass-key.ts";
-import { RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
+import { PART_STATUSES } from "../part-listing.ts";
+import { PROPOSAL_STATUS_WORDS, RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
 import { isFindingKind, isFindingStatus, type FindingKind, type FindingStatus } from "../priority-kinds.ts";
 
 /**
@@ -120,10 +121,14 @@ function pgStamp(at: unknown): at is string {
  * What a list_supersession_proposals page selected (SMD-3249): its status word (`all` for every state), its lineage
  * filter (null: every pair) and its judge key (null: every pass) — the tool's inputs and the CLI's --list/--key alike.
  */
-export type ProposalSelection = { status: (typeof PROPOSAL_STATUSES)[number]; lineage: boolean | null; judgeKey: string | null; list?: undefined };
+export type ProposalSelection = { status: (typeof PROPOSAL_SELECTION_WORDS)[number]; lineage: boolean | null; judgeKey: string | null; list?: undefined };
 
-const PROPOSAL_STATUSES = ["pending", "accepted", "rejected", "stale", "all"] as const;
-const isProposalStatus = (v: unknown): v is ProposalSelection["status"] => (PROPOSAL_STATUSES as readonly unknown[]).includes(v);
+/**
+ * The words a proposals selection takes: a proposal's four statuses (store.ts's list) and `all`. The tool's input
+ * reads them from here (SMD-4446 PR 3a-2, review pass 3: typed here and there, beside the row's own type).
+ */
+export const PROPOSAL_SELECTION_WORDS = [...PROPOSAL_STATUS_WORDS, "all"] as const;
+const isProposalStatus = (v: unknown): v is ProposalSelection["status"] => (PROPOSAL_SELECTION_WORDS as readonly unknown[]).includes(v);
 
 /**
  * list_supersession_proposals' cursor (SMD-3249): the selection the page was
@@ -162,6 +167,50 @@ export function parseProposalCursor(raw: string): { selection: ProposalSelection
 
 /** Whether two selections are the same listing — a cursor's and the call's it is passed with. */
 export const sameSelection = (a: ProposalSelection, b: ProposalSelection): boolean => a.status === b.status && a.lineage === b.lineage && a.judgeKey === b.judgeKey;
+
+/**
+ * What a list_settled_parts page selected (SMD-4446 PR 3a): its status word (`all` for every state) and its judge key
+ * (null: every pass), the CLI's --parts and --key alike. Tagged `list: "parts"`, as a findings selection is tagged, so
+ * a refusal's `made` says which listing's it is.
+ */
+export type PartSelection = { list: "parts"; status: PartSelectionWord; judgeKey: string | null };
+/**
+ * The words a parts selection takes: a part's four statuses (part-listing.ts's PART_STATUSES, 151's CHECK) and `all`.
+ * One list, for the cursor's reader here and for the CLI's --parts, its refusal and its help (review pass 3: a part's
+ * statuses stood in three lists that nothing held to each other, this cursor reading the proposals').
+ */
+export const PART_SELECTION_WORDS = [...PART_STATUSES, "all"] as const;
+export type PartSelectionWord = (typeof PART_SELECTION_WORDS)[number];
+export const isPartSelectionWord = (v: unknown): v is PartSelectionWord => (PART_SELECTION_WORDS as readonly unknown[]).includes(v);
+/** Whether two selections are the same listing — a cursor's and the call's it is passed with (sameSelection's rule, for parts). */
+export const samePartSelection = (a: PartSelection, b: PartSelection): boolean => a.status === b.status && a.judgeKey === b.judgeKey;
+
+/**
+ * list_settled_parts' cursor (SMD-4446 PR 3a): the selection the page was listed under, then the last listed row's
+ * place on the listing's order, its judged_at as Postgres's text (to the microsecond) and its id, as base64url of
+ * `["parts", status, judgeKey, judgedAt, id]`. A part's row is one judgement, and no update moves its judged_at or
+ * its id (151's settled_parts_keep_judgement), so the two values are the row's place for as long as it stands. The
+ * selection, so a cursor passed with other filters is refused rather than starting that listing at a place in another
+ * (the proposals' rule). The tag keeps it apart from the other listings' cursors, so one listing's is refused by
+ * another.
+ */
+export function partsCursor(sel: PartSelection, judgedAt: string, id: string): string {
+  return Buffer.from(JSON.stringify(["parts", sel.status, sel.judgeKey, judgedAt, id])).toString("base64url");
+}
+
+/** A list_settled_parts cursor read back, or null for anything that is not one. */
+export function parsePartsCursor(raw: string): { selection: PartSelection; judgedAt: string; id: string } | null {
+  const v = decodeCursor(raw, 5);
+  if (!v) return null;
+  const [tag, status, judgeKey, judgedAt, id] = v;
+  if (tag !== "parts") return null;
+  if (!isPartSelectionWord(status)) return null;
+  // pass-key.ts's one rule, the tool's and --key's input rule, so a cursor carries no key either door refuses.
+  if (judgeKey !== null && (typeof judgeKey !== "string" || !PASS_KEY_CHARS.test(judgeKey))) return null;
+  if (typeof id !== "string" || !UUID_RE.test(id)) return null;
+  const selection: PartSelection = { list: "parts", status, judgeKey };
+  return pgStamp(judgedAt) ? { selection, judgedAt, id: id.toLowerCase() } : null;
+}
 
 /**
  * What a list_work_claims page selected (SMD-3606 PR 2): the ticket filter (null: every ticket), the holder filter
