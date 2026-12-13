@@ -1493,7 +1493,7 @@ brains, and a key equal to it names that thought.
 ## Work claims (SMD-3598)
 
 Every brain records who holds a ticket, or one piece of it, so two agents never
-build the same change (migration 115, SMD-3597). Five tools reach it, each over REST
+build the same change (migration 115, SMD-3597). Six tools reach it, each over REST
 and MCP alike:
 
 - **`claim_work`** (`POST /v1/claims`, write scope): a ticket (`SMD-3379`) and,
@@ -1519,6 +1519,20 @@ and MCP alike:
   session hook's timer where the claims hook is pasted; the agent runner when it
   publishes), and a live claim is held whatever it reads. Each claim also carries
   `waiting`, whose move it is (migration 158, SMD-4596; below).
+- **`claimed_neighbours`** (`GET /v1/claims/neighbours?ticket=…`, read scope;
+  SMD-5137): the tickets near one ticket that hold an unreleased claim, live or
+  lapsed, as the agenda's `claimedNeighbours` note says them for its rows (SMD-4517):
+  one Linear link away (parent or child, blocks, relates, duplicate), or two through
+  a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
+  or blocks links at each of the two hops. It answers `neighbours`, the nearest
+  first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
+  and `waitingRead` and `waitingUnread` as `list_claims` says them. The ticket is
+  read as `claim_work` reads one (migration 115's rule); a value that is no ticket
+  key is refused `REFUSED_CLAIM_INPUT` (400), never answered with none. None is an
+  empty list: what the brain's synced links show. The read runs under the agenda's
+  2-second ceiling, and past it the call fails. A role without the claims group is
+  refused `CLAIMS_UNREADABLE` (503). The agent runner reads it before it picks a
+  ticket (SMD-5137 PR 2); a session can before it claims one. Never a token.
 - **`set_claim_waiting`** (`POST /v1/claims/{id}/waiting`, write scope; SMD-4596,
   migration 158): a stamp saying whose move a claim is. `state` is `work` (in work)
   or `maintainer` (waiting on the maintainer), the holder's, with the claim's
