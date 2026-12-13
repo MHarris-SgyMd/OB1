@@ -10,6 +10,8 @@
  * meet, and the normalisers below keep each row shape in one place.
  */
 
+import type { PartPage, PartsQuery } from "./part-listing.ts";
+import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
 import type { EgressRecord } from "./egress.ts";
 import type { DatabaseFacts, ReadOptions, ReadProgress, readHeartbeats } from "./brain-info.ts";
@@ -751,6 +753,18 @@ export type CaptureResult = {
 };
 
 /**
+ * A proposal's statuses (029's CHECK; `stale` since 063) and its verdicts, one list each. The row's type below, the
+ * words a proposals selection takes (core/list-cursor.ts, and the tool's input from there), the words the CLI's
+ * --list takes (db/consolidate.ts) and the checks the settled parts' reply makes of a whole-thought proposal's status
+ * and verdict (render.ts's safeParts) are made from these (SMD-4446 PR 3a-2, review pass 3: the words stood typed in
+ * four places, and a status added to one would have printed in a reply's text and come out null in its value).
+ * The proposals' own listing gives a row's status and verdict in its value as they come, as it did before this
+ * list was one (review pass 4: this said every reply's checks are made from these).
+ */
+export const PROPOSAL_STATUS_WORDS = ["pending", "accepted", "rejected", "stale"] as const;
+export const PROPOSAL_VERDICT_WORDS = ["newer_supersedes_older", "older_supersedes_newer", "conflict_undirected"] as const;
+
+/**
  * One row of migration 029's review queue, with both thoughts (SMD-1294): a
  * pair the consolidation pass judged one to outdate or duplicate the other, the judge's verdict on which
  * is current, and where the review stands. `list_supersession_proposals`'s
@@ -759,8 +773,8 @@ export type CaptureResult = {
 export type SupersessionProposal = {
   id: string;
   /** `stale` since migration 063: rebuild_derived found a text moved under a pending verdict; the next consolidation pass replaces the row when it proposes the pair again, and settles one it does not (SMD-1732). */
-  status: "pending" | "accepted" | "rejected" | "stale";
-  verdict: "newer_supersedes_older" | "older_supersedes_newer" | "conflict_undirected";
+  status: (typeof PROPOSAL_STATUS_WORDS)[number];
+  verdict: (typeof PROPOSAL_VERDICT_WORDS)[number];
   confidence: number;
   reason: string | null;
   similarity: number | null;
@@ -1148,6 +1162,41 @@ export function ticketList(tickets: string[]): string[] {
   return [...new Set(tickets.filter((t) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(t)))];
 }
 
+/** The stated-status label's name where the said-once rule keeps its reasons (labelUnreadOnce): one, for the failure and for the read that succeeds (SMD-4446 PR 3c-2's review pass 4: each call typed it). */
+const STATED_STATUS_LABEL = "stated-status";
+/**
+ * The stated-status label's read failed (SMD-2540): said once per reason
+ * until a read succeeds, so a lock or a timeout under load is one line, not
+ * one per search. A brain before 095 (42883) is
+ * expected and brain_info's version check names it behind, so it is not
+ * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
+ * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
+ */
+export function labelReadFailed(code: string, cause: string): void {
+  if (code === "42883" || !labelUnreadOnce(STATED_STATUS_LABEL, code)) return;
+  console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
+}
+export const labelReadOk = (): void => labelReadAgain(STATED_STATUS_LABEL);
+/** How many reasons a label keeps: a read whose message differs at every call writes that many lines and no more until one succeeds. */
+export const LABEL_REASONS = 20;
+const labelsUnread = new Map<string, Set<string>>();
+/**
+ * Said once: whether `reason` is new for `label` since that label's read last succeeded (labelReadAgain). The one
+ * rule for a best-effort label that says a failed read once and not at every page: the stated-status label's, above,
+ * and the settled label's (core/settled.ts; SMD-4446 PR 3c-2's review pass 3: it kept a copy of this beside it, keyed
+ * another way). What a reason is, is the label's: a code; or a code and the head of a message, and for a read the
+ * catalog rules out the catalog's word, `no_function` or `ungranted` (the settled label's). A label holds at most
+ * LABEL_REASONS of them.
+ */
+export function labelUnreadOnce(label: string, reason: string): boolean {
+  const said = labelsUnread.get(label) ?? new Set<string>();
+  labelsUnread.set(label, said);
+  if (said.has(reason) || said.size >= LABEL_REASONS) return false;
+  said.add(reason);
+  return true;
+}
+export const labelReadAgain = (label: string): void => { labelsUnread.get(label)?.clear(); };
+
 /**
  * ticket_status_inputs's rows → TicketStatusInputs. A history row's elements are the ticket's statuses
  * in the log's order, kept in it; `at` is ms since the epoch. Never throws:
@@ -1157,22 +1206,6 @@ export function ticketList(tickets: string[]): string[] {
  * never a search (SMD-2540 PR 2a's third review pass; the label is an
  * enhancement, as supersededAmong's).
  */
-/**
- * The stated-status label's read failed (SMD-2540): said once per reason
- * until a read succeeds, so a lock or a timeout under load is one line, not
- * one per search. A brain before 095 (42883) is
- * expected and brain_info's version check names it behind, so it is not
- * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
- * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
- */
-const labelUnread = new Set<string>();
-export function labelReadFailed(code: string, cause: string): void {
-  if (code === "42883" || labelUnread.has(code)) return;
-  labelUnread.add(code);
-  console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
-}
-export const labelReadOk = (): void => labelUnread.clear();
-
 export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   const out: TicketStatusInputs = { lifecycle: new Set(), heads: new Map(), history: new Map() };
   const text = (v: unknown) => (typeof v === "string" ? v : null);
@@ -3794,7 +3827,29 @@ export interface ThoughtStore {
    * the tool names the migration.
    */
   /** `lineage` true selects the proposals standing on a lineage pair, false the rest, absent every pair (migration 070, SMD-2313). */
-  listSupersessionProposals(opts: { status?: "pending" | "accepted" | "rejected" | "stale" | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage>;
+  listSupersessionProposals(opts: { status?: SupersessionProposal["status"] | null; limit?: number; lineage?: boolean; judgeKey?: string; after?: ProposalPosition }): Promise<ProposalPage>;
+
+  /**
+   * The settled parts in one status (null: every status), oldest judged first, each with its two quotes as its
+   * thoughts hold them now: migration 163's listing, through the one read db/consolidate.ts --parts makes too
+   * (part-listing.ts; SMD-4446 PR 3a). `after` starts past that place. Throws on a schema before 163, and
+   * ListCursorRefused for a cursor whose time Postgres cannot read; the tool names the migration.
+   */
+  listSettledParts(opts: PartsQuery): Promise<PartPage>;
+
+  /**
+   * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
+   * of each in the order its text says them and how many stand in all: migration 164's read (parts-on.ts; SMD-4446
+   * PR 3c), whose header and COMMENT say when a part stands. The reads use it to SHOW a thought's parts: it labels,
+   * and ranks nothing. `words`: with the other thought's words and head, as fetch shows a part, or without them,
+   * left in the database, as a page marks one. Its `parts` are empty when nothing is given or none holds a part. On
+   * a schema before 164, or for a role that may not read the parts, it answers `unread` with the reason and no parts
+   * (SqlStore: the catalog asked and no statement sent to fail, PR 3c-1's review pass 4; a value and not an error
+   * since its review pass 5, PartsRead). It throws for any other fault, and for one of those two while a SqlStore
+   * still remembers that it could read: a minute at most (its review pass 7; store-sql.ts's settledUnreadNow says
+   * when). The label's reader (core/settled.ts) takes each as not read, and the read it labels goes on.
+   */
+  settledPartsAmong(ids: string[], per: number, words: boolean): Promise<PartsRead>;
 
   /**
    * Migration 052's change feed (SMD-1296): one page of thought_audit, oldest
@@ -3936,7 +3991,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 

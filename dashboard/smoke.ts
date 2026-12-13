@@ -832,6 +832,8 @@ async function writesArm() {
   assert(empty.status === 400 && /data-testid="edit-error"[^>]*>[^<]*cannot be left empty/.test(empty.html), `an empty text is refused in words (${empty.status})`);
   const altered = await post(`/thoughts/${id}/edit?/save`, { content: "never saved", if_unchanged_since: "notatime" }, true);
   assert(altered.status === 400 && /data-testid="edit-error"[^>]*>[^<]*lost the time its thought was read/.test(altered.html), `…and so is a form whose time was altered to none, before the core sees it (${altered.status})`);
+  const zoneless = await post(`/thoughts/${id}/edit?/save`, { content: "never saved", if_unchanged_since: since.replace(/(?:Z|[+-]\d{2}(?::?\d{2})?)$/i, "") }, true);
+  assert(zoneless.status === 400 && /data-testid="edit-error"[^>]*>[^<]*lost the time its thought was read/.test(zoneless.html), `…and a time with its zone cut off, which the core refuses too (SMD-2534), in the page's words (${zoneless.status})`);
 
   // Past the 64 kB the GUI took before (review pass 1): 160 kB of text, two bytes a character, posted as the form posts it.
   const wide = "é".repeat(80_000);

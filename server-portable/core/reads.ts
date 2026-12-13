@@ -20,10 +20,12 @@ import { embeddingProviderError, providerLogWords } from "./provider-refusal.ts"
 import { FilterError, parseFilter, trustAtOrAbove, withActorFilter, type Trust } from "./filter.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import { unattributedAs } from "./caller.ts";
-import { listCursor, parseListCursor, parseProposalCursor, proposalCursor, sameSelection, type ProposalSelection } from "./list-cursor.ts";
+import { listCursor, parseListCursor, parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type ProposalSelection } from "./list-cursor.ts";
+import type { SettledPart } from "../part-listing.ts";
 import { parseSince } from "./since.ts";
 import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
+import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { itemKey, marksOn, type Markable, type MarkItem } from "./marks.ts";
@@ -296,9 +298,10 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
 /**
  * fetch's thought: ChatGPT's compat shape, its claims where a ticket it names is claimed, and `threads` where it stands
  * in a work thread (SMD-3306 PR 7a-2a) — the thought it continues and the one continuing it in each, null when they
- * could not be read.
+ * could not be read — and `settled` where an accepted settled part stands on it (SMD-4446 PR 3c): each statement of
+ * its text a later record settled, the words that show it and the thought they are from, null when not read.
  */
-export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult>;
+export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
 
 export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input<"fetch">): Promise<Outcome<FetchedThought>> {
   const store = await ctx.store();
@@ -306,7 +309,7 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
   if (!thought) return refuse({ code: "NOT_FOUND", retryable: false, id });
   // Click-through relevance (034): the caller opened this id after a
   // search. Only on a hit — a fetch of a missing id labels nothing.
-  const [, claimed, threads, related, priority] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought])]);
+  const [, claimed, threads, related, priority, settled] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought)]);
   return ok({
     id: thought.id,
     title: thoughtTitle(thought.content, thought.created_at),
@@ -321,6 +324,8 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
     // SMD-2726: its judged relations, only where it has some, as `claimed` rides.
     ...relationsResult(related, thought.id),
     ...priorityResult(priority, thought.id),
+    // SMD-4446 PR 3c: the accepted parts standing on it, only where it holds one, as `relations` rides.
+    ...settledResult(settled, thought.id),
     // Only where it stands in a thread, or the read failed: a thought in none adds nothing to ChatGPT's shape.
     ...(threads === null || threads.length > 0 ? { threads } : {}),
   });
@@ -340,8 +345,10 @@ export type QueryFacts = Pick<ThoughtHybridMatch, "needles" | "needleCounts" | "
  * `moved` null when they were not checked (superseded, a ticket row or a note
  * under one, no written time, a brain before 095), empty when checked and none
  * moved or it names none; `movedNotRead` the keys past the first 50, not checked.
+ * And `settled`, the accepted settled parts standing on it as a page marks them
+ * (SMD-4446 PR 3c-2), null when not read.
  */
-export type SearchHit = Pick<ThoughtHybridMatch, "id" | "content" | "metadata" | "created_at" | "similarity" | "matchedNeedles" | "score" | "fused" | "demoted"> & { supersededBy: string | null; moved: Moved[] | null; movedNotRead: number } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel>;
+export type SearchHit = Pick<ThoughtHybridMatch, "id" | "content" | "metadata" | "created_at" | "similarity" | "matchedNeedles" | "score" | "fused" | "demoted"> & { supersededBy: string | null; moved: Moved[] | null; movedNotRead: number } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 export type SearchThoughtsResult = {
   query: string;
   preferCurrent: boolean;
@@ -896,7 +903,7 @@ export function rankByPriority<T extends { id: string }>(rows: readonly T[], pri
 
 /**
  * A page of hybrid rows as search_thoughts' hits: which a newer thought superseded, the tickets they name that moved,
- * their claims, judged relations and priorities, each read once for the page. `labels` is a priority read already
+ * their claims, judged relations, priorities and settled parts, each read once for the page. `labels` is a priority read already
  * made (a ranked search's). Shared with plan_context's knowledge section (SMD-2684), so its hits read as these do.
  */
 export async function labelHits(ctx: Ctx, principal: Principal, data: readonly ThoughtHybridMatch[], labels?: Promise<Record<string, PriorityHit> | null> | null): Promise<SearchHit[]> {
@@ -906,15 +913,15 @@ export async function labelHits(ctx: Ctx, principal: Principal, data: readonly T
 export async function labelHitsRead(ctx: Ctx, principal: Principal, data: readonly ThoughtHybridMatch[], labels?: Promise<Record<string, PriorityHit> | null> | null,
   marks?: MarkOpts): Promise<{ hits: SearchHit[]; unread: UnreviewedRead["failed"] }> {
   const store = await ctx.store();
-  const claims = claimedOf(store, principal, data), relating = relationsOf(store, data);
+  const claims = claimedOf(store, principal, data), relating = relationsOf(store, data), settling = settledOnPage(store, data);
   const prios = labels ? labels.then((l) => ({ labels: l, unread: null })) : priorityRead(store, data, undefined, undefined, marks);
   const superseded = await store.supersededAmong(data.map((t) => t.id));
-  const [moved, claimed, related, prioritised] = await Promise.all([movedOf(store, data, superseded), claims, relating, prios]);
+  const [moved, claimed, related, prioritised, settled] = await Promise.all([movedOf(store, data, superseded), claims, relating, prios, settling]);
   return {
     hits: data.map((t) => ({
       id: t.id, content: t.content, metadata: t.metadata, created_at: t.created_at, similarity: t.similarity,
       matchedNeedles: t.matchedNeedles, score: t.score, fused: t.fused, demoted: t.demoted,
-      supersededBy: superseded[t.id] ?? null, ...hitLabel(t.content, moved[t.id]), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised.labels, t.id),
+      supersededBy: superseded[t.id] ?? null, ...hitLabel(t.content, moved[t.id]), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised.labels, t.id), ...settledLabel(settled, t.id),
     })),
     unread: prioritised.unread,
   };
@@ -1003,7 +1010,7 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   });
 }
 
-export type KeywordHit = Pick<ThoughtKeywordMatch, "id" | "content" | "metadata" | "created_at" | "occurrences"> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel>;
+export type KeywordHit = Pick<ThoughtKeywordMatch, "id" | "content" | "metadata" | "created_at" | "occurrences"> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 export type KeywordResult = { query: string; offset: number; total: number | null; hits: KeywordHit[] };
 
 export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, input: Input<"search_thoughts_keyword">): Promise<Outcome<KeywordResult>> {
@@ -1016,19 +1023,19 @@ export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, inpu
   // arm='keyword' (034 logged only the semantic path).
   const { rows } = await runSearch(ctx, principal, { tool: "search_thoughts_keyword", arm: "keyword", query, limit, offset, filter: f.filter, minTrust: min_trust });
   const store = rows.length ? await ctx.store() : null;
-  const [claimed, related, prioritised] = store ? await Promise.all([claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows)]) : [{}, {}, {}];
+  const [claimed, related, prioritised, settled] = store ? await Promise.all([claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows)]) : [{}, {}, {}, {}];
   return ok({
     query,
     offset,
     // The whole match set, not the page: every row carries it. An empty first page is none; an empty later page (an offset past the end) says nothing of the set, so null (review pass 6).
     total: rows.length ? rows[0].totalCount : offset === 0 ? 0 : null,
-    hits: rows.map((t) => ({ id: t.id, content: t.content, metadata: t.metadata, created_at: t.created_at, occurrences: t.occurrences, ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id) })),
+    hits: rows.map((t) => ({ id: t.id, content: t.content, metadata: t.metadata, created_at: t.created_at, occurrences: t.occurrences, ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })),
   });
 }
 
 // ── list_thoughts and list_supersession_proposals ────────────────────────────
 
-export type ListedThought = ThoughtListItem & { supersededBy: string | null } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel>;
+export type ListedThought = ThoughtListItem & { supersededBy: string | null } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 /** A page (SMD-2995): the thoughts, the sort they are in, and the cursor for the next page — null when no more follow. */
 export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null };
 
@@ -1060,8 +1067,8 @@ export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type
   // 025 (SMD-1253): mark the listed thoughts a newer thought supersedes,
   // and name the replacement — the same label search_thoughts prints.
   const store = await ctx.store();
-  const [superseded, claimed, related, prioritised] = await Promise.all([store.supersededAmong(page.thoughts.map((t) => t.id)), claimedOf(store, principal, page.thoughts), relationsOf(store, page.thoughts), priorityOf(store, page.thoughts)]);
-  return ok({ thoughts: page.thoughts.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id) })), sort, cursor });
+  const [superseded, claimed, related, prioritised, settled] = await Promise.all([store.supersededAmong(page.thoughts.map((t) => t.id)), claimedOf(store, principal, page.thoughts), relationsOf(store, page.thoughts), priorityOf(store, page.thoughts), settledOnPage(store, page.thoughts)]);
+  return ok({ thoughts: page.thoughts.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor });
 }
 
 /**
@@ -1094,6 +1101,33 @@ export async function listSupersessionProposals(ctx: Ctx, _principal: Principal,
   }
   const cursor = page.next ? proposalCursor(selection, page.next.confidence, page.next.judgedAt, page.next.id) : null;
   return ok({ status, ...(lineage === undefined ? {} : { lineage }), ...(judgeKey === undefined ? {} : { judgeKey }), proposals: page.proposals, cursor, remaining: page.remaining, pastCursor: position !== undefined, reviewersRead: page.reviewersRead });
+}
+
+/**
+ * A page of the settled parts (SMD-4446 PR 3a): `cursor` the next page's `after` while more follow, else null;
+ * `remaining` how many follow this page; `pastCursor` whether this page followed a cursor, so an empty one is said as
+ * the walk's end, not an empty queue (the proposals' listing's shape, SMD-3249).
+ */
+export type PartsResult = { status: Input<"list_settled_parts">["status"]; judgeKey?: string; parts: SettledPart[]; cursor: string | null; remaining: number; pastCursor: boolean };
+
+export async function listSettledParts(ctx: Ctx, _principal: Principal, { status, limit, judge_key: judgeKey, after }: Input<"list_settled_parts">): Promise<Outcome<PartsResult>> {
+  // `after` is a cursor a page of this listing ended with, read before the store sees it. It carries the selection it
+  // was made under, and one passed with other filters is refused rather than read as a place in another selection
+  // (list_supersession_proposals' rule, SMD-3249).
+  const selection: PartSelection = { list: "parts", status, judgeKey: judgeKey ?? null };
+  const position = after === undefined ? undefined : parsePartsCursor(after);
+  if (position === null) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after!, reason: "shape" });
+  if (position && !samePartSelection(position.selection, selection)) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after!, reason: "filters", made: position.selection });
+  let page;
+  try {
+    page = await (await ctx.store()).listSettledParts({ status: status === "all" ? null : status, limit, ...(judgeKey === undefined ? {} : { judgeKey }), ...(position ? { after: { judgedAt: position.judgedAt, id: position.id } } : {}) });
+  } catch (e) {
+    // A cursor of the right shape whose time Postgres cannot read: the same refusal, not a fault quoting it.
+    if (e instanceof ListCursorRefused && after !== undefined) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after, reason: "shape" });
+    throw e;
+  }
+  const cursor = page.next ? partsCursor(selection, page.next.judgedAt, page.next.id) : null;
+  return ok({ status, ...(judgeKey === undefined ? {} : { judgeKey }), parts: page.parts, cursor, remaining: page.remaining, pastCursor: position !== undefined });
 }
 
 // ── thought_stats and thought_changes ────────────────────────────────────────
