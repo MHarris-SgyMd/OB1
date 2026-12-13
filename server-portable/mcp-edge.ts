@@ -98,10 +98,6 @@ export const JSON_RPC_UNAUTHORIZED_CODE = -32001;
 // implementation-defined range, so a client can tell "retry" from "denied".
 export const JSON_RPC_BUSY_CODE = -32003;
 
-// How long a client should wait before retrying a refusal that can change —
-// the busy case (a registry lock; agents.ts retries within its own deadline).
-// Advisory, as `Retry-After` is: it names "a few seconds" as BUSY_MESSAGE says.
-export const RETRY_AFTER_SECONDS = 2;
 export const UNAUTHORIZED_MESSAGE = "Unauthorized: missing or invalid authentication.";
 
 /**

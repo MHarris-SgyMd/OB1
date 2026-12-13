@@ -29,7 +29,7 @@ import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-revie
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -633,7 +633,7 @@ export class SqlStore implements ThoughtStore {
     };
   }
 
-  async listLoggedSearches(opts: { since: string | null; limit: number }): Promise<LoggedSearchPage> {
+  async listLoggedSearches(opts: { since: string | null; limit: number; caller: string | null }): Promise<LoggedSearchPage> {
     // The search rows of query_log (migration 034), most recent first, windowed by
     // `since`. One extra row over the limit tells the caller more matched without a
     // count query. query_log is opt-in (OB1_QUERY_LOG); when it was never on this
@@ -641,12 +641,19 @@ export class SqlStore implements ThoughtStore {
     // "" is not a time: normalise it to null (no window) rather than cast it and
     // fail.
     const since = opts.since || null;
+    // Whose searches (SMD-5056): every key's for a key the registry classifies
+    // operator, by its agent id alone as the operator-only writes ask (a name lends
+    // no kind); only the rows logged under the caller's agent id for any other. A
+    // null caller is no operator and owns no row, so it reads none.
+    const [k] = await this.sql`SELECT COALESCE(ob1_registry_kind(${opts.caller}::uuid, NULL) = 'operator', false) AS every` as { every: boolean }[];
+    const every = k?.every === true;
     const rows = await this.sql`
       SELECT query, arm, tier, logged_at, match_count, threshold, recency_weight, filter
       FROM query_log
       WHERE kind = 'search'
         AND query IS NOT NULL
         AND (${since}::timestamptz IS NULL OR logged_at > ${since}::timestamptz)
+        AND (${every}::boolean OR agent_id = ${opts.caller}::uuid)
       ORDER BY logged_at DESC, id DESC
       LIMIT ${opts.limit + 1}::int`;
     const truncated = rows.length > opts.limit;
@@ -660,7 +667,7 @@ export class SqlStore implements ThoughtStore {
       recencyWeight: (r.recency_weight as number | null) ?? null,
       filter: (r.filter as Record<string, unknown> | null) ?? {},
     }));
-    return { searches, truncated };
+    return { searches, truncated, keys: every ? "every" : "own" };
   }
 
   async heartbeats(): Promise<HeartbeatRead> {
@@ -1142,12 +1149,20 @@ export class SqlStore implements ThoughtStore {
    * What it costs: nothing while "readable" is remembered; where the state cannot be read, one small catalog read at
    * each listing and each labelled page, never a failed statement and its ERROR line in the Postgres log. Once the
    * brain is fixed (the migration, `migrate.ts --grant`) the next read carries the state.
+   *
+   * `timeoutMs`, a caller's deadline (claimedNeighbours, SMD-4517 PR 2): the question runs under it, and under 1 ms
+   * left it is not asked and the call rejects as a cancelled statement (57014).
    */
-  private async waitingUnreadNow(): Promise<WaitingUnread | null> {
+  private async waitingUnreadNow(timeoutMs?: number): Promise<WaitingUnread | null> {
     if (Date.now() - this.waitingReadableAt < WAITING_READABLE_MS) return null;
-    const [r] = await this.sql`
+    // Under the caller's deadline when it has one (SMD-4517 PR 2 review pass 2: claimedNeighbours' question ran
+    // unbounded), and not asked once it is spent (review pass 3: underCeiling raises any timeout to 1 ms, so it would
+    // still go out).
+    if (timeoutMs !== undefined && timeoutMs < 1) throw Object.assign(new Error("canceling statement due to statement timeout (the caller's deadline spent before the catalog was asked)"), { errno: "57014" });
+    const ask = (q: typeof this.sql) => q`
       SELECT to_regproc('ob1_work_claim_waiting') IS NOT NULL AS reader,
-             CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as { reader: boolean; granted: boolean | null }[];
+             CASE WHEN to_regclass('work_claim_waits') IS NULL THEN NULL ELSE has_table_privilege('work_claim_waits', 'SELECT') END AS granted` as Promise<{ reader: boolean; granted: boolean | null }[]>;
+    const [r] = await (timeoutMs === undefined ? ask(this.sql) : this.underCeiling(timeoutMs, ask));
     const unread: WaitingUnread | null = !r?.reader ? "before_158" : r.granted === false ? "ungranted" : null;
     if (unread === null) this.waitingReadableAt = Date.now();
     return unread;
@@ -1157,10 +1172,11 @@ export class SqlStore implements ThoughtStore {
    * Runs a read of claims with 158's state beside them, or without it where the state cannot be read, and says which.
    * The catalog is asked first (waitingUnreadNow). A statement that fails for one of the two reasons all the same —
    * "readable" was remembered from before a migration was undone or a grant revoked — is run again without the
-   * state, and the memory dropped. Any other failure is the caller's to judge.
+   * state, and the memory dropped. Any other failure is the caller's to judge. `leftMs`, where the caller has a
+   * deadline: what is left of it when the catalog is asked, its statement timeout.
    */
-  private async withWaiting<T>(read: (waiting: boolean) => Promise<T>): Promise<{ value: T; unread: WaitingUnread | null }> {
-    const known = await this.waitingUnreadNow();
+  private async withWaiting<T>(read: (waiting: boolean) => Promise<T>, opts: { leftMs?: () => number | undefined } = {}): Promise<{ value: T; unread: WaitingUnread | null }> {
+    const known = await this.waitingUnreadNow(opts.leftMs?.());
     if (known !== null) return { value: await read(false), unread: known };
     try {
       return { value: await read(true), unread: null };
@@ -1243,6 +1259,92 @@ export class SqlStore implements ThoughtStore {
        LIMIT ${limit}::int` as Promise<{ j: unknown; w: unknown }[]>;
     const { value: rows } = await this.withWaiting(read);
     return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
+  }
+
+  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number } = {}): Promise<ClaimedNeighbours> {
+    // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
+    // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in 90-130 ms (2026-12-11).
+    const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
+    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null };
+    const two = this.sql.array([...NEIGHBOUR_TWO_HOP], "TEXT");
+    // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
+    // child_of makes its target the parent, duplicate_of the original), and how `a` stands to `b`.
+    const read = (q: typeof this.sql, waiting: boolean) => {
+      const fromRow = q`CASE r WHEN 'child_of' THEN 'parent' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' WHEN 'duplicate_of' THEN 'original' ELSE 'relates_to' END`;
+      const toRow = q`CASE r WHEN 'child_of' THEN 'child' WHEN 'duplicate_of' THEN 'duplicate' ELSE r END`;
+      return q`
+      WITH claimed AS MATERIALIZED (
+        SELECT DISTINCT issue AS key FROM work_claims WHERE released_at IS NULL AND issue ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
+      -- The page's keys as rows, so a generic plan joins them rather than testing an array per row (review pass 2: at
+      -- 500 keys \`= ANY ($1)\` took 430-450 ms once Postgres switched to the generic plan, a join 108-117 ms).
+      page AS MATERIALIZED (SELECT DISTINCT k FROM unnest(${this.sql.array(page, "TEXT")}::text[]) k),
+      -- 053's live linear links touching a claimed ticket, at either end: a row's ticket \`a\`, its target \`b\`, the relation \`r\`.
+      raw1 AS MATERIALIZED (
+        SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
+          FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
+           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+           AND (t.metadata->>'issue' = ANY (ARRAY(SELECT key FROM claimed)) OR f.payload->>'target' = ANY (ARRAY(SELECT key FROM claimed)))),
+      -- Each link both ways: \`y\` stands to \`x\` as \`rel\` says.
+      e1 AS (
+        SELECT a AS x, b AS y, ${fromRow} AS rel FROM raw1
+        UNION SELECT b, a, ${toRow} FROM raw1),
+      -- One hop: a claimed ticket \`c\` and how it stands to \`x\`.
+      h1 AS (SELECT e1.x, e1.y AS c, e1.rel FROM e1 JOIN claimed ON claimed.key = e1.y
+              WHERE e1.x <> e1.y AND e1.x ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
+      -- A ticket between: settled, reached over relates_to or blocks, linked to at most NEIGHBOUR_HUB_LINKS Linear keys.
+      cand AS (SELECT DISTINCT x AS m FROM h1 WHERE rel = ANY (${two}::text[]) AND ob1_node_settled('linear', x)),
+      raw2 AS MATERIALIZED (
+        SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
+          FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+         WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
+           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+           AND (t.metadata->>'issue' = ANY (ARRAY(SELECT m FROM cand)) OR f.payload->>'target' = ANY (ARRAY(SELECT m FROM cand)))),
+      e2 AS MATERIALIZED (
+        SELECT a AS x, b AS y, ${fromRow} AS rel FROM raw2
+        UNION SELECT b, a, ${toRow} FROM raw2),
+      mid AS (
+        SELECT cand.m FROM cand
+         WHERE (SELECT count(DISTINCT e2.y) FROM e2 WHERE e2.x = cand.m AND e2.y <> cand.m) <= ${NEIGHBOUR_HUB_LINKS}::int),
+      paths AS (
+        SELECT h1.x AS of, h1.c AS key, h1.rel AS relation, NULL::text AS via, NULL::text AS via_relation
+          FROM h1 JOIN page ON page.k = h1.x
+        UNION ALL
+        -- Two hops: \`k\` on the page stands to the ticket between over relates_to or blocks, and the claimed one too. How
+        -- the ticket between stands to \`k\` is that same link turned round, never another link between the two (review
+        -- pass 2: a second, parent link labelled a path the relates_to one admitted).
+        SELECT mk.y, h1.c, h1.rel, mid.m, CASE mk.rel WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' ELSE mk.rel END
+          FROM mid JOIN h1 ON h1.x = mid.m AND h1.rel = ANY (${two}::text[])
+          JOIN e2 mk ON mk.x = mid.m AND mk.rel = ANY (${two}::text[])
+          JOIN page ON page.k = mk.y
+         WHERE mk.y <> h1.c)
+      SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.of, p.key, p.via NULLS FIRST, p.relation, p.via_relation) FROM paths p WHERE p.of <> p.key), '[]'::jsonb) AS paths,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('j', ob1_work_claim_json(w, now()), 'w', ${waiting ? q`ob1_work_claim_waiting(w, now())` : q`NULL::jsonb`})
+                                        ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
+                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
+    };
+    // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
+    // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what
+    // is left of it, so a second run gets only what the first left; none left is a cancelled statement, as Postgres
+    // says one, and the catalog is then not asked (review pass 3).
+    const started = performance.now();
+    const left = () => (opts.timeoutMs === undefined ? undefined : opts.timeoutMs - (performance.now() - started));
+    const within = (waiting: boolean) => {
+      const ms = left();
+      if (ms === undefined) return read(this.sql, waiting);
+      if (ms < 1) return Promise.reject(Object.assign(new Error("canceling statement due to statement timeout (claimedNeighbours' deadline spent)"), { errno: "57014" }));
+      return this.underCeiling(ms, (q) => read(q, waiting));
+    };
+    const { value: [row], unread: waitingUnread } = await this.withWaiting(within, { leftMs: left });
+    const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === "string" ? JSON.parse(v) : []);
+    const paths = list(row?.paths).map((p) => normaliseClaimedNeighbour(p as Record<string, unknown>)).filter((p): p is ClaimedNeighbour => p !== null);
+    const neighbours = pickClaimedNeighbours(paths);
+    const named = new Set(neighbours.map((n) => n.key));
+    const claims = list(row?.claims).map((c) => {
+      const { j, w } = (c ?? {}) as { j?: unknown; w?: unknown };
+      return normaliseWorkClaim(j !== null && typeof j === "object" ? { ...j, waiting: w } : j, "ob1_work_claim_json");
+    }).filter((c) => named.has(c.issue));
+    return { neighbours, claims, waitingUnread };
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {

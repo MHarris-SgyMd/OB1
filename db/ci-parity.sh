@@ -14,6 +14,19 @@
 # a suite's row then says the section it was in and what it had passed
 # (SMD-4366).
 #
+# One run at a time on a machine (SMD-4712): a run takes a lock, one per user,
+# (db/parity-lock.sh) before it starts its Postgres or any lane, and gives it
+# back when it ends, however it ends. A run that finds it held waits, naming
+# the run it waits on, and the waiting counts toward no row's limit; a Ctrl-C
+# while it waits leaves no lock behind. The shell holding the lock runs the
+# rest as its child: a signal sent to it reaches the run's main as a TERM, and
+# one killed with kill -9 leaves its run going, which the next run waits for
+# (parity-lock.sh's header). A lane run by hand (--live, --pair,
+# --preflight-rest) takes no lock. OB1_PARITY_LOCK=off runs at once, as
+# before, and its summary says it ran unlocked. The summary prints the load
+# average at the start and the end, so a flake report carries the load it ran
+# under.
+#
 # This exists because running the suites individually cannot catch a whole class
 # of bug. `with-postgres.sh` starts a fresh container per invocation, so state one
 # suite leaves behind is invisible; CI reuses a single Postgres service across
@@ -40,6 +53,9 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT="$PWD"
+# The lock, one per user: parity_locked, parity_lock_held (SMD-4712).
+# shellcheck source-path=SCRIPTDIR source=parity-lock.sh
+. "$ROOT/db/parity-lock.sh" || exit 1
 # A run is every shard of each suite, so a shard named in the caller's shell
 # applies to none of its rows. Left set, it would drop that shard from a row's
 # name, and a live lane is held to its row's name (SMD-3688 review pass 4).
@@ -56,21 +72,53 @@ export OB1_BACKGROUND_SLOTS=off
 
 # One row per suite or typecheck: ✓ or ✗, the name, the verdict and its seconds.
 # The lane keeps the last one in LAST_ROW, which at_row writes for wait_lane.
+# A row that passed in nine tenths of ROW_LIMIT or more ("· N s" ending its
+# verdict) is also written to the file PARITY_NEAR names, which main() makes
+# and every lane writes to, so the run's last lines name it (near_limit,
+# SMD-4788). Only while that file is there: a lane left running after main
+# has gone (a hangup) writes nothing, bar a row that finds the file an
+# instant before main removes it, whose write then makes the file again and
+# leaves it behind in PARITY_TMP.
 row() {
-  local name="$2" verdict="$3" colour=32 mark=✓
+  local name="$2" verdict="$3" colour=32 mark=✓ secs what
   [ "$1" = ok ] || colour=31 mark=✗
   printf "  \033[%sm%s\033[0m %-48s %s\n" "$colour" "$mark" "$name" "$verdict"
   LAST_ROW="$name $mark"
+  secs=${verdict##* · }
+  secs=${secs% s}
+  if [ "$1" = ok ] && [ -n "${PARITY_NEAR:-}" ] && [ -f "$PARITY_NEAR" ] \
+    && [[ "$secs" =~ ^[0-9]+$ ]] && [ $((secs * 10)) -ge $((ROW_LIMIT * 9)) ]; then
+    # What the row ran, where its name alone does not say: a typecheck's
+    # "tsc --noEmit", or "bun run check" for a SvelteKit directory, beside
+    # its directory; a suite's tally, or its "exit 0", is left off.
+    what=${verdict% · *}
+    case "$what" in *" assertions: "* | "exit 0") what='' ;; esac
+    printf '%s%s, %s s\n' "$name" "${what:+ ($what)}" "$secs" >> "$PARITY_NEAR"
+  fi
+  return 0
+}
+# near_limit: the rows that passed within a tenth of ROW_LIMIT, one line each,
+# sorted, so the shard or suite to shorten or split next is seen before the
+# limit stops it, which would fail the run with no failed assertion
+# (SMD-4788).
+near_limit() {
+  [ -s "${PARITY_NEAR:-}" ] || return 0
+  echo "  … these rows passed within a tenth of the $ROW_LIMIT s limit, which would stop them with no failed assertion; shorten or split each before it does (a test-live shard: move sections between shards in test-live.ts's SHARDS):"
+  LC_ALL=C sort "$PARITY_NEAR" | sed 's/^/      /'
 }
 
 # Every row has a time limit (SMD-3647): ROW_LIMIT seconds, CI's 600 for its
 # pair legs. The slowest honest row here under the lanes' load, the longest
-# test-live shard, took 501-556 s in SMD-4440's runs, so it is near the limit
-# (SMD-4472); OB1_PARITY_ROW_LIMIT sets another. A test-live shard that nears
-# it is cut or its sections moved, in test-live.ts's SHARDS, rather than the
+# test-live shard, took 501-556 s in SMD-4440's runs, so it was near the limit
+# (SMD-4472), until SMD-4882 moved sections so that every shard ended in
+# 405-434 s here at a load of 5; OB1_PARITY_ROW_LIMIT sets another. A
+# test-live shard that nears it is cut or its sections moved, in
+# test-live.ts's SHARDS, rather than the
 # limit raised, which would hide the next growth: the rest ran 515-578 s and
 # was stopped in seven runs of twenty before claims took [10] from it
-# (SMD-4366).
+# (SMD-4366). A row that passes within a tenth of the limit is named in the
+# run's last lines (near_limit), so the next to outgrow it is seen first
+# (SMD-4788).
 # Scratch files go in PARITY_TMP, macOS's TMPDIR without its closing slash.
 ROW_LIMIT=${OB1_PARITY_ROW_LIMIT:-600}
 case "$ROW_LIMIT" in
@@ -164,8 +212,8 @@ marked() { printf '%s\n' "$2" | grep -E "^[[:space:]]*$1[[:space:]]" | grep -cvE
 # alone, so there is no second copy to drop as excerpt drops one. A suite
 # that printed no ✓ row says what failed alone, never "0 passed": a suite
 # that keeps counters of its own may print nothing for an assertion that
-# held, as deploy's test-tier-sh, test-forwarding-sh, test-canary-upgrade and
-# federated/test-broker do (db/'s suites count through createAssert,
+# held, as deploy's test-tier-sh, test-forwarding-sh and test-canary-upgrade
+# do (db/'s suites and federated/test-broker count through createAssert,
 # SMD-4719), so none printed is not none passed. A suite that
 # printed no header says its counts alone, one that printed no row its
 # section alone, and one that printed neither adds nothing. A raw line that
@@ -367,9 +415,9 @@ schema_rows() {
 # Slowest first, so the long rows start at once and the short ones fill the
 # workers' ends: a new slow row goes near the top, or a worker may start it
 # when the others are nearly done and run it alone. Each worker's FAILED is
-# its own, so it returns its verdict and main() reads it from wait; it writes
-# WALKED and RAN beside its at_row file, and main() holds them to every row
-# run once (free_count).
+# its own, so it returns its verdict, which its lane records for main() to
+# read (lane, SMD-5095); it writes WALKED and RAN beside its at_row file, and
+# main() holds them to every row run once (free_count).
 # free_rows NOWFILE CLAIMS: at_row's file, and the directory the workers claim
 # rows in.
 free_rows() {
@@ -477,6 +525,8 @@ free_rows() {
   nodb db                 claim-report.ts --self-check
   nodb db                 test-board-findings.ts
   nodb db                 test-weekly-digest.ts
+  nodb db                 test-parity-lock.ts
+  nodb db                 test-parity-lanes.ts
   nodb .                 recipes/_shared/test-atomize-text.mjs
   nodb .                 recipes/_shared/test-gmail.mjs
   at_row ''
@@ -539,7 +589,8 @@ free_count() {
 # pair_rows DIR: the pair lane, its files in DIR (the lanes' directory, or one
 # of its own when run by hand): at_row's pair.now for test-upgrade's row, and
 # pair-first.now and pair-first.out for the first shard's, which this prints
-# after test-upgrade's row.
+# after test-upgrade's row. The first shard is a lane within the lane (lane),
+# so its verdict too is the status it recorded, not bash's wait's (SMD-5095).
 pair_rows() {
   FAILED=0 NOW_FILE="$1/pair.now" LAST_ROW=''
   local out rc first t0=$SECONDS
@@ -556,14 +607,15 @@ pair_rows() {
     return 1
   fi
   BASE_ENV=$(env | LC_ALL=C sort)
-  pair_first "$1/pair-first.now" > "$1/pair-first.out" 2>&1 &
+  lane "$1" pair-first pair_first "$1/pair-first.now"
   first=$!
   run db                 test-upgrade.ts
   ran_row db/test-upgrade.ts
   # Done, so a wait_lane now names only the first shard's row in hand.
   at_row ''
-  wait "$first" || FAILED=1
+  wait "$first" 2>/dev/null
   cat "$1/pair-first.out"
+  lane_status "$1" pair-first "$first" || FAILED=1
   return "$FAILED"
 }
 # pair_first NOWFILE: the first shard, in pair_rows' background, on
@@ -658,6 +710,46 @@ LIVE_SHARDS=$(sed -n 's/^ *OB1_LIVE_SHARD=\([a-z][a-z]*\) run db test-live\.ts$/
 FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]*)[[:space:]]+)*(run|nodb|typecheck)([[:space:]]|$)')
 [ "$FREE_ROWS" -gt 0 ] || { echo "ci-parity.sh reads no row in free_rows, so could hold its workers to none" >&2; exit 2; }
 
+# lane DIR NAME CMD...: CMD in the background, its output in DIR/NAME.out and,
+# as it ends, its exit status in DIR/NAME.status, from which lane_status takes
+# the lane's verdict. bash's own wait once lost a finished lane's status and
+# failed a run whose rows had all passed ("wait: pid … is not a child of this
+# shell"), and neither bash 3.2's source nor a probe showed how, so no verdict
+# rests on it (SMD-5095). A command that is not a shell function runs as a
+# child of the lane's subshell, which waits for it through a TERM (its trap
+# runs once the command has ended), so stop_lanes, waiting for the lane's pid,
+# still waits out with-postgres.sh's container removal. A TERM that comes
+# before the command starts stops the lane there, with no status. Held, it
+# would be lost, and the command would run a whole lane unreported (SMD-5095
+# review pass 1). A function runs in the subshell itself, and a TERM ends it
+# there at once, as before: a trap would have a database-free worker claim its
+# next row.
+lane() {
+  local dir="$1" name="$2"; shift 2
+  {
+    lane_stopped=''
+    # A builtin, not a $(type -t …): a substitution is a child a stop could
+    # TERM, leaving its answer empty and a function lane with the trap.
+    declare -F "$1" > /dev/null || trap 'lane_stopped=1' TERM
+    [ -z "$lane_stopped" ] || exit 143
+    "$@"
+    printf '%s\n' "$?" > "$dir/$name.status"
+  } < /dev/null > "$dir/$name.out" 2>&1 &
+}
+# lane_status DIR NAME PID: whether the lane NAME recorded a status of 0. One
+# that recorded none, killed or ended by an exit (a function lane's exit, or a
+# set -u abort), fails, and says so in words of its own, not a row's: its rows
+# may all have passed.
+lane_status() {
+  local status=''
+  [ -f "$1/$2.status" ] && read -r status < "$1/$2.status"
+  case "$status" in
+    0) return 0 ;;
+    ''|*[!0-9]*) echo "      no exit status from this lane: it (pid $3) ended without recording one, killed or exited before it could, so the run fails on it (SMD-5095)" ;;
+  esac
+  return 1
+}
+
 # The lanes beside the database lane: each writes to a file, printed when the
 # database lane is done, one block each, so no lane's rows interleave with
 # another's. A Ctrl-C stops them whole through stop_lanes, since a
@@ -668,25 +760,26 @@ FREE_ROWS=$(sed -n '/^free_rows() {$/,/^}$/p' "$ROOT/db/${0##*/}" | grep -cE '^[
 # runs a trap only between commands. A closed terminal's hangup reaches them
 # itself (main()). Their files are in one directory, printed as the lanes start
 # so `tail -f` can follow a lane: NAME.out its rows so far, NAME.now the row in
-# hand, since when, and the row before (SMD-3647).
+# hand, since when, and the row before (SMD-3647), and NAME.status its exit
+# status once it has ended (lane, SMD-5095).
 start_lanes() {
   local shard w
   LANES=$(mktemp -d "$PARITY_TMP/ci-parity-lanes.XXXXXX")
   LANES_AT=$SECONDS
-  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-schema's, free-<n>.out the rows each database-free worker took"
+  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-schema's, free-<n>.out the rows each database-free worker took; each lane's .status its exit status once it ends"
   for shard in $LIVE_SHARDS; do
-    "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now" < /dev/null > "$LANES/live-$shard.out" 2>&1 &
+    lane "$LANES" "live-$shard" "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now"
     LIVE_PIDS="$LIVE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:live-$shard"
   done
-  "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --pair "$LANES" < /dev/null > "$LANES/pair.out" 2>&1 &
+  lane "$LANES" pair "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --pair "$LANES"
   PAIR_PID=$! LANE_NAMES="$LANE_NAMES $!:pair"
-  "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --preflight-rest "$LANES/preflight-rest.now" < /dev/null > "$LANES/preflight-rest.out" 2>&1 &
+  lane "$LANES" preflight-rest "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --preflight-rest "$LANES/preflight-rest.now"
   REST_PID=$! LANE_NAMES="$LANE_NAMES $!:preflight-rest"
-  schema_rows "$LANES/schema.now" > "$LANES/schema.out" 2>&1 &
+  lane "$LANES" schema schema_rows "$LANES/schema.now"
   SCHEMA_PID=$! LANE_NAMES="$LANE_NAMES $!:schema"
   mkdir "$LANES/free-claims"
   for w in $FREE_IDS; do
-    free_rows "$LANES/free-$w.now" "$LANES/free-claims" > "$LANES/free-$w.out" 2>&1 &
+    lane "$LANES" "free-$w" free_rows "$LANES/free-$w.now" "$LANES/free-claims"
     FREE_PIDS="$FREE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:database-free-$w"
   done
 }
@@ -706,15 +799,42 @@ stop_tree() {
 # its next claim or is inside a row, writing no new file (SMD-4440 review
 # pass 3).
 drop_lanes() {
+  # The near-limit rows' file too (row), by NEAR_MADE, the name main() keeps
+  # it under and does not export; not by PARITY_NEAR, which a suite a row
+  # runs inherits: when this removed it by that name, test-parity-lanes.ts's
+  # stop_lanes cases, which run this, removed the run's file mid-run, so no
+  # row after them was named (SMD-4788, a real run).
+  [ -z "${NEAR_MADE:-}" ] || rm -f "$NEAR_MADE"
   [ -n "$LANES" ] || return 0
   mv "$LANES/free-claims" "$LANES/free-claims.gone" 2>/dev/null
   rm -rf "$LANES" 2>/dev/null || { sleep 1; rm -rf "$LANES"; }
 }
 stop_lanes() {
-  local pid
-  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do stop_tree "$pid"; done
+  local pid seen child
+  # Each lane is stopped as stop_tree stops it (its children listed and
+  # stopped, then the lane TERMed), done here by hand to keep that listing. A
+  # lane whose command is a script holds a TERM while it runs (lane), so a
+  # command it starts after that listing and before its own TERM gets none,
+  # and would run its whole lane unreported. So each lane's children are
+  # listed again after its TERM, and one not there before is stopped whole.
+  # Only a new one: one listed before has had its TERM, and another would only
+  # cut short the retried removal of a with-postgres.sh in its cleanup
+  # (discard, SMD-4774). A new one has had no TERM, so it is in no cleanup
+  # (SMD-5095 review pass 2). A function's lane dies at its TERM, so a row it
+  # started meanwhile has left it, and the second listing does not find it,
+  # as before.
+  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
+    seen=" $(pgrep -P "$pid" | tr '\n' ' ')"
+    for child in $seen; do stop_tree "$child"; done
+    kill "$pid" 2>/dev/null
+    for child in $(pgrep -P "$pid"); do
+      case "$seen" in *" $child "*) ;; *) stop_tree "$child" ;; esac
+    done
+  done
   # Each with-postgres.sh removes its container as it exits, ignoring signals
-  # while it does; all are waited for within one 30 s deadline, so none
+  # while it does and trying the removal again if the TERM above cuts its
+  # runtime's client short, which once left the container running
+  # (SMD-4774); all are waited for within one 30 s deadline, so none
   # outlives the script and a stuck removal cannot hold the prompt (SMD-3688).
   # bash reaps an exited lane itself, so ps no longer shows it and wait
   # returns at once.
@@ -757,10 +877,14 @@ wait_lane() {
       side='beside it: ' finished='its rows done'
     done
   fi
-  wait "$1" || FAILED=1
+  # The wait only reaps the lane: its verdict is the status it recorded
+  # (lane_status), and bash's complaint at a status it lost would read as a
+  # failure where there was none (SMD-5095).
+  wait "$1" 2>/dev/null
   echo
   echo "  $3, beside the database lane from $LANES_AT s in:"
   cat "$LANES/$2.out"
+  lane_status "$LANES" "$2" "$1" || FAILED=1
   # A database-free worker the others left nothing to, by its own count: one
   # cut short has none, and free_count says so (SMD-4440 review passes 2, 3).
   local ran
@@ -770,11 +894,20 @@ wait_lane() {
   return 0
 }
 
+# load_now: the load average over 1, 5 and 15 minutes, as uptime prints it
+# on macOS ("load averages: 1.2 1.3 1.4") and Linux ("load average: 1.2,
+# 1.3, 1.4"); empty when it prints neither. In the C locale, so a decimal
+# comma cannot read as a separator dropped.
+load_now() { LC_ALL=C uptime 2>/dev/null | sed -n 's/.*load averages*: *//p' | tr -d ','; }
+
 main() {
   FAILED=0
-  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES=''
+  LOAD_AT_START=$(load_now)
+  echo "  … load average (1, 5, 15 min) at the start: ${LOAD_AT_START:-not read}"
+  # NEAR_MADE empty until the near-limit file is made (below), so an exit
+  # before then removes nothing, whatever the caller's shell set it to.
+  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES='' NEAR_MADE=''
   FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
-  BASE_ENV=$(env | LC_ALL=C sort)
   # A closed terminal's hangup reaches every process of this script's group,
   # the lanes and their with-postgres.sh runs among them, and limit's trap
   # ends each row's own group; so main() only exits, since stopping the lanes
@@ -790,6 +923,16 @@ main() {
   trap 'exit 129' HUP
   trap 'stop_lanes; exit 130' INT QUIT TERM
   trap drop_lanes EXIT
+  # The file of the rows near their limit, from every lane (row, near_limit):
+  # made once the traps are set, so any exit removes it, and exported before
+  # BASE_ENV is read, so no row's name carries it as a setting. NEAR_MADE,
+  # the name drop_lanes removes it by, is not exported, even when the
+  # caller's shell exported the name.
+  PARITY_NEAR=$(mktemp "$PARITY_TMP/ci-parity-near.XXXXXX") || PARITY_NEAR=''
+  NEAR_MADE=$PARITY_NEAR
+  export -n NEAR_MADE
+  export PARITY_NEAR
+  BASE_ENV=$(env | LC_ALL=C sort)
   for dir in server-portable rest-client mcp-server db evals jev deploy/auth integrations scripts dashboard; do install "$dir"; done
 
   # Every other lane starts now, beside this one (SMD-3688): the six test-live
@@ -856,6 +999,12 @@ main() {
   free_count
   echo
   [ "$FAILED" -eq 0 ] && echo "  all suites passed in $SECONDS s" || echo "  FAILURES above ($SECONDS s), a failing row's full output in the file named under it"
+  near_limit
+  # The load the run ran under, and whether other runs were held off it
+  # (SMD-4712).
+  LOAD_AT_END=$(load_now)
+  echo "  load average (1, 5, 15 min): ${LOAD_AT_START:-not read} at the start, ${LOAD_AT_END:-not read} at the end"
+  [ "${OB1_PARITY_LOCK:-on}" != off ] || echo "  ran unlocked (OB1_PARITY_LOCK=off): another session's run may have shared the machine"
   return "$FAILED"
 }
 
@@ -877,4 +1026,18 @@ elif [ "${1:-}" = --preflight-rest ]; then
 elif [ "${1:-}" = --live ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --live runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
   live_rows "${2:-}" "${3:-}"
-elif [ -n "${DATABASE_URL:-}" ]; then main; else exec "$ROOT/db/with-postgres.sh" "$0"; fi
+# A run of its own, not a lane's (SMD-4712): it takes the lock first, before
+# with-postgres.sh starts its Postgres, and runs it as a child, not by exec,
+# so the shell holding the lock lives as long as the run. That run, with a
+# DATABASE_URL now, finds its caller's lock held for it (parity_lock_held). One
+# given a DATABASE_URL by its caller takes the lock and runs this script again
+# as its command, which finds the lock held for it the same way. Unlocked
+# (OB1_PARITY_LOCK=off), a run with a DATABASE_URL runs main at once.
+# The script by its path from the root, which with-postgres.sh runs from: $0
+# as given would not be found from there when the run began in db/. The run
+# beneath a holder names its main process (parity_lock_note_main), so a signal
+# to the holder reaches it through with-postgres.sh.
+elif [ -z "${DATABASE_URL:-}" ]; then parity_locked "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}"
+elif parity_lock_held; then parity_lock_note_main; main
+elif [ "${OB1_PARITY_LOCK:-on}" = off ]; then main
+else parity_locked "$ROOT/db/${0##*/}"; fi

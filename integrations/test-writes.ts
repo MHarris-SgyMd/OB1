@@ -113,10 +113,7 @@ const { assert, report } = createAssert();
 
 console.log("\n[the files say what this test assumes]");
 const spells = (rel: string, re: RegExp, what: string) => assert(re.test(readFileSync(join(ROOT, rel), "utf8")), `${rel} ${what}`);
-// A paste-in snippet with free variables; a README's sample.
-spells("recipes/provenance-chains/mcp-tools.ts", /"upsert_thought",\s*\{\s*p_content: content,\s*p_payload: \{[^}]*embedding_model: EMBEDDING_MODEL/s, "captures content, vector and label in one 3-argument upsert_thought");
-spells("recipes/provenance-chains/mcp-tools.ts", /p_embedding: embedding,/, "…passing the vector as p_embedding");
-spells("recipes/provenance-chains/mcp-tools.ts", /\.select\("id"\)\s*\.in\("id", wellFormed\)/s, "…and resolves each well-formed ref before the call, so a ghost parent is unresolved, not a refusal");
+// provenance-chains' mcp-tools.ts, a paste-in snippet, was read here until SMD-2142 retired it.
 // The two capture samples are clients of the REST core since SMD-3216 PR 2 (the SQL shim retired): the edit goes
 // through its update_thought, by the key the message was captured under, and the brain re-embeds the text.
 spells("integrations/telegram-capture/README.md", /brain\.call\("update_thought", \{\s*id: key,\s*content: messageText,\s*metadata_patch: \{ edited: true, trust: "ingested" \},?\s*\}/s, "'s sample edits through the REST core's update_thought, by the message's key, declaring its trust again");
@@ -149,7 +146,7 @@ for (const [file, readme] of [["recipes/vercel-neon-telegram/src/lib/db.ts", "re
 // Every runnable file the three changes touched is driven above, or read: the headers name them.
 // The bio worker, driven here since SMD-1544, is db/bio-profile.ts since SMD-3319 (test-live [52] drives it).
 const DRIVEN: string[] = []; // repo-learning-coach's brain.ts retired (SMD-2923); agent-memory-api and smart-ingest are plugins (SMD-2690)
-const TEXT_ONLY = ["recipes/provenance-chains/mcp-tools.ts"];
+const TEXT_ONLY: string[] = []; // provenance-chains' mcp-tools.ts retired with its recipe and schema (SMD-2142)
 const DRIVEN_1524: string[] = []; // readwise-capture is the readwise plugin since SMD-2690; the auditor a REST client since SMD-3320 PR 3
 const TEXT_ONLY_1524: string[] = []; // adaptive-capture-classification's example capture is the adaptive-capture plugin since SMD-3320
 const BYPASS_1524 = ["recipes/vercel-neon-telegram/src/lib/db.ts"];

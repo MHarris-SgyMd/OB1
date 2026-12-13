@@ -449,7 +449,7 @@ yours:
 
 ```bash
 cd server-portable
-bun keygen.ts --name household --scope read   # reads everything, changes nothing
+bun keygen.ts --name household --scope read   # reads, changes nothing
 ```
 
 Its line joins the others in `MCP_ACCESS_KEYS` in `deploy/.env` ("Configure"
@@ -465,21 +465,22 @@ Classify it `agent` (`SELECT set_agent_kind('household', 'agent');`, as
 "Configure" says), never `operator`. The operator kind is yours. Its writes
 carry the highest trust, and it alone does the owner's acts, among them
 force-releasing a claim, setting the priority weights or the work-claim cap,
-and resetting a capture stamp.
+resetting a capture stamp, and listing every key's logged searches.
 
 Pick the scope knowing it is the whole of what they get:
-- **`read`** reads everything the brain keeps, and changes none of it: every
-  thought and to-do, the claims and priorities, the records of every plugin
-  named in `OB1_PLUGINS` (the meal plan, the calendar, the contacts), and,
-  with `OB1_QUERY_LOG` on, the searches every key has made, yours included.
+- **`read`** reads everything the brain keeps but other keys' searches, and
+  changes none of it: every thought and to-do, the claims and priorities, the
+  records of every plugin named in `OB1_PLUGINS` (the meal plan, the calendar,
+  the contacts), and, with `OB1_QUERY_LOG` on, the searches it made itself.
 - **`capture`** adds thoughts, keeps its own to-dos and calls the plugins'
   capture operations, and cannot search or read what the brain holds.
 - **`write`** does what your own write key does, update and delete included,
   but at its own kind's trust and without the operator's powers.
 
 There is no narrower key: no scope for one plugin, one table or one person's
-thoughts. Every key that may read sees every row, since a brain is one
-operator's (SMD-1716), and a plugin's operations take these same scopes. That
+thoughts. Every key that may read sees every row, the logged searches aside
+(SMD-5056), since a brain is one operator's (SMD-1716), and a plugin's
+operations take these same scopes. That
 is why meal-planning's household server, whose key could read the list and
 tick items off and do nothing else, was not ported (SMD-2920). Someone who
 should see only part of what you keep needs a brain of their own.
