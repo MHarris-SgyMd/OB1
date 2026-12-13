@@ -9397,7 +9397,7 @@ bun test-schema.ts                          # PGlite, no container
 OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
 OB1_LIVE_SHARD=long ./with-postgres.sh bun test-live.ts
-OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38s], the subject sweep under sleep, alone at first (SMD-3306 PR 6b-2)
+OB1_LIVE_SHARD=sweep ./with-postgres.sh bun test-live.ts    # [38s], the subject sweep under sleep, alone at first (SMD-3306 PR 6b-2); since SMD-4882 [38p], [50]-[52] and four short sections, with [38s] back in the rest
 OB1_LIVE_SHARD=claims ./with-postgres.sh bun test-live.ts   # [10] from the rest, which was the longest cell by ~110 s, and [38b] from long (SMD-4366); [38y] from sleep (SMD-4538)
 OB1_LIVE_SHARD=extract ./with-postgres.sh bun test-live.ts  # an assertion outside every section would count in each shard, which [doc] fails on; from one checkout they run side by side, each on a Postgres of its own, as db/ci-parity.sh runs them (SMD-3688): never two in one Postgres, since each drops the schema and roles are the cluster's
 ./with-postgres.sh bun test-search-path.ts  # pgvector installed OFF the search_path (managed-Postgres shape)
@@ -9409,7 +9409,7 @@ bun test-worker-bootstrap.ts                # every claim worker's egress and id
 bun test-weekly-digest.ts                   # the digest's ranking, chunking and its egress subject/gate — no database
 bun test-board-findings.ts                  # the findings poster's grouping, comment, marker, cap and egress subject, and what became of a finding posted (SMD-2682) — no database
 bun test-parity-lock.ts                     # ci-parity.sh's lock, one per user (parity-lock.sh): one run at a time, a waiter naming its holder, kill -9 and Ctrl-C leaving no lock (SMD-4712) — no database
-bun test-parity-lanes.ts                    # ci-parity.sh's lanes record their own exit status, and a lane's verdict is that status, not bash's wait's (SMD-5095); a stop during a lane's container removal leaves no container, with-postgres.sh trying again a removal a TERM cut short (SMD-4774) — no database
+bun test-parity-lanes.ts                    # ci-parity.sh's lanes record their own exit status, and a lane's verdict is that status, not bash's wait's (SMD-5095); a stop during a lane's container removal leaves no container, with-postgres.sh trying again a removal a TERM cut short (SMD-4774); a row that passes within a tenth of its limit is named in the run's last lines (SMD-4788) — no database
 bunx tsc --noEmit                           # every .ts here, strict, against the server's exports — no database
 ```
 
