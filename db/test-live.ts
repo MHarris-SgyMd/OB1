@@ -51,7 +51,7 @@ import { hashKey } from "../server-portable/auth.ts";
 import { MENDER_ACTOR } from "../server-portable/core/mend.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { reviewProposal } from "../server-portable/proposal-review.ts";
-import { reviewHint } from "../server-portable/render.ts";
+import { proposalsHint, reviewHint } from "../server-portable/render.ts";
 import { run as runMigrate, type MigrateOptions } from "./migrate.ts";
 import { abortedNote, run as runExtract, type ExtractOptions } from "./extract-entities.ts";
 import { currentSubjectSql, DOOR_GRANTS, filedTicketSql, heldSince, HUNG_MARK, JUDGE_ALARM, JUDGE_WINDOW_KEY, judgeHeld, judgeTrips, LEASE_MARGIN_S, MAX_ATTEMPTS, NAMING_WAIT, namedSince, POOL_GRANTS, PROBE_CAP, readJudgeWindow, recordSubject, RELEASE_WAIT, suspectWindowMs, sweepSubjects, type JudgeWindow, type SubjectSweepOptions, type SubjectWrite } from "./subject-sweep.ts";
@@ -17790,6 +17790,16 @@ if (want("16")) {
         const [after] = await sql`SELECT status FROM supersession_proposals WHERE id = ${directed.id}::uuid`;
         assert(/permission denied for table supersession_proposals/.test(fault) && reviewHint(fault).includes("--grant") && after.status === "rejected" && (await supersedesOf(reversal)) === null,
           `…and without the server group's UPDATE the accept is refused whole, the fault's hint naming the grant (${fault.slice(0, 80)}; ${after.status})`);
+        // SMD-4632: the listing (110) runs as the caller too. Lists as the group grants it; with the server group's
+        // SELECT gone, on a brain holding every migration, Postgres's denial gets the grant's hint, never the migrations'.
+        // NULL: every status (110's p_status), so the rejected row above is in the selection.
+        const listed = await asRole`SELECT id FROM list_supersession_proposals(NULL, 1)`.then((rows: unknown[]) => rows.length, (e: Error) => `threw: ${e.message}`);
+        await sql.unsafe(`REVOKE SELECT ON supersession_proposals FROM ${GROLE}`);
+        let listFault = "";
+        try { await asRole`SELECT id FROM list_supersession_proposals(NULL, 1)`; } catch (e) { listFault = (e as Error).message; }
+        const listHint = proposalsHint(listFault);
+        assert(typeof listed === "number" && /permission denied for table supersession_proposals/.test(listFault) && listHint.includes("--grant <role> --groups server") && !/migrations through 110/.test(listHint),
+          `…the listing reads the queue under the group, and without its SELECT the denial's hint names the grant, not the migrations (${listed}; ${listFault.slice(0, 80)}; ${listHint.slice(0, 80)})`);
       } finally {
         await asRole.close();
       }
