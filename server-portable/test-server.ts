@@ -5891,6 +5891,16 @@ console.log("\n[24] update_thought's kept stamp keys: the patch against the stam
       && /Pass that value as if_unchanged_since on your next edit\./.test(noText),
     "how a trust is set, by what the caller sent: no text, the same text (the write's verdict), a new one (review passes 2-4)");
   assert(/actor_name is not a recognised value\./.test(blank) && !/To set the trust/.test(blank), "a planted name that cleans to nothing is no name, and no trust hint without a kept trust");
+  // SMD-2534: a patch's text refusal names update_thought's own argument, with its key or without; capture's says `metadata`.
+  const nulNamed = await op({}).updateThought(principal, { id: ID, metadata_patch: { note: `a${String.fromCharCode(0)}b` } } as never);
+  const nulUnnamed = await op({}).updateThought(principal, { id: ID, metadata_patch: { "Not A Key": `a${String.fromCharCode(0)}b` } } as never);
+  const namedText = renderUpdate(nulNamed as never).content[0].text;
+  const unnamedText = renderUpdate(nulUnnamed as never).content[0].text;
+  assert(!nulNamed.ok && !nulUnnamed.ok && namedText.includes("`metadata_patch.note` holds a string or key with a NUL") && unnamedText.includes("`metadata_patch` holds a string or key with a NUL") && !unnamedText.includes("Not A Key") && !/`metadata[.`]/.test(namedText + unnamedText),
+    `update_thought's NUL refusal names metadata_patch, its key when it has a metadata key's shape and none otherwise (SMD-2534; ${namedText.slice(0, 70)} | ${unnamedText.slice(0, 70)})`);
+  const { isoTime } = await import("./core/since.ts");
+  assert(isoTime(" 2026-01-01T12:00:00.000Z\n", false) === "2026-01-01T12:00:00.000Z" && isoTime("\t2026-01-01T07:00:00-05:00 ", false) === "2026-01-01T12:00:00.000Z" && isoTime("2026-01-01T12:00", false) === null && isoTime(" 2026-01-01 ", false) === null && isoTime(" 2026-01-01 ", true) === "2026-01-01T00:00:00.000Z",
+    "isoTime reads a time with white space around it, as the cast did before SMD-2534, and still refuses a clock with no zone, or a date alone for if_unchanged_since");
   const reason = (trustSent: unknown) => renderUpdate({ ok: true, value: { ...base, contentChange: "reembedded", sameText: false, trustSent } } as never).content[0].text;
   assert(/A trust above your key's kind is held to it\./.test(reason("operator")) && /"Agent" is not a trust \(ingested, agent or operator\), so the change of text took your key's own\./.test(reason("Agent"))
       && /A null or a non-string trust declares nothing, so the change of text took your key's own\./.test(reason(null)),

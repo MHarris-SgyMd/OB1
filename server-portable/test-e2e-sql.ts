@@ -3344,7 +3344,7 @@ console.log("\n[16] Every write tool answers its typed result beside the text, a
       [{ "Not A Key smd2534": `a${NUL}` }, undefined], [{ ["k".repeat(41)]: `a${NUL}` }, undefined],
     ];
     const patchR = await Promise.all(patches.map(([metadata_patch]) => result("update_thought", { id: capId, content: never, metadata_patch })));
-    assert(patchR.every((r, i) => r.isError && r.sc?.code === "REFUSED_METADATA_SHAPE" && r.sc?.problem === "bad_text" && r.sc?.key === patches[i][1] && !r.text.includes(NUL) && !r.text.includes("Not A Key") && !r.text.includes("k".repeat(41))),
+    assert(patchR.every((r, i) => r.isError && r.sc?.code === "REFUSED_METADATA_SHAPE" && r.sc?.problem === "bad_text" && r.sc?.key === patches[i][1] && r.text.includes(patches[i][1] === undefined ? "`metadata_patch` holds" : `\`metadata_patch.${patches[i][1]}\` holds`) && !r.text.includes(NUL) && !r.text.includes("Not A Key") && !r.text.includes("k".repeat(41))),
       `a NUL or a lone surrogate in metadata_patch, at any depth or in a key, is REFUSED_METADATA_SHAPE bad_text naming its top-level key when it has a metadata key's shape, and none otherwise — the key itself the text, one with a space, one of 41 characters — never said back (${patchR.map((r) => `${r.sc?.code}/${r.sc?.key}`).join(" ")})`);
     holds("update_thought's metadata_patch text refusal", patchR[0]);
     assert(!stubBodies.some((b) => b.includes("smd2534 never written")), "…each refused before the embedding a change of text pays");

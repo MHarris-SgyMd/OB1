@@ -1024,7 +1024,7 @@ console.log("\n[5] A refusal is the same code and facts through both doors, at t
   // A patch key without a metadata key's shape is the caller's raw input: named in neither door's facts nor said back.
   const unshapedR = await rest("PATCH", `/v1/thoughts/${ids[2]}`, { metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
   const unshapedM = await mcp("update_thought", { id: ids[2], metadata_patch: { "Not A Key smd2534": `a${NUL}` } });
-  assert(unshapedR.status === 400 && unshapedR.body.code === "REFUSED_METADATA_SHAPE" && unshapedR.body.problem === "bad_text" && !("key" in unshapedR.body) && !("key" in unshapedM.sc)
+  assert(unshapedR.status === 400 && unshapedR.body.code === "REFUSED_METADATA_SHAPE" && unshapedR.body.problem === "bad_text" && !("key" in unshapedR.body) && unshapedM.sc !== undefined && !("key" in unshapedM.sc)
       && !(JSON.stringify(unshapedR.body) + unshapedM.text).includes("Not A Key"),
     `a NUL under a patch key of no metadata key's shape: 400 bad_text, the key in neither door's facts nor text (${JSON.stringify(unshapedR.body)} | ${unshapedM.text.slice(0, 80)})`);
   const [written] = await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE 'smd2534 never written%'`;

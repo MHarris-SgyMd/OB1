@@ -26,8 +26,10 @@ export function parseSince(raw: string | undefined): { since: string | null; aft
  * arm of a `since`, and update_thought's `if_unchanged_since` (SMD-2534), which
  * takes no date alone (`dateAlone` false) — an updated_at is an instant. What
  * comes back is a time timestamptz's cast reads, whatever offset was given.
+ * White space around it is no part of it, as the cast read it before.
  */
-export function isoTime(v: string, dateAlone: boolean): string | null {
+export function isoTime(raw: string, dateAlone: boolean): string | null {
+  const v = raw.trim();
   // A date, or a date with a clock that names its zone — a clock with no Z or
   // offset would be read in the server's zone (13:00Z for 08:00 on a Chicago
   // laptop, 08:00Z in the container). Any ISO-8601 fraction (Python's
