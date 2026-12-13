@@ -3,7 +3,7 @@
  * the one rule for sizing a lease against it, and the signals that stop a
  * pass (`stopOnSignals`, SMD-2304).
  *
- * Shared by the four consumers of migration 015's table — reembed.ts,
+ * Shared by the four claim passes that size a lease by it — reembed.ts,
  * extract-entities.ts, consolidate.ts and retag.ts — so the rule lives once
  * (SMD-1023).
  * Before migration 031 a lease was stamped per claim and could not be moved,
@@ -148,7 +148,8 @@ async function lostReason(sql: SQL, job: string, workerId: string, id: string): 
 }
 
 /**
- * The lost-at-top step the three loops share: ask the row, print the line, say
+ * The lost-at-top step the claim loops share (claim-loop.ts's, which all four
+ * passes run, and consolidate's own): ask the row, print the line, say
  * which count the row joins — "deleted" for a deleted thought, "lost" for the
  * rest. A read that fails is printed as such, not thrown: the next row's
  * write or the next claim is where a database gone stops the worker. `err`
@@ -504,7 +505,7 @@ export type InHandCall = { abort: AbortController; since: number; waiting: boole
  * an entry a worker, begun as it takes up a thought and ended when it is done
  * with it; abortInHand aborts each entry at least `olderThanMs` old that is
  * not waiting, and does nothing while `inert()` — the pass stopping, the run
- * returned. One place for the three claim workers, so the rule cannot drift
+ * returned. One place for the four claim passes, so the rule cannot drift
  * between them (review pass 3). `abortWaiting`, at the pass's first stop,
  * aborts each call waiting for a slot on the model-call seam's hook, and each
  * that starts waiting after it, so the thought goes back to the pool rather

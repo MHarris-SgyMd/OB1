@@ -26,10 +26,10 @@
  * Before the loop, the run itself (SMD-4727): `passRun` is the start every
  * claim pass's run() makes — consolidate.ts, extract-entities.ts, reembed.ts
  * and retag.ts each held a copy of it, and the copies had drifted. It refuses
- * the options in one order, opens the client, runs the engine's body and
- * closes the client; each engine passes its own refusals, what it counts as a
- * write and its job key. `printFailures` is the failed rows' listing all four
- * printed.
+ * the options in one order, opens a client unless the caller gave one, runs
+ * the engine's body and closes the client it opened; each engine passes its
+ * own refusals, what it counts as a write and its job key. `printFailures`
+ * lists a pass's failed rows, as all four did.
  */
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -596,7 +596,7 @@ export interface PassRunOptions {
 
 /** What a claim pass gives passRun: what is its own in the start every claim pass makes. */
 export interface PassRun<O extends PassRunOptions, N extends { workers: number; follow: number }, K extends string> {
-  /** The script's name, which begins each of the start's refusals: `consolidate.ts`. */
+  /** The script's name, which begins the start's own refusals (session, the client, the worker key): `consolidate.ts`. */
   script: string;
   /** The worker its heartbeat row is stamped under. */
   worker: StampingWorker;
@@ -612,7 +612,7 @@ export interface PassRun<O extends PassRunOptions, N extends { workers: number; 
    * flags, the modes, --job's shape, and check's rule.
    */
   refusal: (settled: N) => string | null;
-  /** Whether this run writes. A run that writes resolves the worker key and stops under an aborted signal; a read reads on. */
+  /** Whether this run writes. A run that writes stops under an aborted signal, and is held to the worker-key rule where `workerKey`; a read reads on. */
   writes: (settled: N) => boolean;
   /** Whether the engine resolves OB1_WORKER_KEY. Re-embed resolves none, so a client alone is enough for it. */
   workerKey: boolean;
@@ -627,8 +627,9 @@ export interface PassRun<O extends PassRunOptions, N extends { workers: number; 
 /**
  * A claim pass's run(): its options refused in one order, then its client opened, its body run and the client closed.
  * The order: a blank value, the URL, the numbers, the engine's own refusals, session beside a caller's client, the
- * caller's client itself, the worker key, and an aborted signal. A refusal is said, reported to onStart as `usage`,
- * and returns 2 before anything is opened.
+ * caller's client itself, and the worker key. A refusal is said, reported to onStart as `usage`, and returns 2
+ * before anything is opened. Then, for a run that writes, a signal already aborted: the pass's `stopped` line, 130,
+ * and onStart is not told; a run that only reads reads on.
  */
 export async function passRun<O extends PassRunOptions, N extends { workers: number; follow: number }, K extends string>(opts: O, pass: PassRun<O, N, K>): Promise<number> {
   const { out, err } = opts.writer ?? consoleWriter;
@@ -643,7 +644,8 @@ export async function passRun<O extends PassRunOptions, N extends { workers: num
   const blank = blankProblem(pass.flags, pass.blank);
   if (blank !== null) return usage(`${blank}\n${flagList(pass.flags, pass.hints)}`);
   // databaseUrl's two refusals without its exit. A URL beside a caller's
-  // client is the worker key's, so it is held to the rule too.
+  // client is held to the rule too: where the pass resolves a worker key,
+  // the key resolves on it.
   const noUrl = opts.url == null || opts.url.trim() === "";
   const urlProblem = noUrl ? (opts.sql == null ? NO_DATABASE_URL : null) : databaseUrlProblem(opts.url as string);
   if (urlProblem !== null) return usage(urlProblem);

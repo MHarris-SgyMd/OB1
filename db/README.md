@@ -3939,7 +3939,7 @@ worker until the second Ctrl-C, and a blurb that times out under
 `OB1_CHUNK_CONTEXT=on` puts that reason on the row rather than "fix the metadata
 model". The lease is not sized by that timeout since migration 031: while a
 worker holds rows it renews every lease it holds on a heartbeat (`lease.ts`,
-shared by the three workers), so `--ttl` has to outlast a missed beat — at least
+shared by the four claim passes), so `--ttl` has to outlast a missed beat — at least
 two `--heartbeat`s, refused otherwise with the arithmetic shown (`--status`
 answers regardless, since it never claims) — and means how long a dead worker's
 rows stay out of the pool; a heartbeat not given is a third of the lease, at
@@ -4782,7 +4782,7 @@ than leaving them to expire. Beat while you hold rows: `lease.ts`'s
 the claim, each row removed from `held` BEFORE its release goes out, any id it
 reports `lost` skipped rather than repeated, and `stop()` in the same
 `finally`; take `--ttl` and `--heartbeat` through `heartbeatFor` and
-`leaseRefusal` so the three workers refuse the same pairs. Give every process a
+`leaseRefusal` so the four claim passes refuse the same pairs. Give every process a
 globally unique worker id (hostname, pid and a random suffix —
 `release_claims_for_worker` and `renew_claims` match on it alone).
 `extract-entities.ts` is the shape to copy; `consolidate.ts` (next) is the
@@ -9548,7 +9548,7 @@ aborts its embedding call (`embed.ts`'s `embedCapture` takes the caller's
 signal, SMD-2679), so run() returns at once, as extract's does — a database
 statement waiting on a lock has no bound, and a vector already sent lands.
 
-The three claim workers take `admit` (`lease.ts`'s `Admit`, SMD-3379 PR 1b), a
+The four claim passes take `admit` (`lease.ts`'s `Admit`, SMD-3379 PR 1b), a
 gate awaited with the pass's stop signal wherever the pass would start new
 work: before each claim; at the start of each pass, before its pool and counts
 (re-embed's before the start's drain and each poll's pool, its start's own

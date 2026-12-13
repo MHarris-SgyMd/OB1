@@ -426,7 +426,7 @@ function numbers(opts: ExtractOptions): Numbers | string {
   if (typeof batch === "string") return batch;
   // The lease is renewed on a heartbeat while the worker holds rows, so it has
   // to outlast a missed beat, not the batch — db/lease.ts holds the rule the
-  // three consumers share, and the refusal below is its.
+  // four claim passes share, and the refusal below is its.
   const ttl = read("--ttl", opts.ttl, DEFAULT_TTL_S);
   if (typeof ttl === "string") return ttl;
   const heartbeat = read("--heartbeat", opts.heartbeat, heartbeatFor(ttl));

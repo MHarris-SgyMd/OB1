@@ -329,7 +329,7 @@
  * until the second signal. The lease has nothing to do with that bound since
  * migration 031 (SMD-1023): while a worker holds rows it renews every lease it
  * holds on a heartbeat — `renew_claims`, every --heartbeat seconds; db/lease.ts
- * is the one implementation the three consumers share — so the lease has to
+ * is the one implementation the four claim passes share — so the lease has to
  * outlast a missed beat, not the batch, and --ttl means one thing: how long a
  * dead worker's rows stay out of the pool. A --ttl under two heartbeats is
  * refused (a run or --dry-run; --status never claims and answers regardless)
@@ -834,7 +834,7 @@ async function runPass(opts: ReembedOptions): Promise<number> {
     worker: "reembed",
     flags: FLAGS,
     hints: HINTS,
-    // review pass 1: run() pooled under the key ''.
+    // A blank --job, --retire or --accept-failed is refused (review pass 1: run() pooled under the key '').
     blank: { job: opts.job, retire: opts.retire, "accept-failed": opts.acceptFailed },
     numbers: () => numbers(opts),
     // The modes' rule, then check's: a follower's start, its probe included;
@@ -987,7 +987,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
 
   // The lease is renewed on a heartbeat while the worker holds rows — see the
   // header — so it has to outlast a missed beat, not the batch; db/lease.ts
-  // holds the rule the three consumers share (leaseNumbers, above).
+  // holds the rule the four claim passes share (leaseNumbers, above).
   const lease = leaseNumbers(opts);
   if (typeof lease === "string") return refused("usage", lease);
   const { ttl: TTL, heartbeat: HEARTBEAT } = lease;
