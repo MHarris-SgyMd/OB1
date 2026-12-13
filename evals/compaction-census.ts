@@ -51,7 +51,8 @@
  *   T_r  restore: the first entry after the summary.
  *   T_e  the window's end: the next summary in the transcript, else the transcript's last entry.
  * Entries with no timestamp (titles, modes) and subagent entries (`isSidechain`) are skipped. Entries are read in
- * file order; a rewound branch's entries are read with the rest.
+ * file order; a rewound branch's entries are read with the rest. A summary whose uuid an earlier transcript held (a
+ * copy carried into another file) is counted once.
  *
  * Measures:
  *   1  stale at restore       stateAt(T_o) ≠ stateAt(T_r): what a restore that re-runs each reference's query
@@ -59,9 +60,13 @@
  *   2  goes stale in window   a change in (T_r, T_e]: what no restore corrects, only a check when it is used.
  *                             Bucketed by the time from T_r to the first change.
  *   3  foreign at restore     a ticket named in the summary, or in a named PR's branch, with a claim live at T_r
- *                             whose label names another worktree than the session's working directory. A live
- *                             claim whose label names no worktree is counted apart (unknown). Only summaries
+ *                             that is not the session's own and whose label names another worktree than the
+ *                             session's working directory. A claim is the session's own when its label names the
+ *                             session's worktree or the transcript made it (claim_work's reply). A live claim not
+ *                             its own whose label names no worktree is counted apart (unknown). Only summaries
  *                             restored after the first claim in --claims; the rest are counted as before claims.
+ *                             It counts names, not how the summary describes them: "held by another session" and
+ *                             "my next step" count alike. Whether a session then acted on one as its own is PR 3's.
  *   4  memory index           each index line naming a PR or claim: its state when the linked file was last
  *                             modified (its frontmatter `modified:`, else the file's mtime) against its state at
  *                             --now.
@@ -94,7 +99,7 @@ type State = "absent" | "open" | "merged" | "closed" | "live" | "ended";
 export function prStateAt(p: Pr, t: number): State {
   if (t < p.createdAt) return "absent";
   if (p.mergedAt !== null && t >= p.mergedAt) return "merged";
-  // A merged PR's closedAt is its mergedAt, so this is reached closed only when it was never merged.
+  // A merged PR's closedAt is at or just after its mergedAt, so this is reached closed only when it was never merged.
   if (p.closedAt !== null && t >= p.closedAt) return "closed";
   return "open";
 }
@@ -112,12 +117,26 @@ export function worktreeOfCwd(cwd: string | null): string | null {
   return (m ? m[1] : basename(cwd.replace(/\/+$/, ""))).toLowerCase() || null;
 }
 /**
- * The worktree a claim's label names: `worktree X`, `(worktree X)`, `worktree .claude/worktrees/X, branch …`; null
- * where it names none.
+ * The worktree a claim's label names, in each shape the labels take, first match wins:
+ *   a path        `… .claude/worktrees/X …` (`in folder …`, `worktree .claude/worktrees/X, branch …`)
+ *   the word      `worktree X`, `(worktree X; …)`, `worktree X: …`, `worktree folder X`, `worktree path …/X`
+ *   second word   `tool@host X branch…` or `tool@host X · …`, X hyphenated and no path (a branch has a `/`)
+ *   parentheses   `… (X)`, X hyphenated words, not a ticket key (`(ABC-12)`)
+ * null where it names none: `tool@host branch` alone, or the agent runner's `agent-runner@host agent/…`.
  */
 export function worktreeOfLabel(label: string | null): string | null {
-  const m = label ? /\bworktree:?\s+(?:[^\s,()]*\/)?([A-Za-z0-9][A-Za-z0-9._-]*?)[.,]?(?=[\s,()]|$)/i.exec(label) : null;
-  return m ? m[1].toLowerCase() : null;
+  if (!label) return null;
+  const name = "([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)";
+  const path = new RegExp(`\\.claude/worktrees/${name}`).exec(label);
+  if (path) return path[1].toLowerCase();
+  const word = new RegExp(`\\bworktree(?:\\s+(?:folder|path|dir|directory))?:?\\s+(?:[^\\s,;:()]*/)?${name}`, "i").exec(label);
+  if (word) return word[1].toLowerCase();
+  const ticketKey = (x: string) => /^[a-z][a-z0-9]*-\d+$/i.test(x);
+  const second = /^\S+@\S+\s+([a-z0-9]+(?:-[a-z0-9]+)+)(?=[\s·]|$)/i.exec(label);
+  if (second && !ticketKey(second[1])) return second[1].toLowerCase();
+  const paren = /\(([a-z0-9]+(?:-[a-z0-9]+){1,5})\)/i.exec(label);
+  if (paren && !ticketKey(paren[1])) return paren[1].toLowerCase();
+  return null;
 }
 /** The ticket a branch names (`me/abc-123-words`, `agent/abc-123-…`), upper-cased, if it is one of `keys`. */
 export function ticketOfBranch(branch: string, keys: ReadonlySet<string>): string | null {
@@ -188,7 +207,9 @@ export function partsOf(d: Record<string, unknown>): { text: string; results: st
 
 /** One summary as the census measures it. */
 export type Summary = {
-  session: string; at: number; cwd: string | null; branch: string | null; restoreAt: number | null; endAt: number;
+  session: string; uuid: string | null; at: number; cwd: string | null; branch: string | null; restoreAt: number | null; endAt: number;
+  /** The claims this transcript made before the summary: claim_work's replies among its tool results. */
+  madeHere: Set<string>;
   /** Each reference with its T_o (any entry) and its T_o from tool results alone; null where none named it. */
   prs: Map<number, { seen: number | null; seenResult: number | null }>;
   claims: Map<string, { seen: number | null; seenResult: number | null }>;
@@ -197,6 +218,7 @@ export type Summary = {
   postCalls: number; postReads: number; rereads: number;
 };
 export type TranscriptRead = { summaries: Summary[]; entries: number; unparsed: number };
+const CLAIM_MADE_RE = /"outcome"\s*:\s*"[a-z_]+"\s*,\s*"claim"\s*:\s*\{\s*"id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
 
 /**
  * One transcript's summaries, read from its lines in order. Entries at or after `until` are not read, so a window
@@ -207,6 +229,7 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
   const lastPr = new Map<number, number>(), lastPrResult = new Map<number, number>();
   const lastClaim = new Map<string, number>(), lastClaimResult = new Map<string, number>();
   const firstRead = new Map<string, number>();
+  const made = new Set<string>();
   let entries = 0, unparsed = 0;
   for await (const line of lines) {
     if (!line.trim()) continue;
@@ -224,7 +247,8 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
       if (open) open.endAt = at;
       const n = named(text, refs);
       summaries.push({
-        session, at, cwd: typeof e.cwd === "string" ? e.cwd : null, branch: typeof e.gitBranch === "string" ? e.gitBranch : null, restoreAt: null, endAt: at,
+        session, uuid: typeof e.uuid === "string" ? e.uuid : null, at, cwd: typeof e.cwd === "string" ? e.cwd : null,
+        branch: typeof e.gitBranch === "string" ? e.gitBranch : null, restoreAt: null, endAt: at, madeHere: new Set(made),
         prs: new Map([...n.prs].map((p) => [p, { seen: lastPr.get(p) ?? null, seenResult: lastPrResult.get(p) ?? null }])),
         claims: new Map([...n.claims].map((c) => [c, { seen: lastClaim.get(c) ?? null, seenResult: lastClaimResult.get(c) ?? null }])),
         tickets: n.tickets, unresolvedPrs: n.unresolvedPrs, ambiguousClaims: n.ambiguousClaims,
@@ -251,6 +275,8 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
       const r = named(results, refs);
       for (const p of r.prs) lastPrResult.set(p, at);
       for (const c of r.claims) lastClaimResult.set(c, at);
+      // claim_work's reply, and only its: an outcome beside the claim (list_claims lists `claims`, renew_claim no outcome).
+      for (const m of results.matchAll(CLAIM_MADE_RE)) made.add(m[1].toLowerCase());
     }
     for (const t of tools) if (t.name === "Read" && t.path && !firstRead.has(t.path)) firstRead.set(t.path, at);
   }
@@ -267,29 +293,50 @@ export type Report = {
   staleAtRestoreResults: { pr: Tally; claim: Tally; summariesWithAny: number };
   /**
    * Measure 2. `own` (added after the first run, SMD-5185's disclosure): of the changes, those on the session's own
-   * work, which it may have made itself: a PR whose branch is the session's, or whose ticket a claim in the session's
-   * worktree holds at T_r; a claim whose label names the session's worktree. `summariesWithAnyOther` counts the
-   * summaries with a change that is not.
+   * work, which it may have made itself: a PR whose branch is the session's, or whose ticket the session's own claim
+   * holds at T_r; a claim that is the session's own (see `ownClaim`). `summariesWithAnyOther` counts the summaries
+   * with a change that is not.
    */
   goesStale: { pr: Tally; claim: Tally; summariesWithAny: number; own: { pr: number; claim: number }; summariesWithAnyOther: number };
   /**
-   * Measure 3. `worktrees` (added after the first run, as above): the same counts over the sessions working in a
-   * `.claude/worktrees/` directory alone, where a claim's worktree and the session's can be compared; a session in
-   * the main checkout can hold a claim it labelled with a worktree it made.
+   * Measure 3. A live claim at T_r is the session's own (`ownClaim`), foreign (not its own, and its label names
+   * another worktree than the session's), or unknown (not its own, and its label names no worktree). A ticket counts
+   * foreign when any of its live claims is, else unknown when any is, else own. `worktrees` (added after the first
+   * run, as above): the same counts over the sessions working in a `.claude/worktrees/` directory alone.
+   * `topHolder` (added in review pass 1): the worktree whose claims make the most summaries foreign, and how many
+   * summaries would have a foreign ticket without it.
    */
   foreign: {
     beforeClaims: number; measured: number; tickets: number; foreign: number; unknown: number; own: number; summariesWithAny: number;
     worktrees: { measured: number; tickets: number; foreign: number; summariesWithAny: number };
+    topHolder: { worktree: string | null; summaries: number; summariesWithoutIt: number };
   };
   /** Measure 4; null without --memory. */
   memory: { lines: number; linesWithRefs: number; refs: number; stale: number; staleLines: number; undated: number } | null;
   /** Measure 5. */
   recall: { summaries: number; calls: number; reads: number; rereads: number; summariesWithAny: number };
+  /** Summaries read twice (the same uuid in two transcripts), counted once (review pass 1). */
+  duplicates: number;
 };
+
+/**
+ * A claim is the session's own when its label names the session's worktree, or when the session's transcript made
+ * it (claim_work's reply, before the summary): a session can claim work for a worktree it then creates.
+ */
+export const ownClaim = (c: Claim, mine: string | null, made: ReadonlySet<string>): boolean =>
+  (mine !== null && c.worktree === mine) || made.has(c.id);
 
 /** The census over read transcripts. */
 export function measure(reads: TranscriptRead[], refs: Refs, before: number): Omit<Report, "memory" | "transcripts"> {
-  const all = reads.flatMap((r) => r.summaries).filter((s) => s.at < before);
+  const seenUuids = new Set<string>();
+  let duplicates = 0;
+  const all = reads.flatMap((r) => r.summaries).filter((s) => {
+    if (s.at >= before) return false;
+    if (s.uuid === null) return true;
+    if (seenUuids.has(s.uuid)) { duplicates++; return false; }
+    seenUuids.add(s.uuid);
+    return true;
+  });
   const restored = all.filter((s): s is Summary & { restoreAt: number } => s.restoreAt !== null);
   const claimById = new Map(refs.claims.map((c) => [c.id, c]));
   const byTicket = new Map<string, Claim[]>();
@@ -298,22 +345,28 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
   const m1 = { pr: tally(), claim: tally(), summariesWithAny: 0 };
   const m1r = { pr: tally(), claim: tally(), summariesWithAny: 0 };
   const m2 = { pr: tally(), claim: tally(), summariesWithAny: 0, own: { pr: 0, claim: 0 }, summariesWithAnyOther: 0 };
-  const m3 = { beforeClaims: 0, measured: 0, tickets: 0, foreign: 0, unknown: 0, own: 0, summariesWithAny: 0, worktrees: { measured: 0, tickets: 0, foreign: 0, summariesWithAny: 0 } };
+  const m3 = {
+    beforeClaims: 0, measured: 0, tickets: 0, foreign: 0, unknown: 0, own: 0, summariesWithAny: 0,
+    worktrees: { measured: 0, tickets: 0, foreign: 0, summariesWithAny: 0 },
+    topHolder: { worktree: null as string | null, summaries: 0, summariesWithoutIt: 0 },
+  };
   const m5 = { summaries: 0, calls: 0, reads: 0, rereads: 0, summariesWithAny: 0 };
+  /** Per summary with a foreign ticket, the worktrees whose claims made it foreign. */
+  const holders: Set<string>[] = [];
   for (const s of restored) {
     let any1 = false, any1r = false, any2 = false, any2Other = false;
     const mine = worktreeOfCwd(s.cwd);
-    const heldHere = (ticket: string | null) => ticket !== null && mine !== null
-      && (byTicket.get(ticket) ?? []).some((c) => c.worktree === mine && claimStateAt(c, s.restoreAt) === "live");
+    const own = (c: Claim) => ownClaim(c, mine, s.madeHere);
+    const heldHere = (ticket: string | null) => ticket !== null
+      && (byTicket.get(ticket) ?? []).some((c) => own(c) && claimStateAt(c, s.restoreAt) === "live");
     const items: { kind: "pr" | "claim"; seen: number | null; seenResult: number | null; state: (t: number) => State; changes: number[]; own: boolean }[] = [
       ...[...s.prs].map(([n, o]) => {
         const p = refs.prs.get(n)!;
-        const own = (p.branch !== null && p.branch === s.branch) || heldHere(p.ticket);
-        return { kind: "pr" as const, ...o, state: (t: number) => prStateAt(p, t), changes: prChanges(p), own };
+        return { kind: "pr" as const, ...o, state: (t: number) => prStateAt(p, t), changes: prChanges(p), own: (p.branch !== null && p.branch === s.branch) || heldHere(p.ticket) };
       }),
       ...[...s.claims].map(([id, o]) => {
         const c = claimById.get(id)!;
-        return { kind: "claim" as const, ...o, state: (t: number) => claimStateAt(c, t), changes: claimChanges(c), own: mine !== null && c.worktree === mine };
+        return { kind: "claim" as const, ...o, state: (t: number) => claimStateAt(c, t), changes: claimChanges(c), own: own(c) };
       }),
     ];
     for (const it of items) {
@@ -349,20 +402,24 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
       if (inWorktree) m3.worktrees.measured++;
       const tickets = new Set(s.tickets);
       for (const n of s.prs.keys()) { const k = refs.prs.get(n)!.ticket; if (k) tickets.add(k); }
-      let anyForeign = false;
+      const here = new Set<string>();
       for (const k of tickets) {
         m3.tickets++;
         if (inWorktree) m3.worktrees.tickets++;
-        const live = (byTicket.get(k) ?? []).filter((c) => claimStateAt(c, s.restoreAt) === "live");
-        if (live.some((c) => c.worktree !== null && mine !== null && c.worktree !== mine)) {
+        const others = (byTicket.get(k) ?? []).filter((c) => claimStateAt(c, s.restoreAt) === "live" && !own(c));
+        const foreign = others.filter((c) => c.worktree !== null && mine !== null && c.worktree !== mine);
+        if (foreign.length) {
           m3.foreign++;
-          anyForeign = true;
           if (inWorktree) m3.worktrees.foreign++;
-        } else if (live.some((c) => c.worktree === null || mine === null)) m3.unknown++;
-        else if (live.length) m3.own++;
+          for (const c of foreign) here.add(c.worktree!);
+        } else if (others.length) m3.unknown++;
+        else if ((byTicket.get(k) ?? []).some((c) => claimStateAt(c, s.restoreAt) === "live")) m3.own++;
       }
-      if (anyForeign) m3.summariesWithAny++;
-      if (anyForeign && inWorktree) m3.worktrees.summariesWithAny++;
+      if (here.size) {
+        m3.summariesWithAny++;
+        holders.push(here);
+        if (inWorktree) m3.worktrees.summariesWithAny++;
+      }
     }
 
     m5.summaries++;
@@ -371,6 +428,10 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
     m5.rereads += s.rereads;
     if (s.rereads > 0) m5.summariesWithAny++;
   }
+  const perHolder = new Map<string, number>();
+  for (const h of holders) for (const w of h) perHolder.set(w, (perHolder.get(w) ?? 0) + 1);
+  const top = [...perHolder].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+  if (top) m3.topHolder = { worktree: top[0], summaries: top[1], summariesWithoutIt: holders.filter((h) => [...h].some((w) => w !== top[0])).length };
   const times = all.map((s) => s.at).sort((a, b) => a - b);
   return {
     entries: reads.reduce((a, r) => a + r.entries, 0), unparsed: reads.reduce((a, r) => a + r.unparsed, 0),
@@ -378,7 +439,7 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
     lastAt: times.length ? new Date(times[times.length - 1]).toISOString() : null,
     unrestored: all.length - restored.length,
     unresolvedPrs: all.reduce((a, s) => a + s.unresolvedPrs, 0), ambiguousClaims: all.reduce((a, s) => a + s.ambiguousClaims, 0),
-    staleAtRestore: m1, staleAtRestoreResults: m1r, goesStale: m2, foreign: m3, recall: m5,
+    staleAtRestore: m1, staleAtRestoreResults: m1r, goesStale: m2, foreign: m3, recall: m5, duplicates,
   };
 }
 
@@ -451,6 +512,7 @@ export function render(r: Report): string {
     `Compaction census: ${r.summaries} summaries in ${r.transcripts} transcripts, ${r.firstAt ?? "-"} to ${r.lastAt ?? "-"}`,
     `  ${r.entries} entries read, ${r.unparsed} lines not JSON; ${r.unrestored} summaries with no entry after them (left out)`,
     `  references left unresolved: ${r.unresolvedPrs} PR numbers not in --prs, ${r.ambiguousClaims} claim prefixes beginning two claims`,
+    `  summaries read twice (one uuid in two transcripts), counted once: ${r.duplicates}`,
     "",
     `1. Stale at restore (T_o: the last entry naming it)`,
     `   PRs ${tl(r.staleAtRestore.pr)}; claims ${tl(r.staleAtRestore.claim)}`,
@@ -466,6 +528,7 @@ export function render(r: Report): string {
     `   tickets named ${r.foreign.tickets}: live claim in another worktree ${r.foreign.foreign}, live claim naming no worktree ${r.foreign.unknown}, live claim in this one ${r.foreign.own}`,
     `   summaries with any foreign: ${r.foreign.summariesWithAny} of ${r.foreign.measured} (${pct(r.foreign.summariesWithAny, r.foreign.measured)})`,
     `   sessions in a worktree only (a split added after the first run): tickets ${r.foreign.worktrees.tickets}, foreign ${r.foreign.worktrees.foreign}; summaries with any foreign ${r.foreign.worktrees.summariesWithAny} of ${r.foreign.worktrees.measured} (${pct(r.foreign.worktrees.summariesWithAny, r.foreign.worktrees.measured)})`,
+    `   the worktree behind the most: ${r.foreign.topHolder.worktree ?? "none"}, in ${r.foreign.topHolder.summaries} summaries; without it, ${r.foreign.topHolder.summariesWithoutIt} of ${r.foreign.measured} (${pct(r.foreign.topHolder.summariesWithoutIt, r.foreign.measured)})`,
   ];
   if (r.memory) {
     const m = r.memory;
@@ -505,6 +568,16 @@ export async function selfCheck(): Promise<number> {
   ok(worktreeOfLabel("tool@mac me/abc-1 (worktree calm-fox), PR open") === "calm-fox", "a label's (worktree X) reads as X");
   ok(worktreeOfLabel("tool on mac, worktree calm-fox, branch b") === "calm-fox", "a label's `worktree X,` reads as X without the comma");
   ok(worktreeOfLabel("tool on mac, branch b") === null, "a label naming no worktree reads as none");
+  // The label shapes on a real brain (review pass 1: a third of its claims read as naming none).
+  ok(worktreeOfLabel("tool@mac calm-fox me/abc-12-words") === "calm-fox", "`tool@host NAME branch` reads NAME");
+  ok(worktreeOfLabel("tool@mac calm-fox · ABC-12 Verify") === "calm-fox", "`tool@host NAME · …` reads NAME");
+  ok(worktreeOfLabel("tool@mac me/abc-12-words (calm-fox)") === "calm-fox", "`… (NAME)` reads NAME");
+  ok(worktreeOfLabel("tool@mac me/abc-12-words (in folder .claude/worktrees/abc-12-cut)") === "abc-12-cut", "a folder path reads its last part");
+  ok(worktreeOfLabel("tool@mac me/b (worktree folder abc-3-pr3b)") === "abc-3-pr3b", "`worktree folder X` reads X, not `folder`");
+  ok(worktreeOfLabel("tool@mac me/b (worktree calm-fox; stacked on PR 1)") === "calm-fox" && worktreeOfLabel("worktree calm-fox: publishing") === "calm-fox", "`worktree X;` and `worktree X:` read X");
+  ok(worktreeOfLabel("worktree path /x/y/calm-fox/") === "calm-fox", "`worktree path …/X/` reads X");
+  ok(worktreeOfLabel("tool@mac me/abc-12-words") === null && worktreeOfLabel("agent-runner@mac agent/abc-12-words") === null, "a branch alone, and the runner's label, name none");
+  ok(worktreeOfLabel("tool@mac abc-12 b") === null && worktreeOfLabel("tool@mac me/b (ABC-12)") === null && worktreeOfLabel("tool@mac me/b (OB1 PR 7)") === null, "a ticket key or a PR in the second word or in parentheses is no worktree");
   const keys = new Set(["ABC-12", "ABC-7"]);
   ok(ticketOfBranch("me/abc-12-words", keys) === "ABC-12", "a branch's ticket is read and upper-cased");
   ok(ticketOfBranch("me/abc-123-words", keys) === null, "a branch's ticket no claim is on reads as none");
@@ -552,12 +625,12 @@ export async function selfCheck(): Promise<number> {
     u(4, "dddddddd-1111 is long"),
     L({ type: "user", timestamp: iso(4.5), isSidechain: true, message: { content: "PR 101 in a subagent" } }),
     L({ type: "system", subtype: "compact_boundary", timestamp: iso(10) }),
-    u(10, "Summary: OB1 PR 101, PR 102, PR 103, PR 104, PR 105, OB1 PR 5, claim aaaaaaaa, claim cccccccc, ABC-7, #999", { isCompactSummary: true, gitBranch: "me/work" }),
+    u(10, "Summary: OB1 PR 101, PR 102, PR 103, PR 104, PR 105, OB1 PR 5, claim aaaaaaaa, claim cccccccc, ABC-7, #999", { isCompactSummary: true, gitBranch: "me/work", uuid: "u1" }),
     u(10.1, "continue"),
     ...tool(11, "Read", { file_path: "/r/a.ts" }, "x"),
     ...tool(12, "Read", { file_path: "/r/b.ts" }, "x"),
     ...tool(13, "Read", { file_path: "/r/b.ts" }, "x"),
-    u(40, "Summary two: PR 103", { isCompactSummary: true }),
+    u(40, "Summary two: PR 103", { isCompactSummary: true, uuid: "u2" }),
     u(60, "last"),
   ];
   const read = await readTranscript(lines, refs, "s1");
@@ -612,8 +685,8 @@ export async function selfCheck(): Promise<number> {
 
   // The splits added after the first run.
   ok(rep.goesStale.own.pr === 1 && rep.goesStale.summariesWithAnyOther === 0, "measure 2's split: a PR on the session's own branch that merges in the window is its own");
-  const ownClaim = measure([await readTranscript([u(14, "bbbbbbbb"), u(15, "S: claim bbbbbbbb", { isCompactSummary: true }), u(15.1, "r"), u(25, "z")], refs, "s4")], refs, Infinity);
-  ok(ownClaim.goesStale.claim.stale === 1 && ownClaim.goesStale.own.claim === 1 && ownClaim.goesStale.summariesWithAnyOther === 0, "measure 2's split: a claim labelled with the session's worktree, released in the window, is its own");
+  const ownClaimRun = measure([await readTranscript([u(14, "bbbbbbbb"), u(15, "S: claim bbbbbbbb", { isCompactSummary: true }), u(15.1, "r"), u(25, "z")], refs, "s4")], refs, Infinity);
+  ok(ownClaimRun.goesStale.claim.stale === 1 && ownClaimRun.goesStale.own.claim === 1 && ownClaimRun.goesStale.summariesWithAnyOther === 0, "measure 2's split: a claim labelled with the session's worktree, released in the window, is its own");
   const otherClaim = measure([await readTranscript([u(14, "dddddddd-1111"), u(15, "S: claim aaaaaaaa", { isCompactSummary: true }), u(15.1, "r"), u(150, "z")], refs, "s5")], refs, Infinity);
   ok(otherClaim.goesStale.claim.stale === 1 && otherClaim.goesStale.own.claim === 0 && otherClaim.goesStale.summariesWithAnyOther === 1, "measure 2's split: another worktree's claim ending in the window is not the session's own");
   const heldPr = measure([await readTranscript([u(1, "x"), u(2, "S: PR 101", { isCompactSummary: true }), u(2.1, "r"), u(3, "y")],
@@ -624,6 +697,23 @@ export async function selfCheck(): Promise<number> {
   const uc = (h: number, text: string, more: Record<string, unknown> = {}) => L({ type: "user", timestamp: iso(h), cwd: "/r", message: { content: text }, ...more });
   const checkout = measure([await readTranscript([uc(1, "x"), uc(2, "S: ABC-12", { isCompactSummary: true }), uc(3, "y")], refs, "s7")], refs, Infinity);
   ok(checkout.foreign.foreign === 1 && checkout.foreign.worktrees.measured === 0 && checkout.foreign.worktrees.foreign === 0, "measure 3's split leaves out a session in the main checkout");
+
+  // Review pass 1: a claim the transcript made is the session's own, a copied summary counts once, the top holder.
+  const madeReply = JSON.stringify({ outcome: "claimed", claim: { id: claims[0].id, issue: "ABC-12" }, token: "x" });
+  const madeHere = measure([await readTranscript([...tool(1, "mcp__brain__claim_work", { ticket: "ABC-12" }, madeReply), u(2, "S: ABC-12, claim aaaaaaaa", { isCompactSummary: true }), u(2.1, "r"), u(150, "z")], refs, "s8")], refs, Infinity);
+  ok(madeHere.foreign.foreign === 0 && madeHere.foreign.own === 1, "measure 3: a claim the transcript made is its own, whatever worktree its label names");
+  ok(madeHere.goesStale.claim.stale === 1 && madeHere.goesStale.own.claim === 1, "measure 2's split: a claim the transcript made, ending in the window, is its own");
+  const listed = JSON.stringify({ claims: [{ id: claims[0].id, issue: "ABC-12" }], truncated: false });
+  const listedRun = measure([await readTranscript([...tool(1, "mcp__brain__list_claims", { ticket: "ABC-12" }, listed), u(2, "S: ABC-12", { isCompactSummary: true }), u(2.1, "r")], refs, "s9")], refs, Infinity);
+  ok(listedRun.foreign.foreign === 1, "a claim another call listed is not one the transcript made");
+  const renewed = JSON.stringify({ claim: { id: claims[0].id, issue: "ABC-12" } });
+  const renewedRun = measure([await readTranscript([...tool(1, "mcp__brain__renew_claim", { id: claims[0].id }, renewed), u(2, "S: ABC-12", { isCompactSummary: true }), u(2.1, "r")], refs, "s10")], refs, Infinity);
+  ok(renewedRun.foreign.foreign === 1, "only claim_work's reply (an outcome beside the claim) counts as made here; renew_claim's shape doesn't");
+  ok(worktreeOfLabel("(worktree calm-fox;behind/b)") === "calm-fox", "a path prefix stops at ; and :, so `worktree X;…/…` still reads X");
+  const twice = measure([read, read], refs, Infinity);
+  ok(twice.summaries === 2 && twice.duplicates === 2, "a summary whose uuid an earlier transcript held counts once");
+  ok(rep.duplicates === 0 && rep.foreign.topHolder.worktree === "other-tree" && rep.foreign.topHolder.summaries === 1 && rep.foreign.topHolder.summariesWithoutIt === 0,
+    "the top holder is the worktree behind the most foreign summaries, and the count without it");
 
   // Measure 4.
   const index = [
