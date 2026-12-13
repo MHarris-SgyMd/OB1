@@ -2855,7 +2855,9 @@ calls are served until the token lapses, where its client still sends it
 (below, of what Claude Code does). The server knows a grant as ended
 from its pass, and only of a grant a held stream names (the pass's second
 question, above): a listen under a grant that ended while no stream named it
-is admitted, and its stream ended at the next pass. No listen is refused so
+is admitted, and its stream ended at the first pass that finds it held. A
+holder that closes its streams before each pass is not learned of ("For a
+leaked token", under "Authorization server", below). No listen is refused so
 yet: no server holds a stream.
 
 On a server that holds listen streams, a stream's end writes a line of its own
@@ -2996,9 +2998,10 @@ After a sign-in again from another terminal, a session whose calls were
 401 lines had them served again, under its name, and had no stream (three
 sessions, and a fourth whose store a sign-in had emptied); a call sent
 within some seconds of its last refused one was still refused. One case
-does not come back. Where a call is the first request to find the client's
-own request for a new token refused, and its token has lapsed by then, as
-in the first row's last case, the session from then on answers its calls
+does not come back. Where a session sends nothing in its token's last five
+minutes, and its first request after the lapse is a tool call, which then
+finds the client's own request for a new token refused, as in the first
+row's last case, the session from then on answers its calls
 itself, "needs authentication", and sends the server nothing: three
 sessions, one of them watched 21 minutes after the sign-in again. The last
 lines such a session writes are a `tools/call` answered 401 and a
@@ -5940,8 +5943,13 @@ refused there; it reaches the REST core only exchanged by the MCP server.
   client's own it is at the pass after the grant is listed, ten minutes on,
   when its last token has lapsed. A listen under a grant you revoked is
   refused, `LISTEN_GRANT_ENDED`, from the pass that ended a stream of it,
-  while its token is good; where no stream named the grant, a listen is
-  admitted once more, and its stream ended at the next pass. After a
+  while its token is good; where no stream of the grant is held at a pass,
+  a listen under it is admitted, and its stream ended at the first pass
+  that finds it held. So a holder of the token that closes its streams
+  before each pass is not learned of, and can go on opening them until the
+  token lapses, up to its name's 32 places, which the sessions you have
+  signed in with that client share; and a restart of `mcp` forgets what a
+  pass had learned (by the code, and not run). After a
   client's own, a listen under a token still good, in the ten minutes
   before the listing, is admitted, and its stream ended with the rest at
   that pass; by then no token of the grant is good, and a listen under
