@@ -33389,17 +33389,17 @@ if (want("38p")) await (async () => {
         }
         // At the resume the left wait's start on the row moves past the pause, by the pause's length: the wait counts on
         // re-embed's clock, which the pause holds. The row is stamped after the resume's line, and a stamp mid-pause (any
-        // pass's wait stamps it) carries a start part-moved, so the read waits for the start to move and then hold still
-        // over two reads 250 ms apart, as it does once the pause is over.
+        // pass's wait stamps it) carries a start part-moved, so the read waits up to 30 s for a start moved at least the
+        // pause less the check's 1.5 s, which only the resume's stamp carries; a start that never moves reads as it is.
+        // Not "two reads alike": each stamp takes the database's clock afresh, so two stamps of one start can differ by
+        // that read's jitter (review pass 1).
         if (await pollUntil(async () => lines.some((l) => RESUMED.test(l)), 30_000)) {
           manPausedS = Number(/\(paused (\d+) s/.exec(lines.find((l) => RESUMED.test(l)) ?? "")?.[1] ?? -1);
-          let prev: number | null = null;
+          // The last start read is kept: the wait ends at its limit, its mark then gone from the row.
           await pollUntil(async () => {
             const s = sinceOf(await beat());
-            const still = s !== null && s !== manSince0 && prev !== null && Math.abs(s - prev) < 50;
-            prev = s;
-            if (still) manSince1 = s;
-            return still;
+            if (s !== null) manSince1 = s;
+            return manSince1 !== null && manSince0 !== null && manSince1 - manSince0 >= (manPausedS - 1.5) * 1000;
           }, 30_000);
         }
         manLimit = await pollUntil(async () => lines.some((l) => PAST_BOUND.test(l)), 30_000);
