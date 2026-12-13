@@ -125,7 +125,8 @@ const CLAIM_TEXT_SPACE = /[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u
 const CLAIM_TICKET_KEY = /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 
 /**
- * A ticket key as migration 115's ob1_work_claim_issue reads one, which claim_work and list_claims read through:
+ * A ticket key as migration 115's ob1_work_claim_issue reads one, which claim_work reads through (list_claims reads
+ * its filter by 115's ob1_work_claim_text alone, with no key rule: review pass 3):
  * control characters made spaces, the four marks deleted, white space collapsed and trimmed, matched as ASCII and then
  * upper-cased; null for anything else, and past 200 characters (review pass 1: trimmed and upper-cased alone, `SMD-9`
  * with a zero-width space read as no key, `ſmd-9` as SMD-9, and a non-key answered no neighbours, not a refusal).

@@ -10962,7 +10962,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   }
 }
 
-console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an operation (SMD-5137 PR 1): the ticket read as list_claims reads one, asked once; the agenda's grouping and order; waitingRead and waitingUnread as list_claims says them; a role without the claims group refused CLAIMS_UNREADABLE, any other failure thrown; the words: none, each neighbour and claim, the hint, the waiting line, a ticket asked that is no key quoted");
+console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an operation (SMD-5137 PR 1): the ticket read as claim_work reads one, asked once; the agenda's grouping and order; waitingRead and waitingUnread as list_claims says them; a role without the claims group refused CLAIMS_UNREADABLE, any other failure thrown; the words: none, each neighbour and claim, the hint, the waiting line, a ticket asked that is no key quoted");
 {
   const { claimedNeighbours: neighboursOp, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
   const say = await import("./render.ts");
@@ -10987,7 +10987,7 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   const keys = got.ok ? got.value.neighbours.map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => `${c.state}${c.piece ? ` ${c.piece}` : ""}`).join(",")}]`).join(" ") : "refused";
   assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } }])
       && keys === "SMD-12:blocks[lapsed] SMD-11:relates_to@SMD-10[live PR 2]" && got.value.waitingRead === true && !("waitingUnread" in got.value) && !JSON.stringify(got.value).includes("\"id\""),
-    `the ticket read as list_claims reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, no claim id (${keys})`);
+    `the ticket read as claim_work reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, no claim id (${keys})`);
   // Review pass 1: a ticket that is no key is refused, never answered "none", and nothing is asked; 115's marks and
   // white space are read away as claim_work reads them; a read past the ceiling fails the call.
   const { claimTicketKey } = await import("./core/neighbours.ts");
@@ -11000,9 +11000,9 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   try { await neighboursOp(ctxOf(Object.assign(new Error("canceling statement due to statement timeout"), { errno: "57014" })) as never, P, { ticket: "SMD-9" } as never); } catch (e) { cancelled = String((e as { errno?: unknown }).errno ?? ""); }
   asks.splice(0);
   assert(refusals.every((x) => !x.ok && x.refusal.code === "REFUSED_CLAIM_INPUT" && (x.refusal as { problem?: string }).problem === "ticket") && refusedAsks.length === 0
-      && marked.ok && marked.value.ticket === "SMD-9" && marked.value.neighbours.length === 2 && claimTicketKey("\tSMD-9\n") === "SMD-9" && claimTicketKey("SMD-3379") === "SMD-3379"
+      && marked.ok && marked.value.ticket === "SMD-9" && marked.value.neighbours.length === 2 && claimTicketKey("\tSMD-9\n") === "SMD-9" && claimTicketKey("\u0001SMD-9\u009F") === "SMD-9" && claimTicketKey("SMD-3379") === "SMD-3379"
       && cancelled === "57014",
-    `a ticket that is no key is refused REFUSED_CLAIM_INPUT, nothing asked (blank, words, a piece after it, a long s, a leading zero, a one-letter team, eleven digits, a key 201 characters long with its spaces); the soft hyphen and zero-width space read away; a read past the ceiling fails the call (${refusals.map((x) => (x.ok ? "ok" : x.refusal.code)).join(" ")} | ${cancelled})`);
+    `a ticket that is no key is refused REFUSED_CLAIM_INPUT, nothing asked (blank, words, a piece after it, a long s, a leading zero, a one-letter team, eleven digits, a key 201 characters long with its spaces); the soft hyphen and zero-width space read away, and a C0 and a C1 control (review pass 3); a read past the ceiling fails the call (${refusals.map((x) => (x.ok ? "ok" : x.refusal.code)).join(" ")} | ${cancelled})`);
   const unread = await neighboursOp(ctxOf({ ...answer, waitingUnread: "ungranted" }) as never, P, { ticket: "SMD-9" } as never);
   const none = await neighboursOp(ctxOf({ neighbours: [], claims: [], waitingUnread: null }) as never, P, { ticket: "SMD-9" } as never);
   const noClaims = await neighboursOp(ctxOf(Object.assign(new Error("permission denied for table work_claims"), { errno: "42501" })) as never, P, { ticket: "SMD-9" } as never);
