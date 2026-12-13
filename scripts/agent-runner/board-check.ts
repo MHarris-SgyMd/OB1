@@ -88,7 +88,7 @@ export async function selfCheck(): Promise<number> {
     ok(issueCall?.variables.id === "SMD-9", "the issue is resolved by its identifier");
     const mut = s.calls.find((c) => c.query.includes("issueUpdate"));
     ok(mut?.variables.id === "uuid-1", "the mutation targets the issue's uuid, not its identifier");
-    ok(JSON.stringify(mutationInput(s.calls)) === JSON.stringify({ stateId: "st-ip" }), "the input sets the In Progress state and nothing else");
+    ok(JSON.stringify(mutationInput(s.calls)) === JSON.stringify({ stateId: "st-ip" }), "a reply without the assignee: the input sets the In Progress state and nothing else (the assignee's cases are the next section)");
   });
 
   await section("moveToInProgress sets the assignee to no one only on an issue read as assigned to no one (SMD-5173)", async () => {
