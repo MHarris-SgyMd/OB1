@@ -63,6 +63,8 @@ const TABLES = [
   "ob1_agent_keys",
   "ob1_agents",
   "schema_migrations",
+  // 166's record of which migration made a function's form (SMD-4742): no foreign key either way.
+  "ob1_function_forms",
   "ob1_config",
   // 034's opt-in query log (SMD-1295): no foreign key either way, so its place
   // in the order is free. Missing until SMD-1749's test-upgrade [20] built a
@@ -641,6 +643,11 @@ const FUNCTIONS = [
   "list_settled_parts(text, int, text, timestamptz, uuid, int)",
   "ob1_quote_place(text, text)",
   "ob1_part_quote_place(text, text, boolean)",
+  // 164 (SMD-4446): the accepted parts that stand on a thought.
+  "settled_parts_on(uuid[], int)",
+  // 166 (SMD-4742): the migrator's helpers that carry a function's grants across a change of its signature.
+  "ob1_capture_function_acl(integer, text, text[])",
+  "ob1_replay_function_acl(regprocedure, text)",
 ];
 
 /**
