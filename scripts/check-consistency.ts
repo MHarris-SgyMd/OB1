@@ -756,6 +756,24 @@
  *      neither names (a type left unexported, or imported from another
  *      file), the hook's own marker codes, and whether a section's
  *      handling is right
+ *  63. the import runner's image copies every file its build step resolves
+ *      (SMD-5062): each file Bun's bundler lists or an import resolves to,
+ *      from the entries that deploy/orchestration/runner.Dockerfile's
+ *      `RUN bun build` names, is brought in by a COPY above that step, by
+ *      name or by a `*` in a file's name, and is one the root .dockerignore
+ *      leaves in the build's context; each file a COPY names is tracked,
+ *      in the checkout and left in the context; and no file of the graph
+ *      imports a package, or a file by a tsconfig path, by a folder's name or
+ *      a name with its ending left off in another case than git has it, or
+ *      through a symbolic link or a folder's package.json, which the image
+ *      does not resolve or may not. Only a build of the image said so before.
+ *      One written form of the step, of a COPY and of an ignore rule is read,
+ *      and a line in another is refused. Its probe pins what it refuses and
+ *      passes, two trees of their own what the bundler lists, and each COPY
+ *      and `!` line the tree's pass rests on is taken away in turn. Not
+ *      held, among others: a file the code reads at run time by a path it
+ *      builds, an import whose specifier is computed, a macro import, what
+ *      any RUN but the step does, and the emitters pipelines.json names
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -763,10 +781,11 @@
  * Exits non-zero on any violation.
  */
 
-import { readFileSync, existsSync, readdirSync, statSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, symlinkSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { isBuiltin } from "node:module";
 import { execFileSync } from "node:child_process";
-import { join, dirname, relative, sep, posix } from "node:path";
+import { join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
 import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
@@ -15143,6 +15162,726 @@ function checkClaimRule() {
   }
 }
 checkClaimRule();
+
+// ── 63: the import runner's image copies every file its build step resolves (SMD-5062) ──
+//
+// deploy/orchestration/runner.Dockerfile copies its files by name, and its
+// `RUN bun build <entries>` step resolves every import of theirs. So a file
+// one of them comes to import needs a COPY above that step, and a `!` line in
+// the root .dockerignore where a rule keeps it out of the build's context.
+// Nothing run in a checkout said so: db/ci-parity.sh builds no image, and
+// only Brain Checks' "The import runner's image builds" failed, after a push.
+// Missed four times (SMD-3338, SMD-4112, SMD-3318 and SMD-5025).
+//
+// The graph is the bundler's own, the image's step run in the checkout:
+// Bun.build over the entries the Dockerfile's line names, in memory, with
+// `packages: "external"`, so no package is resolved and none fetched, and
+// with NODE_ENV and BUN_ENV as the bundler takes them where neither is set
+// (it folds a test of either by both, and neither the Dockerfile nor
+// oven/bun's image sets one). The files the step needs are the metafile's
+// inputs and every file an import of one resolved to. The second is no part
+// of the first: the bundler leaves out of its inputs a file that only code
+// it dropped reaches (an `import()` in a function nothing calls, or one whose
+// result nothing uses), with that file's own imports, and under a
+// package.json that says `sideEffects: false`, which the image has not, much
+// more; the step still fails with any of them gone. So each file resolved
+// and not listed is bundled again as an entry, until none is new. Where the
+// bundler resolves nothing, this asks for nothing: an import written with
+// `type`, one only a type uses or nothing uses, and one in a `try` whose file
+// the checkout lacks (measured on Bun 1.4.3 against the step's own
+// `bun build`; the probe trees below hold the reading).
+//
+// An import the bundler resolves by anything but a relative path is
+// refused: a package, since the image installs none, and a tsconfig path,
+// since the ignore file keeps every tsconfig.json out. So is a name written
+// in another case than git has it where the image may not find it. A folder's
+// name: a build of the image failed for one. A file's name with its ending
+// left off: a case-sensitive disk never found one alone, and found it in some
+// runs beside an importer that wrote the name as the file has it, on a Mac's
+// case-sensitive volume and on Linux alike. A Mac's own disk resolves both.
+// (A file's own name in full, where an import writes it, the bundler finds in
+// any case, on any disk, a build of the image among them, and that passes.
+// An entry's own name in another case it finds on a Mac and not on Linux.)
+// And so is a file found elsewhere than its name says: through a symbolic
+// link, which the bundler reads through and no COPY of the file it points at
+// brings, or through a folder's package.json. A file is where its name says
+// when its path is the name written, that name with one of the nine endings
+// the bundler puts on, that name with its ending changed as the bundler
+// changes one (`.js` for a `.ts`), or the index of the folder so named, by
+// one of the nine; each as measured.
+//
+// The image is read as laid out like the checkout: each COPY puts a file
+// where its path from the root says, under the step's WORKDIR. One written
+// form is read and a line in another is refused, not guessed at: check 57's
+// first form parsed every COPY and read a dozen shapes wrongly. The step is
+// read where `bun build` begins its RUN, the two words once in the file: its
+// entries, then `--target=bun` and an `--outdir`, up to an `&&`. What could
+// be read two ways is refused whole, at the cost of some that would build:
+// any `<<`, which may open a here-document; an ENV or ARG above the step with
+// a name that is not plain, a blank in a `NAME=value` word or a character
+// outside plain ASCII, since a quote, a variable or a blank Docker alone
+// parts words at can spell a name this would not know; a `# escape=` line
+// anywhere; a SHELL; the words `bun build` a second time in a RUN, an `echo`
+// of them among those; a flag on any COPY; and the step's own RUN with a
+// character outside plain ASCII anywhere in it, since this reader parts a
+// line's words at Docker's blanks and the shell that runs the step at a space
+// or a tab (review passes one to six each found a spelling a narrower test
+// let by). Outside those, a line that is not in the one form read is refused
+// though it may build: a COPY to a file's name, into any folder but its own
+// under the WORKDIR, by a destination that is relative or has no slash at its
+// end, or of a folder; another flag on the step.
+//
+// The ignore file's rules are read as moby/patternmatcher reads them, the
+// library BuildKit matches with: a rule matches a path or a folder above it,
+// the last rule to match decides, a `*` stops at a slash, and a `**/` at a
+// rule's start is any folders or none. A rule in any other shape is refused
+// too. Check 57 reads no rule; this one must, to say that a named file needs
+// its `!` line before a build does.
+//
+// Stricter than the build, knowingly. A file the checkout has, imported in
+// a `try` or with a `.catch`, is asked for, though the step passes without
+// it. A package is refused where the step passes: one that only a type uses
+// or nothing uses, one asked for in a `try` or with a `.catch`, and a name
+// Bun serves itself that node:module does not list (node-fetch among them).
+// An entry written without its ending, or by its folder, builds and is told
+// to be written in full. And a folder's rule repeated below the exception
+// for a file in it keeps the file out here, where BuildKit's walk (fsutil,
+// MatchesUsingParentResults) lets it in.
+//
+// Not held: a file the code reads at run time by a path it builds; an import
+// whose specifier is computed; a macro import, which the metafile lists as an
+// import nothing uses and which the bundler runs, here as in the step (the
+// graph has none); what any RUN but the step does, be it a second bundle run
+// some way this does not count or a file a COPY brought moved or removed; a
+// base image that sets NODE_ENV or BUN_ENV; BUN_OPTIONS, which check 60 holds
+// to `--no-install`; the emitters pipelines.json names, which the image's
+// own `--check-emitters` step holds, with whatever an emitter itself imports;
+// a folder's package.json, which the image has not, naming another index
+// than the one the bundler takes without it; a tsconfig.json's options, which
+// the checkout's bundle follows and the image's has none to follow (its `jsx`
+// ones change what a `.tsx` file imports); a bunfig.toml a COPY puts in the
+// step's folder, which the image's bundle follows and this one does not; and
+// a COPY whose `*` takes no file the context holds, which podman's build
+// fails for where no other name on its line brings one.
+const RUNNER_DOCKERFILE = "deploy/orchestration/runner.Dockerfile";
+const CHECK_63 = "(check 63, SMD-5062)";
+/** One instruction of a Dockerfile: its word in capitals, its arguments, its whole text, and the line it begins on. */
+type DockerInstruction = { word: string; args: string[]; text: string; line: number };
+/** The blanks Docker parts an instruction's words at (parser.go's reWhitespace). No other white space parts two: a no-break space stays in its word. */
+const DOCKER_BLANKS = /[\t\v\f\r ]+/;
+/**
+ * A Dockerfile's instructions, their lines joined as BuildKit's parser joins them (parser.go's Parse): a line ending in
+ * a backslash that no backslash stands before, with blanks after it or none, runs on into the next, with nothing put
+ * between the two; a comment line is dropped wherever it stands, and a blank line inside a run-on instruction with it;
+ * one still running on at the file's end is read as far as it got. A line ends at a line feed, a carriage return
+ * before it or none, and a byte-order mark before the first word is white space here, as Docker drops it.
+ */
+function dockerInstructions(text: string): DockerInstruction[] {
+  const out: DockerInstruction[] = [];
+  const lines = text.split(/\r?\n/);
+  let said = "";
+  let line = 0;
+  let open = false;
+  const end = () => {
+    const whole = said.replace(/^\s+/, "");
+    const words = whole.split(DOCKER_BLANKS).filter(Boolean);
+    if (words.length) out.push({ word: words[0].toUpperCase(), args: words.slice(1), text: whole, line });
+    said = "";
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const body = lines[i].replace(/^\s+/, "");
+    if (body.startsWith("#") || (open && body === "")) continue;
+    if (!open) line = i + 1;
+    open = /(?:^|[^\\])\\[ \t]*$/.test(lines[i]);
+    said += open ? lines[i].replace(/\\[ \t]*$/, "") : lines[i];
+    if (!open) end();
+  }
+  end();
+  return out;
+}
+/**
+ * What check 63 reads of a Dockerfile: the entries of its one `bun build` step, as paths from the context's root, the
+ * line the step begins on and its WORKDIR; each COPY source, cleaned as Docker cleans it, with the folder it is copied
+ * into, its line and whether it stands above the step; and each thing not in the form read, in words. What could be
+ * read two ways is refused whole, as the comment above lists: any `<<`, an ENV or ARG above the step that is not
+ * plain, any `# escape=` line, a SHELL, the words `bun build` twice, a flag on a COPY, the step's own RUN outside plain
+ * ASCII.
+ */
+type ImageRead = { entries: string[]; buildLine: number; base: string; copies: { source: string; into: string; line: number; above: boolean }[]; unread: string[] };
+function imageBuildRead(dockerfile: string): ImageRead {
+  const ins = dockerInstructions(dockerfile);
+  const read: ImageRead = { entries: [], buildLine: 0, base: "", copies: [], unread: [] };
+  const froms = ins.filter((i) => i.word === "FROM").length;
+  if (froms !== 1) read.unread.push(`has ${froms} FROM lines: a Dockerfile of one stage is read`);
+  if (dockerfile.split(/\r?\n/).some((l) => /^#\s*escape\s*=/i.test(l.replace(/^\s+/, "")))) read.unread.push("has a `# escape=` line, which at a Dockerfile's head sets its escape character: a backslash is read as the character that runs a line on");
+  for (const i of ins) {
+    if (i.word === "ADD") read.unread.push(`line ${i.line} is an ADD: bring a file in with a COPY`);
+    if (i.word === "SHELL") read.unread.push(`line ${i.line} is a SHELL: a RUN is read as run by the image's own shell`);
+    if (i.text.includes("<<")) read.unread.push(`line ${i.line} holds \`<<\`: where that opens a here-document, Docker takes the lines under it for the instruction's own, and this check would read each as an instruction — write the line without one`);
+  }
+  /** How many times a RUN's text holds the words `bun build`, the one after the other, bun by its name or by a path to it. Words are parted at every character a path does not hold: a blank, a quote, a bracket or a shell's mark. A count of words, not of builds: an `echo` of the two is one. */
+  const builds = (i: DockerInstruction) => {
+    const words = i.word === "RUN" ? i.text.split(/[^\w.\/-]+/) : [];
+    return words.filter((w, n) => /(?:^|\/)bun$/.test(w) && words[n + 1] === "build").length;
+  };
+  const steps = ins.filter((i) => builds(i) > 0);
+  const count = steps.reduce((n, i) => n + builds(i), 0);
+  if (count !== 1) { read.unread.push(`holds the words \`bun build\` ${count} times in its RUN lines${count ? ` (line${steps.length === 1 ? "" : "s"} ${steps.map((s) => s.line).join(", ")})` : ""}: one step that resolves the image's imports is read, with every entry, and the two words nowhere else in a RUN`); return read; }
+  const build = steps[0];
+  read.buildLine = build.line;
+  if (build.args[0] !== "bun" || build.args[1] !== "build") { read.unread.push(`line ${build.line} does not begin \`bun build\`: the step is read where those two words begin its RUN, its entries from the WORKDIR`); return read; }
+  // This reader parts every instruction's words at Docker's blanks, and the shell that runs the step parts them at a space or a tab: the step's RUN is read where the two agree, and by the plainest test, in plain ASCII from end to end.
+  if (/[^\x21-\x7e \t]/.test(build.text)) read.unread.push(`line ${build.line}: the build step's line holds a character outside plain ASCII, or a blank that is no space or tab — this check parts a line's words at Docker's blanks and the shell that runs the step at a space or a tab, so the step is read where the two agree: write its RUN in plain ASCII, a space or a tab between its words`);
+  // The step's own words: its entries, then its flags, up to an `&&` or the RUN's end.
+  const and = build.args.indexOf("&&");
+  const step = build.args.slice(2, and < 0 ? undefined : and);
+  const flag = step.findIndex((a) => a.startsWith("-"));
+  const entries = step.slice(0, flag < 0 ? undefined : flag);
+  const flags = flag < 0 ? [] : step.slice(flag);
+  if (!entries.length) read.unread.push(`line ${build.line} names no entry between \`bun build\` and its first flag`);
+  for (const e of entries) {
+    if (/^[\w.\/-]+$/.test(e) && !e.startsWith("/") && !e.split("/").includes("..")) read.entries.push(posix.normalize(e));
+    else read.unread.push(`line ${build.line}: the build step's entry ${e} is no plain path from its WORKDIR (a wildcard, a variable or a path from the root is not read)`);
+  }
+  for (const f of flags) if (f !== "--target=bun" && !/^--outdir=[\w.\/-]+$/.test(f)) read.unread.push(`line ${build.line}: the build step's ${f} — after its entries the step is read with \`--target=bun\` and an \`--outdir=<folder>\`, up to an \`&&\` or its end: another flag changes what the step resolves, and an entry after a flag is not read`);
+  if (!flags.includes("--target=bun")) read.unread.push(`line ${build.line}: the build step has no \`--target=bun\`, and for another target the bundler resolves \`bun\` and Node's own modules otherwise`);
+  if (entries.length > 1 && !flags.some((f) => f.startsWith("--outdir="))) read.unread.push(`line ${build.line}: the build step has ${entries.length} entries and no \`--outdir=<folder>\`, without which the bundler takes one entry alone`);
+  const before = ins.slice(0, ins.indexOf(build));
+  for (const i of before) {
+    if (i.word !== "ENV" && i.word !== "ARG") continue;
+    // The names a line sets, where each is plain: an ARG's every word is a name, with a default or none; an ENV's words are each `NAME=value`, or in its old form a name and then its value. A `NAME=value` word may hold anything but a blank, and a line no character outside plain ASCII: Docker parts these words at blanks this reader does not, a no-break space among them.
+    const sets = /[^\x21-\x7e \t]/.test(i.text) ? null
+      : i.word === "ARG" ? (i.args.every((a) => /^[A-Za-z_]\w*(?:=|$)/.test(a)) ? i.args.map((a) => a.replace(/=.*$/, "")) : null)
+      : i.args.length > 0 && i.args.every((a) => /^[A-Za-z_]\w*=/.test(a)) ? i.args.map((a) => a.slice(0, a.indexOf("=")))
+      : i.args.length > 0 && /^[A-Za-z_]\w*$/.test(i.args[0]) ? [i.args[0]]
+      : null;
+    if (sets === null) read.unread.push(`line ${i.line}: an ${i.word} above the build step is read where each name it sets is plain, with no quote, backslash or variable in it, no \`NAME=value\` word holds a blank, in quotes or out, and no character is outside plain ASCII — one may set NODE_ENV or BUN_ENV, by which the bundler folds a test of either, in a spelling this check would not know: write the line so, or below the step if the step does not need it`);
+    else for (const name of sets) if (name === "NODE_ENV" || name === "BUN_ENV") read.unread.push(`line ${i.line} sets ${name} above the build step: the step is read as run with neither NODE_ENV nor BUN_ENV, since the bundler folds a test of either by both — set it below the step, if the image is to have it`);
+  }
+  const workdir = before.filter((i) => i.word === "WORKDIR").at(-1);
+  if (!workdir || !/^\/[\w.\/-]*$/.test(workdir.args.join(" "))) { read.unread.push(`the build step (line ${build.line}) has no WORKDIR above it that is one plain path from the root`); return read; }
+  read.base = workdir.args[0];
+  for (const i of ins) {
+    if (i.word !== "COPY") continue;
+    const odd = i.args.find((a) => a.startsWith("--") || !/^[\w.*\/-]+$/.test(a));
+    if (odd !== undefined || i.args.length < 2) { read.unread.push(`line ${i.line}: a COPY with ${odd ?? "no source"} — a flag, or a word that is more than a plain path (a quote, a bracket, a variable, a pattern beyond \`*\`, a letter or a space outside ASCII), is not read: write \`COPY <file>… /<folder>/\``); continue; }
+    const into = i.args[i.args.length - 1];
+    if (!into.startsWith("/") || !into.endsWith("/")) { read.unread.push(`line ${i.line}: a COPY into ${into} — its destination is read as a folder written from the root, with a slash at its end`); continue; }
+    const above = before.includes(i);
+    for (const said of i.args.slice(0, -1)) {
+      // The context's own root, written `.`, `./` or `/`, is the whole context.
+      const source = contextPath(said) || ".";
+      if (source === ".." || source.startsWith("../")) read.unread.push(`line ${i.line}: the COPY source ${said} is outside the build's context`);
+      else if (posix.dirname(source).includes("*")) read.unread.push(`line ${i.line}: the COPY source ${said} — a \`*\` is read in the file's name, and not in a folder's`);
+      else read.copies.push({ source, into, line: i.line, above });
+    }
+  }
+  return read;
+}
+/** A path with `*` in it as the pattern it is: any run of characters but a slash for each `*`, every other character itself. */
+const nameGlob = (path: string): string => path.replace(/[.+()|{}$]/g, "\\$&").replace(/\*/g, "[^/]*");
+/** Whether a COPY source takes a file: by its name, or by a `*` in it, as Go's filepath.Match reads one. */
+const copyTakes = (source: string): ((file: string) => boolean) => {
+  const pattern = new RegExp(`^${nameGlob(source)}$`);
+  return (file) => pattern.test(file);
+};
+/** The first folder a wildcard COPY source takes beside files, if any: a `*` finds a folder's name as it finds a file's, and Docker copies such a folder's files out of it, flat. */
+function folderTaken(source: string, tracked: ReadonlySet<string>): string | undefined {
+  const takes = copyTakes(source);
+  const under = source.slice(0, source.indexOf("*"));
+  const depth = source.split("/").length;
+  for (const file of tracked) {
+    if (!file.startsWith(under)) continue;
+    const parts = file.split("/");
+    if (parts.length > depth && takes(parts.slice(0, depth).join("/"))) return parts.slice(0, depth).join("/");
+  }
+  return undefined;
+}
+/** One rule of an ignore file: the line as written, trimmed, its number, whether it is an exception (a `!` line), and what its pattern matches. */
+type IgnoreRule = { said: string; line: number; except: boolean; test: RegExp };
+/** An ignore file as read: its rules in order, and each line not in the form read, in words. */
+type ImageIgnore = { rules: IgnoreRule[]; unread: string[] };
+/**
+ * An ignore file's rules as moby/patternmatcher reads them (ignorefile.ReadAll, then Pattern.compile): a line that
+ * begins with `#` is a comment, a byte-order mark before the first dropped; each rule is trimmed and its path cleaned;
+ * `*` is any run of characters but a slash, and a `**` followed by a slash at the rule's start is any folders or none.
+ * A rule with `?`, a bracket, a backslash, a caret or a `**` anywhere else is not read, nor is an indented `#` line,
+ * which Docker takes for a rule and a reader for a comment; each is listed in words.
+ */
+function ignoreRules(ignore: string): ImageIgnore {
+  const rules: IgnoreRule[] = [];
+  const unread: string[] = [];
+  // A byte-order mark first is dropped, as Docker drops it: with it on, a comment on the first line would read as an indented one.
+  (ignore.charCodeAt(0) === 0xfeff ? ignore.slice(1) : ignore).split("\n").forEach((raw, n) => {
+    const said = raw.trim();
+    if (raw.startsWith("#") || said === "") return;
+    const except = said.startsWith("!");
+    const path = contextPath((except ? said.slice(1) : said).trim());
+    const rest = path.replace(/^\*\*\//, "");
+    if (/[?[\]\\^]/.test(path) || rest.includes("**") || said.startsWith("#")) { unread.push(`line ${n + 1} (\`${said}\`) is no rule in the form read — a \`*\` within a name and a \`**/\` at the rule's start are read, and no \`?\`, bracket, backslash, caret or other \`**\`, nor an indented \`#\` line, which Docker takes for a rule: write it in those, with a rule for each name where one pattern will not do`); return; }
+    rules.push({ said, line: n + 1, except, test: new RegExp(`^${rest === path ? "" : "(?:.*/)?"}${nameGlob(rest)}$`) });
+  });
+  return { rules, unread };
+}
+/** The rule that decides a path: the last to match it or a folder above it (patternmatcher's MatchesOrParentMatches), or null when none does. A path is kept out of the context when the rule is no exception. */
+function ignoreDecides(rules: readonly IgnoreRule[], path: string): IgnoreRule | null {
+  const parts = path.split("/");
+  const paths = parts.map((_, n) => parts.slice(0, n + 1).join("/"));
+  let by: IgnoreRule | null = null;
+  for (const r of rules) if (paths.some((p) => r.test.test(p))) by = r;
+  return by;
+}
+/** One import of a file the bundler read: the specifier as written, and the file it resolved to, from the root, or null where the bundler left it external or the runtime serves it. */
+type ImageImport = { said: string; path: string | null };
+/** The files a build step reads, each with its imports. */
+type ImageGraph = Map<string, ImageImport[]>;
+/**
+ * The graph `bun build <entries> --target=bun` reads under `root`, or what the bundler said when it could not: Bun's
+ * own bundler, in memory, with every package left external and NODE_ENV and BUN_ENV as it takes them where neither is
+ * set. The metafile names a file by its path from the working directory; here each is from `root`. A file an import
+ * resolved to that the metafile does not list is given back as an entry, until each is listed: the bundler lists no
+ * file whose code it dropped, nor one a `require.resolve` names, and gives none of that file's own imports, which the
+ * step resolves all the same. A specifier the runtime serves (`bun:wrap`, which a `require.resolve` leaves) is no file,
+ * whatever path the metafile gives it. A build that fails gives no metafile, and its log says why; one the bundler
+ * throws for gives its words. `entries` holds one at least: the bundler throws for none.
+ */
+async function bundleGraph(root: string, entries: readonly string[]): Promise<ImageGraph | string[]> {
+  const real = realpathSync(root);
+  const rel = (p: string) => relative(real, resolve(p)).split(sep).join("/");
+  const all = [...entries];
+  for (;;) {
+    // The bundler throws, whatever `throw` says, where it cannot open the one folder its entries share: its words are a problem like any other.
+    let built: Awaited<ReturnType<typeof Bun.build>>;
+    try {
+      built = await Bun.build({ entrypoints: all.map((e) => join(real, e)), target: "bun", packages: "external", define: { "process.env.NODE_ENV": '"development"', "process.env.BUN_ENV": '"development"' }, metafile: true, throw: false });
+    } catch (thrown) {
+      return [String(thrown instanceof Error ? thrown.message : thrown).replaceAll(`${real}/`, "")];
+    }
+    if (!built.metafile) return built.logs.map((l) => `${l.position ? `${rel(l.position.file)}:${l.position.line}: ` : ""}${l.message.replaceAll(`${real}/`, "")}`);
+    const graph: ImageGraph = new Map(Object.entries(built.metafile.inputs).map(([file, { imports }]) => [rel(file), imports.map((i) => ({ said: i.original ?? i.path, path: i.external || isBuiltin(i.original ?? i.path) ? null : rel(i.path) }))]));
+    const unlisted = [...new Set([...graph.values()].flat().map((i) => i.path))].filter((p): p is string => p !== null && !graph.has(p) && !all.includes(p));
+    if (!unlisted.length) return graph;
+    all.push(...unlisted);
+  }
+}
+/** The endings the bundler changes: for a name written with the first, a file with one of the second (measured on Bun 1.4.3). */
+const BUNDLER_ENDINGS: Record<string, string[]> = { ".js": [".ts", ".tsx", ".mts"], ".jsx": [".ts", ".tsx", ".mts"], ".mjs": [".mts"], ".cjs": [".cts"] };
+/** The endings the bundler puts on a name written with none, and finds a folder's index by (measured on Bun 1.4.3). It uses no other: not a `.toml`, nor a `.d.ts`. */
+const BUNDLER_ADDS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+/**
+ * Whether a file the bundler found is the name written, both from the root (the root itself is ""): the name itself,
+ * in any case of its last name's letters (the bundler looks a file's name up so on any disk, and a folder's as
+ * written); the name with one of the bundler's endings put on; the name with its ending changed as the bundler changes
+ * one; or the index of the folder so named. Any other file was found some other way: through a symbolic link, or a
+ * folder's package.json.
+ */
+function fits(found: string, written: string): boolean {
+  if (posix.dirname(found) === posix.dirname(written) && posix.basename(found).toLowerCase() === posix.basename(written).toLowerCase()) return true;
+  const under = written === "" ? "" : `${written}/`;
+  if (BUNDLER_ADDS.some((put) => found === `${written}${put}` || found === `${under}index${put}`)) return true;
+  const ending = /\.[^./]+$/.exec(written)?.[0];
+  return ending !== undefined && (BUNDLER_ENDINGS[ending] ?? []).some((to) => found === `${written.slice(0, -ending.length)}${to}`);
+}
+/** One problem of an image's copy list: the file it is filed under, the Dockerfile or the root ignore file, and its words. */
+type ImageProblem = [where: string, said: string];
+/**
+ * What is wrong with an image's copy list, given the Dockerfile's name and its reading, the root ignore file's rules,
+ * the files git tracks that the checkout holds, and the graph its build step reads (or the bundler's words). A thing
+ * not in the form read comes first and alone: nothing is judged on a reading that guessed.
+ */
+function imageCopyProblems(name: string, read: ImageRead, ignore: ImageIgnore, tracked: ReadonlySet<string>, graph: ImageGraph | string[]): ImageProblem[] {
+  if (tracked.has(`${name}.dockerignore`)) return [[name, `has an ignore file of its own, ${name}.dockerignore, which BuildKit reads in place of the root's: fold its rules into the root ${IGNORE_FILE}, the one this check reads ${CHECK_63}`]];
+  const unread: ImageProblem[] = [...read.unread.map((u): ImageProblem => [name, u]), ...ignore.unread.map((u): ImageProblem => [IGNORE_FILE, u])];
+  /** A folder with the slash a COPY's destination ends in: the root's is its own. */
+  const slashed = (folder: string) => (folder.endsWith("/") ? folder : `${folder}/`);
+  // One destination is one thing to put right: it is told of once for a line's files of one folder, where the first of them stands, and those refused for another reason are not among them.
+  const mislaid = new Map<string, { at: number; line: number; source: string; into: string; expected: string; more: number }>();
+  for (const c of read.copies) {
+    const expected = posix.join(read.base, posix.dirname(c.source));
+    const folder = c.source.includes("*") ? folderTaken(c.source, tracked) : undefined;
+    // A folder's files go into the destination itself, so its layout is not judged: the COPY is refused whole.
+    if (c.source === "." || (!tracked.has(c.source) && [...tracked].some((t) => t.startsWith(`${c.source}/`)))) unread.push([name, `the COPY on line ${c.line} names ${c.source === "." ? "the whole context" : `${c.source}, a folder`}: a folder's COPY takes whatever the context holds of it, so no build fails for a file missing from it — name its files`]);
+    else if (folder !== undefined) unread.push([name, `the COPY on line ${c.line} names ${c.source}, whose \`*\` takes the folder ${folder} beside files, and Docker copies a folder's files out of it, flat — give the name an ending no folder has, as \`*.ts\``]);
+    else if (posix.join(c.into, ".") !== expected) {
+      const key = `${c.line} ${posix.dirname(c.source)}`;
+      const group = mislaid.get(key);
+      if (group) group.more += 1;
+      else mislaid.set(key, { at: unread.push([name, ""]) - 1, line: c.line, source: c.source, into: c.into, expected, more: 0 });
+    }
+  }
+  for (const m of mislaid.values()) unread[m.at] = [name, `the COPY on line ${m.line} puts ${m.source}${m.more ? ` and ${m.more} more` : ""} into ${m.into}, not ${slashed(m.expected)} — the image is read as laid out like the checkout under ${read.base}`];
+  if (unread.length) return unread.map(([where, u]) => [where, `${u} — check 63 reads the Dockerfile and the root ${IGNORE_FILE} in one written form each, and refuses another rather than guess at it ${CHECK_63}`]);
+  const out: string[] = [];
+  const keptOut = (file: string) => { const by = ignoreDecides(ignore.rules, file); return by !== null && !by.except ? by : null; };
+  // A `!` line of the file's own. Where a later rule keeps the file out all the same, that line is to be moved, not written again.
+  const ownLet = (file: string) => ignore.rules.find((r) => r.except && r.test.test(file));
+  // A name git has in another case. A folder's name in another case, or a name the bundler completes, comes back from the bundler as written, and every file under it with it: each such file is told of once, at the entry or the import that leaves the tracked files, and is not judged itself.
+  let lower: Map<string, string> | undefined;
+  const twinOf = (file: string): string | undefined => {
+    if (tracked.has(file)) return undefined;
+    lower ??= new Map([...tracked].map((t) => [t.toLowerCase(), t]));
+    return lower.get(file.toLowerCase());
+  };
+  // The files in the image when the step runs, and the files a COPY above it names, held or not: a named file's own problem is said once.
+  const image = new Set<string>();
+  const named = new Set<string>();
+  for (const c of read.copies) {
+    if (c.source.includes("*")) {
+      const takes = copyTakes(c.source);
+      if (c.above) for (const file of tracked) if (takes(file) && !keptOut(file)) image.add(file);
+      continue;
+    }
+    if (c.above) named.add(c.source);
+    const by = keptOut(c.source);
+    const own = by ? ownLet(c.source) : undefined;
+    const twin = twinOf(c.source);
+    // The file git has is named too, in the other case: its own problem is this line's, said once.
+    if (twin !== undefined && c.above) named.add(twin);
+    if (twin !== undefined) out.push(`the COPY on line ${c.line} names ${c.source}, and git has the file as ${twin}: the case of the letters differs, which a Mac's disk forgives and the image's does not — write the name as git has it`);
+    else if (!tracked.has(c.source)) out.push(`the COPY on line ${c.line} names ${c.source}, which is no tracked file in the checkout: take the name off if the file was renamed or removed, and the line with it if it names no other, or git add it if it is new`);
+    else if (by) out.push(`the COPY on line ${c.line} names ${c.source}, which the root ${IGNORE_FILE} keeps out of the build's context (its line ${by.line}, \`${by.said}\`), so the image's build fails "not found": ${own ? `move its \`!\` line (line ${own.line}) below that one` : `add a \`!${c.source}\` line below that one`}`);
+    else if (c.above) image.add(c.source);
+  }
+  const filed = (): ImageProblem[] => out.map((said) => [name, `${said} ${CHECK_63}`]);
+  if (Array.isArray(graph)) { out.push(`its build step's entries do not bundle in the checkout, so they will not in the image: ${graph.join("; ")} — the bundler names what it met first, and more may follow`); return filed(); }
+  for (const e of read.entries) {
+    // A folder in another case comes back as written, so the entry is in the graph and is no file git has. (An entry whose own name alone is in another case a Mac's bundler finds, under the file's name; Linux's does not find it, and its words are the problem there.)
+    const twin = twinOf(e);
+    if (twin !== undefined && !fits(twin, e)) { out.push(`the build step (line ${read.buildLine}) names the entry ${e}, and git has the file as ${twin}: the case of the letters differs, which a Mac's disk forgives and the image's does not — write the name as git has it`); continue; }
+    if (graph.has(e)) continue;
+    // An entry the bundler found under a fuller name, or through a link, is in the graph by that name and not its own.
+    const full = [...graph.keys()].find((file) => fits(file, e));
+    out.push(full !== undefined ? `the build step (line ${read.buildLine}) names the entry ${e}, and the bundler finds ${twinOf(full) ?? full}: write the file's name as git has it, in full` : `the bundler's graph holds no ${e}, an entry of the build step (line ${read.buildLine}): a symbolic link, which the bundler reads through, or a reading that is broken — name the file itself`);
+  }
+  for (const [file, imports] of graph) {
+    if (twinOf(file) !== undefined) continue;
+    for (const i of imports) {
+      if (/^\.{1,2}(?:\/|$)/.test(i.said)) {
+        if (i.path === null) continue;
+        // The name as written, from the root, a slash at its end taken off; the root itself is "".
+        const joined = posix.join(posix.dirname(file), i.said).replace(/\/+$/, "");
+        const written = joined === "." ? "" : joined;
+        const twin = twinOf(i.path);
+        // The bundler gives a name it completes, with an ending or a folder's index, by one path to every importer, as the first wrote it; a name in full it gives each importer as that one wrote it. So an importer that wrote the name as git has it is not told of another's spelling.
+        if (twin !== undefined) { if (!fits(twin, written)) out.push(`${file} imports ${i.said}, and git has the file as ${twin}: the case of the letters differs, which a Mac's disk forgives and the image's may not — write the name as git has it`); }
+        else if (fits(i.path, written)) continue;
+        else if (fits(i.path.toLowerCase(), written.toLowerCase())) out.push(`${file} imports ${i.said}, and the file is ${i.path}: the case of the letters differs, and with its ending left off or changed the image's disk may not find the name, as a Mac's does — write the name as the file has it`);
+        else out.push(`${file} imports ${i.said}, and the bundler finds it at ${i.path}: a symbolic link leads there, or a folder's package.json, and the image holds the files its COPY lines name, each under its own name — import the file by its own path`);
+      } else if (i.path !== null) out.push(`${file} imports ${i.path} as ${i.said}, no relative path: a tsconfig path or the like resolves it in a checkout, and the image has no tsconfig.json (the root ${IGNORE_FILE} keeps each out) — write the import as a relative path`);
+      else if (!isBuiltin(i.said)) out.push(`${file} imports the package ${i.said}, and the image installs none: unless Bun serves the name itself, its build step (line ${read.buildLine}) fails to resolve it where anything uses it (unless the import is one the bundler lets fail, as in a \`try\`) — import a file by its relative path, write \`import type\` where a type is all that is used, or take the import off`);
+    }
+  }
+  // Every file the step needs: each the metafile lists and each an import resolved to, listed or not.
+  const needed = new Set([...graph.keys(), ...[...graph.values()].flat().map((i) => i.path).filter((p): p is string => p !== null)]);
+  for (const file of needed) {
+    if (image.has(file) || named.has(file) || twinOf(file) !== undefined) continue;
+    const importers = [...graph].filter(([, theirs]) => theirs.some((i) => i.path === file)).map(([from]) => from);
+    const who = importers.length ? `${importers.join(" and ")} import${importers.length === 1 ? "s" : ""} ${file}` : `${file} is an entry of the build step`;
+    const aside = importers.length ? " (unless the import is one the bundler lets fail, as in a `try`)" : "";
+    const by = keptOut(file);
+    const wild = by ? undefined : read.copies.find((c) => c.above && c.source.includes("*") && copyTakes(c.source)(file));
+    const below = read.copies.find((c) => !c.above && c.source === file);
+    const beside = read.copies.find((c) => c.above && !c.source.includes("*") && posix.dirname(c.source) === posix.dirname(file));
+    const copy = wild ? `git add ${file}, which git does not track: the COPY on line ${wild.line} takes it then`
+      : below ? `move its COPY (line ${below.line}) above the step`
+      : beside ? `add ${file} to the COPY on line ${beside.line}`
+      : `add a line \`COPY ${file} ${slashed(posix.join(read.base, posix.dirname(file)))}\` above the step`;
+    const own = by ? ownLet(file) : undefined;
+    const letIn = !by ? ""
+      : own ? `, and move its \`!\` line (line ${own.line} of the root ${IGNORE_FILE}) below line ${by.line} (\`${by.said}\`), which keeps the file out of the build's context`
+      : `, and a \`!${file}\` line to the root ${IGNORE_FILE} below its line ${by.line} (\`${by.said}\`), which keeps the file out of the build's context`;
+    const untracked = wild || tracked.has(file) ? "" : ` — and git does not track ${file} by that name: git add it`;
+    out.push(`${who}, which no COPY above the build step (line ${read.buildLine}) brings into the image, so the step's bun build fails there${aside}: ${copy}${letIn}${untracked}`);
+  }
+  return filed();
+}
+/**
+ * Each line an image's pass rests on, taken away in turn: a COPY above the step that alone brings a file of the graph,
+ * by name or by wildcard, and the `!` lines of a file of the graph or one a COPY names, which the ignore file keeps
+ * out without them. `copies` counts the files such a COPY stands behind and `lets` the files such `!` lines let in;
+ * `unheld` names each whose file the problems then do not name. A line the pass does not rest on is left: a name a
+ * wildcard takes too, and a `!` line for a file no rule keeps out.
+ */
+function imageLinesHeld(name: string, read: ImageRead, ignore: ImageIgnore, tracked: ReadonlySet<string>, graph: ImageGraph): { copies: number; lets: number; unheld: string[] } {
+  let copies = 0;
+  let lets = 0;
+  const unheld: string[] = [];
+  const above = read.copies.filter((c) => c.above).map((c) => ({ c, takes: copyTakes(c.source) }));
+  // A wildcard's COPY is the one line behind many files: its problems are found once.
+  const without = new Map<ImageRead["copies"][number], ImageProblem[]>();
+  for (const file of new Set([...graph.keys(), ...read.copies.filter((c) => !c.source.includes("*")).map((c) => c.source)])) {
+    const names = (found: ImageProblem[]) => found.some(([, p]) => p.includes(` ${file}, which `) || p.startsWith(`${file} is an entry of the build step, which `));
+    const brings = graph.has(file) ? above.filter((a) => a.takes(file)) : [];
+    if (brings.length === 1) {
+      copies++;
+      const taken = brings[0].c;
+      if (!without.has(taken)) without.set(taken, imageCopyProblems(name, { ...read, copies: read.copies.filter((c) => c !== taken) }, ignore, tracked, graph));
+      if (!names(without.get(taken) ?? [])) unheld.push(`${file}, without the COPY on line ${brings[0].c.line}`);
+    }
+    const rules = ignore.rules.filter((r) => !(r.except && r.test.test(file)));
+    const by = ignoreDecides(rules, file);
+    if (rules.length < ignore.rules.length && by !== null && !by.except) {
+      lets++;
+      if (!names(imageCopyProblems(name, read, { rules, unread: [] }, tracked, graph))) unheld.push(`${file}, without its \`!\` line`);
+    }
+  }
+  return { copies, lets, unheld };
+}
+async function checkRunnerImage() {
+  const NAME = "x/img.Dockerfile";
+  const DF = "FROM x\nENV BUN_OPTIONS=--no-install\nWORKDIR /app\n# COPY a/commented.ts /app/a/\nCOPY a/e.ts a/one.ts \\\n  # a comment inside the instruction\n     a/two.ts /app/a/\nCOPY b/*.ts /app/b/\nCOPY ./b/core//f.ts /app/b/core/\nRUN bun build a/e.ts ./a/two.ts --target=bun --outdir=/tmp/r \\\n && rm -rf /tmp/r\nCOPY a/late.ts /app/a/\n";
+  const IG = "# a comment\n**/test-*.ts\na/*.ts\n!a/e.ts\n!a/one.ts\n!a/two.ts\n!a/late.ts\nc\n\n";
+  const T = ["a/e.ts", "a/one.ts", "a/two.ts", "a/late.ts", "a/new.ts", "a/commented.ts", "b/x.ts", "b/y.ts", "b/test-x.ts", "b/latest-x.ts", "b/x.tsx", "b/wxts", "b/.ts", "b/index.ts", "b/Up.ts", "b/y.test.ts", "b/core/f.ts", "b/core/g.ts", "c/z.ts", "d/p.ts", "d/q.ts", "d/x.mts", "d/y.cts", "d/z.tsx", "z/b/w.ts", "test-root.ts"];
+  // A graph as written: each file with its specifiers. `x!` is one the bundler left external, `x=>y` one it resolved to y, and any other a relative path, resolved as written.
+  type Said = Record<string, string[]>;
+  const graphOf = (said: Said): ImageGraph => new Map(Object.entries(said).map(([file, specs]) => [file, specs.map((s) => (s.endsWith("!") ? { said: s.slice(0, -1), path: null } : s.includes("=>") ? { said: s.split("=>")[0], path: s.split("=>")[1] } : { said: s, path: posix.join(posix.dirname(file), s) }))]));
+  const G: Said = { "a/e.ts": ["./one.ts", "../b/x.ts", "node:fs!", "bun!", "bun:wrap!"], "a/one.ts": ["../b/core/f.ts"], "a/two.ts": [], "b/x.ts": ["./y.ts", "./unused.ts!"], "b/y.ts": [], "b/core/f.ts": [] };
+  /** G with one file under another name, as the bundler gives a file by the name its first importer wrote. */
+  const renamed = (from: string, to: string): Said => Object.fromEntries(Object.entries(G).map(([file, specs]) => [file === from ? to : file, specs]));
+  /** G with one more import in `from`, and the file it resolves to when `to` names one. */
+  const gains = (from: string, spec: string, to?: string): Said => ({ ...G, [from]: [...G[from], spec], ...(to === undefined ? {} : { [to]: [] }) });
+  const keptOutSays = (line: number, file: string, rule: number, said: string, remedy = `add a \`!${file}\` line below that one`) => `the COPY on line ${line} names ${file}, which the root .dockerignore keeps out of the build's context (its line ${rule}, \`${said}\`), so the image's build fails "not found": ${remedy} (check 63`;
+  const NBSP = String.fromCharCode(0xa0);
+  const VT = String.fromCharCode(11);
+  const FF = String.fromCharCode(12);
+  const STEP = "a/e.ts ./a/two.ts --target=bun --outdir=/tmp/r";
+  const BOM = String.fromCharCode(0xfeff);
+  const NO_WORKDIR = "the build step (line 10) has no WORKDIR above it";
+  // [why, the Dockerfile, the ignore file, the tracked files, the graph or the bundler's words, what each problem it reports says, in order]: none for a pass.
+  const cases: [string, string, string, string[], Said | string[], string[]][] = [
+    ["every file of the graph copied above the step — by name, on a run-on line past a comment, by a wildcard, by a path Docker cleans — and a builtin and an unused import asking for nothing", DF, IG, T, G, []],
+    ["a folder by its name, by `.` and by `..`, which is its index", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "../b=>b/index.ts"], "b/x.ts": [...G["b/x.ts"], ".=>b/index.ts"], "b/core/f.ts": ["..=>b/index.ts"], "b/index.ts": [] }, []],
+    ["…and the root's own index, by `..` from a folder under it", DF.replace("RUN bun build", "COPY index.ts /app/\nRUN bun build"), IG, [...T, "index.ts"], { ...G, "a/e.ts": [...G["a/e.ts"], "..=>index.ts"], "index.ts": [] }, []],
+    ["every instruction's word in small letters", DF.replace(/^(FROM|ENV|WORKDIR|COPY|RUN)/gm, (word) => word.toLowerCase()), IG, T, G, []],
+    ["a file the graph gained that no COPY names: its importer and its folder's COPY, with the `!` line it needs", DF, IG, T, gains("a/e.ts", "./new.ts", "a/new.ts"), ["a/e.ts imports a/new.ts, which no COPY above the build step (line 10) brings into the image, so the step's bun build fails there (unless the import is one the bundler lets fail, as in a `try`): add a/new.ts to the COPY on line 5, and a `!a/new.ts` line to the root .dockerignore below its line 3 (`a/*.ts`), which keeps the file out of the build's context (check 63, SMD-5062)"]],
+    ["a run-on line with blanks after its backslash, a blank line and a line of one backslash inside it, each of Docker's five blanks between words, a destination with a doubled slash and a dot, an instruction's word in small letters, a `bun build` in an instruction that is no RUN, and a WORKDIR above the last and one below the step", `${DF.replace("a/one.ts \\\n", "a/one.ts \\ \t\n\n\\\n").replace("COPY b/*.ts /app/b/", `copy${VT}b/*.ts\t\r${FF}/app//b/./`).replace("ENV BUN_OPTIONS=--no-install\n", "WORKDIR /tmp\n")}WORKDIR /srv\nCMD bun build a/late.ts\n`, IG, T, G, []],
+    ["another WORKDIR than /app and another --outdir, each with a dot and a hyphen, and the line to write under the one", DF.replaceAll("/app", "/srv/app-1.2").replace("--outdir=/tmp/r", "--outdir=/tmp/r-1.0"), IG, T, gains("a/e.ts", "../d/q.ts", "d/q.ts"), ["add a line `COPY d/q.ts /srv/app-1.2/d/` above the step "]],
+    ["an instruction still running on at the file's end is read", `${DF}ADD a/late.ts /app/a/ \\`, IG, T, G, ["line 13 is an ADD"]],
+    ["carriage returns before the line feeds, and a byte-order mark first, in both files", `${BOM}${DF.replaceAll("\n", "\r\n")}`, `${BOM}${IG.replaceAll("\n", "\r\n")}`, T, G, []],
+    ["two importers, both named", DF, IG, T, { ...gains("a/e.ts", "./new.ts", "a/new.ts"), "a/two.ts": ["./new.ts"] }, ["a/e.ts and a/two.ts import a/new.ts, which"]],
+    ["a file an import resolved to that the graph does not list", DF, IG, T, gains("a/e.ts", "./new.ts"), ["a/e.ts imports a/new.ts, which no COPY above the build step (line 10)"]],
+    ["a file in a folder no COPY takes, which a folder's rule keeps out", DF, IG, T, gains("a/e.ts", "../c/z.ts", "c/z.ts"), ["add a line `COPY c/z.ts /app/c/` above the step, and a `!c/z.ts` line to the root .dockerignore below its line 8 (`c`)"]],
+    ["a file copied below the step", DF, IG, T, gains("a/e.ts", "./late.ts", "a/late.ts"), ["move its COPY (line 12) above the step"]],
+    ["a file named in a comment alone", DF, IG, T, gains("a/e.ts", "./commented.ts", "a/commented.ts"), ["add a/commented.ts to the COPY on line 5"]],
+    ["an entry the graph does not hold", DF, IG, T, Object.fromEntries(Object.entries(G).filter(([file]) => file !== "a/two.ts")), ["the bundler's graph holds no a/two.ts, an entry of the build step (line 10)"]],
+    ["an entry no COPY names", DF.replace("     a/two.ts /app/a/", "     /app/a/"), IG, T, G, ["a/two.ts is an entry of the build step, which no COPY above the build step (line 10) brings into the image, so the step's bun build fails there: add a/two.ts to the COPY on line 5"]],
+    ["a wildcard takes its folder's files, and none of a folder below it", DF, IG, T, gains("a/one.ts", "../b/core/g.ts", "b/core/g.ts"), ["add b/core/g.ts to the COPY on line 9 "]],
+    ["a wildcard takes a name to its end and from its folder's start, and its dot is a dot: no b/x.tsx, no z/b/w.ts, no b/wxts", DF, IG, T, { ...gains("a/e.ts", "../b/x.tsx", "b/x.tsx"), "a/two.ts": ["../z/b/w.ts"], "z/b/w.ts": [], "b/y.ts": ["./wxts"], "b/wxts": [] }, ["add a line `COPY b/x.tsx /app/b/` above the step ", "add a line `COPY z/b/w.ts /app/z/b/` above the step ", "add a line `COPY b/wxts /app/b/` above the step "]],
+    ["a wildcard takes no file the ignore file keeps out", DF, IG, T, gains("b/x.ts", "./test-x.ts", "b/test-x.ts"), ["add a line `COPY b/test-x.ts /app/b/` above the step, and a `!b/test-x.ts` line to the root .dockerignore below its line 2 (`**/test-*.ts`)"]],
+    ["…and takes one a `**/` rule's name only ends like, and one its star finds nothing in: b/latest-x.ts is no test-*.ts, and b/.ts is a *.ts", DF, IG, T, { ...gains("b/x.ts", "./latest-x.ts", "b/latest-x.ts"), "b/y.ts": ["./.ts"], "b/.ts": [] }, []],
+    ["a wildcard below the step brings nothing into it", `${DF}COPY b/core/*.ts /app/b/core/\n`, IG, T, gains("a/one.ts", "../b/core/g.ts", "b/core/g.ts"), ["add b/core/g.ts to the COPY on line 9 "]],
+    ["a file whose folder only a COPY below the step names", `${DF}COPY d/p.ts /app/d/\n`, IG, T, gains("a/e.ts", "../d/q.ts", "d/q.ts"), ["add a line `COPY d/q.ts /app/d/` above the step "]],
+    ["a file git does not track, in a folder of named files", DF, IG, T, gains("a/e.ts", "./fresh.ts", "a/fresh.ts"), ["add a/fresh.ts to the COPY on line 5, and a `!a/fresh.ts` line to the root .dockerignore below its line 3 (`a/*.ts`), which keeps the file out of the build's context — and git does not track a/fresh.ts by that name: git add it (check 63"]],
+    ["…and in a wildcard's folder, where adding it to git is all there is to do", DF, IG, T, gains("b/x.ts", "./fresh.ts", "b/fresh.ts"), ["so the step's bun build fails there (unless the import is one the bundler lets fail, as in a `try`): git add b/fresh.ts, which git does not track: the COPY on line 8 takes it then (check 63"]],
+    ["a named file whose `!` line is gone: the COPY's problem, and the import's not said beside it", DF, IG.replace("!a/one.ts\n", ""), T, G, [keptOutSays(5, "a/one.ts", 3, "a/*.ts")]],
+    ["a `!` line above the rule that keeps its file out: the last rule to match decides, and the line is to be moved", DF, `!a/one.ts\n${IG.replace("!a/one.ts\n", "")}`, T, G, [keptOutSays(5, "a/one.ts", 4, "a/*.ts", "move its `!` line (line 1) below that one")]],
+    ["…and so it is at an import's problem, where the file has no COPY yet", DF, `!a/new.ts\n${IG}`, T, gains("a/e.ts", "./new.ts", "a/new.ts"), ["add a/new.ts to the COPY on line 5, and move its `!` line (line 1 of the root .dockerignore) below line 4 (`a/*.ts`), which keeps the file out of the build's context (check 63"]],
+    ["an indented `!` line, which Docker trims", DF, IG.replace("!a/one.ts\n", "  !a/one.ts\n"), T, G, []],
+    ["a COPY below the step is held to the ignore file too", DF, IG.replace("!a/late.ts\n", ""), T, G, [keptOutSays(12, "a/late.ts", 3, "a/*.ts")]],
+    ["a `**/` rule keeps out a file at the root", `${DF}COPY test-root.ts /app/\n`, IG, T, G, [keptOutSays(13, "test-root.ts", 2, "**/test-*.ts")]],
+    ["a name in a COPY in another case than git has it", `${DF}COPY a/Late.ts /app/a/\n`, IG, T, G, ["the COPY on line 13 names a/Late.ts, and git has the file as a/late.ts: the case of the letters differs"]],
+    ["…above the step, of a file the graph holds: said once, with no word to add the name", DF.replace("COPY a/e.ts a/one.ts", "COPY a/e.ts a/One.ts"), IG, T, G, ["the COPY on line 5 names a/One.ts, and git has the file as a/one.ts: "]],
+    ["…below the step, of a file the graph holds, which no COPY above it brings", DF.replace("COPY a/e.ts a/one.ts", "COPY a/e.ts").replace("COPY a/late.ts /app/a/", "COPY a/late.ts a/One.ts /app/a/"), IG, T, G, ["the COPY on line 12 names a/One.ts, and git has the file as a/one.ts: ", "a/e.ts imports a/one.ts, which no COPY above the build step (line 10)"]],
+    ["a name git does not track, under a rule that would keep it out: no tracked file, and no word of a `!` line", `${DF}COPY a/gone.ts /app/a/\n`, IG, T, G, ["the COPY on line 13 names a/gone.ts, which is no tracked file in the checkout: take the name off if the file was renamed or removed, and the line with it if it names no other, or git add it if it is new (check 63"]],
+    ["a rule for a folder under a folder keeps out what is under it", DF, `${IG}b/core\n`, T, G, [keptOutSays(9, "b/core/f.ts", 10, "b/core")]],
+    ["a named file git does not track", DF, IG, T.filter((f) => f !== "a/one.ts"), G, ["the COPY on line 5 names a/one.ts, which is no tracked file in the checkout: take the name off"]],
+    ["…one whose name only begins a folder's", `${DF}COPY b/cor /app/b/\n`, IG, T, G, ["the COPY on line 13 names b/cor, which is no tracked file in the checkout"]],
+    ["a rule matches from the root and to the path's end, and its characters are themselves: `one.ts`, `*.ts`, `a/on`, `a/on..ts`, `a/o+ne.ts`, `a/(one).ts`, `a/one.ts|zzz`, `a/on{1}e.ts` and `a/one.ts$` keep out no a/one.ts", DF, `${IG}one.ts\n*.ts\na/on\na/on..ts\na/o+ne.ts\na/(one).ts\na/one.ts|zzz\na/on{1}e.ts\na/one.ts$\n`, T, G, []],
+    ["a folder's rule keeps out what is under it, and an exception lets one file back", DF.replace("RUN bun build", "COPY c/z.ts /app/c/\nRUN bun build"), `${IG}!c/z.ts\n`, T, gains("a/e.ts", "../c/z.ts", "c/z.ts"), []],
+    ["…and the same without the exception", DF.replace("RUN bun build", "COPY c/z.ts /app/c/\nRUN bun build"), IG, T, gains("a/e.ts", "../c/z.ts", "c/z.ts"), [keptOutSays(10, "c/z.ts", 8, "c")]],
+    ["an exception as Docker cleans it: a space after the !, a ./ and a doubled slash", DF, IG.replace("!a/one.ts", "! ./a//one.ts"), T, G, []],
+    ["a package", DF, IG, T, gains("a/e.ts", "left-pad!"), ["a/e.ts imports the package left-pad, and the image installs none: unless Bun serves the name itself, its build step (line 10) fails to resolve it where anything uses it (unless the import is one the bundler lets fail, as in a `try`) — import a file by its relative path"]],
+    ["an import a tsconfig path resolves", DF, IG, T, gains("a/e.ts", "@b/x.ts=>b/x.ts"), ["a/e.ts imports b/x.ts as @b/x.ts, no relative path"]],
+    ["a file's name in full in another case, which the bundler finds on any disk", DF, IG, T, gains("a/e.ts", "./One.ts=>a/one.ts"), []],
+    ["…with its ending left off, which the bundler puts on the name as written, giving every importer that path: the two that wrote the name as git has it, in full and without its ending, are told of nothing", DF, IG, T, { ...renamed("a/one.ts", "a/One.ts"), "a/e.ts": ["./One=>a/One.ts", "../b/x.ts", "node:fs!", "bun!", "bun:wrap!"], "a/two.ts": ["./one.ts=>a/One.ts"], "b/x.ts": [...G["b/x.ts"], "../a/one=>a/One.ts"] }, ["a/e.ts imports ./One, and git has the file as a/one.ts: the case of the letters differs, which a Mac's disk forgives and the image's may not"]],
+    ["…the same where the bundler gives the file's own path, another importer having written it so first", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./One=>a/one.ts"] }, ["a/e.ts imports ./One, and the file is a/one.ts: the case of the letters differs, and with its ending left off or changed the image's disk may not find the name"]],
+    ["a file with a capital in its name, imported by that name", DF, IG, T, gains("b/x.ts", "./Up.ts", "b/Up.ts"), []],
+    ["a folder imported with a slash at its end, by `./` and by `../`", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "../b/=>b/index.ts"], "b/x.ts": [...G["b/x.ts"], "./=>b/index.ts"], "b/core/f.ts": ["../=>b/index.ts"], "b/index.ts": [] }, []],
+    ["a folder written in another case, which the bundler gives back as written, with every file under it: told of once, where the import leaves the tracked files; and a file under it that no COPY takes said with the importer the bundler saw", DF, IG, T, { ...gains("a/e.ts", "../B/x.ts", "B/x.ts"), "B/x.ts": ["./y.ts", "../a/one.ts", "../a/new.ts"], "B/y.ts": [] }, ["a/e.ts imports ../B/x.ts, and git has the file as b/x.ts: the case of the letters differs, which a Mac's disk forgives and the image's may not — write the name as git has it (check 63", "B/x.ts imports a/new.ts, which no COPY above the build step (line 10)"]],
+    ["…and a file git has with a capital in its name, under a folder written in another case", DF, IG, T, gains("a/e.ts", "../B/Up.ts", "B/Up.ts"), ["a/e.ts imports ../B/Up.ts, and git has the file as b/Up.ts: "]],
+    ["a symbolic link, which the bundler reads through to the file it points at, under another name or its own in another folder", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./link.ts=>b/x.ts", "./x.ts=>b/x.ts"] }, ["a/e.ts imports ./link.ts, and the bundler finds it at b/x.ts: a symbolic link leads there", "a/e.ts imports ./x.ts, and the bundler finds it at b/x.ts: "]],
+    ["…one whose name the file it points at begins with, written in full, without its ending, and with another", DF, IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./on.ts=>a/one.ts", "./on=>a/one.ts", "./one.cfg=>a/one.ts", "./one.mjs=>a/one.ts", "./one.cjs=>a/one.ts", "./one.ts=>a/one.impl.ts", "./one=>a/one.impl.ts"], "a/one.impl.ts": [] }, ["a/e.ts imports ./on.ts, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./on, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.cfg, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.mjs, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.cjs, and the bundler finds it at a/one.ts: ", "a/e.ts imports ./one.ts, and the bundler finds it at a/one.impl.ts: ", "a/e.ts imports ./one, and the bundler finds it at a/one.impl.ts: ", "a/e.ts imports a/one.impl.ts, which no COPY above the build step (line 10)"]],
+    ["a name written with no ending, and each of the nine the bundler puts on", DF.replace("RUN bun build", "COPY d/n1.ts d/n2.tsx d/n3.mts d/n4.cts d/n5.js d/n6.jsx d/n7.mjs d/n8.cjs d/n9.json /app/d/\nRUN bun build"), IG, [...T, "d/n1.ts", "d/n2.tsx", "d/n3.mts", "d/n4.cts", "d/n5.js", "d/n6.jsx", "d/n7.mjs", "d/n8.cjs", "d/n9.json"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d/n1=>d/n1.ts", "../d/n2=>d/n2.tsx", "../d/n3=>d/n3.mts", "../d/n4=>d/n4.cts", "../d/n5=>d/n5.js", "../d/n6=>d/n6.jsx", "../d/n7=>d/n7.mjs", "../d/n8=>d/n8.cjs", "../d/n9=>d/n9.json"], "d/n1.ts": [], "d/n2.tsx": [], "d/n3.mts": [], "d/n4.cts": [], "d/n5.js": [], "d/n6.jsx": [], "d/n7.mjs": [], "d/n8.cjs": [], "d/n9.json": [] }, []],
+    ["…a file with an ending the bundler puts on no name, a folder's index with one, an index with two endings, and endings the bundler does not change one for the other", DF.replace("RUN bun build", "COPY d/x.mts d/y.cts d/z.tsx d/cfg.toml d/index.toml d/index.impl.ts /app/d/\nRUN bun build"), IG, [...T, "d/cfg.toml", "d/index.toml", "d/index.impl.ts"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d/cfg=>d/cfg.toml", "../d=>d/index.toml", "../d/=>d/index.impl.ts", "../d/y.js=>d/y.cts", "../d/z.ts=>d/z.tsx"], "d/cfg.toml": [], "d/index.toml": [], "d/index.impl.ts": [], "d/y.cts": [], "d/z.tsx": [] }, ["a/e.ts imports ../d/cfg, and the bundler finds it at d/cfg.toml: ", "a/e.ts imports ../d, and the bundler finds it at d/index.toml: ", "a/e.ts imports ../d/, and the bundler finds it at d/index.impl.ts: ", "a/e.ts imports ../d/y.js, and the bundler finds it at d/y.cts: ", "a/e.ts imports ../d/z.ts, and the bundler finds it at d/z.tsx: "]],
+    ["a folder found by its package.json's main, which no COPY brings", DF, IG, T, gains("a/e.ts", "../b/core=>b/core/f.ts"), ["a/e.ts imports ../b/core, and the bundler finds it at b/core/f.ts: a symbolic link leads there, or a folder's package.json"]],
+    ["…and a name written without its ending, or with one the bundler changes, which is no other case and no link", DF.replace("RUN bun build", "COPY d/x.mts d/y.cts d/z.tsx /app/d/\nRUN bun build"), IG, T, { ...G, "a/e.ts": [...G["a/e.ts"], "./two=>a/two.ts", "./two.js=>a/two.ts", "./two.jsx=>a/two.ts", "../d/x.mjs=>d/x.mts", "../d/x.js=>d/x.mts", "../d/x.jsx=>d/x.mts", "../d/y.cjs=>d/y.cts", "../d/z.js=>d/z.tsx", "../d/z.jsx=>d/z.tsx", "../b/y.test.js=>b/y.test.ts"], "d/x.mts": [], "d/y.cts": [], "d/z.tsx": [], "b/y.test.ts": [] }, []],
+    ["…a folder's index by another of the nine endings than `.ts`", DF.replace("RUN bun build", "COPY d/index.js /app/d/\nRUN bun build"), IG, [...T, "d/index.js"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d=>d/index.js"], "d/index.js": [] }, []],
+    ["…and three endings the bundler changes for no such other, with a tenth ending it puts on no name", DF.replace("RUN bun build", "COPY d/x.mts d/y.cts d/z.tsx d/cfg.txt /app/d/\nRUN bun build"), IG, [...T, "d/cfg.txt"], { ...G, "a/e.ts": [...G["a/e.ts"], "../d/z.mjs=>d/z.tsx", "../d/x.cjs=>d/x.mts", "../d/y.jsx=>d/y.cts", "../d/cfg=>d/cfg.txt"], "d/z.tsx": [], "d/x.mts": [], "d/y.cts": [], "d/cfg.txt": [] }, ["a/e.ts imports ../d/z.mjs, and the bundler finds it at d/z.tsx: ", "a/e.ts imports ../d/x.cjs, and the bundler finds it at d/x.mts: ", "a/e.ts imports ../d/y.jsx, and the bundler finds it at d/y.cts: ", "a/e.ts imports ../d/cfg, and the bundler finds it at d/cfg.txt: "]],
+    ["the entries do not bundle in the checkout", DF, IG, T, ['a/e.ts:1: Could not resolve: "./gone.ts"'], ['its build step\'s entries do not bundle in the checkout, so they will not in the image: a/e.ts:1: Could not resolve: "./gone.ts"']],
+    ["…said after a COPY's own problem", DF, IG.replace("!a/late.ts\n", ""), T, ["x"], [keptOutSays(12, "a/late.ts", 3, "a/*.ts"), "do not bundle in the checkout"]],
+    ["an ignore file of the Dockerfile's own, which BuildKit reads in place of the root's", DF, IG, [...T, `${NAME}.dockerignore`], G, ["has an ignore file of its own, x/img.Dockerfile.dockerignore"]],
+    // The form read: a line outside it, each refused alone, and beside those the lines within it that pass or are told of for what they bring.
+    ["a COPY with a flag", `${DF}COPY --link a/late.ts /app/a/\n`, IG, T, G, ["line 13: a COPY with --link "]],
+    ["a COPY in the JSON form", `${DF}COPY ["a/late.ts", "/app/a/"]\n`, IG, T, G, ['line 13: a COPY with ["a/late.ts", ']],
+    ["a COPY with a quoted word", `${DF}COPY 'a/late.ts' /app/a/\n`, IG, T, G, ["line 13: a COPY with 'a/late.ts' "]],
+    ["a COPY with a variable", `${DF}COPY a/late.ts $DIR/\n`, IG, T, G, ["line 13: a COPY with $DIR/ "]],
+    ["a COPY from a here-document", `${DF}COPY <<EOF /app/x/\n`, IG, T, G, ["line 13 holds `<<`", "line 13: a COPY with <<EOF "]],
+    ["a RUN's here-document, plain, with a dash and a quote, and with a backslash, whose lines Docker reads as the RUN's own: a COPY among them is none", `${DF}RUN cat <<EOF\nx\nEOF\nRUN cat <<-'E'\nx\nE\nRUN cat <<\\E > /n\nCOPY a/late.ts /app/\nE\n`, IG, T, G, ["line 13 holds `<<`", "line 16 holds `<<`", "line 19 holds `<<`", "the COPY on line 20 puts a/late.ts into /app/, not /app/a/ "]],
+    ["…and any other `<<`, which is refused with them", `${DF}RUN echo $((1<<20))\n`, IG, T, G, ["line 13 holds `<<`"]],
+    ["an escape character of the file's own", `# escape=\`\n${DF}`, IG, T, G, ["has a `# escape=` line"]],
+    ["…in capitals with a blank before its =, after a byte-order mark", `${BOM}# ESCAPE =\`\n${DF}`, IG, T, G, ["has a `# escape=` line"]],
+    ["…indented, with no blank after its #, under another comment", `# syntax=docker/dockerfile:1\n  #escape=\`\n${DF}`, IG, T, G, ["has a `# escape=` line"]],
+    ["a SHELL", `${DF}SHELL ["/bin/sh", "-c"]\n`, IG, T, G, ["line 13 is a SHELL"]],
+    ["a no-break space between two names, which Docker parts no words at", `${DF}COPY a/late.ts${NBSP}a/new.ts /app/a/\n`, IG, T, G, ["line 13: a COPY with a/late.ts"]],
+    ["a COPY of the context's root by a slash", `${DF}COPY / /app/\n`, IG, T, G, ["the COPY on line 13 names the whole context: "]],
+    ["a COPY from above the context", `${DF}COPY ../a/late.ts /app/a/\n`, IG, T, G, ["line 13: the COPY source ../a/late.ts is outside the build's context"]],
+    ["…of the folder above it whole", `${DF}COPY .. /app/\n`, IG, T, G, ["line 13: the COPY source .. is outside the build's context"]],
+    ["a `<<` in an instruction for a later build", `${DF}ONBUILD RUN cat <<EOF\n`, IG, T, G, ["line 13 holds `<<`"]],
+    ["a wildcard that takes a folder beside files", DF.replace("COPY b/*.ts /app/b/", "COPY b/* /app/b/"), IG, T, G, ["the COPY on line 8 names b/*, whose `*` takes the folder b/core beside files"]],
+    ["a run-on line with no blank on either side of the break, which Docker joins into one word", DF.replace("a/one.ts \\\n  # a comment inside the instruction\n     a/two.ts", "a/one.ts\\\n  # a comment inside the instruction\na/two.ts"), IG, T, G, ["the COPY on line 5 puts a/one.tsa/two.ts into /app/a/, not /app/a/one.tsa/ "]],
+    ["a line ending in two backslashes, which runs on into nothing", `${DF}RUN echo x \\\\\nCOPY a/late.ts /app/\n`, IG, T, G, ["the COPY on line 14 puts a/late.ts into /app/, not /app/a/ "]],
+    ["a wildcard's COPY to another folder than the checkout's", DF.replace("COPY b/*.ts /app/b/", "COPY b/*.ts /app/"), IG, T, G, ["the COPY on line 8 puts b/*.ts into /app/, not /app/b/ "]],
+    ["a COPY with one word", `${DF}COPY /app/a/\n`, IG, T, G, ["line 13: a COPY with no source "]],
+    ["an ADD", `${DF}ADD a/late.ts /app/a/\n`, IG, T, G, ["line 13 is an ADD"]],
+    ["a second stage", `${DF}FROM y\n`, IG, T, G, ["has 2 FROM lines"]],
+    ["no stage", DF.replace("FROM x\n", "\n"), IG, T, G, ["has 0 FROM lines"]],
+    ["a COPY to a file's name", `${DF}COPY a/late.ts /app/a/late.ts\n`, IG, T, G, ["line 13: a COPY into /app/a/late.ts "]],
+    ["a COPY to a folder from the WORKDIR", `${DF}COPY a/late.ts ./a/\n`, IG, T, G, ["line 13: a COPY into ./a/ "]],
+    ["a COPY to another folder than the checkout's, above the step", DF.replace("//f.ts /app/b/core/", "//f.ts /app/b/"), IG, T, G, ["the COPY on line 9 puts b/core/f.ts into /app/b/, not /app/b/core/ "]],
+    ["…and below it", `${DF}COPY a/late.ts /app/\n`, IG, T, G, ["the COPY on line 13 puts a/late.ts into /app/, not /app/a/ "]],
+    ["a folder's COPY, to where Docker lays its files out as the checkout does", `${DF}COPY b/core /app/b/core/\n`, IG, T, G, ["the COPY on line 13 names b/core, a folder: a folder's COPY takes whatever the context holds of it"]],
+    ["…and to the folder above, where it does not", `${DF}COPY b/core /app/b/\n`, IG, T, G, ["the COPY on line 13 names b/core, a folder: "]],
+    ["a COPY of the whole context", `${DF}COPY . /app/\n`, IG, T, G, ["the COPY on line 13 names the whole context: "]],
+    ["a COPY source with a question mark", `${DF}COPY a/lat?.ts /app/a/\n`, IG, T, G, ["line 13: a COPY with a/lat?.ts "]],
+    ["a COPY source with a star in a folder's name", `${DF}COPY */late.ts /app/a/\n`, IG, T, G, ["line 13: the COPY source */late.ts "]],
+    ["…past the name's first letter", `${DF}COPY a*/late.ts /app/a/\n`, IG, T, G, ["line 13: the COPY source a*/late.ts "]],
+    ["no build step", DF.replace("bun build", "bun run"), IG, T, G, ["holds the words `bun build` 0 times in its RUN lines: one step"]],
+    ["the two words in a folder's name and a file's, and words that only begin or end as they do, which are no `bun build`", DF.replace("--outdir=/tmp/r", "--outdir=/tmp/bun/build").replace("rm -rf /tmp/r", "rm -rf /tmp/bun-build /tmp/bun.build /tmp/debun build bunx build bun builder BUN build"), IG, T, G, []],
+    ["…and after a mark no path holds a word apart by, each of sixteen, the step's own the seventeenth", DF.replace("rm -rf /tmp/r", "true \\bun build a =bun build b $bun build c :bun build d @bun build e +bun build f ~bun build g >bun build h <bun build i {bun build j [bun build k !bun build l )bun build m }bun build n &bun build o *bun build p"), IG, T, G, ["holds the words `bun build` 17 times in its RUN lines (line 10): one step"]],
+    ["…and after each of a shell's marks, each counted", DF.replace("rm -rf /tmp/r", "true|bun build x;bun build y&&(bun build z)&&`bun build w`"), IG, T, G, ["holds the words `bun build` 5 times in its RUN lines (line 10): one step"]],
+    ["…and in an echo, which is counted with the rest", `${DF}RUN echo "run bun build yourself"\n`, IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (lines 10, 13): one step"]],
+    ["a tab between two of the step's entries, which the shell parts words at as Docker does", DF.replace("a/e.ts ./a/two.ts", "a/e.ts\t./a/two.ts"), IG, T, G, []],
+    ["a letter outside ASCII after the step's `&&`: its RUN is read in plain ASCII from end to end", DF.replace("rm -rf /tmp/r", `echo r${String.fromCharCode(0xe9)}solu`), IG, T, G, ["line 10: the build step's line holds a character outside plain ASCII"]],
+    ["a blank the shell parts no words at between two of the step's entries: a vertical tab", DF.replace("a/e.ts ./a/two.ts", `a/e.ts${VT}./a/two.ts`), IG, T, G, ["line 10: the build step's line holds a character outside plain ASCII, or a blank that is no space or tab — this check parts a line's words at Docker's blanks and the shell that runs the step at a space or a tab, so the step is read where the two agree: write its RUN in plain ASCII, a space or a tab between its words"]],
+    ["…a form feed", DF.replace("a/e.ts ./a/two.ts", `a/e.ts${FF}./a/two.ts`), IG, T, G, ["line 10: the build step's line holds a character"]],
+    ["…a carriage return", DF.replace("a/e.ts ./a/two.ts", "a/e.ts\r./a/two.ts"), IG, T, G, ["line 10: the build step's line holds a character"]],
+    ["several entries and no --outdir", DF.replace(" --outdir=/tmp/r", ""), IG, T, G, ["line 10: the build step has 2 entries and no `--outdir=<folder>`"]],
+    ["two build steps", `${DF}RUN bun build a/e.ts --target=bun\n`, IG, T, G, ["holds the words `bun build` 2 times in its RUN lines"]],
+    ["…in one RUN", DF.replace(" && rm -rf /tmp/r", " && bun build a/late.ts --target=bun"), IG, T, G, ["holds the words `bun build` 2 times in its RUN lines"]],
+    ["…the second by a path to bun", DF.replace(" && rm -rf /tmp/r", " && /usr/local/bin/bun build a/late.ts --target=bun"), IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (line 10)"]],
+    ["…the second in a shell's quotes", DF.replace(" && rm -rf /tmp/r", " && sh -c 'bun build a/late.ts'"), IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (line 10)"]],
+    ["…the second in the JSON form", `${DF}RUN ["bun", "build", "a/late.ts"]\n`, IG, T, G, ["holds the words `bun build` 2 times in its RUN lines (lines 10, 13): one step"]],
+    ["the one step in the JSON form", DF.replace("RUN bun build a/e.ts ./a/two.ts --target=bun --outdir=/tmp/r \\\n && rm -rf /tmp/r", 'RUN ["bun", "build", "a/e.ts", "--target=bun"]'), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["a step that does not begin its RUN", DF.replace("RUN bun build", "RUN cd a && bun build"), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["…that follows another bun command", DF.replace("RUN bun build", "RUN bun run x && bun build"), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["…that runs bun by a path", DF.replace("RUN bun build", "RUN /usr/local/bin/bun build"), IG, T, G, ["line 10 does not begin `bun build`"]],
+    ["an entry by wildcard", DF.replace(STEP, "./*.ts --target=bun"), IG, T, G, ["line 10: the build step's entry ./*.ts is no plain path"]],
+    ["an entry by a variable", DF.replace(STEP, "$ENTRY --target=bun"), IG, T, G, ["line 10: the build step's entry $ENTRY is no plain path"]],
+    ["an entry from the root", DF.replace(STEP, "/app/a/e.ts --target=bun"), IG, T, G, ["line 10: the build step's entry /app/a/e.ts is no plain path"]],
+    ["an entry written without its ending, which the bundler puts on", DF.replace(STEP, "a/e ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, G, ["the build step (line 10) names the entry a/e, and the bundler finds a/e.ts: write the file's name as git has it, in full"]],
+    ["an entry written in another case than its file's, which a Mac's bundler finds by the file's own (Linux's does not find it, and says so)", DF.replace(STEP, "a/E.ts ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, G, ["the build step (line 10) names the entry a/E.ts, and the bundler finds a/e.ts: write the file's name as git has it, in full"]],
+    ["…in another case and without its ending, which comes back as written with one put on", DF.replace(STEP, "a/E ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, renamed("a/e.ts", "a/E.ts"), ["the build step (line 10) names the entry a/E, and the bundler finds a/e.ts: write the file's name as git has it, in full"]],
+    ["…with its folder in another case, which comes back as written, the files it imports with it", DF.replace(STEP, "A/e.ts ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, { "A/e.ts": G["a/e.ts"], "A/one.ts": ["../b/core/f.ts"], "a/two.ts": [], "b/x.ts": G["b/x.ts"], "b/y.ts": [], "b/core/f.ts": [] }, ["the build step (line 10) names the entry A/e.ts, and git has the file as a/e.ts: the case of the letters differs"]],
+    ["…with its folder and its own name both in another case, which comes back with the folder as written and the name the file's: told of once", DF.replace(STEP, "A/E.ts ./a/two.ts --target=bun --outdir=/tmp/r"), IG, T, { "A/e.ts": G["a/e.ts"], "A/one.ts": ["../b/core/f.ts"], "a/two.ts": [], "b/x.ts": G["b/x.ts"], "b/y.ts": [], "b/core/f.ts": [] }, ["the build step (line 10) names the entry A/E.ts, and git has the file as a/e.ts: the case of the letters differs"]],
+    ["an entry with a `..` past its start", DF.replace(STEP, "a/../../x.ts --target=bun"), IG, T, G, ["line 10: the build step's entry a/../../x.ts is no plain path"]],
+    ["a new entry not yet added to git: its own problem, once", DF.replace(STEP, "a/e.ts a/fresh.ts --target=bun --outdir=/tmp/r"), IG, T, { ...G, "a/fresh.ts": [] }, ["a/fresh.ts is an entry of the build step, which no COPY above the build step (line 10) brings into the image, so the step's bun build fails there: add a/fresh.ts to the COPY on line 5, and a `!a/fresh.ts` line to the root .dockerignore below its line 3 (`a/*.ts`), which keeps the file out of the build's context — and git does not track a/fresh.ts by that name: git add it (check 63"]],
+    ["an entry above the WORKDIR", DF.replace(STEP, "../a/e.ts --target=bun"), IG, T, G, ["line 10: the build step's entry ../a/e.ts is no plain path"]],
+    ["a flag before the entries, which are then no entries", DF.replace(STEP, "--target=bun a/e.ts"), IG, T, G, ["line 10 names no entry between `bun build` and its first flag", "line 10: the build step's a/e.ts — after its entries"]],
+    ["an entry after a flag", DF.replace(STEP, "a/e.ts --target=bun ./a/two.ts --outdir=/tmp/r"), IG, T, G, ["line 10: the build step's ./a/two.ts — after its entries"]],
+    ["another target", DF.replace("--target=bun", "--target=node"), IG, T, G, ["line 10: the build step's --target=node — after its entries", "line 10: the build step has no `--target=bun`"]],
+    ["no target, the entries running to the step's end", DF.replace(" --target=bun --outdir=/tmp/r", ""), IG, T, G, ["line 10: the build step has no `--target=bun`", "line 10: the build step has 2 entries and no `--outdir=<folder>`"]],
+    ["a flag that changes what the step resolves", DF.replace("--outdir=/tmp/r", "--outdir=/tmp/r --packages=external"), IG, T, G, ["line 10: the build step's --packages=external — after its entries"]],
+    ["an `&&` with no blank after it", DF.replace(" \\\n && rm -rf /tmp/r", " &&rm -rf /tmp/r"), IG, T, G, ["the build step's &&rm ", "the build step's -rf ", "the build step's /tmp/r "]],
+    ["an --outdir by a variable", DF.replace("--outdir=/tmp/r", "--outdir=$OUT"), IG, T, G, ["line 10: the build step's --outdir=$OUT — after its entries"]],
+    ["a flag of one dash, and an --outdir with its folder a word of its own", DF.replace(STEP, "a/e.ts -e ./a/two.ts --target=bun --outdir /tmp/r"), IG, T, G, ["the build step's -e ", "the build step's ./a/two.ts ", "the build step's --outdir ", "the build step's /tmp/r "]],
+    ["NODE_ENV set above the step by an ENV, in small letters, and BUN_ENV by an ARG", DF.replace("ENV BUN_OPTIONS=--no-install\n", "env BUN_OPTIONS=--no-install NODE_ENV=production\n").replace("WORKDIR /app\n", "WORKDIR /app\narg BUN_ENV\n"), IG, T, G, ["line 2 sets NODE_ENV above the build step", "line 4 sets BUN_ENV above the build step"]],
+    ["…by an ENV in the old form, the name and then its value", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ENV NODE_ENV production\n"), IG, T, G, ["line 2 sets NODE_ENV above the build step"]],
+    ["an ENV above the step with a quote, a backslash or a variable in a name, any of which could spell the name", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV NODE_"ENV"=production\n').replace("WORKDIR /app\n", "WORKDIR /app\nENV NODE\\_ENV=production\nARG P=NODE_\nENV ${P}ENV=production\n"), IG, T, G, ["line 2: an ENV above the build step is read where each name it sets is plain", "line 4: an ENV above the build step is read where each name", "line 6: an ENV above the build step is read where each name"]],
+    ["…in its old form too, and in an ARG", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV "NODE_ENV" production\n').replace("WORKDIR /app\n", "WORKDIR /app\nENV $N production\nARG REVISION $N\n"), IG, T, G, ["line 2: an ENV above the build step is read where each name", "line 4: an ENV above the build step is read where each name", "line 5: an ARG above the build step is read where each name"]],
+    ["…or with a word that is no `NAME=value` after one that is", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ENV A=1 NODE_ENV\n"), IG, T, G, ["line 2: an ENV above the build step is read where each name it sets is plain"]],
+    ["an ENV or an ARG whose second pair a no-break space parts off, which Docker reads as a blank", DF.replace("ENV BUN_OPTIONS=--no-install\n", `ENV TZ=UTC${NBSP}NODE_ENV=production\n`).replace("WORKDIR /app\n", `WORKDIR /app\nARG REVISION=1${NBSP}BUN_ENV=production\n`), IG, T, G, ["line 2: an ENV above the build step is read where each name", "line 4: an ARG above the build step is read where each name"]],
+    ["…or an em space parts off, a value holds a letter outside ASCII, a vertical tab stands between two pairs, or the line sets nothing", DF.replace("ENV BUN_OPTIONS=--no-install\n", `ENV TZ=UTC${String.fromCharCode(0x2003)}NODE_ENV=production\n`).replace("WORKDIR /app\n", `WORKDIR /app\nENV CITY=Z${String.fromCharCode(0xfc)}rich\nENV TZ=UTC${VT}A=1\nENV\n`), IG, T, G, ["line 2: an ENV above the build step is read where each name", "line 4: an ENV above the build step is read where each name", "line 5: an ENV above the build step is read where each name", "line 6: an ENV above the build step is read where each name"]],
+    ["a quoted value with a blank in it, and what to do", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV TITLE="import runner"\n'), IG, T, G, ["line 2: an ENV above the build step is read where each name it sets is plain, with no quote, backslash or variable in it, no `NAME=value` word holds a blank, in quotes or out, and no character is outside plain ASCII — one may set NODE_ENV or BUN_ENV, by which the bundler folds a test of either, in a spelling this check would not know: write the line so, or below the step if the step does not need it — check 63 reads"]],
+    ["a tab between an ENV's words, and a name in small letters, which is another name", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ENV\tTZ=UTC\tA=1\nENV node_env=production bun_env=production\n"), IG, T, G, []],
+    ["an ARG's word that begins as a plain name and is none", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ARG NODE_"ENV"=production\n'), IG, T, G, ["line 2: an ARG above the build step is read where each name"]],
+    ["an ARG's second word, which is a name of its own, with a default and with none", DF.replace("ENV BUN_OPTIONS=--no-install\n", "ARG REVISION NODE_ENV=production\n").replace("WORKDIR /app\n", "WORKDIR /app\nARG REVISION BUN_ENV\n"), IG, T, G, ["line 2 sets NODE_ENV above the build step", "line 4 sets BUN_ENV above the build step"]],
+    ["an ENV's values, which may hold anything but a blank: a variable, a quote, an `=`, an `@`, a `~`; and an old form's value of several words", DF.replace("ENV BUN_OPTIONS=--no-install\n", 'ENV PATH=/app/bin:$PATH NODE_OPTIONS=--max-old-space-size=4096 M=ops@example.com C=~/.cache Q="x" E=\n').replace("WORKDIR /app\n", "WORKDIR /app\nENV GREETING hello NODE_ENV=production world\nARG A B=NODE_ENV C=\n"), IG, T, G, []],
+    ["…and below it, in an instruction that sets nothing, or within another name, which are no matter", `${DF.replace("ENV BUN_OPTIONS=--no-install\n", "LABEL note=NODE_ENV\nENV MY_NODE_ENV=1 NODE_ENVX=2\n")}ENV NODE_ENV=production\n`, IG, T, G, []],
+    ["no WORKDIR above the step", DF.replace("WORKDIR /app\n", "\n"), IG, T, G, [NO_WORKDIR]],
+    ["a WORKDIR from the folder before it", DF.replace("WORKDIR /app\n", "WORKDIR app\n"), IG, T, G, [NO_WORKDIR]],
+    ["a WORKDIR of two words", DF.replace("WORKDIR /app\n", "WORKDIR /app x\n"), IG, T, G, [NO_WORKDIR]],
+    ["a WORKDIR of the root itself, and the image laid out under it", DF.replace("WORKDIR /app\n", "WORKDIR /\n").replaceAll(" /app/", " /"), IG, T, G, []],
+    ["a WORKDIR with a variable", DF.replace("WORKDIR /app\n", "WORKDIR /app/$X\n"), IG, T, G, [NO_WORKDIR]],
+    ["an ignore rule with a question mark", DF, `${IG}a/on?.ts\n`, T, G, ["line 10 (`a/on?.ts`) is no rule in the form read"]],
+    ["…with a bracket that opens", DF, `${IG}a/[one.ts\n`, T, G, ["line 10 (`a/[one.ts`)"]],
+    ["…with one that closes", DF, `${IG}a/o]ne.ts\n`, T, G, ["line 10 (`a/o]ne.ts`)"]],
+    ["…with a caret", DF, `${IG}a/^one.ts\n`, T, G, ["line 10 (`a/^one.ts`)"]],
+    ["…an indented # line, which Docker takes for a rule", DF, `${IG}  # a/one.ts\n`, T, G, ["line 10 (`# a/one.ts`)"]],
+    ["…with a `**` past its start", DF, `${IG}a/**/one.ts\n`, T, G, ["line 10 (`a/**/one.ts`)"]],
+    ["…with a `**` at its end", DF, `${IG}a/**\n`, T, G, ["line 10 (`a/**`)"]],
+    ["…with a backslash, in an exception", DF, `${IG}!a\\one.ts\n`, T, G, ["line 10 (`!a\\one.ts`)"]],
+    ["a WORKDIR moved and the COPY lines left: one problem for each line's files of one folder, not one for each file", DF.replace("WORKDIR /app\n", "WORKDIR /srv\n"), IG, T, G, ["the COPY on line 5 puts a/e.ts and 2 more into /app/a/, not /srv/a/ ", "the COPY on line 8 puts b/*.ts into /app/b/, not /srv/b/ ", "the COPY on line 9 puts b/core/f.ts into /app/b/core/, not /srv/b/core/ ", "the COPY on line 12 puts a/late.ts into /app/a/, not /srv/a/ "]],
+    ["…and a line with files of two folders, one of them rightly put: the other is told of", `${DF}COPY a/late.ts b/x.ts /app/a/\n`, IG, T, G, ["the COPY on line 13 puts b/x.ts into /app/a/, not /app/b/ "]],
+    ["…a folder before a mislaid file of its own folder on one line, and a wildcard that takes a folder before one: the file is told of beside each, and counts no other", `${DF}COPY a/sub a/late.ts /app/x/\nCOPY b/* b/x.ts /app/y/\n`, IG, [...T, "a/sub/s.ts"], G, ["the COPY on line 13 names a/sub, a folder", "the COPY on line 13 puts a/late.ts into /app/x/, not /app/a/ ", "the COPY on line 14 names b/*, whose `*` takes the folder b/core", "the COPY on line 14 puts b/x.ts into /app/y/, not /app/b/ "]],
+    ["…and the folder after the file: the file is told of first, with no more counted", `${DF}COPY a/late.ts a/sub /app/x/\n`, IG, [...T, "a/sub/s.ts"], G, ["the COPY on line 13 puts a/late.ts into /app/x/, not /app/a/ ", "the COPY on line 13 names a/sub, a folder"]],
+    ["…and a line with mislaid files of two folders: each folder's is told of", `${DF}COPY a/late.ts b/x.ts b/y.ts /app/z/\n`, IG, T, G, ["the COPY on line 13 puts a/late.ts into /app/z/, not /app/a/ ", "the COPY on line 13 puts b/x.ts and 1 more into /app/z/, not /app/b/ "]],
+    ["a WORKDIR of the root: a file at the context's root belongs in `/`, written with one slash", `${DF.replace("WORKDIR /app\n", "WORKDIR /\n").replaceAll("/app/", "/")}COPY index.ts /x/\n`, IG, [...T, "index.ts"], G, ["the COPY on line 13 puts index.ts into /x/, not / — the image is read as laid out like the checkout under / "]],
+    ["…and the line to write for one", DF.replace("WORKDIR /app\n", "WORKDIR /\n").replaceAll("/app/", "/"), IG, [...T, "index.ts"], { ...G, "a/e.ts": [...G["a/e.ts"], "../index.ts"], "index.ts": [] }, ["add a line `COPY index.ts /` above the step "]],
+    ["two lines not in the form read and a COPY to another folder, each said, and nothing judged beside them", `${DF}ADD a/late.ts /app/a/\nCOPY a/late.ts /app/\n`, `${IG}a/on?.ts\n`, T, gains("a/e.ts", "./new.ts", "a/new.ts"), ["line 13 is an ADD", "line 10 (`a/on?.ts`)", "the COPY on line 14 puts a/late.ts into /app/, not /app/a/ "]],
+  ];
+  const wrong = cases.map(([why, dockerfile, ignore, tracked, graph, says]) => ({ why, says, got: imageCopyProblems(NAME, imageBuildRead(dockerfile), ignoreRules(ignore), new Set(tracked), Array.isArray(graph) ? graph : graphOf(graph)).map(([, said]) => said) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)) || c.got.some((g) => !g.endsWith(CHECK_63)));
+  if (wrong.length) fail(SELF, `check 63 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-5062)`);
+  // Where each problem is filed: the ignore file's own lines under the ignore file, the rest under the Dockerfile.
+  const filedAt = [imageCopyProblems(NAME, imageBuildRead(`${DF}ADD a/late.ts /app/a/\n`), ignoreRules(`${IG}a/on?.ts\n`), new Set(T), graphOf(G)), imageCopyProblems(NAME, imageBuildRead(DF), ignoreRules(IG), new Set(T), graphOf(gains("a/e.ts", "./new.ts")))].map((found) => found.map(([where]) => where));
+  if (JSON.stringify(filedAt) !== JSON.stringify([[NAME, IGNORE_FILE], [NAME]])) fail(SELF, `check 63 no longer files an ignore rule it does not read under ${IGNORE_FILE}, and every other problem under the Dockerfile (filed ${JSON.stringify(filedAt)}) (SMD-5062)`);
+  // The lines a pass rests on, counted on the probe: three names, the wildcard for two files and a name under it, and four `!` lines, the fourth of a file a COPY below the step names; then with a name the wildcard takes too and a `!` line for a file no rule keeps out, which are not rested on; then with a COPY below the step that every reading refuses, so that no file is named and each line is told of.
+  const rests = (dockerfile: string, ignore: string) => JSON.stringify(imageLinesHeld(NAME, imageBuildRead(dockerfile), ignoreRules(ignore), new Set(T), graphOf(G)));
+  const rested = [rests(DF, IG), rests(DF.replace("RUN bun build", "COPY b/x.ts /app/b/\nRUN bun build"), `${IG}!b/y.ts\n`), rests(`${DF}COPY a/e.ts /app/\n`, IG)];
+  const untold = ["a/e.ts", "a/one.ts", "a/two.ts"].flatMap((f) => [`${f}, without the COPY on line 5`, `${f}, without its \`!\` line`]).concat("b/x.ts, without the COPY on line 8", "b/y.ts, without the COPY on line 8", "b/core/f.ts, without the COPY on line 9", "a/late.ts, without its `!` line");
+  if (JSON.stringify(rested) !== JSON.stringify(['{"copies":6,"lets":4,"unheld":[]}', '{"copies":5,"lets":4,"unheld":[]}', JSON.stringify({ copies: 6, lets: 4, unheld: untold })])) fail(SELF, `check 63 no longer takes away the lines its probe's pass rests on, and those alone, or no longer tells of one whose file the problems do not name: the COPY behind each of six files and 4 \`!\` lines, one of them a file's that a COPY below the step names; five and 4 with a name the wildcard takes too and a \`!\` line for a file no rule keeps out; and each of the ten told of where a refused COPY is all the problems say (took ${rested.join(" and ")}) (SMD-5062)`);
+  // The bundler's reading, on a tree of its own: what it asks a file for and what it does not, files it lists only once given back as entries, and its words for a file that is missing.
+  const dir = mkdtempSync(join(tmpdir(), "ob1-check63-"));
+  const linked = `${dir}-linked`;
+  try {
+    mkdirSync(join(dir, "a"));
+    mkdirSync(join(dir, "b"));
+    writeFileSync(join(dir, "a/e.ts"), 'import type { T } from "./type-only.ts";\nimport { unused } from "./unused.ts";\nimport { OnlyAType } from "./as-type.ts";\nimport { used } from "../b/used.ts";\nimport "./side.ts";\nexport { re } from "./re.ts";\nimport lp from "left-pad";\nimport { readFileSync } from "node:fs";\nconst d = await import("./dyn.ts");\ntry { await import("./tried.ts"); } catch {}\nif (process.env.NODE_ENV !== "production") require("./dev.ts");\nif (process.env.NODE_ENV === "development") require("./dev-is.ts");\nif (!process.browser) require("./no-browser.ts");\nif (process.env.BUN_ENV !== "production") require("./dev-bun.ts");\nif (process.env.BUN_ENV === "development") require("./dev-bun-is.ts");\nexport const where = require.resolve("./side.ts");\nconst x: T | OnlyAType = used;\nconsole.log(x, d, lp, readFileSync);\n');
+    writeFileSync(join(dir, "a/gone.ts"), 'import "./side.ts";\nimport "./not-there.ts";\n');
+    for (const f of ["b/used.ts", "a/re.ts", "a/dyn.ts"]) writeFileSync(join(dir, f), "export const used = 1, re = 2, d = 3;\n");
+    for (const f of ["a/side.ts", "a/dev.ts", "a/dev-is.ts", "a/dev-bun.ts", "a/dev-bun-is.ts", "a/no-browser.ts"]) writeFileSync(join(dir, f), "console.log(1);\n");
+    // The tree is read through a link to it, as a Mac's temporary folder is and a Linux one is not: the bundler names files by the folder itself.
+    symlinkSync(dir, linked);
+    const graph = await bundleGraph(linked, ["a/e.ts"]);
+    const got = Array.isArray(graph) ? graph : [...graph].map(([file, imports]) => `${file}: ${imports.map((i) => (i.path === null ? `${i.said}!` : `${i.said}=${i.path}`)).join(" ")}`).sort();
+    const want = ["a/dev-bun-is.ts: ", "a/dev-bun.ts: ", "a/dev-is.ts: ", "a/dev.ts: ", "a/dyn.ts: ", "a/e.ts: ./unused.ts! ./as-type.ts! ../b/used.ts=b/used.ts ./side.ts=a/side.ts ./re.ts=a/re.ts left-pad! node:fs! ./dyn.ts=a/dyn.ts ./tried.ts! ./dev.ts=a/dev.ts ./dev-is.ts=a/dev-is.ts ./no-browser.ts=a/no-browser.ts ./dev-bun.ts=a/dev-bun.ts ./dev-bun-is.ts=a/dev-bun-is.ts ./side.ts=a/side.ts bun:wrap!", "a/no-browser.ts: ", "a/re.ts: ", "a/side.ts: ", "b/used.ts: "];
+    if (JSON.stringify(got) !== JSON.stringify(want)) fail(SELF, `check 63's bundler no longer reads its probe tree as measured on Bun 1.4.3 — ten files, each from the root though the root is given by a link to it; an unused import, one only a type uses and one in a try left external; an import written with \`type\` not listed; a/dev.ts, a/dev-is.ts, a/dev-bun.ts and a/dev-bun-is.ts whatever NODE_ENV and BUN_ENV this ran with, and a/no-browser.ts for Bun's target (read ${JSON.stringify(got)}) (SMD-5062)`);
+    // A package.json that says its files have no effects, which the image has not: the bundler lists the entry alone, and each file under it only once given back.
+    mkdirSync(join(dir, "p"));
+    writeFileSync(join(dir, "p/package.json"), '{ "name": "p", "type": "module", "sideEffects": false }\n');
+    writeFileSync(join(dir, "p/e.ts"), 'import "./mid.ts";\nconsole.log(1);\n');
+    writeFileSync(join(dir, "p/mid.ts"), 'import "./leaf.ts";\nconsole.log(2);\n');
+    writeFileSync(join(dir, "p/leaf.ts"), "console.log(3);\n");
+    const quiet = await bundleGraph(join(dir, "p"), ["e.ts"]);
+    const listed = Array.isArray(quiet) ? quiet : [...quiet].map(([file, imports]) => `${file}: ${imports.map((i) => `${i.said}=${i.path}`).join(" ")}`).sort();
+    if (JSON.stringify(listed) !== JSON.stringify(["e.ts: ./mid.ts=mid.ts", "leaf.ts: ", "mid.ts: ./leaf.ts=leaf.ts"])) fail(SELF, `check 63's bundler no longer lists, under a package.json that says \`sideEffects: false\`, each file an import resolved to with its own imports (read ${JSON.stringify(listed)}) (SMD-5062)`);
+    const gone = await bundleGraph(linked, ["a/gone.ts"]);
+    if (!Array.isArray(gone) || gone.length !== 1 || !/^a\/gone\.ts:2: Could not resolve: "\.\/not-there\.ts"/.test(gone[0])) fail(SELF, `check 63's bundler no longer says which import it could not resolve, and where (said ${JSON.stringify(gone)}) (SMD-5062)`);
+    const nowhere = await bundleGraph(linked, ["nowhere/x.ts"]);
+    if (!Array.isArray(nowhere) || nowhere.length !== 1 || !nowhere[0].includes("nowhere") || nowhere[0].includes(dir)) fail(SELF, `check 63's bundler no longer gives its words, without the checkout's own path, for entries whose one folder is not there, which it throws for (said ${JSON.stringify(nowhere)}) (SMD-5062)`);
+    const none = await bundleGraph(linked, ["a/none.ts"]);
+    if (JSON.stringify(none) !== JSON.stringify(['ModuleNotFound resolving "a/none.ts" (entry point)'])) fail(SELF, `check 63's bundler no longer names an entry that is not there by its path from the root (said ${JSON.stringify(none)}) (SMD-5062)`);
+  } finally {
+    rmSync(linked, { force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+  if (!existsSync(join(ROOT, RUNNER_DOCKERFILE)) || !existsSync(join(ROOT, IGNORE_FILE))) { fail(RUNNER_DOCKERFILE, `is missing, or the root ${IGNORE_FILE} is: check 63 holds the one's copy list to its build step's imports, by the other's rules (SMD-5062)`); return; }
+  // The files a build's context holds: those git tracks that are files in the checkout. One deleted or renamed and not yet staged is in git's index still, and in no build. A path that cannot be read, as one under a folder since made a file, is no file.
+  const isFileHere = (rel: string): boolean => { try { return statSync(join(ROOT, rel)).isFile(); } catch { return false; } };
+  const tracked = new Set(execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter((rel) => rel && isFileHere(rel)));
+  const read = imageBuildRead(readFileSync(join(ROOT, RUNNER_DOCKERFILE), "utf8"));
+  const rules = ignoreRules(readFileSync(join(ROOT, IGNORE_FILE), "utf8"));
+  // With no entry read there is no graph to ask for, and the reading's own problem is said in its place.
+  const graph = read.entries.length ? await bundleGraph(ROOT, read.entries) : [];
+  const problems = imageCopyProblems(RUNNER_DOCKERFILE, read, rules, tracked, graph);
+  for (const [where, said] of problems) fail(where, said);
+  // A graph that is the bundler's words is a problem above already: asking again here only tells the compiler that what is left is a graph.
+  if (problems.length || Array.isArray(graph)) return;
+  // The tree's own lines, held: each line the pass rests on is taken away in turn, and the problems must then name its file. Where they do not, the reading is broken, not the tree clean.
+  const held = imageLinesHeld(RUNNER_DOCKERFILE, read, rules, tracked, graph);
+  if (held.unheld.length) fail(SELF, `check 63 passes the tree and does not name a file with the line it rests on taken away: ${held.unheld.join("; ")} — the reading is broken, not the tree clean (SMD-5062)`);
+}
+await checkRunnerImage();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
