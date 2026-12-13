@@ -29,8 +29,8 @@
  *   told apart by the request each comes in, read where the library deletes
  *   the row. A sign-out is listed 600 s on, an access token's lifetime, and
  *   the others at once. The admin listener's route for the MCP servers
- *   answers which of some digests are listed (admin.ts); no MCP server asks
- *   it yet;
+ *   answers which of some digests are listed (admin.ts); an MCP server asks
+ *   it once a minute, where it holds listen streams (SMD-4493 PR 4c-2);
  * - `getResourceServerInfo`, which the library says MUST be replaced: a
  *   resource outside the layout, or outside the client's allowance, is
  *   `invalid_target`. A request that names no resource is refused before
@@ -82,8 +82,8 @@
  * - `/healthz`, for compose.
  * And on a port of its own, ADMIN_PORT (3001), which no proxy rule routes to,
  * the admin listener the operator GUI's page of grants reads and revokes
- * through (SMD-3307 PR 3), and each tier's MCP server is to ask of ended
- * grants (SMD-4493; admin.ts says what it takes and answers).
+ * through (SMD-3307 PR 3), and the MCP server asks of ended grants
+ * (SMD-4493; admin.ts says what it takes and answers).
  * Each is matched on the request target's path as the library reads it, never
  * decoded or resolved. A target that is not a path (absolute-form, which only
  * a caller on the mesh can send: the proxy rewrites it), or that holds a
@@ -746,7 +746,9 @@ const server = serve((req, res) => {
 // stands in front), on the token endpoint's numbers, though that endpoint
 // counts per address and client, and only behind a trusted proxy; an address
 // past them is refused for the rest of the window, its own right credentials
-// included, so a wrong secret ends in 429 there. The GUI and each MCP server
+// included, so a wrong secret tried often enough ends in 429 there: the MCP
+// server's question, once a minute, stays under the count. The GUI and each
+// MCP server
 // dial from an address of their own, so neither's failures turn the other
 // away.
 const adminFailures = new WindowLimit(TOKEN_FAILURES.limit, TOKEN_FAILURES.windowMs);

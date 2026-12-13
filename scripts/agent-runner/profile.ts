@@ -74,6 +74,9 @@ export const CREDENTIAL_VARS = [
 /** Seconds the guard has per call before Claude Code counts it as failed and, with `onFailure: "block"`, blocks the call. */
 export const GUARD_TIMEOUT_S = 15;
 
+/** The tools no session has, refused by its deny rules too; the worker's also refuse Grep and Glob (SMD-5114), which `--tools` doesn't give it. */
+const DENIED = ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit"];
+
 /**
  * The hook's command line: a `cd` into the install, then Bun with an environment of its own (`env -i`, the home
  * directory, and Bun's transpiler cache off), its start flags, the guard by absolute path, and the session's paths.
@@ -129,7 +132,7 @@ export function settingsFor(role: Role, p: SessionPaths): Record<string, unknown
     },
     permissions: {
       allow,
-      deny: ["WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit"],
+      deny: role === "worker" ? [...DENIED, "Grep", "Glob"] : DENIED,
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
       disableBypassPermissionsMode: "disable",

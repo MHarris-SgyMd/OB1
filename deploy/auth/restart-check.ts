@@ -143,7 +143,7 @@ const BASE = "http://127.0.0.1:3000/auth";
  * modes below read `ob1_grant` from it, the claim by which a token for an MCP
  * server names its grant (layout.ts GRANT_CLAIM, SMD-4493). Its name and its
  * value's making are written out in this file, not imported: they are what
- * the MCP server is to read, and a change to either fails here.
+ * the MCP server reads, and a change to either fails here.
  */
 function claimsOf(jwt: unknown): Record<string, unknown> | null {
   try {
@@ -158,7 +158,7 @@ function claimsOf(jwt: unknown): Record<string, unknown> | null {
  * The admin listener's route for an MCP server (admin.ts; SMD-4493): which of
  * some grants are listed as ended, asked as the `mcp` client, the stable
  * tier's MCP server. The path, the body's and the answer's shapes are written
- * out here, not imported: they are what the MCP server is to send and read.
+ * out here, not imported: they are what the MCP server sends and reads.
  * `listed` is the answer's yes or no for each digest, in the order asked, or
  * null where the answer is not a 200 of that shape for exactly those digests.
  */
@@ -740,7 +740,7 @@ if (process.argv.includes("--register")) {
   try {
     const early = all.filter((d) => store.ended(d) !== null);
     if (early.length || store.listed(all).length) fail(`${early.length} of four live grants had an entry on the list of ended grants before any was ended, and ${store.listed(all).length} were listed`);
-    // The route the MCP server is to ask says the same of them, asked as the MCP server asks it.
+    // The route the MCP server asks says the same of them, asked as the MCP server asks it.
     const liveAsked = await askEnded(mcpSecret, all);
     if (liveAsked.listed?.join() !== "false,false,false,false") fail(`asked of four live grants, the admin listener's route of ended grants answered ${liveAsked.status}${liveAsked.listed ? ` and said ${liveAsked.listed.filter(Boolean).length} of them listed` : ", not each digest asked with a yes or no"}`);
 
@@ -836,7 +836,7 @@ if (process.argv.includes("--register")) {
     const asked = Math.floor(Date.now() / 1000);
     const listed = new Set(store.listed(ended.map((e) => e.digest)));
     const now = Math.floor(Date.now() / 1000);
-    // The route the MCP server is to ask, asked of the same four after the restart, its clock read the same way.
+    // The route the MCP server asks, asked of the same four after the restart, its clock read the same way.
     const route = await askEnded(mcpSecret, ended.map((e) => e.digest));
     const answered = Math.floor(Date.now() / 1000);
     const wrong: string[] = [];

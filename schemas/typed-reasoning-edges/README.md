@@ -94,20 +94,20 @@ The existing `edges` table (from `schemas/entity-extraction/`) has `from_entity_
 
 Reviewers: is (A) the right call? Or should we bite the bullet on (B) before the table has any data in it?
 
-### Tension 2: Overlap with the upcoming `provenance-chains` PR's `supersedes` column
+### Tension 2: Overlap with migration 025's `supersedes` column
 
-The sibling `provenance-chains` PR (branch `contrib/alanshurafa/provenance-chains`, not yet merged to `main`) stores `supersedes` as a column on `public.thoughts` — i.e. `thoughts.supersedes UUID REFERENCES thoughts(id)`. This PR's `thought_edges` table stores `supersedes` as an edge type. That's duplication.
+Core migration 025 stores `supersedes` as a column on `public.thoughts` — i.e. `thoughts.supersedes UUID REFERENCES thoughts(id)`. This PR's `thought_edges` table stores `supersedes` as an edge type. That's duplication.
 
 The intended resolution:
 
 - **`thought_edges` is the source of truth** for reasoning relations **between** thoughts. It holds evidence (`confidence`, `support_count`, `metadata.rationale`), temporal bounds (`valid_from`, `valid_until`), and classifier version, and it supports all six relations uniformly.
-- **`thoughts.supersedes`** (from `provenance-chains`) is a **denormalized pointer** for fast "what's the newest version of this decision?" lookup without joining to `thought_edges`. Per the `provenance-chains` contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`).
+- **`thoughts.supersedes`** (from migration 025) is a **denormalized pointer** for fast "what's the newest version of this decision?" lookup without joining to `thought_edges`. Per 025's contract, the pointer lives on the **newer** thought and references the prior thought it replaces (`newer.supersedes = older`). On Daemonic Brain the core sets that column itself: an edit's `supersedes` through `update_thought`, which refuses a pointer that would close a loop, and an accepted supersession proposal. This mirror writes it raw, over a PostgREST the stack does not run; whether it stays is SMD-2141's to decide.
 - Both should be **kept in sync by the classifier**. When the classifier inserts a `supersedes` edge `(from=newer, to=older)`, it also sets `thoughts.supersedes = older` on the **newer** thought (i.e. PATCHes the FROM-side row).
 
 Open question flagged for reviewers: **should the classifier actually do that mirroring, or only the edge?**
 
 - Pro mirroring: single query works for the common case.
-- Con mirroring: two places to update means two places to get wrong, and the classifier now depends on the `provenance-chains` schema being applied.
+- Con mirroring: two places to update means two places to get wrong, and the classifier now writes a core column beside its own table.
 
 This PR **recommends** the classifier mirror (see the classifier recipe README), but marks it `TBD` in both READMEs and does not lock the behavior in until dev-review signs off. The classifier ships with the mirror behind a `--mirror-supersedes` flag that is **off by default**.
 

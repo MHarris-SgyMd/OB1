@@ -38,7 +38,7 @@
  * the compose stack's /mcp since SMD-2287 PR 5b.
  */
 
-import { queryOf } from "./auth.ts";
+import { KEY_HEADERS, queryOf } from "./auth.ts";
 
 /** The hosts an `http:` origin may name: OAuth 2.1 allows plain HTTP for loopback alone. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -157,7 +157,7 @@ export type Presented = "none" | "key" | "token";
 
 export function presentedKind(req: Request): Presented {
   // Present, not truthy: a connector pasted with an empty key is still a key client.
-  if (req.headers.has("x-brain-key") || req.headers.has("x-access-key") || queryOf(req.url).has("key")) return "key";
+  if (KEY_HEADERS.some((h) => req.headers.has(h)) || queryOf(req.url).has("key")) return "key";
   // The Bearer scheme with anything after it, or nothing: a client whose key
   // variable is unset sends `Bearer ` (which arrives as `Bearer`), and is a
   // key client all the same (review pass 3).
