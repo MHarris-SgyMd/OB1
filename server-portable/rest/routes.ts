@@ -166,6 +166,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   run_worker: { method: "POST", path: "/v1/workers/run", ok: 200, call: CALLS.run_worker },
   // Work claims (SMD-3598, migration 115): the token rides a JSON body, never a URL a log or a proxy may keep.
   list_claims: { method: "GET", path: "/v1/claims", ok: 200, call: CALLS.list_claims },
+  // SMD-5137: one ticket's claimed neighbours, read as the agenda's note is.
+  claimed_neighbours: { method: "GET", path: "/v1/claims/neighbours", ok: 200, call: CALLS.claimed_neighbours },
   claim_work: { method: "POST", path: "/v1/claims", ok: 200, call: CALLS.claim_work },
   renew_claim: { method: "POST", path: "/v1/claims/{id}/renew", ok: 200, call: CALLS.renew_claim },
   release_claim: { method: "POST", path: "/v1/claims/{id}/release", ok: 200, call: CALLS.release_claim },

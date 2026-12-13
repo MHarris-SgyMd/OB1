@@ -9,6 +9,7 @@ export const OPERATIONS = {
   capture_deliverable: { method: "POST", path: "/v1/deliverables" },
   capture_thought: { method: "POST", path: "/v1/thoughts" },
   claim_work: { method: "POST", path: "/v1/claims" },
+  claimed_neighbours: { method: "GET", path: "/v1/claims/neighbours" },
   clear_priority: { method: "DELETE", path: "/v1/priorities/{kind}/{key}" },
   decide_item_close: { method: "POST", path: "/v1/item-proposals/{id}/decision" },
   delete_thought: { method: "DELETE", path: "/v1/thoughts/{id}" },
