@@ -735,7 +735,7 @@ export const SPECS = {
       "Refused CLAIMS_UNREADABLE where this server's database role may not read claims. The read runs under a 2-second ceiling, as the agenda's does; past it the call fails rather than answer none. Never a token.",
     annotations: { readOnlyHint: true },
     inputSchema: {
-      ticket: z.string().min(1).max(200).describe("The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, white space and invisible marks don't matter; anything that is no ticket key is refused"),
+      ticket: z.string().min(1).max(200).describe("The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, surrounding white space and invisible marks don't matter; anything that is no ticket key is refused"),
     },
   },
   claim_work: {

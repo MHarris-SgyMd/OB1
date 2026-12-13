@@ -5277,7 +5277,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200,
-              "description": "The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, white space and invisible marks don't matter; anything that is no ticket key is refused"
+              "description": "The ticket whose claimed neighbours to read (e.g. SMD-3379), read as claim_work reads one: case, surrounding white space and invisible marks don't matter; anything that is no ticket key is refused"
             }
           }
         ],
