@@ -64,6 +64,10 @@ COPY deploy/orchestration/runner.ts /app/deploy/orchestration/
 # image installs none), fails the build here, not the first run: every import
 # resolved, then the runner's own rules. No package is named external: the one
 # that was, supabase-js, left with the PostgREST store (SMD-3152).
+# scripts/check-consistency.ts check 63 says the same in a checkout, before a
+# push: it bundles this line's entries and holds each file they reach to the
+# COPY lines above and the root .dockerignore (SMD-5062). It reads a COPY
+# written as those are, files into /app/<their folder>/, and refuses another.
 RUN bun build db/ingest-records.ts db/reembed.ts db/weekly-digest.ts deploy/orchestration/runner.ts --target=bun --outdir=/tmp/resolve \
  && rm -rf /tmp/resolve \
  && bun deploy/orchestration/runner.ts --self-check

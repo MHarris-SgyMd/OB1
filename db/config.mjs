@@ -2364,25 +2364,80 @@ export const SUPERSEDED_SIGNATURES = Object.freeze([
   UPDATE_THOUGHT_SIGNATURE_10,
 ]);
 
+/** A character that can open a SQL comment (`--`, `/*`), literal (`'`, `$tag$`) or quoted name: sqlMasked copies the text between them whole. */
+const SQL_SPECIAL = /[-\/'"$]/g;
+/**
+ * `s` with each SQL comment, string literal (plain, E'…') and dollar-quoted
+ * body blanked — a literal left as `''` — in ONE left-to-right pass, so
+ * whichever opens first wins: a `$tag$` inside a comment or a literal opens no
+ * body, and a `--` or slash-star inside a literal or a body opens no comment.
+ * A body is blanked whole: a CREATE inside a DO block or a function is not one
+ * of the file's statements. Quoted identifiers are kept, and so are the length
+ * and the newlines, so an offset or a line in the result is one in the source.
+ * Stripped in three passes instead — bodies, then block comments, then line
+ * comments — the `$touch$` in a comment of migration 108 opened a body that
+ * ran to the next `$touch$`, 104 lines on, and hid 108's CREATE of
+ * ob1_rebuild_source_gate_for_types from check 7 (SMD-3330); check 41's own
+ * copy had the same flaw (SMD-3302). Read by ownedFunctionsIn,
+ * ownedColumnCommentsIn and check 41's names.
+ */
+export function sqlMasked(s) {
+  const blank = (x) => x.replace(/[^\n]/g, " ");
+  let out = "", i = 0;
+  while (i < s.length) {
+    const c = s[i], d = s[i + 1];
+    let stop = -1, literal = false;
+    if (c === "-" && d === "-") { const e = s.indexOf("\n", i); stop = e < 0 ? s.length : e; }
+    else if (c === "/" && d === "*") {
+      let depth = 0, j = i;
+      for (; j < s.length; j++) {
+        if (s[j] === "/" && s[j + 1] === "*") { depth++; j++; }
+        else if (s[j] === "*" && s[j + 1] === "/") { j++; if (--depth === 0) { j++; break; } }
+      }
+      stop = Math.min(j, s.length);
+    } else if (c === "'") {
+      const escapes = /[Ee]/.test(s[i - 1] ?? "") && !/[\w$]/.test(s[i - 2] ?? "");
+      let j = i + 1;
+      for (; j < s.length; j++) {
+        if (escapes && s[j] === "\\") { j++; continue; }
+        if (s[j] === "'") { if (s[j + 1] === "'") { j++; continue; } break; }
+      }
+      stop = Math.min(j + 1, s.length); literal = true;
+    } else if (c === '"') { const e = s.indexOf('"', i + 1); out += s.slice(i, e < 0 ? s.length : e + 1); i = e < 0 ? s.length : e + 1; continue; }
+    else if (c === "$" && !/[\w$]/.test(s[i - 1] ?? "")) {
+      const tag = /^\$(?:[A-Za-z_]\w*)?\$/.exec(s.slice(i, i + 64))?.[0];
+      if (tag) { const e = s.indexOf(tag, i + tag.length); stop = e < 0 ? s.length : e + tag.length; literal = true; }
+    }
+    if (stop < 0) {
+      // Up to the next character that can open a comment, literal or quote, in one copy.
+      SQL_SPECIAL.lastIndex = i + 1;
+      const next = SQL_SPECIAL.exec(s)?.index ?? s.length;
+      out += s.slice(i, next); i = next; continue;
+    }
+    const body = blank(s.slice(i, stop));
+    out += literal && body.length >= 2 ? "''" + body.slice(2) : body;
+    i = stop;
+  }
+  return out;
+}
+
 /**
  * The functions the core migrations define, each with the file that last
  * defines it (SMD-1250). `files` is the migrations as [name, text] pairs in
  * apply order — read by the caller, since the server imports this module
- * and it reads no file. A statement at the start of
- * a line, comments stripped first so a header quoting one is not it
- * (test-schema [10]'s rule). Read from the files, never typed: a list would
- * lag the next migration. scripts/check-consistency.ts check 7 fails a
- * vendored file that redefines or drops one of these; test-schema [31] holds
- * the set to what preflight's remedies name.
+ * and it reads no file. A statement at the start of a line, read off
+ * sqlMasked's one left-to-right pass, so a header quoting one is not it
+ * (test-schema [10]'s rule), a CREATE inside a body (a DO block's) is not a
+ * definition, and a `$tag$` in a comment hides nothing after it (SMD-3330).
+ * Read from the files, never typed: a list would lag the next migration.
+ * scripts/check-consistency.ts check 7 fails a vendored file that redefines
+ * or drops one of these; test-schema [31] holds the set to what preflight's
+ * remedies name.
  */
 export function ownedFunctionsIn(files) {
   const owned = new Map();
   for (const [name, text] of files) {
-    // Dollar-quoted bodies first (a `/*` inside one would otherwise swallow
-    // every definition up to the next `*/`, shrinking the set with no error;
-    // a CREATE inside a DO block is not a definition), then comments.
-    const sql = text.replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
-    for (const m of sql.matchAll(/^\s*CREATE(?:\s+OR\s+REPLACE)?\s+FUNCTION\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(/gim)) owned.set(m[1].toLowerCase(), name);
+    for (const m of sqlMasked(text).matchAll(/^\s*CREATE(?:\s+OR\s+REPLACE)?\s+FUNCTION\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(/gim)) owned.set(m[1].toLowerCase(), name);
   }
   return owned;
 }
@@ -2408,13 +2463,12 @@ export const coreFunctionStatement = (fn) =>
  * provenance-chains schema carried a `COMMENT ON COLUMN thoughts.derived_from`
  * that would have overwritten 025's — the one thing that file did do
  * silently, its function bodies having failed on the return type. Same
- * reading as ownedFunctionsIn: bodies and comments stripped, start of line.
+ * reading as ownedFunctionsIn: sqlMasked's one pass, start of line.
  */
 export function ownedColumnCommentsIn(files) {
   const owned = new Map();
   for (const [name, text] of files) {
-    const sql = text.replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
-    for (const m of sql.matchAll(/^\s*COMMENT\s+ON\s+COLUMN\s+(?:public\.)?thoughts\.([a-z_][a-z0-9_]*)\s+IS\b/gim)) owned.set(m[1].toLowerCase(), name);
+    for (const m of sqlMasked(text).matchAll(/^\s*COMMENT\s+ON\s+COLUMN\s+(?:public\.)?thoughts\.([a-z_][a-z0-9_]*)\s+IS\b/gim)) owned.set(m[1].toLowerCase(), name);
   }
   return owned;
 }
@@ -3299,8 +3353,9 @@ export function grantVerifySql(role, merged) {
  * a line number in the source (SMD-1796; the literal-aware strip SMD-1316 asked
  * for — a `--` inside a string no longer hides the rest of its line). Shared by
  * test-schema [10] and check-consistency's Supabase-isms check through
- * supabaseIsmsIn(); ownedFunctionsIn keeps its own coarser strip, which blanks
- * bodies whole because a CREATE inside one is not a definition.
+ * supabaseIsmsIn(); ownedFunctionsIn reads sqlMasked instead, which blanks
+ * literals and bodies whole too, because a CREATE inside a body is not a
+ * definition.
  */
 export function stripSqlComments(text) {
   let out = "";

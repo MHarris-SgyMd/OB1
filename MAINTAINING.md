@@ -399,16 +399,19 @@ Checks passed", until SMD-3765; `scripts/ci-step-times.ts` reads main's runs
 under either name, so a CI shift's window spans the rename.
 
 **"Schema migrations" runs `test-schema.ts` twice at once (SMD-2092).** One
-step runs the suite at the default width and at 768 in the background, each to
-its own log, and waits on both; nothing prints until both have exited. A
-passing run's log is folded under its width; a failing one is printed open
-under an error annotation naming the width. The two lines at the end of the
-step, each run's `N assertions: …` line, are the first thing to read. "No
-summary line" means the run died before its report, and its log says where;
-exit 124 means it hung past its 15-minute limit (137, that it ignored the stop
-and was killed, or ran out of memory). The self-checks after it run whether it
-passes or fails. `db/ci-parity.sh` runs both widths, one after the other; to
-reproduce a 768-only failure on its own:
+step runs the suite in the background at two widths, the default and 768. Each
+run is a leg with its own log, and the step waits on both. Nothing prints until
+both have exited. A passing run's log is folded under its leg's name
+(`test-schema-default`, `test-schema-768`). A failing run's log is printed
+open, under an error annotation that names the leg. Read the two lines at the
+end of the step first: each run's `N assertions: …` line. "No summary line"
+means the run died before its report, and its log says where. Exit 124 means it
+hung past its 480-second limit. With 137, it ignored the stop and was killed,
+or ran out of memory. The self-checks after the schema step run whether
+it passes or fails. Portable-server and data-layer start and print their
+background suites the same way, through `.github/ci/legs.sh` (SMD-4722). That
+script's header says how a leg runs and what it refuses. `db/ci-parity.sh` runs
+both widths, one after the other. To reproduce a 768-only failure on its own:
 
 ```bash
 cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bun test-schema.ts
@@ -448,8 +451,9 @@ has listed every folder, or could:
 - a pattern character in an exception of the root `.dockerignore`, which
   check 57 refuses, or an ignore file named for a Dockerfile
   (`<Dockerfile>.dockerignore`), which BuildKit reads in place of the root's
-  and no check reads: a build that copies by wildcard then enters every
-  folder of its context. Auth-poc's build names each file it copies, and
+  and no check reads (check 63 refuses one beside the import runner's
+  Dockerfile, and beside no other): a build that copies by wildcard then
+  enters every folder of its context. Auth-poc's build names each file it copies, and
   neither reaches its list while it does;
 - `BUILDX_GIT_CHECK_DIRTY` set true for a build: buildx then runs
   `git status` over the checkout;

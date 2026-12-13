@@ -51,7 +51,7 @@ import { hashKey } from "../server-portable/auth.ts";
 import { MENDER_ACTOR } from "../server-portable/core/mend.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { reviewProposal } from "../server-portable/proposal-review.ts";
-import { reviewHint } from "../server-portable/render.ts";
+import { proposalsHint, reviewHint } from "../server-portable/render.ts";
 import { run as runMigrate, type MigrateOptions } from "./migrate.ts";
 import { abortedNote, run as runExtract, type ExtractOptions } from "./extract-entities.ts";
 import { currentSubjectSql, DOOR_GRANTS, filedTicketSql, heldSince, HUNG_MARK, JUDGE_ALARM, JUDGE_WINDOW_KEY, judgeHeld, judgeTrips, LEASE_MARGIN_S, MAX_ATTEMPTS, NAMING_WAIT, namedSince, POOL_GRANTS, PROBE_CAP, readJudgeWindow, recordSubject, RELEASE_WAIT, suspectWindowMs, sweepSubjects, type JudgeWindow, type SubjectSweepOptions, type SubjectWrite } from "./subject-sweep.ts";
@@ -184,16 +184,32 @@ if (!URL_) {
  * [38b], the other scheduler section, claims 378 s on that run (SMD-4538).
  * SMD-2298 PR 4b-3's [38t], re-tag under the scheduler, 75 s run alone
  * on this laptop with the migrations' apply after its seven review passes,
- * is the rest's.
+ * went to the rest.
+ * SMD-4882 and SMD-4788: by the medians of main's runs 48854444836,
+ * 48857443455 and 48872192110 sweep was the longest cell, ~517 s of
+ * sections ([38p] 349 of them), and 506-529 s on this laptop quiet (loads
+ * 3-6); the rest, ~427 s, grew most under ci-parity's load, to 588 s at a
+ * load of 34. So [38s] (128 s), the scheduler's sweep, most of it its
+ * clock, runs in the rest again; [38t] (64 s) in extract, [29] (59 s) in
+ * long, and four short sections that ran on the rest's CPU, [8], [37], [41]
+ * and [48] (~25 s), in sweep. On those runs' section times sweep ~413 s, the
+ * rest ~408, claims ~422, sleep ~420, long ~411 and extract ~390; on this
+ * laptop at a load of 5 every shard ended in 405-434 s.
+ * A new section is listed here under the shard with the most room by main's
+ * CI section times (each header's timestamp in a cell's log to the next
+ * one's), the rest keeping more room than the others since it grows most
+ * here under load; one left unlisted runs in the rest.
+ * ci-parity.sh names a row that passes within a tenth of its limit in the
+ * run's last lines, so the next shard to outgrow it is seen first.
  * Each shard's count is published to the wiki's Test-counts page on a push to
  * main (SMD-3614). An assertion outside every section would count in each
  * shard; [doc] fails a run that makes one (trackSections).
  */
 const SHARDS: Readonly<Record<string, readonly string[]>> = {
   sleep: ["5d", "10g", "26", "37b", "38", "38c"],
-  long: ["9", "9f", "10e", "17", "38r", "39"],
-  extract: ["10f", "10h", "53"],
-  sweep: ["38s", "50", "51", "52", "38p"],
+  long: ["9", "9f", "10e", "17", "29", "38r", "39"],
+  extract: ["10f", "10h", "38t", "53"],
+  sweep: ["8", "37", "41", "48", "50", "51", "52", "38p"],
   claims: ["10", "38b", "38y"],
 };
 /** Every shard's name: SHARDS' and the rest. */
@@ -17790,6 +17806,16 @@ if (want("16")) {
         const [after] = await sql`SELECT status FROM supersession_proposals WHERE id = ${directed.id}::uuid`;
         assert(/permission denied for table supersession_proposals/.test(fault) && reviewHint(fault).includes("--grant") && after.status === "rejected" && (await supersedesOf(reversal)) === null,
           `…and without the server group's UPDATE the accept is refused whole, the fault's hint naming the grant (${fault.slice(0, 80)}; ${after.status})`);
+        // SMD-4632: the listing (110) runs as the caller too. Lists as the group grants it; with the server group's
+        // SELECT gone, on a brain holding every migration, Postgres's denial gets the grant's hint, never the migrations'.
+        // NULL: every status (110's p_status), so the rejected row above is in the selection.
+        const listed = await asRole`SELECT id FROM list_supersession_proposals(NULL, 1)`.then((rows: unknown[]) => rows.length, (e: Error) => `threw: ${e.message}`);
+        await sql.unsafe(`REVOKE SELECT ON supersession_proposals FROM ${GROLE}`);
+        let listFault = "";
+        try { await asRole`SELECT id FROM list_supersession_proposals(NULL, 1)`; } catch (e) { listFault = (e as Error).message; }
+        const listHint = proposalsHint(listFault);
+        assert(typeof listed === "number" && /permission denied for table supersession_proposals/.test(listFault) && listHint.includes("--grant <role> --groups server") && !/migrations through 110/.test(listHint),
+          `…the listing reads the queue under the group, and without its SELECT the denial's hint names the grant, not the migrations (${listed}; ${listFault.slice(0, 80)}; ${listHint.slice(0, 80)})`);
       } finally {
         await asRole.close();
       }
@@ -39185,8 +39211,8 @@ if (want("51")) {
     // recipes/thought-enrichment's backfill-type and backfill-sensitivity as one db/ script (SMD-3318 PR 3a), driven as
     // deployed: `bun db/backfill-metadata.ts` with DATABASE_URL alone. Raw inserts plant every case; the importer's row goes
     // through upsert_thought under a key classified ingested, so its trust is the database's own stamp. The first phase
-    // reads a brain without schemas/enhanced-thoughts' columns, the second adds them (this shard's last section: they
-    // stay, as [29] leaves them in the rest).
+    // reads a brain without schemas/enhanced-thoughts' columns, the second adds them, and they stay: [52], after it in
+    // its shard, reads sensitivity_tier, as [18]'s columns are left in a full run, which [18] cannot drop (SMD-4882).
     const sql = new SQL({ url: URL_, max: 2 });
     const scratch = mkdtempSync(join(tmpdir(), "ob1-live-3318-backfill-"));
     const env = (extra: Record<string, string>) => ({ PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...extra });

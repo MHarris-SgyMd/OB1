@@ -54,6 +54,7 @@ import { KEY_FILES, KEY_SHAPES, noRedirect, parseConfig, privateDirProblem, read
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } from "./facts.ts";
 import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, botLogin, canSign, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { isDefaultLimits, limitsText, limitsWarnings } from "./gates.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, stampReport } from "./install.ts";
 import { STATE_DIR, ensureBareRepo, gitRunner, installDir, lockBareRepo } from "./live-run.ts";
@@ -110,6 +111,24 @@ export function verifyOne(dir: string, which: Which): { ok: boolean; detail: str
     return { ok: true, detail: `present · 0600 · owner-only · ${spec(which).label}` };
   } catch (e) {
     return { ok: false, detail: (e as Error).message };
+  }
+}
+
+/**
+ * `verify`'s line for the config: whether it reads, and the spending limits a run and the day are held to (SMD-4963),
+ * so a change to its `limits` shows before the next tick. A config that is missing or refused is ✗, with why. A limit
+ * at ten times its default or more is a warning (gates.ts `limitsWarnings`): said, not a failure, since it is used.
+ */
+export function configFinding(dir: string, home: string): { ok: boolean; text: string; warnings: string[] } {
+  const path = join(dir, "config.json");
+  try {
+    const text = readOwnedFile(path, false);
+    if (text === null) return { ok: false, text: `config.json: missing (${path})`, warnings: [] };
+    const cfg = parseConfig(text, home);
+    if ("error" in cfg) return { ok: false, text: `config.json: ${cfg.error}`, warnings: [] };
+    return { ok: true, text: `config.json: reads · limits ${limitsText(cfg.limits)}${isDefaultLimits(cfg.limits) ? " (the defaults)" : " (set in config.json)"}`, warnings: limitsWarnings(cfg.limits) };
+  } catch (e) {
+    return { ok: false, text: `config.json: ${(e as Error).message}`, warnings: [] };
   }
 }
 
@@ -934,6 +953,29 @@ export function selfCheck(): number {
       ok(!noConfig.ok && noConfig.lines[0].startsWith("✗"), "with no config it says so and makes nothing");
     });
 
+    section("verify's config line: whether it reads, and the limits a run and the day are held to (SMD-4963)", () => {
+      const dir = join(root, "config-line");
+      mkdirSync(dir, { mode: 0o700 });
+      const write = (extra: Record<string, unknown>): void => writeFileSync(join(dir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: "00000000-0000-4000-8000-000000000000", mainCheckout: "/x", ...extra }), { mode: 0o600 });
+      const missing = configFinding(join(root, "no-config-line"), root);
+      ok(!missing.ok && missing.text.includes("missing"), "no config: ✗, missing");
+      write({});
+      const plain = configFinding(dir, root);
+      ok(plain.ok && plain.text.includes("$10 a worker and $3 a review") && plain.text.includes("3 run(s) and $40 a day") && plain.text.endsWith("(the defaults)"), `no limits: ✓, today's, said as the defaults (${plain.text})`);
+      write({ limits: { runsPerDay: 6, usdPerDay: 80 } });
+      const set = configFinding(dir, root);
+      ok(set.ok && set.text.includes("6 run(s) and $80 a day") && set.text.endsWith("(set in config.json)"), "limits set: ✓, the new ones, said as the config's");
+      ok(set.warnings.length === 0 && plain.warnings.length === 0, "limits under ten times their defaults: no warning");
+      write({ limits: { runsPerDay: 29 } });
+      ok(configFinding(dir, root).warnings.length === 0, "a limit under ten times its default: no warning");
+      write({ limits: { runsPerDay: 40 } });
+      const high = configFinding(dir, root);
+      ok(high.ok && high.text.includes("40 run(s)") && high.warnings.length === 1 && high.warnings[0].includes("limits.runsPerDay is 40"), "a limit past ten times its default: ✓ all the same, used, with a warning naming it (no failure)");
+      write({ limits: { runsPerDay: 0 } });
+      const bad = configFinding(dir, root);
+      ok(!bad.ok && bad.text.includes("limits.runsPerDay"), "a bad limit: ✗, naming it");
+    });
+
     section("the App's key: installed as GitHub's download carries it, refused when it can't sign, and written whole or not at all", () => {
       const dir = join(root, "app-key");
       const crlf = APP_PEM.trim().replace(/\n/g, "  \r\n");
@@ -1230,6 +1272,11 @@ if (import.meta.main) {
       console.log(`${mark} ${spec(which).file}: ${r.detail}${optionalMissing ? " (optional)" : ""}`);
       if (!r.ok && !optionalMissing) failed++;
     }
+    // The config, and the limits a run and the day are held to (SMD-4963).
+    const config = configFinding(RUNNER_DIR, homedir());
+    console.log(`${config.ok ? "✓" : "✗"} ${config.text}`);
+    for (const w of config.warnings) console.log(`! ${w}`);
+    if (!config.ok) failed++;
     // The probe stamp's binary and install, as they are now: what a run from this checkout would be refused for (SMD-4491).
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
