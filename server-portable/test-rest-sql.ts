@@ -5290,7 +5290,7 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
         && rr.some((r) => r.nname === "smd 3535" && r.type === "project") && !rr.some((r) => r.nname === "2026"),
       `the rows are the extraction worker's for the same names and types: the same entities, types, names and confidences (0.50 where none is given), the ticket id retyped to a project and the year refused in both, no role, under the source's key (${JSON.stringify(facts(ex))} | ${JSON.stringify(facts(rr))} | ${JSON.stringify(facts(mr))})`);
 
-    // The same statement again, over MCP: nothing written — no row touched, no event.
+    // The same statement again, in reverse order, over MCP: nothing written — no row touched, no event.
     const before = await rowsOf(onRest);
     const again = await mcp("record_thought_mentions", { id: onRest, source: "test35", mentions: [...stated].reverse() });
     const after = await rowsOf(onRest);
@@ -5300,7 +5300,8 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
         && same(after, before) && ev1.length === 1 && ev1[0].actor === "writer",
       `the same statement again (in another order) writes nothing: no row touched, no second event; the first is the writer's (${again.text.slice(0, 160)} | ${JSON.stringify(after.map((r) => r.xmin))} vs ${JSON.stringify(before.map((r) => r.xmin))} | ${ev1.length} ${ev1[0]?.actor})`);
 
-    // An author mention is a role (the maintainer, 2026-12-11); a role re-stated is a change; fewer withdraws the rest.
+    // An author mention is a role (the maintainer, 2026-12-11): a role given to a standing mention, its name now in
+    // lower case, is a change on the same entity; fewer withdraws the rest.
     const roles = await rest("POST", `/v1/thoughts/${onRest}/mentions`, { source: "test35", mentions: [{ name: "ada lovelace", type: "person", confidence: 0.9, role: "author" }, { name: "PostgreSQL", type: "tool" }] });
     const roled = await rowsOf(onRest);
     const ev2 = await eventsOf(onRest);
@@ -5391,9 +5392,10 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
 
     // The schema holds 162's rules: every source and mention it admits, 162 takes, but a name that normalises to
     // nothing, which 016's normalize_entity_name alone decides and the core refuses by its place (REFUSED_MENTION). So
-    // BAD_SOURCE and every other BAD_MENTIONS stay unreachable from either door. Where the schema is stricter (a type or
-    // role in capitals or with spaces, which 162 trims and lowercases) it is named here. 162 asked directly, as the
-    // core's store asks it.
+    // BAD_SOURCE and every other BAD_MENTIONS stay unreachable from either door. Where the schema is stricter it is
+    // named here: a type or role in capitals or with spaces (162 trims and lowercases them), a name padded past 800
+    // UTF-16 units (review pass 5) and one holding a control character the worker strips (review passes 7 and 8).
+    // 162 is asked directly, as the core's store asks it.
     const spec = SPECS.record_thought_mentions.inputSchema;
     const tm = await thought("[35] mentions: the operation's schema against 162");
     const rtm = async (source: string, m: unknown) =>
@@ -5431,9 +5433,8 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
     const tooManyMirror = Array.from({ length: 201 }, (_, i) => ({ name: `mirror ${i}`, type: "topic" }));
     const tooManyOutcome = outcome(await rtm("mirror", tooManyMirror));
     await rtm("mirror", []);
-    // Since review pass 7 a name holding a control character the worker's cleanName strips is refused (an ESC is
-    // stricter); tab, line feed and carriage return it keeps, so a tab-led name is taken and a lone tab normalises to
-    // nothing (review pass 8).
+    // Tab, line feed and carriage return the worker's cleanName keeps (review pass 8), so a tab-led name is taken and
+    // a lone tab normalises to nothing.
     assert(diverged.length === 0 && JSON.stringify(stricter) === JSON.stringify([`{"name":"${" ".repeat(601)}${"x".repeat(200)}","type":"topic"}`.slice(0, 60), `{"name":"X\\u001bY","type":"topic"}`, `{"name":"Ada","type":"Person"}`, `{"name":"Ada","type":" person"}`, `{"name":"Ada","type":"person","role":"Author"}`])
         && JSON.stringify(normalised) === JSON.stringify([`{"name":"--","type":"topic"}`, `{"name":"...","type":"topic"}`, `{"name":"\\t","type":"topic"}`])
         && !spec.mentions.safeParse(tooManyMirror).success && spec.mentions.safeParse(tooManyMirror.slice(1)).success && tooManyOutcome === "BAD_MENTIONS",

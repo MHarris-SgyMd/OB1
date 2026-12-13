@@ -254,9 +254,10 @@ export async function capListenOrdersRead(tx: (strings: TemplateStringsArray, ..
 /**
  * record_thought_mentions' statements run one at a time per server (SMD-3339 PR 2, review pass 7). 162 takes the
  * brain-wide supersession lock for the whole statement, so statements serialise on it anyway; but each one waiting
- * there held a pool connection, and ten callers at once slowed every other key's reads to a second or two (the pool
- * is ten). Here a statement waits for the one before it in the process, holding no connection, a second at most; past
- * that it answers BUSY, as 162 does past its own wait. One gate per store, so per server process.
+ * there held a pool connection, and ten callers at once slowed every other key's reads to a second or two (the
+ * default pool is ten, OB1_PG_POOL). Here a statement waits for the one before it in the process, holding no
+ * connection, a second at most; past that it answers BUSY, as 162 does past its own wait. One gate per store, so per
+ * server process.
  */
 export const MENTIONS_GATE_WAIT_MS = 1_000;
 export class MentionsGate {

@@ -3824,12 +3824,12 @@ if (configFailed) {
          * priority_assertions to spare an entity an open priority statement rests on when a call prunes it (141's rule;
          * without it the entity is deleted and the statement left open, review pass 4). The capture path's grants it
          * also writes with (the thoughts row lock, thought_audit, derivations) are the write privileges row's.
-         * The withdrawal's re-queue acts only while entity_extraction_key is set, and then 016's trigger already makes
-         * the claims' grants the capture path's (the write privileges row again), so this row names one case of it
-         * alone: the claims' UPDATE and ob1_config's SELECT held, 162's guard runs the re-queue, and without SELECT on
-         * the claim columns its WHERE reads every withdrawal faults, whatever the key (SMD-5196; read per column, as
-         * Postgres checks it, review pass 4). Before 162 a skip; the function missing where the ledger records 162, a
-         * failure, and where the role cannot read the ledger, a warning.
+         * The withdrawal's re-queue moves a claim only while entity_extraction_key is set, and then 016's trigger
+         * already makes the claims' grants the capture path's (the write privileges row again). This row checks the
+         * one trap left: with the claims' UPDATE and ob1_config's SELECT held, 162's guard runs the re-queue, and
+         * without SELECT on the claim columns its WHERE reads, every withdrawal faults, whatever the key (SMD-5196;
+         * read per column, as Postgres checks it, review pass 4). Before 162 a skip; the function missing where the
+         * ledger records 162, a failure, and where the role cannot read the ledger, a warning.
          */
         {
           const GRAPH = new Set(["ob1_entities", "thought_entities", "ob1_entity_edges"]);

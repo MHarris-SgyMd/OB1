@@ -5870,7 +5870,8 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
       && !busyAtDoor.ok && busyAtDoor.refusal.code === "THOUGHT_MENTIONS_BUSY" && busyAtDoor.refusal.retryable === true,
     `a deadlock on the statement (40P01) is BUSY, retryable at the door, and any other error a fault (review pass 2: a deadlock's victim answered 500 FAILED) (${JSON.stringify(deadlocked)} | ${otherError})`);
   // One statement at a time per server (review pass 7): the store's gate lets one through to the connection, the next
-  // waits with none, and one that would wait past the gate's second answers BUSY, the connection never asked.
+  // waits holding none, and one still waiting after the gate's second answers BUSY, the connection never asked. Each
+  // statement holds the stub 0.6 of the wait: the second gets through at 0.6, the third gives up at 1, before 1.2.
   {
     const { MENTIONS_GATE_WAIT_MS } = await import("./store-sql.ts");
     let inFlight = 0, most = 0, asked = 0;
@@ -5887,7 +5888,7 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
     assert(most === 1 && asked === 2 && answers[0].ok && answers[1].ok && busyAnswers.length === 1 && answers[2] === busyAnswers[0],
       `the store lets one statement through at a time: the second waits for the first and lands, the third, past the gate's ${MENTIONS_GATE_WAIT_MS} ms, answers BUSY without asking the brain (review pass 7: waiters held a pool connection each) (at most ${most} at once, ${asked} asked, ${JSON.stringify(answers.map((a) => a.ok ? "ok" : "error" in a ? a.error : "?"))})`);
   }
-  // 162's envelope read strictly: a count that is no count, an event that is no string, a BUSY with no id — each a fault.
+  // 162's envelope read strictly: each malformed answer a fault; a BAD_MENTIONS with no index read as null.
   const throws = (r: unknown) => { try { normaliseRecordMentions(r); return false; } catch { return true; } };
   assert(throws({ ...okAnswer, added: -1 }) && throws({ ...okAnswer, requeued: "1" }) && throws({ ...okAnswer, event: 7 }) && throws({ ...okAnswer, held_elsewhere: undefined })
       && throws({ ok: false, error: "BUSY" }) && throws({ ok: false, error: "BAD_MENTIONS", index: -1, message: "x" }) && throws(null)

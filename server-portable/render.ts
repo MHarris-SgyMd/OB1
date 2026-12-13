@@ -2759,8 +2759,8 @@ export function renderRecordThoughtMentions(o: Outcome<MentionsRecorded, Mention
 export const recordMentionsHint = (msg: string): string =>
   /record_thought_mentions/.test(msg) && /does not exist|could not find/i.test(msg)
     ? " — migration 162 (db/migrations/162_thought_mentions.sql) is not applied"
-    // A withdrawal's re-queue on a role holding the claims' UPDATE without their SELECT: 162's guard asks for the one
-    // alone (SMD-5196), so the hint names the SELECT, not a group (review pass 4).
+    // A withdrawal's re-queue on a role holding the claims' UPDATE without their SELECT: 162's guard asks for the
+    // UPDATE alone (SMD-5196), so the hint names the SELECT, not a group (review pass 4).
     : /permission denied for table thought_work_claims/i.test(msg)
     ? " — a withdrawal's re-queue reads the claim, and the server's role holds UPDATE on thought_work_claims without SELECT, which 162's guard does not ask for (SMD-5196): GRANT SELECT ON thought_work_claims TO <role>;"
     : /permission denied for (table|relation|sequence|function) /i.test(msg)

@@ -674,8 +674,9 @@ export const SPECS = {
       mentions: z.array(z.object({
         name: z.string().max(4 * MENTION_LIMITS.name).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate")
           // The control characters the extraction worker's cleanName strips from a model's names (entities.ts), refused in a
-          // caller's (review pass 7): every one below U+0020 but tab, line feed and carriage return, which it keeps and 016's
-          // normal form folds to a space, and DEL. The same set, so a caller may echo any name the worker wrote (review pass 8).
+          // caller's (review pass 7): every one below U+0020 (NUL by NO_NUL above) but tab, line feed and carriage return,
+          // which it keeps and 016's normal form folds to a space, and DEL. The same set, so a caller may echo any name the
+          // worker wrote (review pass 8).
           .refine((v) => !/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v), "may not hold a control character other than tab, line feed or carriage return (U+0001 to U+001F, or DEL), as the extraction worker strips them")
           .refine((v) => { const n = mentionNameLength(v); return n >= 1 && n <= MENTION_LIMITS.name; }, `is 1 to ${MENTION_LIMITS.name} characters once its spaces are trimmed`)
           .describe(`The entity's name as the thought gives it, 1 to ${MENTION_LIMITS.name} characters`),

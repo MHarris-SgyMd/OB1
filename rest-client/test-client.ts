@@ -121,7 +121,7 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     reset_capture_stamp: { id: ID },
     // SMD-2690 PR 3b: the thought in the path, the entry in the body.
     append_thought_evidence: { id: ID, source_label: "a file & more?", excerpt: "the passage", source: "smart_ingest", extracted_at: "2026-11-10T09:00:00+01:00" },
-    // SMD-3339 PR 2: the thought in the path, the source and the set in the body; a role, a null and a name with odd characters.
+    // SMD-3339 PR 2: the thought in the path, the source and the set in the body; a role, nulls and a name with odd characters.
     record_thought_mentions: { id: ID, source: "gmail", mentions: [{ name: "Ada & more?", type: "person", confidence: 0.9, role: "author" }, { name: "PostgreSQL", type: "tool", confidence: null, role: null }] },
     review_supersession_proposal: { id: ID, decision: "accept", direction: "older", note: "a note & more?", force: true },
     retry_failed: { work_type: "extract:x@p1" },
