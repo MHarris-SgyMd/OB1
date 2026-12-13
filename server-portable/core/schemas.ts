@@ -14,6 +14,7 @@ import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kin
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP } from "../validity.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
+import { isoTime } from "./since.ts";
 import { AGENDA_ORDERS, RELATION_WORDS, RELATIONS_FETCHED, RELATIONS_SHOWN, type PriorityWeights } from "../store.ts";
 
 /** One tool's self-description: the fields an MCP `registerTool` config and an OpenAPI operation both draw on. */
@@ -469,7 +470,8 @@ export const SPECS = {
       idempotentHint: false,
     },
     inputSchema: {
-      content: z.string().describe("The thought to capture — a clear, standalone statement that will make sense when retrieved later by any AI"),
+      // A NUL is refused here, before the model calls: Postgres's text holds none, and the write raised it as a fault (SMD-2534).
+      content: z.string().refine(NO_NUL, "may not hold a NUL character").describe("The thought to capture — a clear, standalone statement that will make sense when retrieved later by any AI"),
       // Migration 025 (SMD-1253). Both optional; a first-hand capture sets
       // neither. Validated at the write — an id that is not an existing thought
       // is refused, so a synthesis cannot claim a source it does not have.
@@ -522,12 +524,14 @@ export const SPECS = {
     },
     inputSchema: {
       id: z.string().describe("UUID of the thought to update — the id on an `ID:` line of a search_thoughts, search_thoughts_keyword, or list_thoughts result, or the one capture_thought reported when it saved; or the `client_key` a thought was captured with, when no thought has it as its id"),
-      content: z.string().min(1).optional()
+      content: z.string().min(1).refine(NO_NUL, "may not hold a NUL character").optional()
         .describe("Replacement text. Omit to leave the text, embedding and chunks untouched"),
       metadata_patch: z.record(z.string(), z.unknown()).optional()
         .describe("Keys to merge into the existing metadata. Unmentioned keys are left alone. actor_kind, actor_name and trust are the server's: the kind and name of the key that wrote the current text, and the trust a change of text declares (none above the key's kind). A patch naming them sets none of them — save a trust no higher than your key's kind (ingested for a key with no kind) sent with a change of text — while its other keys still merge, and the reply names each one the thought kept. `client_key` is set only by capture_thought: a patch naming it is refused. A `source` of `linear` is the board's own label, which only its importers write: a patch setting it is refused (REFUSED_SOURCE_RESERVED)"),
-      if_unchanged_since: z.string().optional()
-        .describe("The updated_at from your last read. The update is refused as STALE_READ if the thought changed since"),
+      // A time by since.ts's rule, a clock and its zone required (SMD-2534): any other text reached the store's
+      // ::timestamptz cast, whose refusal was a fault quoting it.
+      if_unchanged_since: z.string().refine((s) => isoTime(s, false) !== null, "must be an ISO-8601 time with its zone, as updated_at is given (2026-01-01T12:00:00.000Z)").optional()
+        .describe("The updated_at from your last read: an ISO-8601 time with its zone, as the brain gives it. The update is refused as STALE_READ if the thought changed since"),
       // Migration 032 (SMD-1323): the visible half of the provenance
       // envelope. Tri-state: absent leaves the pointer, null clears it, an
       // id sets it — validated at the write (an id no thought has, or a

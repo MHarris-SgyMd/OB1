@@ -1,6 +1,7 @@
-// A `since` as the brain's reads take it (SMD-1296; SMD-2280 PR 2b): a module of its own that imports no package, so
-// a db/ script — db/tier.ts's --since — reads a start by the brain's rule without reaching zod through core/reads.ts
-// (test-server holds every db/ and evals/ file that imports server-portable/ to no package).
+// A `since` as the brain's reads take it (SMD-1296; SMD-2280 PR 2b), and the time update_thought's if_unchanged_since
+// is (SMD-2534): a module of its own that imports no package, so a db/ script — db/tier.ts's --since — reads a start
+// by the brain's rule without reaching zod through core/reads.ts (test-server holds every db/ and evals/ file that
+// imports server-portable/ to no package).
 
 import { UUID_RE } from "../store.ts";
 
@@ -16,7 +17,17 @@ export function parseSince(raw: string | undefined): { since: string | null; aft
   const v = (raw ?? "").trim();
   if (v === "") return { since: null, after: null };
   if (UUID_RE.test(v)) return { since: null, after: v.toLowerCase() };
-  const refused = { refused: v };
+  const since = isoTime(v, true);
+  return since === null ? { refused: v } : { since, after: null };
+}
+
+/**
+ * A time as the brain reads one, as `toISOString` prints it, or null: the time
+ * arm of a `since`, and update_thought's `if_unchanged_since` (SMD-2534), which
+ * takes no date alone (`dateAlone` false) — an updated_at is an instant. What
+ * comes back is a time timestamptz's cast reads, whatever offset was given.
+ */
+export function isoTime(v: string, dateAlone: boolean): string | null {
   // A date, or a date with a clock that names its zone — a clock with no Z or
   // offset would be read in the server's zone (13:00Z for 08:00 on a Chicago
   // laptop, 08:00Z in the container). Any ISO-8601 fraction (Python's
@@ -25,7 +36,7 @@ export function parseSince(raw: string | undefined): { since: string | null; aft
   // the offset — completed only when the shape has one, since a bare date's
   // own `-01` is a day, not a zone.
   const shape = /^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(Z|[+-]\d{2}(?::?\d{2})?))?$/i.exec(v);
-  if (!shape) return refused;
+  if (!shape || (!dateAlone && shape[2] === undefined)) return null;
   // Upper-cased: the shape is matched case-blind, and a lowercase t or z is
   // ISO-8601 to JSC (Bun) but not to every Date parser the server runs on.
   let iso = v.toUpperCase().replace(" ", "T").replace(/(\.\d{3})\d+/, "$1");
@@ -37,7 +48,7 @@ export function parseSince(raw: string | undefined): { since: string | null; aft
   // 9999, an early one below 1, and either would come back as Postgres's raw
   // error (review passes 1–3).
   const day = new Date(`${shape[1]}T00:00:00Z`);
-  if (Number.isNaN(d.getTime()) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== shape[1]) return refused;
-  if (d.getUTCFullYear() < 1 || d.getUTCFullYear() > 9999) return refused;
-  return { since: d.toISOString(), after: null };
+  if (Number.isNaN(d.getTime()) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== shape[1]) return null;
+  if (d.getUTCFullYear() < 1 || d.getUTCFullYear() > 9999) return null;
+  return d.toISOString();
 }

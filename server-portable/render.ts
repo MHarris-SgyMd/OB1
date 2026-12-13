@@ -1630,7 +1630,10 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>):
     case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
       ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
       : `Refused: \`metadata.${k}\` is not a JSON value.`;
-    case "bad_text": return `Refused: \`metadata.${k}\` holds a string or key with a NUL character or a lone surrogate, which the brain cannot store.`;
+    // No key where the top-level key is itself the text (update_thought's patch, SMD-2534): it is not said back.
+    case "bad_text": return r.key === undefined
+      ? "Refused: a `metadata` key holds a NUL character or a lone surrogate, which the brain cannot store."
+      : `Refused: \`metadata.${k}\` holds a string or key with a NUL character or a lone surrogate, which the brain cannot store.`;
     case "bad_number": return `Refused: \`metadata.${k}\` holds a number JSON cannot carry (out of range).`;
     case "value_too_long": return `Refused: \`metadata.${k}\` is ${r.length} UTF-16 units — at most ${META_VALUE_MAX}, as a key the brain reads.`;
     case "bad_kind": return "Refused: `metadata.kind` names what kind of thought this is: a lower-case word of letters, digits and underscores, 2–40 characters, such as `audit_report`.";
