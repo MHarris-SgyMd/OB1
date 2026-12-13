@@ -453,9 +453,9 @@ Of this client in these runs, each scene once and headless. A bullet names the s
 - **What a sign-in again costs a running session depended on which came first.** S1's stream was ended 78 seconds after the new token was stored, and it cost S1 one reopening. S4's was ended 10 seconds after the revocation and before the new token: three 401s, and then nothing, with the sign-in completed 2 minutes 9 seconds after its last attempt and S4 watched 3 minutes 16 seconds more.
 - **A stopped session made no request, so the sign-in again did not reach it** (A; S4). Session A asked for nothing in the 4 minutes 20 seconds it was watched after the other process signed in, and S4 in its 3 minutes 16 seconds. A new session had its stream at once, each time.
 - **A stopped session's tool call was refused, and the model was told to sign in** (C1 turn 2; C2 turn 3). The session held no token, the call was answered 401, and the tool's result to the model was `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. Headless, nothing more followed.
-- **Once another process had signed in again, the stopped session's calls were served** (C1 turns 3 and 4; C2 turn 5). C1's call, 2.3 seconds after the new token, was served. C2's call, 2.3 seconds after its scene's new token, was refused, the session finding no token in the store, and its next, 49.3 seconds after, was served. C2 had cleared the store itself half a minute before the sign-in and had read it 10 seconds before the refused call, where C1 had last read it 69 seconds before: which of those made the difference is not told apart, nor whether the client keeps what it read of the store for some seconds.
+- **Once another process had signed in again, the stopped session's calls were served** (C1 turns 3 and 4; C2 turn 5). C1's call, 2.3 seconds after the new token, was served. C2's call, 2.3 seconds after its scene's new token, was refused, the session finding no token in the store, and its next, 49.3 seconds after, was served. C2 had cleared the store itself half a minute before the sign-in and had read it 10 seconds before the refused call, where C1 had last read it 69 seconds before: which of those made the difference is not told apart, nor whether the client keeps what it read of the store for some seconds. (Since, in the section below, at 2.1.345 and 2.1.346: this held of each session whose refused call had found the store empty. The question this bullet leaves open, what made the difference, is narrowed there: a call sent 7 to 10 seconds after the session's own last read of the store was refused, and one sent 47 seconds or more after it was served, whatever the time since the new token. It did not hold of three sessions whose call met a refused refresh (the client's request for a new token, refused because its grant has ended) with its token lapsed, an order of events that no scene here had: those answered their own calls from then on, and sent the server nothing.)
 - **The stream did not come back with the calls** (C1, C2). Neither sent a listen after its third: C1 in the 61 seconds after the new token, two served calls among them, and C2 in its 60, one served call among them. C1 was not stopped when its scene ended: it sent no listen in the 21 minutes 47 seconds from that token to its end, and no request of any kind in the 20 minutes 58 seconds after its last call, the last 67 seconds of that by its own log alone. Calls served and no stream is what the gate found of a stopped client. The client gives its status for the server as each turn begins, so it shows the call before. It was `connected` at the turn whose call was first refused, for C1 and C2 alike, three refused listens behind it; `needs-auth` at the turn after a refused call, whether that turn's own call was then served (C1 turn 3, C2 turn 5) or refused (C2 turn 4); and `connected` again at C1's last.
-- **A call under the token of a revoked grant was served** (C2 turn 2, 3.1 seconds after the revocation). The MCP server had traded that token before the revocation, and keeps a trade until 5 seconds before the token's expiry (`mcp-server/exchange.ts`), so the authorization server was asked nothing. A trade made after a revocation was not run: by the code it is served too, the authorization server checking the token and not its grant.
+- **A call under the token of a revoked grant was served** (C2 turn 2, 3.1 seconds after the revocation). The MCP server had traded that token before the revocation, and keeps a trade until 5 seconds before the token's expiry (`mcp-server/exchange.ts`), so the authorization server was asked nothing. A trade made after a revocation was not run: by the code it is served too, the authorization server checking the token and not its grant. (Run since, and served: the second scene of the section below.)
 - **This client's sign-in again is a sign-out of its earlier grant.** `claude mcp login`, while signed in, and `claude mcp logout` each sent two requests to the revocation endpoint, answered 200 and 400: ten times over the first seven scenes, four sign-ins again and six sign-outs; the eighth's record did not cover that endpoint. The grants were read from the admin listener after six of the ten, the four sign-ins again and the second and seventh scenes' sign-outs, and the grant was gone each time. By the library's code (`oidc-provider`, `lib/actions/revocation.js`, `lib/shared/reject_structured_tokens.js`) a refresh token's revocation is served and ends its grant, and the revocation of an access token in this stack's format is refused. Which request carried which was not read.
 - **An operator's order ended the real client's stream as the frame written by hand did in the gate** (A, S1, S3, S4, C1, C2, C8, and S7 twice). Each read the end as a graceful close, in the words quoted in the first table, and began 6.0 to 6.1 seconds on. S1, and S3 and S7 once the refresh of each was served, had their streams open again 6.3, 6.5 and 6.3 seconds after the end, and listed. The frame itself was not captured.
 
@@ -477,8 +477,343 @@ The scenes ran on a copy of `deploy/auth/server.ts` with one change, in the vali
 - **The fourth scene's 2 minutes 30 seconds is a script's wait,** standing for a person at a browser, and the order was made 8 seconds into it. As the rule stood when the scene was run, the pass would end such a stream within its minute. By the maintainer's answer since, a signed-out grant's streams are left for 10 minutes (`docs/mcp-listen-streams.md`, decision 5).
 - **Which process sent a request is read from the sessions' own logs.** The server's and the proxy's records name no process, and are kept as the lines the scripts drew from them, not whole.
 - The sign-ins were completed by a script over HTTP, which posted the operator's password and the consent to the authorization server's own pages and handed the code to the client's own listener. No browser was used. The client's side was its own: its `claude mcp login`, its listener, its token store.
-- Each stream was ended by an operator's order, since nothing yet ends the streams of a revoked grant. The fourth PR's own refusal of a listen, of a listed grant, is not built. (Built since: the refusal in SMD-4493's PR 4c-1, under the code -32001 where the eighth scene's was the bound's -32603, and the ending of an ended grant's streams in its PR 4c-2: `docs/mcp-listen-streams.md`, decision 5. The real client has met neither.) Its shape was run in the eighth scene, as the refusal a caller meets at its bound, with a script holding the name's places.
+- Each stream was ended by an operator's order, since nothing yet ends the streams of a revoked grant. The fourth PR's own refusal of a listen, of a listed grant, is not built. (Built since: the refusal in SMD-4493's PR 4c-1, under the code -32001 where the eighth scene's was the bound's -32603, and the ending of an ended grant's streams in its PR 4c-2: `docs/mcp-listen-streams.md`, decision 5. The real client has met both since, at 2.1.345 and 2.1.346: the section below.) Its shape was run in the eighth scene, as the refusal a caller meets at its bound, with a script holding the name's places.
 - In the first scene the proxy's record was of the token endpoint and not of the revocation endpoint, so "sends nothing" there is of `/mcp` and the token endpoint. The four requests at `/mcp` as the second sign-in began, a `server/discover` answered 401 and three with no method answered 200, are read as the sign-in process's own: session A's log has no line then. The proxy's line for that sign-in's token was not kept.
 - Headless. Not run: an interactive session, what its `/mcp` panel shows or offers after the 401, and a sign-in again from inside the session that was stopped.
-- Not run: a session whose stream is ended after its grant is revoked on the page of grants and before any sign-in again, its token still good and in the store, with the decision's own refusal: the eighth scene has the client's side of it, at the bound, and the rest is the MCP server's side's to run; a sign-in again left open past the 10 minutes, with the end coming then (the fourth scene's came 10 seconds in); what starts a stopped session's stream again short of a new session; a tool call after a plain sign-out, with no sign-in begun (S7 was sent no turn, and C1 and C2, which ran on past the fifth and sixth scenes' sign-outs, were sent none after); a tunnel; any other client.
+- Not run: a session whose stream is ended after its grant is revoked on the page of grants and before any sign-in again, its token still good and in the store, with the decision's own refusal: the eighth scene has the client's side of it, at the bound, and the rest is the MCP server's side's to run; a sign-in again left open past the 10 minutes, with the end coming then (the fourth scene's came 10 seconds in); what starts a stopped session's stream again short of a new session; a tool call after a plain sign-out, with no sign-in begun (S7 was sent no turn, and C1 and C2, which ran on past the fifth and sixth scenes' sign-outs, were sent none after); a tunnel; any other client. (Run since, in the section below, at 2.1.345: the first of these, with the decision's own refusal, and the second, the sign-in left open 13 minutes.)
 - The scripts that ran the scenes are not in the repository. To repeat one: a scratch stack with the `auth` profile and the change above; `claude mcp add --transport http` and `claude mcp login --no-browser` under a pseudo-terminal, from a configuration directory of its own (`CLAUDE_CONFIG_DIR`); the sign-in's two pages completed over HTTP; a session started headless with its input held open and no turn sent (for the fifth and sixth, turns written to that input, on `haiku`, with no built-in tool and the one tool of the brain allowed), its debug log kept (`--debug-file`); the grant revoked at the admin listener's `POST /grants/<id>/revoke`; the stream ended with `end_listen_streams`.
+
+## A listed grant's listen refused, and the pass's own ends, measured 2026-12-11 (SMD-4493)
+
+A dated addition, SMD-4493's PR 4c-3: the runs with the real client that decision 5 left to the MCP server's side (`docs/mcp-listen-streams.md`, "A stream whose client or key is gone"). The section above ran before that decision was built: each end there was an operator's order standing for the pass, and the one listen refused under a good token was refused at its caller's bound. Here the decision is built, and nothing stands for it: the MCP server's own pass asks the authorization server which grants are listed, ends their streams, and the server refuses a listen under one, HTTP 200 with the JSON-RPC code -32001. A grant is *listed* once it is on the authorization server's list of ended grants. The *pass* is the MCP server's round, once a minute while it holds a stream, in which it asks that. The client's *store* is where an install keeps its tokens, one store for all its sessions. And *the refused refresh*, in what follows, is the client's request for a new token, refused because its grant has ended. This records what Claude Code on macOS does with the pass's end of a stream and with the refusal of a listen, headless: at 2.1.345, and, in four scenes run on this piece's first two reviews, at 2.1.346, to which the client had updated itself. The section above was at 2.1.335.
+
+Nine scenes and a control, each run once and the fourth twice, on five bring-ups of a scratch stack whose servers' files are those of main's `ea9a5a49`, but for the authorization server that the fourth scene begins with. Each stack had the authorization server (the `auth` profile) and was reached through its proxy on loopback, its MCP server holding streams by the suite's own switch (the way its tests turn streams on: no setting does), but in the eighth scene, where it held none. They are given here by what they are of; they ran in another order, which "How, and what is thin" has. Two changes were made to each stack's copy of `deploy/auth/server.ts`: the one of the section above, without which this client could not sign in at 2.1.335, and one log line at the token exchange, which says what the traded token says of its grant and changes no answer. Podman's time for that line is when the token was traded. The client was headless, from the configuration directory of the section above, signed in to the stack by OAuth, its sign-in's pages completed by a script. Sessions named C were sent turns, on the model `haiku`, each asking for one call of the brain's `brain_info`, with no other tool allowed them. Sessions named S were sent none. The number in a session's name is a label, and not its scene's: the fifth scene's session is C6, and the control's S5.
+
+Times are UTC. "By" says whose clock and record a row is from: "server" is the MCP server's log, its request lines and its pass's lines; "auth" is the authorization server's own lines, each by the time podman gives it; "proxy" is the stack's proxy's record of the token and revocation endpoints; "client" is the session's own debug log; "session" is the session's own output, which has its status for the server as each turn begins and each tool's result as the model was given it; "script" is the script that ran the scene.
+
+### The grant revoked on the page of grants, the token good
+
+The first scene, and the second to run: decision 5's own case. Session C1, with turns.
+
+| When | By | What |
+| --- | --- | --- |
+| 18:03:45.8 | proxy | The sign-in's token is issued. |
+| 18:03:47.8 | auth, server | Session C1: its token is traded, naming its grant. A `server/discover`, a `tools/list`, a `subscriptions/listen` at 18:03:48.8, which is held, and a `tools/list`, each answered 200. |
+| 18:04:00.5 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| 18:04:48.1 | auth | The operator revokes the grant on the admin listener, as the page of grants does, 62 seconds after the token's issue: "revoked on the operator's page of grants; listed as ended", with the grant's digest. |
+| 18:05:11.4 | server | The pass, 23.3 seconds on. Its line names the grant by that digest, "1 listen stream ended for it", and the stream's end is `grant_ended`, 82.6 seconds after it opened. |
+| 18:05:11.4 | client | "subscriptions/listen closed gracefully (server shutdown); re-listening after the redeploy grace window". |
+| 18:05:17.4 | client, server | C1, 6.0 seconds on: "Returning tokens", "Expires in: 508s". Its listen is answered 200, refused, `LISTEN_GRANT_ENDED`, and it says: "subscriptions/listen re-open attempt 1 failed: Unauthorized: the sign-in this token was issued under has ended, so no listen stream is opened for it. Sign in again." |
+| 18:05:19.4 | server | Its second listen: the same. |
+| 18:05:23.5 | server | Its third: the same. |
+| to 18:06:46 | server | No listen more, in the 83 seconds to its next call. |
+| 18:06:46.8 | server, session, client | Turn 2: C1's `tools/call` is answered 200. Its status for the server as the turn began: `connected`. Its token: "Expires in: 418s". |
+| 18:06:52.0 | server | Session S1b, a new process, no turn, under the same token: its `server/discover` and its `tools/list` are answered 200. |
+| 18:06:53.1 | server | S1b's listen: refused, `LISTEN_GRANT_ENDED`. And at 18:06:55.1 and 18:06:59.1: refused. Its log has the three as re-open attempts 1, 2 and 3. |
+| to 18:07:32 | server, client | Nothing more from S1b in the 33 seconds to its end. |
+| to 18:14:07 | server | Nothing from C1 in the 7 minutes 21 seconds since its call. Its token lapsed at 18:13:46. |
+| 18:14:07.9 | client | Turn 3: "Token expires in -23s, attempting proactive refresh". |
+| 18:14:08.0 | proxy | Its request at the token endpoint: 400. The client: "Token refresh failed with invalid_grant: grant request is invalid", "No valid tokens in storage, clearing stored tokens". |
+| 18:14:08.2 | server, client, session | Its `tools/call`: 401. The client: "Tool 'brain_info' returned 401; stored sign-in rejected, no refresh token — reconnecting and retrying once". A `server/discover`: 401. "Auth reconnect returned 'needs-auth'; the call is not retried". Twice in that it builds an authorization URL and opens nothing: "Redirection handling is disabled, skipping redirect". The tool's result to the model: `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. Its status as the turn began: `connected`. |
+| 18:14:46.5 | proxy | Another process signs in again: its token is issued. |
+| 18:14:48.4 | client, session, server | Turn 4, 1.9 seconds on. C1's status for the server is `needs-auth`, and the client answers the call itself, in 15 ms: `MCP server "scratch" needs authentication`. No request reaches the server. |
+| 18:15:56.4 | client, session, server | Turn 5, 69.8 seconds after the new token: the same, and no request. |
+| 18:16:00.8 | auth, server | Session S1c, a new process, no turn: its token is traded, naming the new grant, and its listen, at 18:16:01.9, is held to its end. |
+| 18:16:48.7 | proxy, auth | `claude mcp logout`: two requests at the revocation endpoint, 200 and 400, and the new grant is "ended by its client's sign-out; listed as ended from 2026-12-11T18:26:48.000Z". |
+
+C1's three listens were 6.0, 8.0 and 12.0 seconds after the end, and S1b's three 1.0, 3.0 and 7.0 seconds after it connected. C1 sent no listen after its third: none in the 11 minutes 23 seconds to its end, at 18:16:46.
+
+### A token traded after its grant was revoked
+
+The second scene, and the first to run. The sixth scene of the section above had a call served under a revoked grant's token from a trade the MCP server had kept from before the revocation. Here the token is first traded after it. Session C2, with turns.
+
+| When | By | What |
+| --- | --- | --- |
+| 18:01:08.5 | proxy | The sign-in's token is issued. No session is started: the authorization server has traded no token, and the MCP server has had no request under one. |
+| 18:01:13.0 | auth | The operator revokes the grant, 4.5 seconds after the token's issue: "listed as ended", with its digest. |
+| 18:01:14.2 | auth, server | Session C2 starts. Its token is traded, 1.1 seconds after the revocation: the authorization server's line for the trade has the revoked grant's digest and the token's time of issue. Its `server/discover` and its `tools/list` are answered 200. |
+| 18:01:15.2 | server | Its `subscriptions/listen`, 2.2 seconds after the revocation: 200, and held. |
+| 18:01:27.3 | server | Turn 1: its `tools/call` is answered 200, 14.3 seconds after the revocation. |
+| 18:02:11.4 | server | The pass. Its line names the grant, "1 listen stream ended for it", and the stream's end is `grant_ended`, 56.2 seconds after it opened and 58.4 seconds after the revocation. |
+| 18:02:17.4 | server | C2's listen, 6.0 seconds on: refused, `LISTEN_GRANT_ENDED`. And at 18:02:19.5 and 18:02:23.5: refused. Its log has the three as re-open attempts 1, 2 and 3, each failed in the refusal's words. |
+| to 18:03:20 | server | No listen more, in the 57 seconds to its next call. |
+| 18:03:20.0 | server, session, client | Turn 2: its `tools/call` is answered 200. Its status for the server as the turn began: `connected`. Its token: "Expires in: 468s". |
+
+### A sign-in again left open past the 10 minutes
+
+The third scene. `claude mcp login`, run while signed in, signs out of the earlier grant before its pages are opened, and by decision 5 a signed-out grant is listed when its 10 minutes are up. Here the pages were left unopened 13 minutes. Session C3, with turns.
+
+| When | By | What |
+| --- | --- | --- |
+| 18:19:04.7 | proxy | The sign-in's token is issued. |
+| 18:19:06.5 | auth, server | Session C3: its token is traded, naming its grant, and its `subscriptions/listen`, at 18:19:07.5, is held. |
+| 18:19:19.6 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| 18:20:07.3 | proxy | Another process's `claude mcp login`, 62.6 seconds after the token's issue: two requests at the revocation endpoint, 200 and 400. |
+| 18:20:07.4 | auth | The grant is "ended by its client's sign-out; listed as ended from 2026-12-11T18:30:07.000Z". The page of grants no longer has it. |
+| 18:20:08 | script | That process prints its authorization URL. Its pages are left unopened. |
+| 18:25:07 | script | That process gives up, five minutes after it started: `Couldn't complete authentication for "scratch": Authentication timeout`. The time is that of the last write to its output. |
+| to 18:30:03 | script, server | The stream is open at each of eleven readings, and C3 sends nothing. Its token lapsed at 18:29:05. |
+| 18:30:11.5 | server | The pass, 4.5 seconds after the sign-out is due. Its line names the grant, "1 listen stream ended for it", and the stream's end is `grant_ended`, 11 minutes 4 seconds after it opened and 10 minutes 4 seconds after the sign-out. |
+| 18:30:11.5 | client | "subscriptions/listen closed gracefully (server shutdown); re-listening after the redeploy grace window". |
+| 18:30:17.5 | client, server | C3, 6.0 seconds on: "No access token in storage". Its listen, sent with no token, is answered 401, and it says: "subscriptions/listen re-open attempt 1 failed: Authentication required; client registration is deferred until the user authenticates". |
+| 18:30:19.6 | server | Its second listen: 401. |
+| 18:30:23.6 | server | Its third: 401. |
+| to 18:32:03 | server | Nothing more, in 100 seconds. |
+| 18:32:03.8 | server, session | Turn 2: its `tools/call`, sent with no token, is answered 401. Its status for the server as the turn began: `connected`. The tool's result to the model: `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. |
+| 18:33:08.4 | script | The pages left open are completed, 13 minutes 1 second after the sign-out. The authorization server takes the password and the consent, and its redirect to the client's own listener is not reached: connection refused. The grant that consent made stays on the page of grants, its code never taken up. |
+| 18:33:11.0 | proxy | A sign-in again, from a new process: its token is issued. |
+| 18:33:13.3 | auth, server, client, session | Turn 3, 2.3 seconds on. C3's status for the server is `needs-auth`. It reads the store, "Returning tokens", "Expires in: 597s"; the token is traded, naming the new grant; and its `tools/call` is answered 200. |
+| 18:34:21.6 | server, session | Turn 4: 200. Its status: `connected`. |
+| 18:38:14.5 | client, proxy | Turn 5: "Token expires in 296s, attempting proactive refresh", and the token endpoint answers 200. Its `tools/call`, at 18:38:14.8, is answered 200. |
+| 18:49:14.3 | client, proxy | Turn 6: "Token expires in -60s, attempting proactive refresh", answered 200. Its `tools/call`, at 18:49:14.6, is answered 200. |
+| 18:49:19.5 | server | Session S3b, a new process, no turn: its listen, at 18:49:20.5, is held to its end. |
+| to 18:50:05 | server | C3 has sent no listen since its third: none in the 19 minutes 41 seconds to its end, four served calls among them. |
+| 18:50:07.3 | proxy, auth | `claude mcp logout`: 200 and 400 at the revocation endpoint, and the grant is listed as ended from 19:00:07. |
+
+C3's three listens were 6.0, 8.1 and 12.1 seconds after the end.
+
+### A stream under a token that names no grant, ended once its token had lapsed
+
+The fourth scene, run twice, each run on a stack of its own whose authorization server was built from the tree before the claim (the first parent of the merge of SMD-4493's PR 4b-1), with the same two changes, so that the sign-in's token named no grant. By the maintainer's answer of 2026-12-08 the MCP server itself ends such a stream once its token has lapsed, where the server has traded a token that names a grant since the stream was opened (`docs/mcp-listen-streams.md`, decision 5). SMD-4493's PR 4c-2 ran that with a probe for the client. Session C4, with turns.
+
+The first run, in which the trade was of the session's own token:
+
+| When | By | What |
+| --- | --- | --- |
+| 19:24:12.1 | proxy | The sign-in's token is issued, by the authorization server built before the claim. |
+| 19:24:13.5 | auth, server | Session C4: its token is traded, and names no grant. Its `subscriptions/listen`, at 19:24:14.6, is held. |
+| 19:24:26.4 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| 19:24:35.8 | server | The pass's line: "1 listen stream held under a token that names no grant", and to rebuild `auth`. |
+| 19:24:55 | script | The authorization server is built from the copy and recreated alone, as an upgrade does. The stream is held through it. |
+| 19:24:56.5 | auth | Another client signs in there. The sign-in is made by the authorization server's own restart check (`deploy/auth/restart-check.ts --tokens`), run inside that server's container: its token names a grant, and the check trades it itself. |
+| 19:24:59.6 | proxy, server | A `tools/list` under that token, from this machine, sent at 19:24:56.5, within 1.5 seconds of the rebuild being done, and answered 3.1 seconds later: 503, `AUTH_UNREACHABLE`, "this server cannot reach the authorization server". The server's own line: "the authorization server did not trade it: it could not be reached". So the MCP server has traded no token that names a grant. |
+| to 19:36:21 | script | C4's stream is open at each of 21 readings, twelve of them after its token lapsed, at 19:34:12, and C4 sends nothing. |
+| 19:36:22.3 | client, proxy | Turn 2: "Token expires in -131s, attempting proactive refresh", and the token endpoint answers 200. |
+| 19:36:22.6 | auth | C4's new token is traded: it names a grant. |
+| 19:36:22.8 | server | Its `tools/call` is answered 200. |
+| 19:36:35.8 | server | The pass, 13.2 seconds after that trade: the stream's end is `ungranted`, 12 minutes 21 seconds after it opened. |
+| 19:36:35.8 | client | "subscriptions/listen closed gracefully (server shutdown); re-listening after the redeploy grace window". |
+| 19:36:41.8 | server, client | C4's listen, 6.0 seconds on, under its new token: 200, and held. "Re-opened subscriptions/listen stream (attempt 1)". A `tools/list` follows. |
+| to 19:37:39.6 | server | That stream is held to the session's end, 57.8 seconds on. |
+
+The second run, with the session idle. The other client's call was to be tried until it was served, and was served at the first try:
+
+| When | By | What |
+| --- | --- | --- |
+| 19:39:51.7 | proxy | The sign-in's token is issued, by the authorization server built before the claim. |
+| 19:39:55.2 | auth, server | Session C4: its token is traded, and names no grant. Its `subscriptions/listen`, at 19:39:56.3, is held. |
+| 19:40:09.0 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| 19:40:16.5 | server | The pass's line, as in the first run. |
+| 19:40:32 | script | The authorization server is built from the copy and recreated alone. The stream is held through it. |
+| 19:40:33.8 | auth, server | Another client signs in there, its token naming a grant. Its `tools/list`, sent within 1.8 seconds of the rebuild being done, is answered 200, and the authorization server has the MCP server's trade of that token, 37.5 seconds after C4's stream opened. |
+| to 19:50:15 | script | C4's stream is open at each of twelve readings, and C4 sends nothing. Its token lapsed at 19:49:52. |
+| 19:50:16.6 | server | The pass, 24.8 seconds after the lapse: the stream's end is `ungranted`, 10 minutes 20 seconds after it opened. |
+| 19:50:16.6 | client | "subscriptions/listen closed gracefully (server shutdown); re-listening after the redeploy grace window". |
+| 19:50:22.6 | client, proxy | C4, 6.0 seconds on: "Token expires in -31s, attempting proactive refresh", and the token endpoint answers 200. |
+| 19:50:22.8 | auth, server | Its new token is traded, and names a grant. Its listen, 6.3 seconds after the end, is answered 200 and held: "Re-opened subscriptions/listen stream (attempt 1)". A `tools/list` follows. |
+| 19:52:02.6 | server | Turn 2: its `tools/call` is answered 200. |
+| to 19:53:18.7 | server | That stream is held to the session's end, 2 minutes 56 seconds on, through three passes. |
+
+### After a refresh refused: the session's calls once another process has signed in again
+
+The fifth scene, run for what the first found: its session, whose call had met a refused refresh with its token lapsed, answered its own calls after another process signed in again, 1.9 and 69.8 seconds after the new token. Here the same state is reached and the calls go on for 21 minutes. Session C6, with turns.
+
+| When | By | What |
+| --- | --- | --- |
+| 18:50:16.7 | proxy | The sign-in's token is issued. |
+| 18:50:18.3 | server | Session C6: its `subscriptions/listen`, at 18:50:19.3, is held. |
+| 18:50:31.7 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| 18:50:37.8 | auth | The operator revokes the grant, 21 seconds after the token's issue. |
+| 18:51:11.5 | server | The pass, 33.7 seconds on: its line names the grant, and the stream's end is `grant_ended`, 52.3 seconds after it opened. |
+| 18:51:17.6 | server | C6's listen, 6.0 seconds on: refused, `LISTEN_GRANT_ENDED`. And at 18:51:19.6 and 18:51:23.6: refused. |
+| to 19:00:38 | server | Nothing more from C6, in 9 minutes 15 seconds. Its token lapsed at 19:00:17. |
+| 19:00:38.9 | client, proxy | Turn 2: "Token expires in -23s, attempting proactive refresh", and the token endpoint answers 400. "No valid tokens in storage, clearing stored tokens". |
+| 19:00:39.1 | server, client, session | Its `tools/call`: 401. "reconnecting and retrying once": a `server/discover`, 401. "Auth reconnect returned 'needs-auth'; the call is not retried". The tool's result to the model: `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. Its status as the turn began: `connected`. |
+| 19:00:45.2 | proxy | Another process signs in again: its token is issued. |
+| 19:00:46.9 | client, session, server | Turn 3, 1.7 seconds on. C6's status for the server is `needs-auth`, and the client answers the call itself, in 13 ms: `MCP server "scratch" needs authentication`. No request reaches the server. |
+| 19:01:54.9 | client, session, server | Turn 4, 69.7 seconds after the new token: the same, and no request. |
+| 19:05:46.8 | client, session, server | Turn 5, 5 minutes 2 seconds after it: the same. |
+| 19:11:47.3 | client, session, server | Turn 6, 11 minutes 2 seconds after it, that token lapsed too: the same. |
+| 19:16:47.5 | client, session, server | Turn 7, 16 minutes 2 seconds after it: the same. |
+| 19:21:46.5 | client, session, server | Turn 8, 21 minutes 1 second after it: the same. The server has no request but the script's own readings of `/health` from 19:00:44.9, the last of that sign-in's own, to here. |
+| 19:21:51.3 | client, proxy | Session S6b, a new process, no turn: "Token expires in -667s, attempting proactive refresh", and the token endpoint answers 200. |
+| 19:21:52.7 | server | S6b's listen is held, to its end. |
+
+C6's three listens were 6.0, 8.0 and 12.0 seconds after the end.
+
+### A control: a new session refused at its caller's bound
+
+Run after the first scene, whose new session, refused for a listed grant, sent three listens where the eighth scene's of the section above, refused at its caller's bound at 2.1.335, sent four. As there, a script signed in as the same client, with a grant of its own, held the name's 32 places. Session S5, a new process, no turn, under a good token of its own.
+
+| When | By | What |
+| --- | --- | --- |
+| 18:18:02.1 | script | The script holds 32 streams: the name's places are full. |
+| 18:18:12.7 | server | S5's `server/discover` and its `tools/list` are answered 200. |
+| 18:18:13.7 | server | Its listen: 200, refused, `LISTEN_CALLER_FULL`. And at 18:18:15.7 and 18:18:19.7: refused. Its log has the three as re-open attempts 1, 2 and 3. |
+| to 18:18:52 | server, client | Nothing more from S5 in the 33 seconds to its end. |
+
+So at 2.1.345 a new session refused its listen sends three, 1.0, 3.0 and 7.0 seconds after it connects, under either code. The four of 2.1.335 were a first listen and three re-open attempts.
+
+### A call with under five minutes left on the token, the grant revoked
+
+The sixth scene, run on the first review, at 2.1.346. The first five had a call served under a revoked grant only with 418 and 468 seconds left on its token, and the third showed this client asking for a new token before a call with 296 seconds left. Session C7, with turns, and a new session C7b, with one.
+
+| When | By | What |
+| --- | --- | --- |
+| 20:23:54.6 | proxy | The sign-in's token is issued. |
+| 20:23:56.5 | auth, server | Session C7: its token is traded, naming its grant, and its `subscriptions/listen`, at 20:23:57.6, is held. |
+| 20:24:09.4 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| 20:24:14.4 | auth | The operator revokes the grant, 19.8 seconds after the token's issue. |
+| 20:24:17.3 | server | The pass, 2.9 seconds on: its line names the grant, and the stream's end is `grant_ended`. |
+| 20:24:23.3 | server | C7's listen, 6.0 seconds on: refused, `LISTEN_GRANT_ENDED`. And at 20:24:25.3 and 20:24:29.3: refused. |
+| 20:29:36.7 | client, proxy | Turn 2: "Token expires in 257s, attempting proactive refresh", and the token endpoint answers 400. "Token refresh failed with invalid_grant: grant request is invalid", "No valid tokens in storage, clearing stored tokens", and "No newer token (none was stored, or the token refresh failed or could not run), returning current tokens". |
+| 20:29:37.0 | server, session | Its `tools/call`, under the token it had in hand: 200. Its status for the server as the turn began: `connected`. |
+| 20:31:27.0 | client, server | Turn 3, the token good for 148 seconds more: "No access token in storage". Its `tools/call`, sent with no token: 401. "Redirection handling is disabled, skipping redirect", "Tool call returned 401 Unauthorized - token may have expired". |
+| 20:31:27.1 | session | The tool's result to the model: `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. Its status as the turn began: `connected`. |
+| 20:34:16.7 | client, server, session | Turn 4, the token lapsed 22 seconds before: "No access token in storage", and the `tools/call` is answered 401. Its status as the turn began: `needs-auth`. |
+| 20:34:23.3 | proxy | Another process signs in again: its token is issued. |
+| 20:34:25.2 | client, server | Turn 5, 1.8 seconds on: "No access token in storage", and the `tools/call` is answered 401. |
+| 20:35:32.6 | client, auth, server, session | Turn 6, 69.3 seconds after the new token: "Returning tokens", "Expires in: 530s". The token is traded, naming the new grant, and the `tools/call` is answered 200. Its status as the turn began: `needs-auth`. |
+| to 20:35:37.7 | server | C7 has sent no listen since its third: none in the 11 minutes 8 seconds to its end. |
+| 20:35:41.6 | server | Session C7b, a new process: its `subscriptions/listen`, at 20:35:42.6, is held. |
+| 20:35:54.4 | server, session | C7b's turn 1: its `tools/call` is answered 200. |
+
+### The grant revoked once the token had lapsed: the listen meets the refused refresh
+
+The seventh scene, run on the first review, at 2.1.346. It is the order of events that the sixth scene of the section above had at 2.1.335: there the stream was ended after the token had lapsed, so the listen met the refused refresh, and the session's later call found the store empty. In the first and fifth scenes here the stream was ended while the token was good, and it was a call that met the refused refresh. Session C9, with turns.
+
+| When | By | What |
+| --- | --- | --- |
+| 20:36:04.6 | proxy | The sign-in's token is issued. |
+| 20:36:06.0 | auth, server | Session C9: its token is traded, naming its grant, and its `subscriptions/listen`, at 20:36:07.0, is held. |
+| 20:36:18.7 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| to 20:46:25 | script | The stream is open at each of five readings, and C9 sends nothing. Its token lapsed at 20:46:05. |
+| 20:46:25.7 | auth | The operator revokes the grant, 21 seconds after the lapse. |
+| 20:47:17.3 | server | The pass, 51.6 seconds on: its line names the grant, and the stream's end is `grant_ended`, 11 minutes 10 seconds after it opened. |
+| 20:47:23.3 | client, proxy | C9, 6.0 seconds on: "Token expires in -79s, attempting proactive refresh", and the token endpoint answers 400. "Token refresh failed with invalid_grant: grant request is invalid", "No valid tokens in storage, clearing stored tokens". |
+| 20:47:23.5 | server, client | Its listen: 401. "subscriptions/listen re-open attempt 1 failed: Unauthorized". |
+| 20:47:25.6 | server | Its second listen: 401. And its third, at 20:47:29.6: 401. |
+| 20:48:02.3 | client, server | Turn 2: "No access token in storage", and the `tools/call`, sent with no token, is answered 401. No reconnect is logged. |
+| 20:48:02.3 | session | The tool's result to the model: `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. Its status as the turn began: `connected`. |
+| 20:48:07.8 | proxy | Another process signs in again: its token is issued. |
+| 20:48:09.3 | client, server, session | Turn 3, 1.6 seconds on: "No access token in storage", and the `tools/call` is answered 401. Its status as the turn began: `needs-auth`. |
+| 20:49:17.4 | client, auth, server, session | Turn 4, 69.6 seconds after the new token: "Returning tokens", "Expires in: 530s". The token is traded, naming the new grant, and the `tools/call` is answered 200. |
+| 20:53:09.9 | client, proxy, server, session | Turn 5, 5 minutes 2 seconds after it: "Token expires in 297s, attempting proactive refresh", answered 200. Its `tools/call`, at 20:53:10.2, is answered 200. Its status as the turn began: `connected`. |
+| to 20:53:15.1 | server | C9 has sent no listen since its third: none in the 5 minutes 46 seconds to its end. |
+
+C9's three listens were 6.2, 8.3 and 12.3 seconds after the end.
+
+### A revoked grant's session with none of this decision in its way
+
+The eighth scene, run on the first review, at 2.1.346, on the stack of the sixth and seventh with its MCP server recreated without the suite's switch: it holds no listen stream, as main's does today, so no stream is ended and no listen is refused. Session C10, with turns, and a new session C10b, with one.
+
+| When | By | What |
+| --- | --- | --- |
+| 20:53:59.9 | proxy | The sign-in's token is issued. |
+| 20:54:01.3 | auth, server | Session C10: its token is traded, naming its grant, and its `server/discover` and `tools/list` are answered 200. It sends no listen, there or after: this server has no line for one. |
+| 20:54:14.3 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| 20:54:18.5 | auth | The operator revokes the grant, 18.6 seconds after the token's issue. |
+| to 21:04:22 | server | Nothing from C10 in the 10 minutes 8 seconds since its call. Its token lapsed at 21:04:00. |
+| 21:04:22.1 | client, proxy | Turn 2: "Token expires in -23s, attempting proactive refresh", and the token endpoint answers 400. "No valid tokens in storage, clearing stored tokens". |
+| 21:04:22.4 | server, client | Its `tools/call`: 401. "Tool 'brain_info' returned 401; stored sign-in rejected, no refresh token — reconnecting and retrying once". A `server/discover`, at 21:04:22.5: 401. "Auth reconnect returned 'needs-auth'; the call is not retried". |
+| 21:04:22.6 | session | The tool's result to the model: `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. Its status as the turn began: `connected`. |
+| 21:04:29.0 | proxy | Another process signs in again: its token is issued. |
+| 21:04:30.9 | client, session | Turn 3, 1.9 seconds on. C10's status for the server is `needs-auth`, and the client answers the call itself, in 18 ms: `MCP server "scratch" needs authentication`. |
+| 21:05:38.0 | client, session | Turn 4, 69.0 seconds after the new token: the same. |
+| 21:09:31.3 | client, session | Turn 5, 5 minutes 2 seconds after it: the same. |
+| to 21:09:41 | server | The server has no request but the script's own readings of `/health` from 21:04:28.6, the last of that sign-in's own, to C10b's. |
+| 21:09:41.1 | client, proxy | Session C10b, a new process: "Token expires in 287s, attempting proactive refresh", and the token endpoint answers 200. |
+| 21:09:54.0 | server, session | C10b's turn 1: its `tools/call` is answered 200. |
+
+### The stream ended with under five minutes left on the token
+
+The ninth scene, run on the second review, at 2.1.346: decision 5's own case in a window no scene had. In the first, second, fifth and sixth the listen after the end was sent with eight minutes or more left on the token, and asked for no new one; in the seventh the token had lapsed. Here the grant is revoked 332 seconds after the token's issue, so the listen after the end is the request that meets the refused refresh, with the token still good. By the client's five minutes and the pass's minute, a session whose grant is revoked from about four to about nine minutes after its last refresh would be in this window: that is reckoned, by the token's age and not by how long the session has been idle, and this one session was run. No running session's listen after its own stream's end was sent with between 298 and 501 seconds left; a new session's three, with between 406 and 413 left, were refused and asked for no new token (S1b). Session C11, with turns.
+
+| When | By | What |
+| --- | --- | --- |
+| 21:36:19.0 | proxy | The sign-in's token is issued. |
+| 21:36:20.7 | auth, server | Session C11: its token is traded, naming its grant, and its `subscriptions/listen`, at 21:36:21.8, is held. |
+| 21:36:34.1 | server | Turn 1, a control: its `tools/call` is answered 200. |
+| to 21:41:51 | script | The stream is open at each of three readings, and C11 sends nothing. |
+| 21:41:51.4 | auth | The operator revokes the grant, 332 seconds after the token's issue. |
+| 21:42:44.6 | server, proxy | The pass, 53.2 seconds on: its line names the grant, and the stream's end is `grant_ended`, with 214 seconds left on the token. |
+| 21:42:50.7 | client, proxy | C11, 6.0 seconds on: "Token expires in 208s, attempting proactive refresh", and the token endpoint answers 400. "Token refresh failed with invalid_grant: grant request is invalid", "No valid tokens in storage, clearing stored tokens", "returning current tokens". |
+| 21:42:51.0 | server, client | Its listen, under the token it had in hand: 200, refused, `LISTEN_GRANT_ENDED`. "subscriptions/listen re-open attempt 1 failed: Unauthorized: the sign-in this token was issued under has ended, so no listen stream is opened for it. Sign in again." |
+| 21:42:53.0 | client, server | Its second listen: "No access token in storage", and it is answered 401. "Redirection handling is disabled, skipping redirect". |
+| 21:42:57.1 | server | Its third: 401. |
+| 21:43:32.9 | client, server, session | Turn 2, the token good for 166 seconds more: "No access token in storage", and the `tools/call`, sent with no token, is answered 401. No reconnect is logged. The tool's result to the model: `MCP server "scratch" needs you to sign in again (run /mcp to re-authenticate)`. Its status as the turn began: `connected`. |
+| to 21:44:53 | server | Nothing reaches the server for 80 seconds: the script waits 75 before the sign-in again. |
+| 21:44:54.4 | proxy | Another process signs in again: its token is issued. |
+| 21:44:56.2 | client, auth, server, session | Turn 3, 1.8 seconds after the new token, and 83 seconds after the session last read the store: "Returning tokens", "Expires in: 598s". The token is traded, naming the new grant, and the `tools/call` is answered 200. Its status as the turn began: `needs-auth`. |
+| 21:46:02.8 | server, session | Turn 4, 68.4 seconds after the new token: 200. Its status as the turn began: `connected`. |
+| to 21:46:08.1 | server | C11 has sent no listen since its third: none in the 3 minutes 11 seconds to its end. |
+
+C11's three listens were 6.4, 8.4 and 12.5 seconds after the end.
+
+### What the nine show
+
+Of this client in these runs, headless: each scene once and the fourth twice, the first five and the control at 2.1.345 and the last four at 2.1.346. A bullet names the sessions it is of.
+
+Of the refusal:
+
+- **Refused for a listed grant, under a good token, it asked three times and stopped** (C1, C2, C6, C7). Each read the pass's end as a graceful close and sent its listen 6.0 seconds on, under the token it held, which had eight minutes or more left, and with no refresh. Each of its three listens, 6.0, 8.0 and 12.0 seconds after the end (12.1 for C2's third), was answered 200 and refused, and it logged each as a re-open attempt failed, in the refusal's own words. It kept its tokens, built no authorization URL, and sent no listen after: C1 none in the 11 minutes 23 seconds to its end, C6 none in its 31 minutes 13 seconds, C7 none in its 11 minutes 8 seconds, and C2 none in its 62 seconds. That is what it did at its caller's bound at 2.1.335, in the eighth scene of the section above, and what the gate found of a probe. The refusal's code, -32001, is the server's (`JSON_RPC_UNAUTHORIZED_CODE` in `server-portable/mcp-edge.ts`, which `mcp-server/app.ts` answers with): the scenes' records have the refusal's words, which only that answer carries, and its `LISTEN_GRANT_ENDED` line, and not the number.
+- **Where under five minutes were left on its token at the end, it did not keep its tokens** (C11). Its listen 6 seconds after the end was the request that met the refused refresh, below. That listen went under the token in hand and was refused for its grant; the second and third went with no token and were answered 401; and its call 42 seconds on, the token good for 166 seconds more, went with no token too.
+- **Nothing told the model, or a person, that the sign-in had ended, until a call was refused.** The refusal's words, which end "Sign in again.", are in each session's debug log and nowhere in its output. Its status for the server was `connected` at each turn up to and including the one whose call was first refused (C1, C6, C7, C11).
+- **A new session under the same token was refused the same way** (S1b). It listed its tools, had three listens refused, 1.0, 3.0 and 7.0 seconds after it connected, and sent nothing more in the 33 seconds to its end.
+- **Three listens from a new session, where 2.1.335 sent four, is the version's and not the code's** (S5, the control). Refused at its caller's bound, under -32603, a new session at 2.1.345 sent three on the same timing.
+- **A token first traded after its grant's revocation was good for a call, and for a listen until the pass** (C2). It was traded 1.1 seconds after the revocation, the authorization server checking the token and not its grant; its call, 14.3 seconds after the revocation, was served; and its listen, 2.2 seconds after it, was held. The MCP server learns that a grant is listed from its pass, and only of a grant that a held stream names (`docs/mcp-listen-streams.md`, decision 5): the first pass with that stream held ended it, 56.2 seconds after it opened, and the next listen was refused.
+- **The pass's own end read as an operator's order had** (C1, C2, C3, C6, C7, C9, C11, and C4 in both its runs). Each session logged "closed gracefully (server shutdown)" and went to send its next listen 6.0 seconds on. The pass came 23.3, 58.4, 33.7, 2.9, 51.6 and 53.2 seconds after an operator's revocation, and 4.5 seconds after a sign-out fell due. At each of those seven `grant_ended` ends its line named the grant by the digest the authorization server's own line had given.
+
+Of calls under a revoked grant:
+
+- **It asks for a new token as it is about to send a request, once under five minutes are left on its token or the token has lapsed, and not while idle.** "attempting proactive refresh" was logged with 296, 297 and 287 seconds left under a good grant, and served (C3, C9, C10b); with 257 and 208 seconds left under a revoked one (C7, C11); and with the token lapsed (C1, C3, C6, C9, C10, C4, S6b). No request with 406 seconds or more left asked for one, and none was sent with between 298 and 405. An idle session sent nothing as its token lapsed: C1 for 7 minutes 21 seconds, C6 for 9 minutes 15 seconds, C10 for 10 minutes 8 seconds; and a stream outlived its token by 67 seconds (C3), by 73 (C9) and by 2 minutes 24 seconds (C4, in its first run).
+- **Under a revoked grant the client is refused that new token, and clears its stored tokens** (C1, C6, C7, C9, C10, C11): 400, "Token refresh failed with invalid_grant", "No valid tokens in storage, clearing stored tokens". This is the refused refresh of the bullets below.
+- **Its calls were served while more than five minutes were left on its token** (C1 and C2, with 418 and 468 seconds left). Two calls.
+- **The request that met the refused refresh with its token still good went under the token in hand, and the next went with none** (C7, a call; C11, a listen; both at 2.1.346). C7's call with 257 seconds left was served, and its next, the token good for 148 seconds more, was sent with no token and answered 401. C11's listen with 208 seconds left was answered as any listen of the grant, and its later listens and its call were answered 401. Each time the model was told to sign in again.
+- **Where a call met the refused refresh with its token lapsed, the session answered its own calls from then on** (C1, C6, C10). The call was answered 401; the client logged "stored sign-in rejected, no refresh token — reconnecting and retrying once", was answered 401 again, and took the server as `needs-auth`. After that it answered each call itself, in 12 to 20 ms, `MCP server "scratch" needs authentication`, and sent the server nothing: eleven calls in the three sessions, C6's over the 21 minutes 1 second after another process had signed in again, that sign-in's own token lapsing meanwhile.
+- **Every other session's calls were served once another process had signed in again** (C3, C7, C9, C11): each had found no token in the store at its refused call, was answered 401, and logged no reconnect. Another process's sign-in had emptied C3's store; in C7, C9 and C11 the session's own refresh had been refused: in that order, at a call under a token still good, at a listen with its token lapsed, and at a listen under a token still good.
+- **A call soon after its session had read the store empty was refused, whatever the store then held** (C7, C9). Each sent a call 1.8 and 1.6 seconds after the new token was issued, 8 and 7 seconds after the session had last read the store, found "No access token in storage", and was answered 401; its next, 67 and 68 seconds after the read that refused call made, was served. C3 and C11 each sent their first call 2.3 and 1.8 seconds after the new token, 69 and 83 seconds after their last read, and were served. The section above has the same of its two sessions: one was refused 10 seconds after a read, and served at its next call, 47 seconds after the read its refused call made; the other was served 69 seconds after one. So the client seems to keep what it read of the store for some seconds, between 10 and 47: how many is not known, and that it is a kept read, and not something else that passes in those seconds, is not shown.
+- **The state in which a session answers its own calls is not this decision's doing** (C10). On a server that holds no stream, with no stream ended and no listen refused, a session whose call met the refused refresh after its token had lapsed did as C1 and C6 did. C10 was at 2.1.346, and C1 and C6 at 2.1.345.
+- **Whether that state is new in the client is not known.** No call met a refused refresh in the section above: at 2.1.335 each was met at a listen, the stream having been ended after the token had lapsed. On that order of events 2.1.346 did as 2.1.335 had (C9). The client's lines "reconnecting and retrying once" and "Auth reconnect returned 'needs-auth'" are in the logs of C1, C6 and C10 alone, among all the sessions' logs kept from the two sections. A public report on the client's own tracker quotes those two lines at 2.1.326, which is before 2.1.335 (a comment of 2026-11-27 on https://github.com/anthropics/claude-code/issues/89321): so those two lines, which are the way into that state here, were in the client then. They were reached there by a call under a lapsed token with no refresh token stored, and not by a refused refresh. What a session does after them, once someone has signed in again, that report does not say. Of 45 reports read there on 2026-12-12, each with its comments, three are near to what this section measures. One, open, is of a session that had started while its server needed a sign-in and kept that state after a sign-in made elsewhere; a comment on it of 2026-11-03, of the command-line client at 2.1.314, has the same, and a restart of the session as the way out (https://github.com/anthropics/claude-code/issues/105957). A comment of 2026-08-24 on a closed one, at 2.1.238, says that a session which has cached that state never tries the stored credential again (https://github.com/anthropics/claude-code/issues/85236). And one, open, at 2.1.296, is of a claude.ai connector in an editor's extension, dropped in the middle of a session, on which a sign-in again from another install had no effect (https://github.com/anthropics/claude-code/issues/101509). None names the way into the state that was met here, a call answered 401 after a refused refresh, nor says that the session's calls then send no request. So it was reported of this client before these runs that a running session may not pick up a sign-in made elsewhere, at versions before 2.1.335: those are other people's reports, and nothing of them was run here.
+- **The stream did not come back with the calls** (C3, C7, C9, C11). C3 sent no listen in the 19 minutes 41 seconds from its third to its end, 16 minutes 54 seconds of them after the new token, with four served calls; C7 none in the 74 seconds from the new token to its end, with one; C9 none in its 5 minutes 7 seconds, with two; and C11 none in its 74 seconds, with two. As C1 and C2 of the section above.
+- **A new session, after a sign-in again, had its stream at once, and its call served.** S1c, S3b and S6b, sent no turn, each listed its tools and had its listen held. C7b had its listen held and its call served. C10b, on the server that holds no stream, had its call served. S6b and C10b each began by a refresh, which was served under the grant the other process's sign-in had made. S1c, S6b and C10b each followed a session that answered its own calls; no new session after such a one was both on a server that holds streams and sent a call.
+
+Of a sign-in, and of a token that names no grant:
+
+- **A sign-in left open past five minutes was not completed at all** (the third scene). `claude mcp login --no-browser` signed out as it started, and gave up 5 minutes 1 second on, "Authentication timeout": once, by the time of the last write to its output. The store stayed empty, and no grant stood for the install. The running session kept its stream through the signed-out grant's ten minutes, sending nothing, and at the pass after the listing had three listens answered 401 and stopped. That is what the fourth scene of the section above found with an order 10 seconds into the sign-in: here the pass came at its own time, 10 minutes 4 seconds after the sign-out. The section above held a sign-in 2 minutes 30 seconds, which completed, so whether the five minutes are new is not known.
+- **Pages completed after the client had given up made a grant that no client holds** (the third scene). The authorization server took the password and the consent, and the code went to a listener that was gone. The grant stood on the page of grants until an operator's revocation, 17 minutes on, in the fifth scene.
+- **An `ungranted` end cost one reopening, and no request refused** (C4, both runs). In the second run the session was idle. The pass ended its stream 24.8 seconds after its token lapsed. 6.0 seconds on, it found the token lapsed and asked for a new one before it sent anything, which was served, its grant being good; and its stream was open again 6.3 seconds after the end, under a token that names a grant. That stream was kept through the three passes to the session's end, and its call was served. In the first run the MCP server had traded no token that names a grant when the session's token lapsed, and the stream stayed, until the session's own call, 2 minutes 10 seconds after the lapse, refreshed, and its new token was traded. The pass 13.2 seconds after that trade ended the stream, and it was open again 6.0 seconds on, under the token that call had refreshed: only the second run has the client refreshing before a listen.
+
+### How, and what is thin
+
+- **Once each, at two versions of one client.** Each scene once and the fourth twice, headless, on macOS. The first five and the control ran at 2.1.345. While the first review was read the client updated itself, and the sixth to the ninth ran at 2.1.346. The section above was at 2.1.335, and nothing was run at it here. Where this section and that one differ: a new session's three listens for four was put to a control; the calls were put to the seventh scene, which is that section's own order of events; and a sign-in held past its 2 minutes 30 seconds was run once.
+- **The account of calls rests on few sessions, and one line of the client's.** What separates a session that answers its own calls from one that does not is, in every session here and above, the client's line "stored sign-in rejected, no refresh token — reconnecting and retrying once" at the call's 401. The version does not separate them, nor an earlier refusal for a listed grant, nor a stream held. The page's wording of the condition, a call that meets the refused refresh with its token lapsed, picks out the same three sessions; so would "a call refused that carried a token", and the runs do not tell those apart. Each of the three made that call 22 seconds after its token's lapse, where the client's own line has -23. The other cases are one or two sessions each: a call under a token still good (C7), a listen under one (C11), a listen with the token lapsed (C9, and C2 of the section above).
+- **Five stacks.** The second scene, the first, the control, the third and the fifth ran in that order on one, from 18:01 to 19:23. The fourth's two runs each had one of its own, at 19:24 and 19:39. The sixth and seventh ran on a fourth, from 20:23 to 20:53, and the eighth on that stack, its MCP server recreated without the switch. The ninth had a fifth, at 21:36. The fourth and fifth stacks were built from this piece's own commits, whose servers' files are those of `ea9a5a49`. Each stack was taken down before the next was brought up.
+- **Two changes to the authorization server's copy.** The one of the section above, without which this client could not sign in at 2.1.335 (SMD-4813): a sign-in without it was not tried here. And one log line at the token exchange, which says the traded token's client, what the token says of its grant and when it was issued. The line changes no answer. Neither is in the repository.
+- **Calls: twelve sessions, 47 turns, one tool.** On `haiku`, which the client took as `claude-haiku-5-5`, at a cost of 15.5 cents in all, as it gives it. Each turn asked for one call of `brain_info`. The maintainer's word for turns, of 2026-12-03, was for the calls of the section above: the author took it to reach these, and they were told.
+- **How long a session answers its own calls is not known past 21 minutes,** nor what ends it short of a new session. C6 was stopped then. The client's configuration directory has a file named `mcp-needs-auth-cache.json`, which no scene read.
+- **The server's line for a refused listen has no number.** The code -32001 is read from the source, and from a probe on the stack of SMD-4493's PR 4c-2. What the scenes kept is the line's `LISTEN_GRANT_ENDED` and the client's own quoting of the refusal's words.
+- **At a refused call, and at a listen answered 401, six sessions built an authorization URL and opened nothing:** "Redirection handling is disabled, skipping redirect", as in the section above (C1, C6, C7, C9, C10, C11). C3, whose store another process's sign-in had emptied, built none: "No client info found; deferring client registration to authentication time". None was built at a listen refused for its grant.
+- **The operator's revocation was a script's,** at the admin listener's `POST /grants/<id>/revoke`, which the page of grants uses, for every grant of the client's then on the page: one in each scene that has a revocation but the fifth, and three in the fifth, two of them left by the control and by the third scene, with no stream.
+- **The sign-ins were completed by a script over HTTP,** as in the section above, each begun by `claude mcp login --no-browser` under a pseudo-terminal. The third scene's sign-in left open was that script waiting 780 seconds before it asked for the first page. That the client's own login gave up 5 minutes 1 second after it started is by the time of the last write to its output, to the second, and by its words. A sign-in with a browser was not run.
+- **Each scene ended with `claude mcp logout`,** a sign-out of the grant then in the store; where an operator had revoked that grant already, it ended none. Each scene began with one too, which found the store empty and sent nothing. A grant so signed out was listed ten minutes on, with no stream that named it, so the pass was never told of one: the pass wrote a line for a listing seven times, once at each `grant_ended` end.
+- **A sign-in from another process leaves lines of its own at the MCP server,** under no name, a second or so before its token is issued. Begun with no token in the store, as every sign-in here but one was, they are a `server/discover` answered 401 and three `GET` lines with no `rpc`, answered 200. The one begun while signed in, the third scene's, left two such `GET` lines after its two revocation requests, and no 401. They are that process's, and no session's.
+- **Where a row says that no request reached the server,** that is of every request but the script's own readings of keyed `/health`, which are under the stack's key.
+- **A call was answered 503, in one run of two.** In the fourth scene's first run the other client's `tools/list` reached the stack within 1.5 seconds of the authorization server's rebuild being done, and was answered 3.1 seconds later: `AUTH_UNREACHABLE`, the MCP server's own line saying "the authorization server did not trade it: it could not be reached". In the second run the same call, within 1.8 seconds of the rebuild, was served in under 30 ms. The rebuild's end is the script's time, to the second. Why was not looked into.
+- **The throwaway configuration directory's keychain item** was deleted at each stack's teardown, by its exact name, and made again by the next sign-in. The client's own install was not touched.
+- **The clocks.** This machine's and the stack's agreed to within two seconds at each scene's start. A token's lapse is the proxy's time for its issue and 600 seconds, and the client's own "Expires in" agreed with it to within a second where it was checked.
+- Headless. Not run:
+  - an interactive session, and what its `/mcp` panel does for a session that has stopped asking, or that answers its own calls; and a sign-in from inside such a session;
+  - a sign-in again made before a session's first refused call;
+  - a sign-in again completed inside a signed-out grant's ten minutes, with the pass's own end ten minutes on (the seventh scene of the section above has it with an order, at 2.1.335);
+  - a call that meets a refused refresh, at 2.1.335;
+  - a call under a revoked grant with under five minutes left on its token, on a server that holds no stream;
+  - a stream kept under a revoked grant, as a server that held streams without this decision would keep it, and a call after the token's lapse;
+  - a tool call after `claude mcp logout` itself, with no sign-in begun (C3's second call was after a sign-in begun and given up, which leaves the store as empty);
+  - what starts a stopped session's stream again, or the calls of one that answers its own, short of a new session; whether a stopped client calls from its old list;
+  - a new session, sent a call, after a session that answers its own calls, on a server that holds streams; that state with this decision in the way at 2.1.346, or with none of it at 2.1.345; and a refused refresh met with the token still good, at 2.1.345;
+  - a running session's listen after its own stream's end with between 298 and 501 seconds left on the token (a new session's three had between 406 and 413: S1b);
+  - a second running session of the same install, whose store the first's refused refresh has emptied;
+  - a sign-in with a browser, and one without the scratch change;
+  - a second run of any scene but the fourth; a tunnel; any other client.
+- The scripts that ran the scenes are not in the repository. To repeat one: as the section above says, on a stack whose MCP server holds streams and whose authorization server is at or after SMD-4493's PR 4b-3, with the stream's end left to the pass and no order made.
