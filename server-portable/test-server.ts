@@ -3281,6 +3281,21 @@ console.log("\n[16f] A prose value holds each string to the shape its field prom
     assert(listed.cursor === lc && padded.cursor === null && changes.after === null,
       `structuredContent: a list cursor passes at \`cursor\` as given, and is null padded or at \`after\` (${listed.cursor === lc}, ${padded.cursor}, ${changes.after})`);
   }
+  {
+    // SMD-3339: migration 162's fourth action. The store reads a mentions row, refuses a fifth word, and the tool says
+    // who stated the thought's mentions and which of its lists moved, under the thought's current text.
+    const { normaliseChange } = await import("./store.ts");
+    const { renderThoughtChanges: rc } = await import("./render.ts");
+    const raw = (action: string, changed: string[] | null) => ({ id: "00000000-0000-4000-8000-000000003339", created_at: "2026-12-11T18:00:00.000Z", action, thought_id: "00000000-0000-4000-8000-000000000162",
+      actor_name: "gmail-repair", actor_kind: "agent", origin: "rest", source: "mcp", present: true, head: "Email from Ana to Ben", changed, metadata_keys: null, supersedes_before: null, supersedes_after: null, derivation: false });
+    const m = normaliseChange(raw("mentions", ["changed", "removed"]));
+    const fifth = (() => { try { normaliseChange(raw("mention", null)); return "no throw"; } catch (e) { return (e as Error).message; } })();
+    assert(m.action === "mentions" && m.changed.join() === "changed,removed" && /unknown action "mention"/.test(fifth),
+      `normaliseChange reads a mentions row and refuses a fifth word (${m.action}; ${fifth})`);
+    const text = rc({ ok: true, value: { changes: [m, normaliseChange(raw("mentions", ["added"]))], more: false, bounded: true, since: null, after: null, agent: null, notAgent: null, actions: ["mentions"], cursor: null } } as never).content[0].text;
+    assert(/— mentions stated by gmail-repair \(agent\) — ID: 00000000-0000-4000-8000-000000000162\n   entity mentions changed, removed on: "Email from Ana to Ben"/.test(text) && /entity mentions added on: "Email from Ana to Ben"/.test(text) && !/edited|deleted|restated/.test(text),
+      `the tool says who stated the mentions and which lists moved, never an edit or a delete (${text.replace(/\n/g, " ⏎ ").slice(0, 300)})`);
+  }
 }
 
 console.log("\n[16g] The read side of trust: the By: line's trust, the ingested notice in every body tool, the field beside it, ChatGPT's in-band marks, and the hint (SMD-1724)");
@@ -3700,6 +3715,17 @@ console.log("\n[16l] A supersession proposal names who wrote each side, and is f
     `a recorded key holding newlines is quoted on one line, its line breaks escaped: no forged ID line, no forged item (${keyForged.split("\n").find((l) => /judged by/.test(l))?.trim().slice(0, 140)})`);
   assert(/110, db\/migrations\/110_listing_pages\.sql/.test(proposalsHint("function list_supersession_proposals(text, integer, boolean, text, numeric, timestamp with time zone, uuid) does not exist")),
     "a listing that fails for want of 110's form is told to apply it");
+  // SMD-4632: the listing runs as the caller, so a role without the server group's SELECT is denied the table on a
+  // brain that holds every migration — told the group, never the migrations; a missing relation keeps the
+  // migrations' hint, and a message that names the queue but is neither gets none.
+  const denied = proposalsHint("permission denied for table supersession_proposals");
+  const deniedOld = proposalsHint("permission denied for relation supersession_proposals");
+  assert(denied.includes("--grant <role> --groups server") && /SELECT on supersession_proposals since SMD-2680/.test(denied) && !/migrations through 110|not applied/.test(denied)
+      && deniedOld === denied
+      && /migrations through 110 are not applied/.test(proposalsHint('relation "supersession_proposals" does not exist'))
+      && proposalsHint("list_supersession_proposals: the after-cursor is three values, p_after_confidence, p_after_judged_at and p_after_id, all set or none") === ""
+      && proposalsHint("connection refused") === "",
+    `a denial on the queue names the server group and not the migrations; a missing relation names the migrations; another message naming the queue, or none, gets no hint (${denied})`);
   // SMD-3249: a page's cursor and remaining (how many follow it). More following: the text ends with how many more and
   // the cursor to pass, and the value carries both (the guard keeps a proposals cursor by its own shape). None
   // following: no cursor, no line. A string in the cursor's place that is no cursor reads null in the value. Review
