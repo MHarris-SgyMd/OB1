@@ -542,7 +542,7 @@ function selfCheck() {
   // "the text before the match" and pasted the preamble into the section.
   const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
   const replayed = outOf(outFiles, oldInsert);
-  ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble pasted twice (SMD-5296)");
+  ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
   // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
   const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
   const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };
