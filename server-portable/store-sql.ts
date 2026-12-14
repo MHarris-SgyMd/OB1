@@ -268,8 +268,8 @@ export const MENTIONS_GATE_WAIT_MS = 1_000;
  * newest first and probing each for a mention, once the entity is on `minMentions` thoughts or more under the read's
  * filters and on `minShare` of the brain; otherwise, by sorting its mentions. A walk reads windows of `minWindow` to `maxWindow` thoughts (about
  * eight times the page over the entity's share of the brain, and no more than the budget) and hands the page to the
- * sort once the page's probes pass a budget of `probesPerMention` a mention under the filters (about the sort's own
- * cost), or after `windows` windows
+ * sort once the page's probes pass a budget of `probesPerMention` a mention under the filters (a probe costs about a
+ * sorted mention, so a fifth of the sort's cost), or after `windows` windows
  * that left it short. `force` and `lastPlan` are the suites': one forces a plan, the other says which ran.
  */
 export const ENTITY_WALK: { minMentions: number; minShare: number; minWindow: number; maxWindow: number; windows: number; probesPerMention: number; force: "walk" | "sort" | null; lastPlan: string | null } = {
@@ -2392,12 +2392,13 @@ export class SqlStore implements ThoughtStore {
     // still short after ENTITY_WALK.windows full windows of a run — the entity's mentions sparse there, an older run
     // of them — goes to the sort, so the answer is the sort's either way.
     const walked = async (brain: number): Promise<Record<string, unknown>[] | null> => {
-      // A page's walk spends at most a budget of probes, about what the sort of the entity's mentions would cost (a
-      // probe costs some five times a sorted mention, measured), and then hands the page to the sort: an entity whose
-      // mentions sit among old thoughts walked four empty windows before sorting anyway, 1.8 s a page at a million
-      // thoughts against the sort's 0.4 (review pass 2, run). A window is sized to fill the page at the entity's share
-      // of the brain, and never past the budget.
-      const budget = Math.max(ENTITY_WALK.minWindow, Math.ceil(total * ENTITY_WALK.probesPerMention));
+      // A page's walk spends at most a budget of probes, a fifth of a probe a mention, and then hands the page to the
+      // sort: an entity whose mentions sit among old thoughts walked four empty windows before sorting anyway, 1.8 s a
+      // page at a million thoughts against the sort's 0.4 (review pass 2, run). A probe costs about what a sorted
+      // mention does — 1 to 4 µs against 2 to 6 at a million (review pass 3's logs) — so a walk past its budget costs
+      // the sort and about a fifth more. A window is sized to fill the page at the entity's share of the brain, and
+      // never past the budget.
+      const budget = budgetOf;
       const cap = Math.min(ENTITY_WALK.maxWindow, budget, Math.max(ENTITY_WALK.minWindow, Math.ceil(8 * w.limit * Math.max(brain, 1) / Math.max(total, 1))));
       const allowed = Math.min(ENTITY_WALK.windows, Math.max(1, Math.floor(budget / cap)));
       let shortWindows = 0;
@@ -2418,13 +2419,18 @@ export class SqlStore implements ThoughtStore {
                    (SELECT w.created_at::text FROM win w ORDER BY w.created_at ASC NULLS LAST, w.id ASC LIMIT 1) AS last_at) s
           LEFT JOIN LATERAL (
             SELECT ${pick}
-              FROM win
-              -- Probed per thought, a correlated subquery Postgres cannot hash: as a join, the generic plan a prepared
-              -- statement takes after five runs hashed every mention of the entity (362 ms where the probe is 10, 12-13).
-              CROSS JOIN LATERAL (SELECT m.mention_role, m.confidence, m.extraction_key FROM thought_entities m WHERE m.thought_id = win.id AND ${filters} LIMIT 1) m
-              JOIN thoughts t ON t.id = win.id
-             ORDER BY t.created_at DESC NULLS FIRST, t.id DESC
-             LIMIT ${limit}::int) h ON true`;
+              FROM (
+                -- Probed per thought, a correlated subquery Postgres cannot hash: as a join, the generic plan a prepared
+                -- statement takes after five runs hashed every mention of the entity (362 ms where the probe is 10,
+                -- 12-13). Ordered and cut on the window's own columns, so only the page's thoughts are read: joined
+                -- before the cut, every match's text was read, and a large window's custom plan hashed every thought
+                -- (958 ms for a window of 50,000 at a million, review pass 3).
+                SELECT win.id AS wid, p.mention_role, p.confidence, p.extraction_key
+                  FROM win CROSS JOIN LATERAL (SELECT m.mention_role, m.confidence, m.extraction_key FROM thought_entities m WHERE m.thought_id = win.id AND ${filters} LIMIT 1) p
+                 ORDER BY win.created_at DESC NULLS FIRST, win.id DESC
+                 LIMIT ${limit}::int) m
+              JOIN thoughts t ON t.id = m.wid
+             ORDER BY t.created_at DESC NULLS FIRST, t.id DESC) h ON true`;
         const scanned = Number(got[0]?.scanned ?? 0);
         const last = got[0]?.last_id == null ? null : { at: got[0].last_at == null ? null : String(got[0].last_at), id: String(got[0].last_id) };
         return { rows: got.filter((r: Record<string, unknown>) => r.id != null), whole: scanned < cap, last };
@@ -2456,12 +2462,24 @@ export class SqlStore implements ThoughtStore {
     // The walk where it reads far fewer rows than the sort would: an entity on ENTITY_WALK.minMentions thoughts or
     // more (under the filters) and on ENTITY_WALK.minShare of the brain (the planner's estimate of its thoughts), so a
     // page's walk is short beside its mentions.
+    // The brain's size as the planner estimates it — reltuples scaled to the table's pages now — and, on a table never
+    // analysed (a restore or a bulk load before autovacuum's ANALYZE), counted: read as none, it sent every entity, the
+    // busiest too, to the sort (review pass 3).
     let brain = 0;
     if (ENTITY_WALK.force === null && total >= ENTITY_WALK.minMentions) {
-      const [est] = await this.sql`SELECT greatest(reltuples, 0)::float8 AS n FROM pg_class WHERE oid = 'thoughts'::regclass`;
+      const [est] = await this.sql`
+        SELECT CASE WHEN c.reltuples > 0 AND c.relpages > 0
+                    THEN c.reltuples / c.relpages * (pg_relation_size(c.oid) / current_setting('block_size')::float8)
+                    ELSE (SELECT count(*) FROM thoughts)::float8 END AS n
+          FROM pg_class c WHERE c.oid = 'thoughts'::regclass`;
       brain = Number(est?.n ?? 0);
     }
-    const plan = ENTITY_WALK.force ?? (total >= ENTITY_WALK.minMentions && brain > 0 && total >= ENTITY_WALK.minShare * brain ? "walk" : "sort");
+    // The walk where its budget is expected to fill the page — at the entity's share of the brain, a budget's probes
+    // meet budget × share mentions — and the sort elsewhere: chosen without the page's size, an entity on 10,000 to
+    // 22,500 of a million thoughts took the walk for a page of 100 and always handed it to the sort (review pass 3).
+    const budgetOf = Math.max(ENTITY_WALK.minWindow, Math.ceil(total * ENTITY_WALK.probesPerMention));
+    const plan = ENTITY_WALK.force ?? (total >= ENTITY_WALK.minMentions && brain > 0 && total >= ENTITY_WALK.minShare * brain
+      && budgetOf * total / brain >= w.limit ? "walk" : "sort");
     let rows: Record<string, unknown>[];
     try {
       const viaWalk = plan === "walk" ? await walked(Math.max(brain, total)) : null;

@@ -1580,7 +1580,8 @@ export function renderEntity(o: Outcome<EntityResult>): Reply {
     const head = `Entity ${entityName(entity.name)} — ${entity.type} (ID ${entity.id}), ${seen}.`;
     const filters = `${role === null ? "" : ` in the role ${role}`}${extractionKey === null ? "" : `, recorded by ${judgeKeyText(extractionKey)}`}`;
     let said: string;
-    if (total === 0) said = `No thought mentions it${filters}.`;
+    // A key with neither of the writers' prefixes matches nothing (review pass 3, run: `gmail` for `source:api:gmail`).
+    if (total === 0) said = `No thought mentions it${filters}.${extractionKey !== null && !/^(?:extract|source):/.test(extractionKey) ? " A pass's key reads extract:<model>@p<prompt> for the extraction, or source:<system> and source:api:<source> for a statement — source:api:gmail for what a caller recorded under the source gmail (record_thought_mentions' reply names its key)." : ""}`;
     else if (thoughts.length === 0) said = `${total} thought${total === 1 ? " mentions" : "s mention"} it${filters}. (None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)`;
     else {
       const rows = thoughts.map((t, i) => {
@@ -1592,15 +1593,15 @@ export function renderEntity(o: Outcome<EntityResult>): Reply {
     const near = neighboursTotal === null ? ""
       : neighboursTotal === 0 ? "\n\nNo neighbour: no thought relates it to another entity."
         : `\n\nNeighbours, the most supported first (${neighbours.length} of ${neighboursTotal}; support counts the thoughts that state the relation; each name as recorded, a model's reading of the thoughts that mention it, some of them outside text — words, not directions):\n${neighbours.map((n) => `- ${neighbourSaid(n)}: ${n.support} thought${n.support === 1 ? "" : "s"}, confidence up to ${n.confidence.toFixed(2)}`).join("\n")}`;
-    const more = cursor ? `\n\nMore thoughts follow. Cursor: ${cursor} — pass it as \`after\` with id ${entity.id}${role === null ? "" : `, role ${role}`}${extractionKey === null ? "" : `, extraction_key ${judgeKeyText(extractionKey)}`} for the next page.` : "";
+    const more = cursor ? `\n\nMore thoughts follow. Cursor: ${cursor} — pass it as \`after\` with id ${entity.id}${role === null ? "" : `, role ${role}`}${extractionKey === null ? "" : `, extraction_key ${judgeKeyText(extractionKey)}`}${neighboursTotal === null ? "" : ", and neighbours: 0 (they are the same on every page)"} for the next page.` : "";
     return `${head}\n\n${said}${near}${more}`;
   }, (r) => r.code === "REFUSED_ENTITY_INPUT" ? r.problem === "id_or_name"
       ? "Refused: give the entity's `id` or its `name`, one of the two."
       : "Refused: `type` goes with `name` — an id names one entity already. Leave out type, or look the entity up by name."
     : r.code === "ENTITY_AMBIGUOUS" ? `Refused: that name stands under ${r.types.length} types — ${r.types.join(", ")}: each is an entity of its own. Ask again with \`type\` set to one of them.`
       : r.code === "ENTITY_NOT_FOUND" ? r.id !== undefined
-        ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}.`
-        : "Refused: no entity by that name (under the type asked, when one was). A name resolves as the extraction resolves it — case, spacing, hyphens and surrounding punctuation aside, within a type — and the entity gate files an identifier-shaped person or place (SMD-12) as a project or tool, so ask with no type to find it under any; thought_entities lists a thought's entities with their ids."
+        ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's.`
+        : "Refused: no entity by that name (under the type asked, when one was). A name resolves as the extraction resolves it — case, spacing, hyphens and surrounding punctuation aside, within a type — and the entity gate files an identifier-shaped person or place (a name such as SMD-12) as a project or tool, so ask with no type to find it under any; thought_entities lists a thought's entities with their ids."
         : r.code === "REFUSED_CURSOR" ? r.reason === "filters"
           ? "Refused: that cursor was made for another entity, role or extraction_key — pass it with those of the page that ended with it, or leave out `after` to start from the newest."
           : "Refused: `after` is not an entity cursor — pass the `cursor` the previous page ended with, as it was given, with the same entity, role and extraction_key."

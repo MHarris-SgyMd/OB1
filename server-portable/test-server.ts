@@ -6107,8 +6107,13 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
   const full = sayE({ ok: true, value: { ...base, role: "author", extractionKey: "source:api:gmail", total: 4, thoughts: [thought, { ...thought, id: T2, trust: "agent", created_at: null, supersededBy: null, role: null }], cursor: ec, neighbours, neighboursTotal: 5 } });
   const fullText = full.content[0].text, fullSc = full.structuredContent as Record<string, unknown> & { entity: Record<string, unknown>; thoughts: Record<string, unknown>[]; neighbours: Record<string, unknown>[] };
   const emptiedE = sayE({ ok: true, value: { ...base, total: 2 } }).content[0].text;
+  const badKey = sayE({ ok: true, value: { ...base, extractionKey: "gmail" } }).content[0].text;
+  const goodKey = sayE({ ok: true, value: { ...base, extractionKey: "source:api:gmail" } }).content[0].text;
+  const pagedNoNear = sayE({ ok: true, value: { ...base, total: 4, thoughts: [thought], cursor: ec } }).content[0].text;
   assert(lonely === `Entity "Ada Lovelace" — person (ID ${E}), first seen 2026-10-01T00:00:00.000Z, last seen 2026-11-03T00:00:00.000Z.\n\nNo thought mentions it.`
       && noNeighbour.endsWith("No thought mentions it.\n\nNo neighbour: no thought relates it to another entity.")
+      && badKey.includes("No thought mentions it, recorded by gmail. A pass's key reads extract:<model>@p<prompt>") && goodKey.endsWith("No thought mentions it, recorded by source:api:gmail.")
+      && pagedNoNear.endsWith(`with id ${E} for the next page.`)
       && emptiedE.endsWith("2 thoughts mention it. (None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)")
       && fullText.includes("4 thoughts mention it in the role author, recorded by source:api:gmail, newest first, 2 on this page:")
       && fullText.includes(`1. [ingested] "Nov 1 - a note on Ada"\n   ID: ${T}\n   2026-11-01T00:00:00.000Z; author; confidence 0.95; recorded by source:api:gmail; ⚠ superseded by ID ${S}`)
@@ -6117,7 +6122,7 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
       && fullText.includes(`- → works_on "Analytical Engine" (project, ID ${E2}): 3 thoughts, confidence up to 0.90`)
       && fullText.includes(`- ← "Royal Society" (organization, ID ${E3}) member_of it: 1 thought, confidence up to 0.50`)
       && fullText.includes(`- ↔ co_occurs_with "Mercury" (person, ID ${E4}): 2 thoughts, confidence up to 0.45`)
-      && fullText.endsWith(`More thoughts follow. Cursor: ${ec} — pass it as \`after\` with id ${E}, role author, extraction_key source:api:gmail for the next page.`)
+      && fullText.endsWith(`More thoughts follow. Cursor: ${ec} — pass it as \`after\` with id ${E}, role author, extraction_key source:api:gmail, and neighbours: 0 (they are the same on every page) for the next page.`)
       && fullSc.cursor === ec && fullSc.extractionKey === "source:api:gmail" && fullSc.role === "author" && fullSc.neighboursTotal === 5
       && JSON.stringify(Object.keys(fullSc.entity)) === JSON.stringify(["id", "type", "firstSeenAt", "lastSeenAt"])
       && fullSc.thoughts.every((t) => !("title" in t)) && fullSc.neighbours.every((n) => !("name" in n)) && fullSc.neighbours[1].direction === "in"
@@ -6131,7 +6136,7 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
   const eText = eRefusals.map((r) => r.content[0].text);
   assert(eText[0] === "Refused: give the entity's `id` or its `name`, one of the two." && /^Refused: `type` goes with `name`/.test(eText[1])
       && eText[2] === "Refused: that name stands under 2 types — person, place: each is an entity of its own. Ask again with `type` set to one of them."
-      && eText[3] === `Refused: no entity with id "nope".` && /^Refused: no entity by that name \(under the type asked, when one was\)\./.test(eText[4])
+      && eText[3] === `Refused: no entity with id "nope". An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's.` && /^Refused: no entity by that name \(under the type asked, when one was\)\./.test(eText[4])
       && /^Refused: that cursor was made for another entity, role or extraction_key/.test(eText[5]) && /^Refused: `after` is not an entity cursor/.test(eText[6])
       && eRefusals.every((r) => r.isError === true) && JSON.stringify((eRefusals[2].structuredContent as { types?: unknown }).types) === JSON.stringify(["person", "place"]),
     `entity's refusals said, each: neither or both, a type with an id, a name under two types (the types in the value), no entity by id or by name, a cursor of other filters, none of its cursors (${eText.join(" | ").slice(0, 300)})`);

@@ -5760,7 +5760,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     // Arguments that do not go together, and no entity.
     // An id that is no uuid: no id among the facts, through either door (review pass 1, run: REST gave the text, MCP null).
     const [notUuidId, notUuidIdMcp] = await Promise.all([rest("GET", `/v1/entity?${q({ id: "not\na uuid" })}`), mcp("entity", { id: "not\na uuid" })]);
-    assert(notUuidId.status === 404 && notUuidId.body.code === "ENTITY_NOT_FOUND" && !("id" in notUuidId.body) && notUuidIdMcp.isError && !("id" in notUuidIdMcp.sc) && notUuidIdMcp.text === `Refused: no entity with id "not a uuid".`,
+    assert(notUuidId.status === 404 && notUuidId.body.code === "ENTITY_NOT_FOUND" && !("id" in notUuidId.body) && notUuidIdMcp.isError && !("id" in notUuidIdMcp.sc) && notUuidIdMcp.text.startsWith(`Refused: no entity with id "not a uuid". An entity's id is the one thought_entities lists`),
       `an id that is no uuid: 404 ENTITY_NOT_FOUND with no id among its facts through either door, the words quoting it (${JSON.stringify(notUuidId.body)} | ${JSON.stringify(notUuidIdMcp.sc)})`);
     const [neither, both, idType, noId, noName, gone, noNameMcp] = await Promise.all([
       rest("GET", "/v1/entity"), rest("GET", `/v1/entity?${q({ id: ids.ada, name: "Ada Lovelace" })}`), rest("GET", `/v1/entity?${q({ id: ids.ada, type: "person" })}`),
@@ -5940,6 +5940,26 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     const sortedByron = (await sql`SELECT t.id::text AS id FROM thought_entities m JOIN thoughts t ON t.id = m.thought_id WHERE m.entity_id = ${lb}::uuid ORDER BY t.created_at DESC NULLS FIRST, t.id DESC LIMIT 8`).map((r: { id: string }) => r.id);
     assert(budgetPlan === "walk then sort" && same((budgeted as unknown as { id: string }[]).map((t) => t.id), sortedByron),
       `a walk past its budget of probes (one window for eleven mentions) hands the page to the sort, the same page (${budgetPlan})`);
+
+    // The plan chosen as the server chooses it, its thresholds lowered to the suite's size (review pass 3: no row took
+    // the walk by the choice, so turning the walk off passed): Ada's six mentions of the brain's few hundred thoughts
+    // take the walk, page by page the sort's; a share above hers, the sort; a budget too small to fill a page, the sort.
+    const choiceSaved = { ...ENTITY_WALK };
+    let chosen: { seen: string[][]; plans: string[] } = { seen: [], plans: [] }, highShare = "", smallBudget = "";
+    try {
+      Object.assign(ENTITY_WALK, { force: null, minMentions: 1, minShare: 0.0001 });
+      chosen = await walkAll();
+      Object.assign(ENTITY_WALK, { minShare: 0.5 });
+      await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0 })}`);
+      highShare = String(ENTITY_WALK.lastPlan);
+      Object.assign(ENTITY_WALK, { minShare: 0.0001, minWindow: 1, probesPerMention: 0.2 });
+      await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0 })}`);
+      smallBudget = String(ENTITY_WALK.lastPlan);
+    } finally {
+      Object.assign(ENTITY_WALK, choiceSaved);
+    }
+    assert(same(chosen.seen, bySort.seen) && chosen.plans.every((p) => p === "walk") && highShare === "sort" && smallBudget === "sort",
+      `the server's own choice takes the walk for an entity on enough of the brain, page by page the sort's, and the sort for a share below its threshold or a budget too small to fill the page (${JSON.stringify(chosen.plans)} ${highShare} ${smallBudget})`);
 
     // The plan chosen by the entity's mentions and its share of the brain: a few, the sort.
     await rest("GET", `/v1/entity?${q({ id: ids.ada, neighbours: 0 })}`);
