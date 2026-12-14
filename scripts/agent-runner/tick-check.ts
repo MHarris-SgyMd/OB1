@@ -496,8 +496,10 @@ export async function selfCheck(): Promise<number> {
       const { runner: rq, state: sq } = dirs();
       const unreadLimited = await drive({ runner: rq, state: sq, answers: { "SMD-9": { refused: 1, scope: "ticket", limited: true } } });
       ok(unreadLimited.code === 1 && !existsSync(join(sq, OUTAGES_FILE)), "a ticket Linear's rate limit keeps from being read again: exit 1, never an outage (review pass 3)");
-      const closed = await drive({ answers: { "SMD-9": { stage: "closed" } } });
+      const closed = await drive({ answers: { "SMD-9": { stage: "closed", released: "released" } } });
       ok(closed.code === 0 && ranIds(closed) === "SMD-9, SMD-10" && closed.out.includes("closed on the brain"), "a claim released at once because the brain records the ticket closed: back to the next candidate (docs, step 3)");
+      const closedOwed = await drive({ answers: { "SMD-9": { stage: "closed", released: "owed", owed: ["release claim c9: the brain didn't answer"] } } });
+      ok(closedOwed.code === 0 && ranIds(closedOwed) === "SMD-9" && closedOwed.out.includes("its release owed (release claim c9: the brain didn't answer): this tick ends"), "a closed ticket whose release is left owed ends the tick too: its live claim would release a next candidate next door (SMD-5137 PR 3b review pass 2)");
       const nextDoor = await drive({ answers: { "SMD-9": { stage: "neighbour", released: "released", detail: "the read after the claim: a live claim on its neighbour SMD-11 (related to it) by codex, until t" } } });
       ok(nextDoor.code === 0 && ranIds(nextDoor) === "SMD-9, SMD-10" && nextDoor.out.includes("SMD-9: the read after the claim: a live claim on its neighbour SMD-11") && nextDoor.out.includes("released, on to the next candidate"), "a claim released because the read after it found a live claim next door: back to the next candidate, as for a closed ticket (SMD-5137 PR 3b)");
       const owedNextDoor = await drive({ answers: { "SMD-9": { stage: "neighbour", released: "owed", owed: ["release claim c9: the brain didn't answer"], detail: "the read after the claim: a live claim on its neighbour SMD-11 (related to it) by codex, until t" } } });

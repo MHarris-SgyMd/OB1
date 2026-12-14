@@ -34,6 +34,9 @@ export type BriefTicket = { identifier: string; title: string; description: stri
  */
 export type BriefNeighbours = { lapsed: string[]; notRun: boolean };
 
+/** The most lapsed claims next door the brief lists; the rest are counted (SMD-5137 PR 3b review pass 2). */
+export const NEIGHBOURS_IN_BRIEF = 10;
+
 /** A key's name as the brief shows it: letters, digits, `.`, `_`, `@` and `-`, as key names are; else it isn't shown. */
 const HOLDER = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
 
@@ -46,7 +49,7 @@ export function briefNeighbours(read: NeighboursRead): BriefNeighbours {
       if (c.state !== "lapsed") continue;
       const holder = HOLDER.test(c.holder) ? c.holder : "a key whose name isn't shown";
       const ended = Number.isFinite(Date.parse(c.expiresAt)) ? `, its lease ended ${new Date(Date.parse(c.expiresAt)).toISOString()}` : "";
-      lapsed.push(`${neighbourWords(n)}: a lapsed claim by ${holder}${c.piece ? " on one of its pieces" : ""}, never released${ended}`);
+      lapsed.push(`${neighbourWords(n, true)}: a lapsed claim by ${holder}${c.piece ? " on one of its pieces" : ""}, never released${ended}`);
     }
   }
   return { lapsed, notRun: false };
@@ -65,7 +68,8 @@ function neighboursSection(n: BriefNeighbours | undefined): string[] {
   return [
     "# Work next door",
     "- These tickets linked to this one hold a lapsed claim, never released: work that may be paused on another machine, or finished and never released. You can't see that work from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.",
-    ...n.lapsed.map((l) => `  - ${l}`),
+    ...n.lapsed.slice(0, NEIGHBOURS_IN_BRIEF).map((l) => `  - ${l}`),
+    ...(n.lapsed.length > NEIGHBOURS_IN_BRIEF ? [`  - and ${n.lapsed.length - NEIGHBOURS_IN_BRIEF} more`] : []),
     "",
   ];
 }

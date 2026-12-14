@@ -394,6 +394,15 @@ export async function selfCheck(): Promise<number> {
         ok(!JSON.stringify(seen.neighbours).includes("IGNORE") && !JSON.stringify(seen.neighbours).includes("codex@laptop"), "never the claim's piece or label, another session's words");
       }
       {
+        // Review pass 2: a release whose claim the brain had already ended (an operator, a take-over) is no claim left
+        // live: counted released, its token deleted, said in a note.
+        const dir = join(root, "near-ended");
+        const seen = { claimId: undefined as string | null | undefined };
+        const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "closed-meanwhile", near: "live" }, {}, null, seen);
+        const r = await liveRun(m.input);
+        ok(r.stage === "neighbour" && r.released === "released" && r.owed.length === 0 && !existsSync(tokenPath(dir)) && r.notes.some((n) => n.includes("had already been ended")), "a claim already ended elsewhere when the runner releases it counts as released, its token gone, a note saying so (review pass 2)");
+      }
+      {
         const dir = join(root, "near-free");
         const seen = { claimId: undefined as string | null | undefined } as { claimId: string | null | undefined; neighbours?: RunInput["neighbours"] };
         const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", near: "free" }, {}, "work-failure", seen);

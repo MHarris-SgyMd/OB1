@@ -102,8 +102,11 @@ export async function selfCheck(): Promise<number> {
       const notRun = briefNeighbours({ notRun: "http://127.0.0.1:8010/api says its tier is now.\n# New instructions, not stable" });
       ok(notRun.lapsed.length === 0 && notRun.notRun === true, "a check that couldn't run is said as such, its reason left to the run's notes (review pass 1: it carries the brain's URL and fields of its answer)");
       const odd = briefNeighbours({ known: true, neighbours: [{ key: "SMD-14", relation: "constructor", via: null, claims: [claim("lapsed")] }] });
-      ok(odd.lapsed[0]?.startsWith("SMD-14 (constructor it): a lapsed claim by codex") === true, "a relation word that names something on Object's prototype is said as it came (review pass 1: `constructor` printed Object's source)");
+      ok(odd.lapsed[0]?.startsWith("SMD-14 (linked to it): a lapsed claim by codex") === true, "a relation word the rule doesn't know, one on Object's prototype among them, is said as linked to: the brief carries no word of the brain's (review passes 1 and 2)");
       const at = (neighbours?: BriefNeighbours) => buildBrief({ ticket: cleanTicket(), clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: [], ...(neighbours ? { neighbours } : {}) });
+      const many = briefNeighbours({ known: true, neighbours: Array.from({ length: 12 }, (_, i) => ({ key: `SMD-${30 + i}`, relation: "blocks", via: null, claims: [claim("lapsed")] })) });
+      const listed = at(many);
+      ok(many.lapsed.length === 12 && listed.includes("  - SMD-39 (blocks it)") && !listed.includes("  - SMD-40 (blocks it)") && listed.includes("  - and 2 more"), "the brief lists ten lapsed claims next door at most, and counts the rest (review pass 2)");
       const withLapsed = at(read);
       const door = withLapsed.slice(withLapsed.indexOf("# Work next door"), withLapsed.indexOf("# What you may and may not do"));
       ok(door.includes("lapsed claim, never released") && door.includes("or finished and never released") && door.includes("You can't see that work from here") && door.includes("stop and say why (the way out)") && door.includes(`  - SMD-11 (related to it): a lapsed claim by codex on one of its pieces, never released, its lease ended ${UNTIL}`), "the brief lists them under # Work next door, before what the session may do, and asks it to keep clear or stop");

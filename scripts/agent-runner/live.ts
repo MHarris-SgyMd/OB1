@@ -266,6 +266,21 @@ function settleRelease(reply: ClaimReply, runnerDir: string, claimId: string, ow
 }
 
 /**
+ * A release made before running (a closed ticket, a claim next door), read as every release is (claims.ts releaseOf):
+ * one the brain had already ended some other way (an operator, a take-over, board-sync as the ticket closed) holds
+ * nothing either, so its token goes and it counts as released, with a note; anything else settles as settleRelease does
+ * (SMD-5137 PR 3b review pass 2: an ended reply was left owed, and the tick stopped for a claim no longer live).
+ */
+function settleBeforeRun(reply: ClaimReply, reason: string, runnerDir: string, claimId: string, owed: string[], notes: string[]): "released" | "owed" {
+  if (releaseOf(reply, reason) === "ended") {
+    deleteToken(claimsDir(runnerDir), claimId);
+    notes.push(`claim ${claimId} had already been ended when the runner released it`);
+    return "released";
+  }
+  return settleRelease(reply, runnerDir, claimId, owed);
+}
+
+/**
  * One live run: the brain check, the claim, the move to In Progress, the local run, then, for a run asked to publish
  * that passed the gate, the publish, which ends the run once published or closed; else the hand-back — the release,
  * the ticket to Backlog (relabelled for a person unless the environment failed; a hand-over relabelled alone, its state
@@ -295,8 +310,9 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
 
   // A ticket the brain already records closed still minted a token (claims.ts): release it at once, never run (docs step 3).
   if (claim.ticketClosed) {
-    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: `${ident} is ${claim.ticketClosed.statusType}; claimed and released without running` });
-    const released = settleRelease(rel, d.runnerDir, claimId, owed);
+    const closedReason = `${ident} is ${claim.ticketClosed.statusType}; claimed and released without running`;
+    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: closedReason });
+    const released = settleBeforeRun(rel, closedReason, d.runnerDir, claimId, owed, notes);
     return { stage: "closed", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `ticket closed (${claim.ticketClosed.statusType})` };
   }
 
@@ -310,8 +326,9 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // A check that couldn't run is the run's note, as at the selection (review pass 1: the brief alone said it).
   notes.push(...near.notes);
   if (near.reasons.length > 0) {
-    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: `${ident}'s neighbours, read again after the claim, hold it (a claim next door, or the ticket not known); claimed and released without running` });
-    const released = settleRelease(rel, d.runnerDir, claimId, owed);
+    const nearReason = `${ident}'s neighbours, read again after the claim, hold it (a claim next door, or the ticket not known); claimed and released without running`;
+    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: nearReason });
+    const released = settleBeforeRun(rel, nearReason, d.runnerDir, claimId, owed, notes);
     return { stage: "neighbour", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `the read after the claim: ${near.reasons.join("; ")}` };
   }
 
