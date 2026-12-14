@@ -2,8 +2,8 @@
  * brief.ts — the sessions' first messages (SMD-4087 cut 2b-2a onward; docs/agent-runner.md, "The brief", "A run, step
  * by step" steps 5 and 6): the worker's brief (buildBrief), the review's brief (buildReviewBrief), the worker's
  * resume with the review's findings (buildResumeBrief), and the review's second read of what that resume changed
- * (buildSecondReviewBrief, SMD-4573). The worker's brief carries the bar its work is held to (barSection, SMD-4091; docs,
- * "The bar"). The runner builds each from a template here and the run's fields, and session.ts
+ * (buildSecondReviewBrief, SMD-4573). The worker's brief carries the bar its work is held to (barSection, SMD-4091;
+ * docs, "The bar"). The runner builds each message from a template here and the run's fields, and session.ts
  * delivers it on the session's stdin (SessionSpec.prompt). It is pure string work: no git, no session, no I/O, so it
  * runs on fixtures.
  *
@@ -114,13 +114,12 @@ function sandboxSection(installed: string[]): string[] {
 /**
  * The brief's section on the bar an unattended run's work is held to on its way to a maintainer (SMD-4091;
  * docs/agent-runner.md, "The bar"): five parts in the worker's terms. The first and the last are the worker's own to
- * do. The review (run.ts), the gate (gate.ts) and CI hold the others once it has stopped, so the brief says them while
- * the worker can still meet them. It takes the place of "Before you stop": its first part is that section's one line.
- * The gate part is no list of the gate's checks: it names what a worker can do something about (review passes 1 to 3:
- * a list by hand was wrong both ways, a pointer to the docs' section cost a long read, and a description of the secret
- * scan by kinds of secret missed that it flags ordinary lines; pass 4: an example of such a line in the brief is a
- * line the scan flags in a report that echoes it, so the brief holds none). The last part says how the gate reads a report
- * (gate.ts `mentionsVerify`). brief-check.ts holds the text word for word.
+ * do. The review (run.ts), the gate (gate.ts) and CI hold the others once the worker has stopped, so the brief says
+ * them while it can still meet them. The gate part is no list of the gate's checks: it names what a worker can do
+ * something about (review passes 1 to 3: a list by hand was wrong both ways, a pointer to the docs' section cost a long
+ * read, and a description of the secret scan by kinds of secret missed that it flags ordinary lines; pass 4: a report
+ * that echoes an example of such a line fails the gate, so the brief holds none). The last part says how the gate
+ * reads a report (gate.ts `mentionsVerify`). brief-check.ts holds the text word for word.
  */
 function barSection(): string[] {
   return [
