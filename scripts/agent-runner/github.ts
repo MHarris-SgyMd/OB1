@@ -395,14 +395,20 @@ export function deleteOutcome(out: GitOut, branch: string): { deleted: true } | 
   return { deleted: false, refused: false, passing: true, detail: `git push deleting ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
 }
 
+/** GitHub's words refusing a push that would create or update a workflow file without the `workflows` permission, as git's porcelain line gives them (seen 2026-12-14, SMD-5306). */
+export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitHub App to create or update workflow\b/;
+
 /**
  * Read `git push --porcelain`'s line for the ref: pushed (`*` a new branch, ` ` a fast-forward) or already there (`=`).
  * A refusal (`!`) is final when git says `rejected` (the branch is on GitHub at a commit this push doesn't descend
  * from) or `remote rejected` (GitHub refused it: a ruleset, a workflow file the App may not write, a hook), which only a
  * person can sort out, unless GitHub's words say it was passing (an internal error, a timeout, "try again"). A `remote
- * failure` is retried, as is git failing before any ref.
+ * failure` is retried, as is git failing before any ref. A `remote rejected` in GitHub's words for a workflow file the
+ * App may not write is final and marked `workflow`, whatever file it names (SMD-5306): the branch touches no `.github/`
+ * path (the gate refuses one), so `main` changed a workflow since the run's base, and GitHub reads a new branch against
+ * `main` as it is now.
  */
-export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string } {
+export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true } {
   const ref = `refs/heads/${branch}`;
   // The line's middle field is `<source>:<destination>`; the source is the commit pushed, so match on the destination.
   const line = out.stdout.split("\n").find((l) => (l.split("\t")[1] ?? "").endsWith(`:${ref}`));
@@ -410,6 +416,9 @@ export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: f
   if (out.code === 0 && (flag === "*" || flag === " " || flag === "=")) return { ok: true };
   if (flag === "!") {
     const why = said(line?.split("\t")[2] ?? "rejected", 160);
+    // Read first: GitHub's refusal of a workflow file is never a passing error, and the file it names is free text that
+    // the passing words below could match (`pr-timeout.yml`).
+    if (WORKFLOW_REFUSAL.test(why)) return { ok: false, final: true, detail: `GitHub refused the push of ${branch}: ${why}`, workflow: true };
     const passing = /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable/i.test(why);
     const local = /^\[rejected\]/.test(why);
     return { ok: false, final: !passing, detail: `${local ? "the push was rejected" : passing ? "the push failed" : "GitHub refused the push"} of ${branch}: ${why}` };

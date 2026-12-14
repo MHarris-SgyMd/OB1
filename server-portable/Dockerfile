@@ -101,17 +101,18 @@ COPY dashboard/serve.ts dashboard/package.json /app/dashboard/
 # Every plugin in the tree (SMD-2310): the registry imports each by name, and
 # OB1_PLUGINS picks which run. Tests stay out (.dockerignore).
 COPY plugins /app/plugins
-# The embedding contract and the version helpers, both imported by preflight.ts,
-# at ../db/ as in a checkout; releases.json at their parent's parent, where
-# version.mjs resolves it, so preflight's "migrations applied beyond the
-# version the brain names" warning reads the release ranges as they stood at
-# this build's commit (SMD-1860 — before, the image carried none, and in a
-# container that warning could never fire).
+# The embedding contract, the pass keys and the version helpers, each
+# imported by preflight.ts, at ../db/ as in a checkout; releases.json at their
+# parent's parent, where version.mjs resolves it, so preflight's "migrations
+# applied beyond the version the brain names" warning reads the release ranges
+# as they stood at this build's commit (SMD-1860 — before, the image carried
+# none, and in a container that warning could never fire).
 # db/: the embedding contract the server reads, and since SMD-3476 the
 # coordinator and the core passes it runs, from this image as root
-# (deploy/compose.yaml) — by name, the passes' and the servers' import graph alone, which
-# db/test-coordinator.ts holds this list to (and .dockerignore's allow-list).
-COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts /app/db/
+# (deploy/compose.yaml) — by name, the passes' and the servers' import graph
+# alone, which db/test-coordinator.ts holds this list to (and .dockerignore's
+# allow-list).
+COPY db/config.mjs db/config.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/version.mjs db/version.d.mts /app/db/
 # The sensitivity patterns, which plugin-sdk.ts's restrictedIn reads: a plugin
 # refuses before a model call what the core marks restricted (SMD-4721).
 COPY db/sensitivity.ts /app/db/

@@ -152,7 +152,7 @@ function stubGql(commentSuccess = true, seq: string[] = []): { gql: Gql; calls: 
 /** A GitHub client stub that records its arguments, so the test asserts publish passes the right branch/commit/head/base/body. */
 type PushArg = { branch: string; commit: string };
 type PrArg = { title: string; head: string; base: string; body: string };
-function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean } = {}, seq: string[] = []): { client: GitHubClient; pushes: PushArg[]; prs: PrArg[] } {
+function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; workflow?: boolean } = {}, seq: string[] = []): { client: GitHubClient; pushes: PushArg[]; prs: PrArg[] } {
   const pushes: PushArg[] = [];
   const prs: PrArg[] = [];
   const client: GitHubClient = {
@@ -160,7 +160,7 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
       seq.push("push");
       pushes.push(o);
       if (opts.pushThrows) throw new Error("git push: connection reset");
-      return opts.push === false ? { ok: false, detail: opts.pushDetail ?? "remote rejected", ...(opts.final ? { final: true } : {}), ...(opts.unsent ? { unsent: true as const } : {}) } : { ok: true };
+      return opts.push === false ? { ok: false, detail: opts.pushDetail ?? "remote rejected", ...(opts.final ? { final: true } : {}), ...(opts.unsent ? { unsent: true as const } : {}), ...(opts.workflow ? { workflow: true as const } : {}) } : { ok: true };
     },
     openDraftPr: async (o) => {
       seq.push("pr");
@@ -175,7 +175,7 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
 /** Make a PublishInput over a fresh record, and the deps, for a scenario. */
 function makePublish(
   state: string,
-  opts: { renew?: RenewScenario; stamp?: StampScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
+  opts: { renew?: RenewScenario; stamp?: StampScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; workflow?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
 ): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[]; stamps: StampCall[] } {
   const n = runSeq++;
   const run = `2026-01-02T03-04-05-${String(n).padStart(3, "0")}Z`;
@@ -184,7 +184,7 @@ function makePublish(
   const seq: string[] = [];
   const f = stubFetch(opts.renew ?? "clean", seq, opts.stamp ?? "stamped");
   const g = stubGql(opts.comment ?? true, seq);
-  const gh = stubGithub({ push: opts.push, pr: opts.pr, pushThrows: opts.pushThrows, prThrows: opts.prThrows, pushDetail: opts.pushDetail, final: opts.final, unsent: opts.unsent }, seq);
+  const gh = stubGithub({ push: opts.push, pr: opts.pr, pushThrows: opts.pushThrows, prThrows: opts.prThrows, pushDetail: opts.pushDetail, final: opts.final, unsent: opts.unsent, workflow: opts.workflow }, seq);
   const deps: PublishDeps = { github: gh.client, fetch: f.fetch, base: "http://127.0.0.1:8010/api", brainKey: `bk${"0".repeat(60)}`, runnerDir: state, gql: g.gql, now: () => new Date("2026-01-02T03:04:05Z") };
   const precheck: PublishInput["precheck"] =
     opts.precheck === "throw"
@@ -830,6 +830,17 @@ export async function selfCheck(): Promise<number> {
       const r = await publish(m.input, m.deps);
       ok(!r.published && !r.pushed && r.leaseRenewed && r.handToPerson && r.owed.length === 0, "not pushed, handed to a person, nothing owed to retry");
       ok(r.reason.startsWith("the push was refused") && !m.seq.includes("pr"), "the reason says the push was refused, and no PR was asked for");
+      ok(r.workflow === false, "a refusal the client doesn't mark is not said to be a workflow's");
+    });
+
+    await section("publish: a push GitHub refused for a workflow file the App may not write is said so (SMD-5306)", async () => {
+      const m = makePublish(root, { push: false, final: true, workflow: true, pushDetail: "GitHub refused the push of agent/smd-1234-fix-the-thing: [remote rejected] (refusing to allow a GitHub App to create or update workflow `.github/workflows/x.yml` without `workflows` permission)" });
+      const r = await publish(m.input, m.deps);
+      ok(!r.published && !r.pushed && r.handToPerson && r.owed.length === 0 && r.step === "push" && r.workflow === true, "not pushed, handed to a person, nothing owed, marked `workflow`");
+      ok(!m.seq.includes("pr"), "no PR was asked for");
+      const owed = makePublish(root, { push: false, workflow: true });
+      const o = await publish(owed.input, owed.deps);
+      ok(!o.handToPerson && o.workflow === false && o.owed.some((x) => x.kind === "publish"), "a push left to retry is never marked, whatever the client says: only a final refusal is the workflow's");
     });
 
     await section("publish: a draft PR GitHub refused for good (final) — pushed, a person's, nothing owed", async () => {
