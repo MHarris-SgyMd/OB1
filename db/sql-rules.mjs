@@ -7,10 +7,11 @@
  * (SUPABASE_SQL_RULES, supabaseIsmsIn) and the statements that destroy rows
  * (DESTRUCTIVE_SQL_RULES, destructiveSqlIn).
  *
- * Moved out of config.mjs, which keeps the embedding and model contract
- * (SMD-4745). It imports nothing. migrate.ts, check-consistency.ts and the
- * suites read it, and the migrate image (db/Dockerfile) copies it beside
- * migrate.ts.
+ * Moved out of config.mjs (SMD-4745), which keeps the embedding contract and
+ * its own SQL reader, sqlMasked, behind ownedFunctionsIn and
+ * ownedColumnCommentsIn. It imports nothing. migrate.ts, check-consistency.ts
+ * and the suites import it, and the migrate image (db/Dockerfile) copies it
+ * beside migrate.ts.
  */
 
 /**
@@ -22,9 +23,9 @@
  * a line number in the source (SMD-1796; the literal-aware strip SMD-1316 asked
  * for — a `--` inside a string no longer hides the rest of its line). Shared by
  * test-schema [10] and check-consistency's Supabase-isms check through
- * supabaseIsmsIn(); config.mjs's ownedFunctionsIn reads sqlMasked instead, which blanks
- * literals and bodies whole too, because a CREATE inside a body is not a
- * definition.
+ * supabaseIsmsIn(); config.mjs's ownedFunctionsIn reads sqlMasked instead,
+ * which blanks literals and bodies whole too, because a CREATE inside a body
+ * is not a definition.
  */
 export function stripSqlComments(text) {
   let out = "";

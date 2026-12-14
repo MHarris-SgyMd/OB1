@@ -58,8 +58,8 @@ export function tierProblem(raw) {
 
 /**
  * One variable from an environment record by this module's rule: trimmed, an
- * empty value unset. ENV reads the import-time environment through it, and
- * embeddingContract a caller's record.
+ * empty value unset. ENV reads process.env through it, and embeddingContract a
+ * caller's record.
  *
  * An empty variable means unset, not "", and whitespace around a value is not
  * part of it — the server trims its own reads the same way (embed.ts stringOr),
@@ -70,8 +70,9 @@ export function tierProblem(raw) {
  * blank line in a .env file or a compose `${VAR}` that resolves to nothing — gave
  * `Number("") === 0` and a config refused as "must be a positive integer, got 0".
  * server-portable/index.ts (retired in SMD-2287 PR 6b) already treated empty as
- * unset because it tested truthiness, so the two disagreed about the same environment: the server would
- * run at the default width while the migration runner refused to start.
+ * unset because it tested truthiness, so the two disagreed about the same
+ * environment: the server would run at the default width while the migration
+ * runner refused to start.
  *
  * @param {Record<string, string | undefined>} record
  * @param {string} key

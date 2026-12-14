@@ -9,8 +9,9 @@
  * The cost is that a TypeScript consumer sees `any`, which `tsc --noEmit` rejects
  * under `noImplicitAny`. This file is that missing half. CI's typecheck reads
  * this file, not config.mjs, so a name declared here and missing there passes
- * it: a static import of the name then fails when its module loads, a dynamic
- * one only when the value is used, and a type is never checked.
+ * it — a static import of the name then fails when its module loads, a dynamic
+ * one only when the value is used — and a declared type is never checked
+ * against the code.
  */
 
 /** Default model and width, shared with the server so the two cannot drift. */

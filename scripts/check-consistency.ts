@@ -53,10 +53,9 @@
  *      `anon`, no `auth.uid()`, `auth.role()` or `auth.users`, no
  *      `supabase_`-prefixed name, no RLS or policy — comments excepted by a
  *      literal-aware strip, string literals included (SMD-1796; widened from
- *      schemas/ and db/ to db/ and the seven category directories by
- *      SMD-1810); the rules are
- *      db/sql-rules.mjs's SUPABASE_SQL_RULES, which test-schema [10], [40] and
- *      [50] apply from inside the suite; no exceptions
+ *      schemas/ and db/ to db/ and the seven category directories by SMD-1810);
+ *      the rules are db/sql-rules.mjs's SUPABASE_SQL_RULES, which test-schema
+ *      [10], [40] and [50] apply from inside the suite; no exceptions
  *  13. every port a compose file under deploy/ publishes names its host address
  *      as a knob that defaults to the literal 127.0.0.1 — the short form
  *      `"${X_BIND:-127.0.0.1}:${X_PORT:-n}:n"`, each `X_BIND` documented in
@@ -247,9 +246,9 @@
  *      hit too, and belongs in a `--` comment) — in every .sql git tracks or
  *      would track, db/migrations/ included (Daemonic Brain's migrations DROP
  *      FUNCTION and DROP TRIGGER, which destroy no row, and none drops a
- *      table); the rules are db/sql-rules.mjs's
- *      DESTRUCTIVE_SQL_RULES through destructiveSqlIn, with counted
- *      per-(file, rule) exceptions as 7's (none today) (SMD-1936)
+ *      table); the rules are db/sql-rules.mjs's DESTRUCTIVE_SQL_RULES through
+ *      destructiveSqlIn, with counted per-(file, rule) exceptions as 7's (none
+ *      today) (SMD-1936)
  *  22. no vendored file imports @supabase/supabase-js at runtime — a
  *      specifier-shaped string naming the package (bare, `npm:`, `jsr:`, an
  *      esm.sh URL, a subpath), comments blanked, in any code file under the
