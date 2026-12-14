@@ -2697,6 +2697,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           if (typeof said.replaced === "string") {
             partRowsMet.add(said.replaced);
             recordedAgain.add(said.replaced);
+            // The row whose place was taken is gone from here on, whatever exit the pair or the thought then takes:
+            // it is named now, over whatever an earlier attempt of the run left it as. SMD-4446 PR 3b-4: such a row
+            // kept that attempt's outcome where the pair then ended on a refused part, so a row left where a write
+            // found the text moved, then recorded again by the next attempt, was still counted as left (run on
+            // Postgres: two parts counted where one waited). Review pass 1: the first fix named it at that one exit,
+            // and with it every waiting part the writes had met, replaced or not; the write's answer is where it is
+            // known, and it is known of the replaced row alone.
+            partEnds.set(said.replaced, "named");
           }
           if (told.known === "stands") {
             totals.partsStood++;
@@ -2736,19 +2744,6 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       if (refusals.length) {
         problems.push(refusedWords(c.older_id, refusals));
         partsUnrecorded = true;
-        // The store refused a part, and no text was found moved: the pair's waiting parts are not tested below, and
-        // nothing after this gives them an outcome. One a write of this judgement recorded again, or met, is named:
-        // its row is gone, its statement in the row that took its place, whatever an earlier attempt of the run left
-        // it as. SMD-4446 PR 3b-4: such a part kept that attempt's outcome, so a row left where a write found the
-        // text moved, then recorded again by the next attempt, was still counted as left (run on Postgres: two parts
-        // counted where one waited). The others keep what they had: they wait as they were.
-        if (textMoved === null) {
-          for (const wp of waitingByOlder.get(c.older_id) ?? []) {
-            if (!partRowsMet.has(wp.id)) continue;
-            dealt.add(wp.id);
-            partEnds.set(wp.id, "named");
-          }
-        }
       }
       /**
        * Nothing more of the judgement is recorded: it is of a text that is no longer there or of a thought that is
