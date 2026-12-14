@@ -10710,7 +10710,7 @@ asserts 749 properties (at migration 032), including:
   nearer rows of one kind in front of them, both rows of the filtered kind come
   back — including one reachable only through its chunk — a NULL filter is
   unfiltered, `match_count = 50` returns 50, the ceiling is the one
-  `config.mjs` defines, and `pg_proc.proconfig` carries
+  `plan-config.mjs` defines, and `pg_proc.proconfig` carries
   `hnsw.iterative_scan=relaxed_order` and nothing else — not the two walk
   bounds, which live on the database so `ALTER DATABASE` tuning is never
   overridden, and not a forced plan mode, which the branch-per-path body made
