@@ -1,6 +1,6 @@
 # What ci-parity spends its time on, and which rows catch nothing another does
 
-Measured 2026-12-09 on main at f36da460, on the maintainer's Mac (18 cores), for SMD-4984. A record of what was measured on that date: rows are added and removed with every pull request, so the numbers age. A second pass, for SMD-5073 on 2026-12-11 at f82c9128, covers most of what this one did not reach. It is the [Second pass](#second-pass-2026-12-11-smd-5073) section, after "What to do".
+Measured 2026-12-09 on main at f36da460, on the maintainer's Mac (18 cores), for SMD-4984. A record of what was measured on that date: rows are added and removed with every pull request, so the numbers age. A second pass, for SMD-5073 on 2026-12-11 at f82c9128, covers most of what this one did not reach. It is the [Second pass](#second-pass-2026-12-11-smd-5073) section, after "What to do". [The removal test, revised](#the-removal-test-revised-2026-12-13-smd-5228) follows it: the test a row must pass before it is removed, and an audit of SMD-5170's removals by that test.
 
 ## The question
 
@@ -386,6 +386,131 @@ So the row is filed: SMD-5163. The suite's 21 other candidates are rows within i
 | `test-session-capture`'s 13 and `test-broker`'s 21 other candidates | Repo consistency | each about 3 or less | H1 to H7, F1 to F11, each failing its rows together | keep, not aimed at one by one: a job that does not set the run's length |
 
 The mutants no row failed are listed under each part: W3, W17, W18, A4, R1, R7, R9, R15, C8, K5, K9, K12, K18, K22, J3, F7, F11, and the vector extension, audit trail and worker claims mutants of preflight. A4 is probably equivalent, for the reason given; K22 may be too, on the suite's local stub. The others mark paths that no row run here holds. A suite this pass did not run them against may hold them, as [2] and [44] held G1 and G3. Whether to hold them is a coverage question, not this spike's. No ticket is filed for them here.
+
+## The removal test, revised (2026-12-13, SMD-5228)
+
+The second pass called a row a candidate when every mutant that failed it also failed some other row. It filed a candidate for removal when no mutant aimed at it failed it alone, and only where named rows held everything it held, for the same reason. It did not say how to show that they did. By that test SMD-5163 removed `test-broker` [5]'s silent-process case. Building SMD-5163 then found two checks that only that case held:
+
+- **A setting read by two paths.** The case was the only one to end a silent socket on the registry's own idle_s. That setting reaches the broker through the liveness check's clock and through Bun's `idleTimeout`. The aimed mutant, F11, broke only the first path. Bun's timer still ended the socket, so the case passed and looked redundant. Breaking both paths, F11 with Bun's `idleTimeout` off, failed that case's row and no other.
+- **A lower bound no mutant was aimed at.** The row asserted `took >= 4000` as well as its upper bound. A liveness clock that read idle_s as a quarter of itself (`reg.idleS * 250`) failed that row alone.
+
+SMD-5163 moved both checks into `test-broker` [10]. This section makes "named rows hold everything it holds" a test a later pass can apply: conjunct by conjunct, and setting by setting on every path. The second-pass sections above stay as written.
+
+### The test
+
+The words it uses:
+
+- A **kept row** is one that is not being removed.
+- A **conjunct** is one condition of a row's assertion: the whole assertion when it tests one thing, or each term it joins with `&&`. A conjunct may be a status, a bound, a boolean, a count or a message matched. A pattern that matches text written in two places in the code is one conjunct for each place.
+- A row's **subject** is the program its scenario runs: an engine of `db/` (extraction, consolidation and re-embed, which all run `db/claim-loop.ts`), the broker, a hook. The subject's **own code** is its code apart from any code it shares with other programs.
+- A **setting** is a value the subject's own code reads or makes and passes on: to shared code, to the runtime (as Bun's `idleTimeout`), or to its own timers. It may be an option, a callback, an object, a flag, a timeout or a text.
+- A setting's **paths** are the places where the subject's own code passes it on or uses it.
+
+File a candidate for removal only when both rules hold:
+
+1. **Every conjunct is held.** For each conjunct, name a kept row that asserts the same condition, and name what both reach it through: a function, or the run's own exit or state when the kept row watches the same run. The kept row may be in another section or suite. Otherwise, run a mutant aimed at the conjunct, and see it fail both the candidate and a kept row.
+2. **Every setting is broken on every path.** Run each mutant on a tree with the candidate and on one without it. Break each path alone, then all of a setting's paths together. Where a conjunct bounds a value from both sides, break it both ways: SMD-5163's row needed a mutant that ended the socket too late (F11 with Bun's `idleTimeout` off) and one that ended it too soon (`reg.idleS * 250`). Where a mutant hangs the run, or ends it before the candidate, break the setting the other way too. Each mutant that fails the candidate must also fail a kept row on the tree without it.
+
+Shared code is held by the rows of any program that reaches it. A setting that one program passes to shared code is that program's own, and rule 2 applies to it.
+
+### SMD-5170's six rows, audited
+
+SMD-5170 removed six rows from `db/test-live.ts` [16] (OB1 PR 1054). The audit read them at b82f3e536, the commit that pull request branched from. The six rows are the same at 9b446e61f, main's head when the pull request merged. `db/consolidate.ts` and `db/claim-loop.ts` changed between the two. So each mutant was made against b82f3e536's code, and made again on main at 9ce7238fc, after SMD-5170 merged. Each row is named here by a letter and quoted by its opening words:
+
+- **A** (9.9 s): "two consolidate workers under a 429 for any second judge call in flight"
+- **B** (4.8 s): "one pair meeting a 429 past the pauses twice in a row"
+- **C** (0.0 s): "…its second outage carries the first's probe schedule on", which follows B
+- **D** (3.8 s): "a consolidate suspect retried alone meeting 429s"
+- **E** (2.3 s): "consolidate's judge 403 probed first, answered"
+- **F** (3.3 s): "under --follow a deadlock at a pair's write"
+
+The mutant names in this section are its own. Its S1 to S11 and W1 to W3 are not the first or second pass's mutants of those names. Each has a digit, and the row letters have none.
+
+The six rows hold 23 conjuncts. For 22 of them a kept row asserts the same condition. Mostly that row is [10]'s twin of the removed one, reached through the same shared code: `fault` and `followClassify` in `db/worker-bootstrap.ts`, and `thoughtFault` in `db/claim-loop.ts`. SMD-5228's record names the holder of each conjunct, and what both rows reach it through.
+
+**One conjunct had no holder, and is restored.** Row C's pattern matched the follower's wait line from "for one token" on. In [16], where no decision tier is set, those first words are consolidation's own: the end of the `calls` text that `waitForProvider` in `db/consolidate.ts` passes to `waitOutProvider`. The rest of the line is `waitOutProvider`'s. [10]'s twin asserts extraction's text. The tide row, "a thought whose first pair is judged each cycle and its second never carries the schedule on", asserted only the line's end. T1, which drops "for one token" from the text, failed row C alone at b82f3e536 and no row on main. So the tide row now matches its second wait line from "for one token" on, in an assertion the row already makes, so no time is added. On main with that change, T1 fails the tide row, and [16] passes unmutated.
+
+**The settings.** Each mutant below breaks one setting that consolidation's own code passes on the six rows' paths. It was run on [16] alone at b82f3e536 and on main at 9ce7238fc. The table is grouped by setting: each path alone, then the setting's paths together (the U mutants). A setting that hung the run when broken one way was broken the other way too (T3b, W1 to W3, X8b). "None, the same" means the run hung or ended before any row failed; the paragraph after the table says where.
+
+| Mutant | What it breaks | Rows failed at b82f3e536 (which of the six) | Kept rows failed on main |
+|---|---|---|---|
+| | **The follow flag** | | |
+| S1 | the fault host's `read`: `classifyError`'s rules, not `fault`'s | 15 (B, C, D, E) | 11 |
+| T6 | `claimWorker`'s follow flag | 2 (none) | 2 |
+| U1 | all three paths: S1, K23 (the fault host's `follow`) and T6 | 30 (all six) | 24 |
+| | **The probe** | | |
+| S4 | the fault host's probe: an answer read as a refusal | 3 (E) | 2 |
+| T2 | `waitOutProvider`'s probe: never answers | 22 (A, B, C, D) | 18 |
+| T3 | every path: an answer read as none | 8, the run stopped by hand before the six | 8, the same |
+| T3b | every path: an answer read as a refusal | 61 (all six) | 55 |
+| | **The outage object** | | |
+| X2 | the fault host's: another than the workers' | 19 (B, C) | 17 |
+| V2 | `claimWorker`'s: another than the workers' | 10 (D) | 10 |
+| X3 | `waitOutProvider`'s: another | 20 (A, B, C, D) | 16 |
+| U6 | all three paths: X2, V2 and X3 | 19 (B, C) | 17 |
+| T4 | the outage never isolates its suspects (`ProviderOutage`'s flag) | 5 (none) | 5 |
+| T5 | the outage's suspect window closed | 6 (none) | 6 |
+| | **Isolation** | | |
+| S5 | the isolated pass keeps every worker, not one | 1 (none) | 1 |
+| S6 | no pass is isolated, on consolidate's own flag | 1 (none) | 1 |
+| U2 | all three paths: S6, T4 and S5 | 5 (none) | 5 |
+| S9 | the fault host reads every error as one a probe already found unanswered (`probedOut`) | 2 (none) | 2 |
+| | **The calls in hand** | | |
+| S10 | a worker's call in hand never begun (`inCall.begin`) | 3 (none) | 3 |
+| T7 | `claimWorker`'s: another tracker than the workers' | 0 | 0 |
+| V1 | the fault host's: another tracker | 0 | 0 |
+| U3 | all three paths: S10, T7 and V1 | 3 (none) | 3 |
+| | **The hard stop** | | |
+| S7 | the fault host reads every pass as hard-stopped, so no database verdict | 2 (F) | 1: "…a statement timeout at a pair's write ends the follower" |
+| V6 | `claimWorker` reads every pass as hard-stopped | 0 | 0 |
+| U4 | both paths: S7 and V6 | 2 (F) | 1 |
+| | **Stopping** | | |
+| V4 | the fault host never reads the pass as stopping | 2 (none) | 2 |
+| W3 | the fault host always reads the pass as stopping | 30 (A, B, C, E) | 26 |
+| V5 | `claimWorker` never reads the pass as stopping | none: the run hung | none, the same |
+| W1 | `claimWorker` always reads the pass as stopping | 12, the run ending before the six | 12, the same |
+| U5 | both paths, never | none: the run hung | none, the same |
+| W2 | both paths, always | 12, the run ending before the six | 12, the same |
+| | **Error output** | | |
+| X1 | the fault host's `err`: says nothing | 16 (A, B, F) | 13 |
+| X11 | `claimWorker`'s `err`: says nothing | 2 (none) | 2 |
+| U7 | both paths: X1 and X11 | 17 (A, B, F) | 14 |
+| | **The wait** | | |
+| T1 | the `calls` text: no "for one token" | 1 (C) | none; 1 with the restore: the tide row |
+| S2 | the count of work that got past (`settled`): always moves | 2 (C) | 1: the tide row |
+| S3 | the note: the pauses not set aside (`pausesBefore`) | 2 (C) | 1: the tide row |
+| T8 | the carry window (`pollS`): never back within it | 2 (C) | 1: the tide row |
+| X7 | its `writer`: says nothing | 9 (C) | 8 |
+| X8 | its `wake`: never fires | none: the run hung after A to D passed | none, the same |
+| X8b | its `wake`: already fired | 22 (A, B, C, D) | 18 |
+| | **The rest of the fault host** | | |
+| S8 | one worker, whatever `--workers` says | 4 (A) | 3 |
+| S11 | every error is a request fault (`consolidateRequestFault`) | 33 (all six) | 26 |
+| V3 | its `halt`: a controller nothing listens to | 2 (none) | 2 |
+| X4 | its `count.providerStop`: outages not counted | 0 | 0 |
+| X5 | its `count.failed`: failures not counted | 12 (none) | 12 |
+| X6 | `claimWorker`'s `pollNow`: ignored | 1 (none) | 1 |
+
+Main's count is not b82f3e536's count less the removed rows: the code changed between the two trees. Under S11, for example, the row for "a 400 whose words say 'timed out'" fails at b82f3e536 and passes on main.
+
+Six mutants did not reach all six rows:
+
+- **T3 hung.** It waits for a probe answer that never comes. The kill map's time limit signals `with-postgres.sh`, not the test process under it, which ran on. Its runs were stopped by hand after 12 hours, with eight rows failed and no tally.
+- **V5 and U5 hung** at "a first stop while the judge call waits for a slot", a run without `--follow`: a run whose `claimWorker` never reads its stop does not end. A watchdog stopped them after 20 minutes, with no row failed.
+- **X8 hung** after "a consolidate follower polls again at once after the judge answers a wait". Rows A to D had passed; E and F never ran. A watchdog stopped it.
+- **W1 and W2 fail 12 rows of the first consolidation run**, after 18 rows pass, and then the suite throws and ends, before the six.
+
+Each was broken the other way too: T3 by T3b, V5 and U5 by W1 and W2, X8 by X8b. T3b and X8b reach the six, and fail kept rows on main. W1 and W2 end the run before the six, and fail kept rows on both trees.
+
+The second pass's mutants of `judgePair` and of consolidate's fault host, which SMD-5170's record ran again, were run again on main. They fail as many rows as that record gives: J1 19, J2 8, K23 20 and K24 4.
+
+Four mutants fail no row on either tree: T7, V1, V6 and X4. At b82f3e536 they fail none of the six, so the removal lost nothing they break. No row sees what they break. Nor does any row see T7, V1 or V6 beside the rest of their setting: U3's failed rows are exactly S10's, and U4's exactly S7's. They are unobserved paths, not shown to be equivalent. They are left as the second pass left the mutants no row failed: a coverage question, not filed here.
+
+Three mutants aimed at the isolated retry, S5, S6 and T4, and U2 with all three, fail none of the six. Row D never asserted that its retry ran alone; [10]'s twin asserts the "retrying … one at a time" line.
+
+**Not broken.** These values consolidation passes on the six rows' paths were broken by no mutant here: the fault host's `sql`, `job`, `limit`, `taken`, `progress`, `onProbeRefused`, `fatal`, `count.lost` and `count.vanished`; `claimWorker`'s `sql`, `job`, `prefix`, `n`, `ttlS`, `heartbeatS`, `batch`, `limit`, `admit`, `gate`, `errAside`, `taken`, `claiming`, `limitReached`, `activeWorkers`, `unreturned`, `count`, `readRows` and `row`; `waitOutProvider`'s `who` and `stamper`; and the calls in hand as the model-call seam's slot waits read them (`callWaitsFor`). Most are the claim loop's own working parts, which every [16] case runs through. Whether a kept row holds each of them is not shown here.
+
+The 26 other [16] candidates that the second pass kept were not tested again. A third pass would judge them by this test.
 
 ## The rows by lane
 
