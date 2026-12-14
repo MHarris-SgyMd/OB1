@@ -2472,9 +2472,10 @@ export class SqlStore implements ThoughtStore {
     // The walk where it reads far fewer rows than the sort would: an entity on ENTITY_WALK.minMentions thoughts or
     // more (under the filters) and on ENTITY_WALK.minShare of the brain (the planner's estimate of its thoughts), so a
     // page's walk is short beside its mentions.
-    // The brain's size as the planner estimates it — reltuples scaled to the table's pages now — and, on a table never
-    // analysed (a restore or a bulk load before autovacuum's ANALYZE), counted: read as none, it sent every entity, the
-    // busiest too, to the sort (review pass 3).
+    // The brain's size as the planner estimates it — reltuples scaled to the table's pages now — and, where the table
+    // holds no estimate (a freshly migrated brain, reltuples and relpages 0, or a bulk load into one, until autovacuum's
+    // first ANALYZE, about a minute; a restore's index builds set them), counted: read as none, it sent every entity,
+    // the busiest too, to the sort (review passes 3 and 4).
     let brain = 0;
     if (ENTITY_WALK.force === null && total >= ENTITY_WALK.minMentions) {
       const [est] = await this.sql`
