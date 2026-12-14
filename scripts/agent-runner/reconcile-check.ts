@@ -247,13 +247,14 @@ export async function selfCheck(): Promise<number> {
     const d: ReconcileDeps = { state: w.state, runnerDir: w.runnerDir, claude: CLAUDE, fetch: sf.fetch, brainKey: `bk${"0".repeat(60)}`, cfg: CFG, gql: sg.gql, readyLabelId: READY, handedBackLabelId: HANDED, processes: sp.p, now: () => new Date("2026-12-02T00:00:00Z"), ...(sh ? { github: sh.gh } : {}) };
     return { d, seq, fetchCalls: sf.calls, gqlCalls: sg.calls, sent: sp.sent, deletes: sh?.deletes ?? [] };
   };
-  /** A published run's deps: `deps` with an empty process table and a stubbed GitHub (its head `PR_HEAD` unless `gs` says another). */
+  /** The deps for a run that reached its publish step (published, stopped during it, or its publish owed): `deps` with an empty process table and a stubbed GitHub (its head `PR_HEAD` unless `gs` says another). */
   const pubDeps = (w: { state: string; runnerDir: string }, f: FetchScenario = {}, g: GqlScenario = {}, gs: GhScenario = {}) => deps(w, f, g, [], {}, gs);
   const commentBody = (calls: { query: string; variables: Record<string, unknown> }[]): string => String((calls.find((c) => c.query.includes("commentCreate"))?.variables.input as { body?: string } | undefined)?.body ?? "");
   const comments = (calls: { query: string }[]): number => calls.filter((c) => c.query.includes("commentCreate")).length;
   const updates = (seq: string[]): string[] => seq.filter((x) => x.startsWith("update:"));
   /** The lease a renewal asked for, read from its body; undefined with no renewal sent. */
   const renewLease = (calls: { url: string; body: string }[]): number | undefined => (JSON.parse(calls.find((c) => c.url.includes("/renew"))?.body ?? "{}") as { lease_seconds?: number }).lease_seconds;
+  /** Every comment's body, in the order sent (`commentBody` is the first's). */
   const commentBodies = (calls: { query: string; variables: Record<string, unknown> }[]): string[] => calls.filter((c) => c.query.includes("commentCreate")).map((c) => String((c.variables.input as { body?: string }).body));
   const work = (r: RunRecord): void => { r.step = "work"; };
   const settled = (outcome: RunRecord["outcome"], owed: RunRecord["owed"] = [], more: (r: RunRecord) => void = () => {}) => (r: RunRecord): void => { r.step = "gate"; r.outcome = outcome; r.endedAt = "t"; r.owed = owed; more(r); };
@@ -1110,6 +1111,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("the lapse bound with no lease's end known is a day from the run's start; with a start that can't be read, the runner's own claim's making, and with that unlisted too, every other claim counts", async () => {
+      // This start is past a week as well as a day, so the case after it (two days after its start) is the one that holds the bound to a day.
       const never = pubWorld((r) => { r.startedAt = "2026-11-01T00:00:00Z"; });
       const n2 = pubDeps(never, { list: "other" }, {}, { pr: "open" });
       await reconcile(n2.d);
@@ -1233,6 +1235,7 @@ export async function selfCheck(): Promise<number> {
       const tx = pubDeps(garbled, {}, {}, { pr: "open" });
       await reconcile(tx.d);
       ok(comments(tx.gqlCalls) === 0, "its token unreadable: held back");
+      // The within-lease controls: no lease's end recorded, so the bound is the run's start (the real clock's) plus a day, after the tick's 2026-12-02.
       const link = (r: RunRecord) => { r.owed = [{ kind: "comment", why: "c", at: "t", about: "pr-link" }]; };
       const u = pubWorld(link);
       const z = pubDeps(u, { renew: "error" }, {}, { pr: "open" });
@@ -1256,6 +1259,7 @@ export async function selfCheck(): Promise<number> {
         const ry = await reconcile(y.d);
         ok(ry.reports[0]?.kind === "owed" && !y.seq.includes("release") && updates(y.seq).join() === "update:st-bl:labels" && comments(y.gqlCalls) === 1 && !hasToken(claimsDir(w.runnerDir), "claim-1") && isFinished(readRecord(w.dir)), "the next tick: not taken for a hand-back never begun; the leftover token deleted, the hand-back done once");
       } else console.log("  - root ignores a directory's mode: the case whose token's delete fails runs as anyone else");
+      // Outside the root guard: this case sets no directory's mode, so it runs as root too.
       const leftover = world((r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.claimEnd = "released"; r.owed = []; });
       const lr = await reconcile(deps(leftover).d);
       ok(!hasToken(claimsDir(leftover.runnerDir), "claim-1") && reconcileLines(lr).some((l) => l.includes("deleted a token left")), "a finished record with a token left beside it: the token deleted, and the tick says so");
