@@ -64,6 +64,7 @@ import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
 import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
+import { hostPathList, realOrNull, type HostPath } from "./text.ts";
 
 /** The commit identity a run's sessions use while the config names no GitHub App, or not its bot user's id: a placeholder, under which nothing could be published as the App's. */
 export const PLACEHOLDER_BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" } as const;
@@ -83,10 +84,16 @@ export function runBot(cfg: Config): { name: string; email: string; app: boolean
 export const PUBLISH_BASE = "main";
 
 /**
+ * A live run's outcome as `--execute` says it: a stage that ran nothing (not claimed, a closed ticket, a claim next
+ * door) is "not run", never the gate's pass (SMD-5137 PR 3b review passes 2 and 3).
+ */
+export const outcomeWords = (r: Pick<LiveResult, "stage" | "outcome">): string => r.outcome ?? (r.stage === "claim" || r.stage === "closed" || r.stage === "neighbour" ? "not run" : "gate passed");
+
+/**
  * `--execute`'s exit code by how far the live run got: 0 once it ran (handed back, closed, published, or its publish
  * owed for step 0 to retry, its claim held, cut 3b-3c), 1 when it stopped at the brain or the claim.
  */
-export const exitOf = (stage: LiveResult["stage"]): number => stage === "ran" || stage === "closed" || stage === "published" || stage === "owed" ? 0 : 1;
+export const exitOf = (stage: LiveResult["stage"]): number => stage === "ran" || stage === "closed" || stage === "neighbour" || stage === "published" || stage === "owed" ? 0 : 1;
 
 /** The App as the publish uses it: its ids, this repo, its bot's login, and its key. */
 export type PublishSetup = { app: App & { botLogin: string }; pem: string };
@@ -742,7 +749,27 @@ export type ExecCtx = {
   installHome: string;
   /** The containers' Linux package cache (suites.ts LINUX_CACHE_DIR), under the state directory (SMD-4998). */
   suitesCache: string;
+  /** This host's own paths (hostPathsFor, SMD-5199), for the gate and the PR body. */
+  hostPaths: HostPath[];
 };
+
+/** Temp directories every user's programs share: no path of this host's alone, and a line naming one is no leak. */
+const SHARED_TMP = new Set(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]);
+
+/**
+ * This host's own paths, each with the placeholder the PR body shows for it (SMD-5199): the home, the runner's state
+ * and config directories, the install, the main checkout, the bare repository, the run's temp directories and the
+ * user's temp directory (`tmpdir()`, unless it is a shared one, SHARED_TMP), each in every spelling text.ts
+ * hostPathList gives: as given, as its real path, without `/private/`, escaped as JSON, and as Claude Code's
+ * directory name. The run's directory is added where it is known (run.ts, live.ts).
+ */
+export function hostPathsFor(a: { home: string; state: string; runnerDir: string; install: string; mainCheckout: string; bareRepo: string; tmps: string[]; tmpdir: string }, real: (p: string) => string | null = realOrNull): HostPath[] {
+  const userTmp = SHARED_TMP.has(a.tmpdir.replace(/\/+$/, "")) || SHARED_TMP.has((real(a.tmpdir) ?? "").replace(/\/+$/, "")) ? [] : [[a.tmpdir, "<tmpdir>"] as HostPath];
+  return hostPathList([
+    [a.home, "~"], [a.state, "<state>"], [a.runnerDir, "<config>"], [a.install, "<install>"], [a.mainCheckout, "<main-checkout>"],
+    [a.bareRepo, "<repository>"], ...a.tmps.map((t): HostPath => [t, "<tmp>"]), ...userTmp,
+  ], real);
+}
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
 export function ensureConfigDir(ctx: Pick<ExecCtx, "runnerGit" | "bareRepo" | "base">, configDir: string): void {
@@ -795,8 +822,8 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
   };
 }
 
-/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, and the clock. */
-function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
+/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, this host's paths and user name, and the clock. Exported for the self-check, which reads what it hands on; it starts nothing. */
+export function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
     install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
@@ -806,6 +833,8 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
     workerTmp: ctx.workerTmp,
     commitlint: commitlintFor(ctx.install),
     scanSecrets,
+    hostPaths: ctx.hostPaths,
+    hostUser: ctx.user,
     now: () => new Date(),
   };
 }
@@ -818,7 +847,7 @@ function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
   return async (req) => {
     const podman = findPodman();
     if (podman === null) return { kind: "not-run", why: `there is no podman at ${PODMAN_PATHS.join(", ")}` };
-    const problem = podmanProblem(podman, ctx.home);
+    const problem = podmanProblem(podman, ctx.home, undefined, req.hostUser);
     if (problem) return { kind: "not-run", why: problem };
     return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}`, home: ctx.home });
   };
@@ -1258,11 +1287,14 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   const botConfig = writeBotConfig(state, bot);
   if ("problem" in botConfig) return refuse(botConfig.problem);
 
+  const workerTmp = shortTmp();
+  const reviewTmp = shortTmp();
   const ctx: ExecCtx = {
     install, bun: process.execPath, devGit, runnerGit: io.git,
     pinned, gitConfig: botConfig.path, keyFile, home: homedir(),
     user: userInfo().username, uid: process.getuid?.() ?? 0,
-    bareRepo, base, workerTmp: shortTmp(), reviewTmp: shortTmp(), installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
+    bareRepo, base, workerTmp, reviewTmp, installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
+    hostPaths: hostPathsFor({ home: homedir(), state, runnerDir: io.runnerDir, install, mainCheckout: cfg.mainCheckout, bareRepo, tmps: [workerTmp, reviewTmp], tmpdir: tmpdir() }),
   };
   const deps = runDepsFor(ctx, scanSecrets);
   const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });
@@ -1276,7 +1308,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     rmSync(ctx.workerTmp, { recursive: true, force: true });
     rmSync(ctx.reviewTmp, { recursive: true, force: true });
   }
-  io.out(mask(`live-run: ${result.stage} — outcome ${result.outcome ?? "gate passed"}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
+  io.out(mask(`live-run: ${result.stage} — outcome ${outcomeWords(result)}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
   if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
   if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
   if (result.prUrl !== null) io.out(mask(`draft PR: ${result.prUrl}`));

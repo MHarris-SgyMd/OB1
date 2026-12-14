@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitDown, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, hostPathsFor, liveDepsFor, runDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -29,6 +29,7 @@ import type { ProcessDeps } from "./reconcile.ts";
 import { readRecord, runDir, startRecord, updateRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
 import { markedLinear } from "./board.ts";
+import type { HostPath } from "./text.ts";
 
 /** A stub board row: ticketFor reads only its identifier. */
 const row = (identifier: string): Ticket => ({ identifier }) as unknown as Ticket;
@@ -90,7 +91,8 @@ export async function selfCheck(): Promise<number> {
   await ok(() => parseVerify("## Verify\n\n## Next").length === 0, "an empty Verify section → no items");
 
   console.log("--execute's exit code");
-  await ok(() => exitOf("ran") === 0 && exitOf("closed") === 0 && exitOf("published") === 0 && exitOf("owed") === 0 && exitOf("brain") === 1 && exitOf("claim") === 1, "--execute exits 0 once the run ran (an owed publish included, cut 3b-3c), 1 at the brain or the claim");
+  await ok(() => exitOf("ran") === 0 && exitOf("closed") === 0 && exitOf("neighbour") === 0 && exitOf("published") === 0 && exitOf("owed") === 0 && exitOf("brain") === 1 && exitOf("claim") === 1, "--execute exits 0 once the run ran (an owed publish included, cut 3b-3c), 1 at the brain or the claim");
+  await ok(() => outcomeWords({ stage: "neighbour", outcome: null }) === "not run" && outcomeWords({ stage: "closed", outcome: null }) === "not run" && outcomeWords({ stage: "claim", outcome: null }) === "not run" && outcomeWords({ stage: "owed", outcome: null }) === "gate passed" && outcomeWords({ stage: "ran", outcome: "work-failure" }) === "work-failure", "a stage that ran nothing says not run, never the gate passed (SMD-5137 PR 3b review pass 2)");
 
   console.log("the named-id parser");
   await ok(() => JSON.stringify(parseNamed("relates to SMD-100 and SMD-200, and SMD-100 again", "SMD-9")) === JSON.stringify(["SMD-100", "SMD-200"]), "same-team ids are deduped and kept in order");
@@ -456,12 +458,24 @@ export async function selfCheck(): Promise<number> {
     install: "/Users/x/install", bun: "/Users/x/bun", devGit: "/usr/bin/git", runnerGit: (() => ({ code: 0, stdout: "", stderr: "" })) as GitRun,
     pinned: { path: "/Users/x/claude", sha256: "a".repeat(64), version: "2.1.319" }, gitConfig: "/Users/x/bot.gitconfig", keyFile: "/Users/x/anthropic.key", home: "/Users/x",
     user: "x", uid: 501, bareRepo: "/Users/x/repo.git", base: "a".repeat(40), workerTmp: "/private/tmp/obr-aabbccdd", reviewTmp: "/private/tmp/obr-eeff0011",
-    installCache: "/Users/x/state/bun-cache", installHome: "/Users/x/state/bun-home", suitesCache: "/Users/x/state/bun-cache-linux",
+    installCache: "/Users/x/state/bun-cache", installHome: "/Users/x/state/bun-home", suitesCache: "/Users/x/state/bun-cache-linux", hostPaths: [],
   };
+  await ok(() => { const hp: HostPath[] = [["/Users/x", "~"]]; const d = runDepsFor({ ...ctx, user: "x-user", hostPaths: hp }, () => []); return d.hostUser === "x-user" && d.hostPaths === hp; }, "the run's deps carry the host's paths and the user name from the context, for the gate and the PR body (SMD-5199, SMD-5247)");
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"), 501) === null, "the worker's paths (record and config in subdirs, siblings of the clone) pass pathsProblem");
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/review", "review"), 501) === null, "the review's paths pass pathsProblem");
   await ok(() => { const p = sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"); return p.record === "/Users/x/runs/R/record" && p.configDir === "/Users/x/runs/R/config" && p.tmp === "/private/tmp/obr-aabbccdd"; }, "record and config are subdirs of the run dir; the worker's tmp is the workerTmp");
   await ok(() => pathsProblem({ ...sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"), record: "/Users/x/runs/R" }, 501) !== null, "the naive layout (record = the run dir, which holds the clone) is REJECTED by pathsProblem — why the subdirs are needed");
+
+  console.log("this host's own paths, for the gate and the PR body (SMD-5199)");
+  {
+    const real = (p: string): string | null => ({ "/var/folders/ab/T": "/private/var/folders/ab/T", "/tmp": "/private/tmp" } as Record<string, string>)[p] ?? null;
+    const a = { home: "/Users/x", state: "/Users/x/.local/share/open-brain/agent-runner", runnerDir: "/Users/x/.config/open-brain/agent-runner", install: "/Users/x/.local/share/open-brain/agent-runner/install", mainCheckout: "/Users/x/Projects/OB1", bareRepo: "/Users/x/.local/share/open-brain/agent-runner/repo.git", tmps: ["/private/tmp/obr-aabbccdd"], tmpdir: "/var/folders/ab/T/" };
+    const paths = hostPathsFor(a, real);
+    const has = (p: string, w: string): boolean => paths.some(([q, v]) => q === p && v === w);
+    await ok(() => has("/Users/x", "~") && has(a.state, "<state>") && has(a.runnerDir, "<config>") && has(a.install, "<install>") && has(a.mainCheckout, "<main-checkout>") && has(a.bareRepo, "<repository>"), "the home, the state and config directories, the install, the main checkout and the bare repository, each with its placeholder");
+    await ok(() => has("/private/tmp/obr-aabbccdd", "<tmp>") && has("/tmp/obr-aabbccdd", "<tmp>") && has("/var/folders/ab/T", "<tmpdir>") && has("/private/var/folders/ab/T", "<tmpdir>"), "the run's temp directories, through /tmp's link too, and the user's temp directory as given and as its real path");
+    await ok(() => !hostPathsFor({ ...a, tmpdir: "/tmp" }, real).some(([, w]) => w === "<tmpdir>") && !hostPathsFor({ ...a, tmpdir: "/private/tmp/" }, real).some(([, w]) => w === "<tmpdir>"), "a shared temp directory (/tmp, its real path) is no path of this host's alone: left out, so a line naming /tmp passes the gate");
+  }
 
   console.log("the commit identity");
   const noApp = { githubAppId: null, githubAppInstallationId: null, githubAppSlug: null, githubAppBotUserId: null } as unknown as Config;

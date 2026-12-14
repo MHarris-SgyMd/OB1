@@ -204,6 +204,8 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   const candidates = candidatesOf(picked);
   if (candidates.length === 0) { say(`no run: no ticket to take (${picked.tickets} open ticket(s) labelled agent-ready)`); return 0; }
   say(`candidates: ${candidates.join(", ")}`);
+  // A check that couldn't run holds nothing, so the log is where an unattended run says so (SMD-5137 review pass 1).
+  for (const v of picked.verdicts) if (candidates.includes(v.identifier)) for (const note of v.notes ?? []) say(`note on ${v.identifier}, ${mask(note)}`);
 
   // Step 3: the run, on the first candidate that goes on. The tickets are taken from the selection's own board read,
   // after step 0, so the verdicts and the take agree.
@@ -255,7 +257,20 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
       return fail(`${id}: ${why}${said}`);
     }
     // Claimed and released at once because the brain records the ticket closed: back to the selection's next (docs, step 3).
-    if (result.stage === "closed") { say(`${id}: closed on the brain (${mask(result.detail)}): on to the next candidate`); continue; }
+    // A release left owed leaves the runner's own claim live on the ticket, which the read after a next candidate's claim
+    // would find next door and release that one for (SMD-5137 PR 3b review pass 2): the tick ends, and step 0 settles it.
+    if (result.stage === "closed") {
+      if (result.released !== "released") { say(`${id}: closed on the brain (${mask(result.detail)}), its release owed (${mask(result.owed.join("; "))}): this tick ends`); return 0; }
+      say(`${id}: closed on the brain (${mask(result.detail)}): on to the next candidate`);
+      continue;
+    }
+    // A claim next door since the selection (SMD-5137 PR 3b): claimed and released without running, nothing moved. A
+    // release left owed ends the tick, as for a closed ticket above (review pass 1).
+    if (result.stage === "neighbour") {
+      if (result.released !== "released") { say(`${id}: ${mask(result.detail)}: its release is owed (${mask(result.owed.join("; "))}): this tick ends`); return 0; }
+      say(`${id}: ${mask(result.detail)}: released, on to the next candidate`);
+      continue;
+    }
     // The brain went down between step 0 and the claim: as a brain not ready at step 0, the tick ends quietly.
     if (result.stage === "brain") { say(`${id}: ${mask(result.detail)}: this tick ends`); return 0; }
     say(`${id}: ${result.stage}`);
@@ -265,7 +280,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     if (result.installFailed !== undefined && counting) return outage(`${id}: ${result.installFailed}`);
     return exitOf(result.stage);
   }
-  say("no run: every candidate was refused before its claim, held by another key's claim, or closed");
+  say("no run: every candidate was refused before its claim, held by another key's claim, closed, or released for its neighbours");
   return 0;
 }
 

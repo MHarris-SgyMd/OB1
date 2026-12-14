@@ -9,6 +9,7 @@
 // store, no provider, no environment.
 
 import type { Context } from "hono";
+import { isRecord } from "./is-record.ts";
 import { challengeHeader, UNREACHABLE_RETRY_AFTER_SECONDS } from "./oauth-edge.ts";
 import { traceOf, type RequestOutcome, type RequestTrace } from "./telemetry.ts";
 import type { ToolName } from "./tools.ts";
@@ -202,7 +203,7 @@ export function refusalTarget(bodyText: string | null): { expectsReply: boolean;
   const id = jsonRpcIdOf(parsed);
   const messages = Array.isArray(parsed) ? parsed : [parsed];
   const isNotification = (m: unknown): boolean =>
-    typeof m === "object" && m !== null && !Array.isArray(m)
+    isRecord(m)
     && typeof (m as { method?: unknown }).method === "string"
     && !("id" in (m as object));
   const notificationOnly = messages.length > 0 && messages.every(isNotification);

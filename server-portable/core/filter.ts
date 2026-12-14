@@ -3,6 +3,8 @@
 // A shape the boundary refuses throws FilterError, which the search operations
 // return as a REFUSED_FILTER refusal rather than a jsonb the store would run.
 
+import { isRecord } from "../is-record.ts";
+
 /** The caps on a filter: top-level keys, and its UTF-8 size as JSON. */
 export const FILTER_MAX_KEYS = 20;
 export const FILTER_MAX_BYTES = 4096;
@@ -19,7 +21,7 @@ export class FilterError extends Error {}
  */
 export function parseFilter(raw: unknown): Record<string, unknown> {
   if (raw === undefined || raw === null) return {};
-  if (typeof raw !== "object" || Array.isArray(raw)) throw new FilterError("filter must be an object of metadata keys");
+  if (!isRecord(raw)) throw new FilterError("filter must be an object of metadata keys");
   const isScalar = (v: unknown) => typeof v === "string" || typeof v === "number" || typeof v === "boolean";
   const entries = Object.entries(raw as Record<string, unknown>);
   if (entries.length > FILTER_MAX_KEYS) throw new FilterError(`filter has too many keys (max ${FILTER_MAX_KEYS})`);

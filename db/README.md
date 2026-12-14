@@ -124,6 +124,40 @@ HINT = 'The ledger records the migrations but the schema is older. Re-apply ever
 `scripts/check-consistency.ts` check 61 fails a migration numbered after 161
 that names `--baseline` anywhere, a comment included (SMD-4737).
 
+A migration that changes a function's argument list carries the old form's
+grants to the new one through 166's two helpers, not a CASE ladder and DO block
+of its own (SMD-4742). Pass the capture the file's own number, then the
+function's name, then its argument types: the new form's first, then every
+earlier form's, newest first. The capture goes at the top of the file, before
+the DROP and the CREATE, into a setting the replay reads back: after either, it
+finds the old form gone or the new one standing and carries nothing, and check
+64 reports DDL of any form of the name before it. The capture raises where a
+function of that name stands in none of the listed forms and no later migration
+made one that stands. The replay raises where its target is not the form the
+capture's list put first:
+
+```sql
+SELECT set_config('ob1.acl_<fn>', ob1_capture_function_acl(<NNN>, '<fn>', ARRAY['<new arg types>', '<older arg types>']), false);
+DROP FUNCTION IF EXISTS <fn>(<older arg types>);
+CREATE OR REPLACE FUNCTION <fn>(<new args>) ...;
+SELECT ob1_replay_function_acl('<fn>(<new arg types>)'::regprocedure, current_setting('ob1.acl_<fn>', true));
+```
+
+Check 64 fails a migration numbered after 166 that names `aclitem` (a captured
+ACL replayed by hand), sets an `ob1.acl_` setting from anything but the capture,
+passes the capture a number other than its own, replays a capture not read back
+from a setting that a capture earlier in the file set, or captures a function
+after dropping or creating it. A renumbered file must change that number too.
+
+The helpers carry grants across a change of the argument list only. A change of
+the return type alone keeps the arguments, so the capture finds the "new" form
+standing and carries nothing, and the DROP and CREATE lose the grants: 094 and
+114 avoided such a change, and so should a new file. The capture decides by
+name, not by overload. Where a form of the name that stands was made by a later
+migration, it carries nothing for a list that misses a form that stands. Where
+one file is applied again by hand after a later file retired the form it made,
+while another overload of the name still stands, it raises.
+
 ### 5. Re-applying what the ledger already records
 
 A ledger can record a file whose objects the schema lacks: a body removed or
@@ -353,7 +387,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and sixty-five (165) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and sixty-eight (168) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -394,7 +428,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -412,7 +446,7 @@ that writes its version as the last file of the range it freezes: 048 writes
 `1.8.0+upstream.9543c29`, the ninth (`084..089`), and 103 writes
 `1.9.0+upstream.9543c29`, the tenth (`090..103`), and 121 writes
 `2.0.0`, the eleventh (`104..121`), the first plain version (SMD-3317), and 146 writes
-`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`). `preflight` prints the
+`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`). `preflight` prints the
 value beside the ledger's highest migration and warns when a server is older than
 the brain, or a brain has run past its version's range. Both are introduced by a
 fragment or a cut rather than a hand-numbered change, so they are named here by
@@ -2811,6 +2845,39 @@ alone, so a restatement of the one a racing delete left open is `unchanged`. Nee
 by name without any function the writers call; a re-apply is a no-op. test-schema
 [125], test-upgrade [20cc].
 
+Migration 166 adds two helpers that carry a function's grants across a change
+of its signature, and a table that records which migration made each form the
+replay is called on (SMD-4742). CREATE OR REPLACE cannot change an argument list,
+so such a migration drops the old form and creates the new one with the default
+grants. 020 to 148 kept an operator's grants by hand, with a CASE ladder
+capturing the old form's `proacl` and a DO block replaying it, pasted into 18
+files. A signature mistyped in a ladder captured nothing and lost the grants
+with no error. `ob1_capture_function_acl(migration, name, signatures)` takes the
+calling file's number, a plain lower-case function name and the argument types,
+the new form's first and then each earlier one's, newest first. It returns a
+capture, `{"migration", "form", "acl"}` as text. The acl is '' when the new form
+stands or no function of that name does; otherwise it is the grants of the first
+earlier form that stands ('' for the default grants). When one of that name
+stands in no listed form, the capture raises (22023), naming the forms that
+stand, unless `ob1_function_forms` says a later migration made one of them. The
+file is then being applied again on its own under a later change of the
+signature, by hand as preflight's remedies say or by a suite's per-file
+re-apply, and the acl is '', as the ladder gave (the later file drops the form
+this one makes). A full `--reapply` runs the file that made the first form again
+before it, so its capture finds a listed form.
+`ob1_replay_function_acl(target, capture)` refuses a missing or malformed
+capture. It also refuses a target other than the form the capture's list put
+first, which a list copied from an earlier file would otherwise leave PUBLIC's.
+It records the target in `ob1_function_forms` (name, argument types by schema
+and internal name, migration). With an acl other than '', it then revokes every
+grant the target holds, PUBLIC's included, and grants each `EXECUTE` item back,
+`WITH GRANT OPTION` where it held one. Both run as their caller, the migrator.
+`EXECUTE` is revoked from PUBLIC and granted to no group, and the table is
+granted to no role, so there is no `ROLE_GRANTS` row. Forms made before 166 have
+no row, and a list that misses one raises. Needs nothing; a re-apply keeps the
+table's rows and replaces both functions as they were. test-schema [151]. How a
+migration uses them is in [§4](#4-a-schema-with-no-ledger).
+
 Migration 162 gives a thought's entity mentions a role and names the caller who
 states them (SMD-3339; its second pull request adds the REST and MCP operation over
 the new function, `record_thought_mentions`, `POST /v1/thoughts/{id}/mentions`).
@@ -3290,7 +3357,7 @@ from the call's envelope, with the reason `<issue> closed: <status>
 (<status_type>); <p_run>`. `p_dry_run` reads the same claims and writes nothing.
 It takes each ticket's lock in key order under READ COMMITTED (0A000 above it),
 as 115's writers do. `sync-linear.ts` calls it after each pass, `--dry-run` and
-`--only` included and `--audit` not. EXECUTE is revoked from PUBLIC, the one core
+`--only` included and `--audit` not. EXECUTE is revoked from PUBLIC, the first core
 function so held, and granted by the **closedclaims** group (EXECUTE on the
 function, SELECT and UPDATE on `work_claims`); the server never calls it. A
 plain `migrate.ts --grant <role>` issues every group, this one included: grant a
@@ -3492,10 +3559,10 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | **pages** — the page store (064, SMD-1812): a role that writes pages through `upsert_page`, `write_page_section`, `accept_page_section`, `reject_page_section`, `release_page_section`, `lock_page_section` and `delete_page_section` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function) — beside `capture`, since a page is a thought and the store writes it through `upsert_thought` / `update_thought` and records lineage in `derivations`. A page's rows go with its thought's delete, whose cascade runs as the owner | `pages` (064) | `SELECT, INSERT, UPDATE` |
 | | `page_sections` (064) | `SELECT, INSERT, UPDATE, DELETE` — `delete_page_section` deletes the row as the caller |
 | | `page_section_revisions` (064; append-only — UPDATE, a DELETE while the section stands, and TRUNCATE refused by trigger for the owner too, so only a section's cascade removes its rows; the identity `seq` needs no sequence grant, test-schema [59]) | `SELECT, INSERT` |
-| **claims** — work claims (115, SMD-3597): a role whose clients claim work through `claim_work`, `renew_work_claim` and `release_work_claim`, or read it through `list_work_claims` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function but 118's release and 144's forget_thought and ob1_forget_leftovers). The holder's kind is read from `ob1_agents`, the **capture** group's `SELECT`. Each renewal that lands, by `renew_work_claim` or `claim_work` with the holder's token, counts one in `work_claims.renewals` (152, SMD-4540; NULL for a claim made before 152, uncounted): the table's `UPDATE`, which the group holds. The per-holder cap (140, SMD-3606): `claim_work` reads `work_claim_cap_settings` on every new claim, and `set_work_claim_cap` writes it, a trigger holding the write to an operator key by its agent id. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `work_claims` (115; no `DELETE` — an ended claim stays as history) | `SELECT, INSERT, UPDATE` |
+| **claims** — work claims (115, SMD-3597): a role whose clients claim work through `claim_work`, `renew_work_claim` and `release_work_claim`, or read it through `list_work_claims` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function but 118's release, 144's forget_thought and ob1_forget_leftovers, and 166's two migrator helpers). The holder's kind is read from `ob1_agents`, the **capture** group's `SELECT`. Each renewal that lands, by `renew_work_claim` or `claim_work` with the holder's token, counts one in `work_claims.renewals` (152, SMD-4540; NULL for a claim made before 152, uncounted): the table's `UPDATE`, which the group holds. Since 167 (SMD-5193) a claim records where its holder works, `worktree`, `branch` and `session`, written by `fill_work_claim_place` (the holder's key and token; each field given replacing the claim's own, the latest winning) right after a claim or renewal lands: the table's `UPDATE`, which the group holds; a claim made before 167 starts NULL, until its holder's next claim or renewal that passes a place. The per-holder cap (140, SMD-3606): `claim_work` reads `work_claim_cap_settings` on every new claim, and `set_work_claim_cap` writes it, a trigger holding the write to an operator key by its agent id. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `work_claims` (115; no `DELETE` — an ended claim stays as history) | `SELECT, INSERT, UPDATE` |
 | | `work_claim_cap_settings` (140; the operator's cap, one standing row, history after — a DELETE and TRUNCATE refused by trigger, for the owner too) | `SELECT, INSERT, UPDATE` |
 | | `work_claim_waits` (158, SMD-4596; the stamps of whose move a claim is, written through `set_work_claim_waiting` and read through `ob1_work_claim_waiting` — an UPDATE, a DELETE while the claim's row stands, and TRUNCATE refused by trigger, for the owner too; the identity `id` needs no sequence grant) | `SELECT, INSERT` |
-| **closedclaims** — board-sync's role (SMD-3600): `sync-linear.ts` ends every unreleased claim on a ticket the brain records as settled through `release_closed_ticket_claims` (118), the one core function whose EXECUTE is not PUBLIC's. It reads `ob1_ticket_head`, `thoughts` and `ob1_agents`, the **capture** group's `SELECT`s. Soft: without it board-sync says so once per run, and the claims stay until their holders release them | `release_closed_ticket_claims(text, boolean, jsonb)` (118) | `EXECUTE` |
+| **closedclaims** — board-sync's role (SMD-3600): `sync-linear.ts` ends every unreleased claim on a ticket the brain records as settled through `release_closed_ticket_claims` (118), a core function whose EXECUTE is not PUBLIC's. It reads `ob1_ticket_head`, `thoughts` and `ob1_agents`, the **capture** group's `SELECT`s. Soft: without it board-sync says so once per run, and the claims stay until their holders release them | `release_closed_ticket_claims(text, boolean, jsonb)` (118) | `EXECUTE` |
 | | `work_claims` (115) | `SELECT, UPDATE` |
 | **priority** — priority assertions (116, SMD-3663): a role whose clients state priorities through `assert_priority` and `clear_priority`, or read them through `priority_of` and `priority_history` (SECURITY INVOKER; PUBLIC's EXECUTE); board-sync's role, which states Linear's priorities on the tickets, and an ingester's, which states its records' (SMD-3666). The maker's kind is read from `ob1_agents`, and a thought's and a ticket's existence from `thoughts` and `ob1_ticket_head`, the **capture** group's `SELECT`. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `priority_assertions` (116; append-only but for closing a window — any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` |
 | | `priority_current` (116; the projection, replaced and removed) | `SELECT, INSERT, UPDATE, DELETE` |
@@ -3835,7 +3902,7 @@ returns them anyway); `--retry-fallbacks` is honoured on every run, since a
 caveat row is neither failed nor a lease, and a row succeeded with a caveat is
 at the target unless its thought moved, in which case the data rule takes it.
 Which key pools how — a model's own key by the label, a `--job` key every
-thought — is `poolModelFor` in `config.mjs`, one rule for this tool and for
+thought — is `poolModelFor` in `pass-keys.mjs`, one rule for this tool and for
 preflight's "not yet in the pool"; under a `--job` key a model change starts
 the pass over as before 021, since that key cannot judge by label.
 `--status` and a run print the corpus by model, and say what preflight's
@@ -3843,7 +3910,7 @@ the pass over as before 021, since that key cannot judge by label.
 `--dry-run` answer on an older schema.
 
 **What preflight sees.** A pass is *unfinished* while any row under its key is
-pending, leased or failed — `passUnfinished` in `config.mjs`, one rule for this
+pending, leased or failed — `passUnfinished` in `pass-keys.mjs`, one rule for this
 tool and for `server-portable/preflight.ts`, which reads the claim table on
 every start and reports, in the counts `--status` prints, every unfinished
 key that starts with `reembed:` (the configured model's key, or a backfill's;
@@ -3999,7 +4066,7 @@ meanings by status, and `release_thought`'s comment says `p_error` is stored
 whatever the status and what it means on success; `test-schema` [27] asserts
 the live text of both, so a later redefinition that re-issues 015's shorter
 comment fails the suite (SMD-1313 is the generic form). A subject pool's pending
-or claimed row may carry a third, the sweep's hang mark (db/config.mjs's
+or claimed row may carry a third, the sweep's hang mark (db/pass-keys.mjs's
 `HUNG_MARK`, SMD-3306 PR 6b-1), which the column's comment does not name: no
 migration made it. The server still remembers a refusal for the life of its
 process; shaping that latch is SMD-1054.
@@ -5986,7 +6053,8 @@ validity read, preflight's census and the two `--status` lines.
 - **`consolidate.ts --parts [status]`** prints it (below), through the one
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
-  `server-portable/README.md`). The decision follows (PR 3b).
+  `server-portable/README.md`), which the GUI's Settled parts page reads
+  (PR 3d-1; `dashboard/README.md`). The decision follows (PR 3b).
   - **A quote is printed whole.** The row's run holds the markup and the
     link targets inside it, up to the store's 2,000 characters.
   - **`WAITS` and `--status`.** The listing tells a moved text by hashing
@@ -7841,7 +7909,7 @@ else re-tags a thought the policy kept from the model at capture, so the
 worker's own gate fails it naming the rule while the policy refuses it, and
 `--retry-failed` revisits it once the policy changes). Each run
 pools it under `retag:<metadata model>@p<METADATA_PROMPT_VERSION>`
-(`db/config.mjs`'s `retagKey`, recorded in `ob1_config.retag_key` by the first
+(`db/pass-keys.mjs`'s `retagKey`, recorded in `ob1_config.retag_key` by the first
 run that writes): `enqueue_thoughts` for the thoughts not pooled, and
 `requeue_thought_work`'s reset, guarded to a row still `succeeded`, for one
 re-tagged before and back in the backlog; a
@@ -7873,7 +7941,7 @@ writing run's `--job` must name the recipe it writes. `--status` and
 `--dry-run` write nothing. `rebuild_derived` requeues a tags row it marks
 under the recorded key since migration 150 (PR 2). Preflight's `retag pass`
 row counts each `retag:` key's pool by the unfinished-pass rule, and the
-backlog by the worker's own predicate (`db/config.mjs`'s `RETAG_DUE_SQL`, PR
+backlog by the worker's own predicate (`db/pass-keys.mjs`'s `RETAG_DUE_SQL`, PR
 3a), and says where this server tags captures under another key than the
 recorded one (PR 3b). Its engine takes what a caller like the sleep scheduler
 passes (PR 4a-1): an `onPass` that also hands over the abort of each worker's

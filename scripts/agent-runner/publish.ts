@@ -36,7 +36,7 @@ import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
-import { maskTokens } from "./text.ts";
+import { maskTokens, scrubHost, scrubUser, type HostPath } from "./text.ts";
 import { rawText, scrubToken } from "./github.ts";
 
 // ── The PR body ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -77,6 +77,10 @@ export type PrBodyInput = {
   reviewUnread: ReviewUnread;
   /** The suites the runner ran itself after the gate, in containers with no network (run.ts, SMD-4998): each one's ending is the runner's reading, a failure's output tail the branch's code's text. */
   suites: SuitesOutcome;
+  /** This host's own paths, each with its placeholder (live.ts: run.ts `RunDeps.hostPaths`, and the run's directory as `<run>`): the body shows none of them (SMD-5179, SMD-5199). */
+  hostPaths: HostPath[];
+  /** The runner's own user name (live.ts: run.ts `RunDeps.hostUser`), shown as `<user>` in outside free text (SMD-5247); null when none is known, and then no name is replaced. */
+  hostUser: string | null;
 };
 
 /**
@@ -341,14 +345,57 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
+/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247): the paths first, so a path holding the name shows as its placeholder. */
+const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
+
+/**
+ * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside free text the
+ * runner's user name as well (SMD-5247): the worker's commands, its report and words, and the suites' output tails.
+ * The rest get the paths alone, since a name that is an ordinary word (`run`, `clone`, `test`) would garble them:
+ *   - the runner's own words: a suite's note, a check's directory label, the suites step's reason (suites.ts already
+ *     replaced the name in the tools' words it quotes, before its cuts), and the review's findings (run.ts replaced
+ *     the name in the review's words before framing them in its own, review pass 4);
+ *   - the names of the branch's own files and directories: the diff's stat, the CI-check files, where a check ran and
+ *     the directories installed. The pushed branch shows them anyway, so replacing the name there would hide nothing
+ *     and leave the reviewer looking for a file that isn't there (review pass 3).
+ * Before any section is cut, so no cut leaves part of a path or a name the replacing can't match, and before the scan,
+ * which reads what is shown.
+ */
+function withoutHostPaths(input: PrBodyInput): PrBodyInput {
+  const s = (t: string): string => scrubBody(t, input);
+  const p = (t: string): string => scrubHost(t, input.hostPaths);
+  const suites: SuitesOutcome = input.suites.kind === "not-run"
+    ? { kind: "not-run", why: p(input.suites.why) }
+    : { kind: "ran", results: input.suites.results.map((r) => ({ ...r, note: r.note === null ? null : p(r.note), tail: s(r.tail) })) };
+  return {
+    ...input,
+    diffStat: p(input.diffStat),
+    workerReport: s(input.workerReport),
+    resumeReport: input.resumeReport === null ? null : s(input.resumeReport),
+    addressed: input.addressed.map(p),
+    openFindings: input.openFindings.map(p),
+    checks: input.checks.map((c) => ({ ...c, command: s(c.command), dir: p(c.dir) })),
+    suites,
+    gate: { ...input.gate, ciCheckFiles: input.gate.ciCheckFiles.map(p) },
+    installed: input.installed.map(p),
+  };
+}
+
 /**
  * The PR body (docs, "What the runner publishes"). The facts first, then the model text, each section fenced and
  * scanned: the worker report, the resumed worker's words (when it took the way out or made no new commit), the findings
  * the review's second read found addressed, and the open findings. If the whole body would pass GitHub's cap, the model
  * sections are dropped (never truncated mid-fence, which could free the text) and a note put in their place, so the
- * body is always well-formed and under cap.
+ * body is always well-formed and under cap. Before its section is cut, each input has this host's paths replaced
+ * (SMD-5179), and each input of outside text the runner's user name as well (SMD-5247, withoutHostPaths). The paths are
+ * replaced again in the whole body as built (SMD-5199), so a section added later can't carry one through; the name is
+ * not (SMD-5247 review pass 1): it can be an ordinary word (`runner`, `agent`), and the whole body holds the runner's
+ * own words, which it would rewrite. So a section added later that holds outside text must pass it through scrubBody.
+ * A placeholder holds no backtick or line end, so the replacing can't free fenced text.
  */
-export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): string {
+export function buildPrBody(given: PrBodyInput, scanSecrets: ScanSecrets): string {
+  const input = withoutHostPaths(given);
+  const scrub = (t: string): string => scrubHost(t, input.hostPaths);
   const facts = factsBlock(input, scanSecrets);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
   const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
@@ -357,11 +404,12 @@ export function buildPrBody(input: PrBodyInput, scanSecrets: ScanSecrets): strin
   if (addressed.length > 0) sections.push(modelSection("Findings the review's second read found addressed", addressed.join("\n\n"), scanSecrets));
   const open = lines(input.openFindings);
   if (open.length > 0) sections.push(modelSection("Open review findings", open.join("\n\n"), scanSecrets));
-  const full = `${facts}\n\n${sections.join("\n\n")}\n`;
+  // The whole body's replacing is after the build and before the cap's measure: a placeholder can be longer than its path.
+  const full = scrub(`${facts}\n\n${sections.join("\n\n")}\n`);
   if (full.length <= BODY_CAP) return full;
   // Too large: drop the model sections whole (a mid-fence cut could let the text out) and point at the record.
   const note = "### Model output omitted\n\n_The worker's report and words and the review's findings were too large for the PR body; they are kept in the run record._";
-  const trimmed = `${facts}\n\n${note}\n`;
+  const trimmed = scrub(`${facts}\n\n${note}\n`);
   return trimmed.length <= BODY_CAP ? trimmed : `${cap(trimmed, BODY_CAP - 64)}\n`;
 }
 
@@ -381,8 +429,8 @@ export function prLinkComment(ticket: string, pr: { number: number; url: string 
  * someone else's PR from the branch): the ticket goes to a person instead of the publish being left owed.
  */
 export type GitHubClient = {
-  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. */
-  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true }>;
+  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. A final one says `workflow` when GitHub refused it for a workflow file the App may not write (github.ts `WORKFLOW_REFUSAL`, SMD-5306). */
+  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true }>;
   /**
    * Open a draft PR on this repo from the pushed branch, returning its number and URL. Must be idempotent: if a PR already
    * exists for this head, return it as `{ ok: true, number, url }` rather than failing — a publish that fails here is
@@ -463,6 +511,8 @@ export type PublishResult = {
   step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
   /** True only at `step` `push`, when the push stopped before it ran (the client's `unsent`: no token, or the bare repository's config unread), so nothing reached GitHub. A push that ran and failed, or threw, may have landed; one refused for good (`handToPerson`) didn't. */
   unsent: boolean;
+  /** True only at `step` `push`, a final stop: GitHub refused the push for a workflow file the App may not write (SMD-5306). The branch touches no `.github/` path, so `main` changed a workflow since the run's base. Nothing reached GitHub. */
+  workflow: boolean;
   reason: string;
 };
 
@@ -479,6 +529,7 @@ const mk = (over: Partial<PublishResult> & { reason: string; step: PublishResult
   closed: false,
   acted: false,
   unsent: false,
+  workflow: false,
   ...over,
 });
 
@@ -570,7 +621,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   } catch (e) {
     return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "the push threw" });
   }
-  if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
+  if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, workflow: push.workflow === true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
   if (!push.ok) return mk({ step: "push", leaseRenewed: true, unsent: push.unsent === true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
 
   // Step 9 — open the draft PR on this repo from the pushed branch, guarded the same way. `openDraftPr` is idempotent (see its

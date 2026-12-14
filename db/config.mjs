@@ -12,31 +12,8 @@
  */
 
 import { createHmac } from "node:crypto";
+import { CLAIM_EVIDENCE_ROWS_SQL, DECIDE_KEY_TAIL_SQL, poolModelFor, REEMBED_KEY_MODEL_SQL_RE } from "./pass-keys.mjs";
 
-/** Width of the `thoughts.embedding` column. */
-/**
- * Environment access that survives a runtime with no `process` — written for
- * the Cloudflare Workers build (retired in SMD-3152), which bundled this module
- * through server-portable/embed.ts. The values below are defaults only; the
- * server reads live configuration through its own lazy `env()`.
- */
-const RAW_ENV = /** @type {Record<string, string|undefined>} */ (
-  globalThis.process?.env ?? {}
-);
-
-/**
- * An empty variable means unset, not "", and whitespace around a value is not
- * part of it — the server trims its own reads the same way (embed.ts stringOr),
- * so a quoted `"qwen3-embedding:4b "` in deploy/.env is one model name to the
- * migrator that records it and the server that checks the record (SMD-1843).
- *
- * `??` only catches undefined, so `OB1_EMBEDDING_DIM=` — trivially produced by a
- * blank line in a .env file or a compose `${VAR}` that resolves to nothing — gave
- * `Number("") === 0` and a config refused as "must be a positive integer, got 0".
- * server-portable/index.ts (retired in SMD-2287 PR 6b) already treated empty as
- * unset because it tested truthiness, so the two disagreed about the same environment: the server would
- * run at the default width while the migration runner refused to start.
- */
 /**
  * The same rule for a whole environment record: every string value trimmed,
  * everything else as it was. server-portable/root.ts applies it once in
@@ -82,8 +59,21 @@ export function tierProblem(raw) {
 
 /**
  * One variable from an environment record by this module's rule: trimmed, an
- * empty value unset. ENV reads the import-time environment through it, and
- * embeddingContract a caller's record.
+ * empty value unset. ENV reads process.env through it, and embeddingContract a
+ * caller's record.
+ *
+ * An empty variable means unset, not "", and whitespace around a value is not
+ * part of it — the server trims its own reads the same way (embed.ts stringOr),
+ * so a quoted `"qwen3-embedding:4b "` in deploy/.env is one model name to the
+ * migrator that records it and the server that checks the record (SMD-1843).
+ *
+ * `??` only catches undefined, so `OB1_EMBEDDING_DIM=` — trivially produced by a
+ * blank line in a .env file or a compose `${VAR}` that resolves to nothing — gave
+ * `Number("") === 0` and a config refused as "must be a positive integer, got 0".
+ * server-portable/index.ts (retired in SMD-2287 PR 6b) already treated empty as
+ * unset because it tested truthiness, so the two disagreed about the same
+ * environment: the server would run at the default width while the migration
+ * runner refused to start.
  *
  * @param {Record<string, string | undefined>} record
  * @param {string} key
@@ -95,8 +85,14 @@ function envValue(record, key) {
   return t === "" ? undefined : t;
 }
 
+/**
+ * The environment, each variable read through envValue when it is asked for.
+ * The constants below read it once, at import; migrationValues reads
+ * OB1_BACKFILL_LIMIT at each call. The server reads its own live configuration
+ * through its lazy `env()`.
+ */
 const ENV = new Proxy(/** @type {Record<string, string|undefined>} */ ({}), {
-  get: (_t, k) => envValue(RAW_ENV, /** @type {string} */ (k)),
+  get: (_t, k) => envValue(process.env, /** @type {string} */ (k)),
 });
 
 /**
@@ -142,13 +138,15 @@ export const DEFAULT_EMBEDDING_DIM = 1024;
  */
 export const DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1";
 
+/** Width of the `thoughts.embedding` column. */
 export const EMBEDDING_DIM = Number(ENV.OB1_EMBEDDING_DIM ?? DEFAULT_EMBEDDING_DIM);
 
 /** The model that must produce exactly EMBEDDING_DIM numbers. */
 export const EMBEDDING_MODEL = ENV.OB1_EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL;
 
-/** Metadata extraction. No schema dependency, so safe to change at any time. */
 /**
+ * Metadata extraction. No schema dependency, so safe to change at any time.
+ *
  * Paired with DEFAULT_EMBEDDING_MODEL deliberately. Once the embedding default
  * became local, leaving this hosted made the shipped pair incoherent: pointed at
  * Ollama, every capture logged a 404 for `openai/gpt-4o-mini` and stored a thought
@@ -188,8 +186,9 @@ export const LLM_BASE_URL = (ENV.OB1_LLM_BASE_URL ?? DEFAULT_LLM_BASE_URL).repla
 /** Widths pgvector supports for an HNSW index. Beyond this, indexing fails. */
 export const MAX_HNSW_DIM = 2000;
 
-/** Known model widths, so an obvious mismatch is caught without a network call. */
 /**
+ * Known model widths, so an obvious mismatch is caught without a network call.
+ *
  * Native output width per model, used to catch a configuration mistake before it
  * becomes a schema you cannot change.
  *
@@ -425,27 +424,6 @@ export function extractOutputBudget(inputTokens) {
   return Math.ceil(inputTokens * EXTRACT_OUTPUT_RATIO) + EXTRACT_OUTPUT_FLOOR;
 }
 
-/**
- * How many estimated tokens of thought text one extraction call carries, for
- * the metadata model (SMD-1879): OB1_EXTRACT_CHUNK_TOKENS when it is set to a
- * positive number; otherwise, for a model in KNOWN_CHAT_MODEL_WINDOW, what its
- * served context holds beside the rules, the part marker and an answer at the
- * output ratio (extractWindowThatFits) — never above `fallback`, the window
- * measured to extract reliably (chunk.ts's DEFAULT_EXTRACT_WINDOW_TOKENS,
- * passed in because this file cannot import it under Node); a model the table
- * does not know gets `fallback`. So a 32,768-token model derives the fallback
- * (its context would hold 7,688 and the cap holds it to what the model was
- * measured to finish), a 4,096-token one 520, where the fallback's text plus
- * its answer would not fit, and a 2,048-token one holds no window at all
- * (`unfit`: the rules, the reserve and the answer floor leave 34 tokens). One
- * rule for the worker, the evals and preflight, which names the source it
- * reports; `capped` says the context would have allowed more. Not the
- * embedding rule (resolveChunkTokens): the two models differ, and so do the two
- * costs — an embedding has no answer to budget for.
- *
- * Empty, non-numeric and non-positive mean unset, as every numeric variable
- * server-portable/embed.ts reads (deploy/compose.yaml forwards `${VAR:-}`).
- */
 /** The smallest window a served context is derived into; below it the context cannot hold an extraction call at all. */
 export const EXTRACT_MIN_WINDOW_TOKENS = 64;
 
@@ -586,6 +564,27 @@ export function resolveExtractMaxWindows(raw) {
   return { windows: EXTRACT_MAX_WINDOWS, from: "default" };
 }
 
+/**
+ * How many estimated tokens of thought text one extraction call carries, for
+ * the metadata model (SMD-1879): OB1_EXTRACT_CHUNK_TOKENS when it is set to a
+ * positive number; otherwise, for a model in KNOWN_CHAT_MODEL_WINDOW, what its
+ * served context holds beside the rules, the part marker and an answer at the
+ * output ratio (extractWindowThatFits) — never above `fallback`, the window
+ * measured to extract reliably (chunk.ts's DEFAULT_EXTRACT_WINDOW_TOKENS,
+ * passed in because this file cannot import it under Node); a model the table
+ * does not know gets `fallback`. So a 32,768-token model derives the fallback
+ * (its context would hold 7,688 and the cap holds it to what the model was
+ * measured to finish), a 4,096-token one 520, where the fallback's text plus
+ * its answer would not fit, and a 2,048-token one holds no window at all
+ * (`unfit`: the rules, the reserve and the answer floor leave 34 tokens). One
+ * rule for the worker, the evals and preflight, which names the source it
+ * reports; `capped` says the context would have allowed more. Not the
+ * embedding rule (resolveChunkTokens): the two models differ, and so do the two
+ * costs — an embedding has no answer to budget for.
+ *
+ * Empty, non-numeric and non-positive mean unset, as every numeric variable
+ * server-portable/embed.ts reads (deploy/compose.yaml forwards `${VAR:-}`).
+ */
 export function resolveExtractWindow(raw, model, fallback) {
   // Floored BEFORE the positivity test (fifth review pass): 0.5 passed `n > 0`
   // and floored to a 0-token window, one call per word.
@@ -846,11 +845,11 @@ export function composeChunkForEmbedding(context, chunk) {
  * HNSW ceiling. `qwen3-embedding:4b` is 2560 natively and unindexable, but scored
  * the best result measured on real data at 1024 — better than any model that fits
  * natively. That is what this flag is for.
- */
-/**
+ *
  * Resolve the truncation decision. A FUNCTION rather than only the constant
  * below, because the server (server-portable/root.ts) reads its environment
- * lazily — it cannot use a value computed at module load. Both it and preflight.ts call this, so the rule exists once.
+ * lazily — it cannot use a value computed at module load. Both it and
+ * preflight.ts call this, so the rule exists once.
  *
  * Getting that wrong is not theoretical: the auto-enable below was added here
  * while index.ts and preflight.ts kept their own copy of the old regex, and the
@@ -1132,387 +1131,6 @@ export function embeddingConfigWarnings(dim = EMBEDDING_DIM, model = EMBEDDING_M
 }
 
 /**
- * A bulk pass's counts, in one phrase — the one db/reembed.ts prints under
- * --status and at the end of a run, and the one server-portable/preflight.ts
- * embeds when it reports a re-embed pass unfinished. Defined once so the two
- * cannot describe the same claim rows in two vocabularies (SMD-1024).
- *
- * A row the operator accepted (SMD-1067) is a succeeded row with a caveat,
- * and is counted inside that parenthesis so the two numbers cannot disagree —
- * counted while the acceptance STANDS (nothing has written the thought since),
- * the same bound the data rule and preflight's `vector models` apply, so one
- * report cannot call a row accepted on its counts line and not two lines
- * later (first review pass).
- *
- * @param {{thoughts:number, succeeded:number, fellBack:number, accepted:number, failed:number, claimed:number, pending:number, unpooled:number}} c
- * @returns {string}
- */
-export function formatPassCounts(c) {
-  return (
-    `${c.thoughts} thoughts — ${c.succeeded} succeeded${c.fellBack ? ` (${c.fellBack} with a caveat${c.accepted ? `, ${c.accepted} accepted by the operator` : ""})` : ""}, ${c.failed} failed, ` +
-    `${c.claimed} in flight, ${c.pending} pending, ${c.unpooled} not yet in the pool`
-  );
-}
-
-/**
- * The rule preflight and reembed.ts share for "this pass has not finished": a
- * row under the key is still pending, still leased, or failed. Succeeded rows
- * that carry a caveat are finished (SMD-1021); thoughts with no row under the
- * key are not a signal by themselves — after a completed model switch every
- * new capture is one — and are reported as detail while a pass is unfinished.
- *
- * @param {{pending:number, claimed:number, failed:number}} c
- * @returns {boolean}
- */
-export function passUnfinished(c) {
-  return c.pending + c.claimed + c.failed > 0;
-}
-
-/**
- * The shape of a re-embed job key, built and read here and nowhere else:
- * `reembed:<model>@<dim>`, optionally `:<suffix>` for a backfill under the
- * same model. The prefix is how preflight attributes a claim-table key to
- * reembed.ts; the model part may itself contain ":" (qwen3-embedding:4b), so
- * the width is read from the LAST "@", and a suffix may not contain "@" — a
- * key that does is of another shape and names no model. reembed.ts refuses a
- * --job whose named model or width is not the configured one (the run would
- * write one model's vectors under another's key); preflight tells a pass to a
- * model that is no longer the recorded one from a backfill (SMD-1024).
- */
-export const REEMBED_KEY_PREFIX = "reembed:";
-
-/**
- * @param {string} model
- * @param {number} dim
- * @returns {string}
- */
-export function reembedKey(model, dim) {
-  return `${REEMBED_KEY_PREFIX}${model}@${dim}`;
-}
-
-/**
- * The same grammar for SQL that reads claim rows, as Postgres regexes: the
- * model up to the LAST "@" of `reembed:<model>@<dim>[:suffix]`, and the width
- * after it. Byte for byte 021's — `[0-9]+`, a leading zero included — because
- * 021's hashed backfill decides which rows ARE evidence, and a reader with a
- * narrower grammar would let 021 label from a row it never saw (the fourth
- * review pass tightened this to a canonical width and the fifth found exactly
- * that hole). "The model's own key" is the canonical spelling, as poolModelFor
- * has it — a width without a leading zero and no suffix — as a regex, never a
- * cast of the width (a hand-written width past bigint raised out of 030 and
- * the migrator; the sixth review pass), so `reembed:m@08` names a model on
- * both sides and is nobody's own key on both. 030 takes the first as a
- * template value ({{REEMBED_KEY_MODEL_RE}}) and the rows below as another;
- * migrate.ts shadows the claim table for 021's backfill with a view that
- * carries no row ACCEPTED_CLAIM_SQL names (SMD-1193, SMD-1421).
- *
- * These, and ACCEPTED_CAVEAT_PREFIX, are substituted into migration 030 —
- * whose file the migrator hashes as a TEMPLATE. Changing any of them changes
- * what 030 does on every brain where it is still pending, and what every
- * --reapply does, with no drift signal: that is a data migration, and gets a
- * new file. db/test-schema.ts pins the literals.
- */
-export const REEMBED_KEY_MODEL_SQL_RE = "^reembed:(.+)@[0-9]+(?::[^@]*)?$";
-export const REEMBED_OWN_KEY_SQL_RE = "^reembed:.+@(0|[1-9][0-9]*)$";
-
-/**
- * @param {string} key
- * @returns {{model: string, dim: number} | null}
- */
-export function parseReembedKey(key) {
-  if (!key.startsWith(REEMBED_KEY_PREFIX)) return null;
-  // `\d+`, as 021's `[0-9]+` reads it: a key names a model whatever its
-  // width's spelling, so `--job reembed:other@01024` is still refused as a
-  // pass to another model and `--retire` still knows the current one. Whether
-  // the key is the model's OWN is poolModelFor's canonical comparison.
-  const m = /^(.+)@(\d+)(?::[^@]*)?$/.exec(key.slice(REEMBED_KEY_PREFIX.length));
-  return m ? { model: m[1], dim: Number(m[2]) } : null;
-}
-
-/**
- * How a pass under `key` builds its pool (migration 021): a model's OWN key —
- * exactly `reembed:<model>@<dim>`, nothing after — pools the thoughts not at
- * that model (no vector, or another or no label), and this returns the model;
- * any other key (a suffix, or no model named) is a backfill whose reason is
- * not the model, pools every thought, and this returns null. Read by
- * reembed.ts for its pool and by preflight for "not yet in the pool", so the
- * two cannot count one key two ways (second review pass of SMD-1068).
- *
- * @param {string} key
- * @returns {string | null}
- */
-export function poolModelFor(key) {
-  const named = parseReembedKey(key);
-  return named !== null && key === reembedKey(named.model, named.dim) ? named.model : null;
-}
-
-/**
- * The shape of a consolidation pass key (migration 029, SMD-1294):
- * `consolidate:<model>@p<prompt version>`, built by
- * server-portable/consolidate.ts's consolidateKey() and read back by its
- * parseConsolidateKey(). The prefix lives here so preflight can attribute a
- * claim-table key to db/consolidate.ts the way REEMBED_KEY_PREFIX attributes
- * one to reembed.ts, without importing the prompt module.
- */
-export const CONSOLIDATE_KEY_PREFIX = "consolidate:";
-
-/**
- * …and the ending of decide mode's (SMD-3115): `consolidate:<decider>+<writer>@p<prompt version>d<decide version>`,
- * built by server-portable/consolidate-decide.ts's decideKey(). As a regular expression that SQL's reads too: the
- * one spelling for a read that knows no key, for isDecideKey (server-portable/consolidate.ts) and for
- * restartCommand above, which names the knobs a follower of such a job needs.
- */
-export const DECIDE_KEY_TAIL_SQL = "@p[0-9]+d[0-9]+$";
-
-/**
- * The shape of a re-tag pool key (SMD-2298): `retag:<metadata model>@p<prompt
- * version>`, the tags' extractor's model and server-portable/metadata.ts's
- * METADATA_PROMPT_VERSION, so a change of either is a new pool, as
- * `extract:` and `consolidate:` are. Built and read here: the version is the
- * caller's argument, not a copy of the constant, so this plain-JS module
- * imports no prompt module and cannot drift from it. The model may itself
- * contain ":" or "@" (qwen3:8b), so the version is read after the LAST "@p".
- * db/retag.ts records its key in ob1_config.retag_key.
- */
-export const RETAG_KEY_PREFIX = "retag:";
-
-/**
- * @param {string} model
- * @param {number} promptVersion
- * @returns {string}
- */
-export function retagKey(model, promptVersion) {
-  return `${RETAG_KEY_PREFIX}${model}@p${promptVersion}`;
-}
-
-/**
- * @param {string} key
- * @returns {{model: string, promptVersion: number} | null}
- */
-export function parseRetagKey(key) {
-  if (!key.startsWith(RETAG_KEY_PREFIX)) return null;
-  const m = /^(.+)@p(0|[1-9][0-9]*)$/.exec(key.slice(RETAG_KEY_PREFIX.length));
-  return m ? { model: m[1], promptVersion: Number(m[2]) } : null;
-}
-
-/**
- * The ways out of the sleep scheduler's re-tag hold (`key`): ob1_config.retag_key
- * records `named`, where this configuration tags under `model` at the tree's
- * prompt `version` (SMD-2298 PR 4b-3, review passes 1 and 5). Defined once, so
- * the scheduler's log line and preflight's sleep row say one thing (PR 4b-4).
- * A key a newer tree recorded is that tree's to run: a switch here would take
- * the corpus back. Otherwise the switch, under this configuration's model named
- * so a shell's other OB1_METADATA_MODEL records no third key, from a checkout
- * at the stack's release; and the recorded key kept only where this tree could
- * run it — another model at this version — its model set back for api and the
- * coordinator both, as the api tags each capture under it too. `quote` makes a
- * model one shell word; `show` makes the recorded key and the model printable.
- *
- * @param {string} named
- * @param {string} model
- * @param {number} version
- * @param {(s: string) => string} quote
- * @param {(s: string) => string} [show]
- * @returns {string}
- */
-export function retagHoldWays(named, model, version, quote, show = (s) => s) {
-  const shown = show(named);
-  const rec = parseRetagKey(named);
-  if (rec !== null && rec.promptVersion > version) {
-    return `${shown} was recorded by a tree whose tag prompt is version ${rec.promptVersion}, newer than this tree's: run this stack from that tree's release, whose scheduler re-tags under it — a --switch-key here would take the corpus back to version ${version}.`;
-  }
-  const keep = rec !== null && rec.promptVersion === version
-    ? `; to keep ${shown}, set OB1_METADATA_MODEL back to ${quote(rec.model)} in deploy/.env and recreate api and the coordinator (up -d api coordinator) — the api tags each capture under it too, or every capture lands behind the recorded key`
-    : rec !== null ? ` — ${shown}'s tag prompt, version ${rec.promptVersion}, is older than this tree's, which no setting here runs under` : ` — ${shown} is no key db/retag.ts makes (retag:<model>@p<version>), which no run is under`;
-  return `To re-tag the corpus under ${retagKey(model, version)}, run cd db && OB1_METADATA_MODEL=${quote(model)} bun retag.ts --url $DATABASE_URL --switch-key --limit 1 from a checkout at this stack's release, the scheduler's runs taking the rest — its --dry-run first counts what is behind it, one call to ${show(model)} a thought${keep}.`;
-}
-
-/**
- * The re-tag backlog (SMD-2298), defined once: db/retag.ts pools by it and
- * preflight's `retag pass` row counts by it, so the two cannot disagree on
- * what is behind its tags (PR 3a: the predicate had lived in the worker
- * alone). Plain SQL over a thought `t` and its tags row `d`, unqualified as
- * the pass rows' reads are.
- *
- * RETAG_TAGS_ROW_SQL joins the row: artifact_kind and produced_by `metadata`,
- * one row by 061's unique key. RETAG_DUE_SQL is the backlog: the row marked
- * (063's stale_since), or at a fingerprint other than the thought's text, or
- * made under a recipe other than the recorded key's; tagged (`type` or
- * `topics`) with no row and no failure marker, preflight's lineage row's
- * "tags with no tag lineage"; or a capture that fell back
- * (metadata_extraction_failed set, the egress refusal's marker included).
- *
- * The recipe (PR 3b, decided 2026-11-22: every run, as re-embed's model is):
- * ob1_config.retag_key names the tags' target, model and prompt version, and
- * a row whose recipe makes another key — an older model's, an earlier prompt
- * version's, one a caller recorded with no model — is behind it. A writing run
- * records its key before it pools, so the target is the run's own; a brain
- * with no key recorded has no target, and no row is behind by its recipe.
- */
-export const RETAG_TAGS_ROW_SQL =
-  "LEFT JOIN derivations d ON d.artifact_kind = 'metadata' AND d.artifact_id = t.id AND d.produced_by = 'metadata'";
-/** The recorded key, NULL where unset or blank (db/retag.ts's and 150's reading). */
-export const RETAG_RECORDED_KEY_SQL = "(SELECT NULLIF(value, '') FROM ob1_config WHERE key = 'retag_key')";
-/** The key tags row `d`'s recipe makes, retagKey's shape; NULL where the recipe names no model or prompt version. */
-export const RETAG_RECIPE_KEY_SQL = `('${RETAG_KEY_PREFIX}' || (d.recipe->>'model') || '@p' || (d.recipe->>'prompt_version'))`;
-/** The row stands under a recipe other than `target`'s, an SQL text expression (NULL: no target, and no row is). */
-const retagOtherRecipeSql = (target) => `(d.id IS NOT NULL AND ${target} IS NOT NULL AND ${RETAG_RECIPE_KEY_SQL} IS DISTINCT FROM ${target})`;
-const retagDueSql = (target) =>
-  "(d.stale_since IS NOT NULL" +
-  " OR (d.id IS NOT NULL AND d.input_fingerprints[1] IS DISTINCT FROM COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)))" +
-  ` OR ${retagOtherRecipeSql(target)}` +
-  " OR (d.id IS NULL AND COALESCE(t.metadata ? 'type' OR t.metadata ? 'topics', false) AND t.metadata->>'metadata_extraction_failed' IS NULL)" +
-  " OR t.metadata->>'metadata_extraction_failed' IS NOT NULL)";
-export const RETAG_DUE_SQL = retagDueSql(RETAG_RECORDED_KEY_SQL);
-
-const retagBacklogSql = (target) =>
-  "WITH b AS (" +
-  " SELECT t.id, CASE WHEN d.stale_since IS NOT NULL THEN 'marked'" +
-  " WHEN d.id IS NOT NULL AND d.input_fingerprints[1] IS DISTINCT FROM COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) THEN 'stale'" +
-  ` WHEN ${retagOtherRecipeSql(target)} THEN 'recipe'` +
-  " WHEN t.metadata->>'metadata_extraction_failed' IS NOT NULL THEN 'fallback' ELSE 'missing' END AS why" +
-  ` FROM thoughts t ${RETAG_TAGS_ROW_SQL} WHERE ${retagDueSql(target)})` +
-  " SELECT count(*) FILTER (WHERE why = 'missing')::int AS missing, count(*) FILTER (WHERE why = 'marked')::int AS marked," +
-  " count(*) FILTER (WHERE why = 'stale')::int AS stale, count(*) FILTER (WHERE why = 'recipe')::int AS recipe," +
-  " count(*) FILTER (WHERE why = 'fallback')::int AS fallback," +
-  " count(*) FILTER (WHERE c.thought_id IS NULL)::int AS unpooled, count(*) FILTER (WHERE c.status = 'succeeded')::int AS due" +
-  " FROM b LEFT JOIN thought_work_claims c ON c.thought_id = b.id AND c.work_type = $1";
-
-/**
- * The backlog counted for the pool keyed $1: by kind, the first that applies,
- * the row's side first (marked, stale, recipe, fallback, missing), and
- * against the key's claim rows — `unpooled` with none under it, `due`
- * re-tagged once (succeeded) and in the backlog again, which a run puts back.
- * The target is the recorded key. One row; run with
- * `unsafe(RETAG_BACKLOG_SQL, [key])`.
- */
-export const RETAG_BACKLOG_SQL = retagBacklogSql(RETAG_RECORDED_KEY_SQL);
-/**
- * The same, with key $1 the target as well: the backlog a run that records $1
- * finds — a first run, or a --switch-key — counted before it records, as it
- * will count (PR 3b review pass 2: an upper bound and the recorded key's
- * counts had stood in for it). `unsafe(RETAG_BACKLOG_AS_KEY_SQL, [key])`.
- */
-export const RETAG_BACKLOG_AS_KEY_SQL = retagBacklogSql("$1::text");
-
-/**
- * The corpus by the model its vectors carry (migration 021): one row per
- * label, NULL for unknown, vectorless rows left out — what preflight's
- * `vector models` check and reembed.ts's corpus line both read. Plain SQL with
- * no parameters, so either client runs it with `unsafe`.
- */
-export const CORPUS_BY_MODEL_SQL =
-  "SELECT embedding_model AS model, count(*)::int AS c FROM thoughts WHERE embedding IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1";
-
-/**
- * Those rows read against one model: how many are at it, how many carry no
- * label, and the other models with their counts. One reduction for both
- * tools, so they cannot describe one corpus two ways (SMD-1068's review
- * passes found the query and this arithmetic written twice).
- *
- * The third argument is ACCEPTED_BY_MODEL_SQL's rows, when the caller has
- * them: `unaccepted` is what a warning counts, the rest is detail (SMD-1067).
- *
- * @param {{model: string | null, c: number}[]} rows
- * @param {string} atModel
- * @param {{model: string | null, accepted: number}[]} [acceptedRows]
- * @returns {{at: number, unlabelled: number, others: {model: string, c: number, accepted: number}[], otherCount: number, acceptedCount: number, unaccepted: number}}
- */
-export function summariseCorpusByModel(rows, atModel, acceptedRows = []) {
-  const at = Number(rows.find((r) => r.model === atModel)?.c ?? 0);
-  const unlabelled = Number(rows.find((r) => r.model === null)?.c ?? 0);
-  const acceptedFor = (model) => Number(acceptedRows.find((r) => r.model === model)?.accepted ?? 0);
-  const others = rows
-    .filter((r) => r.model !== null && r.model !== atModel)
-    .map((r) => ({ model: /** @type {string} */ (r.model), c: Number(r.c), accepted: acceptedFor(r.model) }));
-  const otherCount = others.reduce((a, r) => a + r.c, 0);
-  const acceptedCount = others.reduce((a, r) => a + r.accepted, 0);
-  return { at, unlabelled, others, otherCount, acceptedCount, unaccepted: otherCount - acceptedCount };
-}
-
-/**
- * The caveat an accepted failure carries (SMD-1067). A row the provider
- * refuses permanently — a content filter that rejects one thought on every
- * attempt — has no partial result to store and no retry that will change it;
- * `reembed.ts --accept-failed` marks it succeeded with this prefix and the
- * failure after it, under SMD-1021's rule that a succeeded row's last_error is
- * what the worker could not do — here, what the operator has accepted it will
- * not do. Both readers recognise an accepted row by this prefix: reembed.ts's
- * data rule leaves it in place, and preflight's `vector models` counts its
- * vector as detail rather than as a warning — each only while nothing has
- * written the thought since (`updated_at <= claimed_at` — the moment the
- * attempt read the content; finished_at for a row never claimed — the shape
- * of 021's own evidence rule): an edit is a new question. `--retry-fallbacks` returns it like any
- * caveat, which spends the acceptance.
- */
-export const ACCEPTED_CAVEAT_PREFIX = "kept the vector it had; accepted by the operator: ";
-
-/**
- * The subject pool's keys begin so (server-portable/subject.ts's subjectPoolKey,
- * migration 113's ob1_config.subject_pool_key), beside extraction's `extract:`
- * and re-embed's `reembed:` (SMD-3306).
- */
-export const SUBJECT_POOL_PREFIX = "subjects:";
-
-/**
- * The hang's mark a following subject sweep writes in a hung thought's pending
- * claim, its last_error, the hang's words after it (db/subject-sweep.ts's rule;
- * SMD-3306 PR 6b-1): a third meaning of that column, beside a failure's and a
- * succeeded row's caveat, on a subject pool's pending or claimed row alone.
- * Here, not in the sweep, so the store's retry clears it too.
- */
-export const HUNG_MARK = "hung the provider once: ";
-
-/**
- * The accepted vectors by label, for the same reduction: per embedding_model,
- * how many rows with a vector have an accepted row — standing: nothing has
- * written the thought since the attempt READ it, claimed_at (015 keeps it on
- * the row after release; finished_at stands in for a row never claimed, and a
- * hand-written row with neither is never standing — -infinity, so no reader
- * evaluates NULL and leaves it stuck between them) —
- * under $1, the OWN key of the model the corpus is
- * judged against (`reembedKey(model, dim)`, exactly). The own key only: a
- * backfill key's failure is about the backfill, and its acceptance tells the
- * backfill; whether the VECTOR is at the model is the own pass's question, and
- * that pass pools the thought by its label whatever another key accepted — so
- * an acceptance under `reembed:B@d:ctx` counted here would have silenced this
- * check while the own key's pass re-failed the same thought on every run
- * (first review pass). And judged against C, an acceptance under B's key says
- * nothing: C's own pass asks the thought again. Parameters: $1 the key, $2
- * ACCEPTED_CAVEAT_PREFIX. Needs thought_work_claims (015) — run it only where
- * that exists, and only when a vector at another model was found.
- */
-export const ACCEPTED_BY_MODEL_SQL =
-  "SELECT t.embedding_model AS model, count(*)::int AS accepted FROM thoughts t " +
-  "WHERE t.embedding IS NOT NULL AND EXISTS (" +
-  "SELECT 1 FROM thought_work_claims k WHERE k.thought_id = t.id AND k.work_type = $1 " +
-  "AND k.status = 'succeeded' AND k.last_error IS NOT NULL AND starts_with(k.last_error, $2) " +
-  "AND COALESCE(t.updated_at, t.created_at) <= COALESCE(k.claimed_at, k.finished_at, '-infinity'::timestamptz)) GROUP BY 1";
-
-/**
- * The claim rows an evidence backfill reads (SMD-1193): every succeeded row
- * under a key naming a model, with the model, whether the key is the model's
- * OWN (no suffix), whether the row is the operator's acceptance, its three
- * timestamps. No window column: a window function inside the shared subquery
- * made it a barrier the planner could not push `accepted AND own_key` through,
- * so 030's first statement evaluated the regexes over every succeeded row (55×
- * slower at 100k rows, measured in the sixth review pass); a reader that wants
- * "latest" wraps this text. Spelled once: migration 030 takes it as the
- * template value {{CLAIM_EVIDENCE_ROWS}}; migrate.ts reads ACCEPTED_CLAIM_SQL
- * above, the one predicate these rows carry, for the view of the claim table
- * it shadows 021's backfill with, so what 030 excludes and what 021 never
- * sees are decided by one text. The caveat prefix is inlined as a literal, so
- * it may hold no quote — asserted below.
- */
-/**
- * What returning a claim row to its pool sets — reembed.ts's requeue() for
- * --retry-fallbacks and --retry-failed. One spelling (the seventh review pass
- * of SMD-1193 counted four; the statement migrate.ts printed as a way back
- * went with SMD-1421, and nothing prints it now). claimed_at stays: 030's
- * bound is the enqueue, and readers of an acceptance read the claim — neither
- * is this row's to move.
- */
-/**
  * The migrator's re-run, as every remedy that names it prints it — reembed.ts's
  * 021 refusal, preflight's ledger-aware remedies. One spelling (the fourth
  * review pass of SMD-1193 counted seven). Migration 030's own HINT spells it
@@ -1679,26 +1297,6 @@ export async function pluginForeignOwned(sql, schema, role) {
     WHERE o.owner <> (SELECT oid FROM pg_roles WHERE rolname = ${role})
     ORDER BY ord, ident`);
 }
-
-export const REQUEUE_SET_SQL = "status = 'pending', last_error = NULL, finished_at = NULL, attempt_count = 0, ttl_expires_at = NULL";
-
-/**
- * Whether claim row `c` is the operator's acceptance of a failure — the caveat
- * prefix on last_error (starts_with(NULL, …) is NULL, and NOT NULL is not
- * true, so the IS NOT NULL is load-bearing). Spelled once for the evidence
- * rows below and for the view of the claim table migrate.ts shadows 021's
- * backfill with (SMD-1421). Inlined into 030 through the rows: changing it is
- * a data migration.
- */
-export const ACCEPTED_CLAIM_SQL = `(c.last_error IS NOT NULL AND starts_with(c.last_error, '${ACCEPTED_CAVEAT_PREFIX}'))`;
-
-export const CLAIM_EVIDENCE_ROWS_SQL =
-  "SELECT c.thought_id, c.work_type, c.enqueued_at, c.claimed_at, c.finished_at, " +
-  `substring(c.work_type FROM '${REEMBED_KEY_MODEL_SQL_RE}') AS model, ` +
-  `c.work_type ~ '${REEMBED_OWN_KEY_SQL_RE}' AS own_key, ` +
-  `${ACCEPTED_CLAIM_SQL} AS accepted ` +
-  `FROM thought_work_claims c WHERE c.status = 'succeeded' AND c.finished_at IS NOT NULL AND c.work_type ~ '${REEMBED_KEY_MODEL_SQL_RE}'`;
-if (ACCEPTED_CAVEAT_PREFIX.includes("'")) throw new Error("ACCEPTED_CAVEAT_PREFIX is inlined into SQL as a literal and may not contain a quote");
 
 /**
  * Version floor for "major.minor[.patch]" strings such as pg_extension's
@@ -2878,7 +2476,7 @@ export const ROLE_GRANTS = Object.freeze({
   // drafts and their revisions are these three tables, written only through
   // upsert_page, write_page_section, accept_page_section and
   // release_page_section, reject_page_section, lock_page_section, delete_page_section
-  // (SECURITY INVOKER, PUBLIC's EXECUTE as every core function but 118's release and 144's two). No DELETE
+  // (SECURITY INVOKER, PUBLIC's EXECUTE as every core function but 118's release, 144's two and 166's two). No DELETE
   // on pages (a page goes with its thought's delete, the capture group's) or
   // on the revisions (they go with their section's cascade, which runs as the
   // tables' owner); DELETE on page_sections, since delete_page_section deletes
@@ -2913,7 +2511,7 @@ export const ROLE_GRANTS = Object.freeze({
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
-  // release_closed_ticket_claims — the one core function whose EXECUTE is not
+  // release_closed_ticket_claims — a core function whose EXECUTE is not
   // PUBLIC's. It reads ob1_ticket_head, thoughts and ob1_agents, the capture
   // group's SELECTs. Soft: board-sync without it says so once per run and the
   // claims stay until their holders release them.
@@ -3352,483 +2950,4 @@ export function grantVerifySql(role, merged) {
          ELSE                 has_table_privilege(${lit(role)}, 'public.' || name, privilege)
        END AS held
   FROM (VALUES ${values}) AS v(ord, kind, name, privilege) ORDER BY ord`;
-}
-
-/**
- * SQL with its comments blanked and everything else kept in place — `--` to end
- * of line and slash-star block comments (nested, as Postgres nests them), outside string
- * literals ('…', '' doubled), quoted identifiers ("…") and dollar-quoted bodies,
- * whose inside is scanned the same way (a plpgsql body's `--` is a comment; its
- * literals are literals). Newlines are kept, so a line number in the result is
- * a line number in the source (SMD-1796; the literal-aware strip SMD-1316 asked
- * for — a `--` inside a string no longer hides the rest of its line). Shared by
- * test-schema [10] and check-consistency's Supabase-isms check through
- * supabaseIsmsIn(); ownedFunctionsIn reads sqlMasked instead, which blanks
- * literals and bodies whole too, because a CREATE inside a body is not a
- * definition.
- */
-export function stripSqlComments(text) {
-  let out = "";
-  let i = 0;
-  const n = text.length;
-  const blank = (s) => s.replace(/[^\n]/g, " ");
-  while (i < n) {
-    const c = text[i];
-    const d = text[i + 1];
-    if (c === "-" && d === "-") {
-      let j = text.indexOf("\n", i);
-      if (j === -1) j = n;
-      out += blank(text.slice(i, j));
-      i = j;
-      continue;
-    }
-    if (c === "/" && d === "*") {
-      let depth = 1;
-      let j = i + 2;
-      while (j < n && depth > 0) {
-        if (text[j] === "/" && text[j + 1] === "*") { depth++; j += 2; }
-        else if (text[j] === "*" && text[j + 1] === "/") { depth--; j += 2; }
-        else j++;
-      }
-      out += blank(text.slice(i, j));
-      i = j;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      // An E'…' string (016 has one) escapes with a backslash too: `E'\\''`
-      // is one quote, and read as two plain quotes it would flip the parity of
-      // every literal after it (first review pass).
-      const escaped = c === "'" && /[Ee]$/.test(out) && !/\w[Ee]$/.test(out);
-      let j = i + 1;
-      while (j < n) {
-        if (escaped && text[j] === "\\") { j += 2; continue; }
-        if (text[j] === c) { if (text[j + 1] === c) { j += 2; continue; } break; }
-        j++;
-      }
-      out += text.slice(i, j + 1);
-      i = j + 1;
-      continue;
-    }
-    if (c === "$") {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i, i + 64));
-      if (m) {
-        const tag = m[0];
-        const end = text.indexOf(tag, i + tag.length);
-        if (end !== -1) {
-          out += tag + stripSqlComments(text.slice(i + tag.length, end)) + tag;
-          i = end + tag.length;
-          continue;
-        }
-      }
-    }
-    out += c;
-    i++;
-  }
-  return out;
-}
-
-/**
- * Comment-stripped SQL with the inside of every string literal and
- * dollar-quoted body blanked, newlines kept: what is left is the file's own
- * statements, so a `;` in it ends one and a word in it is not a literal's or a
- * function body's. Quoted identifiers are kept. With `bodies` false a
- * dollar-quoted body is kept and read the same way (its literals blanked): the
- * file's code, a DO block's and a function's included, without its prose.
- */
-function maskSqlBodies(code, bodies = true) {
-  const blank = (s) => s.replace(/[^\n]/g, " ");
-  let out = "";
-  let i = 0;
-  const n = code.length;
-  while (i < n) {
-    const c = code[i];
-    if (c === "'" || c === '"') {
-      const escaped = c === "'" && /[Ee]$/.test(out) && !/\w[Ee]$/.test(out);
-      let j = i + 1;
-      while (j < n) {
-        if (escaped && code[j] === "\\") { j += 2; continue; }
-        if (code[j] === c) { if (code[j + 1] === c) { j += 2; continue; } break; }
-        j++;
-      }
-      const end = Math.min(j, n - 1);
-      out += c === '"' ? code.slice(i, end + 1) : c + blank(code.slice(i + 1, end)) + code.slice(end, end + 1);
-      i = end + 1;
-      continue;
-    }
-    if (c === "$") {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(code.slice(i, i + 64));
-      const end = m ? code.indexOf(m[0], i + m[0].length) : -1;
-      if (m && end !== -1) {
-        const inside = code.slice(i + m[0].length, end);
-        out += m[0] + (bodies ? blank(inside) : maskSqlBodies(inside, false)) + m[0];
-        i = end + m[0].length;
-        continue;
-      }
-    }
-    out += c;
-    i++;
-  }
-  return out;
-}
-
-const CHECK_TABLE = String.raw`ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(\S+)`;
-const CHECK_ADD = new RegExp(String.raw`^${CHECK_TABLE}\s+ADD\s+CONSTRAINT\s+"?(\w+)"?\s+CHECK\s*(\(.*\))\s*(?:NOT\s+VALID)?$`, "is");
-const CHECK_VALIDATE = new RegExp(String.raw`^${CHECK_TABLE}\s+VALIDATE\s+CONSTRAINT\s+"?(\w+)"?$`, "i");
-const UNIQUE_INDEX_CREATE = /^CREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)"?\s+ON\s+(?:ONLY\s+)?"?([\w.]+)"?/i;
-const CONSTRAINT_COMMENT = /^COMMENT\s+ON\s+CONSTRAINT\s+"?(\w+)"?\s+ON\s+(\S+)\s+IS\b/i;
-const INDEX_COMMENT = /^COMMENT\s+ON\s+INDEX\s+(?:"?public"?\.)?"?(\w+)"?\s+IS\b/i;
-const INDEX_DROP = /^DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?"?(\w+)"?(?:\s+(?:CASCADE|RESTRICT))?$/i;
-
-/** True when the text is one parenthesised group: its first `(` closes at its last character. */
-function oneGroup(text) {
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "(") depth++;
-    else if (text[i] === ")" && --depth === 0) return i === text.length - 1;
-  }
-  return false;
-}
-
-/**
- * The rules a migration makes that a later migration loosens, and each such
- * file's text with those statements blanked (SMD-3149).
- *
- * `migrate.ts --reapply` runs every file again, in order. A file that makes a
- * rule a later file loosened would make its own narrower one again and refuse
- * the rows the later one admits, and released migrations are frozen. Two
- * shapes of it:
- *
- *   - a CHECK over a list a later file widened (064's lineage kinds, which
- *     084, 111 and 151 each widen; 059's search arms, which 106 widens);
- *   - a unique index a later file drops (111's one standing subject a
- *     thought, which 130 replaces with one a thought and key).
- *
- * So the re-run leaves such a rule to the file that decides it last: the
- * earlier file's statement is blanked in the text the re-run runs, newlines
- * kept so an error's line is still the file's.
- *
- * Read narrowly, so nothing else is struck: a statement of the file's own (not
- * one inside a DO block or a function body, which guards itself), that is
- * `ALTER TABLE <t> ADD CONSTRAINT <c> CHECK (…) [NOT VALID]` and nothing more,
- * `ALTER TABLE <t> VALIDATE CONSTRAINT <c>`, or `CREATE UNIQUE INDEX <i> ON
- * <t> …`. A later file defines the constraint when its code — a block's or a
- * function's included, comments and string literals not — has an `ALTER TABLE
- * <t> … ADD CONSTRAINT <c>` on the same table; so a file that only names the
- * constraint in a message, or adds one of that name to another table, defines
- * nothing here. It drops the index when a statement of its own is `DROP INDEX
- * <i>` (one inside a block is guarded, as 120's drop of 084's index is, and
- * 084's CREATE … IF NOT EXISTS then finds the later shape standing). A file's
- * drop of the old constraint still runs; the last definer adds it back in the
- * same transaction. Whether it did is not this reader's to know — a later
- * file may add the constraint under a guard — so the migrator looks before it
- * commits (migrate.ts).
- *
- * A struck rule's own `COMMENT ON CONSTRAINT` or `COMMENT ON INDEX`, a
- * statement of the same file or of one before the file that decides the rule
- * last, is struck with it: the thing it comments on is not there at that
- * point of the re-run.
- *
- * @param files the migrations in order, each with its substituted SQL
- * @returns by file name, for each file with a statement left out: the text to
- *          run, and what was left to which file
- */
-export function supersededStatements(files) {
-  const tableOf = (t) => t.replace(/"/g, "").replace(/^public\./i, "").toLowerCase();
-  const read = files.map(({ name, sql }) => {
-    const code = stripSqlComments(sql);
-    const top = maskSqlBodies(code);
-    // The constraints this file adds, by table and name, wherever its code does: the table is the nearest
-    // ALTER TABLE before the ADD in the same statement.
-    const prose = maskSqlBodies(code, false);
-    const defines = new Set();
-    for (const m of prose.matchAll(/\bADD\s+CONSTRAINT\s+"?(\w+)"?/gi)) {
-      const statement = prose.slice(prose.lastIndexOf(";", m.index) + 1, m.index);
-      const tables = [...statement.matchAll(new RegExp(CHECK_TABLE, "gi"))];
-      if (tables.length > 0) defines.add(`${tableOf(tables[tables.length - 1][1])}.${m[1].toLowerCase()}`);
-    }
-    const indexes = new Set([...prose.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)"?\s+ON\b/gi)].map((m) => m[1].toLowerCase()));
-    const drops = new Set();
-    const statements = [];
-    let from = 0;
-    for (let at = top.indexOf(";"); at !== -1; at = top.indexOf(";", from)) {
-      const raw = top.slice(from, at);
-      const text = raw.trim();
-      const add = CHECK_ADD.exec(text);
-      const validate = CHECK_VALIDATE.exec(text);
-      const index = UNIQUE_INDEX_CREATE.exec(text);
-      const onConstraint = CONSTRAINT_COMMENT.exec(text);
-      const onIndex = INDEX_COMMENT.exec(text);
-      const dropped = INDEX_DROP.exec(text);
-      if (dropped) drops.add(dropped[1].toLowerCase());
-      // [action, the kind of rule, table, name]. A comment on an index names no table: it takes the index's.
-      const hit = add && oneGroup(add[3]) ? ["ADD", "constraint", add[1], add[2]]
-        : validate ? ["VALIDATE", "constraint", validate[1], validate[2]]
-        : index ? ["CREATE UNIQUE INDEX", "index", index[2], index[1]]
-        : onConstraint ? ["COMMENT", "constraint", onConstraint[2], onConstraint[1]]
-        : onIndex ? ["COMMENT", "index", "", onIndex[1]]
-        : null;
-      if (hit) {
-        const [action, rule] = hit;
-        const table = tableOf(hit[2]);
-        const name = hit[3].toLowerCase();
-        statements.push({
-          action,
-          comment: action === "COMMENT",
-          rule,
-          key: rule === "index" ? `index ${name}` : `${table}.${name}`,
-          table,
-          name,
-          start: from + (raw.length - raw.trimStart().length),
-          end: at + 1,
-        });
-      }
-      from = at + 1;
-    }
-    return { name, sql, defines, indexes, drops, statements };
-  });
-  // The rules struck, each from the first file that loses a statement to the file that decides it last.
-  const rules = new Map();
-  const struck = read.map(() => []);
-  read.forEach((file, i) => {
-    for (const s of file.statements) {
-      if (s.comment) continue;
-      const after = read.map((f, j) => ({ f, j })).slice(i + 1);
-      // A CHECK: the later files that define it. An index: only where a later file drops it, and then the last
-      // file to drop it or make it decides.
-      const later = s.action === "CREATE UNIQUE INDEX"
-        ? (after.some(({ f }) => f.drops.has(s.name)) ? after.filter(({ f }) => f.drops.has(s.name) || f.indexes.has(s.name)) : [])
-        : after.filter(({ f }) => f.defines.has(s.key));
-      if (later.length === 0) continue;
-      const by = later[later.length - 1].j;
-      struck[i].push({ s, by });
-      const rule = rules.get(s.key);
-      if (!rule) rules.set(s.key, { first: i, by, table: s.table });
-      else rule.by = Math.max(rule.by, by);
-    }
-  });
-  read.forEach((file, i) => {
-    for (const s of file.statements) {
-      const rule = s.comment ? rules.get(s.key) : undefined;
-      if (rule && i >= rule.first && i < rule.by) struck[i].push({ s: { ...s, table: s.table || rule.table }, by: rule.by });
-    }
-  });
-  const out = new Map();
-  read.forEach((file, i) => {
-    if (struck[i].length === 0) return;
-    let text = file.sql;
-    const left = [];
-    for (const { s, by } of struck[i].sort((x, y) => x.s.start - y.s.start)) {
-      left.push({ action: s.action, rule: s.rule, table: s.table, name: s.name, by: read[by].name });
-      text = text.slice(0, s.start) + text.slice(s.start, s.end).replace(/[^\n]/g, " ") + text.slice(s.end);
-    }
-    out.set(file.name, { sql: text, left });
-  });
-  return out;
-}
-
-/**
- * What a `.sql` file may not run in Daemonic Brain, each with the reason
- * (SMD-1796). Matched over the whole comment-stripped text, one hit per rule
- * and line, so a statement broken across lines is one hit — string literals
- * included, since `EXECUTE 'GRANT … TO service_role'` runs the grant as surely
- * as the bare statement does — so a header that quotes one of these to explain
- * its absence is not a hit, and a statement is.
- */
-export const SUPABASE_SQL_RULES = Object.freeze([
-  Object.freeze({ name: "service_role", re: /\bservice_role\b/i,
-    msg: "names Supabase's `service_role` — a Supabase-managed role that does not exist on plain Postgres, where the statement fails (`role \"service_role\" does not exist`) and stops the file; grant the connecting role with `migrate.ts --grant` (db/config.mjs ROLE_GRANTS) instead. String literals count (an EXECUTE string runs; a COMMENT ON … IS '…' is flagged too — reword it or move the word to a `--` comment)" }),
-  Object.freeze({ name: "supabase-api-role", re: /\b(?:TO|FROM)\s+(?:(?:"?[A-Za-z_][A-Za-z0-9_]*"?|PUBLIC)\s*,\s*)*"?(?:authenticated|anon)\b"?/i,
-    msg: "grants to, revokes from or scopes a policy to Supabase's `authenticated`/`anon` — API roles that do not exist on plain Postgres (`role \"authenticated\" does not exist` stops the file); EXECUTE is PUBLIC's by default, and Daemonic Brain's connecting role is granted through `migrate.ts --grant`" }),
-  Object.freeze({ name: "auth-schema", re: /\bauth\.(?:uid|role|jwt|email)\s*\(|\bauth\.users\b/i,
-    msg: "reaches GoTrue's `auth` schema (`auth.uid()`, `auth.role()`, `auth.users`), which exists only on Supabase — the statement fails elsewhere, and on Supabase Daemonic Brain's operator is not an Auth user, so such a policy denies every row; the operator model is SMD-1716" }),
-  Object.freeze({ name: "supabase-prefix", re: /\bsupabase_[a-z0-9_]*/i,
-    msg: "names a `supabase_`-prefixed role or schema, which exists only on Supabase" }),
-  Object.freeze({ name: "rls", re: /\bENABLE\s+ROW\s+LEVEL\s+SECURITY\b|\bCREATE\s+POLICY\b/i,
-    msg: "enables row-level security or creates a policy — in Daemonic Brain the connecting role is not the table's owner and has no BYPASSRLS, so RLS with no policy for it denies it every row, and every policy here was written for Supabase's roles; isolation is deferred by decision (SMD-1716), so drop the RLS block rather than port it" }),
-]);
-/**
- * Every SUPABASE_SQL_RULES hit in `text`: [{ rule, line, msg }], line numbers
- * in the source, one per (rule, line). Matched over the whole stripped text,
- * not per line, so a statement broken across lines — `to\n  authenticated`,
- * `ENABLE ROW LEVEL\n  SECURITY` — is a hit where a per-line scan missed it
- * (first review pass).
- */
-export function supabaseIsmsIn(text) {
-  const sql = stripSqlComments(text);
-  const list = sqlHitList(sql, SUPABASE_SQL_RULES);
-  for (const rule of SUPABASE_SQL_RULES) {
-    const re = new RegExp(rule.re.source, rule.re.flags.includes("g") ? rule.re.flags : rule.re.flags + "g");
-    for (const m of sql.matchAll(re)) list.add(rule.name, m.index);
-  }
-  return list.sorted();
-}
-/**
- * The hit list of one rule set over one comment-stripped text: `add(rule,
- * index)` records the (rule, line) once, with the rule's message; `sorted()`
- * returns the hits by line. Line numbers are the source's, since the strip
- * keeps newlines. supabaseIsmsIn and destructiveSqlIn share it.
- */
-function sqlHitList(sql, rules) {
-  const msgOf = new Map(rules.map((r) => [r.name, r.msg]));
-  const seen = new Set();
-  const hits = [];
-  return {
-    add(rule, index) {
-      const line = sql.slice(0, index).split("\n").length;
-      const key = `${rule}@${line}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      hits.push({ rule, line, msg: msgOf.get(rule) });
-    },
-    sorted: () => hits.sort((a, b) => a.line - b.line),
-  };
-}
-
-/**
- * The statements a `.sql` file may never run, because each destroys rows a
- * brain already holds — CLAUDE.md's SQL-safety guard rail, read as what it
- * means (SMD-1936). A community file is pasted by hand into a running brain and
- * a migration is applied to every operator's, so a file that destroys rows
- * destroys a stranger's memory with no undo. The rail's four shapes, with DROP
- * SCHEMA beside DROP DATABASE (`DROP SCHEMA public CASCADE` is the reset that
- * takes every table with it), read from the comment-stripped text as
- * STATEMENTS rather than words: a `TRUNCATE` is a hit only when a table follows
- * it — `TABLE`, `ONLY`, a name, a format() placeholder (`%I`, `%1$I`) or the
- * `' ||` / `$tag$ ||` of dynamic SQL — so a trigger event (`BEFORE TRUNCATE ON t`: 046's refusing trigger, the rule
- * applied), a privilege (`GRANT TRUNCATE ON`) and the value `TG_OP = 'TRUNCATE'`
- * are not it; a `DELETE FROM` is a hit only when its statement — to its `;`, or
- * to the `)` that closes the CTE it sits in — carries no WHERE, so 034's
- * `DELETE FROM query_log` with the WHERE on the next line passes where
- * upstream's same-line grep failed it, and `DELETE FROM t;` and `DELETE FROM t
- * RETURNING id;` fail; DROP TABLE and DROP DATABASE/SCHEMA/OWNED wherever they
- * stand outside a quoted identifier. String literals are read, as
- * SUPABASE_SQL_RULES reads them: `EXECUTE 'TRUNCATE ' || quote_ident(t)` runs
- * the truncate. A `--` comment quoting a statement is not a hit, so a header
- * may say why the file has none. check-consistency check 21 holds every
- * .sql git tracks to these through destructiveSqlIn().
- */
-export const DESTRUCTIVE_SQL_RULES = Object.freeze([
-  Object.freeze({ name: "drop-table",
-    msg: "drops a table — a SQL file adds to a brain and never removes what it holds (CLAUDE.md's SQL-safety rail: a file must never destroy existing rows); a scratch table is `CREATE TEMP TABLE … ON COMMIT DROP`, as migration 016's `_rte_in` is, and a table an operator no longer wants is theirs to drop by hand, outside any file. String literals count (an EXECUTE string runs); a word in prose belongs in a `--` comment" }),
-  Object.freeze({ name: "drop-database",
-    msg: "drops a database, a schema, or everything a role owns (`DROP OWNED BY`) — every table in it and every row with it (CLAUDE.md's SQL-safety rail: a file must never destroy existing rows); no file in this repository builds or resets a database, and an operator's reset is theirs to run by hand. String literals count; a word in prose belongs in a `--` comment" }),
-  Object.freeze({ name: "truncate",
-    msg: "truncates a table (CLAUDE.md's SQL-safety rail: a file must never destroy existing rows); a trigger event (`BEFORE TRUNCATE ON t`, which REFUSES it) and a privilege (`GRANT TRUNCATE ON`) are not this statement and pass. String literals count (an EXECUTE string runs); a word in prose belongs in a `--` comment, or reworded (`'never truncated'`)" }),
-  Object.freeze({ name: "unqualified-delete",
-    msg: "a DELETE FROM whose statement has no WHERE clause of its own — every row of the table (CLAUDE.md's SQL-safety rail: a file must never destroy existing rows); name the rows (`WHERE id = $1`, on any line of the statement; a `WHERE true` on a TEMP table the file itself made, as 016's `_rte_in`, is the letter of the rule) — a WHERE inside a subquery or a USING source does not count, nor one inside a string when the file runs the DELETE itself. String literals count (an EXECUTE string or a format() template is read to its `;` or closing `)`); a statement quoted in prose belongs in a `--` comment" }),
-]);
-/**
- * What may follow TRUNCATE for it to be the statement: the TABLE/ONLY keywords,
- * then a bare or quoted name that is not the keyword ending a trigger event or a
- * privilege list (`ON`, `OR`, `TO`, …), a format() placeholder (`%I`, `%s`, the
- * positional `%1$I`), or the closing quote — `'` or a dollar tag — and `||` of a
- * statement built by concatenation. A keyword inside a quoted identifier
- * (`SELECT "TRUNCATE" FROM t`, `"my TRUNCATE"`) names a column, not a
- * statement: destructiveSqlIn skips a match that blankSqlLiterals marks as
- * one (first and second review passes).
- */
-const TRUNCATE_TARGET = String.raw`\bTRUNCATE\b\s*(?:(?:TABLE|ONLY)\s+)*(?:"|%(?:\d+\$)?[Is]|(?:'|\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)\s*\|\||(?!(?:ON|OR|TO|FROM|AND|THEN|ELSE|END|IN|IS|WHEN)\b)[\p{L}_][\p{L}\p{N}_$.]*)`; // \p: an unquoted name may be non-ASCII (`TRUNCATE Übersicht`), matched with the u flag
-/** What blankSqlLiterals writes over the inside of a quoted identifier, so a caller can tell one from a string literal (blanked to spaces). */
-const IDENT_FILL = "~";
-/**
- * `sql` (comments already stripped) with the inside of every string literal
- * blanked to spaces and of every quoted identifier to IDENT_FILL, the quotes
- * kept and every position where it was, a dollar-quoted body scanned within
- * its own bounds (an apostrophe in a `$$…$$` value cannot open a literal that
- * runs to the end of the file — second review pass) and its tags left alone —
- * so a `(`, `)`, `;` or WHERE inside a literal moves no statement boundary and
- * qualifies nothing (first review pass), and a keyword inside `"…"` is known
- * for the column name it is. The quote rules are stripSqlComments's: `''`
- * doubled, an E'…' string escaping with a backslash, `$tag$` grammar.
- */
-function blankSqlLiterals(sql) {
-  let out = "";
-  let i = 0;
-  const n = sql.length;
-  while (i < n) {
-    const c = sql[i];
-    if (c === "'" || c === '"') {
-      const escaped = c === "'" && /[Ee]$/.test(out) && !/\w[Ee]$/.test(out);
-      let j = i + 1;
-      while (j < n) {
-        if (escaped && sql[j] === "\\") { j += 2; continue; }
-        if (sql[j] === c) { if (sql[j + 1] === c) { j += 2; continue; } break; }
-        j++;
-      }
-      out += c + sql.slice(i + 1, j).replace(/[^\n]/g, c === "'" ? " " : IDENT_FILL) + (j < n ? c : "");
-      i = j + 1;
-      continue;
-    }
-    if (c === "$") {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 64));
-      if (m) {
-        const tag = m[0];
-        const end = sql.indexOf(tag, i + tag.length);
-        if (end !== -1) {
-          out += tag + blankSqlLiterals(sql.slice(i + tag.length, end)) + tag;
-          i = end + tag.length;
-          continue;
-        }
-      }
-    }
-    out += c;
-    i++;
-  }
-  return out;
-}
-/** A closing dollar tag followed by `||`: the statement is a dollar-quoted string concatenated onward, read raw like a `'…'` one. */
-const DOLLAR_CONCAT = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$\s*\|\|/;
-/** Where the statement continuing at `from` ends in `text`: its `;`, or the text's end. */
-function statementEnd(text, from) {
-  const i = text.indexOf(";", from);
-  return i === -1 ? text.length : i;
-}
-/**
- * Whether the statement that continues at `from` in `text` carries a WHERE of
- * its own: read to its `;`, to the `)` that closes the parenthesis it sits in
- * (a CTE's `WITH d AS (DELETE FROM …)`, a `format('DELETE FROM %I', t)`), or
- * the end of the text, and a WHERE counts only at depth 0 — one inside a
- * subquery in USING or in a format() argument qualifies nothing (first review
- * pass). `text` is the literal-blanked copy for a statement the file runs, the
- * raw copy for one inside a string — `'…'`, or a dollar-quoted one concatenated
- * onward — whose WHERE may be concatenated on.
- */
-function whereQualifies(text, from) {
-  let depth = 0;
-  for (let i = from; i < text.length; i++) {
-    const c = text[i];
-    if (c === "(") depth++;
-    else if (c === ")") { if (depth === 0) return false; depth--; }
-    else if (c === ";") return false;
-    else if (depth === 0 && (c === "w" || c === "W") && /^where\b/i.test(text.slice(i, i + 6)) && !/\w/.test(text[i - 1] ?? "")) return true;
-  }
-  return false;
-}
-/**
- * Every DESTRUCTIVE_SQL_RULES hit in `text`: [{ rule, line, msg }], line numbers
- * in the source (stripSqlComments keeps newlines), one per (rule, line), sorted
- * by line. Comments excepted; string literals and dollar-quoted bodies read.
- */
-export function destructiveSqlIn(text) {
-  const sql = stripSqlComments(text);
-  const flat = blankSqlLiterals(sql);
-  const list = sqlHitList(sql, DESTRUCTIVE_SQL_RULES);
-  // A keyword inside a quoted identifier names a column (`"my TRUNCATE"`), not a statement.
-  const inIdentifier = (i) => flat[i] === IDENT_FILL;
-  for (const m of sql.matchAll(/\bDROP\s+TABLE\b/gi)) if (!inIdentifier(m.index)) list.add("drop-table", m.index);
-  for (const m of sql.matchAll(/\bDROP\s+(?:DATABASE|SCHEMA|OWNED)\b/gi)) if (!inIdentifier(m.index)) list.add("drop-database", m.index);
-  for (const m of sql.matchAll(new RegExp(TRUNCATE_TARGET, "giu"))) if (!inIdentifier(m.index)) list.add("truncate", m.index);
-  for (const m of sql.matchAll(/\bDELETE\s+FROM\b/gi)) {
-    if (inIdentifier(m.index)) continue;
-    // A DELETE inside a string literal, or inside a dollar-quoted string that
-    // is concatenated onward (`$q$DELETE FROM $q$ || t || ' WHERE …'` — third
-    // review pass), is dynamic SQL: its statement is the string's text and
-    // whatever is concatenated onto it, so it is read in `sql`; one the file
-    // runs is read in `flat`, where a literal cannot move its boundary or
-    // qualify it.
-    const end = m.index + m[0].length;
-    const inLiteral = flat[m.index] === " " || DOLLAR_CONCAT.test(flat.slice(end, statementEnd(flat, end)));
-    if (!whereQualifies(inLiteral ? sql : flat, end)) list.add("unqualified-delete", m.index);
-  }
-  return list.sorted();
 }

@@ -32,7 +32,8 @@ import { consolidateKey } from "./consolidate.ts";
 import { consolidatePassKey } from "./consolidate-decide.ts";
 import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
-import { ACCEPTED_CAVEAT_PREFIX, apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, retagKey, UPDATE_THOUGHT_SIGNATURE } from "../db/config.mjs";
+import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/config.mjs";
+import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -856,13 +857,13 @@ else {
       assert(missing.code === 1 && /ticket claims\s+list_work_claims\(text\[\],text,boolean,integer,text,text,timestamptz,uuid\) missing under 143's signature/.test(missing.out) && /143_work_claims_cursor\.sql/.test(missing.out),
              `list_work_claims missing under 143's signature alone: does not start, naming it and 143 (exit ${missing.code}; ${line(missing.out).trim().slice(0, 160)})`);
       // One of 115's own missing (renew_work_claim): 115 by hand alone would put claim_work, renew_work_claim and
-      // ob1_work_claim_json back over 140's and 152's (SMD-4540), so the remedy names the files after it, in order.
+      // ob1_work_claim_json back over 140's, 152's (SMD-4540) and 167's (SMD-5193), so the remedy names the files after it, in order.
       await ticket.unsafe("ALTER FUNCTION renew_work_claim(uuid, text, integer, jsonb) RENAME TO renew_work_claim_away");
       const ownMissing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
       await ticket.unsafe("ALTER FUNCTION renew_work_claim_away(uuid, text, integer, jsonb) RENAME TO renew_work_claim");
       assert(ownMissing.code === 1 && /ticket claims\s+renew_work_claim\(uuid,text,integer,jsonb\) missing under 115's signature/.test(ownMissing.out)
-             && /115_work_claims\.sql, then 140_work_claim_cap\.sql, 143_work_claims_cursor\.sql and 152_claim_renewals\.sql \(152 the last definer of claim_work, renew_work_claim and ob1_work_claim_json, 143 of list_work_claims\)/.test(ownMissing.out),
-             `renew_work_claim missing under 115's signature: does not start, and a by-hand remedy names 115, then 140, 143 and 152, the last definers (exit ${ownMissing.code}; ${line(ownMissing.out).trim().slice(0, 240)})`);
+             && /115_work_claims\.sql, then 140_work_claim_cap\.sql, 143_work_claims_cursor\.sql, 152_claim_renewals\.sql and 167_claim_place\.sql \(152 the last definer of claim_work and renew_work_claim, 167 of ob1_work_claim_json, 143 of list_work_claims\)/.test(ownMissing.out),
+             `renew_work_claim missing under 115's signature: does not start, and a by-hand remedy names 115, then 140, 143, 152 and 167, the last definers (exit ${ownMissing.code}; ${line(ownMissing.out).trim().slice(0, 240)})`);
       // Statement logging, set for the database so the next connection reads it (a superuser's settings).
       await ticket.unsafe(`ALTER DATABASE ${dbIdent} SET log_min_duration_statement = 0`);
       const logging = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -2535,7 +2536,7 @@ else {
    * behind their tags under retag:<metadata model>@p<prompt version>, records
    * that key in ob1_config.retag_key, and rebuild_derived feeds it (150). The
    * re-embed and consolidate rows' rule; "not yet in the pool" is the worker's
-   * own backlog, db/config.mjs's RETAG_BACKLOG_SQL. A live lease, or a
+   * own backlog, db/pass-keys.mjs's RETAG_BACKLOG_SQL. A live lease, or a
    * follower's fresh heartbeat for the key (PR 4a-2), is a run going, unless
    * the key's follower row is stale or ended (a follower gone); the sleep
    * scheduler's run of it is read since PR 4b-4, a fresh scheduler row naming
@@ -4613,6 +4614,72 @@ else {
                && goneUnread.out.includes(`Apply db/migrations/${REVIEW_FILE}.`) && !gone.out.includes(`Apply db/migrations/${REVIEW_FILE}.`),
                `…review_list gone while the ledger records its migration is a failure whose remedy is the re-run, and to a role that cannot read the ledger a warning that names the one file (${reviewLine(gone.out).slice(0, 130)} | ${reviewLine(goneUnread.out).slice(0, 110)})`);
         assert(reviewLine(goneBefore.out) === "(no review list row)", `…and on a brain before the file, its ledger not recording it, preflight says nothing of the review list (${reviewLine(goneBefore.out)})`);
+
+        // 167's claim place (SMD-5193): a row of its own (review pass 3: as a branch of the ticket claims row any warning
+        // before it hid it). Ok with the fill, the columns and ob1_work_claim_json's place; the fill gone, a warning that
+        // names it, saying so where the ledger records 167; 152 applied again over 167, its ob1_work_claim_json without the
+        // place, a warning however the ledger reads. The ledger planted as above.
+        const PLACE_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_claim_place.sql")) ?? "no _claim_place.sql";
+        const RENEWALS_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_claim_renewals.sql")) ?? "no _claim_renewals.sql";
+        const PLACE_NUM = PLACE_FILE.slice(0, 3);
+        const placeLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+claim place\s/.test(l))?.trim() ?? "(no claim place row)";
+        const plantedP = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+        if (plantedP) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        const heldP = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${PLACE_FILE}'`)).length > 0;
+        const placeOk = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        let fillGone: { out: string }, fillGoneUnrecorded: { out: string }, jsonOld: { out: string }, before167: { out: string }, allGoneRecorded: { out: string };
+        await claims.unsafe("ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away_pf");
+        try {
+          if (heldP) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${PLACE_FILE}'`);
+          fillGoneUnrecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          // A brain before 167 (review pass 4: the quiet state had no row): no fill, no column, the ledger silent.
+          await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree TO worktree_away_pf");
+          try { before167 = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); }
+          finally { await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree_away_pf TO worktree"); }
+          await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${PLACE_FILE}', 'test') ON CONFLICT DO NOTHING`);
+          fillGone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          // The fill and the columns both gone while the ledger records 167 (review pass 5): a warning, never the quiet
+          // of a brain before 167.
+          await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree TO worktree_away_pf");
+          try { allGoneRecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); }
+          finally { await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree_away_pf TO worktree"); }
+        } finally {
+          await claims.unsafe("ALTER FUNCTION fill_work_claim_place_away_pf(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place");
+        }
+        // The ticket claims remedy where the ledger records 152 and not 167 (review pass 5): 152 named the last definer of
+        // ob1_work_claim_json, and 167 not named, as the migrator applies it after. The ledger set to exactly that state
+        // for the run (115 not recorded, so the remedy is the by-hand chain), and put back as it was.
+        const ledgerRows = async (like: string) => (await claims.unsafe(`SELECT name, sha256 FROM schema_migrations WHERE name LIKE '${like}'`)) as { name: string; sha256: string }[];
+        const kept115 = await ledgerRows("115\\_%"), kept167 = await ledgerRows(`${PLACE_NUM}\\_%`), had152 = (await ledgerRows("152\\_%")).length > 0;
+        let remedy152: { out: string };
+        await claims.unsafe(`DELETE FROM schema_migrations WHERE name LIKE '115\\_%' OR name LIKE '${PLACE_NUM}\\_%'`);
+        if (!had152) await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${RENEWALS_FILE}', 'test')`);
+        await claims.unsafe("ALTER FUNCTION renew_work_claim(uuid, text, integer, jsonb) RENAME TO renew_work_claim_away_pf");
+        try { remedy152 = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); }
+        finally {
+          await claims.unsafe("ALTER FUNCTION renew_work_claim_away_pf(uuid, text, integer, jsonb) RENAME TO renew_work_claim");
+          if (!had152) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${RENEWALS_FILE}' AND sha256 = 'test'`);
+          for (const r of [...kept115, ...kept167]) await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${r.name}', '${r.sha256}') ON CONFLICT DO NOTHING`);
+        }
+        assert(/143_work_claims_cursor\.sql and 152_claim_renewals\.sql \(152 the last definer of claim_work, renew_work_claim and ob1_work_claim_json, 143 of list_work_claims\)/.test(remedy152.out)
+               && !remedy152.out.includes(`${PLACE_FILE}`),
+               `the ticket claims remedy, the ledger recording 152 and not ${PLACE_NUM}, names 152 the last definer of ob1_work_claim_json and not ${PLACE_FILE} (${remedy152.out.split("\n").find((l) => /Apply db\/migrations\/115/.test(l))?.trim().slice(0, 200) ?? "no remedy line"})`);
+        try {
+          await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === RENEWALS_FILE });
+          jsonOld = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        } finally {
+          await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === PLACE_FILE });
+          if (plantedP) await claims.unsafe(`DROP TABLE schema_migrations`);
+          else if (!heldP) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${PLACE_FILE}' AND sha256 = 'test'`);
+        }
+        const TAIL = ": claims and renewals stand, and each one given a place \\(worktree, branch, session\\) answers placeUnrecorded, or an answer that passed no place reads it as null$";
+        assert(/^✓  claim place\s+fill_work_claim_place present; work_claims and ob1_work_claim_json carry the place \(worktree, branch, session\)$/.test(placeLine(placeOk.out))
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place missing though the ledger records ${PLACE_NUM}${TAIL}`).test(placeLine(fillGone.out))
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place missing${TAIL}`).test(placeLine(fillGoneUnrecorded.out))
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s place in ob1_work_claim_json missing`).test(placeLine(jsonOld.out))
+               && placeLine(before167.out) === "(no claim place row)"
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place, work_claims' place columns missing though the ledger records ${PLACE_NUM}`).test(placeLine(allGoneRecorded.out)),
+               `the claim place row: ok with everything there; the fill gone a warning, said recorded where the ledger records ${PLACE_NUM}; ob1_work_claim_json without the place a warning; on a brain before ${PLACE_NUM} no row (${placeLine(before167.out)} | ${placeLine(placeOk.out).slice(0, 70)} | ${placeLine(fillGone.out).slice(0, 120)} | ${placeLine(fillGoneUnrecorded.out).slice(0, 90)} | ${placeLine(jsonOld.out).slice(0, 110)})`);
       }
       // The agenda (SMD-3669 review pass 6): without SELECT on priority_assertions the priority row names it; without
       // SELECT on open_items both the priority row and the items row do.
@@ -4668,7 +4735,7 @@ else {
         `…and without the agenda's reads, the priority and items rows name it (${rowOf(noAssertions.out, "priority").trim().slice(-80)} | ${rowOf(noItems.out, "open items").trim().slice(0, 140)})`);
       assert(/priority_weight_settings SELECT[^:]*: set_priority and clear_priority fail naming the table; every ranked priority read — agenda, and search_thoughts' priority_weight and min_priority — and set_priority_weights fail naming priority_weight_settings \(migration 132\); the priority review's scan \(ob1_priority_review\) and review_priority_finding fail naming priority_findings \(migration 142\); plan_context answers with no board \(SMD-2684\)$/.test(rowOf(noWeights.out, "priority").trim()),
         `…and without SELECT on the operator's weights, the priority row says every ranked priority read fails (${rowOf(noWeights.out, "priority").trim().slice(-260)})`);
-      assert(/thought_sources SELECT[^:]*: [^;]*; set_priority, clear_priority and priority_history on a thought or a ticket \(or set_priority taking one's due time\), agenda, and search_thoughts' priority_weight and min_priority fail naming thought_sources \(migration 133\);.* plan_context answers with no board \(SMD-2684\)$/.test(rowOf(noSources.out, "priority").trim()),
+      assert(/thought_sources SELECT[^:]*: [^;]*; set_priority, clear_priority and priority_history on a thought or a ticket \(or set_priority taking one's due time\), agenda, claimed_neighbours \(SMD-5137\), and search_thoughts' priority_weight and min_priority fail naming thought_sources \(migration 133\);.* plan_context answers with no board \(SMD-2684\)$/.test(rowOf(noSources.out, "priority").trim()),
         `…and without SELECT on thought_sources, the priority row says every priority call on a thought or a ticket fails, in a clause of its own (${rowOf(noSources.out, "priority").trim().slice(-260)})`);
       // 060's snapshot writes are named too, with the trigger that makes them
       // (SMD-2116); they are granted with the chunk writes below so the arms
@@ -5143,11 +5210,19 @@ else {
       const noBroker = await at(KEY);
       await put(coord({ broker: "up", for_s: 60 }));
       const passesOnly = await at(KEY);
-      await put(coord({ broker: "down", for_s: 50, sockets: 1 }));
+      // Preflight reads the row's age on the database's clock, so that age is the stamp's plus however long it
+      // took to start and reach the read, rounded: a row stamped 10 s old with 50 s down read 61 s, not 60 s, at half a
+      // second's start (SMD-4775). So each time below lands a second past a half minute, and reads the minute above
+      // until preflight takes 58.5 s to reach its read. Down and answering: `for_s` 1171 s plus the row's 30 min (1800 s)
+      // age is 2971 s, which reads 50 min; a preflight that drops the age reads 20 min, one that reads the age alone 30,
+      // one that counts it twice 80, and none reads 50 short of a 19-minute start. Those rows stamp every hour, so 30 min
+      // is not stale. Gone quiet: stamped 571 s old, which reads 10 min.
+      const slow = (relay: object) => ({ ...coord(relay), every_s: 3600 });
+      await put(slow({ broker: "down", for_s: 1171, sockets: 1 }), 1800);
       const down = await at(KEY);
-      await put(coord({ broker: "up", for_s: 290, sockets: 0 }));
+      await put(slow({ broker: "up", for_s: 1171, sockets: 0 }), 1800);
       const up = await at(KEY);
-      await put(coord({ broker: "up", for_s: 290, sockets: 1 }), 600);
+      await put(coord({ broker: "up", for_s: 290, sockets: 1 }), 571);
       const stale = await at(KEY);
       assert(/^\s*·\s+slot relay\s+off: OB1_SLOT_RELAY_KEY is unset/.test(off) && /^\s*·\s+slot relay\s+off for the api: .*while the coordinator asks the host's broker for its passes'/.test(offForApi),
         `no key: a skip, saying whether the coordinator relays the passes' all the same (${off} | ${offForApi})`);
@@ -5157,9 +5232,9 @@ else {
       assert(/^\s*!\s+slot relay\s+OB1_SLOT_RELAY_KEY is set, but the coordinator does not listen for the api — it names no broker/.test(noBroker) && /→ Set OB1_SLOT_BROKER_URL and OB1_SLOT_BROKER_KEY beside OB1_SLOT_RELAY_KEY/.test(noBroker)
           && /^\s*!\s+.*does not listen for the api — it relays its passes' calls alone: it was made before the key was set/.test(passesOnly),
         `a coordinator that does not listen warns, naming the broker's settings or the recreate (${noBroker} | ${passesOnly})`);
-      assert(/^\s*!\s+slot relay\s+the coordinator listens for the api, but the host's broker has not answered it for 60 s by its last stamp/.test(down) && /slot relay:" lines say why/.test(down),
+      assert(/^\s*!\s+slot relay\s+the coordinator listens for the api, but the host's broker has not answered it for 50 min by its last stamp/.test(down) && /slot relay:" lines say why/.test(down),
         `a broker away warns, its time counted from the row's stamp (${down})`);
-      assert(/^\s*✓\s+slot relay\s+the coordinator listens for the api, and its broker has answered for 5 min by its last stamp — the api's log says/.test(up),
+      assert(/^\s*✓\s+slot relay\s+the coordinator listens for the api, and its broker has answered for 50 min by its last stamp — the api's log says/.test(up),
         `listening, the broker answering: ok, whatever the count of api sockets at the api's start (${up})`);
     } finally {
       await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
@@ -6696,7 +6771,7 @@ else {
           && /Re-tag followers run by hand run here \((retag:stub-meta@p1, retag:old-meta@p1|retag:old-meta@p1, retag:stub-meta@p1)\), and the scheduler will not run beside them: stop those retag\.ts --follow runs \(Ctrl-C, or their containers\) — each row ends as its run stops/.test(retagTwoFix),
         `a hand re-tag follower keeping a scheduler that runs re-tag down is named with its stop; running beside one, the next poll's end; a stopped one under OB1_SLEEP_RETAG=off, nothing; with re-tag on, named, its start taking re-tag (${retagDownFix} | ${retagBesideFix} | ${retagNoneFix} | ${retagStoppedOnFix} | ${retagTwoFix})`);
       // The sleep row's own words for re-tag (SMD-2298 PR 4b-4), by the subject sweep's rule: held (key), the ways out the
-      // scheduler's log gives (db/config.mjs's retagHoldWays), the recorded key read here; a record put right since, the
+      // scheduler's log gives (db/pass-keys.mjs's retagHoldWays), the recorded key read here; a record put right since, the
       // next poll's lift; set down for a period, by its kind, with no generic "a pass failed" beside its hold alone;
       // OB1_SLEEP_RETAG=off said, by a stopped row's start or a running one's word.
       await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;

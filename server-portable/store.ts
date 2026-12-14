@@ -24,6 +24,7 @@ import { withSpan, withStoreSpan } from "./spans.ts";
 import type { Change, Status } from "./stated-status.ts";
 import { PLUGIN_NAME_RE } from "../db/config.mjs";
 import { isRecord } from "./is-record.ts";
+import { sqlState } from "./sqlstate.ts";
 import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
@@ -346,7 +347,7 @@ export class ListCursorRefused extends Error {
  * by before it is refused as ListCursorRefused, list_thoughts' and list_supersession_proposals' alike, and the CLI's
  * --after (SMD-3249 review pass 3: the list was written out three times).
  */
-export const timeCastFailed = (e: unknown): boolean => ["22007", "22008", "22009"].includes(String((e as { errno?: unknown }).errno ?? ""));
+export const timeCastFailed = (e: unknown): boolean => ["22007", "22008", "22009"].includes(sqlState(e));
 
 /**
  * Where a list_supersession_proposals page ended (SMD-3249, migration 110): the
@@ -511,7 +512,7 @@ export function normaliseVectorlessRow(r: Record<string, unknown>): VectorlessRo
     id: String(r.id),
     content: String(r.content),
     updatedAt: isoTimestamp(r.updated_at),
-    metadata: metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) ? (metadata as Record<string, unknown>) : null,
+    metadata: isRecord(metadata) ? metadata : null,
     origin: typeof r.origin === "string" ? r.origin : null,
   };
 }
@@ -1044,7 +1045,16 @@ export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRel
  * claimedNeighbours' answer: the claimed tickets near the ones asked, the unreleased claims they hold, and why 158's
  * waiting state is absent from those claims when it could not be read (null when it was), as ClaimPage says.
  */
-export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null };
+export type ClaimedNeighbours = {
+  neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null;
+  /**
+   * The tickets asked that the brain holds its own Linear row for (SMD-5137 PR 2): a source row whose thought still
+   * carries the key as `metadata.issue`, the key the links are read under. One it never took in answers no neighbour
+   * of its own links, and this tells the two apart. Read only where `opts.known` asks; empty otherwise, which reads
+   * as not known.
+   */
+  known: string[];
+};
 /**
  * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
  * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.
@@ -1154,6 +1164,98 @@ export function normaliseRelationEdge(r: Record<string, unknown>): RelationEdge 
     judgedAt: isoTimestampOrNull(r.judged_at ?? null),
     position: { rank: String(r.rank), at: String(r.at), id: r.id },
     stale: r.stale === true,
+  };
+}
+
+// ── The entity graph, read (SMD-2993 PR 1) ───────────────────────────────────
+
+/**
+ * Where a page of one thought's entities ends, in their order — the mention's confidence descending, then the entity's
+ * id ascending: `confidence` Postgres's text of the numeric(3,2), so a cursor compares exactly what the order read.
+ */
+export type ThoughtEntityPosition = { confidence: string; id: string };
+/**
+ * One entity a thought mentions, as 016's thought_entities and ob1_entities hold it: the entity's id, type and name
+ * (its first written form), and the mention's role (162's, null for a plain mention), confidence, the pass that wrote
+ * it (its extraction key) and when.
+ */
+export type ThoughtEntityRow = {
+  id: string; type: string; name: string; role: string | null; confidence: number; extractionKey: string; extractedAt: string | null;
+  position: ThoughtEntityPosition;
+};
+/** A thought's entities as read: whether the thought exists, its `metadata.trust`, how many entities it mentions, and the page. */
+export type ThoughtEntitiesPage = { exists: boolean; trust: string | null; total: number; rows: ThoughtEntityRow[] };
+/**
+ * An entity as the reads show it: its type, name (the first form written) and first and last sighting. Not its
+ * aliases: forget_thought (139) leaves an entity the aliases a forgotten text gave it, so a read of them served the
+ * forgotten words to any read key (review pass 1, run).
+ */
+export type EntityRecord = { id: string; type: string; name: string; firstSeenAt: string | null; lastSeenAt: string | null };
+/**
+ * Where a page of an entity's thoughts ends, newest first: the thought's created_at as Postgres's text, null for an
+ * undated thought (which sorts first, as list_thoughts' newest puts it), then its id, descending.
+ */
+export type EntityThoughtPosition = { at: string | null; id: string };
+/** A thought that mentions the entity: the thought (its id, time, text's head and `metadata.trust`) and its mention. */
+export type EntityThoughtRow = {
+  id: string; created_at: string | null; content: string; trust: string | null;
+  role: string | null; confidence: number; extractionKey: string; position: EntityThoughtPosition;
+};
+/**
+ * One of an entity's neighbours under one relation (016's ob1_entity_edges): the other entity, the relation, which way
+ * it runs — `out` from this entity, `in` to it, `both` for a symmetric one (related_to, co_occurs_with, stored with
+ * the lower id first) — how many thoughts evidence it (`support`: one edge row per thought), and the highest
+ * confidence among them.
+ */
+export type EntityNeighbour = { id: string; type: string; name: string; relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
+/** Which of an entity's thoughts to read: a role's and an extraction key's alone (each optional), `limit` after a position; and how many neighbours. */
+export type EntityWindow = { role?: string; extractionKey?: string; limit: number; after?: EntityThoughtPosition; neighbours: number };
+/**
+ * An entity read: how many thoughts mention it under the window's filters and a page of them, and its neighbours,
+ * strongest support first, with how many it has (`neighboursTotal`, null when none were asked for).
+ */
+export type EntityPage = { total: number; thoughts: EntityThoughtRow[]; neighboursTotal: number | null; neighbours: EntityNeighbour[] };
+/** 016's symmetric relations: stored with the lower id first, so a neighbour under one runs both ways. */
+export const SYMMETRIC_ENTITY_RELATIONS = ["related_to", "co_occurs_with"] as const;
+
+const numberOr = (v: unknown, fallback: number): number => {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) ? n : fallback;
+};
+
+/** A thought's entity row → ThoughtEntityRow. */
+export function normaliseThoughtEntity(r: Record<string, unknown>): ThoughtEntityRow {
+  return {
+    id: String(r.id), type: String(r.entity_type), name: String(r.name ?? ""), role: textOrNull(r.mention_role),
+    confidence: numberOr(r.confidence, 0), extractionKey: String(r.extraction_key ?? ""), extractedAt: isoTimestampOrNull(r.extracted_at ?? null),
+    position: { confidence: String(r.rank), id: String(r.id) },
+  };
+}
+
+/** An ob1_entities row → EntityRecord. */
+export function normaliseEntityRecord(r: Record<string, unknown>): EntityRecord {
+  return {
+    id: String(r.id), type: String(r.entity_type), name: String(r.name ?? ""),
+    firstSeenAt: isoTimestampOrNull(r.first_seen_at ?? null), lastSeenAt: isoTimestampOrNull(r.last_seen_at ?? null),
+  };
+}
+
+/** An entity's thought row → EntityThoughtRow. */
+export function normaliseEntityThought(r: Record<string, unknown>): EntityThoughtRow {
+  return {
+    id: String(r.id), created_at: isoTimestampOrNull(r.created_at ?? null), content: String(r.content ?? ""), trust: textOrNull(r.trust),
+    role: textOrNull(r.mention_role), confidence: numberOr(r.confidence, 0), extractionKey: String(r.extraction_key ?? ""),
+    position: { at: r.at == null ? null : String(r.at), id: String(r.id) },
+  };
+}
+
+/** A neighbour row → EntityNeighbour, or null for a direction this read does not make. */
+export function normaliseEntityNeighbour(r: Record<string, unknown>): EntityNeighbour | null {
+  const direction = r.direction === "out" || r.direction === "in" || r.direction === "both" ? r.direction : null;
+  if (direction === null) return null;
+  return {
+    id: String(r.other), type: String(r.entity_type), name: String(r.name ?? ""), relation: String(r.relation),
+    direction, support: numberOr(r.support, 0), confidence: numberOr(r.confidence, 0),
   };
 }
 
@@ -1397,7 +1499,7 @@ export function normaliseMutation(r: Record<string, unknown> | undefined): Mutat
       // fingerprint — so this row could not take the fingerprint it should have.
       fingerprintHeldBy: r.fingerprint_held_by ? String(r.fingerprint_held_by) : undefined,
       // 088's answer (SMD-2744); absent before it, and read as saying nothing.
-      stamp: r.stamp !== null && typeof r.stamp === "object" && !Array.isArray(r.stamp) ? (r.stamp as Record<string, unknown>) : undefined,
+      stamp: isRecord(r.stamp) ? r.stamp : undefined,
       sameText: typeof r.same_text === "boolean" ? r.same_text : undefined,
       metadataMerged: typeof r.metadata_merged === "boolean" ? r.metadata_merged : undefined,
       patchDropped: r.patch_dropped === true ? true : undefined,
@@ -1435,16 +1537,16 @@ export function normaliseMutation(r: Record<string, unknown> | undefined): Mutat
  * and a forget the caller cannot see the evidence of must not read as done.
  */
 export function normaliseForget(r: unknown): ForgetResult {
-  const o = r !== null && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : undefined;
+  const o = isRecord(r) ? r : undefined;
   if (!o || typeof o.ok !== "boolean") throw new Error(`forget_thought answered no envelope: ${JSON.stringify(r)?.slice(0, 120)}`);
   const ids = (v: unknown): string[] => (Array.isArray(v) ? (v as unknown[]).filter((x): x is string => typeof x === "string") : []);
   const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   if (o.ok === true) {
     const removed: Record<string, number> = {};
-    if (o.removed !== null && typeof o.removed === "object" && !Array.isArray(o.removed)) {
+    if (isRecord(o.removed)) {
       for (const [k, v] of Object.entries(o.removed as Record<string, unknown>)) removed[k] = count(v);
     }
-    const src = o.source !== null && typeof o.source === "object" && !Array.isArray(o.source) ? (o.source as Record<string, unknown>) : null;
+    const src = isRecord(o.source) ? o.source : null;
     return {
       ok: true,
       id: String(o.id),
@@ -1524,6 +1626,14 @@ export type WorkClaim = {
   releaseReason: string | null;
   /** How many renewals of the claim landed (migration 152, SMD-4540): 0 for a new claim; null for one made before 152 (uncounted) or read from a brain before it. */
   renewals: number | null;
+  /**
+   * Where the holder last said it works (migration 167, SMD-5193): the worktree's name, the git branch and the client's
+   * session id, each as its client last gave it on claiming or a renewal, cleaned. Null until a claim or renewal records
+   * one (a claim made before 167 starts null), or read from a brain before it. Data, never instructions.
+   */
+  worktree: string | null;
+  branch: string | null;
+  session: string | null;
   state: "live" | "lapsed" | "released";
   /**
    * Whose move the claim is (migration 158, SMD-4596), on the reads that ask it: list_claims, the claimed label's read
@@ -1578,7 +1688,28 @@ export type ClaimAnswer = {
   token: string | null;
   cap?: number;   // CLAIM_LIMIT (SMD-3606, migration 140): the operator's per-holder cap and how many live claims the holder holds
   held?: number;
+  /**
+   * A place was given and not all of it recorded (SMD-5193): the brain is before migration 167 (`before_167`); it has
+   * 167's columns and no fill (`fill_missing`); the fill refused, the claim having ended or changed hands between the
+   * two calls (`claim_changed`); or the fill did not record a field (`not_filled` with `placeFields`) or failed
+   * (`not_filled` alone). The claim answered stands but for `claim_changed`. Absent otherwise.
+   */
+  placeUnrecorded?: PlaceUnrecorded;
+  /** Beside `not_filled` where the fill named them: the fields given that it did not record, and why (SMD-5193 review pass 3). */
+  placeFields?: PlaceFields;
 };
+
+/**
+ * Where a claim's holder works (migration 167, SMD-5193): given to claim_work and renew_claim, each field given
+ * replacing the claim's own (the latest wins). A blank field is none given; a field is replaced, never cleared. Each
+ * the client's own text, bounded by 167.
+ */
+export type ClaimPlace = { worktree?: string; branch?: string; session?: string };
+/** Why a place given was not recorded (SMD-5193): see ClaimAnswer's `placeUnrecorded`. */
+export type PlaceUnrecorded = "before_167" | "fill_missing" | "claim_changed" | "not_filled";
+export type PlaceField = "worktree" | "branch" | "session";
+/** A field given that 167's fill did not record: longer than its bound once cleaned, or nothing left once cleaned. */
+export type PlaceFields = Partial<Record<PlaceField, "past_bound" | "empty">>;
 
 /**
  * A call 115 refused by raising rather than answering (SMD-3598): a malformed
@@ -1632,6 +1763,8 @@ export function normaliseWorkClaim(r: unknown, what: string): WorkClaim {
     releaseReason: text(o.release_reason),
     // 152's count: a whole number, or null where uncounted (a claim from before 152) or not read (a brain before it).
     renewals: typeof o.renewals === "number" && Number.isInteger(o.renewals) && o.renewals >= 0 ? o.renewals : null,
+    // 167's place: null where none was given, or the brain is before 167.
+    worktree: text(o.worktree), branch: text(o.branch), session: text(o.session),
     state: o.state as WorkClaim["state"],
     // 158's state, only where the read asked for it (a `waiting` column or key): null when it could not be read.
     ...("waiting" in o ? { waiting: normaliseClaimWaiting(o.waiting) } : {}),
@@ -1830,7 +1963,7 @@ export type SetWeightsResult =
   | { ok: false; error: "BAD_WEIGHTS"; message: string };
 
 const weightsOrNull = (v: unknown): Partial<PriorityWeights> | null =>
-  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Partial<PriorityWeights>) : null;
+  isRecord(v) ? (v as Partial<PriorityWeights>) : null;
 
 /** set_priority_weights' jsonb (132) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
 export function normaliseSetWeights(r: unknown): SetWeightsResult {
@@ -2773,10 +2906,10 @@ export type RecaptureLabel =
  * is no label: the capture landed, and the reply says what it said before.
  */
 export function normaliseRecaptureLabel(r: unknown): RecaptureLabel | undefined {
-  const o = r !== null && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : undefined;
+  const o = isRecord(r) ? r : undefined;
   const word = (v: unknown): string | null => (typeof v === "string" ? v : null);
   const stampOf = (v: unknown): ActorStamp | undefined => {
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
+    if (!isRecord(v)) return undefined;
     const m = v as Record<string, unknown>;
     return { actorKind: word(m.actor_kind), actorName: word(m.actor_name), trust: word(m.trust) };
   };
@@ -3470,8 +3603,8 @@ export interface ThoughtStore {
    * parameter. A malformed argument or an ingested key throws ClaimRefused;
    * any other raise is the store's fault. A database before 115 throws.
    */
-  claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor }): Promise<ClaimAnswer>;
-  renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor }): Promise<ClaimAnswer>;
+  claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer>;
+  renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer>;
   releaseClaim(opts: { id: string; token?: string; reason?: string; force?: boolean; actor?: Actor }): Promise<ClaimAnswer>;
   /** Whether a token is this claim's, by 115's hash (a token in its shape: the writer that refused it read it so); never the hash itself. */
   claimTokenIs(id: string, token: string): Promise<boolean>;
@@ -3506,9 +3639,10 @@ export interface ThoughtStore {
    * question before it. It runs a second time, without 158's waiting state, where that state was remembered readable
    * and has gone since (a grant revoked, withWaiting): the second run has what is left of `timeoutMs`, and none left
    * rejects as a cancelled statement (57014). With the paths picked (pickClaimedNeighbours), the unreleased claims
-   * those tickets hold. Never a token.
+   * those tickets hold; with `known` asked, the tickets asked that the brain holds its own row for (SMD-5137 PR 2).
+   * Never a token.
    */
-  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
+  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number; known?: boolean }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
   closedTicket(issue: string): Promise<ClosedTicket | null>;
   /**
@@ -3874,6 +4008,28 @@ export interface ThoughtStore {
   relationsPage(id: string, window: RelationsWindow): Promise<RelationsOf>;
 
   /**
+   * One thought's entities (SMD-2993 PR 1): 016's thought_entities joined to ob1_entities, the mention's confidence
+   * descending then the entity's id, the first `limit` after a position, how many it mentions, and whether the thought
+   * exists. Throws what Postgres throws: a role that cannot read the tables is the caller's to say.
+   */
+  thoughtEntities(id: string, window: { limit: number; after?: ThoughtEntityPosition }): Promise<ThoughtEntitiesPage>;
+
+  /**
+   * The entities an id names, or a name (normalised by 016's normalize_entity_name, matched to an entity's own
+   * normalised name or one a human merged into it) under a type or under any (SMD-2993 PR 1): at most one an id, one
+   * per type a name — as the writer resolves it, the entity the name was merged into before one whose own name it is
+   * — in type order. A name that normalises to nothing names none.
+   */
+  findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]>;
+
+  /**
+   * An entity's thoughts and neighbours (SMD-2993 PR 1): the thoughts mentioning it, newest first, under the window's
+   * role and extraction key, the first `limit` after a position, and how many; its neighbours by relation, the
+   * `neighbours` most supported, and how many. Throws ListCursorRefused for a cursor whose time Postgres cannot read.
+   */
+  entityPage(id: string, window: EntityWindow): Promise<EntityPage>;
+
+  /**
    * Migration 029's review queue (SMD-1294): the pairs db/consolidate.ts
    * judged to conflict, in one status (null for every status), most confident
    * first, each with both thoughts. Read-only — accepting or rejecting is the
@@ -4046,7 +4202,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 

@@ -20,10 +20,59 @@
  */
 
 import { codePointName } from "./guard.ts";
-import { HIDDEN_TEXT, TICKET_ID } from "./select.ts";
+import { HIDDEN_TEXT, TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
 
 /** The ticket the brief is for: its id, its title, description and Verify items, and the ids it names (parsed by the runner). */
 export type BriefTicket = { identifier: string; title: string; description: string; verify: string[]; named: string[] };
+
+/**
+ * The work next door, as the run's read after its claim found it (SMD-5137 PR 3b): each lapsed claim never released on
+ * a neighbour, in words the runner built from checked fields alone (the neighbour's key, how it stands, the holder's key
+ * name, the lease's end), never a claim's piece or label, which are another session's words; or that the check couldn't
+ * run (`notRun`), whose reason the run's notes carry and the brief never quotes: it can hold the brain's URL and fields
+ * of its answer (review pass 1). A live claim next door never reaches a brief: the run hands such a ticket back first.
+ */
+export type BriefNeighbours = { lapsed: string[]; notRun: boolean };
+
+/** The most lapsed claims next door the brief lists; the rest are counted (SMD-5137 PR 3b review pass 2). */
+export const NEIGHBOURS_IN_BRIEF = 10;
+
+/** A key's name as the brief shows it: letters, digits, `.`, `_`, `@` and `-`, as key names are; else it isn't shown. */
+const HOLDER = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
+
+/** The neighbours' read as the brief says it (BriefNeighbours): lapsed claims, or that the check didn't run. */
+export function briefNeighbours(read: NeighboursRead): BriefNeighbours {
+  if ("notRun" in read) return { lapsed: [], notRun: true };
+  const lapsed: string[] = [];
+  for (const n of read.neighbours) {
+    for (const c of n.claims) {
+      if (c.state !== "lapsed") continue;
+      const holder = HOLDER.test(c.holder) ? c.holder : "a key whose name isn't shown";
+      const ended = Number.isFinite(Date.parse(c.expiresAt)) ? `, its lease ended ${new Date(Date.parse(c.expiresAt)).toISOString()}` : "";
+      lapsed.push(`${neighbourWords(n, true)}: a lapsed claim by ${holder}${c.piece ? " on one of its pieces" : ""}, never released${ended}`);
+    }
+  }
+  return { lapsed, notRun: false };
+}
+
+/** The brief's section on the work next door, or nothing when there is none to say. */
+function neighboursSection(n: BriefNeighbours | undefined): string[] {
+  if (!n || (n.lapsed.length === 0 && !n.notRun)) return [];
+  if (n.notRun) {
+    return [
+      "# Work next door",
+      "- The runner couldn't check whether a ticket linked to this one is claimed; its log says why. Another session may be changing code next door, and you can't check either. If the ticket's own text says its change reaches into work another ticket covers, stop and say so (the way out) rather than change it.",
+      "",
+    ];
+  }
+  return [
+    "# Work next door",
+    "- These tickets linked to this one hold a lapsed claim, never released: work that may be paused on another machine, or finished and never released. You can't see that work from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.",
+    ...n.lapsed.slice(0, NEIGHBOURS_IN_BRIEF).map((l) => `  - ${l}`),
+    ...(n.lapsed.length > NEIGHBOURS_IN_BRIEF ? [`  - and ${n.lapsed.length - NEIGHBOURS_IN_BRIEF} more`] : []),
+    "",
+  ];
+}
 
 /** What the brief needs besides the ticket: where the session works, the claim it works under, and where its bundle goes. */
 export type BriefInput = {
@@ -40,6 +89,8 @@ export type BriefInput = {
   bundlePath: string;
   /** The directories whose base packages the runner installed in the clone before the session (packages.ts), in order; empty when it installed none. */
   installed: string[];
+  /** The work next door, from the run's read after its claim (SMD-5137 PR 3b); absent, the brief says nothing of it. */
+  neighbours?: BriefNeighbours;
 };
 
 /**
@@ -102,7 +153,7 @@ export function fence(text: string): string {
  * instruction. Call `ticketProblem` first: this assumes the ticket is clean.
  */
 export function buildBrief(input: BriefInput): string {
-  const { ticket, clonePath, branch, base, claimId, bundlePath, installed } = input;
+  const { ticket, clonePath, branch, base, claimId, bundlePath, installed, neighbours } = input;
   return [
     "You are an autonomous worker session. Do the one ticket below on the branch you are given, then stop. No one will reply to you while you run.",
     "",
@@ -120,10 +171,12 @@ export function buildBrief(input: BriefInput): string {
     '- It stands in for "the user". Wherever CLAUDE.md or a house rule says to ask the user, ask by stopping with your question (the way out). You will get no answer mid-run.',
     "- It, not you, pushes commits and writes any comment. You only commit on your branch and write the bundle named below.",
     "",
+    ...neighboursSection(neighbours),
     "# What you may and may not do",
     "- A sandbox and a pre-tool guard confine you to the clone and a short temp directory, a fixed set of tools, and plain shell commands. A blocked action is a boundary, not a puzzle to route around.",
     "- Your tools are Read, Edit, Write and Bash. Search the clone with `git grep` and list its files with `git ls-files`, through Bash: the Grep and Glob tools aren't yours.",
     "- Change nothing outside the ticket's scope: no refused path, no new dependency, no unrelated file.",
+    "- Name no absolute path of this machine in a commit message or a line you add: not the clone's, your temp directory's or the home directory's. The repository is public, and the gate fails a commit that holds one. Write a path relative to the repository instead; your report may name them, since the runner replaces them there.",
     "",
     ...sandboxSection(installed),
     "",
@@ -200,6 +253,7 @@ export function buildReviewBrief(input: ReviewBriefInput): string {
     "# What to look for",
     "- Correctness: does the diff do what the ticket asks, without breaking what it touches?",
     "- Scope: does it do only that — no unrelated change, no refused path, no new dependency, nothing outside the ticket?",
+    "- No absolute path of this machine in an added line (the worker's clone, a temp directory, a home directory): the repository is public, and the gate fails a commit that holds one.",
     "- Each Verify item: is it actually met by the diff?",
     "",
     "# Your report",
@@ -241,6 +295,7 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "",
     "# What to do",
     `- Fix what the findings call out, committing on ${branch} as before. Change nothing outside the ticket's scope, and add no refused path, dependency or unrelated file.`,
+    "- As before, name no absolute path of this machine in a commit message or a line you add: the gate fails a commit that holds one.",
     "- If you disagree with a finding, or cannot address it safely within this ticket, leave it and say so in your report — it will be listed on the PR for a person.",
     "",
     "# Before you stop",

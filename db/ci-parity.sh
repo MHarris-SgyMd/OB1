@@ -472,6 +472,7 @@ free_rows() {
   typecheck jev
   typecheck deploy/auth
   nodb dashboard          test-oauth.ts
+  nodb dashboard          test-parts-page.ts
   nodb .                 deploy/edge/edge.ts --self-check
   nodb .                 deploy/federated/broker.ts --self-check
   nodb .                 deploy/federated/federated.ts --self-check
@@ -488,6 +489,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/gates-check.ts --self-check
   nodb .                 scripts/agent-runner/tick-check.ts --self-check
   nodb .                 scripts/agent-runner/schedule-check.ts --self-check
+  nodb .                 scripts/agent-runner/report-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts
