@@ -260,7 +260,7 @@ export async function endStrays(p: ProcessDeps, runs: string | string[], claude:
 }
 
 /** A PublishResult's fields that stopWords doesn't read, for one rebuilt from a record's `stop`. */
-const STOPPED: PublishResult = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "" };
+const STOPPED: PublishResult = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, workflow: false, step: "precheck", reason: "" };
 
 /**
  * What the record says its hand-back's Linear write came to, for a comment (live.ts Relabelled): owed while a move or
@@ -286,7 +286,7 @@ export function commentFor(dir: string, r: RunRecord, repo: string, about?: Comm
   if (r.pr !== null) return prLinkComment(r.ticket, { number: r.pr, url: `https://github.com/${repo}/pull/${r.pr}` });
   const unpublished: Unpublished | null = r.stop
     ? {
-        words: r.stop.lost ? TOKEN_GONE : stopWords({ ...STOPPED, step: r.stop.step as PublishResult["step"], handToPerson: r.stop.final, acted: r.stop.acted, pushed: r.stop.pushed, unsent: r.stop.unsent === true }, (r.publishTries ?? 0) >= PUBLISH_TRIES || r.publishStalledSince !== undefined),
+        words: r.stop.lost ? TOKEN_GONE : stopWords({ ...STOPPED, step: r.stop.step as PublishResult["step"], handToPerson: r.stop.final, acted: r.stop.acted, pushed: r.stop.pushed, unsent: r.stop.unsent === true, workflow: r.stop.workflow === true }, (r.publishTries ?? 0) >= PUBLISH_TRIES || r.publishStalledSince !== undefined),
         pushed: r.pushed ?? "no",
         over: r.outcome === "handed-over",
         // How the claim ended, as its release found it (review passes 3, 4): a token gone, someone else's end, or no
@@ -867,11 +867,11 @@ export const PUBLISH_STALL_HOURS = 48;
 export const PUBLISH_STALL_GAP_HOURS = 6;
 
 /** Where a publish stopped, as the record keeps it (`stop`), and whether its branch reached GitHub (`pushed`), from a result and the record's `pushed` before it (`was`). */
-function stopOf(res: Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent">, was: RunRecord["pushed"]): { stop: NonNullable<RunRecord["stop"]>; pushed: RunRecord["pushed"] } {
+function stopOf(res: Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent"> & Partial<Pick<PublishResult, "workflow">>, was: RunRecord["pushed"]): { stop: NonNullable<RunRecord["stop"]>; pushed: RunRecord["pushed"] } {
   const now: RunRecord["pushed"] = res.pushed ? "yes" : res.step === "push" && !res.handToPerson && !res.unsent ? "maybe" : undefined;
   // A push an earlier try landed, or may have, stays so: a later try that stopped before its push says nothing of it.
   const pushed = now === "yes" || was === "yes" ? "yes" : now ?? was;
-  return { stop: { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent }, pushed };
+  return { stop: { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent, ...(res.workflow ? { workflow: true as const } : {}) }, pushed };
 }
 
 /**
@@ -907,14 +907,14 @@ async function retryPublish(d: ReconcileDeps, dir: string, r: RunRecord, brain: 
   // run's own try, ended by the runner stopping mid-publish, so its push may have run (review pass 2).
   const prior: RunRecord["pushed"] = r.pushed ?? (r.stop === undefined ? "maybe" : undefined);
   const where = (pushed: RunRecord["pushed"]): string => pushed === "yes" ? `branch ${r.branch} pushed to GitHub, a draft PR from it unconfirmed` : pushed === "maybe" ? `branch ${r.branch} may have reached GitHub, no draft PR opened` : `branch ${r.branch} in the bare repository, not pushed`;
-  type Stopped = Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent" | "closed">;
+  type Stopped = Pick<PublishResult, "step" | "handToPerson" | "acted" | "pushed" | "unsent" | "closed"> & Partial<Pick<PublishResult, "workflow">>;
   // `lost`: the claim's token is gone, so nothing is released, and its record says how the claim ended (review pass 2).
   // `ranOut`: the stall reached its bound, said as the runner's tries having run out.
   const settleStop = async (res: Stopped, why: string, lost = false, ranOut = false): Promise<void> => {
     const { stop, pushed } = stopOf(res, prior);
     const outcome: Outcome = res.closed ? "no-op" : res.handToPerson && res.acted ? "handed-over" : "work-failure";
     const kind = res.closed ? null : outcome === "handed-over" ? "label" : "work";
-    const words = lost ? TOKEN_GONE : stopWords({ published: false, pushed: res.pushed, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: res.handToPerson, closed: res.closed, acted: res.acted, unsent: res.unsent, step: res.step, reason: "" }, tries >= PUBLISH_TRIES || ranOut);
+    const words = lost ? TOKEN_GONE : stopWords({ published: false, pushed: res.pushed, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: res.handToPerson, closed: res.closed, acted: res.acted, unsent: res.unsent, workflow: res.workflow === true, step: res.step, reason: "" }, tries >= PUBLISH_TRIES || ranOut);
     // A closed ticket's release says so, as the live run's does (review pass 2).
     const reason = res.closed
       ? cut(`agent-runner: ${r.ticket} was closed, deleted or moved to another team before publishing (run ${r.run}); ${where(pushed)}, and the ticket is left as it was`)
