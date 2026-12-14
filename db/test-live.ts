@@ -68,7 +68,7 @@ import { ENTITY_EXTRACTION_PROMPT, ENTITY_PROMPT_VERSION, extractionKey } from "
 import { CHUNK_ESTIMATOR, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
 import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
-import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./config.mjs";
+import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./pass-keys.mjs";
 import { reachabilityReport, readHnswGraph, reachableFromEntry, type HnswElement, type HnswGraph } from "./hnsw-graph.ts";
 import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, type Doc } from "./ingest-records.ts";
 import { identityHash, readForgottenIdentities } from "./ingest-structure.ts";
@@ -19257,8 +19257,11 @@ if (want("16")) {
     }
     const tideWaits = lines.filter((l) => /^ {2}the provider is not answering \(/.test(l));
     const firstAsked = tideSeen.filter((p) => p.includes("newest reading") && p.includes("first neighbour")).length;
-    assert(twice && firstAsked >= 2 && !/ \(back within /.test(tideWaits[0] ?? "") && (tideWaits[1] ?? "").endsWith(" (back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on)"),
-           `a thought whose first pair is judged each cycle and its second never carries the schedule on: pairs asked again are no work got past (SMD-2636 PR 2, review pass 5; first pair asked ${firstAsked} times; ${tideWaits.map((l) => l.slice(-110)).join(" | ")})`);
+    // Match the second wait's line from "for one token" on: the end of consolidation's own calls text, the schedule and
+    // the carry note. SMD-5170 removed the row that held the calls text; SMD-5228 found no other row that held it.
+    assert(twice && firstAsked >= 2 && !/ \(back within /.test(tideWaits[0] ?? "")
+           && /for one token after \d+ s and then twice as long each time, up to 5 min \(back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on\)$/.test(tideWaits[1] ?? ""),
+           `a thought whose first pair is judged each cycle and its second never carries the schedule on: pairs asked again are no work got past (SMD-2636 PR 2, review pass 5; first pair asked ${firstAsked} times; ${tideWaits.map((l) => l.slice(-220)).join(" | ")})`);
     const loneAt = loneSeed ? ((await sql`SELECT extract(epoch FROM finished_at) * 1000 AS at, status FROM thought_work_claims WHERE thought_id = ${loneSeed}::uuid AND work_type = ${KEY}`)[0] as { at: number | null; status: string } | undefined) : undefined;
     assert(loneAt?.status === "succeeded" && loneAt.at !== null && Number(loneAt.at) < (waitAt[1] ?? 0),
            `…a thought with no candidate finished between the two outages, so the carry above held a finish with no call uncounted (review pass 6; ${loneAt?.status}, ${loneAt?.at !== undefined && loneAt?.at !== null ? Math.round(Number(loneAt.at) - (waitAt[1] ?? 0)) : "?"} ms from the second wait)`);
@@ -26043,6 +26046,12 @@ if (want("26")) {
         port: 0,
         hostname: "127.0.0.1",
         async fetch(req) {
+          // The mode as the call arrives, and the only one it answers by. A "slow" call sleeps 2.5 s, past its run's 1 s
+          // OB1_LLM_TIMEOUT: by the time it wakes its run may have exited and the next case set its own mode, and a read of
+          // `mode` then could take the one-shot "half" answer meant for the next run's first call (SMD-5269). A one-shot
+          // mode ("half", "flaky") is spent in the same step it is read, so two calls arriving together never both take it.
+          const asked = mode;
+          if (asked === "half" || asked === "flaky") mode = "answer";
           const body = (await req.json()) as { messages?: { content?: string }[] };
           bodies.push(body as Record<string, unknown>);
           prompts.push(String(body.messages?.at(-1)?.content ?? ""));
@@ -26052,24 +26061,18 @@ if (want("26")) {
             await act();
           }
           // A provider's error body that would forge report lines: carriage returns are line ends in markdown.
-          if (mode === "refuse") return new Response(`bad request\r# zq3 forged heading\r---\r**Safety:** zq3 forged <img src=x> [x](javascript:x) ${String.fromCharCode(27)}[31m`, { status: 400 });
-          if (mode === "number") return Response.json({ choices: [{ message: { content: 7 } }] });
-          if (mode === "null") return new Response("null", { headers: { "content-type": "application/json" } });
-          if (mode === "slow") await Bun.sleep(2500);
+          if (asked === "refuse") return new Response(`bad request\r# zq3 forged heading\r---\r**Safety:** zq3 forged <img src=x> [x](javascript:x) ${String.fromCharCode(27)}[31m`, { status: 400 });
+          if (asked === "number") return Response.json({ choices: [{ message: { content: 7 } }] });
+          if (asked === "null") return new Response("null", { headers: { "content-type": "application/json" } });
+          if (asked === "slow") await Bun.sleep(2500);
           // Prose once, then the answer: some answers unreadable, not every one.
-          if (mode === "half") {
-            mode = "answer";
-            return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
-          }
-          if (mode === "cut") return Response.json({ choices: [{ message: { content: '{"contradictions": [{"refs": ["t1", "t2"], "issue": "cut sh' }, finish_reason: "length" }] });
+          if (asked === "half") return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
+          if (asked === "cut") return Response.json({ choices: [{ message: { content: '{"contradictions": [{"refs": ["t1", "t2"], "issue": "cut sh' }, finish_reason: "length" }] });
           // Transient every time: the retries run out (review pass 8, mutant).
-          if (mode === "down") return new Response("busy", { status: 503 });
+          if (asked === "down") return new Response("busy", { status: 503 });
           // Transient once: a 503, then the answer.
-          if (mode === "flaky") {
-            mode = "answer";
-            return new Response("busy", { status: 503 });
-          }
-          if (mode === "refs") {
+          if (asked === "flaky") return new Response("busy", { status: 503 });
+          if (asked === "refs") {
             return Response.json({ choices: [{ message: { content: JSON.stringify({ stale_facts: [
               { refs: [2], issue: "zq3 two" }, { refs: ["3"], issue: "zq3 three" }, { refs: ["T4"], issue: "zq3 four" },
               { refs: [" t5 "], issue: "zq3 five" }, { thought_ids: ["t6"], issue: "zq3 six" }, { refs: ["t7"], issue: 7 }, { refs: ["t8"], issue: "y".repeat(300) },
@@ -26077,7 +26080,7 @@ if (want("26")) {
               { refs: ["t11"], issue: `zq3 tag${String.fromCodePoint(0xe0049, 0xe0047, 0xe004e)}` }, { refs: ["t12"], issue: `zq3 key wc_${"a1".repeat(32)}` },
             ] }) } }] });
           }
-          const content = mode === "prose" ? "I could not find any issues worth naming."
+          const content = asked === "prose" ? "I could not find any issues worth naming."
             : "```json\n" + JSON.stringify({
               contradictions: [{ refs: ["t1", "t2"], issue: `zq3 <i>conflict</i> \`x\` ${"z".repeat(400)}`, suggested_action: "merge them" }],
               stale_facts: [{ refs: [2, "t2", "t77"], issue: "zq3 old news" }],

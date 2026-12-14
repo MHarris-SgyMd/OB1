@@ -3902,7 +3902,7 @@ returns them anyway); `--retry-fallbacks` is honoured on every run, since a
 caveat row is neither failed nor a lease, and a row succeeded with a caveat is
 at the target unless its thought moved, in which case the data rule takes it.
 Which key pools how — a model's own key by the label, a `--job` key every
-thought — is `poolModelFor` in `config.mjs`, one rule for this tool and for
+thought — is `poolModelFor` in `pass-keys.mjs`, one rule for this tool and for
 preflight's "not yet in the pool"; under a `--job` key a model change starts
 the pass over as before 021, since that key cannot judge by label.
 `--status` and a run print the corpus by model, and say what preflight's
@@ -3910,7 +3910,7 @@ the pass over as before 021, since that key cannot judge by label.
 `--dry-run` answer on an older schema.
 
 **What preflight sees.** A pass is *unfinished* while any row under its key is
-pending, leased or failed — `passUnfinished` in `config.mjs`, one rule for this
+pending, leased or failed — `passUnfinished` in `pass-keys.mjs`, one rule for this
 tool and for `server-portable/preflight.ts`, which reads the claim table on
 every start and reports, in the counts `--status` prints, every unfinished
 key that starts with `reembed:` (the configured model's key, or a backfill's;
@@ -4066,7 +4066,7 @@ meanings by status, and `release_thought`'s comment says `p_error` is stored
 whatever the status and what it means on success; `test-schema` [27] asserts
 the live text of both, so a later redefinition that re-issues 015's shorter
 comment fails the suite (SMD-1313 is the generic form). A subject pool's pending
-or claimed row may carry a third, the sweep's hang mark (db/config.mjs's
+or claimed row may carry a third, the sweep's hang mark (db/pass-keys.mjs's
 `HUNG_MARK`, SMD-3306 PR 6b-1), which the column's comment does not name: no
 migration made it. The server still remembers a refusal for the life of its
 process; shaping that latch is SMD-1054.
@@ -7909,7 +7909,7 @@ else re-tags a thought the policy kept from the model at capture, so the
 worker's own gate fails it naming the rule while the policy refuses it, and
 `--retry-failed` revisits it once the policy changes). Each run
 pools it under `retag:<metadata model>@p<METADATA_PROMPT_VERSION>`
-(`db/config.mjs`'s `retagKey`, recorded in `ob1_config.retag_key` by the first
+(`db/pass-keys.mjs`'s `retagKey`, recorded in `ob1_config.retag_key` by the first
 run that writes): `enqueue_thoughts` for the thoughts not pooled, and
 `requeue_thought_work`'s reset, guarded to a row still `succeeded`, for one
 re-tagged before and back in the backlog; a
@@ -7941,7 +7941,7 @@ writing run's `--job` must name the recipe it writes. `--status` and
 `--dry-run` write nothing. `rebuild_derived` requeues a tags row it marks
 under the recorded key since migration 150 (PR 2). Preflight's `retag pass`
 row counts each `retag:` key's pool by the unfinished-pass rule, and the
-backlog by the worker's own predicate (`db/config.mjs`'s `RETAG_DUE_SQL`, PR
+backlog by the worker's own predicate (`db/pass-keys.mjs`'s `RETAG_DUE_SQL`, PR
 3a), and says where this server tags captures under another key than the
 recorded one (PR 3b). Its engine takes what a caller like the sleep scheduler
 passes (PR 4a-1): an `onPass` that also hands over the abort of each worker's
