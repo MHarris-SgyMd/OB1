@@ -4931,6 +4931,16 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   age(1, 61);
   await claimsHook();
   assert(renews().at(-1)?.args.branch === "me/smd-9001-place" && renews().at(-1)?.args.worktree === "wt", "…and through the hook a renewal passes the worktree's branch with its name");
+  // A stack: two claims in the worktree, one branch checked out. The branch is one claim's, so neither renewal sends it;
+  // the worktree and session still go (review pass 4: every claim recorded the checked-out branch).
+  putClaim(140, { piece: "PR 2" });
+  age(1, 61);
+  const stackFrom = renews().length;
+  await claimsHook();
+  const stackRenews = renews().slice(stackFrom);
+  assert(stackRenews.length === 2 && stackRenews.every((r) => !("branch" in r.args) && r.args.worktree === "wt" && r.args.session === "s-claims"),
+    "with several claims in the worktree (a stack), no renewal sends the checked-out branch, which is one claim's; the worktree and session go");
+  rmSync(join(CLAIMS, `${C(140)}.json`));
   writeFileSync(join(WT, ".git"), "gitdir: /elsewhere/.git/worktrees/wt\n");
   // What the brain says of the place goes on the renewal's line: a server from before 167 drops it unread, and a fill
   // that left a field out says which; a place recorded adds nothing.

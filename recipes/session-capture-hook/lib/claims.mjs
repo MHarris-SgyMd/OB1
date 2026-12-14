@@ -845,7 +845,12 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   for (const { brain, f } of stamps) {
     try { await stampOne(brain, f, stampBudgetMs); } catch (e) { useStateRoot(brain.root); log(`claims: stamp dropped: ${claimLabel(f.claim)} — ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
   }
+  // The branch checked out names a claim's own branch only where the worktree holds that claim alone: in a stack of
+  // pull requests it is one claim's, and sending it with the others' renewals would record it on every claim, so a
+  // merged piece's claim would point a stale check at the open piece's PR (review pass 4). The worktree and session
+  // hold for every claim there.
   const place = placeOf(root, sessionArg);
+  if (files.filter((f) => f.claim).length !== 1) delete place.branch;
   for (const { brain, f } of work) outcomes.push(await renewOne(brain, f.path, f.claim, place));
   return outcomes;
 }
