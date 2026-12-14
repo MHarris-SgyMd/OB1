@@ -262,8 +262,12 @@ export async function selfCheck(): Promise<number> {
     ok(!ruleset.ok && ruleset.final && !("workflow" in ruleset), "a ruleset's refusal is final, not marked");
     const local = line("[rejected] (refusing to allow a GitHub App to create or update workflow `x.yml` without `workflows` permission)");
     ok(!local.ok && local.final && !("workflow" in local), "the words after git's own `[rejected]` are not GitHub's refusal, so not marked");
-    const passing = line("[remote rejected] (refusing to allow a GitHub App to create or update workflow `x.yml`: Internal Server Error)");
-    ok(!passing.ok && !passing.final && !("workflow" in passing), "GitHub's words saying it was passing are retried, not marked");
+    for (const file of ["pr-timeout.yml", "retry-unavailable.yml", "temporarily-off.yml"]) {
+      const named = line(`[remote rejected] (refusing to allow a GitHub App to create or update workflow \`.github/workflows/${file}\` without \`workflows\` permission)`);
+      ok(!named.ok && named.final && named.workflow === true && named.detail.startsWith("GitHub refused the push"), `a workflow named ${file}, whose name holds words of a passing error, is still final and marked`);
+    }
+    const passing = line("[remote rejected] (Internal Server Error)");
+    ok(!passing.ok && !passing.final && !("workflow" in passing), "GitHub's passing error is still retried, not marked");
     const quoted = line("[remote rejected] (hook declined: refusing to allow a GitHub App to create or update workflow)");
     ok(!quoted.ok && quoted.final && !("workflow" in quoted), "the words anywhere but first in GitHub's reason are not its refusal");
   });

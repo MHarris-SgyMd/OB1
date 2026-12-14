@@ -404,8 +404,9 @@ export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitH
  * from) or `remote rejected` (GitHub refused it: a ruleset, a workflow file the App may not write, a hook), which only a
  * person can sort out, unless GitHub's words say it was passing (an internal error, a timeout, "try again"). A `remote
  * failure` is retried, as is git failing before any ref. A `remote rejected` in GitHub's words for a workflow file the
- * App may not write is marked `workflow` (SMD-5306): the branch touches no `.github/` path (the gate refuses one), so
- * `main` changed a workflow since the run's base, and GitHub reads a new branch against `main` as it is now.
+ * App may not write is final and marked `workflow`, whatever file it names (SMD-5306): the branch touches no `.github/`
+ * path (the gate refuses one), so `main` changed a workflow since the run's base, and GitHub reads a new branch against
+ * `main` as it is now.
  */
 export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true } {
   const ref = `refs/heads/${branch}`;
@@ -415,11 +416,12 @@ export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: f
   if (out.code === 0 && (flag === "*" || flag === " " || flag === "=")) return { ok: true };
   if (flag === "!") {
     const why = said(line?.split("\t")[2] ?? "rejected", 160);
+    // Read first: GitHub's refusal of a workflow file is never a passing error, and the file it names is free text that
+    // the passing words below could match (`pr-timeout.yml`).
+    if (WORKFLOW_REFUSAL.test(why)) return { ok: false, final: true, detail: `GitHub refused the push of ${branch}: ${why}`, workflow: true };
     const passing = /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable/i.test(why);
     const local = /^\[rejected\]/.test(why);
-    const detail = `${local ? "the push was rejected" : passing ? "the push failed" : "GitHub refused the push"} of ${branch}: ${why}`;
-    if (!passing && WORKFLOW_REFUSAL.test(why)) return { ok: false, final: true, detail, workflow: true };
-    return { ok: false, final: !passing, detail };
+    return { ok: false, final: !passing, detail: `${local ? "the push was rejected" : passing ? "the push failed" : "GitHub refused the push"} of ${branch}: ${why}` };
   }
   return { ok: false, final: false, detail: `git push of ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
 }
