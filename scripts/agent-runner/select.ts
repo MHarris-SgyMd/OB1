@@ -54,7 +54,10 @@ export type Claim = { id: string; issue: string; piece: string | null; holder: s
 /** One ticket's claims, or why they could not be read. */
 export type ClaimsRead = { claims: Claim[]; truncated: boolean } | { unreadable: string };
 
-/** An unreleased claim on a ticket near the one asked, as `claimed_neighbours` answers it (server-portable/core/neighbours.ts), the fields read here. */
+/**
+ * An unreleased claim on a ticket near the one asked, as `claimed_neighbours` answers it
+ * (server-portable/core/neighbours.ts), the fields read here.
+ */
 export type NeighbourClaim = { holder: string; piece: string | null; state: string; expiresAt: string };
 /**
  * A ticket near the one asked that holds an unreleased claim: its key, how it stands to the ticket (or, at two links,
@@ -302,8 +305,9 @@ const neighbourWords = (n: Neighbour): string => (n.via ? `${n.key} (${standsWor
  * The brain must hold the ticket's own row (`known`): an empty list about a ticket it never took in says nothing, so
  * `known` false holds the ticket, and so does an answer that doesn't say (`known` null, the maintainer's call of
  * 2026-12-13). A check that could not run (no route on the brain before the release carrying it, a failed read,
- * board-sync stale or stopped) holds nothing: the ticket is taken, and a note says the check did not run (the
- * maintainer's call of 2026-12-13). It is asked only of a ticket the label, board and work checks leave clear.
+ * board-sync not current: facts.ts boardSyncStale) holds nothing: the ticket is taken, and a note says the check did
+ * not run (the maintainer's call of 2026-12-13). It is asked only of a ticket the label, board and work checks leave
+ * clear.
  */
 export function neighbourReasons(identifier: string, facts: Facts): { reasons: string[]; notes: string[] } {
   const read = facts.neighbours?.(identifier) ?? { notRun: "the neighbours were not read" };
@@ -336,8 +340,8 @@ export const takenFirst = (taken: string): string => `a run takes one ticket, an
 /**
  * Every ticket's verdict, in the order a run considers them. A ticket that fails the label or board checks is
  * skipped for those; one that passes them is held to the work checks, and one those leave clear to the neighbour check,
- * whose notes it carries (the dry run reads the neighbours of those alone, review pass 1).
- * The first that passes everything is taken, and each later one that does is skipped for that reason alone.
+ * whose notes it carries (the dry run reads the neighbours of those alone, review pass 1). The first that passes
+ * everything is taken, and each later one that does is skipped for that reason alone.
  */
 export function select(tickets: Ticket[], facts: Facts, rules: Rules): Verdict[] {
   let taken: string | null = null;

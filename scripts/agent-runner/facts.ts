@@ -430,8 +430,9 @@ function neighbourOf(v: unknown): Neighbour | null {
  * SMD-5137), or why the check could not run, for every ticket at once or for one: no REST URL or key, a brain that
  * doesn't say it is stable, board-sync not current (boardSyncStale), no route (the REST core's `NO_ROUTE`: a release
  * before SMD-5137 PR 1), or a read that failed or came back in a shape the rule doesn't read. A check that could not
- * run holds no ticket (select.ts neighbourReasons). `known` absent or null reads as null, which the rule holds. The
- * key goes in the `x-brain-key` header, never the URL, and no request follows a redirect.
+ * run holds no ticket (select.ts neighbourReasons). `known` absent or null reads as null, which the rule holds. A
+ * request that throws, or a body that stalls, ends the reads: each ticket after it says so, unasked. The key goes in
+ * the `x-brain-key` header, never the URL, and no request follows a redirect.
  */
 export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string | null, tickets: string[]): Promise<Map<string, NeighboursRead>> {
   const out = new Map<string, NeighboursRead>();
@@ -478,11 +479,16 @@ export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string 
       // here, and ends the reads as a request that throws does (review pass 2: jsonOf read it as not JSON, and the
       // reads went on, a time limit each).
       const text = await res.text();
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = NOT_JSON;
+      }
       // No route is the REST core's own refusal of a path it doesn't serve (404 `NO_ROUTE`, or 405 for a path it
       // serves another method on): a brain before the release carrying the route. It is said for this ticket and
-      // every one not yet read, and never overwrites a read made. Any other 404, a proxy's say, is this ticket's
+      // every one not yet read, and never overwrites a read made. Any other 404, a proxy's own, is this ticket's
       // alone (review passes 1 and 2: a 404 had been read as no route by its place in the loop).
-      const code = res.status === 404 ? (() => { try { return (JSON.parse(text) as { code?: unknown } | null)?.code; } catch { return undefined; } })() : undefined;
+      const code = res.status === 404 && body !== null && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
       if (code === "NO_ROUTE" || res.status === 405) {
         for (const t of tickets) if (!out.has(t)) out.set(t, { notRun: `${base} has no claimed_neighbours route (a release before SMD-5137)` });
         return out;
@@ -490,11 +496,6 @@ export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string 
       if (!res.ok) {
         out.set(ticket, { notRun: `claimed_neighbours answered ${res.status}` });
         continue;
-      }
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = NOT_JSON;
       }
     } catch (e) {
       broken = failed(e);
