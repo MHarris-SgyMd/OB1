@@ -2532,24 +2532,25 @@ const DENO_EXCEPTIONS = new Map<string, CountedException>([]);
  * no regex). A `/` opens a regex literal where a value cannot end — after `(`,
  * `,`, `=`, `:`, `[`, `!`, `&`, `|`, `?`, `{`, `;`, `<`, `>`, an arithmetic
  * operator, the start of the text, a keyword such as `return` (not a member
- * named like one, `a.return / b`, nor the name a `const`, `let` or `var`
- * declares spelled like one, `var await = 4; await / 2`, nor `of` outside a
+ * named like one, `a.return / b`, nor `await` or `yield` once a `const`,
+ * `let` or `var` declares it, `var await = 4; await / 2`, nor `of` outside a
  * `for` head, the one place it is a keyword: `const of = 4; of / 2`), the `)`
  * of an `if`, `while`, `for` or `with` head (`if (ok) /'/.test(v)`), or a
  * block's `}` — and is blanked to its closing `/` on the same line (a
  * `]`-closed class may hold one); a `/` with no close on its line is a
  * division, and so is one after any other `)`, after an object literal's `}`
- * on its own line (`{} / 2`: a `{` opens one after an operator, `(`, `,`,
- * `[`, a key's `:` or a keyword that takes a value; on a later line the `}`
- * is read as a type literal's at a statement's end, `type T = { a: 1 }`,
+ * on the `/`'s line (`{} / 2`: a `{` opens one after an operator, `(`, `,`,
+ * `[`, a key's `:` or a keyword that takes a value; with a line between, the
+ * `}` is read as a type literal's at a statement's end, `type T = { a: 1 }`,
  * which the parser ends there), right after `<` (`</td>` is JSX's closer, and
  * two on a line read as a regex spanning the cell between, .tsx being in
  * scope; `n < /'/` is a regex), after a postfix `++` or `--`, and after a
  * non-null `x!` — a `!` right after a name or a closing bracket, unless that
- * name is a keyword not led by a `.` or that bracket closes a control head
- * (`return!/re/` and `if (a)!/re/` still negate; SMD-3323). SMD-3658's review
- * found a head's `)`, `<`, an object literal's `}` and a keyword's spelling
- * on a name each read the other way, hiding the rest of the line (SMD-3716).
+ * name reads as a keyword by the rule above or that bracket closes a control
+ * head (`return!/re/` and `if (a)!/re/` still negate; SMD-3323). SMD-3658's
+ * review found a head's `)`, `<`, an object literal's `}` and a keyword's
+ * spelling on a name each read the other way, hiding the rest of the line
+ * (SMD-3716).
  * What this cannot read: a regex right after `<` (`n </'/` in a .ts file), a
  * division after a function or class expression's `}` (`function () {} / 2`,
  * read as a block's), after an object literal a ternary's `:` opens
@@ -2571,8 +2572,10 @@ const CONTROL_HEAD = new Set(["if", "while", "with"]);
 const FOR_HEAD = 2;
 /** Of REGEX_AFTER_WORD, those a `{` after opens a block, not an object literal (`function f(): void {`). */
 const BLOCK_AFTER_WORD = new Set(["do", "else", "void"]);
-/** The declarators whose first name, if spelled like a keyword (`var await = 4`), is read as a name after (SMD-3716). */
+/** The declarators whose first name, if DECLARABLE and then `=`, `:`, `,` or `;`, is read as a name after (SMD-3716). */
 const DECLARATORS = new Set(["const", "let", "var"]);
+/** The REGEX_AFTER_WORD words a script can declare (`var await = 4`); the rest are reserved, and `of` reads by its `for` head. */
+const DECLARABLE = new Set(["await", "yield"]);
 function blanked(text: string, stringsToo: boolean): string {
   return scan(text, 0, stringsToo, false).out;
 }
@@ -2607,8 +2610,8 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
   // Each open `(`: a control head's (`if`, `while`, `with`), a `for` head's, or neither; and each open `{`: an object
   // literal's or a block's. `closedHead` and `closedObject` say which the last `)` and `}` closed, `headBeforeLast` that
   // the `)` right before `last` closed a head (`if (a)!/re/` negates), `prevWord` the identifier before `word` with
-  // nothing but spaces between (`for await (`), and `declared` the names a `const`, `let` or `var` gave a keyword's
-  // spelling (SMD-3716).
+  // nothing but spaces between (`for await (`), and `declared` the DECLARABLE names a `const`, `let` or `var` declared
+  // (SMD-3716).
   const parens: number[] = [], braces: boolean[] = [], declared = new Set<string>();
   let closedHead = false, closedObject = false, headBeforeLast = false, prevWord = "", declaring = false;
   const blank = (s: string) => s.replace(/[^\n]/g, " ");
@@ -2622,16 +2625,17 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
     headBeforeLast = adjacent && last === ")" && closedHead;
     lastEnd = out.length - 1;
     const inWord = /[\w$]/.test(ch);
-    if (declaring && (!wordOpen || !inWord) && REGEX_AFTER_WORD.has(word)) declared.add(word); // the declared name ended
+    // The declared name ended at a `=`, `:`, `,` or `;` (`x as const` and a `return` on the next line declare nothing).
+    if (declaring && !inWord && "=:,;".includes(ch) && DECLARABLE.has(word)) declared.add(word);
     if (inWord) {
       if (!wordOpen) { declaring = !afterDot && DECLARATORS.has(word); prevWord = word; afterDot = last === "."; }
       word = wordOpen ? word + ch : ch; wordOpen = true;
     } else { declaring = false; word = ""; wordOpen = false; }
     last = ch;
   };
-  // `word` read as the keyword it is spelled like: not a member (`a.of`), not a name declared, and `of`, which no
-  // module reserves, only where it can be one, in a `for` head.
-  const keyword = () => REGEX_AFTER_WORD.has(word) && !afterDot && (word === "of" ? parens[parens.length - 1] === FOR_HEAD : !declared.has(word));
+  // A word read as the keyword it is spelled like: not a member (`a.of`), not a name declared, and `of`, which no
+  // module reserves, only where it can be one, in a `for` head. The regex test and the non-null test both read it.
+  const isKeyword = (w: string, dot: boolean) => REGEX_AFTER_WORD.has(w) && !dot && (w === "of" ? parens[parens.length - 1] === FOR_HEAD : !declared.has(w));
   let i = from;
   for (; i < text.length;) {
     const c = text[i], d = text[i + 1];
@@ -2673,13 +2677,13 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
     // `a++ / 2` and `a-- / 2` divide: a postfix operator ends a value. So does TypeScript's non-null `x!`, where the `!`
     // follows a value with nothing between (`return!/re/` still negates a regex).
     const postfix = (last === "+" || last === "-") && beforeLast === last;
-    const nonNull = last === "!" && /[\w$)\]]/.test(beforeLast) && !(REGEX_AFTER_WORD.has(wordBeforeLast) && !dotBeforeLast) && !headBeforeLast;
+    const nonNull = last === "!" && /[\w$)\]]/.test(beforeLast) && !isKeyword(wordBeforeLast, dotBeforeLast) && !headBeforeLast;
     // A value ends at a `)` that closes no control head and at an object literal's `}` with no line between it and the
     // `/` (one a line before is read as a type literal's at a statement's end, `type T = { a: 1 }`, which the parser ends
     // there), and a `<` right before the `/` is JSX's closer, `</`; a control head's `)`, a block's `}` or a spaced `<`
     // ends no value, so a regex may follow.
     const valueEnded = c === "/" && ((last === ")" && !closedHead) || (last === "}" && closedObject && !out.includes("\n", lastEnd)) || (last === "<" && lastEnd === out.length - 1));
-    if (c === "/" && !postfix && !nonNull && !valueEnded && (last === "" || "(,=:[!&|?{};+-*%<>~^)".includes(last) || keyword())) {
+    if (c === "/" && !postfix && !nonNull && !valueEnded && (last === "" || "(,=:[!&|?{};+-*%<>~^)".includes(last) || isKeyword(word, afterDot))) {
       // A regex literal, if one closes on this line; else the `/` is a division.
       let j = i + 1, inClass = false, closed = false;
       for (; j < text.length && text[j] !== "\n"; j++) {
@@ -2704,7 +2708,7 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
     // An object literal opens where a value is wanted: after an operator, `(`, `,`, `[`, a key's `:` (one inside an
     // object literal: a label's or a `case`'s opens a block), a keyword that takes a value (`return {`; not `else`, `do`,
     // or `void`, a return type before a body), or at a `${`'s start; else a block.
-    else if (c === "{") braces.push(last === "" ? inExpression : last === ":" ? braces[braces.length - 1] === true : "(,=[!&|?+-*%<~^".includes(last) || (keyword() && !BLOCK_AFTER_WORD.has(word)));
+    else if (c === "{") braces.push(last === "" ? inExpression : last === ":" ? braces[braces.length - 1] === true : "(,=[!&|?+-*%<~^".includes(last) || (isKeyword(word, afterDot) && !BLOCK_AFTER_WORD.has(word)));
     else if (c === "}") closedObject = braces.pop() ?? false;
     emit(c); i++;
   }
@@ -8844,9 +8848,10 @@ function checkLoopbackListeners() {
     ["export default /'/.source; const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["if (a) !/'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["const n = a + +/'/.source.length; const s = Bun.serve({ port: 0 });", ["site@1"]],
-    // A regex after a control head's `)` (and its `)!`) or a spaced `<`, a division after an object literal's `}` on its
-    // line or a name spelled like a keyword (SMD-3716); beside them the readings kept: a call's `)` divides, JSX's `</`
-    // closes, and a block's `}`, a type literal's a line before and a `for` head's `of` precede a regex.
+    // A regex after a control head's `)` (and its `)!`) or a spaced `<`, a division after an object literal's `}` on the
+    // `/`'s line or a name spelled like a keyword (`of`, before a non-null `!` too, or a declared `await`; SMD-3716);
+    // beside them the readings kept: a call's `)` divides, JSX's `</` closes, `as const` declares no `return`, and a
+    // block's `}`, a type literal's a line before and the `of` of a `for` or `for await` head precede a regex.
     ["if (a) /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["while (a) /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["for (;;) /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
@@ -8859,7 +8864,11 @@ function checkLoopbackListeners() {
     ["if (a) {} /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["type T = { a: 1 }\n/'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@2"]],
     ['const of = 4; const n = of / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ['const of = a; const n = of! / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ['var await = 4; const n = await / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ["const t = x as const\nreturn t; const ok = () => { return /'/.test(s); }; const s = Bun.serve({ port: 0 });", ["site@2"]],
     ["for (const x of /'/.exec(s) ?? []) f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ["for await (const x of /'/.exec(s) ?? []) f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ['const v = a++ / 2; const s = Bun.serve({ port: 0 }); const w = b / 3;', 1],
     ['const s = Bun.serve({ port: 0, hostname: "127.0.0.1" ];', 1],
     ['server.listen("0", () => done());', 1],
