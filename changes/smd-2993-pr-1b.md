@@ -34,6 +34,10 @@ PR 1b of SMD-2993, between PR 1 (OB1 PR 1068, the two reads) and PR 2 (the entit
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
+| 1 | PR 1's unreleased changelog line advertised GET /v1/entity, a name lookup and ENTITY_AMBIGUOUS, beside this PR's line removing them in one release's notes | cold-read | at the maintainer's word, PR 1's changelog line describes the read as it ships; its record untouched (e82d900c0) |
+| 1 | An empty id over MCP reached the REST client and faulted FAILED | run-it | min(1): an input error, held in [36] (e82d900c0) |
+| 1 | [36]'s old-route row passed on any 404, and its MCP row on any error | cold-read | NO_ROUTE asserted, and the input error by its words (e82d900c0) |
+| 1 | The description left a model no way from a name to an id; stale words in [23g]'s header, [36] and the store's name resolution | cold-read | said: search for a thought that names it and read its entities; the words corrected (e82d900c0) |
 
 **Not taken.**
 - **The name resolution stays in the store** with no operation over it until PR 2, which is next on the ticket's plan.
