@@ -1855,7 +1855,7 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   // block comment counted again).
   // Review pass 5: both through one reader. The literal's cells stood beside the statement's own read, so a
   // statement read by another pattern passed with the literal still read by the config's.
-  const { stripSqlComments } = await import("../db/config.mjs");
+  const { stripSqlComments } = await import("../db/sql-rules.mjs");
   const uncommented = (sqlText: string) => stripSqlComments(sqlText) as string;
   const catalogSql = uncommented(partsCatalog);
   const blockedOut = uncommented("SELECT jsonb_build_object('a', to_regclass('a') IS NOT NULL /*, 'b', to_regclass('b') IS NOT NULL */) -- 'c', to_regclass('c') IS NOT NULL");

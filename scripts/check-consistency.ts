@@ -55,7 +55,7 @@
  *      literal-aware strip, string literals included (SMD-1796; widened from
  *      schemas/ and db/ to db/ and the seven category directories by
  *      SMD-1810); the rules are
- *      db/config.mjs's SUPABASE_SQL_RULES, which test-schema [10], [40] and
+ *      db/sql-rules.mjs's SUPABASE_SQL_RULES, which test-schema [10], [40] and
  *      [50] apply from inside the suite; no exceptions
  *  13. every port a compose file under deploy/ publishes names its host address
  *      as a knob that defaults to the literal 127.0.0.1 — the short form
@@ -247,7 +247,7 @@
  *      hit too, and belongs in a `--` comment) — in every .sql git tracks or
  *      would track, db/migrations/ included (Daemonic Brain's migrations DROP
  *      FUNCTION and DROP TRIGGER, which destroy no row, and none drops a
- *      table); the rules are db/config.mjs's
+ *      table); the rules are db/sql-rules.mjs's
  *      DESTRUCTIVE_SQL_RULES through destructiveSqlIn, with counted
  *      per-(file, rule) exceptions as 7's (none today) (SMD-1936)
  *  22. no vendored file imports @supabase/supabase-js at runtime — a
@@ -812,7 +812,8 @@ import { isBuiltin } from "node:module";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coreColumnCommentStatement, coreFunctionStatement, DESTRUCTIVE_SQL_RULES, destructiveSqlIn, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked, stripSqlComments, supabaseIsmsIn } from "../db/config.mjs";
+import { coreColumnCommentStatement, coreFunctionStatement, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked } from "../db/config.mjs";
+import { DESTRUCTIVE_SQL_RULES, destructiveSqlIn, stripSqlComments, supabaseIsmsIn } from "../db/sql-rules.mjs";
 import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
@@ -2767,7 +2768,7 @@ function checkBunNative() {
 // with a note pointing at `migrate.ts --grant`'s `community` group; this keeps
 // them from coming back — and holds db/ to the same rule
 // test-schema [10] has held the migrations to since the start, now one
-// spelling: db/config.mjs's SUPABASE_SQL_RULES over stripSqlComments, which
+// spelling: db/sql-rules.mjs's SUPABASE_SQL_RULES over stripSqlComments, which
 // is literal-aware (a `--` inside a string no longer hides the rest of its
 // line — SMD-1316's ask) and scans string literals, since `EXECUTE 'GRANT … TO
 // service_role'` runs the grant as surely as the bare statement. Every .sql
@@ -6358,7 +6359,7 @@ checkRulesetRecord();
 // flagged twice in SMD-1730's review against the sentence — and 034's
 // `DELETE FROM query_log` with its WHERE on the next line. So the rule is
 // stated as what it means, a SQL file must never destroy rows a brain already
-// holds, and read as STATEMENTS: db/config.mjs's DESTRUCTIVE_SQL_RULES through
+// holds, and read as STATEMENTS: db/sql-rules.mjs's DESTRUCTIVE_SQL_RULES through
 // destructiveSqlIn — the comment-stripped text (stripSqlComments, literal-
 // aware, so a header quoting a statement to say why the file has none is not
 // a hit), a TRUNCATE counted only when a table follows it (a trigger event, a
@@ -11436,7 +11437,7 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/config.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
+  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },

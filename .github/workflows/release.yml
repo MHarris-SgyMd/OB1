@@ -90,6 +90,8 @@ on:
       - "db/migrations/**"
       - "db/config.mjs"
       - "db/config.d.mts"
+      - "db/sql-rules.mjs"
+      - "db/sql-rules.d.mts"
       - "db/version.mjs"
       - "db/version.d.mts"
       - ".dockerignore"
