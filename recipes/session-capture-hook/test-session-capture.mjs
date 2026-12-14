@@ -4791,7 +4791,9 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     c.place = { worktree: args.worktree ?? was.worktree ?? null, branch: args.branch ?? was.branch ?? null, session: args.session ?? was.session ?? null };
     // A server from before 167 echoes no place keys at all; one whose fill left a field past its bound says which.
     const claimSc = c.state === "old-server" ? { id: args.id, issue: "SMD-9001", piece: null, expiresAt } : { id: args.id, issue: "SMD-9001", piece: null, expiresAt, ...c.place };
-    const placeSc = c.state === "place-past" ? { placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } : c.state === "before-167" ? { placeUnrecorded: "before_167" } : {};
+    const placeSc = c.state === "place-past" ? { placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } : c.state === "before-167" ? { placeUnrecorded: "before_167" } : c.state === "place-failed" ? { placeUnrecorded: "not_filled" } : {};
+    // claim_changed with the claim still live (the fill refused, the claim call's claim kept): the store's answer when the fill names no claim.
+    if (c.state === "place-changed-live") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }], structuredContent: { claim: claimSc, placeUnrecorded: "claim_changed" } } }));
     // The renewal landed, then the claim was released before its place was recorded: the claim as it stands now, released.
     if (c.state === "place-changed") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). Its place was not recorded: the claim ended or changed hands meanwhile.` }], structuredContent: { claim: { ...claimSc, releasedAt: new Date().toISOString() }, placeUnrecorded: "claim_changed" } } }));
     return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}).` }], structuredContent: { claim: claimSc, ...placeSc } } }));
@@ -4941,16 +4943,41 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   const pChanged = putClaim(134);
   await claimsHook();
   const landedFirst = Number.isFinite(stateOf(134)?.ok);
-  claims.get(C(134)).state = "place-changed";
+  const expiryBefore = Date.parse(stateOf(134)?.expiresAt);
+  claims.get(C(134)).state = "place-changed-live";
   age(134, 61);
   await claimsHook();
   assert(landedFirst, "…(the claim had a landed renewal on record before)");
+  const changedAt = stateOf(134)?.expiresAt;
   assert(new RegExp(`claims: kept: SMD-9001 \\(claim ${C(134)}\\) — the brain renewed it, then said it ended or changed hands before its place was recorded \\(claim_changed\\)`).test(logText())
-      && stateOf(134)?.at === 0 && stateOf(134)?.ok === undefined && existsSync(pChanged),
-    "a renewal answered claim_changed is kept, not counted as renewed: due again at once, with no landed renewal on record");
+      && stateOf(134)?.at === 0 && stateOf(134)?.ok === undefined && isFinite(Date.parse(changedAt)) && Date.parse(changedAt) > Date.now() && Date.parse(changedAt) > expiryBefore && existsSync(pChanged),
+    "a renewal answered claim_changed with the claim still live is kept, not counted as renewed: due again at once, the reply's expiry recorded (review pass 2), no landed renewal on record");
   claims.get(C(134)).state = "released";
   await claimsHook();
   assert(existsSync(join(CLAIMS, `${C(134)}.ended.json`)) && !existsSync(pChanged), "…and the next event's renewal meets the release and ends its file");
+  // Answered claim_changed with the claim released: ended at once, as CLAIM_RELEASED is (review pass 2).
+  clearClaims();
+  const pReleased = putClaim(135, {}, "place-changed");
+  await claimsHook();
+  const endedNow = (() => { try { return JSON.parse(readFileSync(join(CLAIMS, `${C(135)}.ended.json`), "utf8")); } catch { return null; } })();
+  assert(endedNow?.ended?.code === "CLAIM_RELEASED" && !existsSync(pReleased) && !JSON.stringify(endedNow).includes("wc_")
+      && new RegExp(`claims: ended: SMD-9001 \\(claim ${C(135)}\\) — the brain renewed it, then released it before its place was recorded \\(claim_changed\\)`).test(logText()),
+    "a renewal answered claim_changed whose claim reads released ends its file at once, its token dropped");
+  // A bare not_filled (the fill failed) recorded none of the place, and says so (review pass 2).
+  clearClaims();
+  putClaim(136, {}, "place-failed");
+  await claimsHook();
+  assert(new RegExp(`claims: renewed SMD-9001 \\(claim ${C(136)}\\) until \\S+ \\(its place not recorded: not_filled\\)$`, "m").test(logText()),
+    "a bare not_filled is said as none recorded, not \"not all\"");
+  // The agent's own renewal answered claim_changed, seen by the claims hook in its words alone: made due, so the same
+  // run renews it to learn where it stands (review pass 2).
+  clearClaims();
+  putClaim(137);
+  await claimsHook();
+  const beforeAgent = renews().length;
+  await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(137), token: tok(137) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(137)}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }] });
+  assert(renews().length === beforeAgent + 1 && new RegExp(`claims: the agent's own renew_claim renewed SMD-9001 \\(claim ${C(137)}\\), then the brain said it ended or changed hands before its place was recorded \\(claim_changed\\)`).test(logText()),
+    "the agent's own renewal answered claim_changed is not recorded as landed: the claim is made due and the hook renews it in the same run");
   clearClaims();
   putClaim(131, {}, "place-past");
   await claimsHook();

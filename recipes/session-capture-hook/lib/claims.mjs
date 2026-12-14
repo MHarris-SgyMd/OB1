@@ -198,7 +198,8 @@ export function placeOf(root, session) {
  * reply carries no facts to tell by). `placeUnrecorded` is the server's own
  * cause (store.ts's ClaimAnswer): `before_167` (a database without migration
  * 167) and `fill_missing` recorded none of it, `not_filled` recorded all but
- * the fields `placeFields` names. A claim echoed without a `worktree` key at
+ * the fields `placeFields` names, and none where it names none (the fill
+ * failed; review pass 2). A claim echoed without a `worktree` key at
  * all comes from server code before SMD-5193, which drops the fields unread.
  * `claim_changed` is no note: renewClaim reads it as a claim that may have ended.
  */
@@ -209,7 +210,7 @@ function placeNote(place, sc) {
     const fields = sc.placeFields && typeof sc.placeFields === "object" && !Array.isArray(sc.placeFields)
       ? Object.entries(sc.placeFields).filter(([k, v]) => k in PLACE_BOUNDS && typeof v === "string" && /^[a-z_]{1,40}$/.test(v)).map(([k, v]) => `${k} ${v}`)
       : [];
-    return ` (its place ${code === "not_filled" ? "not all" : "not"} recorded: ${code}${fields.length ? `, ${fields.join(", ")}` : ""})`;
+    return ` (its place ${code === "not_filled" && fields.length ? "not all" : "not"} recorded: ${code}${fields.length ? `, ${fields.join(", ")}` : ""})`;
   }
   const claim = sc.claim;
   if (claim && typeof claim === "object" && !Array.isArray(claim) && !("worktree" in claim)) return " (its place not recorded: this brain's server code is from before SMD-5193, and drops the fields unread)";
@@ -287,6 +288,8 @@ function brainForClaim(claim, brains) {
 const TOOL_REFUSED_RE = /\bTool \S+ (?:not found|disabled)\b/;
 /** A renewal's words when it revived a lapsed claim after claims were made or renewed on its work, or couldn't read them, or couldn't read whether it had lapsed (the server's since SMD-3654). */
 const REVIVED_COVERED_RE = /\b(?:It had lapsed at \S+, and (?:since then .* made or renewed on its work|the claims made or renewed on its work since could not be read)|Whether it had lapsed could not be read)\b/;
+/** A reply's words for claim_changed (render.ts placeText): a claim or renewal landed, then the claim ended or changed hands before its place was recorded. */
+const CLAIM_CHANGED_RE = /\bwas not recorded: the claim ended or changed hands between this call and the place's\b/;
 /** A claim's ticket or piece as 115 compares it: control characters made spaces, soft hyphen and zero-width marks gone, runs of white space one, trimmed, case-folded. */
 const cleanWork = (v) => String(v ?? "").replace(/\p{Cc}/gu, " ").replace(/[\u00AD\u200B\u2060\uFEFF]/g, "").replace(/\s+/gu, " ").trim().toLowerCase();
 /** A renewal's log note for a lapse nothing was claimed or renewed in, from the reply or the hook's own check; renewOne looks for its head so it is said once. */
@@ -362,12 +365,21 @@ export async function renewClaim(cfg, claim, place = {}) {
   }
   const text = textOfResult(result);
   if (!result?.isError) {
-    // The renewal landed, but the claim ended or changed hands before its place was recorded (SMD-5193 PR 2 review pass
-    // 1): the reply's claim is the claim as it stands now, perhaps released. Not a renewal: kept, and due again at once,
-    // so the next run's renewal meets the end and ends the file, or finds the claim still the holder's.
-    if (resultFacts(result)?.placeUnrecorded === "claim_changed") return { keep: true, due: true, line: `kept: ${what} — the brain renewed it, then said it ended or changed hands before its place was recorded (claim_changed); not counted as renewed, and renewed again at the next run to learn which` };
     // A time, or none: a brain's words go into the state and the log unmasked (review pass 3).
     const at = [result?.structuredContent?.claim?.expiresAt, /\buntil (\S+)/.exec(text)?.[1]].find(isTime);
+    // The renewal landed, but the claim ended or changed hands before its place was recorded (SMD-5193 PR 2 review
+    // passes 1 and 2): the reply's claim is the claim as it stands now. Released there, it ended, as CLAIM_RELEASED
+    // says; else it is no renewal counted, due again at once with the reply's expiry (the old one may read as a lapse),
+    // so the next run's renewal finds where it stands.
+    const facts = resultFacts(result);
+    if (facts?.placeUnrecorded === "claim_changed") {
+      const now = facts.claim && typeof facts.claim === "object" ? facts.claim : {};
+      if (now.state === "released" || isTime(now.releasedAt)) {
+        const said = markerSaid(`CLAIM_RELEASED: ${scrubTokens(oneLine(text))}`);
+        return { ended: { code: "CLAIM_RELEASED", message: said }, line: `ended: ${what} — the brain renewed it, then released it before its place was recorded (claim_changed): ${said}` };
+      }
+      return { keep: true, due: true, expiresAt: at, line: `kept: ${what} — the brain renewed it, then said it ended or changed hands before its place was recorded (claim_changed); not counted as renewed, and renewed again at the next run to learn which` };
+    }
     const o = { ok: true, expiresAt: at, line: `renewed ${what}${at ? ` until ${at}` : ""}${placeNote(place, resultFacts(result))}` };
     // Renewed, but it had lapsed and claims were made on its work meanwhile (or they, or whether it had lapsed, couldn't be read) — the server
     // says so since SMD-3654: renewed, and marked as a covered claim is, so the agent hears it before carrying on.
@@ -642,7 +654,7 @@ async function renewOne(b, path, claim, place = {}) {
     if (o.ended) o.line += " (its token file could not be ended now; the next run tries again)"; // the line said "ended" while the file stayed (review pass 5)
     if (o.blocked && !writeMarker(path, claim, "blocked", o.blocked)) o.line += " (the marker could not be written)";
     // `due` (claim_changed): no last landed renewal on record either, so no prompt stamps the claim until one lands.
-    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? 0 : Date.now(), ...(o.due ? { ok: undefined } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
+    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? 0 : Date.now(), ...(o.due ? { ok: undefined, expiresAt: o.expiresAt } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
   }
   if (closed.length) o.line += ` (${closed.join("; ")})`;
   log(`claims: ${o.line}`);
@@ -698,6 +710,15 @@ function noteAgentClaimCall(hook, brains) {
   const renewed = new RegExp(`^Renewed your claim on .*? until (\\S+) \\(claim (${UUID})\\)\\.`, "i").exec(text);
   if (renewed && renewed[2].toLowerCase() === f.claim.id) {
     const until = isTime(renewed[1]) ? renewed[1] : undefined; // a time, or none (review pass 3)
+    // Renewed, then the claim ended or changed hands before its place was recorded (claim_changed, read off the facts or
+    // the server's words): no landed renewal recorded, and due at once, so this run's own renewal finds where it stands
+    // and ends the file if it ended (SMD-5193 PR 2 review pass 2).
+    if (resultFacts(answer)?.placeUnrecorded === "claim_changed" || CLAIM_CHANGED_RE.test(text)) {
+      const line = `the agent's own ${m[2]} renewed ${claimLabel(f.claim)}, then the brain said it ended or changed hands before its place was recorded (claim_changed); made due, so the hook's renewal finds where it stands`;
+      writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: 0, ok: undefined, expiresAt: until, last: line });
+      log(`claims: ${line}`);
+      return;
+    }
     writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: Date.now(), ok: Date.now(), expiresAt: until, last: `the agent renewed ${claimLabel(f.claim)}${until ? ` until ${until}` : ""}` });
     // A renewal that revived a lapsed claim after claims were made or renewed on its work meanwhile, or couldn't read them or the lapse (the server says so since SMD-3654): marked as a covered claim is.
     if (REVIVED_COVERED_RE.test(text) && !existsSync(markerPath(f.path, "blocked"))) {

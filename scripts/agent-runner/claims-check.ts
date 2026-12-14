@@ -201,6 +201,9 @@ export async function selfCheck(): Promise<number> {
       ok(changed.kind === "error" && changed.detail.includes("claim_changed") && !changed.detail.includes("wc_"), "a claim answered claim_changed is no claim: an error, the run not started, no token in the detail");
       const notFilled = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "a".repeat(64), placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(notFilled.kind === "claimed", "a branch not recorded (not_filled) leaves the claim made");
+      // claim_changed with the claim still live keeps the claim and its token (review pass 2: dropping it left a live claim no token held).
+      const changedLive = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "b".repeat(64), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(changedLive.kind === "claimed" && changedLive.token === "wc_" + "b".repeat(64), "a claim answered claim_changed that still reads live is claimed, its token kept");
     });
 
     await section("a server message is masked and shortened: no token leaks into a reply detail", async () => {
