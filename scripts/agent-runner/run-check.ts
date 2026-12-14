@@ -2045,6 +2045,13 @@ export async function selfCheck(): Promise<number> {
       // A failure after other directories' lines: the reason names the directory the script said failed, and its error.
       const chained = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: `${Array.from({ length: 40 }, (_, i) => `+ pkg${i}@1.0.0`).join("\n")}\n+ zod@4.0.0\nerror: GET https://registry.example/x - 503\n${FAILED_IN}integrations (exit 1)` }) }));
       ok(chained.kind === "not-run" && chained.why.startsWith("the install in a container exited 1 in integrations: ") && chained.why.endsWith("error: GET https://registry.example/x - 503"), `a chained install's failure: the directory and its error (${chained.kind === "not-run" ? chained.why : chained.kind})`);
+      // SMD-5247 review pass 3: the script's own marker line and the directory it names are read before the name pass,
+      // which goes on the rest alone.
+      const named = (user: string, dir: string) => runSuites(base({ hostUser: user, container: async () => ({ code: 1, timedOut: false, output: `error: EACCES owned by ${user}\n${FAILED_IN}${dir} (exit 1)` }) }));
+      const asInstall = await named("install", "integrations");
+      ok(asInstall.kind === "not-run" && asInstall.why === "the install in a container exited 1 in integrations: error: EACCES owned by <user>", `a user named install leaves the script's marker read, and the error's name is <user> (${asInstall.kind === "not-run" ? asInstall.why : asInstall.kind})`);
+      const asAuth = await named("auth", "deploy/auth");
+      ok(asAuth.kind === "not-run" && asAuth.why.startsWith("the install in a container exited 1 in deploy/auth: ") && asAuth.why.endsWith("owned by <user>"), `a user named auth leaves the directory the script named whole (${asAuth.kind === "not-run" ? asAuth.why : asAuth.kind})`);
       // A registry outage prints a line a package: the directory is still named, however many lines came before.
       const outage = await runSuites(base({ container: async () => ({ code: 1, timedOut: false, output: `${Array.from({ length: 14 }, (_, i) => `error: GET https://registry.example/package-with-a-long-name-${i} - 503`).join("\n")}\n${FAILED_IN}jev (exit 1)` }) }));
       ok(outage.kind === "not-run" && outage.why.startsWith("the install in a container exited 1 in jev: …") && outage.why.endsWith("package-with-a-long-name-13 - 503"), `a long failure: the directory named, the end of its words kept (${outage.kind === "not-run" ? outage.why.slice(0, 80) : outage.kind})`);
@@ -2222,6 +2229,12 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(down, ["#!/bin/sh", "echo \"Error: open $HOME/.config/containers/podman/machine/x.json: no such file\" >&2", "exit 125", ""].join("\n"));
       chmodSync(down, 0o755);
       ok(podmanProblem(down, "/Users/someone-example") === "podman doesn't answer (Error: open ~/.config/containers/podman/machine/x.json: no such file): is its machine up?", "podman not answering: why, its home a placeholder");
+      // SMD-5247 review pass 3: podman's own words have the user name as <user>; the runner's words around them don't.
+      const downUser = join(root, "podman-down-user");
+      writeFileSync(downUser, ["#!/bin/sh", "echo \"Error: permission denied for machine as machine-user-5247\" >&2", "exit 125", ""].join("\n"));
+      chmodSync(downUser, 0o755);
+      ok(podmanProblem(downUser, "/h", 30_000, "machine-user-5247") === "podman doesn't answer (Error: permission denied for machine as <user>): is its machine up?", "podman's words have the user name as <user>");
+      ok(podmanProblem(downUser, "/h", 30_000, "machine") === "podman doesn't answer (Error: permission denied for <user> as <user>-user-5247): is its machine up?", "a user named machine leaves the runner's \"is its machine up?\" whole; only podman's words are passed");
       const hangs = join(root, "podman-hangs");
       writeFileSync(hangs, ["#!/bin/sh", "exec sleep 5", ""].join("\n"));
       chmodSync(hangs, 0o755);

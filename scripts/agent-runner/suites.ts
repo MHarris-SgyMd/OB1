@@ -217,14 +217,17 @@ export function lastWords(text: string, max: number): string {
 
 /**
  * Why an install failed, for the PR body: the directory its script said it failed in (FAILED_IN, read from the whole
- * output), or null, and the end of what it printed, the script's own lines taken out wherever they landed.
+ * output), or null, and the end of what it printed, the script's own lines taken out wherever they landed. `scrub`
+ * replaces the host's paths; the user name (`user`, SMD-5247) is replaced in the rest alone, after the script's own
+ * lines are read and taken out, and before the cut: the marker and the directory it names are the runner's words, which
+ * a name that is one of their words (`install`, `auth`) would garble (review pass 3).
  */
-export function installFailure(output: string, scrub: (t: string) => string): { dir: string | null; end: string } {
+export function installFailure(output: string, scrub: (t: string) => string, user: string | null = null): { dir: string | null; end: string } {
   const plain = plainOf(output, scrub);
   // FAILED_IN holds no character a pattern treats as special.
   const marker = new RegExp(String.raw`^${FAILED_IN}(\S+) \(exit (\d+)\)$`, "gm");
   const said = [...plain.matchAll(marker)].at(-1);
-  const rest = plain.replace(marker, "");
+  const rest = scrubUser(plain.replace(marker, ""), user);
   const end = lastWords(rest.split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n"), 240) || "it printed nothing";
   return { dir: said?.[1] ?? null, end };
 }
@@ -253,15 +256,17 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
  * container's output are placeholders, put in before any cut (the runner's own words around them are not passed).
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
-  const scrub = (t: string): string => scrubUser(scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.runDir ?? "", "<run>"], [input.home ?? "", "~"]]), input.hostUser);
+  const paths = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.runDir ?? "", "<run>"], [input.home ?? "", "~"]]);
+  const scrub = (t: string): string => scrubUser(paths(t), input.hostUser);
   try {
-    return await runSuitesRaw(input, scrub);
+    return await runSuitesRaw(input, scrub, paths);
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${oneLine(scrub(String((e as Error)?.message ?? e)), 200)}` };
   }
 }
 
-async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): Promise<SuitesOutcome> {
+/** The step, `scrub` replacing the host's paths and the user name in tools' words, `paths` the paths alone, for the install's output, whose own lines are the runner's (installFailure). */
+async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string, paths: (t: string) => string): Promise<SuitesOutcome> {
   const { checkout, installCheckout, bareRepo, branch, base, head, git, container, now, deadline } = input;
   const words = (t: string, n: number): string => oneLine(scrub(t), n);
   const cloneTo = (dest: string) => git(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "clone", "--no-local", "--single-branch", "--branch", branch, "--no-tags", "--quiet", bareRepo, dest]);
@@ -296,7 +301,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string): P
     const started = now().getTime();
     let out: ContainerOutcome;
     try { out = await container(installArgs(`${input.name}-install`, installCheckout, input.cacheDir, installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
-    const failure = installFailure(out.output, scrub);
+    const failure = installFailure(out.output, paths, input.hostUser ?? null);
     // Stopped by its time, the runner's own timer or the container's `timeout`: the script wrote no line of its own,
     // and one that looks like it is the packages' words.
     const stopped = out.timedOut || atLimit(out.code, now().getTime() - started, limitMs);
@@ -417,17 +422,22 @@ export function podmanRunner(podman: string, home: string, rmTimeoutMs: number =
 /** How long `podman rm -f` of a container past its limit may take before the runner goes on without it. */
 export const RM_TIMEOUT_MS = 30_000;
 
-/** Whether podman answers: its machine up (on macOS) and its engine reachable. The reason it doesn't, or null. */
-export function podmanProblem(podman: string, home: string, timeoutMs = 30_000): string | null {
+/**
+ * Whether podman answers: its machine up (on macOS) and its engine reachable. The reason it doesn't, or null. podman's
+ * own words in it have the home as `~` and the user name (`user`, SMD-5247 review pass 3) as `<user>`, before the cut;
+ * the runner's words around them don't.
+ */
+export function podmanProblem(podman: string, home: string, timeoutMs = 30_000, user: string | null = null): string | null {
+  const theirs = (t: string): string => oneLine(scrubUser(scrubPaths(t, [[home, "~"]]), user), 160);
   let r: ReturnType<typeof Bun.spawnSync>;
   try {
     r = Bun.spawnSync([podman, "info", "--format", "{{.Host.Arch}}"], { env: { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home }, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
   } catch (e) {
-    return `podman couldn't be run (${oneLine(scrubPaths(String((e as Error)?.message ?? e), [[home, "~"]]), 160)})`;
+    return `podman couldn't be run (${theirs(String((e as Error)?.message ?? e))})`;
   }
   if (r.exitCode === 0) return null;
   if (r.exitCode === null) return `podman didn't answer within ${Math.round(timeoutMs / 1000)} s: is its machine up?`;
-  return `podman doesn't answer (${oneLine(scrubPaths(r.stderr?.toString() ?? "", [[home, "~"]]), 160) || `exit ${r.exitCode}`}): is its machine up?`;
+  return `podman doesn't answer (${theirs(r.stderr?.toString() ?? "") || `exit ${r.exitCode}`}): is its machine up?`;
 }
 
 /** The probe's script, run in a suite's container: its own server answers on its loopback; the host's listener and the internet don't. */

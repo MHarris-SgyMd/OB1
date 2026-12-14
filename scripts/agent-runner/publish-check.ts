@@ -386,8 +386,9 @@ export async function selfCheck(): Promise<number> {
     ok(buildPrBody(body({ hostUser: "clone", checks: [{ command: "bun x.ts", dir: OUTSIDE_CLONE, ok: true, resumed: false }] }), clean).includes(`in ${OUTSIDE_CLONE}: bun x.ts`), "a user named clone leaves the runner's own label for a check's directory whole");
     ok(buildPrBody(body({ hostUser: "auth", installed: ["deploy/auth"] }), clean).includes("`deploy/auth`"), "a user named auth leaves the directories installed whole");
     ok(buildPrBody(body({ hostUser: "podman", suites: { kind: "not-run", why: "there is no podman at /opt/podman/bin/podman" } }), clean).includes("there is no podman at /opt/podman/bin/podman"), "a user named podman leaves the suites step's reason whole: the step replaced the name in the tools' words it holds");
-    const ci = buildPrBody(body({ gate: { pass: true, failed: [], ciCheckFiles: [`scripts/check-${FAKE_USER}.ts`] } }), clean);
-    ok(ci.includes("`scripts/check-<user>.ts`") && !ci.includes(FAKE_USER), "a CI-check file the branch named after the user shows <user>");
+    // Review pass 3: the branch's own file names are left as the pushed branch shows them, however the user is named.
+    const ci = buildPrBody(body({ hostUser: "test", gate: { pass: true, failed: [], ciCheckFiles: ["scripts/check-test.ts"] }, diffStat: " server-portable/test-rest.ts | 2 +-\n 1 file changed" }), clean);
+    ok(ci.includes("`scripts/check-test.ts`") && ci.includes("server-portable/test-rest.ts | 2 +-") && !ci.includes("<user>"), "a user named test leaves the CI-check files and the diff's stat as the branch names them");
     // Review pass 1: a name that is a placeholder's word leaves the placeholder whole, and a second pass changes nothing.
     const runs = buildPrBody(body({ hostUser: "run", workerReport: `ran ${FAKE_RUN}/clone; whoami: run` }), clean);
     ok(runs.includes("ran <run>/clone; whoami: <user>"), "a user named run leaves <run> whole and replaces the name");

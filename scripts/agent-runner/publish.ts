@@ -345,18 +345,21 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
-/** Outside text bound for the body (the worker's, a session's, a tool's, the branch's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. */
+/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. */
 const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
 
 /**
- * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside text the runner's
- * user name as well (SMD-5247). The outside text is the worker's commands, its report and words, the review's
- * findings, the suites' output tails and the CI-check files the branch changed. The suites' notes and reasons, where
- * each command ran (its directory or the runner's own label) and the directories installed are the runner's own words,
- * or hold tools' words the suites step already replaced the name in, before its cuts (suites.ts): they get the paths
- * alone, since a name that is an ordinary word (`run`, `clone`, `auth`) would garble them (SMD-5247 review pass 2).
- * Before any section is cut, so no cut leaves part of a path or a name the replacing can't match, and before the
- * scan, which reads what is shown.
+ * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside free text the
+ * runner's user name as well (SMD-5247): the worker's commands, its report and words, the review's findings and the
+ * suites' output tails. The rest get the paths alone, since a name that is an ordinary word (`run`, `clone`, `test`)
+ * would garble them:
+ *   - the runner's own words: a suite's note, a check's directory label, the suites step's reason (whose tools' words
+ *     the step already replaced the name in, before its cuts, suites.ts);
+ *   - the names of the branch's own files and directories: the diff's stat, the CI-check files, where a check ran and
+ *     the directories installed. The pushed branch shows them anyway, so replacing the name there would hide nothing
+ *     and leave the reviewer looking for a file that isn't there (review pass 3).
+ * Before any section is cut, so no cut leaves part of a path or a name the replacing can't match, and before the scan,
+ * which reads what is shown.
  */
 function withoutHostPaths(input: PrBodyInput): PrBodyInput {
   const s = (t: string): string => scrubBody(t, input);
@@ -366,14 +369,14 @@ function withoutHostPaths(input: PrBodyInput): PrBodyInput {
     : { kind: "ran", results: input.suites.results.map((r) => ({ ...r, note: r.note === null ? null : p(r.note), tail: s(r.tail) })) };
   return {
     ...input,
-    diffStat: s(input.diffStat),
+    diffStat: p(input.diffStat),
     workerReport: s(input.workerReport),
     resumeReport: input.resumeReport === null ? null : s(input.resumeReport),
     addressed: input.addressed.map(s),
     openFindings: input.openFindings.map(s),
     checks: input.checks.map((c) => ({ ...c, command: s(c.command), dir: p(c.dir) })),
     suites,
-    gate: { ...input.gate, ciCheckFiles: input.gate.ciCheckFiles.map(s) },
+    gate: { ...input.gate, ciCheckFiles: input.gate.ciCheckFiles.map(p) },
     installed: input.installed.map(p),
   };
 }
