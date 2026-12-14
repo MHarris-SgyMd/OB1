@@ -21,6 +21,8 @@
  * Nothing printed is model text: a record's notes are never printed, a finding or a command only counted. The ticket
  * ids, branch names and gate check names are the runner's own; CI's workflow names come through `said` (github.ts).
  * A record is JSON from disk all the same, so each of its words is shown printable, on one line, before it is printed.
+ * Printable is not inert: a workflow's name or GitHub's words can hold a mention or a link, so a report pasted into a
+ * ticket or a PR goes in a code block (the README says so). The report itself names no path of this machine.
  *
  *   bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts [--since <YYYY-MM-DD>] [--json] [--no-github]
  *   bun scripts/agent-runner/report.ts --self-check     # on fixtures, offline
@@ -55,7 +57,17 @@ function there(path: string): boolean {
   }
 }
 
-/** What is left beside a run's record: each work tree run.ts deletes at a run's end that is still there, and its claim's token. */
+/**
+ * A run's record, read by its directory and named as it. A run is its directory: the report's row is named by it, and
+ * what is left beside the record is looked for there (`besideOf`), whatever name the record gives itself.
+ */
+export function readRun(state: string, name: string): RunRecord {
+  const r = readRecord(runDir(state, name));
+  r.run = name;
+  return r;
+}
+
+/** What is left beside a run's record (one `readRun` gave): each work tree run.ts deletes at a run's end that is still there, and its claim's token. */
 export function besideOf(state: string, runnerDir: string, r: RunRecord): Beside {
   const dir = runDir(state, r.run);
   const trees = ([["clone", clonePath(dir)], ["review", reviewCheckout(dir)], ["suites", suitesCheckout(dir)], ["suites-install", suitesInstallCheckout(dir)]] as const).filter(([, p]) => there(p)).map(([name]) => name);
@@ -87,7 +99,9 @@ const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  */
 export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHubFacts | null> {
   if (typeof r.pr !== "number") return null;
-  // A record is JSON from disk: a branch that isn't one the runner makes is sent nowhere, and comes back in no answer.
+  // A record is JSON from disk: a PR number that is none (1.5, -7, 1e999) and a branch that isn't one the runner makes
+  // are sent nowhere, and the branch comes back in no answer.
+  if (!Number.isSafeInteger(r.pr) || r.pr <= 0) return { pr: { ok: false, detail: "the record's PR number isn't one GitHub gives, so GitHub isn't asked for it" }, commits: null, ci: null, unasked: true };
   if (typeof r.branch !== "string" || !PUSH_BRANCH.test(r.branch)) return { pr: { ok: false, detail: `PR #${r.pr}: the record's branch isn't one the runner makes, so GitHub isn't asked for it` }, commits: null, ci: null, unasked: true };
   const pr = await gh.pr(r.pr, r.branch);
   if (!pr.ok) return { pr, commits: null, ci: null };
@@ -125,7 +139,9 @@ export type Fate = (typeof FATES)[number];
  * merge was made on the PR after the commit the runner pushed (`commitsAfter` of them, beside `mergesAfter` merges,
  * which a branch kept up with main gathers and which count as no change); `some` too when the runner's commit is no
  * longer among the PR's (its history was rewritten). `letGo`: the runner gave the PR up while it was open, handed to a
- * person or its claim taken.
+ * person or its claim taken. `from`, here and in `CiReport`, is whose word it is, not when it was read: `github` is
+ * what GitHub itself said of the PR, its commits or CI's first go; `record` is step 0's lesser word, which the summary
+ * counts apart.
  */
 export type PrReport = ChangesAfter & {
   number: number;
@@ -656,7 +672,8 @@ function isDay(v: string): boolean {
  */
 export async function main(io: Io): Promise<number> {
   const refuse = (m: string): number => {
-    io.err(`report: ${m}`);
+    // Shown printable: a refusal quotes an option or a variable's name as it was given.
+    io.err(`report: ${shown(m, 1000)}`);
     return 2;
   };
   const opts = parseArgs(io.argv, OPTIONS);
@@ -691,7 +708,8 @@ export async function main(io: Io): Promise<number> {
       try {
         token = readKey(io.runnerDir, "github");
       } catch (e) {
-        notes.push(`The read token couldn't be read, so GitHub is read without one: ${(e as Error).message}`);
+        // The file by its name alone: the note is in the report, which is pasted, and the error names the Mac's own path.
+        notes.push(`The read token couldn't be read, so GitHub is read without one: ${(e as Error).message.split(`${io.runnerDir}/`).join("")}`);
       }
       mask = masker([token]);
       if (cfg.githubAppSlug) gh = prReads({ fetch: noRedirect(io.fetch) as Fetch, app: { repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, token });
@@ -707,6 +725,8 @@ export async function main(io: Io): Promise<number> {
     return 1;
   }
   const reports: Report[] = [];
+  // One time for the whole report: every run is judged at it, and `--json` says it, so a kept copy is dated.
+  const now = io.now ? io.now() : new Date();
   const unreadable = [...listed.unreadable];
   const undated: string[] = [];
   let failsInRow = 0;
@@ -714,9 +734,7 @@ export async function main(io: Io): Promise<number> {
   // Oldest first: the names sort by time (record.ts `runId`), and listRuns gives the newest first.
   for (const name of [...listed.runs].reverse()) {
     try {
-      const r = readRecord(runDir(io.stateDir, name));
-      // A run is its directory: what is left beside the record is looked for there, whatever name the record gives.
-      r.run = name;
+      const r = readRun(io.stateDir, name);
       if (typeof since === "string") {
         const started = timeOf(r.startedAt);
         if (!Number.isFinite(started)) {
@@ -733,7 +751,7 @@ export async function main(io: Io): Promise<number> {
         failsInRow = failed ? failsInRow + 1 : 0;
         if (failsInRow >= GITHUB_FAILS) stoppedAfter = name;
       }
-      reports.push(reportOf(r, besideOf(io.stateDir, io.runnerDir, r), facts, io.now ? io.now() : new Date()));
+      reports.push(reportOf(r, besideOf(io.stateDir, io.runnerDir, r), facts, now));
     } catch {
       unreadable.push(name);
     }
@@ -745,7 +763,7 @@ export async function main(io: Io): Promise<number> {
   if (stoppedAfter !== null) notes.push(`GitHub was read no further once ${GITHUB_FAILS} runs with a PR, one after another, had a read of it fail (the last, ${word(stoppedAfter)}): the runs after it have the record's last word.`);
   if (unreadable.length > 0) notes.push(`${unreadable.length} record(s) couldn't be read, and are in no number below: ${names(unreadable)}`);
   const summary = summaryOf(reports);
-  io.out(mask(opts["--json"] ? safeJson({ since: since ?? null, notes, notRead: NOT_READ, reports, summary }) : render(reports, summary, notes)));
+  io.out(mask(opts["--json"] ? safeJson({ madeAt: now.toISOString(), since: since ?? null, notes, notRead: NOT_READ, reports, summary }) : render(reports, summary, notes)));
   return 0;
 }
 

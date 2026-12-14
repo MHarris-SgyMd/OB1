@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import { START_FLAGS } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
-import { FATES, GITHUB_FAILS, NOT_READ, REST_MIN, RUN_MAX_MIN, besideOf, changesAfter, githubFacts, main, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
+import { FATES, GITHUB_FAILS, NOT_READ, REST_MIN, RUN_MAX_MIN, besideOf, changesAfter, githubFacts, main, readRun, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
 import { SESSION_UNENDED, clonePath, recordFile, reviewCheckout, runDir, runsDir, startRecord, suitesCheckout, suitesInstallCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
 const HEAD = "a".repeat(40);
@@ -179,6 +179,7 @@ export async function selfCheck(): Promise<number> {
       const dead = idle(5 * 24 * 60);
       ok(dead.fate === "unsettled" && dead.stopped === "never settled" && dead.why === "at step work, started 5 days ago: longer than a run lasts, so unless the Mac slept through it, it is not at work, and no tick has settled it" && dead.rules.join() === "work trees left behind in runs/2026-12-14T15-00-00-000Z/: clone (no tick has settled this run: see that none is running before deleting)", "one that started five days ago says so, and its clone is left behind, with a caution: it is called dead by the clock alone (its claim is still its own: no tick has handed it back)");
       ok(reportAt(rec({ outcome: "work-failure" }), { trees: ["clone"], token: "none" }, null).rules.join() === "work trees left behind in runs/2026-12-14T15-00-00-000Z/: clone", "a settled run's trees carry no such caution");
+      ok(reportAt(rec({ step: "publish", gate: null }), { trees: ["clone"], token: "none" }, null).rules.join() === "work trees left behind in runs/2026-12-14T15-00-00-000Z/: clone", "nor do those of a run whose publish is unfinished: step 0 holds it, and no session of it is running");
       ok(idle(RUN_MAX_MIN).stopped === "never settled" && idle(RUN_MAX_MIN).why?.includes("started 1 h ago") && idle(47 * 60 + 59).why?.includes("started 47 h ago") && idle(48 * 60).why?.includes("started 2 days ago"), "at a run's longest it is no longer at work; its age in hours up to two days, then days");
       ok(idle(10, { startedAt: "then" }).why === "at step work, with no start its record gives: longer than a run lasts, so unless the Mac slept through it, it is not at work, and no tick has settled it" && idle(10, { startedAt: "2026-12-14T15:00:00Z" }).stopped === "never settled" && idle(10, { startedAt: "then" }).rules.length === 1, "a record that gives no start is not taken to be at work");
       ok(idle(5 * 24 * 60, { step: "publish" }).why === "at step publish" && idle(5 * 24 * 60, { step: "publish" }).fate === "publish unfinished", "a run at its publish is step 0's to retry, however old: its step alone");
@@ -305,7 +306,7 @@ export async function selfCheck(): Promise<number> {
       ok(rules({ outcome: "work-failure", workEndedAt: undefined, endedAt: "2026-12-14T15:30:00.000Z" }, ending, after(2)).length === 0 && rules({ outcome: "work-failure", workEndedAt: null, endedAt: "2026-12-14T15:30:00.000Z" }, ending, after(REST_MIN)).length === 2, "a record with no end of its work is timed by its end: step 0's settling, whose own mending gets the same rest");
       ok(rules({ pr: 12, outcome: "published", endedAt: "2026-12-17T10:00:00.000Z" }, { trees: ["clone"], token: "none" }, new Date("2026-12-17T10:02:00.000Z")).length === 1, "a published run whose PR settled two minutes ago, its work three days over: its clone is left behind, timed by its work's end and not its PR's");
       ok(rules({ outcome: "work-failure", workEndedAt: undefined, endedAt: null }, ending, after(0)).length === 2 && rules({ outcome: "work-failure", workEndedAt: "soon" }, ending, after(0)).length === 2, "a record that says no time its work ended is taken as long over");
-      ok(rules({ outcome: "work-failure" }, ending, after(-600)).length === 2 && !still({ outcome: "work-failure" }, ending, after(-600)), "so is one whose work ended ten minutes ahead of the clock: a clock put back hides nothing");
+      ok(rules({ outcome: "work-failure" }, ending, after(-10)).length === 2 && !still({ outcome: "work-failure" }, ending, after(-10)) && rules({ outcome: "work-failure" }, ending, after(-600)).length === 2, "so is one whose work ended ten minutes ahead of the clock, or ten hours: a clock put back hides nothing");
       const justNow = (seconds: number): Date => new Date(Date.parse("2026-12-14T15:30:00.000Z") + seconds * 1000);
       ok(rules({ outcome: "work-failure" }, ending, justNow(-1)).length === 0 && still({ outcome: "work-failure" }, ending, justNow(-1)) && still({ outcome: "work-failure" }, ending, justNow(0)) && rules({ outcome: "work-failure" }, ending, justNow(-60)).length === 0 && rules({ outcome: "work-failure" }, ending, justNow(-61)).length === 2, "an end up to a minute ahead of the clock (a clock stepped back as the run ended) is an end just now: still settling, at the second it ended too");
       ok(still({ outcome: "work-failure" }, { trees: [], token: "file" }, justNow(60)) && !still({ outcome: "work-failure", owed: [{ kind: "release", why: "x", at: "x" }] }, { trees: [], token: "file" }, justNow(60)), "a token alone beside a settling run counts, unless its release is still owed");
@@ -631,7 +632,7 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(sc.ci) === JSON.stringify({ passed: 1, rerun: 2, failed: 3, judged: 6, cutShort: 4, unfinished: 5, none: 6, unread: 17, recordPassed: 8, recordFailed: 9 }), `CI's counts over one to seven of each result as GitHub shows it, and eight to ten by the record's word: the share's base is GitHub's passed, re-run and failed alone, and unread is unread from either (${JSON.stringify(sc.ci)})`);
       ok(render([], sc).includes(line("CI passed first time", "1 of 6 (17%) of the PRs whose first go GitHub shows ended on the runner's commit (2 passed only on a re-run, 3 failed; in neither: 4 cut short, 5 unfinished, 6 with no run, 17 unread; by the record's word alone, which tells no re-run and counts a cancelled run as failed: 8 passed, 9 failed)")) && !render([], summaryOf(byCi)).includes("by the record's word") && render([], summaryOf([...byCi, ...wordOf("failed", 2)])).includes("by the record's word alone, which tells no re-run and counts a cancelled run as failed: 0 passed, 2 failed)") && render([], summaryOf([...byCi, ...wordOf("passed", 2)])).includes(": 2 passed, 0 failed)"), "and its line, the record's part said when either of its counts is above none");
       const pct = (n: number, of: number): string => /merged unchanged\s+(.*) of the PRs/.exec(render([], summaryOf([...Array.from({ length: n }, (_, k): Report => ({ ...base, run: `a${k}`, fate: "merged unchanged", pr: { number: 1 } as unknown as Report["pr"] })), ...Array.from({ length: of - n }, (_, k): Report => ({ ...base, run: `b${k}`, fate: "closed unmerged", pr: { number: 1 } as unknown as Report["pr"] }))])))?.[1] ?? "";
-      ok(pct(199, 200) === "199 of 200 (99%)" && pct(1, 200) === "1 of 200 (1%)" && pct(200, 200) === "200 of 200 (100%)" && pct(0, 3) === "0 of 3 (0%)" && pct(2, 3) === "2 of 3 (67%)", "a percent is never 100 short of all, nor 0 above none");
+      ok(pct(199, 200) === "199 of 200 (99%)" && pct(1, 200) === "1 of 200 (1%)" && pct(1, 201) === "1 of 201 (1%)" && pct(200, 200) === "200 of 200 (100%)" && pct(0, 3) === "0 of 3 (0%)" && pct(2, 3) === "2 of 3 (67%)", "a percent is never 100 short of all, nor 0 above none");
       ok(summaryOf([{ ...base, run: "x", pr: null, ci: { result: "passed", failed: [], from: "github" } }]).ci.passed === 0, "a run with no PR is in no count of CI's");
       // The cost over each merged PR is every run's, the runs with no PR among them, over every merged PR, one whose changes are unread among them.
       const day = (d: number): string => `2026-12-${d}T15:00:00.000Z`;
@@ -713,14 +714,36 @@ export async function selfCheck(): Promise<number> {
       addRun(badToken.state, "2026-12-14T15-00-00-000Z", () => {});
       const tokenNotes = await notesOf(badToken);
       ok(tokenNotes.length === 1 && /^The read token couldn't be read, so GitHub is read without one: \S/.test(tokenNotes[0] ?? ""), "the note that the read token couldn't be read says why");
+      const tokenText = await drive(badToken, []);
+      ok((tokenNotes[0] ?? "").includes("one: github.token doesn't hold") && !tokenText.out.includes(root) && !(await drive(badToken, ["--json"])).out.includes(root), "and names the file alone: no path of this machine is in the report, as text or as JSON");
+      // A record's PR number that is none is sent to GitHub in no request.
+      const oddPr = dirs();
+      for (const [i, n] of [1.5, -7, 0, 1e21].entries()) addRun(oddPr.state, `2026-12-14T1${i}-00-00-000Z`, (r) => { r.pr = n; r.head = HEAD; });
+      addRun(oddPr.state, "2026-12-14T18-00-00-000Z", (r) => { r.pr = 31; r.head = HEAD; });
+      const askedOdd = stubGitHub(() => json({ message: "Server Error" }, 502));
+      const odd = await drive(oddPr, [], { fetch: askedOdd.fetch });
+      ok(odd.code === 0 && askedOdd.sent.map((x) => x.url).join() === `https://api.github.com/repos/${REPO}/pulls/31` && (odd.out.match(/the record's PR number isn't one GitHub gives, so GitHub isn't asked for it/g) ?? []).length === 4 && !odd.out.includes("GitHub was read no further"), "a PR number that is no whole number above zero is asked for in no request, said as unread, and counts as no failed read of GitHub");
+      // A refusal quotes what it was given: shown printable.
+      const CTRL = `--${String.fromCharCode(27)}]0;title${String.fromCharCode(7)}x`;
+      const refusedOdd = await drive(dirs(), [CTRL]);
+      const refusedEnv = await drive(dirs(), [], { env: { [`NODE_${String.fromCharCode(27)}[31mX`]: "1", HTTPS_PROXY: "http://x" } });
+      ok(refusedOdd.code === 2 && refusedOdd.err.includes("unknown option --<U+001B>]0;title<U+0007>x") && refusedEnv.code === 2 && ![refusedOdd.err, refusedEnv.err].some((e) => /[\x00-\x1f\x7f]/.test(e)), "an option or a variable's name with a control character in it is quoted printable in the refusal");
+      // The report says when it was made, so a kept copy is dated.
+      const dated = dirs();
+      addRun(dated.state, "2026-12-14T15-00-00-000Z", () => {});
+      ok(JSON.parse((await drive(dated, ["--json", "--no-github"])).out).madeAt === LATER.toISOString(), "--json says when the report was made");
+      // A run is its directory, whatever its record calls itself.
+      const renamed = dirs();
+      addRun(renamed.state, "2026-12-14T15-00-00-000Z", (r) => { r.run = "2026-12-14T16-00-00-000Z"; });
+      ok(readRun(renamed.state, "2026-12-14T15-00-00-000Z").run === "2026-12-14T15-00-00-000Z", "readRun names a record by the directory it was read from");
 
       const m = dirs();
       writeFileSync(join(m.runner, "github.token"), `${READ_TOKEN}\n`, { mode: 0o600 });
-      addRun(m.state, "2026-12-14T15-00-00-000Z", (r) => { r.pr = 12; r.head = HEAD; });
+      addRun(m.state, "2026-12-14T15-00-00-000Z", (r) => { r.pr = 12; r.head = HEAD; r.ticket = `SMD-1 ${READ_TOKEN}`; });
       const api = `https://api.github.com/repos/${REPO}`;
       const leaky = stubGitHub((url) => (url === `${api}/pulls/12` ? json(prRow(12, BRANCH, "open", false, HEAD)) : url.includes("/commits") ? json([{ sha: HEAD, parents: [{}] }]) : json({ total_count: 1, workflow_runs: [{ name: `Checks ${READ_TOKEN}`, status: "completed", conclusion: "failure", head_sha: HEAD, workflow_id: 7, run_number: 1 }] })));
       const masked = await drive(m, [], { fetch: leaky.fetch });
-      ok(masked.code === 0 && masked.out.includes("failed: Checks <a key>") && !masked.out.includes(READ_TOKEN), "the read token in a workflow's name, which the GitHub reader does not scrub, is masked in what is printed");
+      ok(masked.code === 0 && masked.out.includes("failed: Checks …") && masked.out.includes("SMD-1 <a key>") && !masked.out.includes(READ_TOKEN), "the read token in a workflow's name is scrubbed by the GitHub reader, and in a record's own word, which no reader saw, masked in what is printed");
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -802,9 +802,28 @@ export async function selfCheck(): Promise<number> {
     await is("a dispatched run that passed, then the PR's own run of the workflow, which failed: the first go is the PR's own (real: PR #61)", "Fork Checks=failed|false|1", [wf("Fork Checks", "success", 7, 268, { event: "workflow_dispatch" }), wf("Fork Checks", "failure", 7, 270, { event: "pull_request" })]);
     await is("the same, the PR's run re-run to a pass: failed first, passing now", "Fork Checks=failed*|true|1", [wf("Fork Checks", "success", 7, 268, { event: "workflow_dispatch" }), wf("Fork Checks", "cancelled", 7, 269, { event: "pull_request" }), wf("Fork Checks", "success", 7, 270, { event: "pull_request", run_attempt: 3 })], { 1270: attempt1("failure", "completed", 1270) });
     await is("a workflow only ever dispatched on the commit has its dispatched run as its first go", "Manual=failed|false|1", [wf("Manual", "failure", 9, 3, { event: "workflow_dispatch" })]);
-    // An older run that came to no ending of its own is passed over for the run after it, as a cancelled one is.
+    // An older run that never ran is passed over for the run after it, as a cancelled one is; one still going is not.
     await is("an older run left queued, or awaiting an approval never given, with a newer run after it: the first go is the newer one (real: a Release run queued for a week)", "Release=passed,Docs=failed|false|2", [wf("Release", null, 8, 4, { status: "queued" }), wf("Release", "success", 8, 5), wf("Docs", "action_required", 9, 1), wf("Docs", "failure", 9, 2)]);
     await is("alone on the commit, such a run is the first go, and hasn't finished", "Release=unfinished|false|1", [wf("Release", null, 8, 4, { status: "queued" })]);
+    await is("an older run still going is the first go, whatever a newer run of its workflow came to: unfinished, not the newer one's pass", "Brain Checks=unfinished|false|1", [wf("Brain Checks", null, 7, 41, { status: "in_progress" }), wf("Brain Checks", "success", 7, 42)]);
+    await is("an older run GitHub marked stale is passed over, as one cancelled is", "Brain Checks=passed|true|1", [wf("Brain Checks", "stale", 7, 41), wf("Brain Checks", "success", 7, 42)]);
+    await refused("a first attempt that gives the run's id as a string isn't it", "isn't it", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { id: "1041", status: "completed", conclusion: "failure", run_attempt: 1 } });
+    // What GitHub says is scrubbed of the read token before it is cut: a cut token no longer matches itself.
+    {
+      const token = `ghp_${"A1b2C3d4E5".repeat(4).slice(0, 36)}`;
+      const named = stubFetch(() => json({ total_count: 1, workflow_runs: [wf(`${"w".repeat(41)}${token}`, "failure", 7, 41)] }));
+      const got = await prReads({ fetch: named.fetch, app: APP, token }).ciFirst(sha);
+      ok(got.ok && got.first[0].name === `${"w".repeat(41)}…` && !JSON.stringify(got).includes("ghp_"), "a workflow's name that ends in the read token, the cut falling inside it: no part of the token is in the name");
+      const limited = (withToken: string | null) => prReads({ fetch: stubFetch(() => new Response(JSON.stringify({ message: "API rate limit exceeded for 203.0.113.77. (But here's the good news: Authenticated requests get a higher rate limit.)" }), { status: 403, headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" } })).fetch, app: APP, token: withToken }).ciFirst(sha);
+      const bare = await limited(null);
+      const held = await limited(token);
+      ok(!bare.ok && bare.detail === `GitHub's rate limit is spent (CI's runs on ${sha.slice(0, 12)}): a read token in the runner's github.token raises it from 60 requests an hour` && !held.ok && held.detail === `GitHub's rate limit is spent (CI's runs on ${sha.slice(0, 12)})`, "a spent rate limit is said in the runner's words, never GitHub's, which name the address asked from; the token is suggested only where none is held");
+      const refusedPlain = await prReads({ fetch: stubFetch(() => json({ message: "Resource not accessible" }, 403)).fetch, app: APP, token: null }).ciFirst(sha);
+      ok(!refusedPlain.ok && refusedPlain.detail === `GitHub answered 403 (CI's runs on ${sha.slice(0, 12)}): Resource not accessible`, "another 403 is still said with GitHub's message");
+      const pat = `github_pat_${"11MADEUP0aZ_Zy9Xw8Vu7Ts6Rq5P".repeat(3)}`;
+      const odd = await prReads({ fetch: stubFetch(() => json({ number: 7, state: pat, merged: pat, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/7", head: { ref: "agent/smd-9-fix-the-thing", sha, repo: { full_name: "MHarris-SgyMd/OB1" } }, base: { ref: "main", repo: { full_name: "MHarris-SgyMd/OB1" } }, user: { login: APP.botLogin } })).fetch, app: APP, token: pat }).pr(7, "agent/smd-9-fix-the-thing");
+      ok(!odd.ok && odd.detail.includes("in a state the runner doesn't read") && !odd.detail.includes("github_pat_") && !odd.detail.includes("MADEUP"), `a PR whose state and merged word are the read token: neither is shown, whole or cut (${odd.ok ? "read" : odd.detail})`);
+    }
     // More runs on a commit than one page: every page is read, to GitHub's count.
     {
       const many = Array.from({ length: 150 }, (_, i) => wf(`W${i}`, i === 149 ? "failure" : "success", 100 + i, 1));

@@ -653,6 +653,8 @@ export function prReads(d: ReadDeps): PrReads {
         headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agent-runner", ...(d.token ? { Authorization: `Bearer ${d.token}` } : {}) },
         signal: AbortSignal.timeout(TIME_LIMITS.request),
       });
+      // A spent rate limit in the runner's own words (as facts.ts `githubError`): GitHub's name the address asked from.
+      if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") return { ok: false, detail: `GitHub's rate limit is spent (${what})${d.token ? "" : ": a read token in the runner's github.token raises it from 60 requests an hour"}` };
       if (!res.ok) return { ok: false, detail: scrubToken(await refusal(res, what, d.token), d.token) };
       const body = await jsonOf(res);
       return body === NOT_JSON ? { ok: false, detail: `GitHub answered ${what} with a body that isn't JSON` } : { ok: true, body };
@@ -672,7 +674,8 @@ export function prReads(d: ReadDeps): PrReads {
       if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
       for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown; run_attempt?: unknown; event?: unknown }[]) {
         if (w?.head_sha !== sha) continue;
-        const name = typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow";
+        // Scrubbed before the cut: a cut token no longer matches itself.
+        const name = typeof w.name === "string" && w.name ? said(scrubToken(w.name, d.token), 80) : "a workflow";
         const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
         runs.push({ id: typeof w.id === "number" && Number.isSafeInteger(w.id) && w.id > 0 ? w.id : null, name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order, attempt: typeof w.run_attempt === "number" ? w.run_attempt : 1, event: typeof w.event === "string" ? w.event : "" });
       }
@@ -683,6 +686,8 @@ export function prReads(d: ReadDeps): PrReads {
   };
   // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
   const done = (w: { status: string; conclusion: string | null }): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
+  /** A run left waiting, queued or pending on its first attempt: it never started. */
+  const parked = (w: CiRun): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
   /** How CI stands on a commit now, as step 0 reads it: each workflow's newest run, whether all have finished, and those that didn't pass. */
   const standing = (runs: CiRun[]): { judged: CiRun[]; finished: boolean; failed: string[] } => {
     // Each workflow's newest run alone: an older one cancelled when a newer started on the same commit (the workflows'
@@ -693,7 +698,6 @@ export function prReads(d: ReadDeps): PrReads {
     // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
     // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
     // is not (review passes 3, 4).
-    const parked = (w: CiRun): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
     const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
     return { judged, finished, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
   };
@@ -707,7 +711,7 @@ export function prReads(d: ReadDeps): PrReads {
       if (typeof sha !== "string" || !COMMIT_ID.test(sha)) return { ok: false, detail: `GitHub answered PR #${n} without its head commit` };
       if (row.state === "open") return { ok: true, state: "open", head: sha };
       if (row.state === "closed" && typeof row.merged === "boolean") return { ok: true, state: row.merged ? "merged" : "closed", head: sha };
-      return { ok: false, detail: `GitHub answered PR #${n} in a state the runner doesn't read (${said(row.state, 40)}, merged ${said(row.merged, 20)})` };
+      return { ok: false, detail: `GitHub answered PR #${n} in a state the runner doesn't read (${said(scrubToken(rawText(row.state), d.token), 40)}, merged ${said(scrubToken(rawText(row.merged), d.token), 20)})` };
     },
     async prsFrom(branch) {
       const owner = repo.split("/")[0];
@@ -766,11 +770,12 @@ export function prReads(d: ReadDeps): PrReads {
         // the PR's own run would stand in for it (real: PR #61's commit 80b7985256fe, SMD-4091 review pass 4).
         const own = list.filter((x) => x.event !== "workflow_dispatch");
         const inOrder = [...(own.length > 0 ? own : list)].sort((x, y) => x.order - y.order);
-        // An older first-attempt run that came to no ending of its own, with a newer run of its workflow after it on
-        // the commit, was superseded or never ran (cancelled by the workflows' concurrency, left queued, awaiting an
-        // approval never given), as step 0 reads it: the first go is the run after it. A run that was re-run is read
-        // by its first attempt, whatever it is listed as now.
-        const w = inOrder.find((x, i) => i === inOrder.length - 1 || x.attempt > 1 || (done(x) && x.conclusion !== "cancelled")) as CiRun;
+        // An older first-attempt run that never ran or was cut off, with a newer run of its workflow after it on the
+        // commit, was superseded (cancelled by the workflows' concurrency, left queued, awaiting an approval never
+        // given, marked stale): the first go is the run after it. One still going is the first go, and hasn't
+        // finished (review pass 5). A run that was re-run is read by its first attempt, whatever it is listed as now.
+        const never = (x: CiRun): boolean => parked(x) || (x.attempt <= 1 && x.status === "completed" && ["cancelled", "action_required", "stale"].includes(x.conclusion as string));
+        const w = inOrder.find((x, i) => i === inOrder.length - 1 || !never(x)) as CiRun;
         let at: { status: string; conclusion: string | null } = w;
         if (w.attempt > 1) {
           // GitHub lists a run by its latest attempt alone: its first is asked for by itself.
