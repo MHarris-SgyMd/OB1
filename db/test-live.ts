@@ -19257,8 +19257,8 @@ if (want("16")) {
     }
     const tideWaits = lines.filter((l) => /^ {2}the provider is not answering \(/.test(l));
     const firstAsked = tideSeen.filter((p) => p.includes("newest reading") && p.includes("first neighbour")).length;
-    // Match the second wait's line from "for one token" on: consolidation's own calls text, the schedule and the carry
-    // note. SMD-5170 removed the row that held the first; SMD-5228 found no other row held it.
+    // Match the second wait's line from "for one token" on: the end of consolidation's own calls text, the schedule and
+    // the carry note. SMD-5170 removed the row that held the calls text; SMD-5228 found no other row that held it.
     assert(twice && firstAsked >= 2 && !/ \(back within /.test(tideWaits[0] ?? "")
            && /for one token after \d+ s and then twice as long each time, up to 5 min \(back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on\)$/.test(tideWaits[1] ?? ""),
            `a thought whose first pair is judged each cycle and its second never carries the schedule on: pairs asked again are no work got past (SMD-2636 PR 2, review pass 5; first pair asked ${firstAsked} times; ${tideWaits.map((l) => l.slice(-220)).join(" | ")})`);

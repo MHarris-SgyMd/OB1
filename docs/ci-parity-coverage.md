@@ -389,9 +389,9 @@ The mutants no row failed are listed under each part: W3, W17, W18, A4, R1, R7, 
 
 ## The removal test, revised (2026-12-13, SMD-5228)
 
-The second pass called a row a candidate when every mutant that failed it also failed some other row. It filed a candidate for removal when no mutant aimed at it failed it alone, and only where named rows held everything it held, for the same reason. It did not say how to show that they did. By that test SMD-5163 removed `test-broker` [5]'s silent-process case. Building SMD-5163 then found two checks that only that case held:
+The second pass called a row a candidate when every mutant that failed it also failed some other row. A candidate that no aimed mutant failed alone was filed for removal, but only where named rows held everything it held, for the same reason. The second pass did not say how to show that they did. By that test SMD-5163 removed `test-broker` [5]'s silent-process case. Building SMD-5163 then found two checks that only that case held:
 
-- **A setting read by two paths.** The case was the only one to end a silent socket on the registry's own idle_s. That setting reaches the broker through the liveness check's clock and through Bun's `idleTimeout`. The aimed mutant, F11, broke only the first path. Bun's timer still ended the socket, so the case passed and looked redundant. Breaking both paths, F11 with Bun's `idleTimeout` off, failed that case's row and no other.
+- **A setting that reaches the broker by two paths.** The case was the only one to end a silent socket on the registry's own idle_s. That setting reaches the broker through the liveness check's clock and through Bun's `idleTimeout`. The aimed mutant, F11, broke only the first path. Bun's timer still ended the socket, so the case passed and looked redundant. Breaking both paths, F11 with Bun's `idleTimeout` off, failed that case's row and no other.
 - **A lower bound no mutant was aimed at.** The row asserted `took >= 4000` as well as its upper bound. A liveness clock that read idle_s as a quarter of itself (`reg.idleS * 250`) failed that row alone.
 
 SMD-5163 moved both checks into `test-broker` [10]. This section makes "named rows hold everything it holds" a test a later pass can apply: conjunct by conjunct, and setting by setting on every path. The second-pass sections above stay as written.
@@ -408,14 +408,14 @@ The words it uses:
 
 File a candidate for removal only when both rules hold:
 
-1. **Every conjunct is held.** For each conjunct, name a kept row that asserts the same condition, and name what both reach it through: a function, or the run's own exit or state when the kept row watches the same run. The kept row may be in another section or suite. Otherwise, run a mutant aimed at the conjunct, and see it fail both the candidate and a kept row.
-2. **Every setting is broken on every path.** Run each mutant on a tree with the candidate and on one without it. Break each path alone, then all of a setting's paths together. Where a conjunct bounds a value from both sides, break it both ways: SMD-5163's row needed a mutant that ended the socket too late (F11 with Bun's `idleTimeout` off) and one that ended it too soon (`reg.idleS * 250`). Where a mutant hangs the run, or ends it before the candidate, break the setting the other way too. Each mutant that fails the candidate must also fail a kept row on the tree without it.
+1. **Every conjunct is held.** For each conjunct, name a kept row that asserts the same condition, and name what both reach it through: a function, or the run's own exit or state when the kept row watches the same run. The kept row may be in another section or suite. Where no kept row asserts it, run a mutant aimed at the conjunct, and see it fail both the candidate and a kept row.
+2. **Every setting is broken on every path.** Break each path alone, then all of a setting's paths together. Run each mutant on a tree with the candidate and on one without it. Where a conjunct bounds a value from both sides, break that value both ways: SMD-5163's row needed a mutant that ended the socket too late (F11 with Bun's `idleTimeout` off) and one that ended it too soon (`reg.idleS * 250`). Where a mutant hangs the run, or ends it before the candidate, break the setting the other way too. Each mutant that fails the candidate must also fail a kept row on the tree without it.
 
 Shared code is held by the rows of any program that reaches it. A setting that one program passes to shared code is that program's own, and rule 2 applies to it.
 
 ### SMD-5170's six rows, audited
 
-SMD-5170 removed six rows from `db/test-live.ts` [16] (OB1 PR 1054). The audit read them at b82f3e536, the commit that pull request branched from. The six rows are the same at 9b446e61f, main's head when the pull request merged. `db/consolidate.ts` and `db/claim-loop.ts` changed between the two. So each mutant was made against b82f3e536's code, and made again on main at 9ce7238fc, after SMD-5170 merged. Each row is named here by a letter and quoted by its opening words:
+SMD-5170 removed six rows from `db/test-live.ts` [16] (OB1 PR 1054). The audit read them at b82f3e536, the commit that pull request branched from. The six rows are the same at 9b446e61f, main's head when the pull request merged. `db/consolidate.ts` and `db/claim-loop.ts` changed between those two commits. So each mutant was made against b82f3e536's code, and made again on main at 9ce7238fc, after SMD-5170 merged. Each row is named here by a letter and quoted by its opening words:
 
 - **A** (9.9 s): "two consolidate workers under a 429 for any second judge call in flight"
 - **B** (4.8 s): "one pair meeting a 429 past the pauses twice in a row"
@@ -424,13 +424,13 @@ SMD-5170 removed six rows from `db/test-live.ts` [16] (OB1 PR 1054). The audit r
 - **E** (2.3 s): "consolidate's judge 403 probed first, answered"
 - **F** (3.3 s): "under --follow a deadlock at a pair's write"
 
-The mutant names in this section are its own. Its S1 to S11 and W1 to W3 are not the first or second pass's mutants of those names. Each has a digit, and the row letters have none.
+The mutant names in this section are its own. Its S1 to S11 and W1 to W3 are not the first or second pass's mutants of those names. Each mutant name has a digit, and a row letter has none.
 
-The six rows hold 23 conjuncts. For 22 of them a kept row asserts the same condition. Mostly that row is [10]'s twin of the removed one, reached through the same shared code: `fault` and `followClassify` in `db/worker-bootstrap.ts`, and `thoughtFault` in `db/claim-loop.ts`. SMD-5228's record names the holder of each conjunct, and what both rows reach it through.
+The six rows hold 23 conjuncts. For 22 of them a kept row asserts the same condition. Mostly that row is [10]'s twin of the removed one, and both reach the condition through the same shared code: `fault` and `followClassify` in `db/worker-bootstrap.ts`, and `thoughtFault` in `db/claim-loop.ts`. SMD-5228's record names the holder of each conjunct, and what both rows reach it through.
 
-**One conjunct had no holder, and is restored.** Row C's pattern matched the follower's wait line from "for one token" on. In [16], where no decision tier is set, those first words are consolidation's own: the end of the `calls` text that `waitForProvider` in `db/consolidate.ts` passes to `waitOutProvider`. The rest of the line is `waitOutProvider`'s. [10]'s twin asserts extraction's text. The tide row, "a thought whose first pair is judged each cycle and its second never carries the schedule on", asserted only the line's end. T1, which drops "for one token" from the text, failed row C alone at b82f3e536 and no row on main. So the tide row now matches its second wait line from "for one token" on, in an assertion the row already makes, so no time is added. On main with that change, T1 fails the tide row, and [16] passes unmutated.
+**One conjunct had no holder, and is restored.** Row C's pattern matched the follower's wait line from "for one token" on. In [16], where no decision tier is set, those first words are consolidation's own: the end of the `calls` text that `waitForProvider` in `db/consolidate.ts` passes to `waitOutProvider`. The rest of the line is `waitOutProvider`'s. [10]'s twin asserts extraction's text. The tide row, "a thought whose first pair is judged each cycle and its second never carries the schedule on", asserted only the line's end. T1, which drops "for one token" from the text, failed row C alone at b82f3e536 and no row on main. So the tide row now matches its second wait line from "for one token" on. The match is in an assertion the row already makes, so no time is added. On main with that change, T1 fails the tide row, and [16] passes unmutated.
 
-**The settings.** Each mutant below breaks one setting that consolidation's own code passes on the six rows' paths. It was run on [16] alone at b82f3e536 and on main at 9ce7238fc. The table is grouped by setting: each path alone, then the setting's paths together (the U mutants). A setting that hung the run when broken one way was broken the other way too (T3b, W1 to W3, X8b). "None, the same" means the run hung or ended before any row failed; the paragraph after the table says where.
+**The settings.** Each mutant below breaks one setting that consolidation's own code passes on the six rows' paths. Each was run on [16] alone at b82f3e536 and on main at 9ce7238fc. The table is grouped by setting: each path alone, then the setting's paths together (the U mutants). Where breaking a setting one way hung the run, it was broken the other way too (T3b, W1 to W3, X8b). "None, the same" means the run hung or ended before any row failed; the list after the table says where.
 
 | Mutant | What it breaks | Rows failed at b82f3e536 (which of the six) | Kept rows failed on main |
 |---|---|---|---|
@@ -502,9 +502,9 @@ Six mutants did not reach all six rows:
 
 Each was broken the other way too: T3 by T3b, V5 and U5 by W1 and W2, X8 by X8b. T3b and X8b reach the six, and fail kept rows on main. W1 and W2 end the run before the six, and fail kept rows on both trees.
 
-The second pass's mutants of `judgePair` and of consolidate's fault host, which SMD-5170's record ran again, were run again on main. They fail as many rows as that record gives: J1 19, J2 8, K23 20 and K24 4.
+SMD-5170's record ran the second pass's mutants of `judgePair` and of consolidate's fault host again. This audit ran them on main too, and they fail as many rows as that record gives: J1 19, J2 8, K23 20 and K24 4.
 
-Four mutants fail no row on either tree: T7, V1, V6 and X4. At b82f3e536 they fail none of the six, so the removal lost nothing they break. No row sees what they break. Nor does any row see T7, V1 or V6 beside the rest of their setting: U3's failed rows are exactly S10's, and U4's exactly S7's. They are unobserved paths, not shown to be equivalent. They are left as the second pass left the mutants no row failed: a coverage question, not filed here.
+Four mutants fail no row on either tree: T7, V1, V6 and X4. At b82f3e536 they fail none of the six, so the removal lost nothing they break. No row sees what they break. Nor do T7, V1 and V6 add a failed row when broken with the rest of their setting: U3's failed rows are exactly S10's, and U4's exactly S7's. The four are unobserved paths, not shown to be equivalent. They are left as the second pass left the mutants no row failed: a coverage question, not filed here.
 
 Three mutants aimed at the isolated retry, S5, S6 and T4, and U2 with all three, fail none of the six. Row D never asserted that its retry ran alone; [10]'s twin asserts the "retrying … one at a time" line.
 
