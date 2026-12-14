@@ -14250,12 +14250,17 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
   };
   // A stale read asked with another decision and read: a reject on a decided read, whose status is the one read.
   const staleSame = await coreOver({ ok: false, id: P, error: "STALE_READ", status: "accepted", reviewedAt: AT }).core.reviewSettledPart(writer, { id: P, decision: "reject", was: "accepted", was_at: THEN });
+  // …and a decision that repeats the status the caller read, with a time that is not the decision's: a repeat, not a
+  // decision made since (review pass 2: it was told a reviewer had made it since, and so a guessed time was told
+  // from the right one by which answer came back).
+  const staleRepeat = await coreOver({ ok: false, id: P, error: "STALE_READ", status: "accepted", reviewedAt: AT }).core.reviewSettledPart(writer, { id: P, decision: "accept", was: "accepted", was_at: THEN });
   const named = [
     await refusalOf({ error: "NOT_FOUND" }),
     await refusalOf({ error: "STALE_READ", status: "rejected", reviewedAt: AT }),
     await refusalOf({ error: "STALE_READ", status: "stale", reviewedAt: null }),
     staleSame.ok ? "ok" : JSON.stringify(staleSame.refusal),
     await refusalOf({ error: "STALE_READ", status: "accepted", reviewedAt: AT }),
+    staleRepeat.ok ? "ok" : JSON.stringify(staleRepeat.refusal),
     await refusalOf({ error: "ALREADY_ACCEPTED" }),
     await refusalOf({ error: "ALREADY_REJECTED" }),
     await refusalOf({ error: "EDITED_SINCE", olderEdited: false, newerEdited: true }),
@@ -14268,11 +14273,12 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
       JSON.stringify({ code: "REFUSED_PART_STALE_READ", retryable: false, id: P, status: "accepted", sameStatus: true }),
       JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "accepted", sinceRead: true }),
       JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "accepted", sinceRead: false }),
+      JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "accepted", sinceRead: false }),
       JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "rejected", sinceRead: false }),
       JSON.stringify({ code: "REFUSED_EDITED_SINCE", retryable: false, id: P, olderEdited: false, newerEdited: true }),
       JSON.stringify({ code: "REFUSED", retryable: false, error: "ACTOR_REQUIRED" }),
     ]) && !named.some((n) => n.includes(AT)),
-    `each refusal of the function's is named: a part that is gone; one no longer as read, with its status now, whether that is the status read, and never the time of its decision, which the function gives and the core does not pass on; one another reviewer already decided as the caller would, since its read; a decision that repeats the status; a text moved; one this server does not know is REFUSED with the function's word (${named.map((n) => (JSON.parse(n) as { code: string }).code).join(" ")})`);
+    `each refusal of the function's is named: a part that is gone; one no longer as read, with its status now, whether that is the status read, and never the time of its decision, which the function gives and the core does not pass on; one another reviewer already decided as the caller would, since its read of another status; one that repeats the status read with another time, a repeat as the function's own; a decision that repeats the status; a text moved; one this server does not know is REFUSED with the function's word (${named.map((n) => (JSON.parse(n) as { code: string }).code).join(" ")})`);
   assert(REFUSAL_STATUS.REFUSED_PART_STALE_READ === 409 && REFUSAL_STATUS.REFUSED_PART_ALREADY_DECIDED === 409 && REFUSAL_STATUS.REFUSED_EDITED_SINCE === 409 && REFUSAL_STATUS.REFUSED_REVIEW_ARGUMENT === 400 && REFUSAL_STATUS.NOT_FOUND === 404,
     "over REST a part no longer as read, a decision that repeats and a moved text are each 409, an argument the decision does not take 400, and no such part 404");
 
@@ -14308,26 +14314,29 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
   // The refusals' words.
   const refused = (r: Record<string, unknown>) => renderReviewPart({ ok: false, refusal: { retryable: false, id: P, ...r } } as never);
   const words = (r: Record<string, unknown>) => refused(r).content[0].text;
+  // Review pass 2: each refusal that sends its reader to the listing says the listing is paged, oldest judged first.
+  const PAGED = " The listing is oldest judged first, a page at a time: a part judged lately can be pages on, each page giving the `after` that lists the next.";
   const stale = words({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: false });
   const staleSameWords = words({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: true });
-  assert(stale === `Refused: part ${P} is not as you read it: it is accepted now (a reviewer decided it since your read). Read it again (list_settled_parts with status accepted) before deciding: its block says who decided it, when and with what note. A decision made on that read passes was: "accepted" and that \`decided at:\` time as was_at.`
-      && staleSameWords === `Refused: part ${P} is accepted, as you read it, but its decision is not the one you gave: it was decided again since your read, or was_at is not its \`decided at:\` time to the millisecond. Read it again (list_settled_parts with status accepted): its block says who decided it, when and with what note. A decision made on that read passes that \`decided at:\` time as was_at.`
-      && words({ code: "REFUSED_PART_STALE_READ", status: "stale", sameStatus: false }) === `Refused: part ${P} is not as you read it: it is stale now (a rebuild set it stale since your read). Read it again (list_settled_parts with status stale) before deciding: a stale part is decided with was: "stale", and an accept of it takes force where a text has moved.`
-      && words({ code: "REFUSED_PART_STALE_READ", status: "pending", sameStatus: false }).includes(`it is pending now (it is undecided again). Read it again (list_settled_parts with status pending) before deciding: it is decided with was: "pending".`)
+  assert(stale === `Refused: part ${P} is not as you read it: it is accepted now (a reviewer decided it since your read). Read it again (list_settled_parts with status accepted) before deciding: its block says who decided it, when and with what note. A decision made on that read passes was: "accepted" and that \`decided at:\` time as was_at.${PAGED}`
+      && staleSameWords === `Refused: part ${P} is accepted, as you read it, but its decision is not the one you gave: it was decided again since your read, or was_at is not its \`decided at:\` time to the millisecond. Read it again (list_settled_parts with status accepted): its block says who decided it, when and with what note. A decision made on that read passes that \`decided at:\` time as was_at.${PAGED}`
+      && words({ code: "REFUSED_PART_STALE_READ", status: "stale", sameStatus: false }) === `Refused: part ${P} is not as you read it: it is stale now (a rebuild set it stale since your read). Read it again (list_settled_parts with status stale) before deciding: a stale part is decided with was: "stale", and an accept of it takes force where a text has moved.${PAGED}`
+      && words({ code: "REFUSED_PART_STALE_READ", status: "pending", sameStatus: false }) === `Refused: part ${P} is not as you read it: it is pending now. Read it again (list_settled_parts with status pending) before deciding: it is decided with was: "pending".${PAGED}`
       && words({ code: "REFUSED_PART_STALE_READ", status: "a status\nof a later brain", sameStatus: false }).includes("(list_settled_parts with status all)")
       && ![stale, staleSameWords].some((t) => /\d{4}-\d\d-\d\dT/.test(t)) && !("reviewedAt" in (refused({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: false }).structuredContent as object))
       && refused({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: true }).isError === true,
-    `a part no longer as read is said with its status now and what is known of why, sends its reader to the listing that shows who decided it and with what note, and gives no time to pass: one whose status is the one read says the decision's time is what differs, without saying a reviewer decided since; a status this server does not know sends its reader to every status (${stale.slice(0, 120)})`);
+    `a part no longer as read is said with its status now and what is known of why, sends its reader to the listing that shows who decided it and with what note, and gives no time to pass: one whose status is the one read says the decision's time is what differs, without saying a reviewer decided since; one found pending is given no cause; each says the listing is paged, oldest judged first; a status this server does not know sends its reader to every status (${stale.slice(0, 120)})`);
   assert(words({ code: "REFUSED_PART_ALREADY_DECIDED", status: "accepted", sinceRead: false }) === `Refused: part ${P} is already accepted; the decision would change nothing. A reject takes it off its thought.`
       && words({ code: "REFUSED_PART_ALREADY_DECIDED", status: "rejected", sinceRead: false }) === `Refused: part ${P} is already rejected; the decision would change nothing. An accept puts it on the thought that holds its statement.`
-      && words({ code: "REFUSED_PART_ALREADY_DECIDED", status: "accepted", sinceRead: true }) === `Refused: part ${P} is already accepted: a reviewer made that decision since your read, so there is nothing to do. list_settled_parts with status accepted shows who decided it and with what note.`,
+      && words({ code: "REFUSED_PART_ALREADY_DECIDED", status: "accepted", sinceRead: true }) === `Refused: part ${P} is already accepted: a reviewer made that decision since your read, so there is nothing to do. list_settled_parts with status accepted shows who decided it and with what note.${PAGED}`,
     "a decision that repeats the part's status says so, and what the other decision would do; one another reviewer made since the caller's read says there is nothing to do, and where to see who made it");
   const edited = (o: boolean, n: boolean) => words({ code: "REFUSED_EDITED_SINCE", olderEdited: o, newerEdited: n });
   assert(edited(true, false).startsWith("Refused: the older thought has been edited since the part was judged, so it was judged at a text that has since changed.")
       && edited(false, true).startsWith("Refused: the newer thought has been edited") && edited(true, true).startsWith("Refused: the older and newer thoughts have been edited")
-      && edited(true, false).endsWith("Then: accept it with force: true if the part still holds; reject it if it does not; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass judges its pair again.")
+      && edited(true, false).endsWith("Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.")
+      && !edited(true, false).includes("judges its pair again")
       && !edited(true, false).includes("proposal") && !edited(true, false).includes("verdict") && !edited(true, false).includes("text that is gone"),
-    `a moved text names which thought moved, in the part's words and not a proposal's, without saying the quotes are gone, and gives the three choices: force, reject, or leave an undecided part to the pass (${edited(true, true).slice(0, 100)})`);
+    `a moved text names which thought moved, in the part's words and not a proposal's, without saying the quotes are gone, and gives the three choices: force, a reject of a part not rejected already, or leave an undecided part to the pass, which is promised no run (${edited(true, true).slice(0, 100)})`);
   const noPartText = words({ code: "NOT_FOUND" });
   assert(words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "force_on_reject" }).startsWith("Refused: force goes with an accept")
       && words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "was_at_missing" }).startsWith("Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value)")

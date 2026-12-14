@@ -1131,15 +1131,24 @@ console.log("\n[3c] review_settled_part (SMD-4446 PR 3b-2, migration 167): a par
     const rivalFirst = await review(p5, { decision: "reject", was: "pending" }, KEYS.rival);
     const sameRest = await review(p5, { decision: "reject", was: "pending" });
     const sameMcp = await mcp("review_settled_part", { id: p5, decision: "reject", was: "pending" });
+    // Review pass 2: a reject that repeats the status read, with a time that is not the decision's, is answered as
+    // the same repeat on the right time is: nobody decided since, and the answer does not tell the two times apart.
+    const p5At = String((await row(p5)).at?.toISOString());
+    const repeatWrongTime = await review(p5, { decision: "reject", was: "rejected", was_at: "2000-01-01T00:00:00.000Z" });
+    const repeatRightTime = await review(p5, { decision: "reject", was: "rejected", was_at: p5At });
+    const repeatWrongMcp = await mcp("review_settled_part", { id: p5, decision: "reject", was: "rejected", was_at: "2000-01-01T00:00:00.000Z" });
     assert(between1.status === 200 && between2.status === 200 && now.status === "rejected" && now.by === "rival" && now.at?.toISOString() !== old.was_at
         && lateRest.status === 409 && facts(lateRest.body) === facts({ code: "REFUSED_PART_STALE_READ", retryable: false, id: p1, status: "rejected", sameStatus: true })
         && lateMcp.isError === true && facts(lateMcp.sc) === facts(lateRest.body) && lateMcp.text.startsWith(`Refused: part ${p1} is rejected, as you read it, but its decision is not the one you gave`)
         && !JSON.stringify(lateRest.body).includes(String(now.at?.toISOString())) && !lateMcp.text.includes(String(now.at?.toISOString())) && reread?.reviewedAt === now.at?.toISOString()
         && rivalFirst.status === 200 && sameRest.status === 409 && facts(sameRest.body) === facts({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: p5, status: "rejected", sinceRead: true })
         && sameMcp.isError === true && facts(sameMcp.sc) === facts(sameRest.body) && sameMcp.text.includes("a reviewer made that decision since your read, so there is nothing to do")
+        && repeatWrongTime.status === 409 && facts(repeatWrongTime.body) === facts({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: p5, status: "rejected", sinceRead: false })
+        && facts(repeatRightTime.body) === facts(repeatWrongTime.body) && repeatRightTime.status === 409
+        && repeatWrongMcp.isError === true && facts(repeatWrongMcp.sc) === facts(repeatWrongTime.body) && repeatWrongMcp.text.includes("is already rejected; the decision would change nothing") && !repeatWrongMcp.text.includes("since your read")
         && afterLate.status === "rejected" && afterLate.by === "rival" && afterLate.at?.getTime() === now.at?.getTime()
         && taken.status === 200 && taken.body.previousStatus === "rejected" && (await row(p1)).by === "writer",
-      `a rival's accept and reject in between leave the status as the writer read it, and the writer's accept on its old read is refused 409 through REST and as the same value through MCP, each saying the status is as read and the decision is not, and neither giving the decision's time, the rival's decision standing; on a read of the listing it is made; and a reject of a part the rival rejected since the writer's read is answered as nothing to do (${lateRest.status} ${JSON.stringify(lateRest.body)})`);
+      `a rival's accept and reject in between leave the status as the writer read it, and the writer's accept on its old read is refused 409 through REST and as the same value through MCP, each saying the status is as read and the decision is not, and neither giving the decision's time, the rival's decision standing; on a read of the listing it is made; a reject that repeats the status read is one answer whatever time it gives; and a reject of a part the rival rejected since the writer's read is answered as nothing to do (${lateRest.status} ${JSON.stringify(lateRest.body)})`);
 
     // The read is required, and each argument the decision does not take is refused by name, before anything is decided.
     const p2Before = JSON.stringify(await row(p2));
