@@ -856,13 +856,13 @@ else {
       assert(missing.code === 1 && /ticket claims\s+list_work_claims\(text\[\],text,boolean,integer,text,text,timestamptz,uuid\) missing under 143's signature/.test(missing.out) && /143_work_claims_cursor\.sql/.test(missing.out),
              `list_work_claims missing under 143's signature alone: does not start, naming it and 143 (exit ${missing.code}; ${line(missing.out).trim().slice(0, 160)})`);
       // One of 115's own missing (renew_work_claim): 115 by hand alone would put claim_work, renew_work_claim and
-      // ob1_work_claim_json back over 140's and 152's (SMD-4540), so the remedy names the files after it, in order.
+      // ob1_work_claim_json back over 140's, 152's (SMD-4540) and 167's (SMD-5193), so the remedy names the files after it, in order.
       await ticket.unsafe("ALTER FUNCTION renew_work_claim(uuid, text, integer, jsonb) RENAME TO renew_work_claim_away");
       const ownMissing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
       await ticket.unsafe("ALTER FUNCTION renew_work_claim_away(uuid, text, integer, jsonb) RENAME TO renew_work_claim");
       assert(ownMissing.code === 1 && /ticket claims\s+renew_work_claim\(uuid,text,integer,jsonb\) missing under 115's signature/.test(ownMissing.out)
-             && /115_work_claims\.sql, then 140_work_claim_cap\.sql, 143_work_claims_cursor\.sql and 152_claim_renewals\.sql \(152 the last definer of claim_work, renew_work_claim and ob1_work_claim_json, 143 of list_work_claims\)/.test(ownMissing.out),
-             `renew_work_claim missing under 115's signature: does not start, and a by-hand remedy names 115, then 140, 143 and 152, the last definers (exit ${ownMissing.code}; ${line(ownMissing.out).trim().slice(0, 240)})`);
+             && /115_work_claims\.sql, then 140_work_claim_cap\.sql, 143_work_claims_cursor\.sql, 152_claim_renewals\.sql and 167_claim_place\.sql \(152 the last definer of claim_work and renew_work_claim, 167 of ob1_work_claim_json, 143 of list_work_claims\)/.test(ownMissing.out),
+             `renew_work_claim missing under 115's signature: does not start, and a by-hand remedy names 115, then 140, 143, 152 and 167, the last definers (exit ${ownMissing.code}; ${line(ownMissing.out).trim().slice(0, 240)})`);
       // Statement logging, set for the database so the next connection reads it (a superuser's settings).
       await ticket.unsafe(`ALTER DATABASE ${dbIdent} SET log_min_duration_statement = 0`);
       const logging = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -4613,6 +4613,72 @@ else {
                && goneUnread.out.includes(`Apply db/migrations/${REVIEW_FILE}.`) && !gone.out.includes(`Apply db/migrations/${REVIEW_FILE}.`),
                `…review_list gone while the ledger records its migration is a failure whose remedy is the re-run, and to a role that cannot read the ledger a warning that names the one file (${reviewLine(gone.out).slice(0, 130)} | ${reviewLine(goneUnread.out).slice(0, 110)})`);
         assert(reviewLine(goneBefore.out) === "(no review list row)", `…and on a brain before the file, its ledger not recording it, preflight says nothing of the review list (${reviewLine(goneBefore.out)})`);
+
+        // 167's claim place (SMD-5193): a row of its own (review pass 3: as a branch of the ticket claims row any warning
+        // before it hid it). Ok with the fill, the columns and ob1_work_claim_json's place; the fill gone, a warning that
+        // names it, saying so where the ledger records 167; 152 applied again over 167, its ob1_work_claim_json without the
+        // place, a warning however the ledger reads. The ledger planted as above.
+        const PLACE_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_claim_place.sql")) ?? "no _claim_place.sql";
+        const RENEWALS_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_claim_renewals.sql")) ?? "no _claim_renewals.sql";
+        const PLACE_NUM = PLACE_FILE.slice(0, 3);
+        const placeLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+claim place\s/.test(l))?.trim() ?? "(no claim place row)";
+        const plantedP = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+        if (plantedP) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        const heldP = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${PLACE_FILE}'`)).length > 0;
+        const placeOk = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        let fillGone: { out: string }, fillGoneUnrecorded: { out: string }, jsonOld: { out: string }, before167: { out: string }, allGoneRecorded: { out: string };
+        await claims.unsafe("ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away_pf");
+        try {
+          if (heldP) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${PLACE_FILE}'`);
+          fillGoneUnrecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          // A brain before 167 (review pass 4: the quiet state had no row): no fill, no column, the ledger silent.
+          await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree TO worktree_away_pf");
+          try { before167 = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); }
+          finally { await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree_away_pf TO worktree"); }
+          await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${PLACE_FILE}', 'test') ON CONFLICT DO NOTHING`);
+          fillGone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          // The fill and the columns both gone while the ledger records 167 (review pass 5): a warning, never the quiet
+          // of a brain before 167.
+          await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree TO worktree_away_pf");
+          try { allGoneRecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); }
+          finally { await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree_away_pf TO worktree"); }
+        } finally {
+          await claims.unsafe("ALTER FUNCTION fill_work_claim_place_away_pf(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place");
+        }
+        // The ticket claims remedy where the ledger records 152 and not 167 (review pass 5): 152 named the last definer of
+        // ob1_work_claim_json, and 167 not named, as the migrator applies it after. The ledger set to exactly that state
+        // for the run (115 not recorded, so the remedy is the by-hand chain), and put back as it was.
+        const ledgerRows = async (like: string) => (await claims.unsafe(`SELECT name, sha256 FROM schema_migrations WHERE name LIKE '${like}'`)) as { name: string; sha256: string }[];
+        const kept115 = await ledgerRows("115\\_%"), kept167 = await ledgerRows(`${PLACE_NUM}\\_%`), had152 = (await ledgerRows("152\\_%")).length > 0;
+        let remedy152: { out: string };
+        await claims.unsafe(`DELETE FROM schema_migrations WHERE name LIKE '115\\_%' OR name LIKE '${PLACE_NUM}\\_%'`);
+        if (!had152) await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${RENEWALS_FILE}', 'test')`);
+        await claims.unsafe("ALTER FUNCTION renew_work_claim(uuid, text, integer, jsonb) RENAME TO renew_work_claim_away_pf");
+        try { remedy152 = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); }
+        finally {
+          await claims.unsafe("ALTER FUNCTION renew_work_claim_away_pf(uuid, text, integer, jsonb) RENAME TO renew_work_claim");
+          if (!had152) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${RENEWALS_FILE}' AND sha256 = 'test'`);
+          for (const r of [...kept115, ...kept167]) await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${r.name}', '${r.sha256}') ON CONFLICT DO NOTHING`);
+        }
+        assert(/143_work_claims_cursor\.sql and 152_claim_renewals\.sql \(152 the last definer of claim_work, renew_work_claim and ob1_work_claim_json, 143 of list_work_claims\)/.test(remedy152.out)
+               && !remedy152.out.includes(`${PLACE_FILE}`),
+               `the ticket claims remedy, the ledger recording 152 and not ${PLACE_NUM}, names 152 the last definer of ob1_work_claim_json and not ${PLACE_FILE} (${remedy152.out.split("\n").find((l) => /Apply db\/migrations\/115/.test(l))?.trim().slice(0, 200) ?? "no remedy line"})`);
+        try {
+          await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === RENEWALS_FILE });
+          jsonOld = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+        } finally {
+          await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === PLACE_FILE });
+          if (plantedP) await claims.unsafe(`DROP TABLE schema_migrations`);
+          else if (!heldP) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${PLACE_FILE}' AND sha256 = 'test'`);
+        }
+        const TAIL = ": claims and renewals stand, and each one given a place \\(worktree, branch, session\\) answers placeUnrecorded, or an answer that passed no place reads it as null$";
+        assert(/^✓  claim place\s+fill_work_claim_place present; work_claims and ob1_work_claim_json carry the place \(worktree, branch, session\)$/.test(placeLine(placeOk.out))
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place missing though the ledger records ${PLACE_NUM}${TAIL}`).test(placeLine(fillGone.out))
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place missing${TAIL}`).test(placeLine(fillGoneUnrecorded.out))
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s place in ob1_work_claim_json missing`).test(placeLine(jsonOld.out))
+               && placeLine(before167.out) === "(no claim place row)"
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place, work_claims' place columns missing though the ledger records ${PLACE_NUM}`).test(placeLine(allGoneRecorded.out)),
+               `the claim place row: ok with everything there; the fill gone a warning, said recorded where the ledger records ${PLACE_NUM}; ob1_work_claim_json without the place a warning; on a brain before ${PLACE_NUM} no row (${placeLine(before167.out)} | ${placeLine(placeOk.out).slice(0, 70)} | ${placeLine(fillGone.out).slice(0, 120)} | ${placeLine(fillGoneUnrecorded.out).slice(0, 90)} | ${placeLine(jsonOld.out).slice(0, 110)})`);
       }
       // The agenda (SMD-3669 review pass 6): without SELECT on priority_assertions the priority row names it; without
       // SELECT on open_items both the priority row and the items row do.
