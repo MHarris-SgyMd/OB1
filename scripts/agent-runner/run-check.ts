@@ -839,7 +839,7 @@ export async function selfCheck(): Promise<number> {
       ok(result.outcome === "work-failure" && result.gatePassed === false, "the run is a work failure");
       ok(record.step === "gate" && record.gate?.pass === false, "it reached the gate and the gate failed");
       ok(typeof record.head === "string" && result.publishable === null, "the record names the commit it gated, and nothing is handed on to publish");
-      ok(record.review?.read === "none" && record.checks?.ran === 0 && record.workEndedAt === record.endedAt, "a run its gate fails keeps the review's and the checks' counts: they are written before the gate (SMD-4091)");
+      ok(record.review?.read === "none" && record.checks?.ran === 0 && record.workEndedAt === record.endedAt, "a run its gate fails keeps the review's and the checks' counts, and its work ended when it did (SMD-4091)");
       ok((record.gate?.failed ?? []).includes("no refused file type"), "the refused-type check is the one that failed (the gate ran on the imported branch)");
       ok(!existsSync(clonePath(dir)) && !existsSync(reviewCheckout(dir)), "the clone and review checkout are cleaned up after a gate failure");
     });

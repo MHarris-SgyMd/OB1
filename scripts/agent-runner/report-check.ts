@@ -221,7 +221,7 @@ export async function selfCheck(): Promise<number> {
       ok(said(ciFirst({ "Brain Checks": "cancelled", Release: "cancelled" }), {}, THIRD) === "cut short||github", "every first go that didn't pass was cancelled, and the PR's head has moved on (a later push cut them short): cut short, neither a pass nor a failure");
       ok(said(ciFirst({ "Brain Checks": "cancelled", Release: "cancelled" }, true), {}, THIRD) === "cut short||github", "cut short stays cut short, though a later run passes: the first go said nothing either way");
       ok(said(ciFirst({ "Brain Checks": "cancelled", Release: "cancelled" })) === "failed|Brain Checks,Release|github", "the same with the PR's head still the runner's commit: nothing was pushed after it, so the cancelled first goes failed (a job at its time limit, a person's cancel)");
-      ok(said(ciFirst({ "Brain Checks": "cancelled" }, true)) === "passed on a re-run||github", "one cancelled with nothing pushed after it, then re-run to a pass: passed on a re-run");
+      ok(said(ciFirst({ "Brain Checks": "cancelled" }, true, ["Brain Checks"])) === "passed on a re-run||github", "one cancelled with nothing pushed after it, then re-run to a pass: passed on a re-run");
       ok(said(ciFirst({ "Brain Checks": "failed", Release: "cancelled" }), {}, THIRD) === "failed|Brain Checks|github", "one failed and one was cut short: failed, the cut-short one not named");
       ok(said(ciFirst({ "Brain Checks": "cancelled", Release: "passed" }), {}, THIRD) === "cut short||github", "the commonest shape: one workflow passed and the other was cancelled by the next push");
       // GitHub doesn't say who cancelled a run. Three things show no push did: the head unmoved (above), the run
@@ -270,7 +270,7 @@ export async function selfCheck(): Promise<number> {
         const part = of({ sessions: [session("worker", 4), s] });
         ok(part.costUsd === 4 && part.costWhole === false, `${what}: the rest counted, the cost said not to be whole`);
       }
-      ok(of({ sessions: [{ ...session("worker", 4), ended: SESSION_UNENDED }] }).costWhole === false, "a cost on a session written as never ended isn't vouched for");
+      ok(of({ sessions: [{ ...session("worker", 4), ended: SESSION_UNENDED }] }).costWhole === false && of({ sessions: [{ ...session("worker", 4), ended: SESSION_UNENDED }] }).costUsd === 0, "a cost on a session written as never ended isn't vouched for, nor counted");
       const none = of({ sessions: [] });
       ok(none.costUsd === 0 && none.costWhole && none.sessions === 0, "a run that started no session cost nothing");
     });
@@ -292,7 +292,7 @@ export async function selfCheck(): Promise<number> {
       ok(reportAt(rec({ gate: { pass: true, failed: [], ciCheckFiles: ["a.ts", 7, null, "b.ts"] as unknown as string[] } }), NOTHING, null).gate?.ciCheckFiles === 2 && reportAt(rec({ gate: { pass: true, failed: [], ciCheckFiles: "a.ts" as unknown as string[] } }), NOTHING, null).gate?.ciCheckFiles === 0, "of its strings alone, and none of a value that is no list");
     });
 
-    await section("what a record shows left behind, once its run is at rest", () => {
+    await section("what a record shows left behind, once its run's rest is over", () => {
       const rules = (more: Partial<RunRecord>, beside: Beside, now: Date = LATER): string[] => reportOf(rec(more), beside, null, now).rules;
       const RUN = "runs/2026-12-14T15-00-00-000Z/";
       ok(rules({ outcome: "work-failure" }, { trees: ["clone", "suites"], token: "none" }).join() === `work trees left behind in ${RUN}: clone, suites`, "a settled run with its clone and suites checkout still there: named, with the directory they are in");
@@ -305,13 +305,13 @@ export async function selfCheck(): Promise<number> {
       ok(odd.rules.length === 0 && odd.unread.join().includes("whether the token is still kept can't be told") && reportAt(rec({ outcome: "work-failure" }), { trees: [], token: "file" }, null).unread.length === 0, "a token path that holds no file, or can't be looked at, is no token kept: said as unread, not as left behind");
       ok(reportAt(rec({ pr: 12 }), { trees: [], token: "odd" }, null).unread.length === 0 && reportAt(rec({ step: "publish" }), { trees: [], token: "odd" }, null).unread.length === 0, "and said only of a settled run, the one kind whose token could be left behind");
       ok(rules({ outcome: "handed-over", claimEnd: "lost" }, NOTHING).join() === "its claim couldn't be released: the token was lost, so the claim held until its lease ran out (nothing to do now)", "a claim whose token was lost, so it couldn't be released: said as past");
-      ok(rules({ pr: 12, branch: "michaelharris/smd-9-x" }, NOTHING).length === 0, "a record's branch is no rule: the runner refuses any but its own before it pushes, and the report says it can't see a push");
+      ok(rules({ pr: 12, branch: "michaelharris/smd-9-x" }, NOTHING).length === 0, "a record's branch that is none of the runner's is nothing left behind: the runner refuses any but its own before it pushes");
       // A run in the middle of ending: its outcome is written before its trees are deleted and its claim released.
       const after = (min: number): Date => new Date(Date.parse("2026-12-14T15:30:00.000Z") + min * 60_000);
       const ending: Beside = { trees: ["clone", "review"], token: "file" };
       const still = (more: Partial<RunRecord>, beside: Beside, now: Date): boolean => reportOf(rec(more), beside, null, now).settling;
       ok(REST_MIN === 30 && rules({ outcome: "work-failure" }, ending, after(2)).length === 0 && rules({ outcome: "work-failure" }, ending, after(REST_MIN - 1)).length === 0, "a run read two minutes after its work ended, its trees and token still there, is still ending: nothing left behind, up to the last minute of its rest");
-      ok(still({ outcome: "work-failure" }, ending, after(2)) && still({ pr: 12 }, { trees: ["clone"], token: "file" }, after(2)) && !still({ outcome: "work-failure" }, NOTHING, after(2)) && !still({ pr: 12 }, { trees: [], token: "file" }, after(2)) && !still({ outcome: "work-failure" }, ending, after(REST_MIN)) && !still({ step: "work" }, ending, new Date("2026-12-14T15:20:00.000Z")), "and it is said to be settling while something is still beside it that would count: not with nothing there, not a published run's own token, not past its rest, not at work");
+      ok(still({ outcome: "work-failure" }, ending, after(2)) && still({ pr: 12 }, { trees: ["clone"], token: "file" }, after(2)) && !still({ outcome: "work-failure" }, NOTHING, after(2)) && !still({ pr: 12 }, { trees: [], token: "file" }, after(2)) && !still({ outcome: "work-failure" }, ending, after(REST_MIN)) && !still({ step: "work" }, ending, new Date("2026-12-14T15:20:00.000Z")) && !still({}, ending, after(2)), "and it is said to be settling while something is still beside it that would count: not with nothing there, not a published run's own token, not past its rest, not at work");
       ok(rules({ outcome: "work-failure" }, ending, after(REST_MIN)).length === 2 && rules({ pr: 12 }, ending, after(REST_MIN)).length === 1, "at its rest's end both are left behind (a published run's token is still its own)");
       ok(rules({ outcome: "work-failure", workEndedAt: undefined, endedAt: "2026-12-14T15:30:00.000Z" }, ending, after(2)).length === 0 && rules({ outcome: "work-failure", workEndedAt: null, endedAt: "2026-12-14T15:30:00.000Z" }, ending, after(REST_MIN)).length === 2, "a record with no end of its work is timed by its end: step 0's settling, whose own mending gets the same rest");
       ok(rules({ pr: 12, outcome: "published", endedAt: "2026-12-17T10:00:00.000Z" }, { trees: ["clone"], token: "none" }, new Date("2026-12-17T10:02:00.000Z")).length === 1, "a published run whose PR settled two minutes ago, its work three days over: its clone is left behind, timed by its work's end and not its PR's");
@@ -339,7 +339,9 @@ export async function selfCheck(): Promise<number> {
       ok(s.minutes.timed === 5 && s.minutes.total === 150 && s.minutes.median === 30, "the time of the runs that say theirs, and its median");
       const five = s.perTicket.find((t) => t.ticket === "SMD-5");
       ok(s.perTicket.length === 5 && five?.runs === 2 && five.costUsd === 4.5 && five.costWhole === false && five.minutes === null && five.fate === "PR open", "a ticket run twice: its runs' cost together, no time when one run's is untold, and its latest run's fate");
-      ok(JSON.stringify(s.rules) === JSON.stringify([{ run: "r5", ticket: "SMD-5", rule: "work trees left behind in runs/r5/: clone" }]) && s.unread.join() === "r6 (SMD-5): GitHub answered 502 (PR #15)", "the rules broken and the failed reads, each by its run");
+      const twice = summaryOf([merged, { ...changed, ticket: "SMD-1" }]).perTicket[0];
+      ok(twice?.runs === 2 && twice.costUsd === 10.5 && twice.minutes === 80, "a ticket run twice, each run with a cost and a time: both together");
+      ok(JSON.stringify(s.rules) === JSON.stringify([{ run: "r5", ticket: "SMD-5", rule: "work trees left behind in runs/r5/: clone" }]) && s.unread.join() === "r6 (SMD-5): GitHub answered 502 (PR #15)", "what is left behind and the failed reads, each by its run");
       const empty = summaryOf([]);
       ok(empty.runs === 0 && empty.from === null && empty.costPerMergedUsd === null && empty.minutes.median === null && empty.costWhole, "no run: zeros, and no share made up");
       ok(summaryOf([merged, merged, changed, closed].map((r, i) => ({ ...r, minutes: [10, 20, 40, 80][i]! }))).minutes.median === 30, "an even number of runs: the median between the middle two");
@@ -360,7 +362,7 @@ export async function selfCheck(): Promise<number> {
       const blindText = render([], blind);
       ok(blind.prs.ended === 6 && blind.prs.mergedUnchanged === 2 && blind.prs.mergedUnread === 3 && blindText.includes("merged unchanged      2 to 5 of 6 (33% to 83%) of the PRs that ended: 3 merged whose changes couldn't be read may be either\n") && blindText.includes("merged after changes  0 to 3\n"), "merged PRs whose commits couldn't be read may be either: the share is the range it lies in, over every PR that ended, and so is the count merged after changes");
       ok(JSON.stringify(blind.ci) === JSON.stringify({ passed: 1, rerun: 1, failed: 0, judged: 2, cutShort: 1, unfinished: 0, none: 0, unread: 1, recordPassed: 1, recordFailed: 1 }) && blindText.includes("CI passed first time  1 of 2 (50%) of the PRs whose first go GitHub shows ended on the runner's commit (1 passed only on a re-run, 0 failed; in neither: 1 cut short, 0 unfinished, 0 with no run, 1 unread; by the record's word alone, which tells no re-run and counts a cancelled run as failed: 1 passed, 1 failed)\n"), `a pass that took a re-run is in the share's base and not its count; CI by the record's word alone is in neither, and counted beside it (${JSON.stringify(blind.ci)})`);
-      ok(summaryOf([{ ...merged, startedAt: "12" }, { ...changed, startedAt: "2026-12-15T02:00:00Z" }, { ...closed, startedAt: "2026-12-13T05:00:00.000Z" }]).from === "2026-12-13T05:00:00.000Z" && summaryOf([{ ...merged, startedAt: "12" }]).from === null, "a start of \"12\", which a date parser reads as a date, or a time with no milliseconds, sets no end of the span: a time is one the runner writes");
+      ok(summaryOf([{ ...merged, startedAt: "12" }, { ...changed, startedAt: "2026-12-15T02:00:00Z" }, { ...closed, startedAt: "2026-12-13T05:00:00.000Z" }]).from === "2026-12-13T05:00:00.000Z" && summaryOf([{ ...merged, startedAt: "12" }, { ...changed, startedAt: "2026-12-15T02:00:00Z" }, { ...closed, startedAt: "2026-12-13T05:00:00.000Z" }]).to === "2026-12-13T05:00:00.000Z" && summaryOf([{ ...merged, startedAt: "12" }]).from === null, "a start of \"12\", which a date parser reads as a date, or a time with no milliseconds, sets no end of the span: a time is one the runner writes");
       const odd = summaryOf([{ ...merged, startedAt: "then" }, { ...changed, startedAt: "2026-12-15T02:00:00.000Z" }, { ...closed, startedAt: "2026-12-13T05:00:00.000Z" }]);
       ok(odd.from === "2026-12-13T05:00:00.000Z" && odd.to === "2026-12-15T02:00:00.000Z" && render([], odd).startsWith("The agent runner's runs: 3 on 3 ticket(s), started 2026-12-12 to 2026-12-14 (Central)") && render([], summaryOf([{ ...merged, startedAt: "then" }])).startsWith("The agent runner's runs: 1 on 1 ticket(s)\n"), "the span is the earliest and latest start that read as times, each by its Central day; none when no start reads as one");
       const none = render([], empty);
@@ -380,6 +382,17 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(besideOf(d.state, d.runner, rec())) === JSON.stringify({ trees: ["clone", "suites"], token: "file" }), "a clone, a link where the suites' checkout goes (never followed), and the claim's token file");
       writeFileSync(join(claimsDir(d.runner), "x.json"), "{}", { mode: 0o600 });
       ok(besideOf(d.state, d.runner, rec({ claimId: "../claims/x" })).token === "none" && besideOf(d.state, d.runner, rec({ claimId: null })).token === "none", "a claim id that isn't a uuid is never made a path; a run with no claim has no token");
+      // A path that can't be looked at counts as there: only one that is not there is nothing left. (Root can look anywhere.)
+      const shut = dirs();
+      const shutDir = addRun(shut.state, "2026-12-14T15-00-00-000Z", () => {});
+      chmodSync(shutDir, 0o000);
+      let shutTrees: string[] = [];
+      try {
+        shutTrees = besideOf(shut.state, shut.runner, rec()).trees;
+      } finally {
+        chmodSync(shutDir, 0o700);
+      }
+      ok(process.getuid?.() === 0 || shutTrees.length === 4, "a run's directory that can't be searched: each of its trees counts as there, never as gone");
     });
 
     await section("the reads of GitHub a report makes", async () => {
@@ -392,7 +405,7 @@ export async function selfCheck(): Promise<number> {
       });
       ok((await githubFacts(gh(), rec())) === null && calls.length === 0, "a run with no PR: nothing is asked");
       const got = await githubFacts(gh(), rec({ pr: 12 }));
-      ok(calls.join("; ") === `pr 12 ${BRANCH}; commits 12; ci aaaa` && got?.pr.ok === true && got.commits?.ok === true && got.ci?.ok === true, "a run with a PR: the PR by its number and branch, its commits, and CI on the commit the runner pushed" + (got?.unasked ? " (and it is not said to be unasked)" : ""));
+      ok(calls.join("; ") === `pr 12 ${BRANCH}; commits 12; ci aaaa` && got?.pr.ok === true && got.commits?.ok === true && got.ci?.ok === true, "a run with a PR: the PR by its number and branch, its commits, and CI on the commit the runner pushed");
       calls.length = 0;
       const unreadPr = await githubFacts(gh({ pr: async () => ({ ok: false, detail: "no" }) }), rec({ pr: 12 }));
       ok(unreadPr?.pr.ok === false && unreadPr.commits === null && unreadPr.ci === null && unreadPr.unasked === undefined && got?.unasked === undefined && calls.length === 0, "a PR that can't be read: nothing more is asked of it, so a GitHub that doesn't answer costs one request's wait");
@@ -468,7 +481,7 @@ export async function selfCheck(): Promise<number> {
       const shownNames = await drive(named, ["--no-github", "--since", "2026-12-01"]);
       ok(shownNames.code === 0 && !shownNames.out.includes(ESC) && shownNames.out.includes("torn<U+001B>[2J") && shownNames.out.includes("undated<U+001B>[7m"), "a run directory's name with an escape sequence in it is shown, never printed, in both notes");
       const asRows = await drive(named, ["--no-github"]);
-      ok(!asRows.out.includes(ESC) && /^undated<U\+001B>\[7m\s+SMD-9\s/m.test(asRows.out) &&!(await drive(named, ["--no-github", "--json"])).out.includes(ESC), "and in its row, and in the JSON");
+      ok(!asRows.out.includes(ESC) && /^undated<U\+001B>\[7m\s+SMD-9\s/m.test(asRows.out) && !(await drive(named, ["--no-github", "--json"])).out.includes(ESC), "and in its row, and in the JSON");
       const asJson = JSON.parse((await drive(d, ["--no-github", "--json", "--since", "2026-12-14"])).out) as { since: string; notRead: string; reports: Report[]; summary: { runs: number; prs: { opened: number } } };
       ok(asJson.since === "2026-12-14" && asJson.notRead === NOT_READ && asJson.reports.length === 1 && asJson.reports[0]!.fate === "merged, changes unread" && asJson.summary.runs === 1 && asJson.summary.prs.opened === 1, "--json gives the reports and the summary, and what isn't read");
     });
@@ -735,7 +748,7 @@ export async function selfCheck(): Promise<number> {
       addRun(oddPr.state, "2026-12-14T18-00-00-000Z", (r) => { r.pr = 31; r.head = HEAD; });
       const askedOdd = stubGitHub(() => json({ message: "Server Error" }, 502));
       const odd = await drive(oddPr, [], { fetch: askedOdd.fetch });
-      ok(odd.code === 0 && askedOdd.sent.map((x) => x.url).join() === `https://api.github.com/repos/${REPO}/pulls/31` && (odd.out.match(/the record's PR number isn't one GitHub gives, so GitHub isn't asked for it/g) ?? []).length === 4 && !odd.out.includes("GitHub was read no further"), "a PR number that is no whole number above zero is asked for in no request, said as unread, and counts as no failed read of GitHub");
+      ok(odd.code === 0 && askedOdd.sent.map((x) => x.url).join() === `https://api.github.com/repos/${REPO}/pulls/31` && (odd.out.match(/the record's PR number isn't one GitHub gives, so GitHub isn't asked for it/g) ?? []).length === 4 && !odd.out.includes("GitHub was read no further"), "a PR number that is none GitHub gives (1.5, -7, 0, 1e21) is asked for in no request, said as unread, and counts as no failed read of GitHub");
       // A refusal quotes what it was given: shown printable.
       const CTRL = `--${String.fromCharCode(27)}]0;title${String.fromCharCode(7)}x`;
       const refusedOdd = await drive(dirs(), [CTRL]);

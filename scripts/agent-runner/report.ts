@@ -143,7 +143,8 @@ export type Fate = (typeof FATES)[number];
  * longer among the PR's (its history was rewritten). `letGo`: the runner gave the PR up while it was open, handed to a
  * person or its claim taken. `from`, here and in `CiReport`, is whose word it is, not when it was read: `github` is
  * what GitHub itself said of the PR, its commits or CI's first go; `record` is step 0's lesser word, which for CI the
- * summary counts apart.
+ * summary counts apart. A CI report that is `unread` says `github` when GitHub was asked and gave nothing the record
+ * could stand in for.
  */
 export type PrReport = ChangesAfter & {
   number: number;

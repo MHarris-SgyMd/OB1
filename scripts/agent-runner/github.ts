@@ -697,7 +697,7 @@ export function prReads(d: ReadDeps): PrReads {
     const judged = [...latest.values()];
     // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
     // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
-    // is not (review passes 3, 4).
+    // is not (SMD-4087 cut 3b-3b, review passes 3, 4).
     const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
     return { judged, finished, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
   };

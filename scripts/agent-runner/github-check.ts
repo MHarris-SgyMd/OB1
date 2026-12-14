@@ -747,7 +747,7 @@ export async function selfCheck(): Promise<number> {
     ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
   });
 
-  await section("prReads: CI's first go at a commit — each workflow's first run there, at its first attempt (SMD-4091)", async () => {
+  await section("prReads: CI's first go at a commit — each workflow's oldest run there that wasn't superseded or dispatched, at its first attempt (SMD-4091)", async () => {
     const sha = "d".repeat(40);
     const api = "https://api.github.com/repos/MHarris-SgyMd/OB1";
     const wf = (name: string, conclusion: string | null, workflow_id: number, run_number: number, more: Record<string, unknown> = {}) => ({ name, status: "completed", conclusion, head_sha: sha, workflow_id, run_number, id: 1000 + run_number, ...more });
@@ -786,7 +786,7 @@ export async function selfCheck(): Promise<number> {
     await is("a first-go pass whose re-run failed: the first go passed, and CI doesn't pass now", "Brain Checks=passed*|false|1", [wf("Brain Checks", "failure", 7, 41, { run_attempt: 2 })], { 1041: attempt1("success") });
     await is("a first attempt that was cancelled", "Brain Checks=cancelled*|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: attempt1("cancelled") });
     await is("a re-run run that is cancelled now, a newer run after it, is not passed over as superseded: its first attempt is read", "Brain Checks=failed*|true|1", [wf("Brain Checks", "cancelled", 7, 41, { run_attempt: 2 }), wf("Brain Checks", "success", 7, 42)], { 1041: attempt1("failure") });
-    await is("only a run at a later attempt has its first asked for: one request for two workflows, one of them re-run", "Brain Checks=failed*,Release=passed|true|2", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), wf("Release", "success", 8, 5)], { 1041: attempt1("failure") });
+    await is("only a run at a later attempt has its first asked for: one attempt asked for over two workflows, one of them re-run", "Brain Checks=failed*,Release=passed|true|2", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), wf("Release", "success", 8, 5)], { 1041: attempt1("failure") });
     const refused = async (what: string, words: string, rows: unknown[], attempts: Record<number, unknown> = {}) => {
       const r = await firstOf(rows, attempts);
       ok(r.said.startsWith("refused: ") && r.said.includes(words), `${what} (${r.said})`);
@@ -840,7 +840,7 @@ export async function selfCheck(): Promise<number> {
     }
     await refused("a re-run listed with no id can't have its first attempt asked for", "with no id", [{ ...wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), id: undefined }]);
     const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ciFirst("main");
-    ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
+    ok(!notSha.ok && notSha.detail.includes("full commit id"), "`ciFirst` refuses a commit that isn't a full id unread, as `ci` does");
     // Step 0's own read asks for no attempt, whatever the runs' attempts: only a report's read does.
     const stepZero = stubFetch((m, u) => (u.includes("/attempts/") ? json({ message: "x" }, 500) : json({ total_count: 1, workflow_runs: [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })] })));
     const standing = await prReads({ fetch: stepZero.fetch, app: APP, token: null }).ci(sha);
@@ -869,7 +869,7 @@ export async function selfCheck(): Promise<number> {
     ok(exactGot.ok && exactGot.commits.length === 100 && !exactGot.more, "a full page that was the last: the empty one after it ends the list");
     const capped = paged([hundreds, hundreds, hundreds.slice(0, 50), [row(999)]]);
     const cappedGot = await capped.r.commits(901);
-    ok(cappedGot.ok && cappedGot.commits.length === 250 && cappedGot.more && capped.f.sent.length === 3, "as many as GitHub lists for a PR (250): said to have more, and no fourth page asked for");
+    ok(cappedGot.ok && cappedGot.commits.length === 250 && cappedGot.more && capped.f.sent.length === 3, "as many as GitHub lists for a PR (250): said to have more");
     const endless = paged([hundreds, hundreds, hundreds, hundreds, hundreds]);
     const endlessGot = await endless.r.commits(901);
     ok(endlessGot.ok && endlessGot.commits.length === 300 && endlessGot.more && endless.f.sent.length === 3, "a GitHub that went on listing full pages is read three pages and no further");
