@@ -5725,8 +5725,8 @@ REST and MCP (`server-portable/README.md`, Deciding a settled part), and
     nobody, as the listing reads one, and a `name` that is no string is
     none; beside a good `agent_id` such a name is not stamped. The class is
     written out in the function, a Postgres pattern having no Unicode
-    categories: it holds no code point that is not assigned, which the
-    listing reads as nothing too. Without
+    categories: of the code points not assigned it holds U+2065 alone,
+    where the listing reads every one as nothing. Without
     one the decision is refused, `ACTOR_REQUIRED`, before anything is read
     or locked. The session's
     envelope does not stand in, nor an earlier decision's in the same

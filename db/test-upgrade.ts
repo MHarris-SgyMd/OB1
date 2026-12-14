@@ -8620,10 +8620,16 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   const nameSaid = async (cp: number) => String(((await sql`SELECT review_settled_part('00000000-0000-4000-8000-0000000020db'::uuid, 'reject', 'a note', (${JSON.stringify({ name: String.fromCodePoint(cp) })}::text)::jsonb) AS r`)[0].r as Decided).error);
   const unseenNames = [0x9, 0xa0, 0x200b, 0x600, 0x1680, 0xe000, 0xfff9, 0x110bd, 0x1d173, 0xe0061, 0xf0000, 0x10fffd], seenNames = [0x606, 0x1681, 0xf900, 0xfffc, 0x110be, 0xe0100];
   const unseenSaid: string[] = [], seenSaid: string[] = [];
+  // Review pass 3: and the class's whole extent on this engine, as test-schema [152] asks it of PGlite's.
+  const NAME_RUNS = "1-20 7f-a0 ad 600-605 61c 6dd 70f 890-891 8e2 1680 180e 2000-200f 2028-202f 205f-206f 3000 e000-f8ff feff fff9-fffb 110bd 110cd 13430-1343f 1bca0-1bca3 1d173-1d17a e0001 e0020-e007f f0000-ffffd 100000-10fffd";
+  const nameClass = /regexp_replace\(p_actor->>'name', '(\[[^']+\])', '', 'g'\)/.exec(String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'review_settled_part' AND pronargs = 7`)[0].prosrc))?.[1] ?? "";
+  const pgRuns = (await sql`WITH hit AS (SELECT cp FROM generate_series(1, 1114111) cp WHERE cp NOT BETWEEN 55296 AND 57343 AND regexp_replace(chr(cp), ${nameClass}, '', 'g') = ''),
+           grp AS (SELECT cp, cp - row_number() OVER (ORDER BY cp) AS g FROM hit)
+      SELECT min(cp)::int AS lo, max(cp)::int AS hi FROM grp GROUP BY g ORDER BY 1`).map((r: { lo: number; hi: number }) => (r.lo === r.hi ? r.lo.toString(16) : `${r.lo.toString(16)}-${r.hi.toString(16)}`)).join(" ");
   for (const cp of unseenNames) unseenSaid.push(await nameSaid(cp));
   for (const cp of seenNames) seenSaid.push(await nameSaid(cp));
-  assert(unseenSaid.every((e) => e === "ACTOR_REQUIRED") && seenSaid.every((e) => e === "NOT_FOUND"),
-    `on Postgres, a name of one character a reader does not see is no actor, ${unseenNames.length} of them, a format, a private-use and a supplementary one among them, and the character after is a name, ${seenNames.length} of them (${[...new Set(unseenSaid)].join()}; ${[...new Set(seenSaid)].join()})`);
+  assert(unseenSaid.every((e) => e === "ACTOR_REQUIRED") && seenSaid.every((e) => e === "NOT_FOUND") && nameClass.startsWith("[") && pgRuns === NAME_RUNS,
+    `on Postgres, a name of one character a reader does not see is no actor, ${unseenNames.length} of them, a format, a private-use and a supplementary one among them, and the character after is a name, ${seenNames.length} of them; the class asked of every code point strips the runs PGlite's does and no other (${pgRuns === NAME_RUNS ? "the runs as written" : pgRuns.slice(0, 160)}; ${[...new Set(unseenSaid)].join()}; ${[...new Set(seenSaid)].join()})`);
 
   // A part decided before the file keeps its time in microseconds. Its reader holds the time as the client gives it,
   // a Date of milliseconds: that reader is on the row as read, and one that gives no time for a decided row is not let
