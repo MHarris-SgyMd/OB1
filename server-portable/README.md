@@ -1510,16 +1510,13 @@ migration 162: on a brain before it they fault, the error naming the role column
   `total` counts every entity the thought mentions, and a `cursor` pages on, passed back
   as `after` with the same id. A superseded thought's entities are read, the reply naming
   the thought superseding it (`supersededBy`). No thought is `NOT_FOUND` (404).
-- **`entity(id | name, type?, role?, extraction_key?, after?, limit?, neighbours?)`**
-  (REST `GET /v1/entity`) reads one entity, by its id or by a name. A name resolves as
-  the extraction resolves names (016's `normalize_entity_name`, within a type), and a
-  name a reviewer merged into an entity (its `merged_from`) finds that entity, as the
-  writer resolves it. The type is the one the name was filed under: the entity gate files
-  an identifier-shaped person or place (a name such as `SMD-12`) as a project or tool, so a read with no
-  type finds it under any. A name under two or more types is refused, `ENTITY_AMBIGUOUS` (400, naming the `types`),
-  rather than guessed: ask again with `type`. Neither or both of id and name, or a
-  type beside an id, is `REFUSED_ENTITY_INPUT` (400); no entity is `ENTITY_NOT_FOUND`
-  (404). The reply carries:
+- **`entity(id, role?, extraction_key?, after?, limit?, neighbours?)`** (REST `GET
+  /v1/entities/{id}`) reads one entity by its id: an Entity ID `thought_entities` lists,
+  or a neighbour's. Finding an entity by a name is the entity listing's (SMD-2993 PR 2,
+  `GET /v1/entities`): the maintainer moved it there on 2026-12-14, so a name under two
+  types is listed, one entity per type, rather than guessed. Until that PR, ids come from
+  `thought_entities` and the neighbours. No entity by that id is `ENTITY_NOT_FOUND` (404).
+  The reply carries:
   - **the entity**: id, type, name (the first form written) and when the brain first and
     last recorded a mention of it (a backfill's day, not the old thoughts' own), beside the `role` and `extractionKey` asked for (null for none). Not its
     aliases: `forget_thought` (139) leaves an entity the aliases a
@@ -2529,7 +2526,7 @@ stripped (`X-Forwarded-Prefix`).
 
 - **Routes** come from `rest/routes.ts`, one per tool in the manifest (a tool
   without one does not compile): `GET /v1/thoughts`, `GET`/`PATCH`/`DELETE
-  /v1/thoughts/{id}`, `GET /v1/thoughts/{id}/entities`, `GET /v1/entity`, `POST /v1/thoughts`, `POST
+  /v1/thoughts/{id}`, `GET /v1/thoughts/{id}/entities`, `GET /v1/entities/{id}`, `POST /v1/thoughts`, `POST
   /v1/thoughts/{id}/reset-capture-stamp`, `/evidence`, `/mentions` and `/forget`, `POST /v1/search` (and
   `/keyword`, `/compat`), `GET /v1/stats`, `/v1/changes`, `/v1/thought-ids`,
   `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts`, `/v1/brain`, `/v1/workers`, `POST

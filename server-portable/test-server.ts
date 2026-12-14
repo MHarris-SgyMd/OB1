@@ -6129,17 +6129,13 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
       && !/Lovelace|Engine|Royal|Mercury|note on Ada/.test(JSON.stringify({ ...fullSc, text: "" })),
     `an entity said: alone (no alias: review pass 1), no neighbour, an emptied page, the filters named, each thought's trust, time (or undated), mention and superseding thought, each neighbour's direction and support, the cursor with the filters to pass; the value carries no name, alias or title (${fullText.slice(0, 200).replace(/\n/g, " | ")})`);
   const eRefusals = [
-    refused({ code: "REFUSED_ENTITY_INPUT", problem: "id_or_name" }), refused({ code: "REFUSED_ENTITY_INPUT", problem: "type_needs_name" }),
-    refused({ code: "ENTITY_AMBIGUOUS", types: ["person", "place"] }), refused({ code: "ENTITY_NOT_FOUND", id: "nope" }), refused({ code: "ENTITY_NOT_FOUND" }),
-    refused({ code: "REFUSED_CURSOR", value: "x", reason: "filters" }), refused({ code: "REFUSED_CURSOR", value: "x", reason: "shape" }),
+    refused({ code: "ENTITY_NOT_FOUND", id: "nope" }), refused({ code: "REFUSED_CURSOR", value: "x", reason: "filters" }), refused({ code: "REFUSED_CURSOR", value: "x", reason: "shape" }),
   ].map((r) => sayE(r));
   const eText = eRefusals.map((r) => r.content[0].text);
-  assert(eText[0] === "Refused: give the entity's `id` or its `name`, one of the two." && /^Refused: `type` goes with `name`/.test(eText[1])
-      && eText[2] === "Refused: that name stands under 2 types — person, place: each is an entity of its own. Ask again with `type` set to one of them."
-      && eText[3] === `Refused: no entity with id "nope". An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's.` && /^Refused: no entity by that name \(under the type asked, when one was\)\./.test(eText[4])
-      && /^Refused: that cursor was made for another entity, role or extraction_key/.test(eText[5]) && /^Refused: `after` is not an entity cursor/.test(eText[6])
-      && eRefusals.every((r) => r.isError === true) && JSON.stringify((eRefusals[2].structuredContent as { types?: unknown }).types) === JSON.stringify(["person", "place"]),
-    `entity's refusals said, each: neither or both, a type with an id, a name under two types (the types in the value), no entity by id or by name, a cursor of other filters, none of its cursors (${eText.join(" | ").slice(0, 300)})`);
+  assert(eText[0] === `Refused: no entity with id "nope". An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's.`
+      && /^Refused: that cursor was made for another entity, role or extraction_key/.test(eText[1]) && /^Refused: `after` is not an entity cursor/.test(eText[2])
+      && eRefusals.every((r) => r.isError === true),
+    `entity's refusals said, each (by id alone since PR 1b): no entity by that id, a cursor of other filters, none of its cursors (${eText.join(" | ").slice(0, 300)})`);
 
   // The cursors read back, and one of another shape refused.
   assert(JSON.stringify(parseThoughtEntitiesCursor(tc)) === JSON.stringify({ thought: T, confidence: "0.50", id: E })
@@ -6190,9 +6186,7 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
     `thought_entities' core: a name no uuid, a cursor of another shape or another thought refused before the store is asked; the thought lower-case and one past the limit passed, the cursor its last row's; a thought the store does not find NOT_FOUND (${JSON.stringify(teCall?.args)} | ${askedBeforeStore})`);
 
   asked.length = 0;
-  const [neither, both, idType, eShape] = await Promise.all([
-    core.entity(reader, { limit: 20, neighbours: 20 } as never), core.entity(reader, { id: E, name: "Ada", limit: 20, neighbours: 20 } as never),
-    core.entity(reader, { id: E, type: "person", limit: 20, neighbours: 20 } as never), core.entity(reader, { id: E, after: tc, limit: 20, neighbours: 20 } as never)]);
+  const eShape = await core.entity(reader, { id: E, after: tc, limit: 20, neighbours: 20 } as never);
   const blankId = await core.entity(reader, { id: "  ", limit: 20, neighbours: 20 } as never);
   const askedForBad = asked.length;
   const eNoUuid = await core.entity(reader, { id: "not-an-entity", limit: 20, neighbours: 20 } as never);
@@ -6201,23 +6195,20 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
   const pageCall = asked.find((a) => a.op === "entityPage");
   const findCall = asked.find((a) => a.op === "findEntities");
   const eOther = await core.entity(reader, { id: E, after: ec, limit: 1, neighbours: 7 } as never);
-  const twoTypes = await stub({ findEntities: async () => [{ ...entity, type: "person" }, { ...entity, id: E2, type: "place" }] }).entity(reader, { name: "Mercury", limit: 20, neighbours: 20 } as never);
-  const noneFound = await stub({ findEntities: async () => [] }).entity(reader, { name: "Nobody", type: "person", limit: 20, neighbours: 20 } as never);
+  const noneFound = await stub({ findEntities: async () => [] }).entity(reader, { id: E.toUpperCase(), limit: 20, neighbours: 20 } as never);
   // Caught, so a refusal the core lets through fails this row rather than the suite.
   const unreadTime = await stub({ entityPage: async () => { throw new ListCursorRefused(); } }).entity(reader, { id: E, after: entityCursor({ entity: E, role: null, extractionKey: null, at: "99999-01-01 00:00:00+00", id: T }), limit: 1, neighbours: 0 } as never)
     .catch((e: Error) => ({ ok: true as const, thrown: e.message }));
-  assert(!neither.ok && neither.refusal.code === "REFUSED_ENTITY_INPUT" && rf(neither).problem === "id_or_name" && !both.ok && rf(both).problem === "id_or_name"
-      && !blankId.ok && rf(blankId).problem === "id_or_name"
-      && !idType.ok && rf(idType).problem === "type_needs_name" && !eShape.ok && eShape.refusal.code === "REFUSED_CURSOR" && rf(eShape).reason === "shape" && askedForBad === 0
+  assert(!blankId.ok && blankId.refusal.code === "ENTITY_NOT_FOUND" && rf(blankId).id === ""
+      && !eShape.ok && eShape.refusal.code === "REFUSED_CURSOR" && rf(eShape).reason === "shape" && askedForBad === 0
       && !eNoUuid.ok && eNoUuid.refusal.code === "ENTITY_NOT_FOUND" && rf(eNoUuid).id === "not-an-entity" && askedForNoUuid === 0
       && ePage.ok && JSON.stringify(findCall?.args) === JSON.stringify([{ id: E }])
       && JSON.stringify(pageCall?.args) === JSON.stringify([E, { role: "author", extractionKey: "source:api:gmail", limit: 2, after: { at: "2026-11-01 00:00:00+00", id: T }, neighbours: 7 }])
       && ePage.value.cursor === null && ePage.value.thoughts[0].title.endsWith("a note") && !("position" in ePage.value.thoughts[0]) && !("content" in ePage.value.thoughts[0])
       && !eOther.ok && rf(eOther).reason === "filters"
-      && !twoTypes.ok && twoTypes.refusal.code === "ENTITY_AMBIGUOUS" && JSON.stringify(rf(twoTypes).types) === JSON.stringify(["person", "place"])
-      && !noneFound.ok && noneFound.refusal.code === "ENTITY_NOT_FOUND" && !("id" in noneFound.refusal)
+      && !noneFound.ok && noneFound.refusal.code === "ENTITY_NOT_FOUND" && rf(noneFound).id === E
       && !unreadTime.ok && unreadTime.refusal.code === "REFUSED_CURSOR" && rf(unreadTime).reason === "shape",
-    `entity's core: neither or both, a blank id, a type with an id, a cursor of another shape refused before the store is asked, an id no uuid not found unasked; the id lower-case, the filters, one past the limit and the neighbours passed; a cursor of other filters refused; two types ENTITY_AMBIGUOUS naming them, none ENTITY_NOT_FOUND, a cursor time the store cannot read REFUSED_CURSOR (${JSON.stringify(pageCall?.args)})`);
+    `entity's core (by id alone since PR 1b): a blank id and an id no uuid not found, a cursor of another shape refused, before the store is asked; the id lower-case, the filters, one past the limit and the neighbours passed; a cursor of other filters refused; an id no entity has ENTITY_NOT_FOUND naming it lower-case; ENTITY_NOT_FOUND, a cursor time the store cannot read REFUSED_CURSOR (${JSON.stringify(pageCall?.args)})`);
 }
 console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids among the values, the twins' wording, the hint for a brain without 144, and a malformed answer a fault (SMD-1723 PR 2)");
 {

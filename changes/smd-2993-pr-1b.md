@@ -1,0 +1,37 @@
+---
+type: changed
+bump: minor
+tickets: [SMD-2993]
+migrations: []
+---
+
+## Changelog
+
+The entity read moves to `GET /v1/entities/{id}`, by id alone (SMD-2993 PR 1b, before any release carries PR 1's `GET /v1/entity`). Looking an entity up by name leaves the read for the entity listing to come (`GET /v1/entities`, SMD-2993 PR 2), which will list each entity a name stands for, one per type. With it go the read's `name` and `type` inputs and its `REFUSED_ENTITY_INPUT` and `ENTITY_AMBIGUOUS` refusals. Until the listing, an entity's id comes from `thought_entities` or from another entity's neighbours. The REST client is regenerated.
+
+## Record
+
+The entity read moves to GET /v1/entities/{id}, by id alone: PR 1b (SMD-2993)
+
+PR 1b of SMD-2993, between PR 1 (OB1 PR 1068, the two reads) and PR 2 (the entity listing). PR 1's record has the reads as they merged; this changes one of them before a release carries it.
+
+**What changed.**
+- **The route.** `entity` is `GET /v1/entities/{id}`, the id in the path. PR 1's `GET /v1/entity` goes, so the single read and PR 2's listing share `/v1/entities`.
+- **By id alone.** The read's `name` and `type` inputs go, with the `REFUSED_ENTITY_INPUT` refusal (neither or both of id and name, a type with an id) and `ENTITY_AMBIGUOUS` (a name under two types). An id that is no uuid, or no entity's, is `ENTITY_NOT_FOUND` (404), its `id` always given to the words and among the facts only where it is a uuid.
+- **The name resolution stays in the store** (`findEntities` by name: 016's rule, a merged name before an entity's own, one entity per type), for PR 2's listing to serve. [36] now reads it through the store directly.
+- **Words.** The `entity` description and the server README say the read is by id, and where an id comes from. The not-found words name both sources of an entity's id.
+
+**Why.** The maintainer's decision of 2026-12-14: the single read at `/v1/entities/{id}`, and a name looked up through PR 2's listing. One route each, and a name under two types listed rather than refused. PR 1 merged after the v2.3.0 cut, so no release carries `/v1/entity` and no caller loses it. SMD-2993's Verify line "a name that exists under two types asks for the type rather than guessing" is the listing's to meet now.
+
+**Held.**
+- test-rest-sql [36]: every read of an entity through the path; through both doors by id, one reply. The old route answers 404, and a name in the query is refused 400 `REFUSED_INPUT`. Over MCP a name without an id is no call. No entity by that id is 404, naming it. The store's name resolution: a loosely written name and a merged one find their entity, a name under two types finds each in type order, one type asked finds its own, a name of punctuation or no entity's finds none.
+- test-server [23g]: the refusal words and the core by id. A blank id and an id that is no uuid are refused before the store is asked, as is a cursor of another shape. The id is passed lower-case, and an id no entity has is `ENTITY_NOT_FOUND` naming it.
+- test-client's sample for `entity` by id; the REST client regenerated.
+
+**Review passes.**
+
+| Pass | Finding | Caught | Fix |
+| --- | --- | --- | --- |
+
+**Not taken.**
+- **The name resolution stays in the store** with no operation over it until PR 2, which is next on the ticket's plan.
