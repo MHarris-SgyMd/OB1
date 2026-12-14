@@ -264,9 +264,8 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
       say(`${id}: closed on the brain (${mask(result.detail)}): on to the next candidate`);
       continue;
     }
-    // A claim next door since the selection (SMD-5137 PR 3b): claimed and released without running, nothing moved.
-    // A release left owed leaves the runner's own claim live on the ticket, which would hold any next candidate next door
-    // to it: the tick ends, and step 0 settles the release (review pass 1).
+    // A claim next door since the selection (SMD-5137 PR 3b): claimed and released without running, nothing moved. A
+    // release left owed ends the tick, as for a closed ticket above (review pass 1).
     if (result.stage === "neighbour") {
       if (result.released !== "released") { say(`${id}: ${mask(result.detail)}: its release is owed (${mask(result.owed.join("; "))}): this tick ends`); return 0; }
       say(`${id}: ${mask(result.detail)}: released, on to the next candidate`);

@@ -321,7 +321,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // claim next door may have landed since: another session's, or another key's on the candidate the tick tried first.
   // One holding the ticket (a live claim next door, or the ticket no longer known) releases the claim before anything
   // moves, and the tick goes on to its next candidate; the rest go into the worker's brief. A check that can't run holds
-  // nothing, as at the selection, and the brief says so.
+  // nothing, as at the selection, and the run's notes and the brief say so.
   const nearRead = (await readNeighbours(d.fetch, input.cfg, d.brainKey, [ident])).get(ident) ?? { notRun: "the neighbours were not read" };
   const near = neighbourVerdict(nearRead);
   // A check that couldn't run is the run's note, as at the selection (review pass 1: the brief alone said it).

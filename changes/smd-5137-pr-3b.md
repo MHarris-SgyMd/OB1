@@ -47,6 +47,8 @@ PR 3a (OB1 PR 1066) gave the selection its neighbour check. Its review pass 2 fo
 | 3 | Pass 2's premise was wrong: the brain's release never answers 409 `CLAIM_RELEASED` (renew and the waiting stamp alone do, migration 115); an already-ended claim comes back `already_released`, which settleRelease already counted released, its token deleted. Its case passed under the old code but for the note | cold-read | The comment and this record say it adds a note |
 | 3 | `--execute` still said "outcome gate passed" at the `claim` stage, where nothing ran; pass 2's docblock went in above `exitOf`'s, leaving `exitOf` with none | walkthrough | "not run" there too; each its own docblock |
 
+**Tidied while the files were open.** Three comments brought to the code as the passes left it, one of them said once where it was said twice.
+
 **Not taken.**
 - The `neighbour` stage's detail, which the tick's log and `--execute` print, carries the neighbour claim's holder and piece (review pass 2): those logs are the operator's, and the selection's dry run already prints claims' pieces and labels, escaped. The release's reason and the brief, which others read, carry neither.
 - A neighbour claimed during the run itself, after this read: the publish's re-check doesn't ask the neighbours (PR 3a's Not taken). The run started clear.

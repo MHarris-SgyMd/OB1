@@ -40,7 +40,7 @@ export const NEIGHBOURS_IN_BRIEF = 10;
 /** A key's name as the brief shows it: letters, digits, `.`, `_`, `@` and `-`, as key names are; else it isn't shown. */
 const HOLDER = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
 
-/** The neighbours' read as the brief says it (BriefNeighbours): lapsed claims, or the reason the check didn't run. */
+/** The neighbours' read as the brief says it (BriefNeighbours): lapsed claims, or that the check didn't run. */
 export function briefNeighbours(read: NeighboursRead): BriefNeighbours {
   if ("notRun" in read) return { lapsed: [], notRun: true };
   const lapsed: string[] = [];
