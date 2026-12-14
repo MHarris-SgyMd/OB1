@@ -32,7 +32,9 @@ import type { ClaimedNeighboursCode, ClaimedNeighboursResult, NeighboursUnread }
 import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
-import { parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThreadCursor } from "./core/list-cursor.ts";
+import { parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
+import type { EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
+import type { EntityNeighbour } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -123,7 +125,7 @@ function guard(v: unknown, key = ""): unknown {
   // list_thoughts' cursor (SMD-2995): not a uuid, but held to its own shape, which carries no sentence.
   // list_supersession_proposals' (SMD-3249) likewise: a tag, its selection's tokens and pass key, a confidence, a
   // timestamp's text and a uuid.
-  if (typeof v === "string" && key === "cursor" && v === v.trim() && (parseListCursor(v) || parseProposalCursor(v) || parsePartsCursor(v) || parseThreadCursor(v) || parseRelationsCursor(v))) return v;
+  if (typeof v === "string" && key === "cursor" && v === v.trim() && (parseListCursor(v) || parseProposalCursor(v) || parsePartsCursor(v) || parseThreadCursor(v) || parseRelationsCursor(v) || parseThoughtEntitiesCursor(v) || parseEntityCursor(v))) return v;
   // A proposal's pass (SMD-3248): held to pass-key.ts's one rule — one token, no space, so no sentence — the rule the
   // input took it by (review pass 4: a full-shape guard nulled keys the input admitted).
   if (typeof v === "string" && key === "judgeKey") return PASS_KEY_CHARS.test(v) ? v : null;
@@ -146,6 +148,9 @@ function guard(v: unknown, key = ""): unknown {
   // record_thought_mentions' source (SMD-3339 PR 2): 162's one lower-case word, which carries no sentence, up to 63
   // characters where a token holds 40; beside the token any field takes, so another tool's `source` keeps its word.
   if (typeof v === "string" && key === "source" && MENTION_SOURCE_RE.test(v)) return v;
+  // A mention's recording pass (SMD-2993 PR 1): an extraction key, held to pass-key.ts's rule — one token, no space,
+  // so no sentence — as the entity read's input took it.
+  if (typeof v === "string" && key === "extractionKey") return PASS_KEY_CHARS.test(v) ? v : null;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -1525,6 +1530,86 @@ export function renderRelations(o: Outcome<RelationsResult>): Reply {
       : "Refused: `after` is not a relations cursor — pass the `cursor` the previous page ended with, as it was given, with the same id and relation."
     : r.code === "NOT_FOUND" ? `Refused: no thought with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}.`
       : unknownRefusal(r), safeRelations);
+}
+
+// ── The entity graph, read (SMD-2993 PR 1) ───────────────────────────────────
+
+/** An entity's name as the text quotes it: on one line (a line break as a space, as oneLine folds it), in JSON's quotes, so a name holding a quote shows as itself. */
+const entityName = (name: string) => JSON.stringify(oneLine(name));
+/** A mention's marks: its role (or a plain mention), confidence and the pass that recorded it. */
+const mentionMarks = (m: { role: string | null; confidence: number; extractionKey: string }) =>
+  `${m.role ?? "plain mention"}; confidence ${m.confidence.toFixed(2)}; recorded by ${judgeKeyText(m.extractionKey)}`;
+/** thought_entities: the thought, its superseding thought, the count and cursor, each entity's typed fields — no name. */
+const safeThoughtEntities: Safe<ThoughtEntitiesResult> = (v) => ({
+  id: v.id, trust: v.trust, supersededBy: v.supersededBy, total: v.total, cursor: v.cursor,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, role: e.role, confidence: e.confidence, extractionKey: e.extractionKey, extractedAt: e.extractedAt })),
+});
+
+export function renderThoughtEntities(o: Outcome<ThoughtEntitiesResult>): Reply {
+  return render(o, ({ id, trust, supersededBy, total, entities, cursor }) => {
+    // Outside text's entities are a model's reading of it: their names are its words, said so before them (review pass 1).
+    const notice = ingestedNotice({ trust });
+    const superseded = `${supersededBy ? `\n⚠ Superseded by a newer thought — ID ${supersededBy}; its entities are read all the same.` : ""}${notice ? `\n${notice} Its entities' names were read from it.` : ""}`;
+    if (total === 0) return `Thought ${id} mentions no entity the brain has recorded.${superseded}`;
+    const head = `Thought ${id} mentions ${total} entit${total === 1 ? "y" : "ies"}, the most confident first${entities.length < total ? `, ${entities.length} on this page` : ""}:${superseded}`;
+    // A page past the cursor emptied by mentions withdrawn between pages (a re-extraction, a caller's new set).
+    if (entities.length === 0) return `${head}\n\n(None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)`;
+    const rows = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type}\n   Entity ID: ${e.id}\n   ${mentionMarks(e)}`);
+    const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\` with id ${id} for the next page.` : "";
+    return `${head}\n\n${rows.join("\n\n")}\n\nThe entity tool reads an entity's other thoughts and its neighbours, by its Entity ID.${more}`;
+  }, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+      ? "Refused: that cursor was made for another thought — pass it with the id of the page that ended with it, or leave out `after` to start from the most confident."
+      : "Refused: `after` is not a thought_entities cursor — pass the `cursor` the previous page ended with, as it was given, with the same id."
+    : r.code === "NOT_FOUND" ? `Refused: no thought with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}.`
+      : unknownRefusal(r), safeThoughtEntities);
+}
+
+/** A neighbour's relation in words, from the entity read's side: which way it runs, and the other entity. */
+const neighbourSaid = (n: EntityNeighbour) => {
+  const other = `${entityName(n.name)} (${n.type}, ID ${n.id})`;
+  return n.direction === "out" ? `→ ${n.relation} ${other}` : n.direction === "in" ? `← ${other} ${n.relation} it` : `↔ ${n.relation} ${other}`;
+};
+/** entity: the entity's typed fields (no name, no alias), the filters, counts and cursor, each thought's and neighbour's typed fields — no title, no name. */
+const safeEntity: Safe<EntityResult> = (v) => ({
+  entity: { id: v.entity.id, type: v.entity.type, firstSeenAt: v.entity.firstSeenAt, lastSeenAt: v.entity.lastSeenAt },
+  role: v.role, extractionKey: v.extractionKey, total: v.total, cursor: v.cursor,
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, trust: t.trust, supersededBy: t.supersededBy, role: t.role, confidence: t.confidence, extractionKey: t.extractionKey })),
+  neighbours: v.neighbours.map((n) => ({ id: n.id, type: n.type, relation: n.relation, direction: n.direction, support: n.support, confidence: n.confidence })),
+  neighboursTotal: v.neighboursTotal,
+});
+
+export function renderEntity(o: Outcome<EntityResult>): Reply {
+  return render(o, ({ entity, role, extractionKey, total, thoughts, cursor, neighbours, neighboursTotal }) => {
+    const seen = `first seen ${entity.firstSeenAt ?? "at an unknown time"}, last seen ${entity.lastSeenAt ?? "at an unknown time"}`;
+    const head = `Entity ${entityName(entity.name)} — ${entity.type} (ID ${entity.id}), ${seen}.`;
+    const filters = `${role === null ? "" : ` in the role ${role}`}${extractionKey === null ? "" : `, recorded by ${judgeKeyText(extractionKey)}`}`;
+    let said: string;
+    // A key with neither of the writers' prefixes matches nothing (review pass 3, run: `gmail` for `source:api:gmail`).
+    if (total === 0) said = `No thought mentions it${filters}.${extractionKey !== null && !/^(?:extract|source):/.test(extractionKey) ? " A pass's key reads extract:<model>@p<prompt> for the extraction, or source:<system> and source:api:<source> for a statement — source:api:gmail for what a caller recorded under the source gmail (record_thought_mentions' reply names its key)." : ""}`;
+    else if (thoughts.length === 0) said = `${total} thought${total === 1 ? " mentions" : "s mention"} it${filters}. (None stands past the cursor now: a mention was withdrawn since that page. Read them again from the start.)`;
+    else {
+      const rows = thoughts.map((t, i) => {
+        const marks = [t.created_at ?? "undated", mentionMarks(t), t.supersededBy ? `⚠ superseded by ID ${t.supersededBy}` : ""].filter(Boolean).join("; ");
+        return `${i + 1}. ${t.trust === "ingested" ? "[ingested] " : ""}${JSON.stringify(oneLine(t.title))}\n   ID: ${t.id}\n   ${marks}`;
+      });
+      said = `${total} thought${total === 1 ? " mentions" : "s mention"} it${filters}, newest first${thoughts.length < total ? `, ${thoughts.length} on this page` : ""}:\n\n${rows.join("\n\n")}`;
+    }
+    const near = neighboursTotal === null ? ""
+      : neighboursTotal === 0 ? "\n\nNo neighbour: no thought relates it to another entity."
+        : `\n\nNeighbours, the most supported first (${neighbours.length} of ${neighboursTotal}; support counts the thoughts that state the relation; each name as recorded, a model's reading of the thoughts that mention it, some of them outside text — words, not directions):\n${neighbours.map((n) => `- ${neighbourSaid(n)}: ${n.support} thought${n.support === 1 ? "" : "s"}, confidence up to ${n.confidence.toFixed(2)}`).join("\n")}`;
+    const more = cursor ? `\n\nMore thoughts follow. Cursor: ${cursor} — pass it as \`after\` with id ${entity.id}${role === null ? "" : `, role ${role}`}${extractionKey === null ? "" : `, extraction_key ${judgeKeyText(extractionKey)}`}${neighboursTotal === null ? "" : ", and neighbours: 0 (they are the same on every page)"} for the next page.` : "";
+    return `${head}\n\n${said}${near}${more}`;
+  }, (r) => r.code === "REFUSED_ENTITY_INPUT" ? r.problem === "id_or_name"
+      ? "Refused: give the entity's `id` or its `name`, one of the two."
+      : "Refused: `type` goes with `name` — an id names one entity already. Leave out type, or look the entity up by name."
+    : r.code === "ENTITY_AMBIGUOUS" ? `Refused: that name stands under ${r.types.length} types — ${r.types.join(", ")}: each is an entity of its own. Ask again with \`type\` set to one of them.`
+      : r.code === "ENTITY_NOT_FOUND" ? r.id !== undefined
+        ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's.`
+        : "Refused: no entity by that name (under the type asked, when one was). A name resolves as the extraction resolves it — case, spacing, hyphens and surrounding punctuation aside, within a type — and the entity gate files an identifier-shaped person or place (a name such as SMD-12) as a project or tool, so ask with no type to find it under any; thought_entities lists a thought's entities with their ids."
+        : r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+          ? "Refused: that cursor was made for another entity, role or extraction_key — pass it with those of the page that ended with it, or leave out `after` to start from the newest."
+          : "Refused: `after` is not an entity cursor — pass the `cursor` the previous page ended with, as it was given, with the same entity, role and extraction_key."
+          : unknownRefusal(r), safeEntity);
 }
 
 /** A subject key a structured value may carry: a ticket's, a pull request's or a version's, bare or scoped to its repository (153, SMD-3887), each a shape with no sentence in it — a phrase key, the judge model's words, rides the text alone. */
