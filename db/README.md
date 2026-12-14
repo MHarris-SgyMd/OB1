@@ -9160,7 +9160,7 @@ record gets: the canonical byte for byte (the round trip holds by construction
 Each line passes the contract's own rules — `SYSTEM_RE`, and not one of the
 pipeline's own six sources (`fork`, `commit`, `linear`, `memory`, `markdown`,
 `items`: a file's row on the board sync's id for a ticket would overwrite the
-sync's row with no `held` to say so); `IDENTITY_MAX`; the six relations; the
+sync's row with no `held` to say so); `IDENTITY_MAX`; the seven relations; the
 six entity types; `normaliseLinks` / `normaliseMentions` — and what no column
 holds: a byte that is not UTF-8 (the file is read as bytes and each line
 decoded strictly, never repaired to U+FFFD; a UTF-16 file is named as such,

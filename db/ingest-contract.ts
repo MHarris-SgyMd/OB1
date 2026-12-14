@@ -171,7 +171,7 @@ export function decodeUtf8Strict(bytes: Uint8Array): { ok: true; text: string } 
 /**
  * Links as the writer wants them: one per (relation, target), sorted so two
  * runs emit one order, none to the item itself, none with an empty target or
- * a relation outside the six. Returns what was dropped so an adapter's
+ * a relation outside the seven (LINK_RELATIONS). Returns what was dropped so an adapter's
  * self-check can say why.
  */
 export function normaliseLinks(links: readonly Link[], self: string): { links: Link[]; dropped: number } {

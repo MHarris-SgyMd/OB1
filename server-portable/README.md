@@ -2266,6 +2266,10 @@ capture.
 A role without the `deliverables` grant group has the deliverable calls fail, naming the
 table, and nothing else. Preflight's `deliverables` row checks the functions and the
 grant.
+Preflight's `link words` row (SMD-5218) reads the three bodies migration 169 gave the
+`parent_of` link: the facet validator, `record_source_links` and the linked-tickets
+rule. It warns, naming each that is older (169 not applied, an earlier file applied by
+hand over it, or an older tree's `--reapply`), and says what goes wrong.
 
 ### Validity (SMD-3887)
 

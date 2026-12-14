@@ -537,7 +537,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -743,8 +743,12 @@ const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
  * every link, relation, subject and deliverable facet besides: review pass
  * 1, 042's remedy had named neither 134 nor 169). So 042's, 079's and 134's
  * remedies name 169 after them, where 169 stands (any of its three bodies
- * admits parent_of) and the ledger, if read, records it.
+ * admits parent_of) and the ledger, if read, records it. Those remedies show
+ * only where their own rows fire; the `link words` row reads 169's bodies
+ * themselves (review pass 2: 079 or 134 by hand over 169, or an older tree's
+ * --reapply, read green).
  */
+const APPLY_169 = "Apply db/migrations/169_parent_of_link.sql.";
 const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last defines thought_facets_validate (on 134's body, so with every facet kind) and consolidation_tickets_linked, which 042, 079 and 134 also hold, so any of them applied alone puts back a validator that refuses every parent_of link board-sync writes, and 042's every link, relation, subject and deliverable facet too, or a link rule with no parent_of, a parent and its child judged as unlinked";
 /**
  * 063 also holds rebuild_derived, derivation_descendants and
@@ -3826,6 +3830,43 @@ if (configFailed) {
                 "Grant the deliverables group (SMD-1715): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups deliverables (db/README.md, Grants for a capturing role).");
           } else {
             add("deliverables", "ok", "record_deliverable, verify_deliverable, and deliverable_history present; the server's role holds the deliverables group");
+          }
+        }
+
+        /**
+         * Migration 169's link words (SMD-5218 review pass 2): the three bodies that admit the `parent_of` link, read
+         * themselves. Each earlier definer applied by hand puts back a body without it, and so does an older tree's
+         * --reapply over a ledger that records 169, and no other row sees any of it: 134's or 042's validator refuses
+         * every parent_of link a write states (the whole write fails), 053's record_source_links drops it and closes a
+         * stored one, 079's predicate judges a parent and its child as unlinked. A warning, as the server's reads stand:
+         * it is board-sync's writes and the consolidation pass that go wrong. Nothing to read before 053, 079 and 134,
+         * whose objects 169 needs (its guard): a skip.
+         */
+        {
+          const LINK_BODIES = [["thought_facets_validate()", "thought_facets_validate"], ["record_source_links(uuid, text, jsonb)", "record_source_links"], ["consolidation_tickets_linked(jsonb, jsonb)", "consolidation_tickets_linked"]] as const;
+          const lRows = await sql.unsafe(`
+            SELECT ARRAY(SELECT n FROM (VALUES ('record_source_links(uuid, text, jsonb)', '053'), ('consolidation_tickets_linked(jsonb, jsonb)', '079'), ('ob1_deliverable_payload(uuid)', '134')) v(f, n)
+                          WHERE to_regprocedure('public.' || v.f) IS NULL) AS before,
+                   ARRAY(SELECT v.n FROM (VALUES ${LINK_BODIES.map(([f, n], i) => `('${f}', '${n}', ${i})`).join(", ")}) v(f, n, i)
+                          WHERE NOT COALESCE((SELECT p.prosrc LIKE '%''parent_of''%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || v.f)), false)
+                          ORDER BY v.i) AS older`)
+            .then((r) => r as { before: string[]; older: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const lk = Array.isArray(lRows) ? lRows[0] : null;
+          const harm: Record<string, string> = {
+            thought_facets_validate: "every parent_of link a write states is refused, and the whole write with it",
+            record_source_links: "a parent_of link is dropped, and one already stored is closed at its parent's next sync",
+            consolidation_tickets_linked: "a parent and the child its row names are judged for supersession as two unlinked tickets",
+          };
+          if (!lk) {
+            add("link words", "warn", `could not verify: ${(lRows as Error).message}`, "The check reads three functions' bodies in pg_proc; the message says why it failed.");
+          } else if (lk.before.length) {
+            add("link words", "skip", `not checked — migration ${lk.before.join(", ")} not applied, which 169's parent_of link needs`);
+          } else if (lk.older.length) {
+            add("link words", "warn",
+                `${lk.older.join(", ")} ${lk.older.length === 1 ? "is" : "are"} from before migration 169 (169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply): ${lk.older.map((n) => harm[n]).join("; ")} (SMD-5218)`,
+                ledgerRemedy("169", APPLY_169));
+          } else {
+            add("link words", "ok", "thought_facets_validate, record_source_links and consolidation_tickets_linked admit the parent_of link (migration 169)");
           }
         }
 

@@ -3499,7 +3499,7 @@ else {
     `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers, then 162, which last defines a function each of 060 and 139 holds (SMD-3339) (${pre060Fix.trim().slice(0, 400)})`);
   // Restored with 139 and 144 too: 055 re-applied put its gate back. And 141 and 162 after 060, 061 and 139: they last
   // define record_thought_entities, ob1_thought_events_in_order and ob1_audit_redacted_diff (SMD-3339).
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("139") || f.startsWith("144") || f.startsWith("141") || f.startsWith("162") });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("139") || f.startsWith("144") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) });
   const shippedPair = await run(SQL_ENV);
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped — the 3-argument body \(080's\) carries 022's rule, so a re-capture's windows stay only while the label vouches for them, 025's provenance envelope, the fingerprint lock, so a capture and an edit of one text are serialised, and writes provenance on a first capture only, so no capture can close a supersession loop, and both carry the write event \(046\) and append it first, projecting the row from it \(060\); the 3-argument body records the tags' lineage with the write \(061\); both stamp the trust the write declares, never above the key \(073\); every form leaves a row a capture-only key re-captures as it is, but for a vector it lacks \(080\); the 2-argument body \(080's\) refuses a non-object payload \(005\) and takes the lock\s*$/m.test(shippedPair.out),
          "…and 060, 061, 073 then 080 re-applied is the shipped pair again, said as such");
@@ -3625,14 +3625,43 @@ else {
   // 066 alone over 079 (SMD-2448): 066's candidate body carries the lineage
   // sentinel but pairs two tickets Linear links; the check reads 079's sentinel
   // and warns naming 079 — the next rung after 066's.
-  // 134 by hand too (SMD-5218 review pass 1): its validator has no parent_of, so 079's remedy must read 169 standing off
-  // another of 169's bodies, and still name it. The restore below applies 169 after 079.
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("134") });
+  // 134's validator and 053's record_source_links put back by hand too (SMD-5218 review passes 1 and 2): neither has
+  // parent_of, so 079's remedy must read 169 standing off the one body left, the linked-tickets rule, and still name it.
+  // Each body alone, from its file, so nothing else of 134 or 053 is put back. The restore below applies 169 after 079.
+  const bodyFrom = (prefix: string, fn: string) => {
+    const dir = join(HERE, "..", "db", "migrations");
+    const text = readFileSync(join(dir, readdirSync(dir).find((n) => n.startsWith(prefix)) ?? "none"), "utf8");
+    const at = text.indexOf(`CREATE OR REPLACE FUNCTION ${fn}(`), end = text.indexOf("\n$$;", at);
+    if (at < 0 || end < 0) throw new Error(`no ${fn} in ${prefix}`);
+    return text.slice(at, end + 4);
+  };
+  await claims.unsafe(bodyFrom("134_", "thought_facets_validate"));
+  await claims.unsafe(bodyFrom("053_", "record_source_links"));
   const pre079 = await run(SQL_ENV);
   assert(pre079.code === 0 && /!  lineage\s+every derived row has its lineage row, but consolidation_candidates is from before 079 \(migration 079 not yet applied, or 063 or 066 re-applied by hand over it\): the judge is asked whether one ticket supersedes another that Linear already relates to it \(parent, child, blocker, related\), two records each with its own lifecycle \(SMD-2448\)/.test(pre079.out) && /Apply db\/migrations\/079_linked_tickets_not_paired\.sql\. Then apply db\/migrations\/169_parent_of_link\.sql — it last defines thought_facets_validate \(on 134's body, so with every facet kind\) and consolidation_tickets_linked, which 042, 079 and 134 also hold/.test(fix(pre079.out, "lineage")),
-         `066 re-applied over 079 is a warning on the candidate body, naming 079 as the remedy, then 169, which last defines 079's predicate, though 134's validator stands over 169's (SMD-5218) (${(pre079.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)})`);
+         `066 re-applied over 079 is a warning on the candidate body, naming 079 as the remedy, then 169, which last defines 079's predicate, read standing off that predicate alone, 134's validator and 053's writer over 169's (SMD-5218) (${(pre079.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)})`);
   // 079 back, then 169 over it: 169 last defines consolidation_tickets_linked (SMD-5218).
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079") || /^\d{3}_parent_of_link\.sql$/.test(f) });
+  // The link words row (SMD-5218 review pass 2): 169's three bodies read themselves. At 169 it is green; 134 by hand
+  // (its validator alone, from the file) puts back one without parent_of and 079 a rule without it, and the row names each, with what goes wrong
+  // and 169 as the remedy; 169 applied as the remedy says makes it green again. Before this row a hand-applied 134 or
+  // 079 over 169 read green, and an older tree's --reapply too.
+  const linkRow = (out: string) => (out.split("\n").find((l) => /^\s*[✓✗!·]\s+link words\s/.test(l)) ?? "").trim();
+  const linkOk = await run(SQL_ENV);
+  assert(/^✓\s+link words\s+thought_facets_validate, record_source_links and consolidation_tickets_linked admit the parent_of link \(migration 169\)$/.test(linkRow(linkOk.out)),
+         `at 169 the link words row is green (${linkRow(linkOk.out)})`);
+  await claims.unsafe(bodyFrom("134_", "thought_facets_validate"));
+  const link134 = await run(SQL_ENV);
+  assert(link134.code === 0 && /^!\s+link words\s+thought_facets_validate is from before migration 169 \(169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply\): every parent_of link a write states is refused, and the whole write with it \(SMD-5218\)$/.test(linkRow(link134.out))
+         && /→ Apply db\/migrations\/169_parent_of_link\.sql\./.test(fix(link134.out, "link words")),
+         `134 re-applied by hand over 169 warns on the validator alone, naming 169 (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079") });
+  const link079 = await run(SQL_ENV);
+  assert(/^!\s+link words\s+thought_facets_validate, consolidation_tickets_linked are from before migration 169 [^\n]*: every parent_of link a write states is refused, and the whole write with it; a parent and the child its row names are judged for supersession as two unlinked tickets \(SMD-5218\)$/.test(linkRow(link079.out)),
+         `…and 079 after it adds the linked-tickets rule, each said with what goes wrong (${linkRow(link079.out)})`);
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parent_of_link\.sql$/.test(f) });
+  const linkBack = await run(SQL_ENV);
+  assert(/^✓\s+link words\s/.test(linkRow(linkBack.out)), `169 applied as the remedy says makes the row green again (${linkRow(linkBack.out)})`);
   // 063 re-applied by hand over 067 (SMD-2297): 063's rebuild_derived keeps
   // every rejected row, so a proposal the pass settled is never judged again
   // when a text moves under it. The check reads the reopen sentinel where
