@@ -26331,11 +26331,12 @@ if (want("26")) {
         const one = new SQL({ url: URL_!, max: 1 });
         try {
           const lines: string[] = [];
-          // Every line of every in-process run, never cleared: a run that fails whole says why only there (SMD-4509).
-          // Each run is marked here with its report's name as it is called, so a failure is named by its run even
-          // when the run failed before printing a line of its own (SMD-4509 review pass 3).
+          // Every line of every in-process run, never cleared: a run that fails whole says why only in its own lines,
+          // which the next run clears (SMD-4509). Each run is marked here with its report's name as it is called, so
+          // a failure is named by its run even when it failed before printing a line of its own (SMD-4509 review pass 3).
           const said: string[] = [];
-          const writer = { out: (l: string) => { lines.push(l); said.push(l); }, err: (l: string) => { lines.push(l); said.push(l); } };
+          const write = (l: string) => { lines.push(l); said.push(l); };
+          const writer = { out: write, err: write };
           const RUN_MARK = "[in-process run] ";
           const lintRun: typeof runLint = (o) => {
             said.push(`${RUN_MARK}${o.report.split("/").pop()}`);
@@ -26374,7 +26375,7 @@ if (want("26")) {
           const flakyLines = lines.join(" / ");
           const flakyCalls = prompts.length - flakyFrom;
           const flakySent = prompts.slice(flakyFrom);
-          const retryDropped = (prompts[flakyFrom] ?? "").includes("zq3 late twenty") && !(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty");
+          const retryDropped = (flakySent[0] ?? "").includes("zq3 late twenty") && !(flakySent[1] ?? "").includes("zq3 late twenty");
           // The cap: a read of the whole window counts W rows; capped at W it was not cut, at W - 1 it was.
           const none = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_API_KEY: "zq3-test-key", OB1_EGRESS_ALLOW: "marker:zq3-none" } as unknown as Parameters<typeof resolveEmbedConfig>[0]);
           const readOf = async (report: string, readMax?: number) => {
@@ -26463,7 +26464,7 @@ if (want("26")) {
           const slotText = read(join(scratch, "t3slot.md"));
           const slotCalls = prompts.length - slotFrom;
           const slotSent = prompts.slice(slotFrom);
-          const slotDropped = waited && slotCalls === 1 && !(prompts[slotFrom] ?? "").includes("typed, long enough");
+          const slotDropped = waited && slotCalls === 1 && !(slotSent[0] ?? "").includes("typed, long enough");
           // The cap's peek: a cap at a full fetch's last row with rows left is cut; a window that fills one fetch exactly,
           // capped at its size, is not.
           lines.length = 0;
@@ -26490,7 +26491,7 @@ if (want("26")) {
           const unsized = statements;
           statements = 0;
           await heldByPatterns(counting, [{ id: ids[0], sent: "", bytes: 17 * 1024 * 1024 }], ["restricted"]);
-          // One row a case (SMD-4509): these were one row, whose message printed a dozen of its 58 terms, and it
+          // One row a case (SMD-4509): these were one row of 58 terms, whose message printed about a dozen values, and it
           // failed under load with every printed value as expected.
           const tier3Lines = (text: string) => (text.split("## Tier 3")[1] ?? "").split("\n").filter((l) => l.startsWith("- ") && !l.startsWith("- batch ")).map((l) => l.slice(0, 300)).join(" | ");
           // The run's own [tier 3] lines (a report path in between can be long), and its "tiers 1 and 2" line.
@@ -26533,7 +26534,7 @@ if (want("26")) {
                  && nonRefs?.issue === "see /t3, t1.5, T2, t01 and ?d=t2" && nonRefs.ids.length === 1
                  && lateKey === withheld && splitKey === withheld && actionKey?.issue === withheld && actionKey.action === "" && rawKey === withheld
                  && personalWords === "budget says $1200, the plan $900",
-            `…the reader takes one JSON document (a fence or reasoning before </think> taken off) and nothing else; words safe as written are not withheld for the ids beside them; a key withheld wherever it starts; (review pass 8) a key in the action alone, or where the report's cleaning would join it to a word, withheld, and personal words printed (${shapesRead.join(", ")}; a cut document ${readTier3Answer(`${good.slice(0, 30)}`, b5) === null ? "none" : "read"}; ${readTier3Answer(JSON.stringify({ contradictions: [{ refs: ["t1"], issue: "a } in it" }] }), b5)?.findings[0]?.issue ?? "none"}; ${accountWords}; ${nonRefs?.issue}, ${nonRefs?.ids.length} id(s); ${lateKey}; ${splitKey}; ${actionKey?.issue}, action "${actionKey?.action}"; ${rawKey}; ${personalWords})`);
+            `…the reader takes one JSON document (a fence or reasoning before </think> taken off) and nothing else; words safe as written are not withheld for the ids beside them; a key withheld wherever it starts, or split by a character the report drops; (review pass 8) a key in the action alone, or where the report's cleaning would join it to a word, withheld, and personal words printed (${shapesRead.join(", ")}; a cut document ${readTier3Answer(`${good.slice(0, 30)}`, b5) === null ? "none" : "read"}; ${readTier3Answer(JSON.stringify({ contradictions: [{ refs: ["t1"], issue: "a } in it" }] }), b5)?.findings[0]?.issue ?? "none"}; ${accountWords}; ${nonRefs?.issue}, ${nonRefs?.ids.length} id(s); ${lateKey}; ${splitKey}; ${actionKey?.issue}, action "${actionKey?.action}"; ${rawKey}; ${personalWords})`);
           assert(sanitizePreview(`a${supplement}b`) === "ab" && sensitivityText(`a${supplement}b`) === "ab" && sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`) === "ab" && hosts === "11111111100000",
             `…variation selectors taken off a preview and the patterns' text, and the private hosts told from the public (code points ${codePoints(sanitizePreview(`a${supplement}b`))}, ${codePoints(sensitivityText(`a${supplement}b`))}, ${codePoints(sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`))}; hosts ${hosts})`);
         } finally {
