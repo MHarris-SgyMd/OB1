@@ -149,7 +149,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0, suites: { kind: "not-run", why: "podman isn't there" }, reviewUnread: null } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), base: "base0", workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0, suites: { kind: "not-run", why: "podman isn't there" }, reviewUnread: null } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -521,6 +521,27 @@ export async function selfCheck(): Promise<number> {
       ok(sent.includes("I ran <run>/clone/x.ts and read ~/y.") && sent.includes("in <run>/clone: bun <run>/clone/x.ts"), "the report and the checks show <run> and ~");
       ok(sent !== "" && !sent.includes(p.run.dir) && !sent.includes(FAKE_HOME), "the body sent holds neither the run's directory nor the home");
       ok(!readFileSync(prBodyFile(p.run.dir), "utf8").includes(p.run.dir), "nor does the body kept beside the record, which a retry publishes");
+    });
+
+    await section("commits put on main after the gate: the PR body names main as their base and says so; a hand-back says why they couldn't be (SMD-5306)", async () => {
+      const p = publishing("onto-main", { published: true, pushed: true, prNumber: 7, prUrl: "https://github.com/o/r/pull/7", step: "done", reason: "ok" });
+      p.run.publishable!.base = "e".repeat(40);
+      await liveRun(p.input);
+      const sent = p.pubSeen.input?.body ?? "";
+      ok(sent.includes(`**Base:** \`${"e".repeat(40)}\``) && sent.includes("**Put on `main`:**") && sent.includes("after the run's base `base0`"), "the body sent names main as the base, and the run's own base in the line that says why");
+      const plain = publishing("on-base", { published: true, pushed: true, prNumber: 8, prUrl: "https://github.com/o/r/pull/8", step: "done", reason: "ok" });
+      await liveRun(plain.input);
+      ok((plain.pubSeen.input?.body ?? "").includes("**Base:** `base0`") && !(plain.pubSeen.input?.body ?? "").includes("Put on `main`"), "a commit on the run's base: its base, no such line");
+      const kept = runDirWith(root, "rebase-kept", { bundle: true, diff: true });
+      const said = (rebase: RunRecord["rebase"]): string => {
+        const res = fakeResult(null, kept);
+        return handbackComment({ ...res, record: { ...res.record, rebase } });
+      };
+      const from = "c".repeat(40);
+      ok(said({ onto: "e".repeat(40), from, outcome: "conflict", at: "d".repeat(40) }).includes("Main: `main` changed a workflow file since the run's base, and the commit `dddddddddddd` conflicts with it, so the branch was left on its base."), "a conflict: the commit, by its short id");
+      ok(said({ onto: "e".repeat(40), from, outcome: "gate-failed", head: "f".repeat(40), failed: ["commit messages pass commitlint"] }).includes("the branch's commits, put on it, failed the gate (commit messages pass commitlint), so the branch was left on its base."), "a gate the new commit failed: its checks by name");
+      ok(said({ onto: "e".repeat(40), from, outcome: "failed" }).includes("the runner couldn't put the branch's commits on it (the run's record says why)"), "a git failure: the record says why");
+      ok(!said({ onto: "e".repeat(40), from, outcome: "rebased", head: "f".repeat(40) }).includes("Main:") && !said(undefined).includes("Main:"), "a rebase that landed, or none, draws no line");
     });
 
     await section("the PR body shows the deps' user name as <user> (SMD-5247)", async () => {
