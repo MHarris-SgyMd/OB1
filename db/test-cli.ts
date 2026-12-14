@@ -267,11 +267,18 @@ const entries = sources.filter((f) => {
      `consolidate.ts refuses --was without a part's decision, and a part's decision without --was (exit ${wasAlone.code}, ${partNoWas.code})`);
   // SMD-4446 PR 3b-3, review pass 1: each of the pass's own flags beside a part's decision is refused at the
   // terminal, by the flag's name, before anything connects. The rules are test-engines'; this is that a run from
-  // the terminal meets them (run() asks the rules with every option, so the script's own early call need not).
+  // the terminal meets them.
   const besidePart = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
     .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", ...f) }));
   ok(besidePart.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --accept-part takes the pass's place, so ${flag} would be dropped without a word; pass one.`)),
      `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside a part's decision, each by its name (exit ${besidePart.map(({ r }) => r.code).join(", ")})`);
+  // Review pass 2: one command, one refusal. The script asks the rules before it connects, and run() asks them again
+  // with every option: the script's call lacked three of the pass's flags, so beside a later rule's problem (--force
+  // on a part's reject) it named that one, where the rules, asked whole, name the flag first.
+  const twoProblems = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
+    .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--reject-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", "--force", ...f) }));
+  ok(twoProblems.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --reject-part takes the pass's place`) && !r.err.includes("--force goes with")),
+     `consolidate.ts names the same refusal the rules name whole where a command has two problems: the pass's flag beside a part's reject, before --force (${twoProblems.map(({ flag, r }) => `${flag} ${r.code}`).join(", ")})`);
   const limitList = run("consolidate.ts", "--url", DEAD, "--list", "--limit", "5");
   ok(limitList.code === 2 && /--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status \(--status counts each status, and the pending by pass\)\./.test(limitList.err), `consolidate.ts refuses --limit beside --list rather than dropping it (exit ${limitList.code})`);
   const listWord = run("consolidate.ts", "--url", DEAD, "--list", "postgres://u:s3cret@h/db");
