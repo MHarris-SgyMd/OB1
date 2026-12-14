@@ -266,10 +266,11 @@ function settleRelease(reply: ClaimReply, runnerDir: string, claimId: string, ow
 }
 
 /**
- * A release made before running (a closed ticket, a claim next door), read as every release is (claims.ts releaseOf):
- * one the brain had already ended some other way (an operator, a take-over, board-sync as the ticket closed) holds
- * nothing either, so its token goes and it counts as released, with a note; anything else settles as settleRelease does
- * (SMD-5137 PR 3b review pass 2: an ended reply was left owed, and the tick stopped for a claim no longer live).
+ * A release made before running (a closed ticket, a claim next door), settled as settleRelease does, with a note where
+ * the brain had already ended the claim some other way (an operator, board-sync as the ticket closed: claims.ts
+ * releaseOf). The brain's release answers such a claim already_released, which settleRelease already counts released;
+ * the note is what this adds (review pass 3: pass 2 took it for a 409 the release never sends, CLAIM_RELEASED being
+ * renew's and the waiting stamp's alone, migration 115).
  */
 function settleBeforeRun(reply: ClaimReply, reason: string, runnerDir: string, claimId: string, owed: string[], notes: string[]): "released" | "owed" {
   if (releaseOf(reply, reason) === "ended") {

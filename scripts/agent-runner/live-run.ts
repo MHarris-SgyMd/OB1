@@ -84,12 +84,15 @@ export function runBot(cfg: Config): { name: string; email: string; app: boolean
 export const PUBLISH_BASE = "main";
 
 /**
+ * A live run's outcome as `--execute` says it: a stage that ran nothing (not claimed, a closed ticket, a claim next
+ * door) is "not run", never the gate's pass (SMD-5137 PR 3b review passes 2 and 3).
+ */
+export const outcomeWords = (r: Pick<LiveResult, "stage" | "outcome">): string => r.outcome ?? (r.stage === "claim" || r.stage === "closed" || r.stage === "neighbour" ? "not run" : "gate passed");
+
+/**
  * `--execute`'s exit code by how far the live run got: 0 once it ran (handed back, closed, published, or its publish
  * owed for step 0 to retry, its claim held, cut 3b-3c), 1 when it stopped at the brain or the claim.
  */
-/** A live run's outcome as `--execute` says it: a stage that ran nothing (a closed ticket, a claim next door) is "not run", never the gate's pass (SMD-5137 PR 3b review pass 2). */
-export const outcomeWords = (r: Pick<LiveResult, "stage" | "outcome">): string => r.outcome ?? (r.stage === "closed" || r.stage === "neighbour" ? "not run" : "gate passed");
-
 export const exitOf = (stage: LiveResult["stage"]): number => stage === "ran" || stage === "closed" || stage === "neighbour" || stage === "published" || stage === "owed" ? 0 : 1;
 
 /** The App as the publish uses it: its ids, this repo, its bot's login, and its key. */
