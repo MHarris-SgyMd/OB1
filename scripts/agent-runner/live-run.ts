@@ -1303,7 +1303,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
   let result: LiveResult;
   try {
-    result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });
+    result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, claimBranch: branch, runInput, cfg, deps: liveDeps });
   } finally {
     rmSync(ctx.workerTmp, { recursive: true, force: true });
     rmSync(ctx.reviewTmp, { recursive: true, force: true });

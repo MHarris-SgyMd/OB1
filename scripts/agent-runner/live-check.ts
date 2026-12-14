@@ -285,6 +285,16 @@ export async function selfCheck(): Promise<number> {
       ok(urls[0] === "GET /v1/brain" && urls[1] === "POST /v1/claims" && urls.some((u) => u.includes("/release")), "the order was brain, claim, …, release");
       const at = (t: string): number => m.seq.indexOf(t);
       ok(at("update:st-ip") >= 0 && at("update:st-ip") < at("run") && at("run") < at("release") && at("release") < at("update:st-bl") && at("update:st-bl") < at("comment"), "the sequence is In Progress, run, release first, then the Backlog hand-back and comment");
+      const claimBody = JSON.parse(m.fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/v1/claims"))?.body ?? "{}") as Record<string, unknown>;
+      ok(!("branch" in claimBody), "a run given no claimBranch claims with no branch");
+    });
+
+    await section("the claim carries the run's branch as its place (SMD-5193)", async () => {
+      const seen = { claimId: undefined as string | null | undefined };
+      const m = makeInput(join(root, "place"), { brain: "stable", claim: "claimed", release: "released" }, {}, null, seen);
+      await liveRun({ ...m.input, claimBranch: "agent/smd-9-words" });
+      const claimBody = JSON.parse(m.fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/v1/claims"))?.body ?? "{}") as Record<string, unknown>;
+      ok(claimBody.branch === "agent/smd-9-words" && claimBody.label === "runner", "the claim's body names the branch the run makes, beside its label");
     });
 
     await section("a pass not asked to publish settles its record: outcome passed, its end time set, its step left at the gate, finished once nothing is owed (cut 3b-3a)", async () => {

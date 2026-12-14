@@ -11,7 +11,7 @@
 import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken, type ClaimReply } from "./claims.ts";
+import { CLAIM_BRANCH_MAX, brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken, type ClaimReply } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 
 /** A minimal Config with a REST URL, enough for the claim calls (the rest is unused here). */
@@ -182,6 +182,20 @@ export async function selfCheck(): Promise<number> {
       ok((call.init.headers as Record<string, string>)["x-brain-key"] === KEY, "the key is in the x-brain-key header");
       ok(call.init.redirect === "manual", "the request does not follow a redirect (SAFE_REQUEST)");
       ok(call.init.method === "POST" && JSON.parse(String(call.init.body)).piece === "PR 1", "the body carries the claim's fields");
+      ok(!("branch" in JSON.parse(String(call.init.body))), "a claim given no branch sends none");
+    });
+
+    await section("the claim carries the run's branch as its place, inside the server's bound (SMD-5193)", async () => {
+      const bodyOf = async (branch: string) => {
+        const s = stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_x" } }));
+        await claimWork(s.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "lbl", branch });
+        return JSON.parse(String(s.calls[0].init.body)) as Record<string, unknown>;
+      };
+      ok((await bodyOf("agent/smd-9-words")).branch === "agent/smd-9-words", "the body carries the branch");
+      ok((await bodyOf("b".repeat(CLAIM_BRANCH_MAX))).branch === "b".repeat(CLAIM_BRANCH_MAX), "a branch at the server's bound is sent");
+      const past = await bodyOf("b".repeat(CLAIM_BRANCH_MAX + 1));
+      const blank = await bodyOf("  ");
+      ok(!("branch" in past) && !("branch" in blank) && past.ticket === "SMD-9", "one past the bound, or blank, is left out, and the claim is still made");
     });
 
     await section("a server message is masked and shortened: no token leaks into a reply detail", async () => {

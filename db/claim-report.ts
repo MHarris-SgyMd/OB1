@@ -80,6 +80,11 @@ export type ClaimRow = {
   releasedBy: string | null; releasedByKind: string | null; releaseReason: string | null;
   /** Migration 152's count; null where uncounted (a claim from before 152, or a brain before it). */
   renewals: number | null;
+  /**
+   * Where its holder last said it works (migration 167, SMD-5193): null where none was recorded, or the input is from a
+   * brain before 167. Left out by a row written by hand.
+   */
+  worktree?: string | null; branch?: string | null; session?: string | null;
 };
 
 export const ENDINGS = ["merged", "closed by board-sync", "taken over", "force-released", "released (other)", "lapsed, never released", "live"] as const;
@@ -124,6 +129,7 @@ export function rowOf(o: unknown): ClaimRow | null {
     releasedBy: text("releasedBy", "released_by"), releasedByKind: text("releasedByKind", "released_by_kind"),
     releaseReason: text("releaseReason", "release_reason"),
     renewals: count !== null && Number.isInteger(count) && count >= 0 ? count : null,
+    worktree: text("worktree"), branch: text("branch"), session: text("session"),
   };
 }
 
@@ -441,6 +447,11 @@ export function selfCheck(): number {
     "a list_claims page reads, an entry it cannot read counted apart");
   ok(sr !== null && sr.holder === "h" && sr.holderKind === "agent" && sr.piece === "PR 2" && sr.renewedAt === at(2.5) && sr.releasedAt === at(2) && sr.releasedBy === "op" && sr.releasedByKind === "operator" && sr.releaseReason === "Merged: OB1 PR 7" && sr.renewals === 5 && endingOf(sr, NOW) === "force-released",
     `work_claims rows (snake_case, as --url reads them) read every field: holder, kind, piece, renewal, release, its releaser and reason, the count (${sr && endingOf(sr, NOW)})`);
+  // The claim's place (migration 167, SMD-5193): read where list_claims gives it, null where it doesn't.
+  const placed = claimsFromText(JSON.stringify({ claims: [{ id: "pl", issue: "SMD-4", holder: "h", claimedAt: at(3), expiresAt: at(1), worktree: "calm-fox", branch: "me/smd-4-x", session: "s-1" }] }));
+  const pl = placed && placed !== "truncated" ? placed.rows[0] : null;
+  ok(pl !== null && pl.worktree === "calm-fox" && pl.branch === "me/smd-4-x" && pl.session === "s-1" && camel !== null && camel !== "truncated" && camel.rows[0].worktree === null && camel.rows[0].branch === null && camel.rows[0].session === null,
+    "a claim's recorded worktree, branch and session are read; a claim without them reads them as null");
   const page = (ids: string[], truncated: boolean) => ({ claims: ids.map((id) => ({ id, issue: "SMD-5", holder: "h", claimedAt: at(3), expiresAt: at(-1), renewals: 0 })), truncated });
   const walked = claimsFromText(JSON.stringify([page(["p1", "p2"], true), page(["p2", "p3"], false)]));
   ok(walked !== null && walked !== "truncated" && walked.rows.map((c) => c.id).join() === "p1,p2,p3" && claimsFromText(JSON.stringify(page(["p1"], true))) === "truncated" && claimsFromText(JSON.stringify([page(["p1"], false), page(["p2"], true)])) === "truncated",

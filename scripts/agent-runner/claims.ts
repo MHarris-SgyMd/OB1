@@ -21,6 +21,9 @@ import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } 
 import { isObject } from "./guard.ts";
 import { maskTokens, oneLine } from "./text.ts";
 
+/** The server's bound on a claim's branch (migration 167's ob1_work_claim_place), in UTF-16 code units. */
+export const CLAIM_BRANCH_MAX = 255;
+
 /** A claim as the REST core returns it. Only the fields the runner reads; the server may send more. */
 export type ClaimRow = {
   id: string;
@@ -183,9 +186,13 @@ async function call(fetchImpl: Fetch, url: string, requestInit: RequestInit): Pr
 /**
  * Claim a ticket, or one piece of it, before the branch is made (docs step 3). `piece` is omitted for the whole ticket.
  * Returns the claim and its token to keep, or the reason it was refused. The caller writes the token file (`writeToken`).
+ * `branch` is the claim's place (SMD-5193, migration 167): the branch the run is about to make, so a reader of the claim
+ * needn't parse its label. It is sent only inside the server's bound (CLAIM_BRANCH_MAX): one past it would be left
+ * unrecorded, and one over 4000 characters would refuse the claim.
  */
-export async function claimWork(fetchImpl: Fetch, base: string, key: string, input: { ticket: string; piece?: string; lease_seconds: number; label: string }): Promise<ClaimReply> {
-  const body = { ticket: input.ticket, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.lease_seconds, label: input.label };
+export async function claimWork(fetchImpl: Fetch, base: string, key: string, input: { ticket: string; piece?: string; lease_seconds: number; label: string; branch?: string }): Promise<ClaimReply> {
+  const branch = input.branch !== undefined && input.branch.trim() !== "" && input.branch.length <= CLAIM_BRANCH_MAX ? input.branch : undefined;
+  const body = { ticket: input.ticket, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.lease_seconds, label: input.label, ...(branch === undefined ? {} : { branch }) };
   const r = await call(fetchImpl, `${base}/v1/claims`, init(key, "POST", body));
   if ("error" in r) return { kind: "error", detail: `claim_work failed: ${r.error}` };
   if (r.status === 200 && isObject(r.body)) {

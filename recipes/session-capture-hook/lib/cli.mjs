@@ -12,7 +12,7 @@ import { oneLine, shellWord } from "./util.mjs";
 import { CONFIG_PATH, LOG_PATH, SELF, STATE_BASE, log, useStateRoot } from "./state.mjs";
 import { countRedactions, describeRedactions, secretMode } from "./secrets.mjs";
 import { CONNECTOR_RE, loadBrains, loadConfig } from "./config.mjs";
-import { CLAIMS_DIRNAME, UUID_ONLY_RE, checkClaims, noteAgentClaimCall, renewClaims, scrubTokens, worktreeRoot } from "./claims.mjs";
+import { CLAIMS_DIRNAME, UUID_ONLY_RE, checkClaims, noteAgentClaimCall, renewClaims, scrubTokens, sessionIdOk, worktreeRoot } from "./claims.mjs";
 import { DEFAULT_EVENTS, EVENTS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, TRIGGERS, TRIGGER_EVENTS, checkpointOf, eventSpec } from "./hook.mjs";
 import { anchorOf, boundaryBegan, boundaryEnded, cleanEpisode, distinctPrompts, gateFindings, headerTickets, provenanceOf, when } from "./episode.mjs";
 import { sniffHarness, summariseTranscript } from "./transcript.mjs";
@@ -254,12 +254,15 @@ export async function main(argv) {
     // by hand would say work resumed when no prompt came, so it is refused, and its value, like --claim's, never shown.
     const stampIds = flagAll(args, "--stamp").map((s) => s.toLowerCase());
     if (stampIds.length && (!has(args, "--from-hook") || stampIds.some((id) => !UUID_ONLY_RE.test(id)))) { console.error("session-capture: --stamp is not a by-hand flag — the hook stamps a claim in work when a prompt arrives, and the agent stamps with set_claim_waiting"); return 2; }
+    // --session: the session id a renewal passes as the claim's place (SMD-5193); the hook's child is told it. One not shaped as an id is refused unechoed, as --claim's is.
+    const sessions = flagAll(args, "--session");
+    if (sessions.length > 1 || sessions.some((v) => !sessionIdOk(v))) { console.error("session-capture: --session takes one session id (letters, digits, and . _ : -, at most 100) — the value given is not one, and is not shown"); return 2; }
     let brains;
     try { brains = loadBrains(); } catch (e) { console.error(`session-capture: ${e.message}`); return 2; }
     const cwd = flag(args, "--cwd") || process.cwd();
     const dir = isAbsolute(cwd) ? cwd : join(process.cwd(), cwd);
     // With --stamp and no --claim, nothing is renewed: the child renews only what its parent found due.
-    const outcomes = await renewClaims(dir, brains, { now: true, ...(ids.length || stampIds.length ? { only: ids } : {}), ...(stampIds.length ? { stampOnly: stampIds } : {}) });
+    const outcomes = await renewClaims(dir, brains, { now: true, ...(sessions.length ? { session: sessions[0] } : {}), ...(ids.length || stampIds.length ? { only: ids } : {}), ...(stampIds.length ? { stampOnly: stampIds } : {}) });
     // The hook's child writes to the log already; a run by hand prints, terminal or not (review pass 4: an agent's shell is no terminal).
     if (!has(args, "--from-hook")) {
       if (!outcomes.length) console.log(`no claims to renew: ${worktreeRoot(dir) ? `no token files in ${join(worktreeRoot(dir), CLAIMS_DIRNAME)}/` : "not inside a git worktree"}`);
@@ -503,7 +506,7 @@ export async function main(argv) {
   // its own run, which is not the maintainer's move.
   if (claimsOnly) {
     try { noteAgentClaimCall(hook, brains); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
-    try { await renewClaims(hook.cwd, brains, { detach: !sync, stamp: event === "UserPromptSubmit" }); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
+    try { await renewClaims(hook.cwd, brains, { detach: !sync, stamp: event === "UserPromptSubmit", session: hook.session_id }); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
     return 0;
   }
   // A write tool's result (SMD-3314): copied to the other brains, nothing captured.
@@ -524,7 +527,7 @@ export async function main(argv) {
   // never released there, as its PR may still be open — and, on a Stop hook's
   // turn, when due. Not on an event this hook does not capture on.
   if (!event || eventSpec(event)) {
-    try { await renewClaims(hook.cwd, brains, { force: !eventSpec(event)?.interval, detach: !sync }); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
+    try { await renewClaims(hook.cwd, brains, { force: !eventSpec(event)?.interval, detach: !sync, session: hook.session_id }); } catch (e) { useStateRoot(brains[0].root); log(`claims: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
   }
   return code;
 }

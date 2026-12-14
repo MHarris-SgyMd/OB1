@@ -74,10 +74,11 @@
  *   2  goes stale in window   a change in (T_r, T_e]: what no restore corrects, only a check when it is used.
  *                             Bucketed by the time from T_r to the first change.
  *   3  foreign at restore     a ticket named in the summary, or in a named PR's branch, with a claim live at T_r
- *                             that is not the session's own and whose label names another worktree than the
- *                             session's working directory. A claim is the session's own when its label names the
- *                             session's worktree or the transcript made it (claim_work's reply). A live claim not
- *                             its own is counted apart (unknown) when its label names no worktree, or when the
+ *                             that is not the session's own and that names another worktree than the session's
+ *                             working directory. A claim names the worktree it recorded (`worktree`, migration
+ *                             167, SMD-5193), else the one its label names. It is the session's own when it names
+ *                             the session's worktree or the transcript made it (claim_work's reply). A live claim
+ *                             not its own is counted apart (unknown) when it names no worktree, or when the
  *                             summary has no working directory to compare with. Only summaries restored after the
  *                             first claim in --claims; the rest are counted as before claims.
  *                             It counts names, not how the summary describes them: "held by another session" and
@@ -108,8 +109,11 @@ export const bucketOf = (ms: number): Bucket => (ms < H ? BUCKETS[0] : ms < 4 * 
 
 /** A PR as the census reads it: its state's times, and the ticket its branch names (null where none). */
 export type Pr = { number: number; createdAt: number; mergedAt: number | null; closedAt: number | null; ticket: string | null; branch: string | null };
-/** A claim as the census reads it. `endAt` is its release, else its last lease end. */
-export type Claim = { id: string; issue: string; worktree: string | null; claimedAt: number; endAt: number };
+/**
+ * A claim as the census reads it. `endAt` is its release, else its last lease end. `worktree` is the one it recorded
+ * where it has one (`recorded`, SMD-5193), else the one its label names.
+ */
+export type Claim = { id: string; issue: string; worktree: string | null; recorded: boolean; claimedAt: number; endAt: number };
 type State = "absent" | "open" | "merged" | "closed" | "live" | "ended";
 
 export function prStateAt(p: Pr, t: number): State {
@@ -452,8 +456,8 @@ export type Report = {
   unrestored: number; unresolvedPrs: number; ambiguousClaims: number;
   /** File order against time order: entries stamped before an entry above, restores before their summary. */
   order: { backwards: number; restoresBefore: number };
-  /** Claims in --claims whose label names no worktree; set by main, null where unread. */
-  claimsNoWorktree: { none: number; of: number } | null;
+  /** Claims in --claims that name no worktree, recorded or in the label, and how many recorded theirs; set by main, null where unread. */
+  claimsNoWorktree: { none: number; of: number; recorded: number } | null;
   /**
    * Measure 1, by kind, with T_o three ways: any entry naming it (as registered), a tool result naming it, and a state
    * query of its kind (added in review pass 2: naming is not observing; see the header's T_o). Each with how long
@@ -702,10 +706,14 @@ export function prsOf(v: unknown, ticketKeys: ReadonlySet<string>): Pr[] | null 
   }
   return out;
 }
-export const claimOf = (c: ClaimRow): Claim => ({
-  id: c.id.toLowerCase(), issue: c.issue.toUpperCase(), worktree: worktreeOfLabel(c.label),
-  claimedAt: Date.parse(c.claimedAt), endAt: Date.parse(c.releasedAt ?? c.expiresAt),
-});
+/** A claim's worktree is the one it recorded (SMD-5193), read as a working directory is (a name, or the last part of a path), else its label's. */
+export const claimOf = (c: ClaimRow): Claim => {
+  const recorded = c.worktree ? worktreeOfCwd(c.worktree) : null;
+  return {
+    id: c.id.toLowerCase(), issue: c.issue.toUpperCase(), worktree: recorded ?? worktreeOfLabel(c.label), recorded: recorded !== null,
+    claimedAt: Date.parse(c.claimedAt), endAt: Date.parse(c.releasedAt ?? c.expiresAt),
+  };
+};
 
 const pct = (a: number, b: number) => (b ? `${((100 * a) / b).toFixed(1)}%` : "n/a");
 export function render(r: Report): string {
@@ -720,7 +728,7 @@ export function render(r: Report): string {
     `  references left unresolved: ${r.unresolvedPrs} PR numbers not in --prs, ${r.ambiguousClaims} claim prefixes beginning two claims`,
     `  summaries read twice (one uuid in two transcripts), counted once: ${r.duplicates}`,
     `  file order against time: ${r.order.backwards} entries stamped before an entry above them; ${r.order.restoresBefore} restores stamped before their summary`,
-    ...(r.claimsNoWorktree ? [`  claims whose label names no worktree: ${r.claimsNoWorktree.none} of ${r.claimsNoWorktree.of}`] : []),
+    ...(r.claimsNoWorktree ? [`  claims naming no worktree, recorded or in the label: ${r.claimsNoWorktree.none} of ${r.claimsNoWorktree.of}; ${r.claimsNoWorktree.recorded} recorded theirs`] : []),
     "",
     `1. Stale at restore (T_o: the last entry naming it)`,
     `   PRs ${tl(r.staleAtRestore.pr)}; claims ${tl(r.staleAtRestore.claim)}`,
@@ -833,6 +841,16 @@ export async function selfCheck(): Promise<number> {
     claimOf({ id: "dddddddd-0000-0000-0000-000000000004", issue: "ABC-9", piece: null, holder: "k", holderKind: "agent", label: null, claimedAt: iso(-20), renewedAt: null, expiresAt: iso(100), releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, renewals: 0 }),
     claimOf({ id: "dddddddd-1111-0000-0000-000000000005", issue: "ABC-9", piece: "x", holder: "k", holderKind: "agent", label: null, claimedAt: iso(-20), renewedAt: null, expiresAt: iso(100), releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, renewals: 0 }),
   ];
+  // The recorded place (SMD-5193): a claim's own `worktree` wins over its label, read as a working directory is.
+  const base = { id: "eeeeeeee-0000-0000-0000-000000000006", issue: "ABC-9", piece: null, holder: "k", holderKind: "agent", claimedAt: iso(-20), renewedAt: null, expiresAt: iso(100), releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, renewals: 0 };
+  const byField = claimOf({ ...base, label: "worktree other-tree", worktree: "Calm-Fox" });
+  const byPath = claimOf({ ...base, label: null, worktree: "/x/proj/.claude/worktrees/calm-fox" });
+  const byLabel = claimOf({ ...base, label: "worktree other-tree", worktree: null });
+  const blank = claimOf({ ...base, label: "worktree other-tree", worktree: "" });
+  ok(byField.worktree === "calm-fox" && byField.recorded && byPath.worktree === "calm-fox" && byPath.recorded,
+    "a claim's recorded worktree wins over its label: a name, or the worktree a path names, case folded");
+  ok(byLabel.worktree === "other-tree" && !byLabel.recorded && blank.worktree === "other-tree" && !blank.recorded && !claims[0].recorded,
+    "with none recorded (null, empty, or a row from before migration 167), the label's worktree is read");
   ok(claimStateAt(claims[1], at(19)) === "live" && claimStateAt(claims[1], at(20)) === "ended", "a released claim ends at its release");
   ok(claimStateAt(claims[2], at(3)) === "ended" && claimStateAt(claims[2], at(2)) === "live", "a claim never released ends at its last lease end");
   const refs = refsOf(prs, claims);
@@ -1105,7 +1123,7 @@ export async function selfCheck(): Promise<number> {
   ok(prsOf([{ number: 1, createdAt: iso(0), mergedAt: null, closedAt: null, headRefName: "me/abc-7-x" }], keys)?.[0].ticket === "ABC-7", "--prs reads gh's fields and the branch's ticket");
   ok(prsOf([{ number: 1 }], keys) === null && prsOf({}, keys) === null, "--prs that is not gh's list is refused");
   ok(bucketOf(H - 1) === "under 1 h" && bucketOf(H) === "1 to 4 h" && bucketOf(24 * H) === "24 h or more", "the buckets' edges");
-  const text = render({ ...rep, transcripts: 1, memory: mem, claimsNoWorktree: { none: 1, of: 5 } });
+  const text = render({ ...rep, transcripts: 1, memory: mem, claimsNoWorktree: { none: 1, of: 5, recorded: 2 } });
   ok(!/Summary:|talking of|continue/.test(text), "the report prints no transcript text");
   ok(/1\. Stale at restore/.test(text) && /5\. Recall proxy/.test(text), "the report prints every measure");
 
@@ -1184,7 +1202,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     memory = measureMemory(index, refs, now, (file) => { const f = file.replace(/^\.\//, ""); return f.includes("/") ? null : modifiedOfFile(join(dir, f)); });
   }
   const report: Report = { transcripts: files.length, ...measure(reads, refs, before), memory,
-    claimsNoWorktree: { none: claims.filter((c) => c.worktree === null).length, of: claims.length } };
+    claimsNoWorktree: { none: claims.filter((c) => c.worktree === null).length, of: claims.length, recorded: claims.filter((c) => c.recorded).length } };
   if (got.rows.every((r) => r.releasedAt === null)) console.error("compaction-census.ts: --claims: no claim in it has been released, so it was likely read without include_ended; measure 3 and the ownership splits read only what it holds");
   if (got.warning) console.error(`compaction-census.ts: --claims: ${got.warning}`);
   if (got.unread) console.error(`compaction-census.ts: --claims: ${got.unread} entries could not be read as claims and are left out`);
