@@ -199,6 +199,17 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   if (pk?.ok) lines.push(`Packages: installed in ${dirs(pk.installed)}, from the base's lockfiles.`);
   else if (pk) lines.push(`Packages: ${pk.failed !== null ? `the install stopped at \`${shownText(pk.failed, 80)}\` (it failed, or the prepare phase's time ran out)` : "the runner couldn't tell which directories to install, or refused one"}${pk.installed.length > 0 ? `, after ${dirs(pk.installed)}` : ""}; the run's record says why.`);
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
+  // `main` changed a workflow file and the commits couldn't be put on it (SMD-5306), in the runner's words: the commit
+  // by its short id, the checks by their names, never the note's git words.
+  const rb = r.rebase;
+  if (rb && rb.outcome !== "rebased") {
+    const why = rb.outcome === "conflict"
+      ? `the commit \`${shownText(String(rb.at ?? "").slice(0, 12), 12)}\` conflicts with it`
+      : rb.outcome === "gate-failed"
+        ? `the branch's commits, put on it, failed the gate (${Array.isArray(rb.failed) && rb.failed.length > 0 ? rb.failed.map((f) => shownText(String(f), 80)).join(", ") : "see the record"})`
+        : "the runner couldn't put the branch's commits on it (the run's record says why)";
+    lines.push(`Main: \`main\` changed a workflow file since the run's base, and ${why}, so the branch was left on its base.`);
+  }
   // A run ended over a bound before its review: the bound in the runner's own words, never the note's file names
   // (SMD-4635).
   if (r.bound) lines.push(`Bounds: the worker's branch was over the runner's bounds — ${Object.hasOwn(BOUND_WORDS, r.bound) ? BOUND_WORDS[r.bound] : "see the record"}.`);
@@ -696,7 +707,7 @@ function preparePublish(pub: LivePublish, input: LiveInput, result: RunResult, m
   const t = input.runInput.ticket;
   try {
     const body = buildPrBody({
-      ticket: t.identifier, branch: r.branch, base: r.base, diffStat: p.diffStat,
+      ticket: t.identifier, branch: r.branch, base: p.base, runBase: p.base !== r.base ? r.base : null, diffStat: p.diffStat,
       gate: r.gate ?? { pass: true, failed: [], ciCheckFiles: [] }, sessions: r.sessions,
       workerReport: p.workerReport, resume: p.resume, resumeReport: p.resumeReport, addressed: p.addressed, openFindings: p.openFindings,
       installed: p.installed, checks: p.checks, checksOmitted: p.checksOmitted, suites: p.suites, reviewUnread: p.reviewUnread,

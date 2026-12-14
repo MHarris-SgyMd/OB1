@@ -53,6 +53,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     ticket: "SMD-1234",
     branch: "agent/smd-1234-fix-the-thing",
     base: "abc1234",
+    runBase: null,
     diffStat: " foo.ts | 2 +-\n bar.ts | 1 +\n 2 files changed",
     gate: CLEAN_GATE,
     sessions: SESSIONS,
@@ -253,6 +254,9 @@ export async function selfCheck(): Promise<number> {
     const withheld = buildPrBody(body({ reviewUnread: "unparsed", openFindings: ["token ghp_" + "a".repeat(36)] }), (t) => (t.includes("ghp_") ? ["github token"] : []));
     ok(withheld.includes("The runner couldn't read the review's report as findings") && !withheld.includes("ghp_"), "with the listed text withheld by the scan, the runner's line still says so");
     ok(b.includes("2 files changed"), "includes the diff stat");
+    ok(!b.includes("Put on `main`"), "a commit published on the run's base draws no line about main");
+    const moved = buildPrBody(body({ base: "e".repeat(40), runBase: "abc1234" }), clean);
+    ok(moved.includes(`**Base:** \`${"e".repeat(40)}\``) && moved.includes(`**Put on \`main\`:** \`main\` changed a workflow file after the run's base \`abc1234\`, so the runner put the branch's commits on \`main\` at \`${"e".repeat(40)}\` and gated them again. The worker and the review worked on the run's base.`), "commits put on main after the gate: the base is main's, and a line says why and what the review read (SMD-5306)");
   });
 
   await section("buildPrBody: the packages installed and the checks the worker ran, as the runner read them (SMD-4973)", () => {

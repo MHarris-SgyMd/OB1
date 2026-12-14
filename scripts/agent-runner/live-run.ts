@@ -846,6 +846,12 @@ export function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   };
 }
 
+/** The run's deps with `mainNow` (SMD-5306), the App client's fetch of `main`, when the run publishes through a client that has one; else as they were. Exported for the self-check. */
+export function withMainNow(deps: RunDeps, publish: LivePublish | undefined): RunDeps {
+  const fetchMain = publish?.github.fetchMain;
+  return fetchMain ? { ...deps, mainNow: () => fetchMain() } : deps;
+}
+
 /**
  * The container suites' seam (SMD-4998): podman found and answering, else said as not run (no machine up is no failure
  * of the run), then suites.ts `runSuites` with the runner's git, podman, the Linux cache and a name of the run's own.
@@ -1303,7 +1309,9 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     bareRepo, base, workerTmp, reviewTmp, installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
     hostPaths: hostPathsFor({ home: homedir(), state, runnerDir: io.runnerDir, install, mainCheckout: cfg.mainCheckout, bareRepo, tmps: [workerTmp, reviewTmp], tmpdir: tmpdir() }),
   };
-  const deps = runDepsFor(ctx, scanSecrets);
+  // A run asked to publish reads `main` as GitHub has it once its gate passes, through the App (SMD-5306): its commits
+  // are put on it when its workflow files differ from the gated commit's, which GitHub would otherwise refuse to push.
+  const deps = withMainNow(runDepsFor(ctx, scanSecrets), publish);
   const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });
   const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
 

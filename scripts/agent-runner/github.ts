@@ -375,6 +375,22 @@ export function deleteCommand(opts: { bareRepo: string; remote: string; branch: 
   return { argv: [...PUSH_ARGS(opts.bareRepo), `--force-with-lease=${ref}:${opts.expect}`, opts.remote, `:${ref}`], env: tokenEnv(opts.home, opts.token) };
 }
 
+/** The branch the runner's PRs go into, whose workflows a run's push is read against (SMD-5306). */
+const MAIN_BRANCH = "main";
+
+/**
+ * The fetch of `main` as GitHub has it now (SMD-5306), into the bare repository's FETCH_HEAD alone: no ref is written,
+ * so the bare repository keeps `main` and the runner's `agent/` branches alone (live-run.ts sweepBareRepo), and only
+ * objects are added. As pushCommand's push: the token in the environment, GIT_SAFE, hooks off, no tags, no
+ * submodules, and no maintenance or commit-graph write started by it.
+ */
+export function fetchMainCommand(opts: { bareRepo: string; remote: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
+  return {
+    argv: [...GIT_SAFE, "-c", "core.hooksPath=/dev/null", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-C", opts.bareRepo, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-commit-graph", opts.remote, `refs/heads/${MAIN_BRANCH}`],
+    env: tokenEnv(opts.home, opts.token),
+  };
+}
+
 /**
  * Read `git push --porcelain`'s line for a deletion: deleted (`-`), or refused (`!`: the lease found the branch elsewhere
  * or gone, or GitHub refused it), which the caller tells apart by reading where the branch is now. Anything else (git
@@ -544,6 +560,25 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
         return pushOutcome(out, branch);
       } catch (e) {
         return { ok: false, detail: `git push threw: ${errSaid(e, t.token)}` };
+      } finally {
+        await revokeToken(d.fetch, t.token);
+      }
+    },
+    async fetchMain() {
+      const problem = await configProblem("fetch");
+      if (problem) return { ok: false, detail: problem.detail };
+      const t = await mintToken();
+      if (!t.ok) return { ok: false, detail: t.detail };
+      try {
+        const cmd = fetchMainCommand({ bareRepo: d.bareRepo, remote, token: t.token, home: d.home });
+        const raw = await d.git(cmd.argv, cmd.env);
+        if (raw.code !== 0) return { ok: false, detail: `git fetch of ${MAIN_BRANCH} exited ${raw.code}: ${said(scrubToken(raw.stderr || raw.stdout, t.token), 200)}` };
+        // FETCH_HEAD names what this fetch brought: the one ref asked for, so its one commit.
+        const at = await d.git(["-C", d.bareRepo, "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"], gitEnv(d.home));
+        const sha = at.stdout.trim();
+        return at.code === 0 && COMMIT_ID.test(sha) ? { ok: true, sha } : { ok: false, detail: `reading the fetched ${MAIN_BRANCH} failed: ${said(at.stderr, 160) || `exit ${at.code}`}` };
+      } catch (e) {
+        return { ok: false, detail: `git fetch of ${MAIN_BRANCH} threw: ${errSaid(e, t.token)}` };
       } finally {
         await revokeToken(d.fetch, t.token);
       }

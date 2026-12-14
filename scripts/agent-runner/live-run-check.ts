@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, hostPathsFor, liveDepsFor, runDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -461,6 +461,16 @@ export async function selfCheck(): Promise<number> {
     installCache: "/Users/x/state/bun-cache", installHome: "/Users/x/state/bun-home", suitesCache: "/Users/x/state/bun-cache-linux", hostPaths: [],
   };
   await ok(() => { const hp: HostPath[] = [["/Users/x", "~"]]; const d = runDepsFor({ ...ctx, user: "x-user", hostPaths: hp }, () => []); return d.hostUser === "x-user" && d.hostPaths === hp; }, "the run's deps carry the host's paths and the user name from the context, for the gate and the PR body (SMD-5199, SMD-5247)");
+  await ok(async () => {
+    const d = runDepsFor(ctx, () => []);
+    const asked: string[] = [];
+    const github = { pushBranch: async () => ({ ok: true as const }), openDraftPr: async () => ({ ok: true as const, number: 1, url: "u" }), fetchMain: async () => { asked.push("fetch"); return { ok: true as const, sha: "b".repeat(40) }; } };
+    const pub = { github, precheck: async () => ({ ok: true as const }), scanSecrets: () => [], botLogin: "x[bot]", baseBranch: PUBLISH_BASE };
+    const withIt = withMainNow(d, pub);
+    const read = await withIt.mainNow?.();
+    const { fetchMain: _, ...noFetch } = github;
+    return d.mainNow === undefined && withMainNow(d, undefined).mainNow === undefined && withMainNow(d, { ...pub, github: noFetch }).mainNow === undefined && read?.ok === true && read.sha === "b".repeat(40) && asked.length === 1;
+  }, "a run asked to publish reads main through the App's fetch; one not asked to publish, or a client with no fetch, reads none (SMD-5306)");
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"), 501) === null, "the worker's paths (record and config in subdirs, siblings of the clone) pass pathsProblem");
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/review", "review"), 501) === null, "the review's paths pass pathsProblem");
   await ok(() => { const p = sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"); return p.record === "/Users/x/runs/R/record" && p.configDir === "/Users/x/runs/R/config" && p.tmp === "/private/tmp/obr-aabbccdd"; }, "record and config are subdirs of the run dir; the worker's tmp is the workerTmp");
