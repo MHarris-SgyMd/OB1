@@ -376,6 +376,49 @@ export async function selfCheck(): Promise<number> {
       ok(!thrown.ok && thrown.unsent === undefined && thrown.detail.includes("threw"), "a push that throws once started isn't said unsent: it may have landed");
     });
 
+    await section("fetchMain: main as GitHub has it, fetched with no ref written and no hook run, its commit given; a failure said, never a throw (SMD-5306)", async () => {
+      // "GitHub": main a commit past the source's, which changes a workflow file.
+      const gh = join(root, "gh-main.git");
+      sh(["clone", "-q", "--bare", work, gh]);
+      const ahead = join(root, "gh-main-work");
+      sh(["clone", "-q", "--branch", "main", gh, ahead]);
+      mkdirSync(join(ahead, ".github", "workflows"), { recursive: true });
+      writeFileSync(join(ahead, ".github", "workflows", "x.yml"), "on: push\n");
+      sh(["add", "-A"], ahead);
+      sh(["commit", "-q", "-m", "main changed a workflow"], ahead);
+      sh(["push", "-q", "origin", "main"], ahead);
+      const ghMain = sh(["rev-parse", "main"], gh);
+      const local = join(root, "fetch-into.git");
+      sh(["clone", "-q", "--bare", source, local]);
+      const ran = join(root, "fetch-hook-ran");
+      mkdirSync(join(local, "hooks"), { recursive: true });
+      writeFileSync(join(local, "hooks", "reference-transaction"), `#!/bin/sh\ntouch ${ran}\n`);
+      chmodSync(join(local, "hooks", "reference-transaction"), 0o755);
+      const refsBefore = sh(["for-each-ref", "--format=%(refname) %(objectname)"], local);
+      const route = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
+      const before = seen.length;
+      const r = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(r.ok && r.sha === ghMain, `GitHub's main is given (${JSON.stringify(r)})`);
+      ok(sh(["for-each-ref", "--format=%(refname) %(objectname)"], local) === refsBefore && Bun.spawnSync([git, "-C", local, "cat-file", "-e", `${ghMain}^{commit}`]).exitCode === 0, "its commit is in the bare repository, and no ref there changed");
+      ok(!existsSync(ran), "no hook of the repository's ran");
+      const fetches = seen.slice(before).filter((x) => x.argv.includes("fetch"));
+      ok(fetches.length === 1 && !fetches[0].argv.join(" ").includes(TOKEN) && fetches[0].env.GIT_CONFIG_VALUE_0.includes(Buffer.from(`x-access-token:${TOKEN}`).toString("base64")), "the token went in git's environment alone");
+      ok(["--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "core.hooksPath=/dev/null", "protocol.allow=never", "credential.helper="].every((a) => fetches[0].argv.includes(a)) && fetches[0].argv.at(-1) === "refs/heads/main" && !fetches[0].argv.some((a) => a.includes(":")), "no tags, no submodules, no maintenance, hooks off, https only, and main alone with no destination");
+      ok(mints(route.sent) === 1 && revoked(route.sent).join() === TOKEN, "one token was minted, and revoked once it was done");
+      const noToken = await appClient({ app: APP, pem: PEM, fetch: stubFetch(() => json({ message: "This installation has been suspended" }, 403)).fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(!noToken.ok, "no token: not read, and said so");
+      const gone = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: join(root, "no-such-gh.git"), now: () => NOW }).fetchMain!();
+      ok(!gone.ok && gone.detail.includes("exited") && !gone.detail.includes(TOKEN), "a fetch git ran that failed: said with git's words, no token");
+      const thrown = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: async (argv, env) => { if (argv.includes("fetch")) throw new Error("the connection dropped"); return localGit(argv, env); }, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(!thrown.ok && thrown.detail.includes("threw"), "a fetch that throws is said, not thrown");
+      const tampered = join(root, "fetch-tampered.git");
+      sh(["clone", "-q", "--bare", source, tampered]);
+      sh(["config", "url.https://evil.example/.insteadOf", "https://github.com/"], tampered);
+      const quiet = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
+      const t = await appClient({ app: APP, pem: PEM, fetch: quiet.fetch, git: localGit, bareRepo: tampered, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(!t.ok && t.detail.includes("tampered") && mints(quiet.sent) === 0, "a bare repository whose config could send the token elsewhere is refused before a token is minted");
+    });
+
     await section("LOCAL_GIT: a hook planted in the bare repository doesn't run at the runner's fetch, and no auto gc or maintenance is set to", () => {
       const hooked = join(root, "hooked.git");
       sh(["clone", "-q", "--bare", source, hooked]);

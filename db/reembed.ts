@@ -468,15 +468,13 @@
  */
 
 import type { SQL } from "bun";
+import { embeddingConfigWarnings, embeddingContract, validateEmbeddingConfig } from "./config.mjs";
 import {
   REAPPLY_COMMAND,
-  embeddingConfigWarnings,
-  embeddingContract,
   UPDATE_THOUGHT_SIGNATURE,
   UPDATE_THOUGHT_SIGNATURE_9,
   UPDATE_THOUGHT_SIGNATURE_10,
-  validateEmbeddingConfig,
-} from "./config.mjs";
+} from "./plan-config.mjs";
 import {
   ACCEPTED_BY_MODEL_SQL,
   REQUEUE_SET_SQL,
