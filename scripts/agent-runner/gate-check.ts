@@ -115,7 +115,8 @@ export async function selfCheck(): Promise<number> {
       // a wordless item unanswered each passed every row).
       const five = "alpha bravo charlie delta echoes";
       const ten = `${five} foxtrot golfer hotel india juliet`;
-      await ok(() => mentionsVerify("alpha bravo", five) && !mentionsVerify("alpha", five) && mentionsVerify("alpha bravo charlie delta", ten) && !mentionsVerify("alpha bravo charlie", ten) && mentionsVerify("alpha bravo", "alpha bravo charlie") && !mentionsVerify("alpha", "alpha bravo charlie") && !mentionsVerify("zulu", "alpha bravo"), "an item is answered at two in five of its words, rounded up: two of five, four of ten, two of three, and never one fewer; none of two is none");
+      const twenty = `${ten} kilos limas mikes novembers oscars papas quebecs romeos sierras tangos`;
+      await ok(() => mentionsVerify("alpha bravo", five) && !mentionsVerify("alpha", five) && mentionsVerify("alpha bravo charlie delta", ten) && !mentionsVerify("alpha bravo charlie", ten) && mentionsVerify("alpha bravo", "alpha bravo charlie") && !mentionsVerify("alpha", "alpha bravo charlie") && mentionsVerify(`${five} foxtrot golfer hotel`, twenty) && !mentionsVerify(`${five} foxtrot golfer`, twenty) && !mentionsVerify("zulu", "alpha bravo"), "an item is answered at two in five of its words, rounded up: two of five, four of ten, two of three, eight of twenty, and never one fewer; none of two is none");
       await ok(() => mentionsVerify("defg", "abc defg") && !mentionsVerify("abc", "abc defg") && mentionsVerify("defg", "defg hijklm") && mentionsVerify("abc1", "abc1 wxyz") && mentionsVerify("ab_c", "ab_c wxyz") && !mentionsVerify("ab.cd ef-gh", "ab.cd ef-gh wxyz"), "a word is a run of four or more of a to z, digits and underscores: three don't count, a digit or an underscore makes a fourth, and a dot or a dash ends a run");
       await ok(() => mentionsVerify("THE SUITE PASSES", "the suite passes") && mentionsVerify("suite thing", "SUITE THING passes"), "case doesn't matter, the report's or the item's");
       await ok(() => mentionsVerify("all reruns went green", "the test runs") && !mentionsVerify("all rerun went green", "the test runs"), "a word is looked for anywhere in the report, inside another word too");
@@ -360,15 +361,16 @@ export async function selfCheck(): Promise<number> {
       const between = gate(input({ branch: "agent/smd-9-between" }));
       await ok(() => fails("agent/smd-9-between", "no symlink or submodule", "link (symlink)") && fails("agent/smd-9-between", "no symlink or submodule", "sub (submodule)"), "a symlink and a submodule one commit adds and the next removes fail, though the net diff has neither");
       await ok(() => fails("agent/smd-9-between", "no binary file in the diff", "data.dat") && fails("agent/smd-9-between", "no refused file type", "tool.exe"), "so do a binary file and a refused type an intermediate commit carries");
-      // Every commit's subject names the ticket, as the worker's brief says (SMD-4091 PR 3 review pass 2: a gate that
-      // read one commit's subject alone passed every row).
+      // Every commit's subject names the ticket, as the worker's brief says (SMD-4091 PR 3 review passes 2 and 3: a
+      // gate that read one commit's subject alone, the first and the last, a [core] subject alone, or the whole message
+      // for the id passed every row). Of three commits the middle one's subject is not [core] and names no ticket; its
+      // body does.
       const more = treeOf([{ mode: "100644", id: blobOf("more\n"), name: "more.txt" }]);
-      const o1 = commitOn("agent/smd-9-oldsubject", base, plainTree, "[core] the first of two\n");
-      commitOn("agent/smd-9-oldsubject", o1, more, "[core] the second of two (SMD-9)\n");
-      const n1 = commitOn("agent/smd-9-newsubject", base, plainTree, "[core] the first of two (SMD-9)\n");
-      commitOn("agent/smd-9-newsubject", n1, more, "[core] the second of two\n");
-      const unnamed = (branch: string): boolean => { const r = gate(input({ branch })); return !r.pass && r.checks.some((x) => x.name.includes("names SMD-9") && !x.pass); };
-      await ok(() => unnamed("agent/smd-9-oldsubject") && unnamed("agent/smd-9-newsubject"), "every commit's subject must name the ticket: a branch of two whose older commit doesn't fails, and one whose newer doesn't");
+      const most = treeOf([{ mode: "100644", id: blobOf("most\n"), name: "most.txt" }]);
+      const s1 = commitOn("agent/smd-9-midsubject", base, plainTree, "[core] the first of three (SMD-9)\n");
+      const s2 = commitOn("agent/smd-9-midsubject", s1, more, "[docs] the second of three\n\nFor SMD-9.\n");
+      commitOn("agent/smd-9-midsubject", s2, most, "[core] the third of three (SMD-9)\n");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-midsubject" })); return !r.pass && r.checks.some((x) => x.name.includes("names SMD-9") && !x.pass); }, "every commit's subject must name the ticket: of three commits, a middle one whose subject is not [core] and names none fails the branch, though its body names it");
       await ok(() => (between.checks.find((c) => c.name === "no symlink or submodule")?.detail ?? "").includes(`[${c1.slice(0, 8)}]`), "each finding names the commit that carried it");
 
       // Names a pathspec or a UTF-8 read would miss: a symlink named with pathspec magic, and one with a byte that isn't UTF-8.
@@ -739,7 +741,11 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ sizeCapBytes: 10 })); return !r.pass && r.checks.some((c) => c.name === "diff under the size cap" && !c.pass); }, "a diff over the size cap fails");
       await ok(() => { const r = gate(input({ workerReport: "" })); return !r.pass && r.checks.some((c) => c.name === "the worker left a report" && !c.pass); }, "an empty report fails");
       await ok(() => { const r = gate(input({ ticket: { identifier: "SMD-9", verify: ["something the report never mentions at all anywhere"] } })); return !r.pass && r.checks.some((c) => c.name === "the report addresses each Verify item" && !c.pass); }, "a Verify item the report never addresses fails");
-      await ok(() => { const c = checkWork(input({ workerReport: "the first thing changed again, twice", ticket: { identifier: "SMD-9", verify: ["the first thing changed", "the first thing changed again", "the first thing changed twice", "another matter entirely unaddressed"] } })).find((x) => x.name === "the report addresses each Verify item"); return c?.pass === false && c.detail.startsWith("1 unaddressed: another matter"); }, "every Verify item is looked for, not the first few alone: the fourth, unanswered, fails the check and is named");
+      // Every Verify item is looked for, wherever it stands in the list (SMD-4091 PR 3 review passes 1 to 3: a check
+      // that read the first item alone, the first three, or the last alone passed the rows before these).
+      const unaddressed = (verify: string[]) => checkWork(input({ workerReport: "the first thing changed again, twice, and thrice", ticket: { identifier: "SMD-9", verify } })).find((x) => x.name === "the report addresses each Verify item");
+      const answeredItems = ["the first thing changed", "the first thing changed again", "the first thing changed twice", "the first thing changed thrice"];
+      await ok(() => { const second = unaddressed([answeredItems[0], "another matter entirely unaddressed", answeredItems[1], answeredItems[2], answeredItems[3]]); const last = unaddressed([...answeredItems, "another matter entirely unaddressed"]); return second?.pass === false && second.detail.startsWith("1 unaddressed: another matter") && last?.pass === false && last.detail.startsWith("1 unaddressed: another matter") && unaddressed(answeredItems)?.pass === true; }, "every Verify item is looked for: of five, the second left unanswered fails the check and is named, and so does the fifth; four all answered pass");
       await ok(() => { const r = gate(input({ reviewFindings: [{ summary: "", fixed: false }] })); return !r.pass && r.checks.some((c) => c.name === "every review finding is fixed or listed" && !c.pass); }, "an open finding with no text to list fails");
       await ok(() => checkWork(input({ reviewFindings: [{ summary: "x", fixed: false }, { summary: "y", fixed: true }] })).every((c) => c.pass), "an open finding WITH text, and a fixed one, pass the work check");
       // A CI-check file touched: named for the PR body.

@@ -483,7 +483,7 @@ It is read-only: it writes nothing and takes no lock, so it can run while a tick
   * Once three runs with a PR, one after another, have had a read of GitHub fail, GitHub is read no further, and the report says after which run.
 * **Pasting a report.** Paste it inside a code block. Nothing printed is model text: a record's notes are never printed, and each word of a record and each directory's name is shown printable, on one line. Printable is not inert: a workflow's name or GitHub's own words can hold an `@name`, a `#number` or a link, and a commit's first twelve characters link by themselves. The report names no path of the Mac's: a work tree and a token are given from the runner's two directories, and the read token's file by its name. An exit of 1, and a refusal about the runner's directory or its config, does name that directory by its path; no report is printed with either.
 
-The bar an unattended run's work must pass is written into the worker's brief (SMD-4091 PR 3; `brief.ts`, `BAR`; `docs/agent-runner.md`, "The bar"). Still to come on SMD-4091: the runner writing each run's report beside its record. Capturing it on stable (step 10's "capture the run's summary") is SMD-5297's.
+The bar an unattended run's work must pass is written into the worker's brief (SMD-4091 PR 3; `brief.ts`, `barSection`; `docs/agent-runner.md`, "The bar"). Still to come on SMD-4091: the runner writing each run's report beside its record. Capturing it on stable (step 10's "capture the run's summary") is SMD-5297's.
 
 ## The GitHub App (`github.ts`)
 

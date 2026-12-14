@@ -2,8 +2,8 @@
  * brief.ts — the sessions' first messages (SMD-4087 cut 2b-2a onward; docs/agent-runner.md, "The brief", "A run, step
  * by step" steps 5 and 6): the worker's brief (buildBrief), the review's brief (buildReviewBrief), the worker's
  * resume with the review's findings (buildResumeBrief), and the review's second read of what that resume changed
- * (buildSecondReviewBrief, SMD-4573). The worker's brief carries the bar its work is held to (BAR, SMD-4091; docs, "The
- * bar"). The runner builds each from a template here and the run's fields, and session.ts
+ * (buildSecondReviewBrief, SMD-4573). The worker's brief carries the bar its work is held to (barSection, SMD-4091; docs,
+ * "The bar"). The runner builds each from a template here and the run's fields, and session.ts
  * delivers it on the session's stdin (SessionSpec.prompt). It is pure string work: no git, no session, no I/O, so it
  * runs on fixtures.
  *
@@ -112,28 +112,24 @@ function sandboxSection(installed: string[]): string[] {
 }
 
 /**
- * The bar an unattended run's work is held to on its way to a maintainer (SMD-4091; docs/agent-runner.md, "The bar"):
- * its five parts, each in the words the worker's brief gives it. The first and the last are the worker's own to do. The
- * review (run.ts), the gate (gate.ts) and CI hold the others once it has stopped, so the brief says them while the
- * worker can still meet them. The gate part is no list of the gate's checks: it names what a worker can do something
- * about and the brief says nowhere else (review passes 1 and 2: a list by hand was wrong both ways, and a pointer to
- * the docs' section cost a long read for rules a worker rarely meets). The last part says how the gate reads a report
- * (gate.ts `mentionsVerify`).
+ * The brief's section on the bar an unattended run's work is held to on its way to a maintainer (SMD-4091;
+ * docs/agent-runner.md, "The bar"): five parts in the worker's terms. The first and the last are the worker's own to
+ * do. The review (run.ts), the gate (gate.ts) and CI hold the others once it has stopped, so the brief says them while
+ * the worker can still meet them. It takes the place of "Before you stop": its first part is that section's one line.
+ * The gate part is no list of the gate's checks: it names what a worker can do something about (review passes 1 to 3:
+ * a list by hand was wrong both ways, a pointer to the docs' section cost a long read, and a description of the secret
+ * scan by kinds of secret missed that it flags ordinary lines). The last part says how the gate reads a report
+ * (gate.ts `mentionsVerify`). brief-check.ts holds the text word for word.
  */
-export const BAR: readonly { part: string; says: string }[] = [
-  { part: "Your own checks", says: "run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went." },
-  { part: "One review", says: "a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer." },
-  { part: "The runner's gate", says: "it reads your branch and your report as data, and runs none of your code. Among what it fails: a commit whose subject doesn't name the ticket; anything shaped like a secret, in a commit or in your report (a key or token, a password or credential assignment, a URL with a password, a long hex or random string), a fixture's or an example's default too; an empty report; and a Verify item your report leaves unanswered (below). A branch that fails the gate is not published, and the ticket goes back to a person." },
-  { part: "CI on the draft PR", says: "it runs your code under every check the paths you touched call for, the consistency checker, the landing check and commitlint among them, and the suites your sandbox can't run. Those are CI's to run, not yours, and you will not see the result." },
-  { part: "Each Verify item answered", says: "in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. For an item only CI or a live run can show, say so: that is no reason to stop. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered." },
-];
-
-/** The brief's section on the bar (BAR). It takes the place of "Before you stop": its first part is that section's one line. */
 function barSection(): string[] {
   return [
     "# The bar your work must pass",
     "Your work goes to a maintainer as a draft PR, and this is what it is held to. After you stop, only the review can bring you back, once, so meet it now.",
-    ...BAR.map((b) => `- ${b.part}: ${b.says}`),
+    "- Your own checks: run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
+    "- One review: a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer.",
+    "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides a key or a token it flags a fixture's default password, and a line that only names a password and gives it a value or a type (`password: string`). If the work can't be done without such a line, stop and say so (the way out).",
+    "- CI on the draft PR: it runs your code under every check the paths you touched call for, and the suites your sandbox can't run. Past your own checks (the first part), its checks are CI's to run, not yours, the consistency checker and the landing check among them, and you will not see the result.",
+    "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. An item only CI or a live run can show is one to say so of in your report: the way out is for work you can't do, not for an item you can't check.",
   ];
 }
 

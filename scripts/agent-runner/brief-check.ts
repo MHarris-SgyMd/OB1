@@ -11,7 +11,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BAR, BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
+import { BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
 import { prepareClone } from "./clone.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { checkWork, type GateInput } from "./gate.ts";
@@ -47,6 +47,9 @@ export async function selfCheck(): Promise<number> {
   };
 
   const GIT = fixtureGit();
+  // The scanner the gate is wired to (live-run.ts imports the same module): the session hook's.
+  // @ts-expect-error — session-capture.mjs is plain JavaScript with no type declarations; its scanForSecrets shape is asserted here.
+  const { scanForSecrets } = (await import("../../recipes/session-capture-hook/session-capture.mjs")) as { scanForSecrets: (t: string) => { reason: string }[] };
   const fixture = mkdtempSync(join(tmpdir(), "obr-brief-"));
   try {
     section("ticketProblem refuses what can't be briefed", () => {
@@ -133,31 +136,38 @@ export async function selfCheck(): Promise<number> {
     });
 
     section("buildBrief states the bar the work is held to (SMD-4091 PR 3)", () => {
-      const briefOf = (over: { verify?: string[]; installed?: string[] } = {}): string => buildBrief({ ticket: cleanTicket(over.verify ? { verify: over.verify } : {}), clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: over.installed ?? ["scripts"] });
-      const brief = briefOf();
       // The section as reviewed, whole. A row that looked for a phrase passed the same sentence turned round ("fails" as
       // "passes", "takes" as "never takes": review pass 1), so the text is held word for word, and a change to the bar
       // is a change here too. That the text is true of the gate, the review and CI is held by review, but for the rows
-      // on the gate's reader below; and nothing here holds the rest of the brief not to contradict it.
+      // on the gate's reader and its scanner below; and nothing here holds the rest of a brief not to contradict it.
       const BAR_TEXT = [
         "# The bar your work must pass",
         "Your work goes to a maintainer as a draft PR, and this is what it is held to. After you stop, only the review can bring you back, once, so meet it now.",
         "- Your own checks: run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
         "- One review: a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer.",
-        "- The runner's gate: it reads your branch and your report as data, and runs none of your code. Among what it fails: a commit whose subject doesn't name the ticket; anything shaped like a secret, in a commit or in your report (a key or token, a password or credential assignment, a URL with a password, a long hex or random string), a fixture's or an example's default too; an empty report; and a Verify item your report leaves unanswered (below). A branch that fails the gate is not published, and the ticket goes back to a person.",
-        "- CI on the draft PR: it runs your code under every check the paths you touched call for, the consistency checker, the landing check and commitlint among them, and the suites your sandbox can't run. Those are CI's to run, not yours, and you will not see the result.",
-        "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. For an item only CI or a live run can show, say so: that is no reason to stop. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered.",
+        "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides a key or a token it flags a fixture's default password, and a line that only names a password and gives it a value or a type (`password: string`). If the work can't be done without such a line, stop and say so (the way out).",
+        "- CI on the draft PR: it runs your code under every check the paths you touched call for, and the suites your sandbox can't run. Past your own checks (the first part), its checks are CI's to run, not yours, the consistency checker and the landing check among them, and you will not see the result.",
+        "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. An item only CI or a live run can show is one to say so of in your report: the way out is for work you can't do, not for an item you can't check.",
       ].join("\n");
-      const barOf = (text: string): string => text.slice(text.indexOf("# The bar your work must pass"), text.indexOf("\n\n# Done condition"));
-      ok(barOf(brief) === BAR_TEXT, "the bar reads as reviewed, word for word: five parts, what each holds the work to, and how the gate reads a report");
-      ok(barOf(briefOf({ verify: [] })) === BAR_TEXT && barOf(briefOf({ installed: [] })) === BAR_TEXT, "and the same for a ticket with no Verify items, and for a run that installed nothing");
-      ok(BAR.length === 5 && BAR_TEXT.split("\n").slice(2).join("\n") === BAR.map((b) => `- ${b.part}: ${b.says}`).join("\n"), "its parts are BAR's, in BAR's order");
-      const from = brief.indexOf("# The bar your work must pass");
-      ok(brief.indexOf("# House rules") > 0 && from > brief.indexOf("# House rules") && from > brief.indexOf("# What runs in your sandbox") && brief.split("# The bar your work must pass").length === 2 && !brief.includes("# Before you stop"), "it stands once, after the house rules and the sandbox section its first part points back to, in the place of Before you stop");
-      const block = (text: string, heading: string, next: string): string => text.slice(text.indexOf(`${heading}\n`), text.indexOf(`\n\n${next}`));
-      ok(block(brief, "# Done condition", "# The way out") === ["# Done condition", "- Commits on agent/smd-9-x and a clean working tree.", "- A git bundle of the branch written to /t/b.bundle (`git bundle create /t/b.bundle agent/smd-9-x`).", "- A short final message as your report: what changed, each Verify item quoted with how you checked it (the bar's last part), and anything left undone."].join("\n"), "the done condition is three lines, the last asking for each Verify item quoted and pointing at the bar's last part");
+      // A section by its heading, which must be one whole line and stand once: its lines to the next blank one.
+      const part = (text: string, heading: string): string => {
+        const lines = text.split("\n");
+        const at = lines.indexOf(heading);
+        if (at < 0 || lines.filter((l) => l === heading).length !== 1) return "";
+        const end = lines.indexOf("", at);
+        return lines.slice(at, end < 0 ? lines.length : end).join("\n");
+      };
+      const DONE_BLOCK = ["# Done condition", "- Commits on agent/smd-9-x and a clean working tree.", "- A git bundle of the branch written to /t/b.bundle (`git bundle create /t/b.bundle agent/smd-9-x`).", "- A short final message as your report: what changed, each Verify item quoted with how you checked it (the bar's last part), and anything left undone."].join("\n");
+      const tickets: [string, Partial<BriefTicket>, string[]][] = [["two Verify items", {}, ["scripts"]], ["no Verify item", { verify: [] }, ["scripts"]], ["one Verify item", { verify: ["the thing changed"] }, ["scripts"]], ["a ticket that names another", { named: ["SMD-10"] }, ["scripts"]], ["nothing installed", {}, []]];
+      const briefs = tickets.map(([, over, installed]) => buildBrief({ ticket: cleanTicket(over), clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed }));
+      const brief = briefs[0];
+      ok(part(brief, "# The bar your work must pass") === BAR_TEXT, "the bar reads as reviewed, word for word, under a heading that is one line and stands once: five parts, what each holds the work to, and how the gate reads a report");
+      ok(briefs.every((t) => part(t, "# The bar your work must pass") === BAR_TEXT), `and the same in each of ${tickets.length} briefs: ${tickets.map(([name]) => name).join(", ")}`);
+      const line = (heading: string): number => brief.split("\n").indexOf(heading);
+      ok(line("# House rules") > 0 && line("# What runs in your sandbox") > 0 && line("# The bar your work must pass") > line("# House rules") && line("# The bar your work must pass") > line("# What runs in your sandbox") && line("# Done condition") > line("# The bar your work must pass") && line("# Before you stop") < 0, "it stands after the house rules and the sandbox section its first part points back to, before the done condition, in the place of Before you stop");
+      ok(briefs.every((t) => part(t, "# Done condition") === DONE_BLOCK), "each brief's done condition stands once and is three lines, the last asking for each Verify item quoted and pointing at the bar's last part");
       const RESUME_DONE = ["# Done condition", "- Commits on agent/smd-9-x and a clean working tree.", "- A fresh git bundle of the branch written to /t/b.bundle (`git bundle create /t/b.bundle agent/smd-9-x`), replacing the earlier one.", "- An updated short report, whole in itself: when your changes are taken it takes your first one's place, at the gate and on the PR. Say what the branch changes, what you changed for the findings, each of the ticket's Verify items again (quote it, then say how you checked it or why you couldn't), and anything left undone."].join("\n");
-      ok([["a finding"], ["one", "two", "three"]].every((findings) => block(buildResumeBrief({ findings, branch: "agent/smd-9-x", bundlePath: "/t/b.bundle" }), "# Done condition", "# The way out") === RESUME_DONE), "the resume's done condition is three lines too, for one finding or three: its report whole in itself, each Verify item quoted again, and when it takes the first one's place");
+      ok([["a finding"], ["one", "two"], ["one", "two", "three"]].every((findings) => part(buildResumeBrief({ findings, branch: "agent/smd-9-x", bundlePath: "/t/b.bundle" }), "# Done condition") === RESUME_DONE), "the resume's done condition stands once and is three lines too, for one, two or three findings: its report whole in itself, each Verify item quoted again, and when it takes the first one's place");
       // What the bar's last part says of the gate, run through the gate's own work check. These rows read no word of
       // the brief: they hold four examples of how the gate reads a report, not the reader's whole rule (gate-check.ts).
       const answered = (workerReport: string, verify: string[]): boolean => checkWork({ workerReport, ticket: { identifier: "SMD-9", verify }, reviewFindings: [] } as unknown as GateInput).some((c) => c.name === "the report addresses each Verify item" && c.pass);
@@ -166,6 +176,13 @@ export async function selfCheck(): Promise<number> {
       ok(items.every((v) => !answered(items.map((_, i) => `Item ${i + 1}: done.`).join("\n"), [v])), "and one that answers those three by number alone as answering none of them");
       ok(!answered("Verify 2 (post-run lookup): cannot be checked offline, since it needs the deployed brain.", [items[1]]), "an honest paraphrase of an item, none of its words kept, is read as unanswered");
       ok(answered(`Verify, "${items[1]}": not checked here, only a live run can show it.`, [items[1]]), "and an item quoted with the reason it couldn't be checked is read as answered");
+      // What the gate part says of the secret scan, run through the scanner the gate is wired to (live-run.ts). Were the
+      // scanner to stop flagging these, the bar's sentence would be out of date, and these rows say so.
+      const flagged = (text: string): boolean => scanForSecrets(text).length > 0;
+      const word = "password";
+      const pg = "postgres";
+      ok(flagged(`const url = "${pg}://${pg}:${pg}@localhost:5432/${pg}";`) && flagged(`PGPASSWORD=${pg} psql -h localhost`) && flagged(`  ${word}: string;`) && flagged(`    ${word}: input.${word},`), "the gate's scanner flags what the bar says it does: a fixture's default password, in a URL and in an assignment, and a line that only gives a password a type or passes it on");
+      ok(flagged("Password: verified by the suite.") && !flagged("The password is masked in the connect line.") && !flagged("Ran the typecheck and the self-check: both passed."), "in a report it flags the word with a colon and words after it, and not a sentence about a password, so a report can say what it did");
     });
 
     section("buildBrief fences a ticket that tries to break out", () => {
