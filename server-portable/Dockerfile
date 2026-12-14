@@ -106,8 +106,8 @@ COPY plugins /app/plugins
 # releases.json at their parent's parent, where version.mjs resolves it, so
 # preflight's "migrations applied beyond the version the brain names" warning
 # reads the release ranges as they stood at this build's commit (SMD-1860 —
-# before, the image carried none, and in a container that warning could never
-# fire).
+# before, the image carried none, and in a container that warning could
+# never fire).
 # db/: the embedding contract the server reads, and since SMD-3476 the
 # coordinator and the core passes it runs, from this image as root
 # (deploy/compose.yaml) — by name, the passes' and the servers' import graph

@@ -232,14 +232,15 @@ export async function run(opts: MigrateOptions): Promise<number> {
 }
 
 /**
- * Put public first on `conn`'s path for this run (pinPublicFirst, plan-config.mjs),
- * or write the refusal and return false — the caller returns 2, and the
- * connection is closed by whoever opened it. --grant's statements are
- * unqualified too, so it runs this before them, as the run does before its
- * ledger; `grant` words the refusal for it. A brain in another schema is
- * refused in words, not with statements to run: moving one into public is
- * the operator's, who knows what else public holds (SMD-2247, second review
- * pass: a printed schema rename moved another app out of public).
+ * Put public first on `conn`'s path for this run (pinPublicFirst,
+ * plan-config.mjs), or write the refusal and return false — the caller
+ * returns 2, and the connection is closed by whoever opened it. --grant's
+ * statements are unqualified too, so it runs this before them, as the run
+ * does before its ledger; `grant` words the refusal for it. A brain in
+ * another schema is refused in words, not with statements to run: moving
+ * one into public is the operator's, who knows what else public holds
+ * (SMD-2247, second review pass: a printed schema rename moved another app
+ * out of public).
  */
 async function publicFirst(conn: SQL, out: Writer["out"], err: Writer["err"], grant = false): Promise<boolean> {
   const pinned = await pinPublicFirst(conn);

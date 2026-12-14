@@ -701,11 +701,11 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   }
   // The body, read once: the ceiling and the sentinel are both in it.
   const prosrc = String((await db.query<{ s: string | null }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = '${MATCH_THOUGHTS_SIGNATURE}'::regprocedure`)).rows[0]?.s ?? "");
-  // The ceiling is the one plan-config.mjs defines, templated into the body — so the
-  // assertion is built from the constant, not from a literal that would have to
-  // be hand-edited when the constant moves (an earlier draft pinned 500 twice).
-  // Its value is exercised on a real server in db/test-live.ts [5b]; 62 rows
-  // cannot show it here.
+  // The ceiling is the one plan-config.mjs defines, templated into the body —
+  // so the assertion is built from the constant, not from a literal that would
+  // have to be hand-edited when the constant moves (an earlier draft pinned 500
+  // twice). Its value is exercised on a real server in db/test-live.ts [5b];
+  // 62 rows cannot show it here.
   assert(new RegExp(`LEAST\\(GREATEST\\(COALESCE\\(match_count, 10\\), 1\\), ${MATCH_COUNT_CEILING}\\)`).test(prosrc),
     `match_count is clamped to MATCH_COUNT_CEILING (${MATCH_COUNT_CEILING}) inside the function`);
 

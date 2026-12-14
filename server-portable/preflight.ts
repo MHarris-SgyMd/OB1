@@ -201,6 +201,8 @@ const {
   LOCAL_PROVIDER_SERVICES,
   PUBLIC_THOUGHTS_EXISTS,
 } = await import("../db/config.mjs");
+// From db/plan-config.mjs (SMD-4745): the migrator's re-run, as the remedies
+// print it, and 039's remedies, plan039's steps and the walk index row's.
 const { REAPPLY_COMMAND, plan039, walkRemedy } = await import("../db/plan-config.mjs");
 
 // The embedding model read as embed.ts's resolveEmbedConfig reads it, trimmed
@@ -2157,8 +2159,8 @@ if (configFailed) {
         // no capture can close a supersession loop and none takes the
         // supersession lock. 025 kept 022's sentinel and added the provenance
         // envelope, so 025's body is told from 022's by the clause 022's
-        // lacks; and 005's 2-argument body, from before the convention, by
-        // the guard 005 added. db/plan-config.mjs holds those two recognisers and
+        // lacks; and 005's 2-argument body, from before the convention, by the
+        // guard 005 added. db/plan-config.mjs holds those two recognisers and
         // test-schema [31] pins them to the bodies they name. Any CREATE OR
         // REPLACE from outside the migrations — an earlier migration by hand,
         // the getting-started guide pasted again, a vendored schema or recipe
@@ -4582,10 +4584,10 @@ if (configFailed) {
          * 039's halfvec swap and any later rename read alike; an INVALID
          * index the planner ignores is not counted. Nor is a staging index
          * built by hand that 039 is about to adopt, in the state it adopts
-         * from — db/plan-config.mjs's residentIndexes has the rule — and the row
-         * says what it left out (SMD-2871). `filter bitmap memory` is
-         * information only, until SMD-1464 settles the plan mode the
-         * expensive bitmap depends on. db/plan-config.mjs's memorySizing holds the
+         * from — db/plan-config.mjs's residentIndexes has the rule — and the
+         * row says what it left out (SMD-2871). `filter bitmap memory` is
+         * information only, until SMD-1464 settles the plan mode the expensive
+         * bitmap depends on. db/plan-config.mjs's memorySizing holds the
          * arithmetic and memoryRows the wording.
          */
         try {

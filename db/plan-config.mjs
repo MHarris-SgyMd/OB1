@@ -9,7 +9,7 @@
  * (REAPPLY_COMMAND); match_thoughts' ceiling and 037's routing gate; the core
  * functions' signatures, the SQL readers that find which migration last
  * defines a function or a column comment, and the recognisers of a shipped
- * body; and the settings that reach every role.
+ * body; and the settings that reach every role and the database's row of them.
  *
  * Moved out of config.mjs (SMD-4745), which imports seven of these names back
  * for migrationValues and grantStatements. It imports nothing. Every image that
