@@ -5143,7 +5143,7 @@ else {
       const noBroker = await at(KEY);
       await put(coord({ broker: "up", for_s: 60 }));
       const passesOnly = await at(KEY);
-      // Preflight reads the row's age on the database's clock, so the age it adds is the stamp's plus however long it
+      // Preflight reads the row's age on the database's clock, so that age is the stamp's plus however long it
       // took to start and reach the read, rounded: a row stamped 10 s old with 50 s down read 61 s, not 60 s, at half a
       // second's start (SMD-4775). So each time below lands a second past a half minute, and reads the minute above
       // until preflight takes 58.5 s to reach its read. Down and answering: `for_s` 1171 s plus the row's 30 min (1800 s)
