@@ -358,10 +358,10 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
         // there (fifth review pass: "Refused:" made the hook drop it, and
         // the hook told the two apart by the sentence's wording).
         const why = String((e as Error).message ?? e).slice(0, 120);
-        // The grant remedy only for a privilege error (42501, on `errno` where
-        // Bun's SQL puts the SQLSTATE, as agents.ts reads it; `code` where an
-        // error carries it there); a dropped connection or a timeout gets the store's
-        // own words, since `--grant` would change nothing there (sixth review pass).
+        // The grant remedy only for a privilege error (42501, read by faultCode:
+        // `errno`, where Bun's SQL puts the SQLSTATE, else `code`); a dropped
+        // connection or a timeout gets the store's own words, since `--grant`
+        // would change nothing there (sixth review pass).
         const noPrivilege = faultCode(e) === "42501" || /permission denied/i.test(why);
         return refuse({ code: "SUPERSEDES_UNJUDGED", retryable: true, cause: "check_failed", detail: why, noPrivilege });
       }

@@ -1,12 +1,12 @@
-// What a database error says, read in one place (SMD-4733: about 28 sites read it by hand, and two private helpers
-// read it two ways). A leaf that imports nothing, as is-record.ts is, so any module may take it: brain-info.ts
-// included, which the dashboard's image stage builds (server-portable/Dockerfile, held by test-server [36h]).
+// What a database error says, read in one place (SMD-4733). A leaf that imports nothing, as is-record.ts is, so any
+// module may take it, brain-info.ts included, which the dashboard's image stage builds (server-portable/Dockerfile,
+// held by test-server [36h]).
 //
 // Bun's SQL keeps a Postgres error's SQLSTATE in `errno`, a string of five digits and capitals. Its `code` is the
 // driver's own: ERR_POSTGRES_SERVER_ERROR for every server error, ERR_POSTGRES_CONNECTION_CLOSED for a closed
 // connection. A socket's `errno` is a number and no state (SMD-4446 PR 3a-3, review pass 6: 10061 or 12345 read as
-// one). Every read here is total: what was thrown can be null, a Proxy, or carry a getter that throws, and these run
-// inside a catch (core/settled.ts's review passes 4 to 6: each made a label reject from inside its catch).
+// one). No read here throws: what was thrown can be null, a revoked Proxy, or carry a getter that throws, and these
+// run inside a catch (core/settled.ts's review passes 4 to 6: each made a label reject from inside its catch).
 
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 
@@ -31,9 +31,9 @@ export function sqlState(e: unknown): string {
 
 /**
  * The error's code as a log line or a label says it: `errno`, else `code`, else "no code". That is the SQLSTATE for a
- * server error, and the driver's or the socket's code for a failure on the client's side. For text: to ask whether an
- * error is a given state, use sqlState. The few sites that compare this one always read `code` too (a fake error can
- * carry a state there), and keep that.
+ * server error, and the driver's or the socket's code for a failure on the client's side. It is for text: to ask
+ * whether an error is a given state, use sqlState. The few sites that compare it to a state mean to read `code` too
+ * (a fake error can carry a state there).
  */
 export const faultCode = (e: unknown): string => said(() => fields(e).errno ?? fields(e).code ?? "no code");
 

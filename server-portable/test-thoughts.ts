@@ -4613,7 +4613,8 @@ console.log("\n[19] What a database error says (SMD-4733): its SQLSTATE from `er
     `sqlState takes an errno only in a state's shape, anchored at both ends and in capitals (${JSON.stringify(shapes)})`);
 
   const unprintable = Object.create(null);
-  // An errno of "" beside a code is said as "" (`??`, as core/settled.ts and four of the log lines read it): review pass 1.
+  // An errno of "" beside a code is said as "", since `??` keeps "" (as core/settled.ts and four of the log lines
+  // read it; review pass 1).
   const codes = [pg("23505", "x"), pg(undefined, "x", "ERR_POSTGRES_CONNECTION_CLOSED"), pg(-61, "x", "ECONNREFUSED"), new Error("x"), null, undefined, getterThrows, { errno: unprintable }, pg("", "x", "ECONNREFUSED")].map(faultCode);
   assert(JSON.stringify(codes) === JSON.stringify(["23505", "ERR_POSTGRES_CONNECTION_CLOSED", "-61", "no code", "no code", "no code", "a value that cannot be made text", "a value that cannot be made text", ""]),
     `faultCode says errno, else code, else "no code", as the log lines said them, and words for one it cannot make text (${JSON.stringify(codes)})`);

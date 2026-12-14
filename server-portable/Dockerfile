@@ -45,7 +45,9 @@ COPY dashboard/package.json dashboard/bun.lock ./
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY rest-client/*.ts /app/rest-client/
 COPY server-portable/oauth-edge.ts server-portable/auth.ts server-portable/brain-info.ts /app/server-portable/
-# brain-info.ts imports priority-kinds.ts and is-record.ts (SMD-3671 PR 2) and sqlstate.ts (SMD-4733); test-server [36h] holds this list to every module the dashboard reaches.
+# brain-info.ts imports priority-kinds.ts, is-record.ts (SMD-3671 PR 2) and
+# sqlstate.ts (SMD-4733); test-server [36h] holds this list to every module
+# the dashboard reaches.
 COPY server-portable/stated-status.ts server-portable/priority-kinds.ts server-portable/is-record.ts server-portable/sqlstate.ts /app/server-portable/
 COPY server-portable/core/filter.ts /app/server-portable/core/
 COPY dashboard/svelte.config.js dashboard/vite.config.ts ./

@@ -6075,8 +6075,9 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
   const fnHint = forgetHint("permission denied for function forget_thought");
   assert(/apply migration 144/.test(tableHint) && /--url <the owner's connection string> --grant <role> --groups server/.test(fnHint) && forgetHint("connection refused") === "",
     `a forget refused a store's privilege names 144; one refused the function names the owner's grant; another fault no hint (${tableHint.slice(0, 60)} | ${fnHint.slice(0, 60)})`);
-  // A fault with no SQLSTATE, the driver's code alone (a closed connection), is FAILED with no errno: the code is no
-  // state, and the reply's errno is one (SMD-4733 review pass 2: a call site reading `code` too passed every row).
+  // A fault with no SQLSTATE, only the driver's code (a closed connection), is FAILED with no errno: the reply's
+  // errno is always a SQLSTATE, and that code is none (SMD-4733 review pass 2: a call site reading `code` too passed
+  // every row).
   {
     const { createCore: coreOver } = await import("./core/index.ts");
     const N = "00000000-0000-4000-8000-0000000017e1", D = "00000000-0000-4000-8000-0000000017e2";
