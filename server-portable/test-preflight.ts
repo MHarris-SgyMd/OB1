@@ -5145,10 +5145,10 @@ else {
       const passesOnly = await at(KEY);
       // Preflight reads the row's age on the database's clock, so the age it adds is the stamp's plus however long it
       // took to start and reach the read, rounded: a row stamped 10 s old with 50 s down read 61 s, not 60 s, at half a
-      // second's start (SMD-4775). So the times land mid-minute, as `up`'s and `stale`'s do: 20 min down, stamped 30 min
-      // old, reads 50 min while preflight reaches its read within 30 s; the age dropped reads 20, the age alone 30, the
-      // age twice 80. The row stamps every hour, so 30 min is not stale.
-      await put({ ...coord({ broker: "down", for_s: 1200, sockets: 1 }), every_s: 3600 }, 1800);
+      // second's start (SMD-4775). So the sum lands mid-minute: 19.5 min down, stamped 30 min old, is 49.5 min, which
+      // reads 50 min until preflight takes 59.5 s to reach its read. The age dropped reads 20, the age alone 30, the
+      // age twice 80; none reads 50 short of a 19-minute start. The row stamps every hour, so 30 min is not stale.
+      await put({ ...coord({ broker: "down", for_s: 1170, sockets: 1 }), every_s: 3600 }, 1800);
       const down = await at(KEY);
       await put(coord({ broker: "up", for_s: 290, sockets: 0 }));
       const up = await at(KEY);
