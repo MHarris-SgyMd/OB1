@@ -131,8 +131,8 @@ export type RunRecord = {
    * mends it (`final`), whether someone acted (`acted`), whether its push landed, and whether it stopped before the push
    * ran (`unsent`, so nothing reached GitHub; absent in a record from before it was kept). An owed comment is rebuilt
    * from it in the runner's own words (live.ts `stopWords`); `lost` when the runner's token for its claim was gone, so
-   * it couldn't renew or release it (cut 3b-3c review pass 2); `workflow` when GitHub refused the push for a workflow file
-   * the App may not write, which `main` changed since the run's base (SMD-5306). A record without the field never
+   * it couldn't renew or release it (cut 3b-3c review pass 2); `workflow` when GitHub refused the push for a workflow
+   * file the App may not write, which `main` changed since the run's base (SMD-5306). A record without the field never
    * stopped a publish.
    */
   stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean; lost?: true; workflow?: true };

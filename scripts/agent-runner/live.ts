@@ -650,7 +650,8 @@ function settle(dir: string, f: Parameters<typeof updateRecord>[1]): boolean {
 
 /**
  * What stopped a publish, in the runner's own words: where it stopped (`step`), whether a retry could have mended it,
- * and, at a final stop at the check or the renewal, whether it was someone's act (`acted`).
+ * at a final stop at the check or the renewal, whether it was someone's act (`acted`), and, at a final stop at the
+ * push, whether GitHub refused a workflow change `main` made since the run's base (`workflow`, SMD-5306).
  */
 export function stopWords(res: PublishResult, triesRanOut = false): string {
   const final = res.handToPerson;
@@ -665,8 +666,8 @@ export function stopWords(res: PublishResult, triesRanOut = false): string {
     case "renew":
       return final ? (res.acted ? "another claim holds the work, or the claim was ended, before publishing" : "the claim's renewal before publishing didn't confirm it: the brain refused it, or couldn't say who claimed the work meanwhile") : `the claim's renewal before publishing didn't land: ${later}`;
     case "push":
-      // GitHub reads a new branch against `main` as it is now, so a workflow `main` changed since the run's base reads as
-      // the branch's change, which the App may not make (SMD-5306). Nothing reached GitHub.
+      // GitHub reads a new branch against `main` as it is now, so a workflow `main` changed since the run's base reads
+      // as the branch's change, which the App may not make (SMD-5306). Nothing reached GitHub.
       if (final && res.workflow) return "GitHub refused the push: `main` changed a workflow file since the run's base, which the runner's App may not write. A person can publish the branch with `main` merged in";
       if (final) return "the push was refused (by GitHub, or by the runner's own checks)";
       // Stopped before the push ran (no token, the bare repository's config unread): nothing can have reached GitHub.
