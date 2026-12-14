@@ -30,7 +30,7 @@ import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
 import { SUITES, installsFor, type Suite, type SuitesOutcome } from "./suites.ts";
 import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
-import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
+import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubPaths, scrubUser, type HostPath } from "./text.ts";
@@ -861,7 +861,10 @@ export async function run(input: RunInput): Promise<RunResult> {
     const record = updateRecord(dir, (r) => {
       r.step = step;
       r.outcome = outcome;
-      if (outcome !== null) r.endedAt = deps.now().toISOString();
+      const at = deps.now().toISOString();
+      if (outcome !== null) r.endedAt = at;
+      // The run's own work ends here whatever follows (a publish, and its PR's end days on): a report's time (SMD-4091).
+      r.workEndedAt = at;
       if (note) r.notes.push(note);
     });
     // A tree left behind (a directory the agent or the install locked) is said, not thrown: the run's outcome stands.
@@ -1077,6 +1080,18 @@ export async function run(input: RunInput): Promise<RunResult> {
     ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${theirs(unparsed)}`, fixed: false }] : []),
     ...unreadLines.map((line) => ({ summary: `A line of the review's report the runner couldn't read as a finding: ${theirs(line)}`, fixed: false })),
   ];
+  // The review and the worker's checks as counts, for a report of the run (SMD-4091): kept before the gate, so a run the
+  // gate fails has them too. No text of a finding or a command: both are model text.
+  const reviewCounts: ReviewCounts = {
+    read: !reviewed ? "unfinished" : reviewUnread ?? (reading?.kind === "findings" ? "findings" : "none"),
+    findings: findings.length,
+    addressed: addressed.filter(Boolean).length,
+    added: added.length,
+    open: reviewFindings.filter((f) => !f.fixed).length,
+    resume: resumeKind,
+  };
+  const checkCounts = { ran: checks.length, passed: checks.filter((c) => c.ok === true).length, failed: checks.filter((c) => c.ok === false).length, unended: checks.filter((c) => c.ok === null).length };
+  updateRecord(dir, (r) => { r.review = reviewCounts; r.checks = checkCounts; });
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
   const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);

@@ -188,9 +188,9 @@ jobs:
       # The scripts are type-checked where they run (SMD-1870): scripts/tsconfig.json
       # mirrors server-portable's and scripts/package.json pins the types at the
       # server's versions (check 18 holds the type-checked directories in step).
-      # They import ../db/config.mjs and ../db/version.mjs through their .d.mts
-      # files and ../server-portable/tools.ts; none of that needs a package
-      # installed, so this job installs only the types.
+      # They import ../db/config.mjs, ../db/sql-rules.mjs and ../db/version.mjs
+      # through their .d.mts files and ../server-portable/tools.ts; none of that
+      # needs a package installed, so this job installs only the types.
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -395,6 +395,13 @@ jobs:
       # no network, no signal, and no job loaded.
       - name: The agent runner's launchd job
         run: bun scripts/agent-runner/schedule-check.ts --self-check
+      # SMD-4091 PR 1: the report of the runner's runs (report.ts) — each
+      # run's report from its record, what is left beside it and what GitHub
+      # said of its PR (merged unchanged or after changes, CI on the runner's
+      # own commit), the summary over them, and the command end to end —
+      # over a temp state directory and a stand-in GitHub. No key, no network.
+      - name: The agent runner's report of its runs
+        run: bun scripts/agent-runner/report-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -2215,7 +2222,8 @@ jobs:
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
           # of the federated project's, self-contained, and with db/test-support.ts,
           # whose createAssert it counts by (SMD-4719); the files that one
-          # imports, config.mjs, version.mjs and connect.ts, the image has.
+          # imports, config.mjs (with pass-keys.mjs, which it imports), version.mjs
+          # and connect.ts, the image has.
           docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,

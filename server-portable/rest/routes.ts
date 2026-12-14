@@ -31,6 +31,9 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_SINCE: 400,
   REFUSED_CURSOR: 400,
   REFUSED_THREAD_INPUT: 400,
+  REFUSED_ENTITY_INPUT: 400,
+  ENTITY_AMBIGUOUS: 400,
+  ENTITY_NOT_FOUND: 404,
   EMBEDDING_PROVIDER_UNAVAILABLE: 503,
   EMBEDDING_PROVIDER_ERROR: 503,
   REFUSED_SUPERSEDES_SHAPE: 400,
@@ -144,6 +147,9 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   thread: { method: "GET", path: "/v1/thread", ok: 200, call: CALLS.thread },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b): the thought's id, a word and a cursor in the query.
   relations: { method: "GET", path: "/v1/relations", ok: 200, call: CALLS.relations },
+  // The entity graph, read (SMD-2993 PR 1): a thought's entities by its id in the path; an entity by id or name in the query.
+  thought_entities: { method: "GET", path: "/v1/thoughts/{id}/entities", ok: 200, call: CALLS.thought_entities },
+  entity: { method: "GET", path: "/v1/entity", ok: 200, call: CALLS.entity },
   list_thought_ids: { method: "GET", path: "/v1/thought-ids", ok: 200, call: CALLS.list_thought_ids },
   list_logged_searches: { method: "GET", path: "/v1/logged-searches", ok: 200, call: CALLS.list_logged_searches },
   list_supersession_proposals: { method: "GET", path: "/v1/proposals", ok: 200, call: CALLS.list_supersession_proposals },
