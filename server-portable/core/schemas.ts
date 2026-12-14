@@ -144,6 +144,14 @@ const PRIORITY_WEIGHT_SHAPE = {
 export const PRIORITY_WEIGHT_NAMES = Object.keys(PRIORITY_WEIGHT_SHAPE) as (keyof PriorityWeights)[];
 const PRIORITY_WEIGHTS = z.object(PRIORITY_WEIGHT_SHAPE).strict();
 
+/**
+ * A decision's note, a proposal's or a settled part's: up to 2000 characters, and no NUL, which Postgres cannot
+ * store in a text (SMD-4446 PR 3b-2, review pass 1: a note holding one was a 500 through both doors, of both tools).
+ */
+const REVIEW_NOTE = z.string().trim().min(1).max(2000)
+  .refine((s) => !s.includes(String.fromCharCode(0)), "must hold no NUL character (U+0000), which the database cannot store")
+  .optional().describe("Recorded with the decision, up to 2000 characters");
+
 export const SPECS = {
   search: {
     title: "Search Daemonic Brain",
@@ -701,7 +709,7 @@ export const SPECS = {
   review_settled_part: {
     title: "Review Settled Part",
     description:
-      "Accept or reject a settled part list_settled_parts listed, by its id. A part is a statement in one thought of a pair that the other thought shows is no longer true or no longer open, while both thoughts stand. Accepting it writes no thought, sets no `supersedes` and demotes nothing: fetch then shows the part on the thought that holds the statement (`settled`), and the search and list pages mark that thought. Rejecting it records that the statement stands; a reject of an accepted part takes that mark away. Say what you read: `was`, the part's status in the listing, and for an accepted or rejected part `was_at`, its `reviewedAt` there. The decision is refused when the part is no longer as you read it — another reviewer decided it since, even to the same status, or a rebuild set it stale — and the refusal gives the part's status and the time of its decision now. An accept is refused when either thought's text was edited since the part was judged (a stale part's was): read both and pass `force: true` if the part still holds; the part then records that its accept was forced, and each text's fingerprint as accepted. A decision that repeats the part's status is refused. The part records your key as who decided. Requires a write key.",
+      "Accept or reject a settled part list_settled_parts listed, by its id: the uuid on its block's `part <id>` line, not a thought's `ID:`. A part is a statement in one thought of a pair that the other thought shows is no longer true or no longer open, while both thoughts stand. Accepting it writes no thought, sets no `supersedes` and demotes nothing: fetch then shows the part on the thought that holds the statement (`settled`), and the search and list pages mark that thought. Rejecting it records that the statement stands, and the pass does not propose that statement for the pair again; a reject of an accepted part takes that mark away. Either decision can be reversed by the other. None returns a part to pending, and the part keeps its last decision alone, with that decision's note and reviewer. Say what you read: `was`, the part's status in the listing, and for an accepted or rejected part `was_at`, the time on its `decided at:` line (`reviewedAt` in the value), as given: it is compared to the millisecond. The decision is refused when the part is no longer as you read it — another reviewer decided it since, even to the same status, or a rebuild set it stale — and the refusal gives its status now: read the part again before deciding over another reviewer. An accept is refused when either thought's text was edited since the part was judged: read both, then pass `force: true` if the part still holds, reject it, or leave an undecided part to the pass, which judges its pair again (the listing marks it WAITS). A forced accept is recorded as forced, with each text's fingerprint as accepted. A decided part stands whatever its texts do afterwards. A decision that repeats the part's status is refused. The part records your key as who decided. Requires a write key.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -714,9 +722,9 @@ export const SPECS = {
       decision: z.enum(["accept", "reject"]).describe("accept: the other thought settles the statement; reject: it does not (and an accepted part is no longer shown on its thought)"),
       was: z.enum(PART_STATUSES).describe("The part's status as you read it in list_settled_parts. The decision is refused if the part's is another now"),
       // A time by since.ts's rule, a clock and its zone required, as update_thought's if_unchanged_since is.
-      was_at: z.string().refine((s) => isoTime(s, false) !== null, "must be an ISO-8601 time with its zone, as reviewedAt is given (2026-01-01T12:00:00.000Z)").optional()
-        .describe("With a `was` of accepted or rejected, required: the part's `reviewedAt` as you read it, an ISO-8601 time with its zone. The decision is refused if the part was decided again since. With pending or stale, leave it out: such a part has no decision"),
-      note: z.string().trim().min(1).max(2000).optional().describe("Recorded with the decision, up to 2000 characters"),
+      was_at: z.string().refine((s) => isoTime(s, false) !== null, "must be an ISO-8601 time with its zone, as the part's `decided at:` line gives it (2026-01-01T12:00:00.000Z)").optional()
+        .describe("With a `was` of accepted or rejected, required: the time on the part's `decided at:` line (`reviewedAt` in the value), an ISO-8601 time with its zone, as given: it is compared to the millisecond. The decision is refused if the part was decided again since. With pending or stale, leave it out: such a part has no decision"),
+      note: REVIEW_NOTE,
       force: z.boolean().optional().describe("Accept only: accept although a thought's text was edited since the part was judged — after reading both. Waives nothing else"),
     },
   },
@@ -737,7 +745,7 @@ export const SPECS = {
       id: z.string().describe("The proposal's id — the `proposal` id list_supersession_proposals gives, not a thought's"),
       decision: z.enum(["accept", "reject"]).describe("accept: write the pointer the verdict proposes; reject: decline it (and clear the pointer an earlier accept of it wrote)"),
       direction: z.enum(["newer", "older"]).optional().describe("Accept only: which side stands as current — required when the verdict did not say (an undirected one), else it overrides the verdict's"),
-      note: z.string().trim().min(1).max(2000).optional().describe("Recorded with the decision, up to 2000 characters"),
+      note: REVIEW_NOTE,
       force: z.boolean().optional().describe("Accept only: accept although a text was edited since judged, the pair is a lineage pair, or the proposal is flagged WRITER — after reading both sides. Waives nothing else"),
     },
   },

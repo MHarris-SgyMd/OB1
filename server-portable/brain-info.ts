@@ -1671,7 +1671,7 @@ export function settledPartsCheck(c: {
    * that name stand there; whether the ledger records that file; and the remedy, which names it. Absent where the
    * question was not asked or failed: the row is then the queue's alone, as it was.
    */
-  decision?: { current: boolean; forms: number; recorded: boolean; remedy: string };
+  decision?: { current: boolean; forms: number; recorded: boolean | { unread: string }; remedy: string };
 }): { status: "ok" | "warn" | "skip" | "fail"; detail: string; fix?: string } {
   if (typeof c.stands !== "boolean") return { status: "warn", detail: `could not verify: ${c.stands.error}`, fix: "The check asks the catalog whether settled_parts stands in public; the message says why it failed." };
   if (!c.stands) {
@@ -1692,7 +1692,10 @@ export function settledPartsCheck(c: {
   // The form this server calls is away. On a brain from before its file nothing is wrong that this row can say:
   // the migrator applies it, and until then review_settled_part's own fault names the file.
   if (!d.current) {
-    return d.recorded ? { status: "fail", detail: `${row.detail}; ${PART_DECISION_MISSING}`, fix: d.remedy } : row;
+    if (d.recorded === true) return { status: "fail", detail: `${row.detail}; ${PART_DECISION_MISSING}`, fix: d.remedy };
+    // The ledger stands and could not be read: whether it records the file is unknown, as for 151's table above
+    // (review pass 1: this read as "not recorded", and the row said ok).
+    return d.recorded === false ? row : { status: "warn", detail: `${row.detail}; the seven-argument review_settled_part is missing, and ${d.recorded.unread}, so whether its migration is recorded is unknown; if it is, every review_settled_part faults`, fix: d.remedy };
   }
   // 151 applied again by hand over the part decisions' file (preflight's own remedy for 067 asks for it, and names
   // the file to apply after): its six-argument form stands beside the seven-argument one. Measured for that file: a

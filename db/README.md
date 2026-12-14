@@ -5720,8 +5720,11 @@ REST and MCP (`server-portable/README.md`, Deciding a settled part), and
     replaced is `NOT_FOUND`.
   - **It asks an actor (167),** where a proposal's decision asks none.
     `p_actor` must be an object that names its reviewer: a `name` that is
-    not blank, or a well-formed `agent_id`. Without one the decision is
-    refused, `ACTOR_REQUIRED`, before anything is read. The session's
+    a JSON string and shows something, or a well-formed `agent_id`. A name
+    of white space, control or zero-width characters alone names nobody, as
+    the listing reads one, and a `name` that is no string is none. Without
+    one the decision is refused, `ACTOR_REQUIRED`, before anything is read
+    or locked. The session's
     envelope does not stand in, nor an earlier decision's in the same
     transaction. Under 151 a decision made with no envelope was made, and
     named no reviewer.
@@ -5738,13 +5741,18 @@ REST and MCP (`server-portable/README.md`, Deciding a settled part), and
     the row as it stands: the proof is a surface's to require.
   - **Each decision of a row has its own time (167):** `reviewed_at` is
     `now()` cut to the millisecond, or one millisecond after the row's last
-    where that is not later, in one transaction or two. A row decided under
-    151 keeps its microseconds, and is matched by its milliseconds.
+    where that is not later, in one transaction or two. This holds for
+    decisions made through the function: a time written by hand is the
+    hand's to keep apart, and one that is not finite is stepped over. A row
+    decided under 151 keeps its microseconds, and is matched by its
+    milliseconds.
   - **An accept records what it read (167):** `accepted_forced`, true only
     where `p_force` waived a moved text, and each text's fingerprint as the
     accept read it (`accepted_older_fingerprint`,
-    `accepted_newer_fingerprint`). A reject clears the three. A part
-    accepted under 151 holds none: that accept recorded nothing.
+    `accepted_newer_fingerprint`). A reject clears the three, and so does
+    any move of the status off `accepted` by hand, which 151 allows a role
+    holding `UPDATE` (`settled_parts_clear_accept_record`). A part accepted
+    under 151 holds none: that accept recorded nothing.
   - **What it answers.** Each refusal is a value, `{ok: false, error, id}`,
     `STALE_READ` with the row's `status` and `reviewed_at` and
     `EDITED_SINCE` with `older_edited` and `newer_edited`. A decision made
@@ -6421,14 +6429,17 @@ an accept records whether it was forced and each text's fingerprint.
 six-argument form is dropped and its grants carried by 166's helpers. Three
 nullable columns join `settled_parts` (`accepted_forced`,
 `accepted_older_fingerprint`, `accepted_newer_fingerprint`), which
-`settled_parts_accept_record` holds together and to an accepted row. The
+`settled_parts_accept_record` holds together and to an accepted row; a
+trigger on the status (`settled_parts_clear_accept_record`) clears them when
+a part is no longer accepted, so a status moved by hand stays inside it. The
 rules are under `review_settled_part`, above.
 
 - **No row is rewritten.** A part accepted before the file holds none of
   the three columns.
 - **A caller of the old form by position still resolves:** the new argument
-  is last and has a default. One that gave no actor is refused where it was
-  let through.
+  is last and has a default. Two of its calls are answered otherwise: one
+  that gave no actor is refused where it was let through, and one that gave
+  a `p_was` of `accepted` or `rejected` raises for want of `p_was_at`.
 - **REST and MCP call the decision since PR 3b-2** (`review_settled_part`,
   through `server-portable/part-review.ts`, always with seven arguments), and
   the CLI since PR 3b-3 (`--accept-part`, `--reject-part`, through the same
