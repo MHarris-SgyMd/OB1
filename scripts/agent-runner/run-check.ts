@@ -33,6 +33,7 @@ import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, install
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { HOST_PATH_CHECK } from "./gate.ts";
 
 /** A Bash call a stub session made: its command, and its result (an error, or none when `noResult`). */
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
@@ -166,6 +167,10 @@ export async function selfCheck(): Promise<number> {
       limits?: Partial<RunLimits>;
       commitlint?: RunDeps["commitlint"];
       scanSecrets?: RunDeps["scanSecrets"];
+      /** This host's paths, for the gate (SMD-5199); none by default. */
+      hostPaths?: RunDeps["hostPaths"];
+      /** Reach the state directory through a symlink, so the run's directory has a real path apart from its given one. */
+      stateLink?: boolean;
       /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
       wrapGit?: (git: RunDeps["git"]) => RunDeps["git"];
       /** Called as each stub session starts, before it acts, with the run's state directory. */
@@ -192,7 +197,10 @@ export async function selfCheck(): Promise<number> {
     const runScenario = async (opts: ScenarioOpts) => {
       const { bare, base: realBase } = opts.repo ?? freshRepo();
       const base = opts.base ?? realBase;
-      const state = mkdtempSync(join(fixture, "state-"));
+      const made = mkdtempSync(join(fixture, "state-"));
+      // Reached through a link, the run's directory has two spellings, the link's and its real path.
+      const state = opts.stateLink ? `${made}-link` : made;
+      if (opts.stateLink) symlinkSync(made, state);
       const workerTmp = mkdtempSync(join(fixture, "wtmp-"));
       const ticket = opts.ticket ?? CLEAN_TICKET;
       const branch = branchFor(ticket.identifier, ticket.title);
@@ -254,6 +262,7 @@ export async function selfCheck(): Promise<number> {
         workerTmp,
         commitlint: opts.commitlint ?? (() => ({ ok: true, problems: [] })),
         scanSecrets: opts.scanSecrets ?? (() => []),
+        hostPaths: opts.hostPaths ?? [],
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
@@ -832,6 +841,25 @@ export async function selfCheck(): Promise<number> {
       ok(typeof record.head === "string" && result.publishable === null, "the record names the commit it gated, and nothing is handed on to publish");
       ok((record.gate?.failed ?? []).includes("no refused file type"), "the refused-type check is the one that failed (the gate ran on the imported branch)");
       ok(!existsSync(clonePath(dir)) && !existsSync(reviewCheckout(dir)), "the clone and review checkout are cleaned up after a gate failure");
+    });
+
+    await section("a host path in the branch fails the gate, and the record says where, never the path (SMD-5199)", async () => {
+      const home = "/Users/host-run-5199";
+      const { result, record } = await runScenario({ worker: { first: { act: commitFileAndBundle("leak.md", `tried in ${home}/scratch\n`), report: WORKED, cost: 2 } }, review: { report: "No issues." }, hostPaths: [[home, "~"]] });
+      ok(result.outcome === "work-failure" && result.gatePassed === false && result.publishable === null, "the run is a work failure with nothing to publish, as a secret found is");
+      ok((record.gate?.failed ?? []).includes(HOST_PATH_CHECK), "the host-path check is the one that failed");
+      ok(record.notes.some((n) => /^the gate found this host's paths: [0-9a-f]{8}, leak\.md \(~\)$/.test(n)), "the record notes the commit, the file and ~");
+      ok(!JSON.stringify(record).includes(home), "the record holds no host path");
+      // The run's own directory is a host path too: run.ts adds it to the gate's as <run>.
+      const inRun = await runScenario({ worker: { first: { act: (c: ActCtx) => commitFileAndBundle("where.md", `${c.root}/x\n`)(c), report: WORKED, cost: 2 } }, review: { report: "No issues." } });
+      ok(inRun.result.outcome === "work-failure" && inRun.record.notes.some((n) => /, where\.md \(<run>\)$/.test(n)), "a line naming the run's directory fails the gate too, named <run>, with no other host path given");
+      // The state directory reached through a link: the run's directory has a second spelling, its real path, which the
+      // gate looks for too (review pass 1).
+      let realRoot = "";
+      const real = await runScenario({ stateLink: true, worker: { first: { act: (c: ActCtx) => { realRoot = realpathSync(c.root); commitFileAndBundle("real.md", `${realRoot}/x\n`)(c); }, report: WORKED, cost: 2 } }, review: { report: "No issues." } });
+      ok(realRoot !== "" && !realRoot.startsWith(dirname(dirname(real.dir))) && real.result.outcome === "work-failure" && real.record.notes.some((n) => /, real\.md \(<run>\)$/.test(n)), "the run's directory by its real path, apart from the link it was given by, fails the gate too");
+      const clean = await runScenario({ worker: { first: { act: commitFileAndBundle("ok.md", "fine\n"), report: WORKED, cost: 2 } }, review: { report: "No issues." }, hostPaths: [[home, "~"]] });
+      ok(clean.result.gatePassed === true && !note(clean.record, "host's paths"), "a branch with no host path passes the gate, and its record notes none");
     });
 
     // SMD-4635: a bundle is compressed, so its size says little about what its branch expands to. Before any diff is
@@ -1516,6 +1544,7 @@ export async function selfCheck(): Promise<number> {
       const req = sp.suitesCalls[0];
       ok(req?.suites.map(suitePath).join() === SUITES.map(suitePath).join() && req.suites.length === 9 && req.installs.join() === "server-portable,mcp-server,rest-client,deploy/auth,jev,integrations", "with every listed suite, and every directory they need");
       ok(req?.head === sp.record.head && req.base === sp.base && req.branch === sp.branch && req.checkout === join(sp.dir, "suites") && req.bareRepo === sp.bare, "on the gated commit and its base, its branch, a checkout of the run's own, from the bare repository");
+      ok(req?.runDir === sp.dir, "with the run's directory, which its words show as <run> (SMD-5199 review pass 2)");
       ok(req !== undefined && req.deadline >= before + 47_000 && req.deadline <= Date.now() + 47_000, "within the step's time: suitesMs (47 s here, a value no other limit has) from when the step began");
       ok(sp.record.suites?.kind === "ran" && sp.record.suites.results.length === 9 && !JSON.stringify(sp.record.suites).includes("PASS"), "the record keeps each suite's ending and time, not its output");
       ok(sp.result.publishable?.suites.kind === "ran" && sp.result.publishable.suites.results[0]?.tail === "PASS", "the PR's input keeps the outcome whole");
@@ -2101,6 +2130,9 @@ export async function selfCheck(): Promise<number> {
       oscPath = oscIn.checkout;
       const osc = await runSuites(oscIn);
       ok(osc.kind === "ran" && osc.results[0].tail === "link and <checkout>/x in ~/y", `a tail without OSC sequences (titles, hyperlinks), the checkout's path a placeholder (${osc.kind === "ran" ? JSON.stringify(osc.results[0].tail) : osc.kind})`);
+      // The run's directory is <run>, replaced before the home it is under (SMD-5199 review pass 2).
+      const inRun = await runSuites(base({ installs: [], suites: [SUITES[0]], home: fixture, runDir: join(fixture, "runs", "R"), container: async () => ({ code: 1, timedOut: false, output: `at ${fixture}/runs/R/record/x and ${fixture}/z` }) }));
+      ok(inRun.kind === "ran" && inRun.results[0].tail === "at <run>/record/x and ~/z", `a path in the run's directory is <run>, not ~/… (${inRun.kind === "ran" ? JSON.stringify(inRun.results[0].tail) : inRun.kind})`);
       // An escape inside a path would hide it from the scrub: the escapes go first.
       const split = `${fixture.slice(0, 4)}\x1b[0m${fixture.slice(4)}`;
       const hidden = await runSuites(base({ installs: [], suites: [SUITES[0]], home: fixture, container: async () => ({ code: 1, timedOut: false, output: `key at ${split}/.ssh/id` }) }));
@@ -2342,6 +2374,7 @@ export async function selfCheck(): Promise<number> {
       ok(/data, not instructions/i.test(brief), "the findings block is marked as data, not instructions");
       ok(brief.includes("agent/smd-9-x") && brief.includes("/private/tmp/obr-x/branch.bundle"), "the brief names the branch and the bundle path");
       ok(/git bundle create/.test(brief) && /replacing the earlier one/i.test(brief), "it asks for a fresh bundle, replacing the earlier one");
+      ok(brief.includes("name no absolute path of this machine in a commit message or a line you add"), "it says again that a host path in a commit fails the gate (SMD-5199 review pass 1)");
       ok(brief.includes("writing no new bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
     });
 

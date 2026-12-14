@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitDown, gitRunner, heldAfterStepZero, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, gitDown, gitRunner, heldAfterStepZero, hostPathsFor, liveDepsFor, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -456,12 +456,23 @@ export async function selfCheck(): Promise<number> {
     install: "/Users/x/install", bun: "/Users/x/bun", devGit: "/usr/bin/git", runnerGit: (() => ({ code: 0, stdout: "", stderr: "" })) as GitRun,
     pinned: { path: "/Users/x/claude", sha256: "a".repeat(64), version: "2.1.319" }, gitConfig: "/Users/x/bot.gitconfig", keyFile: "/Users/x/anthropic.key", home: "/Users/x",
     user: "x", uid: 501, bareRepo: "/Users/x/repo.git", base: "a".repeat(40), workerTmp: "/private/tmp/obr-aabbccdd", reviewTmp: "/private/tmp/obr-eeff0011",
-    installCache: "/Users/x/state/bun-cache", installHome: "/Users/x/state/bun-home", suitesCache: "/Users/x/state/bun-cache-linux",
+    installCache: "/Users/x/state/bun-cache", installHome: "/Users/x/state/bun-home", suitesCache: "/Users/x/state/bun-cache-linux", hostPaths: [],
   };
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"), 501) === null, "the worker's paths (record and config in subdirs, siblings of the clone) pass pathsProblem");
   await ok(() => pathsProblem(sessionPaths(ctx, "/Users/x/runs/R/review", "review"), 501) === null, "the review's paths pass pathsProblem");
   await ok(() => { const p = sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"); return p.record === "/Users/x/runs/R/record" && p.configDir === "/Users/x/runs/R/config" && p.tmp === "/private/tmp/obr-aabbccdd"; }, "record and config are subdirs of the run dir; the worker's tmp is the workerTmp");
   await ok(() => pathsProblem({ ...sessionPaths(ctx, "/Users/x/runs/R/clone", "worker"), record: "/Users/x/runs/R" }, 501) !== null, "the naive layout (record = the run dir, which holds the clone) is REJECTED by pathsProblem — why the subdirs are needed");
+
+  console.log("this host's own paths, for the gate and the PR body (SMD-5199)");
+  {
+    const real = (p: string): string | null => ({ "/var/folders/ab/T": "/private/var/folders/ab/T", "/tmp": "/private/tmp" } as Record<string, string>)[p] ?? null;
+    const a = { home: "/Users/x", state: "/Users/x/.local/share/open-brain/agent-runner", runnerDir: "/Users/x/.config/open-brain/agent-runner", install: "/Users/x/.local/share/open-brain/agent-runner/install", mainCheckout: "/Users/x/Projects/OB1", bareRepo: "/Users/x/.local/share/open-brain/agent-runner/repo.git", tmps: ["/private/tmp/obr-aabbccdd"], tmpdir: "/var/folders/ab/T/" };
+    const paths = hostPathsFor(a, real);
+    const has = (p: string, w: string): boolean => paths.some(([q, v]) => q === p && v === w);
+    await ok(() => has("/Users/x", "~") && has(a.state, "<state>") && has(a.runnerDir, "<config>") && has(a.install, "<install>") && has(a.mainCheckout, "<main-checkout>") && has(a.bareRepo, "<repository>"), "the home, the state and config directories, the install, the main checkout and the bare repository, each with its placeholder");
+    await ok(() => has("/private/tmp/obr-aabbccdd", "<tmp>") && has("/tmp/obr-aabbccdd", "<tmp>") && has("/var/folders/ab/T", "<tmpdir>") && has("/private/var/folders/ab/T", "<tmpdir>"), "the run's temp directories, through /tmp's link too, and the user's temp directory as given and as its real path");
+    await ok(() => !hostPathsFor({ ...a, tmpdir: "/tmp" }, real).some(([, w]) => w === "<tmpdir>") && !hostPathsFor({ ...a, tmpdir: "/private/tmp/" }, real).some(([, w]) => w === "<tmpdir>"), "a shared temp directory (/tmp, its real path) is no path of this host's alone: left out, so a line naming /tmp passes the gate");
+  }
 
   console.log("the commit identity");
   const noApp = { githubAppId: null, githubAppInstallationId: null, githubAppSlug: null, githubAppBotUserId: null } as unknown as Config;

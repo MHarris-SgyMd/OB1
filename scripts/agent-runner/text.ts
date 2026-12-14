@@ -14,6 +14,8 @@
  * facts.ts keeps jsonOf and NOT_JSON, for claims.ts beside it.
  */
 
+import { realpathSync } from "node:fs";
+
 /**
  * A claim token masked wherever it appears in a text: `wc_` and its hex, and the markdown-escaped `wc\_` a server's
  * error or a model's report can carry (parity with the session hook's scrubber). One rule for every place the runner
@@ -28,3 +30,122 @@ export const oneLine = (s: string, max = 200): string => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
+
+/**
+ * One of this host's own paths and the placeholder shown for it where the runner publishes (SMD-5199): the home as
+ * `~`, the run's directory as `<run>`, a temp directory as `<tmp>`, and so on. The repository is public, and a path
+ * names the maintainer and the runner's layout.
+ */
+export type HostPath = [path: string, placeholder: string];
+
+/** The paths worth looking for, longest first, so a path under another (the run's directory under the home) is found as its own; one of a character or none (`/`, an unset one) is no path. */
+const longestFirst = (paths: HostPath[]): HostPath[] => paths.filter(([p]) => p.length > 1).sort((a, b) => b[0].length - a[0].length);
+
+/**
+ * A path where it stands as a path (SMD-5199 review passes 1 to 4). Anything can come before it, an escape's letter
+ * (`\n/Users/x`), a flag glued on (`-v/Users/x`) or a host (`file://host/Users/x`), so no start is looked for.
+ * The rest differs by use:
+ *   - `strict`, for the gate, which fails a commit (and costs a run) on a find: the path in its own case, as a Mac's
+ *     home is spelled (`/Users/x`), so a lowercase route or URL path (`/users/me`) is no home; and a letter, a digit,
+ *     `_` or `-` after it, or a `.` followed by a letter, a digit or `_`, means a name goes on past it, so the home
+ *     `/Users/x` is no match in `/Users/xavier`, `/Users/x-old` or `/Users/x.old` (nor `/Users/x.Then`, a sentence
+ *     run on);
+ *   - loose, for the PR body, where replacing too much garbles a word at worst and too little names the maintainer:
+ *     any case (a Mac's filesystem reads `/users/x` as `/Users/x`), and any but a letter or a digit ends it, so
+ *     `/Users/x-old` shows as `~-old` and only `/Users/xavier` is left whole.
+ * Claude Code's directory-name spelling (`-Users-x--local-…`, hostPathList) is matched in its own case, with no letter
+ * or digit just after it, at the gate too: `-` is its separator, so `-Users-x-Projects` holds the home, and so does
+ * `-Users-x-old`, which that spelling can't tell from the home's own `old` directory.
+ */
+const pathPattern = (p: string, strict: boolean): RegExp => {
+  const body = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (p.startsWith("-")) return new RegExp(`${body}(?![A-Za-z0-9])`, "g");
+  return strict ? new RegExp(`${body}(?![\\w-]|\\.\\w)`, "g") : new RegExp(`${body}(?![A-Za-z0-9])`, "gi");
+};
+
+/**
+ * Text with each path given replaced by its placeholder, longest first, for text a person reads (the PR body, a
+ * record), each matched loosely (pathPattern without `strict`). SMD-4998's, moved here from suites.ts by SMD-5199.
+ */
+export function scrubPaths(text: string, paths: HostPath[]): string {
+  return longestFirst(paths).reduce((t, [p, w]) => t.replace(pathPattern(p, false), () => w), text);
+}
+
+/**
+ * Any run's temp directory (live-run.ts `shortTmp`, `/private/tmp/obr-<8 hex>`), as given or through `/tmp`'s link,
+ * whatever comes before it (an escape's letter, a glued flag, a host: review pass 5), but not `/var/tmp/obr-…`, which
+ * is no run's; also as some JSON encoders escape it (`\/`) and as Claude Code names a directory after it
+ * (`-private-tmp-obr-<hex>`), the spellings hostPathList gives this run's (review pass 3).
+ */
+const RUN_TMPS = [
+  /(?<!\/var)(?:\/private)?\/tmp\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
+  /(?<!\\\/var)(?:\\\/private)?\\\/tmp\\\/obr-[0-9a-f]{8}(?![0-9A-Za-z_-])/g,
+  /(?<!-var)-(?:private-)?tmp-obr-[0-9a-f]{8}(?![0-9A-Za-z])/g,
+];
+
+/**
+ * Text bound for the PR body with this host's paths replaced (SMD-5179, SMD-5199): each path given (scrubPaths), then
+ * any run's temp directory as `<tmp>`, so a report naming another run's temp directory shows none either.
+ */
+export function scrubHost(text: string, paths: HostPath[]): string {
+  return RUN_TMPS.reduce((t, re) => t.replace(re, "<tmp>"), scrubPaths(text, paths));
+}
+
+/**
+ * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path
+ * it can't replace, each matched as `strict` (pathPattern). A path found is taken out before the shorter ones are
+ * looked for, so the run's directory is named as `<run>`, not as the home it is under too; a line end stands in its
+ * place, so the text either side can't join into a path that wasn't there.
+ */
+export function hostPathsIn(text: string, paths: HostPath[]): string[] {
+  const found: string[] = [];
+  let rest = text;
+  for (const [p, w] of longestFirst(paths)) {
+    // The gate's patterns all match in the path's own case (pathPattern), so a plain search rules a path out first.
+    if (!rest.includes(p)) continue;
+    const taken = rest.replace(pathPattern(p, true), "\n");
+    if (taken === rest) continue;
+    if (!found.includes(w)) found.push(w);
+    rest = taken;
+  }
+  return found;
+}
+
+/** A path's real path, or null where it can't be read (one not made yet, or gone): `hostPathList`'s `real`. */
+export const realOrNull = (p: string): string | null => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The host's paths each as given and as its real path (`real`, null where it can't be read), and each under
+ * `/private/` also without it, as macOS's `/tmp`, `/var` and `/etc` links name it: a command or a report can spell a
+ * path any of those ways. Each of those also as some JSON encoders and JavaScript escape it (`\/Users\/x`;
+ * `JSON.stringify` leaves `/` as it is, which the plain spelling covers), and as Claude Code names a directory after
+ * it (every character but a letter or a digit as `-`: `-Users-x--local-…`), which the worker's saved tool output and
+ * temp files sit under (SMD-5199 review pass 2). A trailing `/` is dropped, a path of a character or none left out,
+ * and each spelling kept once, with the first placeholder given for it.
+ */
+export function hostPathList(paths: HostPath[], real: (p: string) => string | null): HostPath[] {
+  const out: HostPath[] = [];
+  const add = (p: string, w: string): void => {
+    if (p.length > 1 && !out.some(([q]) => q === p)) out.push([p, w]);
+  };
+  for (const [given, w] of paths) {
+    const p = given.replace(/\/+$/, "");
+    if (p.length <= 1) continue;
+    const spellings: string[] = [];
+    for (const s of [p, (real(p) ?? "").replace(/\/+$/, "")]) {
+      if (s.length <= 1) continue;
+      spellings.push(s);
+      if (s.startsWith("/private/")) spellings.push(s.slice("/private".length));
+    }
+    for (const s of spellings) add(s, w);
+    for (const s of spellings) add(s.replaceAll("/", "\\/"), w);
+    for (const s of spellings) add(s.replace(/[^A-Za-z0-9]/g, "-"), w);
+  }
+  return out;
+}
