@@ -726,27 +726,9 @@ export async function selfCheck(): Promise<number> {
     ok(green.ok && green.finished && green.failed.length === 0 && green.runs === 2, "every run on the commit finished and passed (another commit's run not counted)");
     const red = await runsOf([run("Brain Checks", "completed", "failure"), run("Lint", "completed", "cancelled"), run("Docs", "completed", "neutral")]);
     ok(red.ok && red.finished && red.failed.join() === "Brain Checks,Lint", "the runs that didn't pass, by name (cancelled among them)");
-    const cutAndGoing = await runsOf([run("Brain Checks", "in_progress", null), run("Lint", "completed", "cancelled")]);
-    ok(red.ok && red.cancelled.join() === "Lint" && green.ok && green.cancelled.length === 0 && cutAndGoing.ok && !cutAndGoing.finished && cutAndGoing.cancelled.length === 0 && cutAndGoing.failed.length === 0, "and which of them GitHub cut short, for a report of the run: none named, as none is failed, while CI is unfinished (SMD-4091)");
     const wf = (name: string, conclusion: string | null, workflow_id: number, run_number: number, status = "completed") => ({ name, status, conclusion, head_sha: sha, workflow_id, run_number });
     const superseded = await runsOf([wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "success", 7, 42)]);
     ok(superseded.ok && superseded.finished && superseded.failed.length === 0 && superseded.runs === 1, "a run cancelled when a newer one started on the same commit was superseded: each workflow's newest run alone is judged");
-    // `rerun`, for a report of the run (SMD-4091): a pass that was not the workflow's first go at the commit.
-    const laterAttempt = await runsOf([{ ...wf("Brain Checks", "success", 7, 41), run_attempt: 2 }, wf("Release", "success", 8, 5)]);
-    ok(laterAttempt.ok && laterAttempt.finished && laterAttempt.failed.length === 0 && laterAttempt.rerun.join() === "Brain Checks", "a run that passed as its second attempt is named as a re-run (GitHub lists a run's latest attempt alone), the first-attempt run beside it not");
-    const afterFailure = await runsOf([wf("Brain Checks", "failure", 7, 41), wf("Brain Checks", "success", 7, 42)]);
-    ok(afterFailure.ok && afterFailure.finished && afterFailure.failed.length === 0 && afterFailure.rerun.join() === "Brain Checks", "a newer run that passed after an older run of its workflow failed on the commit is a re-run too");
-    const afterTimeout = await runsOf([wf("Brain Checks", "timed_out", 7, 41), wf("Brain Checks", "success", 7, 42), wf("Release", "skipped", 8, 4), wf("Release", "success", 8, 5)]);
-    ok(afterTimeout.ok && afterTimeout.rerun.join() === "Brain Checks", "any older ending that is no pass counts, an older pass or skip doesn't");
-    const cutThenFailed = await runsOf([wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "failure", 7, 42)]);
-    ok(superseded.ok && superseded.cancelled.length === 0 && cutThenFailed.ok && cutThenFailed.failed.join() === "Brain Checks" && cutThenFailed.cancelled.length === 0, "a superseded cancelled run is named cut short for no workflow: only the newest run's ending is");
-    ok(superseded.ok && superseded.rerun.length === 0 && green.ok && green.rerun.length === 0 && red.ok && red.rerun.length === 0, "a newer run after a cancelled one is no re-run (it was superseded, not failed), nor is a first attempt, passed or failed");
-    const otherFailed = await runsOf([wf("Brain Checks", "failure", 7, 41), wf("Release", "success", 8, 45)]);
-    ok(otherFailed.ok && otherFailed.failed.join() === "Brain Checks" && otherFailed.rerun.length === 0, "another workflow's earlier failed run makes this one's pass no re-run");
-    const failedAgain = await runsOf([{ ...wf("Brain Checks", "failure", 7, 41), run_attempt: 3 }]);
-    ok(failedAgain.ok && failedAgain.failed.join() === "Brain Checks" && failedAgain.rerun.join() === "Brain Checks", "a later attempt that failed is both failed and a re-run");
-    const goingAgain = await runsOf([{ ...wf("Brain Checks", null, 7, 41, "in_progress"), run_attempt: 2 }]);
-    ok(goingAgain.ok && !goingAgain.finished && goingAgain.rerun.length === 0, "none is named while CI is unfinished");
     const rerunning = await runsOf([wf("Brain Checks", "success", 7, 41), wf("Brain Checks", null, 7, 42, "in_progress")]);
     ok(rerunning.ok && !rerunning.finished, "the newest still running: not finished");
     const oldRerun = await runsOf([{ ...wf("Brain Checks", null, 7, 41, "in_progress"), run_attempt: 2 }, wf("Brain Checks", "success", 7, 42)]);
@@ -763,6 +745,62 @@ export async function selfCheck(): Promise<number> {
     ok(!shape.ok, "an answer that isn't a list of runs isn't read as none");
     const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ci("main");
     ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
+  });
+
+  await section("prReads: CI's first go at a commit — each workflow's first run there, at its first attempt (SMD-4091)", async () => {
+    const sha = "d".repeat(40);
+    const api = "https://api.github.com/repos/MHarris-SgyMd/OB1";
+    const wf = (name: string, conclusion: string | null, workflow_id: number, run_number: number, more: Record<string, unknown> = {}) => ({ name, status: "completed", conclusion, head_sha: sha, workflow_id, run_number, id: 1000 + run_number, ...more });
+    const attempt1 = (conclusion: string | null, status = "completed") => ({ status, conclusion, run_attempt: 1 });
+    /** `ciFirst` over a stand-in: the runs listed, and what each run's first attempt answers (a number: that status). */
+    const firstOf = async (rows: unknown[], attempts: Record<number, unknown> = {}) => {
+      const f = stubFetch((m, u) => {
+        if (u === `${api}/actions/runs?head_sha=${sha}&per_page=100&page=1`) return json({ total_count: rows.length, workflow_runs: rows });
+        const a = /\/actions\/runs\/(\d+)\/attempts\/1$/.exec(u);
+        const body = a ? attempts[Number(a[1])] : undefined;
+        return body === undefined ? json({ message: "unrouted" }, 404) : typeof body === "number" ? json({ message: "Server Error" }, body) : json(body);
+      });
+      const got = await prReads({ fetch: f.fetch, app: APP, token: null }).ciFirst(sha);
+      return { sent: f.sent.length, said: got.ok ? `${got.first.map((x) => `${x.name}=${x.result}`).join(",")}|${got.passingNow}|${got.runs}` : `refused: ${got.detail}` };
+    };
+    const is = async (what: string, want: string, rows: unknown[], attempts: Record<number, unknown> = {}, sent = 1 + Object.keys(attempts).length) => {
+      const r = await firstOf(rows, attempts);
+      ok(r.said === want && r.sent === sent, `${what} (${r.said}, ${r.sent} request(s))`);
+    };
+    await is("two workflows, each passed or skipped at its one run: both first goes passed, and CI passes now", "Brain Checks=passed,Release=passed|true|2", [wf("Brain Checks", "success", 7, 41), wf("Release", "skipped", 8, 5)]);
+    await is("a run that failed: its first go failed", "Brain Checks=failed|false|1", [wf("Brain Checks", "failure", 7, 41)]);
+    await is("a failed run, then a newer run of the workflow that passed: the first go is the older one, and CI passes now", "Brain Checks=failed|true|1", [wf("Brain Checks", "success", 7, 42), wf("Brain Checks", "failure", 7, 41)]);
+    await is("a passing run, then a newer one that failed: the first go passed, whatever came after", "Brain Checks=passed|false|1", [wf("Brain Checks", "success", 7, 41), wf("Brain Checks", "failure", 7, 42)]);
+    await is("a run cancelled with a newer run of its workflow after it was superseded: the first go is the newer one", "Brain Checks=passed|true|1", [wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "success", 7, 42)]);
+    await is("superseded, and the newer one failed", "Brain Checks=failed|false|1", [wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "failure", 7, 42)]);
+    await is("two superseded in a row", "Brain Checks=passed|true|1", [wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "cancelled", 7, 42), wf("Brain Checks", "success", 7, 43)]);
+    await is("a run cancelled with none after it: cancelled, which a report reads as cut short or failed", "Brain Checks=cancelled|false|1", [wf("Brain Checks", "cancelled", 7, 41)]);
+    await is("another workflow's run after it doesn't supersede it", "Brain Checks=cancelled,Release=passed|false|2", [wf("Brain Checks", "cancelled", 7, 41), wf("Release", "success", 8, 45)]);
+    await is("a timed-out run failed; one awaiting approval, or still going, hasn't finished", "A=failed,B=unfinished,C=unfinished|false|3", [wf("A", "timed_out", 1, 1), wf("B", "action_required", 2, 2), wf("C", null, 3, 3, { status: "in_progress" })]);
+    await is("two workflows of one name are two", "Checks=passed,Checks=failed|false|2", [wf("Checks", "success", 1, 1), wf("Checks", "failure", 2, 2)]);
+    await is("a run of another commit is not this commit's", "Brain Checks=passed|true|1", [wf("Brain Checks", "success", 7, 41), wf("Brain Checks", "failure", 7, 40, { head_sha: "e".repeat(40) })]);
+    await is("no run on the commit", "|false|0", []);
+    // GitHub lists a run by its latest attempt alone: the first is asked for by itself.
+    await is("a run listed at its second attempt, passing, whose first attempt failed: the first go failed, and CI passes now", "Brain Checks=failed|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: attempt1("failure") });
+    await is("a passing run re-run to a third attempt, passing: the first go passed", "Brain Checks=passed|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 3 })], { 1041: attempt1("success") });
+    await is("a first-go pass whose re-run failed: the first go passed, and CI doesn't pass now", "Brain Checks=passed|false|1", [wf("Brain Checks", "failure", 7, 41, { run_attempt: 2 })], { 1041: attempt1("success") });
+    await is("a first attempt that was cancelled", "Brain Checks=cancelled|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: attempt1("cancelled") });
+    await is("a re-run run that is cancelled now, a newer run after it, is not passed over as superseded: its first attempt is read", "Brain Checks=failed|true|1", [wf("Brain Checks", "cancelled", 7, 41, { run_attempt: 2 }), wf("Brain Checks", "success", 7, 42)], { 1041: attempt1("failure") });
+    await is("only a run at a later attempt has its first asked for: one request for two workflows, one of them re-run", "Brain Checks=failed,Release=passed|true|2", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), wf("Release", "success", 8, 5)], { 1041: attempt1("failure") });
+    const refused = async (what: string, words: string, rows: unknown[], attempts: Record<number, unknown> = {}) => {
+      const r = await firstOf(rows, attempts);
+      ok(r.said.startsWith("refused: ") && r.said.includes(words), `${what} (${r.said})`);
+    };
+    await refused("a first attempt GitHub won't give is a refusal that names the read, never a guess", "the first attempt of CI run 1041", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: 502 });
+    await refused("an answer that is some other attempt is refused", "isn't one", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { status: "completed", conclusion: "failure", run_attempt: 2 } });
+    await refused("so is one with no status", "isn't one", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { conclusion: "failure", run_attempt: 1 } });
+    await refused("a re-run listed with no id can't have its first attempt asked for", "with no id", [{ ...wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), id: undefined }]);
+    const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ciFirst("main");
+    ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
+    // Step 0's own read asks for no attempt, whatever the runs' attempts: a report's read is not its.
+    const stepZero = stubFetch((m, u) => (u.includes("/attempts/") ? json({ message: "x" }, 500) : json({ total_count: 1, workflow_runs: [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })] })));
+    const standing = await prReads({ fetch: stepZero.fetch, app: APP, token: null }).ci(sha);
+    ok(standing.ok && standing.finished && standing.failed.length === 0 && stepZero.sent.length === 1 && JSON.stringify(Object.keys(standing).sort()) === JSON.stringify(["failed", "finished", "ok", "runs"]), "step 0's read of CI is as it was: one request, the newest run of each workflow, and nothing of a first go in its answer");
   });
 
   await section("prReads: a PR's commits, oldest first, each with how many parents it has (SMD-4091)", async () => {

@@ -615,13 +615,22 @@ const READ_PAGES = 5;
 export const PR_COMMITS_LISTED = 250;
 
 /**
- * `prReads`' reads: step 0's (reconcile.ts `PublishedGitHub`, its branch deletion aside), and for a report of a run
- * (SMD-4091, report.ts) CI's runs with those cancelled and those not at their first go named, and a PR's commits, oldest first, each by its id
- * and how many parents it has (two or more: a merge); `more` when the PR has as many as GitHub lists, so some may be
- * missing.
+ * What a workflow's first go at a commit came to (SMD-4091): `cancelled` apart from `failed`, since a later push to a
+ * PR cancels the runs on the commit before it, and so does a job at its time limit or a person.
  */
-export type PrReads = Omit<PublishedGitHub, "deleteBranch" | "ci"> & {
-  ci: (sha: string) => Promise<{ ok: true; finished: boolean; runs: number; failed: string[]; cancelled: string[]; rerun: string[] } | { ok: false; detail: string }>;
+export type FirstGo = { name: string; result: "passed" | "failed" | "cancelled" | "unfinished" };
+
+/**
+ * `prReads`' reads: step 0's (reconcile.ts `PublishedGitHub`, its branch deletion aside), and two for a report of a
+ * run (SMD-4091, report.ts), which step 0 never makes:
+ *   - `ciFirst`: what each workflow's first go at a commit came to (its oldest run there that wasn't superseded, at its
+ *     first attempt, asked for by itself when the run has been re-run), and whether CI passes on the commit now, by
+ *     each workflow's newest run;
+ *   - `commits`: a PR's commits, oldest first, each by its id and how many parents it has (two or more: a merge);
+ *     `more` when the PR has as many as GitHub lists, so some may be missing.
+ */
+export type PrReads = Omit<PublishedGitHub, "deleteBranch"> & {
+  ciFirst: (sha: string) => Promise<{ ok: true; runs: number; first: FirstGo[]; passingNow: boolean } | { ok: false; detail: string }>;
   commits: (n: number) => Promise<{ ok: true; commits: { sha: string; parents: number }[]; more: boolean } | { ok: false; detail: string }>;
 };
 
@@ -648,6 +657,43 @@ export function prReads(d: ReadDeps): PrReads {
     } catch (e) {
       return { ok: false, detail: `reading ${what} failed: ${errSaid(e, d.token)}` };
     }
+  };
+  type CiRun = { id: number | null; name: string; status: string; conclusion: string | null; workflow: string; order: number; attempt: number };
+  /** Every workflow run GitHub lists on a commit, each by its latest attempt. */
+  const ciRuns = async (sha: string): Promise<{ ok: true; runs: CiRun[] } | { ok: false; detail: string }> => {
+    if (!COMMIT_ID.test(sha)) return { ok: false, detail: "the commit to read CI on isn't a full commit id" };
+    const runs: CiRun[] = [];
+    for (let page = 1; ; page++) {
+      const r = await get(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, `CI's runs on ${sha.slice(0, 12)}`);
+      if (!r.ok) return r;
+      const body = (r.body && typeof r.body === "object" ? r.body : {}) as { total_count?: unknown; workflow_runs?: unknown };
+      if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
+      for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown; run_attempt?: unknown }[]) {
+        if (w?.head_sha !== sha) continue;
+        const name = typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow";
+        const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
+        runs.push({ id: typeof w.id === "number" && Number.isSafeInteger(w.id) && w.id > 0 ? w.id : null, name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order, attempt: typeof w.run_attempt === "number" ? w.run_attempt : 1 });
+      }
+      if (body.workflow_runs.length < 100 || page * 100 >= body.total_count) break;
+      if (page === READ_PAGES) return { ok: false, detail: `${sha.slice(0, 12)} has more CI runs than the runner reads (${READ_PAGES * 100})` };
+    }
+    return { ok: true, runs };
+  };
+  // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
+  const done = (w: { status: string; conclusion: string | null }): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
+  /** How CI stands on a commit now, as step 0 reads it: each workflow's newest run, whether all have finished, and those that didn't pass. */
+  const standing = (runs: CiRun[]): { judged: CiRun[]; finished: boolean; failed: string[] } => {
+    // Each workflow's newest run alone: an older one cancelled when a newer started on the same commit (the workflows'
+    // concurrency) was superseded, not failed.
+    const latest = new Map<string, CiRun>();
+    for (const w of runs) if ((latest.get(w.workflow)?.order ?? -1) < w.order) latest.set(w.workflow, w);
+    const judged = [...latest.values()];
+    // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
+    // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
+    // is not (review passes 3, 4).
+    const parked = (w: CiRun): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
+    const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
+    return { judged, finished, failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [] };
   };
   return {
     async pr(n, branch) {
@@ -701,49 +747,36 @@ export function prReads(d: ReadDeps): PrReads {
       return { ok: true, by };
     },
     async ci(sha) {
-      if (!COMMIT_ID.test(sha)) return { ok: false, detail: "the commit to read CI on isn't a full commit id" };
-      const runs: { name: string; status: string; conclusion: string | null; workflow: string; order: number; attempt: number }[] = [];
-      for (let page = 1; ; page++) {
-        const r = await get(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, `CI's runs on ${sha.slice(0, 12)}`);
-        if (!r.ok) return r;
-        const body = (r.body && typeof r.body === "object" ? r.body : {}) as { total_count?: unknown; workflow_runs?: unknown };
-        if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") return { ok: false, detail: `GitHub answered CI's runs on ${sha.slice(0, 12)} with something that isn't a list of runs` };
-        for (const w of body.workflow_runs as { name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; workflow_id?: unknown; run_number?: unknown; id?: unknown; run_attempt?: unknown }[]) {
-          if (w?.head_sha !== sha) continue;
-          const name = typeof w.name === "string" && w.name ? said(w.name, 80) : "a workflow";
-          const order = typeof w.run_number === "number" ? w.run_number : typeof w.id === "number" ? w.id : 0;
-          runs.push({ name, status: typeof w.status === "string" ? w.status : "", conclusion: typeof w.conclusion === "string" ? w.conclusion : null, workflow: typeof w.workflow_id === "number" || typeof w.workflow_id === "string" ? String(w.workflow_id) : `name:${name}`, order, attempt: typeof w.run_attempt === "number" ? w.run_attempt : 1 });
+      const listed = await ciRuns(sha);
+      if (!listed.ok) return listed;
+      const now = standing(listed.runs);
+      return { ok: true, finished: now.finished, runs: now.judged.length, failed: now.failed };
+    },
+    async ciFirst(sha) {
+      const listed = await ciRuns(sha);
+      if (!listed.ok) return listed;
+      const now = standing(listed.runs);
+      const byWorkflow = new Map<string, CiRun[]>();
+      for (const w of listed.runs) byWorkflow.set(w.workflow, [...(byWorkflow.get(w.workflow) ?? []), w]);
+      const first: FirstGo[] = [];
+      for (const list of byWorkflow.values()) {
+        const inOrder = [...list].sort((x, y) => x.order - y.order);
+        // A first-attempt run cancelled with a newer run of its workflow after it on the commit was superseded (the
+        // workflows' concurrency), as step 0 reads it: the first go is the run after it.
+        const w = inOrder.find((x, i) => !(x.conclusion === "cancelled" && x.attempt <= 1 && i < inOrder.length - 1)) ?? inOrder[inOrder.length - 1];
+        let at: { status: string; conclusion: string | null } = w;
+        if (w.attempt > 1) {
+          // GitHub lists a run by its latest attempt alone: its first is asked for by itself.
+          if (w.id === null) return { ok: false, detail: `GitHub listed a re-run on ${sha.slice(0, 12)} with no id, so its first attempt can't be asked for` };
+          const r = await get(`actions/runs/${w.id}/attempts/1`, `the first attempt of CI run ${w.id}`);
+          if (!r.ok) return r;
+          const body = (r.body && typeof r.body === "object" ? r.body : {}) as { status?: unknown; conclusion?: unknown; run_attempt?: unknown };
+          if (typeof body.status !== "string" || body.run_attempt !== 1) return { ok: false, detail: `GitHub answered the first attempt of CI run ${w.id} with something that isn't one` };
+          at = { status: body.status, conclusion: typeof body.conclusion === "string" ? body.conclusion : null };
         }
-        if (body.workflow_runs.length < 100 || page * 100 >= body.total_count) break;
-        if (page === READ_PAGES) return { ok: false, detail: `${sha.slice(0, 12)} has more CI runs than the runner reads (${READ_PAGES * 100})` };
+        first.push({ name: w.name, result: !done(at) ? "unfinished" : PASSED.has(at.conclusion as string) ? "passed" : at.conclusion === "cancelled" ? "cancelled" : "failed" });
       }
-      // Each workflow's newest run alone: an older one cancelled when a newer started on the same commit (the workflows'
-      // concurrency) was superseded, not failed.
-      const latest = new Map<string, (typeof runs)[number]>();
-      for (const w of runs) if ((latest.get(w.workflow)?.order ?? -1) < w.order) latest.set(w.workflow, w);
-      const judged = [...latest.values()];
-      // A run awaiting approval (`action_required`), one GitHub marked `stale`, or one with no conclusion hasn't finished.
-      const done = (w: (typeof runs)[number]): boolean => w.status === "completed" && w.conclusion !== null && w.conclusion !== "action_required" && w.conclusion !== "stale";
-      // A re-run of an older run (a later attempt), or an older run still in progress, is still CI running on the
-      // commit; an older run left waiting, queued or pending on its first attempt (superseded, an approval never given)
-      // is not (review passes 3, 4).
-      const parked = (w: (typeof runs)[number]): boolean => w.attempt <= 1 && ["queued", "waiting", "pending", "requested"].includes(w.status);
-      const finished = judged.length > 0 && judged.every(done) && runs.every((w) => w.status === "completed" || parked(w));
-      // For a report of the run (SMD-4091); step 0's reconcile reads `failed` alone.
-      // `cancelled`: those of `failed` whose run was cancelled: by a later push to the PR, as the workflows'
-      // concurrency does to the runs on the commit before it, but also by a job at its time limit or by a person.
-      // `rerun`: the workflows whose newest run was not the first go at the commit: it is a later attempt (GitHub
-      // lists a run by its latest attempt alone, so what attempt 1 came to isn't here), or an older run of the
-      // workflow on the commit finished without passing and wasn't cancelled.
-      const failedBefore = (w: (typeof runs)[number]): boolean => runs.some((o) => o.workflow === w.workflow && o.order < w.order && o.status === "completed" && o.conclusion !== null && o.conclusion !== "cancelled" && !PASSED.has(o.conclusion));
-      return {
-        ok: true,
-        finished,
-        runs: judged.length,
-        failed: finished ? judged.filter((w) => !PASSED.has(w.conclusion as string)).map((w) => w.name) : [],
-        cancelled: finished ? judged.filter((w) => w.conclusion === "cancelled").map((w) => w.name) : [],
-        rerun: finished ? judged.filter((w) => w.attempt > 1 || failedBefore(w)).map((w) => w.name) : [],
-      };
+      return { ok: true, runs: first.length, first, passingNow: now.finished && now.failed.length === 0 };
     },
     async commits(n) {
       const commits: { sha: string; parents: number }[] = [];
