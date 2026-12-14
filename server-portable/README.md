@@ -1512,7 +1512,9 @@ migration 162: on a brain before it they fault, the error naming the role column
   the thought superseding it (`supersededBy`). No thought is `NOT_FOUND` (404).
 - **`entity(id, role?, extraction_key?, after?, limit?, neighbours?)`** (REST `GET
   /v1/entities/{id}`) reads one entity by its id: an Entity ID `thought_entities` lists,
-  or a neighbour's. Finding an entity by a name is the entity listing's (SMD-2993 PR 2,
+  or a neighbour's. To reach an entity by its name meanwhile, find a thought that names it
+  (`search_thoughts_keyword`) and read that thought's entities. Finding an entity by a
+  name is the entity listing's (SMD-2993 PR 2,
   `GET /v1/entities`): the maintainer moved it there on 2026-12-14, so a name under two
   types is listed, one entity per type, rather than guessed. Until that PR, ids come from
   `thought_entities` and the neighbours. No entity by that id is `ENTITY_NOT_FOUND` (404).

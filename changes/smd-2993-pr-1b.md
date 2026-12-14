@@ -1,5 +1,5 @@
 ---
-type: changed
+type: added
 bump: minor
 tickets: [SMD-2993]
 migrations: []
@@ -7,7 +7,7 @@ migrations: []
 
 ## Changelog
 
-The entity read moves to `GET /v1/entities/{id}`, by id alone (SMD-2993 PR 1b, before any release carries PR 1's `GET /v1/entity`). Looking an entity up by name leaves the read for the entity listing to come (`GET /v1/entities`, SMD-2993 PR 2), which will list each entity a name stands for, one per type. With it go the read's `name` and `type` inputs and its `REFUSED_ENTITY_INPUT` and `ENTITY_AMBIGUOUS` refusals. Until the listing, an entity's id comes from `thought_entities` or from another entity's neighbours. The REST client is regenerated.
+The entity read takes its id in the path, `GET /v1/entities/{id}`, and nothing else names an entity to it (SMD-2993 PR 1b, settled before release; the entry for SMD-2993's entity reads describes the read). The REST client is regenerated.
 
 ## Record
 
@@ -21,7 +21,7 @@ PR 1b of SMD-2993, between PR 1 (OB1 PR 1068, the two reads) and PR 2 (the entit
 - **The name resolution stays in the store** (`findEntities` by name: 016's rule, a merged name before an entity's own, one entity per type), for PR 2's listing to serve. [36] now reads it through the store directly.
 - **Words.** The `entity` description and the server README say the read is by id, and where an id comes from. The not-found words name both sources of an entity's id. The description adds how to reach an entity by its name until the listing: search for a thought that names it, and read that thought's entities.
 - **An empty id is no input** (`min(1)`): over MCP it is refused by the tool's schema, where it had reached the REST client and faulted.
-- **PR 1's changelog line**, unreleased, now describes the read as it will ship, by id at `/v1/entities/{id}`, at the maintainer's word of 2026-12-14: both lines go into one release's notes, which would otherwise contradict each other. PR 1's record is untouched.
+- **PR 1's changelog line**, unreleased, now describes the read as it will ship, by id at `/v1/entities/{id}`, at the maintainer's word of 2026-12-14: both lines go into one release's notes, which would otherwise contradict each other. PR 1's record is untouched. This PR's own line states the shipped fact alone, under Added beside PR 1's: it names no later PR, which the same release may carry, and no removal of what no release had (review pass 2).
 
 **Why.** The maintainer's decision of 2026-12-14: the single read at `/v1/entities/{id}`, and a name looked up through PR 2's listing. One route each, and a name under two types listed rather than refused. PR 1 merged after the v2.3.0 cut, so no release carries `/v1/entity` and no caller loses it. SMD-2993's Verify line "a name that exists under two types asks for the type rather than guessing" is the listing's to meet now.
 
@@ -41,3 +41,5 @@ PR 1b of SMD-2993, between PR 1 (OB1 PR 1068, the two reads) and PR 2 (the entit
 
 **Not taken.**
 - **The name resolution stays in the store** with no operation over it until PR 2, which is next on the ticket's plan.
+- **changes/README.md's rule** (a later PR leaves a merged fragment's changelog line as it is) gains no written exception: the maintainer's word for this one is in this record. Whether an unreleased line may be corrected as a rule is the maintainer's to decide.
+- **An id a URL path cannot carry** (`.`, `..`; an empty one for the reads still without `min(1)`) faults over MCP before the call in every read with its id in the path, `fetch` and `thought_entities` among them: SMD-5316.

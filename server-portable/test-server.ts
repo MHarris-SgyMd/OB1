@@ -6132,7 +6132,7 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
     refused({ code: "ENTITY_NOT_FOUND", id: "nope" }), refused({ code: "REFUSED_CURSOR", value: "x", reason: "filters" }), refused({ code: "REFUSED_CURSOR", value: "x", reason: "shape" }),
   ].map((r) => sayE(r));
   const eText = eRefusals.map((r) => r.content[0].text);
-  assert(eText[0] === `Refused: no entity with id "nope". An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's.`
+  assert(eText[0] === `Refused: no entity with id "nope". An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, find a thought that names it (search_thoughts_keyword) and read that thought's entities.`
       && /^Refused: that cursor was made for another entity, role or extraction_key/.test(eText[1]) && /^Refused: `after` is not an entity cursor/.test(eText[2])
       && eRefusals.every((r) => r.isError === true),
     `entity's refusals said, each (by id alone since PR 1b): no entity by that id, a cursor of other filters, none of its cursors (${eText.join(" | ").slice(0, 300)})`);

@@ -1600,7 +1600,7 @@ export function renderEntity(o: Outcome<EntityResult>): Reply {
     const more = cursor ? `\n\nMore thoughts follow. Cursor: ${cursor} — pass it as \`after\` with id ${entity.id}${role === null ? "" : `, role ${role}`}${extractionKey === null ? "" : `, extraction_key ${judgeKeyText(extractionKey)}`}${neighboursTotal === null ? "" : ", and neighbours: 0 (they are the same on every page)"} for the next page.` : "";
     return `${head}\n\n${said}${near}${more}`;
   }, (r) => r.code === "ENTITY_NOT_FOUND"
-      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's.`
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, find a thought that names it (search_thoughts_keyword) and read that thought's entities.`
       : r.code === "REFUSED_CURSOR" ? r.reason === "filters"
           ? "Refused: that cursor was made for another entity, role or extraction_key — pass it with those of the page that ended with it, or leave out `after` to start from the newest."
           : "Refused: `after` is not an entity cursor — pass the `cursor` the previous page ended with, as it was given, with the same entity, role and extraction_key."
