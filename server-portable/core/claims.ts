@@ -193,7 +193,8 @@ export async function claimWork(ctx: Ctx, principal: Principal, input: Input<"cl
     // SMD-5097: a token that proves the caller's own unreleased claim on exactly this work makes the call a renewal, as
     // 115 counts it (its writer leaves that claim out of the claims in the way), and the claim rule's reference counts
     // it so too: so the refusal is a renewal's, renew_claim's WORK_CLAIMED — that claim lapsed, and another covers its
-    // work. Where the lease read failed, said as unread. A token for other work, or none, is a new claim's refusal.
+    // work. Where the lease read failed, said as unread. A token for other work, a token no claim has, or none: a new
+    // claim's refusal.
     const renewal = before === "unread" ? { renewal: "unread" as const } : before?.ownOnThisWork === true && before.releasedAt === null ? { renewal: true as const } : {};
     // The ticket as 115 keyed it (cleaned, upper-cased), read off the claims in the way; the piece is the caller's own.
     return refuse({ code: "WORK_CLAIMED", retryable: false, ticket: a.heldBy[0]?.issue ?? input.ticket.trim().toUpperCase(), piece: input.piece ?? null, heldBy: a.heldBy.map(held(principal)), ...renewal });

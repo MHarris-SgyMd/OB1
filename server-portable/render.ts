@@ -3275,11 +3275,11 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
-/** A renewal refused WORK_CLAIMED: renew_claim's, and claim_work's where its token renewed the caller's own claim on this work (SMD-5097). */
+/** A renewal refused WORK_CLAIMED: renew_claim's, and claim_work's where its token names the caller's own claim on this work (SMD-5097). */
 const renewalInTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>) => `${inTheWay(r, OWN_KEY_RENEWING)} Your claim lapsed before another covered its work.`;
 /**
  * claim_work's WORK_CLAIMED (SMD-5097): a renewal's words where its token proved the caller's own unreleased claim on
- * exactly this work, which 115 renews, so that the reference's "On a renewal" is read, not its new claim's bullets; the
+ * exactly this work, a renewal to 115, so that the reference's "On a renewal" is read, not a new claim's bullets; the
  * condition said where that could not be read; a new claim's words otherwise.
  */
 const claimInTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>) =>
