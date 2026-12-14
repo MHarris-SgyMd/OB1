@@ -21623,8 +21623,10 @@ if (want("16")) {
               `        superseded by ${pagedThird}`,
               `     part ${acceptedPaged} — judged by ${PKEY} on 2026-10-01`,
               "     decided by: [16d] parts reviewer, operator",
+              // The decision's time whole (SMD-4446 PR 3b-2): what a later decision of the part passes back.
+              /^ {5}decided at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
               "     note: [16d] agreed",
-              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read",
+              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read",
               `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass's own settle, which no reviewer decided — proposal ${pagedWhole}`,
               `        the settle's note: ${passSettledNote("no conflict found again", PKEY)}`,
               "",

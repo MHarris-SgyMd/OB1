@@ -268,7 +268,7 @@ console.log('▸ a decided part');
 	const accepted = page([{ ...DECIDED, reviewed_by: 'op-key', reviewed_by_agent: true, reviewed_by_kind: 'operator', review_note: 'read both', older_edited: true, older_superseded_by: N }]);
 	const want = [...HEAD, 'older · 2026-11-20 10:00 UTC · edited since judged · holds the statement', STATEMENT, OLDER_BEGINS, `Superseded by ${N}, the newer thought of this pair`,
 		'newer · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('accepted 2026-11-28 09:00 UTC: read both'), 'Decided by op-key (operator)',
-		'Moved: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read.'];
+		'Moved: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read.'];
 	assert(same(listed(accepted), want), `an accepted part whose older text has moved: the side says it was edited since judged and names the thought that supersedes it, the pair's other; the part's line gives the decision's time and note; who decided; and that a text has moved (${diff(listed(accepted), want)})`);
 	const superseders = [...accepted.matchAll(/data-testid="superseded-by">Superseded by <a [^>]*href="([^"]*)"/g)].map((m) => m[1]);
 	assert(JSON.stringify(superseders) === JSON.stringify([`/dashboard/thoughts/${N}`]) && count(accepted, 'data-testid="decided-by"') === 1 && count(accepted, 'data-testid="moved"') === 1 && count(accepted, 'data-testid="waits"') === 0 && count(accepted, 'data-testid="waits-key"') === 0,

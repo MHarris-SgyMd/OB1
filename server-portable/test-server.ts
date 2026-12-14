@@ -11979,16 +11979,16 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && lines({ status: "stale" }).includes("   WAITS: a rebuild marked this part stale")
       && lines({ status: "stale", older_edited: true }).includes("   WAITS: a rebuild marked this part stale, a text having moved since it was judged")
       && !lines({}).some((l) => l.includes("WAITS") || l.includes("MOVED") || l.includes("WHOLE"))
-      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", older_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read")
+      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", older_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read")
       && !lines({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", older_edited: true }).some((l) => l.includes("MOVED") || l.includes("WAITS"))
       && lines({ whole_id: W, whole_status: "pending", whole_verdict: "older_supersedes_newer", whole_by_pass: false }).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, pending (the older thought supersedes the newer) — proposal ${W}`,
-    "an undecided part whose text has moved says that it waits and why; a stale one that a rebuild marked it (and that a text moved, where one did); an accepted one that its judgement is of the earlier text and that the row does not record which its accept read; a rejected one neither; a whole-thought proposal on the pair is named with its status and verdict; a part with none of these carries no such line");
+    "an undecided part whose text has moved says that it waits and why; a stale one that a rebuild marked it (and that a text moved, where one did); an accepted one that its judgement is of the earlier text and that the listing does not say which its accept read; a rejected one neither; a whole-thought proposal on the pair is named with its status and verdict; a part with none of these carries no such line");
   // Review pass 3, what no row held. A text moved on either side: the stale part's line and the accepted part's read
   // the older side alone and passed. A quote gone from one side is said on that side's line. And the pass's key is
   // printed through judgeKeyText: one that holds a line break and an `ID:` line starts no line.
   const keyLines = lines({ judge_key: `consolidate:a@p4\n   ID: ${W}` });
   assert(lines({ status: "stale", newer_edited: true }).includes("   WAITS: a rebuild marked this part stale, a text having moved since it was judged")
-      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", newer_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read")
+      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", newer_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read")
       && lines({ shown_by_in_text: false, shown_by_before: null, shown_by_after: null })[5] === "   newer [2026-11-24] shows it: no longer in its text: «the exporter shipped on Thursday»"
       && lines({ shown_by_in_text: false, shown_by_before: null, shown_by_after: null })[2] === "   older [2026-11-20] holds the statement: in its text: Plan for the exporter. «We ship the exporter by Friday»."
       && keyLines.filter((l) => /^\s*ID: /.test(l)).length === 2 && keyLines.includes(`   part ${P} — judged by "consolidate:a@p4\\n   ID: ${W}" on 2026-11-27`),

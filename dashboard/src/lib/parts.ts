@@ -101,7 +101,7 @@ export const PART_WAITS = {
 export const PART_WAITS_KEY =
 	'A part marked Waits is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for.';
 /** What an accepted part whose text has moved says, in the listing's words: what the row can know. */
-export const PART_MOVED = 'a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read';
+export const PART_MOVED = 'a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read';
 /**
  * What a whole-thought proposal the pass itself settled says, in the listing's words: no reviewer made that rejection.
  * Why is the settle's own note, which the row carries and the page shows under this (review pass 3: the words ended

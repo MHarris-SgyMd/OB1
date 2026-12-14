@@ -881,9 +881,11 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     ...(partWaits(p)
       ? [`${indent}   WAITS: ${p.status === "stale" ? `a rebuild marked this part stale${moved ? ", a text having moved since it was judged" : ""}` : "a text has moved since this part was judged"}`]
       : []),
-    // An accept can be forced after a text moved, which the row does not record (review pass 2: the line said every
-    // such accept was of the earlier text).
-    ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read`] : []),
+    // An accept can be forced after a text moved (review pass 2: the line said every such accept was of the earlier
+    // text). Since migration 167 the part's row records whether it was, and each text's fingerprint as accepted; the
+    // listing's row (163) does not carry them, so the line says what the listing does not show, where until SMD-4446
+    // PR 3b-2 it said the row does not record it.
+    ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read`] : []),
     ...(w ? [`${indent}   WHOLE: this pair also holds a whole-thought proposal, ${wholeSays} — proposal ${w.id}`] : []),
     ...(settleNote ? [`${indent}      the settle's note: ${settleNote}`] : []),
   ].join("\n");
