@@ -204,6 +204,8 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   const candidates = candidatesOf(picked);
   if (candidates.length === 0) { say(`no run: no ticket to take (${picked.tickets} open ticket(s) labelled agent-ready)`); return 0; }
   say(`candidates: ${candidates.join(", ")}`);
+  // A check that couldn't run holds nothing, so the log is where an unattended run says so (SMD-5137 review pass 1).
+  for (const v of picked.verdicts) if (candidates.includes(v.identifier)) for (const note of v.notes ?? []) say(`note on ${v.identifier}, ${mask(note)}`);
 
   // Step 3: the run, on the first candidate that goes on. The tickets are taken from the selection's own board read,
   // after step 0, so the verdicts and the take agree.

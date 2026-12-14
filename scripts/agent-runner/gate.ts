@@ -16,16 +16,19 @@
  *     no two names differing only in case), no file GitHub reads to render the branch, no new dependency, no file over
  *     1 MB but a regular file the base holds over it, grown within its bound (size.ts fileCapProblem, SMD-4967), none
  *     of a refused type or binary, no symlink or submodule; on the net diff (taken --text, with no external diff or
- *     textconv driver), the size cap; and no secret in any commit's added lines or names, its whole object, or any
- *     model text bound for the PR;
+ *     textconv driver), the size cap; no secret in any commit's added lines or names, its whole object, or any
+ *     model text bound for the PR; and none of this host's own paths in any commit's added lines, names or object
+ *     (SMD-5199: the PR body's are replaced instead, publish.ts);
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
- * It also names, for the top of the PR body, any changed file CI runs as a check, since CI runs the branch's copy.
+ * It also names, for the top of the PR body, any changed file CI runs as a check or one of the base's checks loads
+ * (ciCheckSet), since CI runs the branch's copy.
  */
 
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { fileCapProblem, parseTree, type Tree } from "./size.ts";
+import { hostPathsIn, scrubHost, type HostPath } from "./text.ts";
 
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
@@ -64,16 +67,121 @@ export type GateInput = {
   reviewFindings: ReviewFinding[];
   /** The diff's size cap in bytes (the whole added/changed text). */
   sizeCapBytes: number;
+  /** This host's own paths (SMD-5199): a commit whose message or added lines hold one fails the gate, as a secret does. */
+  hostPaths: HostPath[];
   deps: GateDeps;
 };
 
 /** One check's verdict. */
 export type Check = { name: string; pass: boolean; detail: string };
-/** The gate's verdict: whether every check passed, each check, and the files CI runs as a check that the PR body must name. */
+/** The gate's verdict: whether every check passed, each check, and the files CI runs as a check, or within one, that the PR body must name. */
 export type GateResult = { pass: boolean; checks: Check[]; ciCheckFiles: string[] };
 
-/** Files CI runs as a check against the branch's own copy, so a change to one is named at the top of the PR body. */
-export const CI_CHECK_FILE = /^scripts\/(check-[A-Za-z0-9-]+\.ts|commitlint\.config\.ts|commit-grammar\.ts)$/;
+/** A check CI runs against the branch's own copy, by its name: a change to one is named at the top of the PR body. */
+export const CI_CHECK_FILE = /^scripts\/check-[^/]+\.ts$/;
+/**
+ * What CI runs within a check that no name marks and no import gives, written out (SMD-5063): commitlint's config,
+ * which CI names in its own command; the recipe's file the checker loads by a path it builds; and the extension's
+ * reader, whose text the checker's sensitivity generator runs through node:vm. Nothing finds another file loaded or
+ * run so: one is named once it is written here.
+ */
+export const CI_CHECK_EXTRA: readonly string[] = [
+  "integrations/chrome-capture-extension/lib/sensitivity.js",
+  "recipes/gmail-smart-pull/scripts/lib/sensitivity.mjs",
+  "scripts/commitlint.config.ts",
+];
+/**
+ * The extra entry that is no module: the checker runs its text as a script, and a script may hold what the scan of a
+ * module refuses (a doubled parameter, an HTML comment). It is a file of the set, read for no import.
+ */
+export const CI_CHECK_RUN_FROM_TEXT: ReadonlySet<string> = new Set(["integrations/chrome-capture-extension/lib/sensitivity.js"]);
+/** How the engine reads a file's imports, by its ending; a file of any other ending is read for none. */
+const SCAN_AS: Record<string, "ts" | "tsx" | "js" | "jsx"> = { ts: "ts", mts: "ts", cts: "ts", tsx: "tsx", js: "js", mjs: "js", cjs: "js", jsx: "jsx" };
+/**
+ * Where the scan reads a file as running: under Bun, as CI runs a check, with NODE_ENV and BUN_ENV as CI leaves them
+ * (unset, which Bun reads as development). The scan drops an import in a branch it folds away, and it folds
+ * `process.browser` by its target (a browser, unless told) and `process.env.NODE_ENV` and `process.env.BUN_ENV` by
+ * the environment of the process that scans: the runner's, not CI's. The checker pins the same two names on its own bundle of a build step.
+ */
+export const SCAN_WHERE = { target: "bun", define: { "process.env.NODE_ENV": '"development"', "process.env.BUN_ENV": '"development"' } } as const;
+
+/** The path a relative specifier names from the file that wrote it, both from the root; null where it climbs out of the root. */
+function importedFrom(file: string, said: string): string | null {
+  const parts = file.split("/").slice(0, -1);
+  for (const part of said.split("/")) {
+    if (part === "..") {
+      if (parts.pop() === undefined) return null;
+    } else if (part !== "." && part !== "") parts.push(part);
+  }
+  return parts.join("/");
+}
+
+/**
+ * The files a set of entries loads by an import, to any depth, the entries among them: each relative specifier a file
+ * writes (an `import`, an `export … from`, an `import()` of a literal, a `require.resolve`), followed where `has` holds
+ * a file at exactly the path written. The imports are the engine's own reading (`Bun.Transpiler().scan`): an import of
+ * a type alone is none, and text in a string or a comment is none; no file is run. A file `read` cannot give, or whose
+ * text does not parse, is told of in `unread`. Not followed, measured on Bun 1.4.3: a `require("…")` call, an
+ * `import.meta.require`, a specifier the code builds, one written without its file's ending, and a package. The gate's
+ * self-check holds this reading to Bun's bundler over the checkout's own checks, so a form the bundler follows and this
+ * does not (a `require()` call, a name without its ending) fails there once a check uses it. A specifier the code
+ * builds, and an `import.meta.require`, fail nowhere: see CI_CHECK_EXTRA.
+ */
+export function importClosure(entries: readonly string[], has: (path: string) => boolean, read: (path: string) => string | null): { files: Set<string>; unread: string[] } {
+  const files = new Set(entries.filter(has));
+  const unread: string[] = [];
+  const todo = [...files];
+  for (let file = todo.pop(); file !== undefined; file = todo.pop()) {
+    const loader = SCAN_AS[/\.([^./]+)$/.exec(file)?.[1] ?? ""];
+    if (loader === undefined) continue;
+    const text = read(file);
+    if (text === null) {
+      unread.push(`${shown(file, 120)}: its content couldn't be read`);
+      continue;
+    }
+    let said: string[];
+    try {
+      said = new Bun.Transpiler({ loader, ...SCAN_WHERE }).scan(text).imports.map((i) => i.path);
+    } catch {
+      unread.push(`${shown(file, 120)}: its imports couldn't be read`);
+      continue;
+    }
+    for (const s of said) {
+      if (!/^\.\.?\//.test(s)) continue;
+      const path = importedFrom(file, s);
+      if (path !== null && has(path) && !files.has(path)) {
+        files.add(path);
+        todo.push(path);
+      }
+    }
+  }
+  return { files, unread };
+}
+
+/**
+ * The files the base's checks load (SMD-5063): each `scripts/check-*.ts` the base holds, the extra entries, and what
+ * they import (importClosure), read from the base's own blobs, by id. The base is main's commit, a person's merge, and
+ * none of it is the branch's work. A rule the checker imports is the checker's: `scripts/fragments.ts` holds its rule
+ * for a change record, so a branch that loosened it there would pass by its own copy with no check file changed. Any
+ * file a check imports runs inside it and can change what it says, so each is in the set, a rule's home or not. The set
+ * is the base's: a file a check comes to import on main is named to the next run with nothing to edit here, and a
+ * file the BRANCH makes a check import is not named, where the check or loaded file that gained the import, which the
+ * branch had to change, is. Two kinds of file in the set are read for no import: the extra the checker runs from its
+ * text, and a path the base holds as a symbolic link, whose blob is the link's own text (a link's text that did not
+ * parse would fail every run's gate, and one that did would be scanned as code). The self-check's bundler row fails the
+ * pull request that makes a check import through a link, since the bundler gives the file linked to.
+ */
+export function ciCheckSet(git: GitRun, bareRepo: string, baseTree: Tree): { files: Set<string>; unread: string[] } {
+  const entries = [...baseTree.keys()].filter((p) => CI_CHECK_FILE.test(p) || CI_CHECK_EXTRA.includes(p)).sort();
+  const read = (path: string): string | null => {
+    if (CI_CHECK_RUN_FROM_TEXT.has(path) || !/^100(644|755)$/.test(baseTree.get(path)?.mode ?? "")) return "";
+    const blob = git(["-C", bareRepo, "cat-file", "blob", baseTree.get(path)?.id ?? ""]);
+    return blob.code === 0 ? blob.stdout : null;
+  };
+  const closure = importClosure(entries, (path) => baseTree.has(path), read);
+  return { files: closure.files, unread: closure.unread.map((u) => `the base's ${u}`) };
+}
+
 /** File types CLAUDE.md refuses, by extension (a binary blob, an archive, an executable). */
 export const REFUSED_EXT = /\.(exe|dmg|zip|tar\.gz|tgz|tar|gz|bz2|xz|7z|rar|so|dylib|dll|bin|o|a|class|jar|wasm|pdf|png|jpe?g|gif|ico|mp4|mov|woff2?)$/i;
 /** A dependency manifest or lockfile: a change to one is a new dependency the gate refuses (the guard already blocks the Edit/Write tools; this catches a Bash-made change). */
@@ -176,6 +284,10 @@ export const MESSAGE_CHECK = "each message is plain text, as its object holds it
 export const PATH_CHECK = "no path a checkout would read as another, or the gate can't read as git holds it";
 /** The per-file cap's check name (size.ts fileCapProblem, SMD-4967). */
 export const FILE_CHECK = "no file over 1 MB but the base's own, grown within its bound";
+/** The host-path check's name (SMD-5199): run.ts records its detail, where each path was, for the person the run goes to. */
+export const HOST_PATH_CHECK = "no path of this host's in the commits or messages";
+/** The most places the host-path check's detail names; the rest are counted. */
+export const HOST_PATH_PLACES = 10;
 
 const ok = (name: string, detail = ""): Check => ({ name, pass: true, detail });
 const bad = (name: string, detail: string): Check => ({ name, pass: false, detail });
@@ -278,7 +390,6 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const nameStatus = deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", base, branch]);
   if (nameStatus.code !== 0) return { checks: [bad("diff reads", `git diff --name-status failed: ${shown(nameStatus.stderr)}`)], ciCheckFiles: [] };
   const net = parseNameStatus(nameStatus.stdout);
-  const netPaths = net.flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path]));
 
   // Every commit's own changes, each path with the commits that touched it, so a report names where it came from.
   const found = new Map<string, Set<string>>();
@@ -326,6 +437,10 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const baseTree: Tree | null = baseParsed instanceof Map ? baseParsed : null;
   if (baseTree === null) unread.push(`the names in ${shown(base, 12)}: ${baseParsed === "unparsed" ? "an entry the gate couldn't parse" : baseParsed === "twins" ? "two paths that read as one name" : shown(baseList.stderr)}`);
   else for (const n of baseTree.keys()) note(n);
+  // The files the base's checks load, for the PR body's line: a base check that can't be read is a failed read, since
+  // the gate names no set it could not read whole.
+  const ciSet = baseTree === null ? { files: new Set<string>(), unread: [] } : ciCheckSet(deps.git, input.bareRepo, baseTree);
+  unread.push(...ciSet.unread);
   const names = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", branch]);
   if (names.code !== 0) unread.push(`the names in ${shown(branch, 12)}: ${shown(names.stderr)}`);
   else for (const n of names.stdout.split("\0")) if (n !== "") note(n);
@@ -409,42 +524,88 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const bytes = Buffer.byteLength(diff.stdout);
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
-  const ciCheckFiles = [...new Set(netPaths.filter((p) => CI_CHECK_FILE.test(p)))].sort();
+  // The files CI runs as a check or within one, for the PR body's line: a check by its name, or a file of the base's
+  // set, its extra entries among them. Those the base holds come first (changed or deleted), then those the branch
+  // adds, each in name order: the body shows the first 50 (publish.ts), and a branch can add any number of
+  // `scripts/check-*.ts`, which would otherwise sort above `scripts/fragments.ts` and push it under "and N more".
+  const inCi = (path: string): boolean => CI_CHECK_FILE.test(path) || ciSet.files.has(path);
+  const namedOf = (added: boolean): string[] => [...new Set(net.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
+  const ciCheckFiles = [...namedOf(false), ...namedOf(true)];
   return { checks, ciCheckFiles };
 }
 
-/** The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and the worker's report, each scanned with the session hook's scanner. */
-export function checkSecrets(input: GateInput, commits: CommitInfo[]): Check {
+/** One commit as a push publishes it: its hash, its added lines and the lines naming its files, and its whole object. */
+export type CommitText = { hash: string; added: string[]; object: string };
+
+/**
+ * What a push publishes of each commit, read once for the secret and host-path checks: its added lines and the lines
+ * naming its files (`diff --git` and `+++`), and its whole object; and what couldn't be read. Each commit's own lines,
+ * not the net diff: a secret added in one commit and removed in a later one is gone from the net diff but still in the
+ * branch history the PR carries. The branch holds no merge (checkBranch), so `git show` is each commit's diff against
+ * its single parent, and a `diff --git` line names each path, an empty file's included (its diff has no `+++` line).
+ * The object is as the commit holds it (rawMessage), header lines and all: a re-encoding log could turn a token into
+ * other characters, and a header (a note line, a signature's armour) is pushed with the commit.
+ */
+export function readCommitTexts(input: GateInput, commits: CommitInfo[]): { texts: CommitText[]; unread: string[] } {
   const { deps } = input;
-  // Each commit's own added lines, not the net diff: a secret added in one commit and removed in a later one is gone
-  // from the net diff but still in the branch history the PR carries, so it must be scanned commit by commit.
-  // The branch holds no merge (checkBranch), so `git show` is each commit's diff against its single parent.
-  // The `diff --git` lines carry each path's name, an empty file's included (its diff has no `+++` line).
   const unread: string[] = [];
-  const added = commits
-    .map((c) => {
-      const show = deps.git(["-C", input.bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", c.hash]);
-      if (show.code !== 0) unread.push(`${c.hash.slice(0, 8)}'s changes couldn't be read`);
-      return show.stdout;
-    })
-    .join("\n")
-    .split("\n")
-    .filter((l) => l.startsWith("+") || l.startsWith("diff --git "))
-    .join("\n");
-  // The commits as their objects hold them (rawMessage), header lines and all: a re-encoding log could turn a token
-  // into other characters, and a header (a note line, a signature's armour) is pushed with the commit.
-  const objects = commits.map((c) => {
+  const texts = commits.map((c) => {
+    const show = deps.git(["-C", input.bareRepo, "show", "--text", "--no-ext-diff", "--no-textconv", "--format=", c.hash]);
+    if (show.code !== 0) unread.push(`${c.hash.slice(0, 8)}'s changes couldn't be read`);
     const raw = rawMessage(deps.git, input.bareRepo, c.hash);
     if (raw === null) unread.push(`${c.hash.slice(0, 8)}'s object couldn't be read`);
-    return raw?.object ?? "";
-  }).join("\n");
+    return { hash: c.hash, added: show.stdout.split("\n").filter((l) => l.startsWith("+") || l.startsWith("diff --git ")), object: raw?.object ?? "" };
+  });
+  return { texts, unread };
+}
+
+/** The secret check: every commit's added lines and file names, every commit's whole object (its header and message), and the worker's report, each scanned with the session hook's scanner. */
+export function checkSecrets(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
+  const { deps } = input;
+  const added = read.texts.map((t) => t.added.join("\n")).join("\n");
+  const objects = read.texts.map((t) => t.object).join("\n");
   const findings = [
-    ...unread,
+    ...read.unread,
     ...deps.scanSecrets(added).map((r) => `added: ${r}`),
     ...deps.scanSecrets(objects).map((r) => `message: ${r}`),
     ...deps.scanSecrets(input.workerReport).map((r) => `report: ${r}`),
   ];
   return findings.length === 0 ? ok("no secret in the commits, messages or report") : bad("no secret in the commits, messages or report", findings.join("; "));
+}
+
+/**
+ * The host-path check (SMD-5199): no commit's object (its message and header) or added lines, its files' names among
+ * them, holds one of this host's own paths. The runner can't rewrite a commit without changing what the gate passed,
+ * so a path there fails the gate, as a secret does, where the PR body's are replaced (publish.ts). The detail says
+ * where each was, the commit and its message or the file of the line, with the path's placeholder and never the path:
+ * a file's name is shown with the host's paths in it replaced. A commit the gate couldn't read fails the secret check,
+ * not this one, so this one's detail names only paths found.
+ */
+export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
+  const places: string[] = [];
+  for (const t of read.texts) {
+    const at = t.hash.slice(0, 8);
+    const inObject = hostPathsIn(t.object, input.hostPaths);
+    if (inObject.length > 0) places.push(`${at}'s message (${inObject.join(", ")})`);
+    // The commit's lines read whole first: only a commit holding a path is read line by line for where.
+    if (hostPathsIn(t.added.join("\n"), input.hostPaths).length === 0) continue;
+    // The added lines by file: a `diff --git` line starts each file's, and is itself the file's name, as is its `+++`.
+    let file = "";
+    const byFile = new Map<string, Set<string>>();
+    for (const line of t.added) {
+      // `a/<name> b/<name>` is the one name, shown once; a name git quoted, or two that differ, are shown as git gave them.
+      if (line.startsWith("diff --git ")) file = line.slice("diff --git ".length).replace(/^a\/(.*) b\/\1$/, "$1");
+      for (const w of hostPathsIn(line, input.hostPaths)) {
+        const s = byFile.get(file) ?? new Set<string>();
+        s.add(w);
+        byFile.set(file, s);
+      }
+    }
+    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubHost(f, input.hostPaths), 120)} (${[...ws].join(", ")})`);
+  }
+  if (places.length === 0) return ok(HOST_PATH_CHECK);
+  const more = places.length - HOST_PATH_PLACES;
+  return bad(HOST_PATH_CHECK, `${places.slice(0, HOST_PATH_PLACES).join("; ")}${more > 0 ? `; and ${more} more` : ""}`);
 }
 
 /** The work check: the worker's report carries each Verify item's status, and every review finding is fixed or listed for the PR body. */
@@ -475,8 +636,10 @@ export function mentionsVerify(report: string, item: string): boolean {
 export function gate(input: GateInput): GateResult {
   const branch = checkBranch(input);
   const diff = checkDiff(input, branch.commits);
-  const secrets = checkSecrets(input, branch.commits);
+  const read = readCommitTexts(input, branch.commits);
+  const secrets = checkSecrets(input, branch.commits, read);
+  const hostPaths = checkHostPaths(input, branch.commits, read);
   const work = checkWork(input);
-  const checks = [...branch.checks, ...diff.checks, secrets, ...work];
+  const checks = [...branch.checks, ...diff.checks, secrets, hostPaths, ...work];
   return { pass: checks.every((c) => c.pass), checks, ciCheckFiles: diff.ciCheckFiles };
 }

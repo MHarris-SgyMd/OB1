@@ -2716,8 +2716,13 @@ export const ROLE_GRANTS = Object.freeze({
     // through 163's listing, which runs as the caller and reads thoughts, the
     // proposals and ob1_agents too (SMD-4446 PR 3a-2); the brain's record, which counts the
     // queue for brain_info, keyed /health and preflight's settled parts row
-    // (PR 3a-3); preflight's lineage census and its proposals row; and
-    // thought_validity (154). The decision arrives with the
+    // (PR 3a-3); fetch and the search and list pages, through 164's read of the
+    // accepted parts standing on a thought, which runs as the caller and reads
+    // thoughts too (PR 3c);
+    // preflight's lineage census and its proposals row; and
+    // thought_validity, which takes a part's lineage row by its part (154)
+    // and marks a thought with its accepted parts through 164's read (165,
+    // PR 3c-3). The decision arrives with the
     // ticket's later review surfaces, and 151 carries this grant to the roles
     // that hold the proposals' (SELECT and UPDATE both) so those surfaces need
     // no grant of their own. An accept reads both thoughts' texts, which is
@@ -2873,7 +2878,7 @@ export const ROLE_GRANTS = Object.freeze({
   // drafts and their revisions are these three tables, written only through
   // upsert_page, write_page_section, accept_page_section and
   // release_page_section, reject_page_section, lock_page_section, delete_page_section
-  // (SECURITY INVOKER, PUBLIC's EXECUTE as every core function but 118's release and 144's two). No DELETE
+  // (SECURITY INVOKER, PUBLIC's EXECUTE as every core function but 118's release, 144's two and 166's two). No DELETE
   // on pages (a page goes with its thought's delete, the capture group's) or
   // on the revisions (they go with their section's cascade, which runs as the
   // tables' owner); DELETE on page_sections, since delete_page_section deletes
@@ -2908,7 +2913,7 @@ export const ROLE_GRANTS = Object.freeze({
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
-  // release_closed_ticket_claims — the one core function whose EXECUTE is not
+  // release_closed_ticket_claims — a core function whose EXECUTE is not
   // PUBLIC's. It reads ob1_ticket_head, thoughts and ob1_agents, the capture
   // group's SELECTs. Soft: board-sync without it says so once per run and the
   // claims stay until their holders release them.

@@ -10,20 +10,26 @@
  *   bun scripts/agent-runner/gate-check.ts --self-check
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
-  DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
-  mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
+  SCAN_WHERE, ciCheckSet, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
 } from "./record.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { FILE_CAP, GROWTH_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
+import type { HostPath } from "./text.ts";
 
 const BOT = { name: "Agent Runner Bot", email: "bot@agent-runner.invalid" };
+/** The host's paths the gate's input names (SMD-5199): a home, the run's directory under it, and a run's temp directory. */
+const FAKE_HOME = "/Users/host-fixture-5199";
+const FAKE_RUN = `${FAKE_HOME}/.local/share/open-brain/agent-runner/runs/R1`;
+const FAKE_TMP = "/private/tmp/obr-0123abcd";
+const HOST_PATHS: HostPath[] = [[FAKE_HOME, "~"], [FAKE_RUN, "<run>"], [FAKE_TMP, "<tmp>"]];
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -137,7 +143,7 @@ export async function selfCheck(): Promise<number> {
       bareRepo: bare, base, branch: "agent/smd-9-x", bot: BOT,
       ticket: { identifier: "SMD-9", verify: ["the change is in feature.txt"] },
       workerReport: "I added the change to feature.txt and checked it.", reviewFindings: [{ summary: "a nit", fixed: true }],
-      sizeCapBytes: 1_000_000, deps: deps(), ...over,
+      sizeCapBytes: 1_000_000, hostPaths: HOST_PATHS, deps: deps(), ...over,
     });
 
     await section("the gate passes a clean branch", async () => {
@@ -478,6 +484,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("blob")), "each commit's changes read", "content couldn't be read"), "a blob whose content can't be read is a failed read");
       await ok(() => readFails(failing((a) => a.includes("cat-file") && a.includes("commit")), MESSAGE_CHECK, "couldn't be read"), "a commit object that can't be read is a failed check");
       await ok(() => readFails(failing((a) => a.includes("show")), "no secret in the commits, messages or report", "couldn't be read"), "a commit's changes the secret scan can't read fail it");
+      await ok(() => gate(input({ deps: failing((a) => a.includes("show")) })).checks.find((c) => c.name === HOST_PATH_CHECK)?.pass === true, "and the host-path check, whose detail names only paths found, doesn't call an unread commit a host path (SMD-5199 review pass 1)");
       await ok(() => readFails(failing((a) => a.includes("ls-tree")), "each commit's changes read", "the names in"), "a tree whose names can't be listed (for the case check) is a failed read");
       await ok(() => { const r = checkDiff(input(), [{ hash: base, parents: 2, an: "", ae: "", cn: "", ce: "", sign: "N" }]); return r.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("2 parents") === true; }, "a commit of two parents (which diff-tree prints nothing for) is a failed read, not a clean one");
       await ok(() => checkDiff(input(), []).checks.find((c) => c.name === "each commit's changes read")?.pass === false, "no commits to read is a failed read");
@@ -587,6 +594,31 @@ export async function selfCheck(): Promise<number> {
       await ok(() => unparsed.checks.find((c) => c.name === "each commit's changes read")?.detail.includes("an entry the gate couldn't parse") === true && capCheck(unparsed)?.pass === false, "a base listing that doesn't parse is a failed read, and the edit is then refused");
     });
 
+    await section("the gate's reading of imports, against Bun's bundler on this checkout's own checks (SMD-5063)", async () => {
+      // The gate reads a base's imports with the engine's scan and follows a path as written. The bundler is what
+      // resolves a check's imports when CI runs it. Every file the bundler gives for this checkout's checks must be
+      // one the gate's reading gives: a check that came to import a file in a form the reading does not follow (a
+      // require() call, a name without its ending) fails here, before a run meets a base that holds it.
+      const root = realpathSync(join(import.meta.dir, "..", ".."));
+      const isFile = (f: string): boolean => { try { return statSync(join(root, f)).isFile(); } catch { return false; } };
+      const entries = [...readdirSync(join(root, "scripts")).map((n) => `scripts/${n}`).filter((f) => CI_CHECK_FILE.test(f)), ...CI_CHECK_EXTRA].sort();
+      await ok(() => entries.length > CI_CHECK_EXTRA.length && entries.every(isFile), `each extra entry is a file of this checkout, and it holds a check (${entries.filter((e) => !isFile(e)).map((e) => `${e} is no file here: if it was renamed or removed, CI_CHECK_EXTRA in gate.ts names the file a check loads now, or loses the entry`).join("; ") || "all there"})`);
+      const read = importClosure(entries, isFile, (f) => { try { return CI_CHECK_RUN_FROM_TEXT.has(f) ? "" : readFileSync(join(root, f), "utf8"); } catch { return null; } });
+      // The entry the checker runs as a script is no module to bundle. NODE_ENV and BUN_ENV are pinned as the gate's
+      // scan pins them, so the row reads as CI runs a check whatever this process's own are.
+      const built = await Bun.build({ entrypoints: entries.filter((e) => isFile(e) && !CI_CHECK_RUN_FROM_TEXT.has(e)).map((e) => join(root, e)), packages: "external", metafile: true, throw: false, ...SCAN_WHERE });
+      const bundled = new Set<string>();
+      for (const [file, { imports }] of Object.entries(built.metafile?.inputs ?? {})) {
+        for (const f of [file, ...imports.filter((i) => !i.external).map((i) => i.path)]) {
+          const from = relative(root, resolve(f)).split("\\").join("/");
+          if (isFile(from)) bundled.add(from);
+        }
+      }
+      const missed = [...bundled].filter((f) => !read.files.has(f)).sort();
+      await ok(() => built.success && bundled.size > entries.length, `the bundler reads this checkout's checks, and gives more files than the entries (${bundled.size} for ${entries.length}; ${built.logs.map((l) => `${l.position?.file ? `${relative(root, l.position.file)}: ` : ""}${l.message}`).join("; ") || "no log"})`);
+      await ok(() => read.unread.length === 0 && missed.length === 0, `every file the bundler gives is one the gate's reading gives (${read.files.size} read, ${bundled.size} bundled${missed.length ? `; not read: ${missed.join(", ")}: a check or a file it loads imports each in a form the gate does not follow, so write it as an import of the file's full relative name` : ""}${read.unread.length ? `; ${read.unread.join("; ")}` : ""})`);
+    });
+
     await section("fileCapProblem, the per-file cap's rule (SMD-4967)", async () => {
       const file = (size: number, mode = "100644") => ({ mode, size });
       await ok(() => fileCapProblem("x.ts", FILE_CAP, "100644", undefined) === null && fileCapProblem("x.ts", FILE_CAP + 1, "100644", file(FILE_CAP + 1)) === null, "a file at the cap, or over it at its base size, is within it");
@@ -613,6 +645,61 @@ export async function selfCheck(): Promise<number> {
       await ok(() => rawMessage(fake(`tree ${id}\n${who}\nencoding in the body is fine\n`), "r", "h")?.problem === null, "an 'encoding' line in the message body, not the header, is no problem");
       await ok(() => rawMessage(fake(`tree ${id}\nparent ${"b".repeat(40)}\nparent hidden text\n${who}\n[core] x (SMD-9)\n`), "r", "h")?.problem?.includes("beyond tree") === true && rawMessage(fake(`tree ${id}\nparent ${"b".repeat(40)}\n${who}\n[core] x (SMD-9)\n`), "r", "h")?.problem === null, "a parent line must hold an id alone, wherever it stands; one that does passes");
       await ok(() => rawMessage(fake(`tree ${id}\n${who}\n[core] x (SMD-9)\n\nbody\n\nmore\n`), "r", "h")?.message.startsWith("[core] x (SMD-9)\n") === true, "the message starts at the header's end, the first blank line, not a later one");
+    });
+
+    await section("the gate's host-path check: a host path in a commit's message or added lines fails it, its place recorded, never the path (SMD-5199)", async () => {
+      /** A branch of the given commits from base, each a map of files to write (null: remove) and its message. */
+      const branchOf = (name: string, commits: { files: Record<string, string | null>; msg: string }[]): void => {
+        const w = join(fixture, `work-${name.replace(/\W+/g, "-")}`);
+        git(["clone", "-q", bare, w], fixture);
+        git(["switch", "-q", "-c", name], w);
+        for (const c of commits) {
+          for (const [f, t] of Object.entries(c.files)) {
+            if (t === null) git(["rm", "-q", f], w);
+            else {
+              mkdirSync(join(w, f, ".."), { recursive: true });
+              writeFileSync(join(w, f), t);
+              git(["add", f], w);
+            }
+          }
+          git(["commit", "-q", "-m", c.msg], w);
+        }
+        git(["push", "-q", "origin", name], w);
+      };
+      const hostCheck = (r: GateResult) => r.checks.find((c) => c.name === HOST_PATH_CHECK);
+      const named = (r: GateResult): string => hostCheck(r)?.detail ?? "";
+      await ok(() => { const r = gate(input()); return r.pass && hostCheck(r)?.pass === true; }, "a clean branch passes the host-path check");
+
+      branchOf("agent/smd-9-msgpath", [{ files: { "m.txt": "m\n" }, msg: `[core] the fix, tried at ${FAKE_HOME}/scratch (SMD-9)` }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msgpath" })); const d = named(r); return !r.pass && hostCheck(r)?.pass === false && /^[0-9a-f]{8}'s message \(~\)$/.test(d) && !d.includes(FAKE_HOME); }, "a commit message holding the home fails, its detail naming the commit's message and ~, not the path");
+
+      branchOf("agent/smd-9-linepath", [{ files: { "notes.md": `run it from ${FAKE_RUN}/clone\nand ${FAKE_TMP}/x\n` }, msg: "[core] notes (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-linepath" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, notes\.md \(<run>, <tmp>\)$/.test(d) && !d.includes(FAKE_HOME) && !d.includes("obr-0123abcd"); }, "an added line holding the run's directory and a temp directory fails, naming the file and <run>, <tmp>: the run's directory not also as ~");
+
+      branchOf("agent/smd-9-addremovepath", [{ files: { "p.txt": `${FAKE_HOME}\n` }, msg: "[core] wip (SMD-9)" }, { files: { "p.txt": null }, msg: "[core] tidy (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-addremovepath" })); return !r.pass && /, p\.txt \(~\)$/.test(named(r)); }, "a path added in one commit and removed in the next still fails: the push carries every commit");
+
+      // Only this host's paths: a fixture naming some other run's temp directory, or a home like it, is no leak of this one.
+      branchOf("agent/smd-9-otherpath", [{ files: { "fixture.ts": `const tmp = "/private/tmp/obr-deadbeef";\nconst home = "/Users/someone-else";\nconst near = "${FAKE_HOME}x/a";\n` }, msg: "[core] a fixture (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-otherpath" })); return r.pass && hostCheck(r)?.pass === true; }, "a path that is not this host's own passes, one that only starts like the home among them");
+
+      // A file whose name holds the path, as Claude Code spells a directory after it: the detail shows the name with
+      // the path replaced (review passes 1, 3).
+      const encodedHome = FAKE_HOME.replace(/[^A-Za-z0-9]/g, "-");
+      branchOf("agent/smd-9-namedpath", [{ files: { [`notes/${encodedHome}-x.txt`]: "out\n" }, msg: "[core] a file (SMD-9)" }]);
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-namedpath", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] }))); return /, notes\/~-x\.txt \(~\)$/.test(d) && !d.includes("host-fixture-5199"); }, "a file whose name holds the path is named with the path replaced, so the detail holds no path");
+      // Review passes 3 and 4: the home's text in a URL's lowercase route, or Claude Code's spelling in another case
+      // inside a word, is no path of this host's.
+      branchOf("agent/smd-9-inword", [{ files: { "u.ts": `fetch("https://api.example.com${FAKE_HOME.replace("/Users/", "/users/")}/repos");\nconst id = "list${encodedHome.toLowerCase()}alpha";\n` }, msg: "[core] a url (SMD-9)" }]);
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inword", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] })); return r.pass && hostCheck(r)?.pass === true; }, "a URL's lowercase route holding the home's text, or Claude Code's spelling in another case inside a word, passes");
+
+      // Many places: the first HOST_PATH_PLACES named, the rest counted.
+      const files: Record<string, string> = {};
+      for (let i = 0; i < HOST_PATH_PLACES + 3; i++) files[`f${String(i).padStart(2, "0")}.txt`] = `${FAKE_HOME}\n`;
+      branchOf("agent/smd-9-manypaths", [{ files, msg: "[core] many (SMD-9)" }]);
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-manypaths" }))); return d.split("; ").length === HOST_PATH_PLACES + 1 && d.endsWith("; and 3 more"); }, `past ${HOST_PATH_PLACES} places, the rest are counted`);
+
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msgpath", hostPaths: [] })); return r.pass; }, "with no host paths given, the check finds none (the live run gives them: live-run.ts hostPathsFor)");
     });
 
     await section("the gate's secret, size, work and CI-file checks", async () => {
@@ -645,6 +732,107 @@ export async function selfCheck(): Promise<number> {
       git(["commit", "-q", "-m", "[core] a checker (SMD-9)"], w8);
       git(["push", "-q", "origin", "agent/smd-9-ci"], w8);
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-ci" })); return r.ciCheckFiles.includes("scripts/check-example.ts"); }, "a changed CI-check file is named for the PR body");
+      // The files the base's checks load (SMD-5063), read from the base's own blobs: a base that holds two checks,
+      // commitlint's config, the two files no import gives, and what those import, in each form the reader follows and
+      // each it does not.
+      const wb = join(fixture, "work-ci-base");
+      git(["clone", "-q", bare, wb], fixture);
+      git(["switch", "-q", "-c", "ci-base"], wb);
+      const baseFiles: Record<string, string> = {
+        "scripts/check-consistency.ts": 'import { fragmentProblems } from "./fragments.ts";\nimport type { T } from "./types-only.ts";\nconst probe = \'import "./in-a-string.ts";\';\n// import "./in-a-comment.ts";\nconst cfg = await import("../db/config.mjs");\nconst built = await import(String(probe));\nconst called = require("./required.cjs");\nexport const x = [fragmentProblems, cfg, built, called] as unknown as T;\n',
+        "scripts/check-landing.ts": 'import { FRAGMENT_NAME } from "./changes-index.ts";\nimport { n } from "./no-ending";\nimport { out } from "../../out-of-the-root.ts";\nimport rules from "./rules.json";\nexport const x = [FRAGMENT_NAME, n, out, rules];\n',
+        "scripts/commitlint.config.ts": 'import { readTag } from "./commit-grammar.ts";\nexport default { rules: { tag: readTag } };\n',
+        "scripts/fragments.ts": 'import { deep } from "./lib/deep.ts";\nexport const fragmentProblems = deep;\n',
+        "scripts/lib/deep.ts": 'import { fragmentProblems } from "../fragments.ts";\nexport const deep = () => fragmentProblems;\n',
+        "scripts/mechanism-yield.ts": 'import { readTag } from "./commit-grammar.ts";\nimport { helper } from "./yield-helper.ts";\nexport const y = [readTag, helper];\n',
+        "scripts/rules.json": '{ "import": "./in-a-json.ts" }\n',
+      };
+      const PLAIN = ["scripts/types-only.ts", "scripts/in-a-string.ts", "scripts/in-a-comment.ts", "scripts/in-a-json.ts", "scripts/required.cjs", "scripts/no-ending.ts", "scripts/changes-index.ts", "scripts/commit-grammar.ts", "scripts/yield-helper.ts", "db/config.mjs", "db/config.d.mts", ...CI_CHECK_EXTRA.filter((e) => e !== "scripts/commitlint.config.ts")];
+      for (const f of PLAIN) baseFiles[f] = "export const x = 1;\n";
+      for (const [f, text] of Object.entries(baseFiles)) {
+        mkdirSync(join(wb, f, ".."), { recursive: true });
+        writeFileSync(join(wb, f), text);
+      }
+      git(["add", "--", ...Object.keys(baseFiles)], wb);
+      git(["commit", "-q", "-m", "[core] a base with checks (SMD-1)"], wb);
+      const ciBase = git(["rev-parse", "HEAD"], wb).stdout.trim();
+      git(["push", "-q", "origin", "ci-base"], wb);
+      // A bot branch from that base: each file of `changed` written anew, each of `deleted` removed.
+      const ciBranch = (name: string, changed: string[], deleted: string[] = [], over: Partial<GateInput> = {}): GateResult => {
+        const w = join(fixture, `work-${name}`);
+        git(["clone", "-q", "--branch", "ci-base", bare, w], fixture);
+        git(["switch", "-q", "-c", `agent/smd-9-${name}`], w);
+        for (const f of changed) {
+          mkdirSync(join(w, f, ".."), { recursive: true });
+          writeFileSync(join(w, f), "export const x = 2;\n");
+        }
+        if (changed.length) git(["add", "--", ...changed], w);
+        if (deleted.length) git(["rm", "-q", "--", ...deleted], w);
+        git(["commit", "-q", "-m", `[core] ${name} (SMD-9)`], w);
+        git(["push", "-q", "origin", `agent/smd-9-${name}`], w);
+        return gate(input({ base: ciBase, branch: `agent/smd-9-${name}`, ...over }));
+      };
+      const said = (r: GateResult) => `named ${JSON.stringify(r.ciCheckFiles)}${r.pass ? "" : `; failed ${r.checks.filter((c) => !c.pass).map((c) => c.name).join(", ")}`}`;
+      const loaded = ciBranch("loaded", ["scripts/fragments.ts"]);
+      await ok(() => loaded.pass && JSON.stringify(loaded.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the base's checker imports, passes and has it named for the PR body (${said(loaded)})`);
+      // Each of these is no file of the set: what a script that is no check imports; a file imported for a type alone,
+      // named in a string, a comment or a JSON file's text, reached by a require() call or by a name without its ending;
+      // a declaration file beside a loaded one; a loaded file's name or a check's with more before or after it, or in
+      // another folder. One file of the set is changed with them, so a fixture that broke would not read as nothing
+      // named.
+      const NOT_NAMED = ["scripts/mechanism-yield.ts", "scripts/yield-helper.ts", "scripts/types-only.ts", "scripts/in-a-string.ts", "scripts/in-a-comment.ts", "scripts/in-a-json.ts", "scripts/required.cjs", "scripts/no-ending.ts", "db/config.d.mts", "scripts/fragments.tsx", "scripts/old/fragments.ts", "recipes/scripts/fragments.ts", "scripts/check-example.ts.md", "db/config.mjs.txt", "scripts/sub/check-example.ts", "recipes/x/scripts/check-example.ts", "scripts/check_x.ts"];
+      const beside = ciBranch("beside", [...NOT_NAMED, "db/config.mjs"]);
+      await ok(() => beside.pass && JSON.stringify(beside.ciCheckFiles) === JSON.stringify(["db/config.mjs"]), `of ${NOT_NAMED.length + 1} files changed, the one the base's checker imports is named alone: not what a script that is no check imports, a file a check names for a type, in a string, a comment or a JSON file, by require() or with no ending, nor a near name (${said(beside)})`);
+      const HELD = ["db/config.mjs", ...CI_CHECK_EXTRA.filter((e) => e !== "scripts/commitlint.config.ts"), "scripts/changes-index.ts", "scripts/check-consistency.ts", "scripts/check-landing.ts", "scripts/commit-grammar.ts", "scripts/commitlint.config.ts", "scripts/fragments.ts", "scripts/lib/deep.ts", "scripts/rules.json"];
+      const each = ciBranch("each", [...HELD, "scripts/check-a-new.ts", "feature-2.txt"]);
+      await ok(() => each.pass && JSON.stringify(each.ciCheckFiles) === JSON.stringify([...HELD, "scripts/check-a-new.ts"]), `each file the base's checks import, to any depth, by an import() of a literal and of a JSON file too, each check, commitlint's config and the two files no import gives are named, those the base holds first and in name order, then a check the branch adds, though its name sorts above them; a file beside them is not (${said(each)})`);
+      const gone = ciBranch("gone", ["scripts/check-a-new.ts"], ["scripts/fragments.ts"]);
+      await ok(() => JSON.stringify(gone.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts", "scripts/check-a-new.ts"]), `a file of the set the branch deletes is named, before a check it adds (${said(gone)})`);
+      // The line is of the branch's net change over the base: a file of the set changed in one commit and put back in
+      // the next is not named.
+      const wBack = join(fixture, "work-back");
+      git(["clone", "-q", "--branch", "ci-base", bare, wBack], fixture);
+      git(["switch", "-q", "-c", "agent/smd-9-back"], wBack);
+      writeFileSync(join(wBack, "scripts/fragments.ts"), "export const x = 2;\n");
+      writeFileSync(join(wBack, "note-back.txt"), "a note\n");
+      git(["add", "--", "scripts/fragments.ts", "note-back.txt"], wBack);
+      git(["commit", "-q", "-m", "[core] there (SMD-9)"], wBack);
+      writeFileSync(join(wBack, "scripts/fragments.ts"), baseFiles["scripts/fragments.ts"]);
+      git(["commit", "-q", "-a", "-m", "[core] and back (SMD-9)"], wBack);
+      git(["push", "-q", "origin", "agent/smd-9-back"], wBack);
+      const back = gate(input({ base: ciBase, branch: "agent/smd-9-back" }));
+      await ok(() => back.pass && back.ciCheckFiles.length === 0, `a file of the set changed in one commit and put back in the next is not named: the line is of the branch's net change (${said(back)})`);
+      const landingId = git(["-C", bare, "rev-parse", `${ciBase}:scripts/check-landing.ts`], fixture).stdout.trim();
+      const blind = ciBranch("blind", ["scripts/fragments.ts", "note.txt"], [], { deps: deps({ git: (args) => (args.includes("cat-file") && args.includes("blob") && args.includes(landingId) ? { code: 1, stdout: "", stderr: "gone" } : git(args, fixture)) }) });
+      await ok(() => !blind.pass && blind.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes("the base's scripts/check-landing.ts: its content couldn't be read")), "a base check whose content can't be read is a failed read, said as the base's: the gate fails, so no PR is made from a set it could not read whole");
+      await ok(() => { let reads = 0; const none = ciCheckSet((args) => { reads++; return git(args, fixture); }, bare, new Map()); return none.files.size === 0 && none.unread.length === 0 && reads === 0; }, "a base with no check has an empty set, and reads no blob");
+      // The reader alone, on made-up files: an entry that is not there is no file of the set; a file whose text does
+      // not parse, or cannot be read, is told of and the rest still read; a file of another ending is in the set and
+      // read for no import.
+      const made: Record<string, string | null> = { "a/e.ts": 'import "./b.ts";\nexport * from "../c/d.mjs";\nimport "./style.css";\nimport "./torn.ts";\nimport "./locked.ts";\nimport "./missing.ts";\nimport "pkg.ts";\nimport "../../x.ts";\n', "a/b.ts": 'export const w = require.resolve("./r.ts");\n', "c/d.mjs": 'import "../a/e.ts";\nimport "./only-d.ts";\n', "c/only-d.ts": "", "a/style.css": '@import "./other.css";', "a/other.css": "", "a/torn.ts": "import { from 'x", "a/locked.ts": null, "a/r.ts": "", "a/pkg.ts": "", "x.ts": "" };
+      const closure = importClosure(["a/e.ts", "a/none.ts"], (f) => f in made, (f) => made[f]);
+      await ok(() => JSON.stringify([...closure.files].sort()) === JSON.stringify(["a/b.ts", "a/e.ts", "a/locked.ts", "a/r.ts", "a/style.css", "a/torn.ts", "c/d.mjs", "c/only-d.ts"]) && JSON.stringify(closure.unread.sort()) === JSON.stringify(["a/locked.ts: its content couldn't be read", "a/torn.ts: its imports couldn't be read"]), `importClosure follows an import, a re-export into an .mjs file and on from it, a require.resolve and a cycle; takes a file of another ending for no import; follows no import of a file that is not there, of a bare name a sibling has, or out of the root; drops an entry that is not there; and tells of a file it cannot read or parse (${JSON.stringify([...closure.files].sort())}; ${JSON.stringify(closure.unread)})`);
+      await ok(() => CI_CHECK_FILE.test("scripts/check-consistency.ts") && CI_CHECK_FILE.test("scripts/check-a_b.2.ts") && ["scripts/check_x.ts", "scripts/check-.ts", "scripts/check-a.tsx", "scripts/check-a.ts.md", "scripts/sub/check-a.ts", "scripts/check-a/b.ts", "recipes/x/scripts/check-a.ts", "scripts/Check-a.ts", "Scripts/check-a.ts"].every((p) => !CI_CHECK_FILE.test(p)), "CI_CHECK_FILE takes a check by any name in scripts/ itself, in that case, and no folder above or below it");
+      await ok(() => new Set(CI_CHECK_EXTRA).size === CI_CHECK_EXTRA.length && CI_CHECK_EXTRA.every((p) => !CI_CHECK_FILE.test(p)) && [...CI_CHECK_RUN_FROM_TEXT].every((p) => CI_CHECK_EXTRA.includes(p)), "the extra entries name no file twice, and none the pattern names already; the one run from its text is one of them");
+      // Review pass 3. Each ending the reader scans is read on from; a doubled slash is one; and the scan reads a file
+      // as Bun runs it under CI's environment, whatever the reader's own is.
+      const ENDS = ["cts", "mts", "tsx", "js", "mjs", "cjs", "jsx"];
+      const ends: Record<string, string> = { "e/in.ts": `${ENDS.map((x) => `import "./k.${x}";\n`).join("")}import ".//slashes.ts";\nif (process.env.NODE_ENV !== "production") await import("./dev.ts");\nif (process.env.BUN_ENV !== "production") await import("./dev-bun.ts");\nif (!process.browser) await import("./not-browser.ts");\n`, ...Object.fromEntries(ENDS.map((x) => [`e/k.${x}`, `import "./from-${x}.ts";\n`])), ...Object.fromEntries(ENDS.map((x) => [`e/from-${x}.ts`, ""])), "e/slashes.ts": "", "e/dev.ts": "", "e/dev-bun.ts": "", "e/not-browser.ts": "" };
+      const byEnding = importClosure(["e/in.ts"], (f) => f in ends, (f) => ends[f]);
+      const notFollowed = Object.keys(ends).filter((f) => !byEnding.files.has(f));
+      await ok(() => byEnding.unread.length === 0 && notFollowed.length === 0, `importClosure reads on from a file of each ending it scans (${ENDS.join(", ")}), takes a doubled slash for one, and follows an import behind a test of NODE_ENV, of BUN_ENV and of process.browser that CI's run of a check reaches (${notFollowed.join(", ") || "all followed"}${byEnding.unread.length ? `; ${byEnding.unread.join("; ")}` : ""})`);
+      const inProduction = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `import { importClosure } from ${JSON.stringify(join(import.meta.dir, "gate.ts"))}; const f = ${JSON.stringify(ends)}; const got = importClosure(["e/in.ts"], (p) => p in f, (p) => f[p]).files; console.log(got.has("e/dev.ts") && got.has("e/dev-bun.ts"));`], { env: { ...process.env, NODE_ENV: "production", BUN_ENV: "production" }, stdout: "pipe", stderr: "pipe" });
+      await ok(() => inProduction.stdout.toString().trim() === "true", `a reader whose own NODE_ENV and BUN_ENV are production still follows the imports CI's run reaches (${inProduction.stdout.toString().trim() || inProduction.stderr.toString().trim().slice(0, 160)})`);
+      await ok(() => ["scripts/check-ats", "scripts/check-a.mts"].every((p) => !CI_CHECK_FILE.test(p)), "CI_CHECK_FILE wants the dot before ts, and no other ending");
+      // The two extras the checker loads by no import are the files its sensitivity generator names, as it writes them.
+      const gen = await import("../gen-sensitivity-patterns.ts");
+      await ok(() => CI_CHECK_EXTRA.includes(gen.SENSITIVITY_READER_FILE) && CI_CHECK_RUN_FROM_TEXT.has(gen.SENSITIVITY_READER_FILE) && CI_CHECK_EXTRA.includes(gen.RECIPE_SENSITIVITY_FILE) && !CI_CHECK_RUN_FROM_TEXT.has(gen.RECIPE_SENSITIVITY_FILE) && CI_CHECK_EXTRA.includes("scripts/commitlint.config.ts"), `the extras hold the file the checker's sensitivity generator runs from its text and the one the checker loads by its path, each as the generator names it, and commitlint's config (${gen.SENSITIVITY_READER_FILE}, ${gen.RECIPE_SENSITIVITY_FILE})`);
+      // A base's link on an import's path, and the script entry: each in the set by its name, its blob not read. The
+      // link's text here does not parse, and the script holds what the scan of a module refuses, a doubled parameter.
+      const odd: Record<string, [mode: string, text: string]> = { "scripts/check-a.ts": ["100644", 'import "./link.ts";\nimport "./plain.ts";\n'], "scripts/link.ts": ["120000", '"../lib/rules.ts'], "scripts/plain.ts": ["100755", 'import "./deeper.ts";\n'], "scripts/deeper.ts": ["100644", ""], [gen.SENSITIVITY_READER_FILE]: ["100644", "function run(a, a) {}\n"] };
+      const oddReads: string[] = [];
+      const oddSet = ciCheckSet((args) => { const id = args[args.length - 1]; oddReads.push(id); return { code: 0, stdout: odd[id]?.[1] ?? "", stderr: "" }; }, bare, new Map(Object.entries(odd).map(([f, [mode]]) => [f, { mode, id: f, size: 1 }])));
+      await ok(() => JSON.stringify([...oddSet.files].sort()) === JSON.stringify(Object.keys(odd).sort()) && oddSet.unread.length === 0 && JSON.stringify(oddReads.sort()) === JSON.stringify(["scripts/check-a.ts", "scripts/plain.ts", "scripts/deeper.ts"].sort()), `a path the base holds as a symbolic link, and the entry the checker runs as a script, are files of the set whose blobs are not read: no link's text or script's form fails the read, and an executable file is read as any other (read ${JSON.stringify(oddReads)}; ${JSON.stringify(oddSet.unread)})`);
 
       // A merge commit on the branch.
       const w9 = join(fixture, "work9");

@@ -11,6 +11,7 @@
  */
 
 import type { PartPage, PartsQuery } from "./part-listing.ts";
+import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
 import type { EgressRecord } from "./egress.ts";
 import type { DatabaseFacts, ReadOptions, ReadProgress, readHeartbeats } from "./brain-info.ts";
@@ -1043,7 +1044,16 @@ export type ClaimedNeighbour = { of: string; key: string; relation: NeighbourRel
  * claimedNeighbours' answer: the claimed tickets near the ones asked, the unreleased claims they hold, and why 158's
  * waiting state is absent from those claims when it could not be read (null when it was), as ClaimPage says.
  */
-export type ClaimedNeighbours = { neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null };
+export type ClaimedNeighbours = {
+  neighbours: ClaimedNeighbour[]; claims: WorkClaim[]; waitingUnread: WaitingUnread | null;
+  /**
+   * The tickets asked that the brain holds its own Linear row for (SMD-5137 PR 2): a source row whose thought still
+   * carries the key as `metadata.issue`, the key the links are read under. One it never took in answers no neighbour
+   * of its own links, and this tells the two apart. Read only where `opts.known` asks; empty otherwise, which reads
+   * as not known.
+   */
+  known: string[];
+};
 /**
  * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
  * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.
@@ -1161,6 +1171,41 @@ export function ticketList(tickets: string[]): string[] {
   return [...new Set(tickets.filter((t) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(t)))];
 }
 
+/** The stated-status label's name where the said-once rule keeps its reasons (labelUnreadOnce): one, for the failure and for the read that succeeds (SMD-4446 PR 3c-2's review pass 4: each call typed it). */
+const STATED_STATUS_LABEL = "stated-status";
+/**
+ * The stated-status label's read failed (SMD-2540): said once per reason
+ * until a read succeeds, so a lock or a timeout under load is one line, not
+ * one per search. A brain before 095 (42883) is
+ * expected and brain_info's version check names it behind, so it is not
+ * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
+ * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
+ */
+export function labelReadFailed(code: string, cause: string): void {
+  if (code === "42883" || !labelUnreadOnce(STATED_STATUS_LABEL, code)) return;
+  console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
+}
+export const labelReadOk = (): void => labelReadAgain(STATED_STATUS_LABEL);
+/** How many reasons a label keeps: a read whose message differs at every call writes that many lines and no more until one succeeds. */
+export const LABEL_REASONS = 20;
+const labelsUnread = new Map<string, Set<string>>();
+/**
+ * Said once: whether `reason` is new for `label` since that label's read last succeeded (labelReadAgain). The one
+ * rule for a best-effort label that says a failed read once and not at every page: the stated-status label's, above,
+ * and the settled label's (core/settled.ts; SMD-4446 PR 3c-2's review pass 3: it kept a copy of this beside it, keyed
+ * another way). What a reason is, is the label's: a code; or a code and the head of a message, and for a read the
+ * catalog rules out the catalog's word, `no_function` or `ungranted` (the settled label's). A label holds at most
+ * LABEL_REASONS of them.
+ */
+export function labelUnreadOnce(label: string, reason: string): boolean {
+  const said = labelsUnread.get(label) ?? new Set<string>();
+  labelsUnread.set(label, said);
+  if (said.has(reason) || said.size >= LABEL_REASONS) return false;
+  said.add(reason);
+  return true;
+}
+export const labelReadAgain = (label: string): void => { labelsUnread.get(label)?.clear(); };
+
 /**
  * ticket_status_inputs's rows → TicketStatusInputs. A history row's elements are the ticket's statuses
  * in the log's order, kept in it; `at` is ms since the epoch. Never throws:
@@ -1170,22 +1215,6 @@ export function ticketList(tickets: string[]): string[] {
  * never a search (SMD-2540 PR 2a's third review pass; the label is an
  * enhancement, as supersededAmong's).
  */
-/**
- * The stated-status label's read failed (SMD-2540): said once per reason
- * until a read succeeds, so a lock or a timeout under load is one line, not
- * one per search. A brain before 095 (42883) is
- * expected and brain_info's version check names it behind, so it is not
- * said — nor, so, a 42883 from a callee a role's search_path misses; a missing grant
- * (42501), 098's lock timeout (55P03) or a statement timeout (57014) is.
- */
-const labelUnread = new Set<string>();
-export function labelReadFailed(code: string, cause: string): void {
-  if (code === "42883" || labelUnread.has(code)) return;
-  labelUnread.add(code);
-  console.warn(`stated-status label not read (${code || "no code"}): searches answer without it until a read succeeds — ${cause}`);
-}
-export const labelReadOk = (): void => labelUnread.clear();
-
 export function normaliseTicketStatusInputs(rows: unknown): TicketStatusInputs {
   const out: TicketStatusInputs = { lifecycle: new Set(), heads: new Map(), history: new Map() };
   const text = (v: unknown) => (typeof v === "string" ? v : null);
@@ -1885,6 +1914,51 @@ export function normaliseSetSubjectRepo(r: unknown): SetSubjectRepoResult {
     return { ok: false, error: "TOO_MANY_KEYS", keys: count(o.keys)!, targets: o.targets === null ? null : count(o.targets), max: count(o.max)!, message: word(o.message) ?? "" };
   }
   throw new Error(`set_subject_repo answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
+}
+
+/**
+ * One mention a caller states (SMD-3339 PR 2; 162's record_thought_mentions): a name and an entity type, a confidence
+ * (0 to 1; null or absent, 0.5) and a role (null or absent, a plain mention).
+ */
+export type StatedMention = { name: string; type: string; confidence?: number | null; role?: string | null };
+
+/**
+ * record_thought_mentions' answer (162, SMD-3339 PR 2). `added`, `removed` and `changed` count the entities the call
+ * added under the key, withdrew, and re-stated with another role or confidence; `mentions` those standing under it
+ * after; `heldElsewhere` those named and resolved but held by another source's row, which stands; `tookOver` the added
+ * ones that took over an extraction's row; `newEntities` the entities the call created; `refused` and `retyped` the
+ * names the entity gate refused or retyped; `prunedEntities` the entities left with no mention and removed;
+ * `requeued` 1 when a withdrawal sent the thought's extraction back to the pool; `event` the audit event's id, null
+ * when nothing moved. Refused: BAD_SOURCE and BAD_MENTIONS (in 162's words; `index` the mention, from 0, where one is
+ * named), NOT_FOUND, BUSY (a lock wait ran out, or, from the store, a deadlock ended the statement or the one-at-a-time
+ * gate's wait ran out; nothing written).
+ */
+export type RecordMentionsResult =
+  | {
+      ok: true; id: string; source: string; key: string; added: number; removed: number; changed: number; mentions: number;
+      heldElsewhere: number; tookOver: number; newEntities: number; refused: number; retyped: number; prunedEntities: number;
+      requeued: number; event: string | null;
+    }
+  | { ok: false; error: "BAD_SOURCE"; message: string }
+  | { ok: false; error: "BAD_MENTIONS"; index: number | null; message: string }
+  | { ok: false; error: "NOT_FOUND" | "BUSY"; id: string; message: string };
+
+/** record_thought_mentions' jsonb (162) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
+export function normaliseRecordMentions(r: unknown): RecordMentionsResult {
+  const o = r !== null && typeof r === "object" ? (r as Record<string, unknown>) : undefined;
+  const count = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null);
+  if (o?.ok === true && typeof o.id === "string" && typeof o.source === "string" && typeof o.key === "string" && (o.event === null || typeof o.event === "string")) {
+    const n = [o.added, o.removed, o.changed, o.mentions, o.held_elsewhere, o.took_over, o.new_entities, o.refused, o.retyped, o.pruned_entities, o.requeued].map(count);
+    if (n.every((x) => x !== null)) {
+      const [added, removed, changed, mentions, heldElsewhere, tookOver, newEntities, refused, retyped, prunedEntities, requeued] = n as number[];
+      return { ok: true, id: o.id, source: o.source, key: o.key, added, removed, changed, mentions, heldElsewhere, tookOver, newEntities, refused, retyped, prunedEntities, requeued, event: o.event as string | null };
+    }
+  }
+  const message = typeof o?.message === "string" ? o.message : "";
+  if (o?.ok === false && o.error === "BAD_SOURCE") return { ok: false, error: "BAD_SOURCE", message };
+  if (o?.ok === false && o.error === "BAD_MENTIONS" && (o.index === undefined || count(o.index) !== null)) return { ok: false, error: "BAD_MENTIONS", index: o.index === undefined ? null : count(o.index), message };
+  if (o?.ok === false && (o.error === "NOT_FOUND" || o.error === "BUSY") && typeof o.id === "string") return { ok: false, error: o.error, id: o.id, message };
+  throw new Error(`record_thought_mentions answered no envelope this server reads: ${JSON.stringify(r)?.slice(0, 200)}`);
 }
 
 /** A claim release_holder_claims ended, as list_work_claims identifies it: its id, ticket and piece (null for a whole-ticket claim). */
@@ -3376,6 +3450,16 @@ export interface ThoughtStore {
   clientKeyOf(id: string): Promise<string | null>;
 
   /**
+   * A caller's statement of a thought's entity mentions from one source (162's record_thought_mentions, SMD-3339 PR 2):
+   * the whole set, recorded under source:api:<source>, the same set twice writing nothing (unless another source that
+   * held one of its entities has withdrawn it since); one audit event, action mentions, under the actor when the set
+   * moved. The function checks the source and each mention in its own words and bounds every lock wait (BUSY). The SQL
+   * store runs one statement at a time, a waiter answering BUSY past its gate's second, and maps a deadlock to BUSY. A
+   * database before 162 has no such function, and the call throws.
+   */
+  recordThoughtMentions(opts: { id: string; source: string; mentions: StatedMention[]; actor?: Actor }): Promise<RecordMentionsResult>;
+
+  /**
    * The operator's reset of a capture-only key's label that a re-capture
    * settled or moved (migration 086, SMD-2744): ob1_reset_capture_stamp,
    * which decides who may — a key the registry classifies operator — and
@@ -3431,9 +3515,10 @@ export interface ThoughtStore {
    * question before it. It runs a second time, without 158's waiting state, where that state was remembered readable
    * and has gone since (a grant revoked, withWaiting): the second run has what is left of `timeoutMs`, and none left
    * rejects as a cancelled statement (57014). With the paths picked (pickClaimedNeighbours), the unreleased claims
-   * those tickets hold. Never a token.
+   * those tickets hold; with `known` asked, the tickets asked that the brain holds its own row for (SMD-5137 PR 2).
+   * Never a token.
    */
-  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number }): Promise<ClaimedNeighbours>;
+  claimedNeighbours(keys: string[], opts?: { timeoutMs?: number; known?: boolean }): Promise<ClaimedNeighbours>;
   /** Whether the brain records this ticket (keyed as 115 keys it) as closed — 118's ob1_work_claim_closed_head; null when open, unknown, or on a brain before 118 (SMD-3600). */
   closedTicket(issue: string): Promise<ClosedTicket | null>;
   /**
@@ -3818,6 +3903,20 @@ export interface ThoughtStore {
   listSettledParts(opts: PartsQuery): Promise<PartPage>;
 
   /**
+   * Of the given thought ids, which hold an accepted settled part that stands on them, mapped to the first `per`
+   * of each in the order its text says them and how many stand in all: migration 164's read (parts-on.ts; SMD-4446
+   * PR 3c), whose header and COMMENT say when a part stands. The reads use it to SHOW a thought's parts: it labels,
+   * and ranks nothing. `words`: with the other thought's words and head, as fetch shows a part, or without them,
+   * left in the database, as a page marks one. Its `parts` are empty when nothing is given or none holds a part. On
+   * a schema before 164, or for a role that may not read the parts, it answers `unread` with the reason and no parts
+   * (SqlStore: the catalog asked and no statement sent to fail, PR 3c-1's review pass 4; a value and not an error
+   * since its review pass 5, PartsRead). It throws for any other fault, and for one of those two while a SqlStore
+   * still remembers that it could read: a minute at most (its review pass 7; store-sql.ts's settledUnreadNow says
+   * when). The label's reader (core/settled.ts) takes each as not read, and the read it labels goes on.
+   */
+  settledPartsAmong(ids: string[], per: number, words: boolean): Promise<PartsRead>;
+
+  /**
    * Migration 052's change feed (SMD-1296): one page of thought_audit, oldest
    * first, from a time or a cursor — see ChangeFilters. One function, so the bounds, the order and the bounded rendering are
    * decided once, in SQL. Throws on a schema before 052 (the tool names the
@@ -3956,8 +4055,8 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 

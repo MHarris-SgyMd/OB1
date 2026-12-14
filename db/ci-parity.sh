@@ -472,6 +472,7 @@ free_rows() {
   typecheck jev
   typecheck deploy/auth
   nodb dashboard          test-oauth.ts
+  nodb dashboard          test-parts-page.ts
   nodb .                 deploy/edge/edge.ts --self-check
   nodb .                 deploy/federated/broker.ts --self-check
   nodb .                 deploy/federated/federated.ts --self-check
@@ -510,6 +511,7 @@ free_rows() {
   nodb evals              board-replay.ts --self-check
   nodb evals              eval-plan-context.ts --self-check
   nodb evals              eval-little.ts --self-check
+  nodb evals              compaction-census.ts --self-check
   nodb deploy/orchestration   provision.ts --self-check
   nodb evals              eval-orchestration.ts --self-check
   nodb evals              eval-auth.ts --self-check

@@ -13,6 +13,13 @@ export type PartStatus = (typeof PART_STATUSES)[number];
 /** The two groups a part's word falls in (151's word_group; docs/subject-anchored-claims.md, row 9), in the words a reader meets. */
 export const PART_GROUP_WORDS = { no_longer_holds: "no longer holds", done_or_settled: "done or settled" } as const;
 export type PartGroup = keyof typeof PART_GROUP_WORDS;
+/**
+ * A group as one this server knows, by PART_GROUP_WORDS' own keys, else null: a word of a later brain is no group
+ * here, and neither is the name of a property every object has. The one guard every read of a group makes: the
+ * listing, the pages, fetch and the validity read (PR 3c-2's review pass 2 and PR 3c-3's review pass 1, each of
+ * which found copies: four below this cut, and three with the validity read's).
+ */
+export const partGroupOf = (g: unknown): PartGroup | null => (typeof g === "string" && Object.hasOwn(PART_GROUP_WORDS, g) ? g as PartGroup : null);
 
 /**
  * How many characters of a text the listing gives either side of a quote (163's p_context, which admits 0 to 500).

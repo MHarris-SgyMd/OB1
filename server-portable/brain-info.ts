@@ -1625,8 +1625,12 @@ export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefin
  * three indexes, empty, and exited 0; this row and brain_info's then read "none pending"; the parts stayed in the
  * other schema; and the move back was refused (42P07: the re-run's table holds the name in public). The sentence
  * names the schema and the move back beside the rename.
+ *
+ * SMD-4446 PR 3c-1's review pass 6: the sentence counts no index. It said "the three indexes 151 and the listing's
+ * file make", true of the cut that wrote it and one short at this one, whose migration makes a fourth; counted, it
+ * is short again at the next file that makes one. (The runs above are of their own cuts: three indexes then.)
  */
-const PARTS_RENAMED = "First look for the table under another name, and in another schema. If it still stands, put it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts, or ALTER TABLE <that schema>.settled_parts SET SCHEMA public): a re-run beside a renamed table makes a new, empty settled_parts, the three indexes 151 and the listing's file make keep their names on the old table, so the new one is made without them, and every part's write then fails; a re-run beside a table in another schema makes a whole one in public, empty, over which this row reads ok while the parts stay where they are, and the move back is then refused. If it stands under no name and in no schema:";
+const PARTS_RENAMED = "First look for the table under another name, and in another schema. If it still stands, put it back and run nothing more (ALTER TABLE <that name> RENAME TO settled_parts, or ALTER TABLE <that schema>.settled_parts SET SCHEMA public): a re-run beside a renamed table makes a new, empty settled_parts, the indexes 151 and the files after it make keep their names on the old table, so the new one is made without them, and every part's write then fails; a re-run beside a table in another schema makes a whole one in public, empty, over which this row reads ok while the parts stay where they are, and the move back is then refused. If it stands under no name and in no schema:";
 
 /**
  * Preflight's settled parts row, every state of it decided here (SMD-4446 PR 3a-3, review pass 5). Three things are

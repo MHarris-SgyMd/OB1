@@ -774,6 +774,31 @@
  *      held, among others: a file the code reads at run time by a path it
  *      builds, an import whose specifier is computed, a macro import, what
  *      any RUN but the step does, and the emitters pipelines.json names
+ *  64. a migration numbered after 166 carries a function's grants across
+ *      a change of its argument list through 166's helpers (SMD-4742).
+ *      Outside its `--` comments and any redefinition of a helper, it names
+ *      no aclitem (148's hand-written replay casts the captured text back);
+ *      sets an `ob1.acl_` setting only from a value that calls
+ *      ob1_capture_function_acl (a setting set from anything else is 148's
+ *      CASE ladder, which lost the grants with no error on a mistyped
+ *      signature); passes the capture its own number as digits (the replay
+ *      records the form it makes under it); replays a capture only as read
+ *      back from a setting that a capture earlier in the same file set; and
+ *      captures a function before it drops or creates it. The files through
+ *      166 are hashed and stay as written. Not held: a plugin's migrations;
+ *      a rule's mark after a `--` inside a string on its line; a ladder or
+ *      replay written with neither mark (a setting name built by format()
+ *      or spelt E'…', a capture kept in a plpgsql variable or a temporary
+ *      table, a CASE one arm of which calls the capture); a helper's
+ *      redefinition with a body in single quotes, which hides what follows
+ *      it; and, for the last rule, a capture whose function is named by
+ *      anything but a literal, and DDL that names the function quoted, in
+ *      another schema than public, among several in one DROP, with no
+ *      argument list, or built by format(). Reported though no rule is
+ *      broken: a mark inside a block comment or a string (a COMMENT naming
+ *      aclitem, a helper's signature passed to to_regprocedure), a call by
+ *      named argument, and, as the last rule reads by name, DDL of another
+ *      overload of the name before the capture
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -11416,6 +11441,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file" },
+  "docs/claim-validity.md": { by: ["db/test-schema.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
   "docs/work-claims.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text, the session hook's among them; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
@@ -12235,7 +12261,6 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release-steps.yml": reads("the release's steps read the records through release-artifacts; release.yml alone calls them, and the aggregate's rules refuse a gated job calling a reusable workflow"),
     "dashboard/smoke.ts": names("\"changes\" is the change feed's page name"),
     "dashboard/src/routes/changes/+page.server.ts": names("\"changes\" is the change feed route's name"),
-    "dashboard/src/routes/+error.svelte": names("a route check, pathname.endsWith('changes')"),
     "dashboard/src/routes/+layout.svelte": names("the change feed's nav entry"),
     "dashboard/src/routes/changes/+page.svelte": names("PageData['changes'] and a test id, the page's data key"),
     "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default, so every gated job running it is charged, its --self-check too"),
@@ -12252,6 +12277,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   "scripts/check-consistency.ts": {
     "db/ci-parity.sh": reads("the local mirror of CI runs the checker; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
     "integrations/test-writes.ts": reads("asserts over the checker's text (thoughtWritesAroundIn), in data-layer"),
+    "scripts/agent-runner/gate-check.ts": reads("its row for the gate's reading of imports opens each scripts/check-*.ts of the checkout and what it imports, the checker among them, and bundles them (SMD-5063); repo-consistency runs it, a job no path skips"),
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names the checker; it opens no file"),
@@ -15882,6 +15908,164 @@ async function checkRunnerImage() {
   if (held.unheld.length) fail(SELF, `check 63 passes the tree and does not name a file with the line it rests on taken away: ${held.unheld.join("; ")} — the reading is broken, not the tree clean (SMD-5062)`);
 }
 await checkRunnerImage();
+
+// ── 64: a migration after 166 carries a function's grants through the helpers (SMD-4742) ──
+//
+// A migration that changes a function's argument list drops the old form and
+// creates the new one, which starts with the default grants. 18 files from
+// 020 to 148 kept an operator's grants by hand, each pasting the last: a CASE
+// ladder over the old signatures read them into an `ob1.acl_<fn>` setting,
+// and a DO block ran aclexplode over that text cast back to aclitem[]. A
+// signature mistyped in a ladder lost the grants with no error. Migration
+// 166's ob1_capture_function_acl raises on that, and ob1_replay_function_acl
+// is the DO block. So a migration numbered after 166, outside its `--`
+// comments and outside a redefinition of either helper:
+//   1. names no aclitem. A hand-written replay casts the captured text back
+//      to aclitem[], however it is spelt. An aclexplode over a catalog's own
+//      column, as the table-grant mirrors in 132 to 160 run, names none;
+//   2. sets an `ob1.acl_` setting only from a value that calls
+//      ob1_capture_function_acl. A setting set from anything else is the
+//      ladder's mark;
+//   3. passes the capture its own number, written as digits. The replay
+//      records the form it is called on under that number, and an
+//      earlier file's capture reads it to tell a re-apply from a mistyped
+//      list, so a number left behind by a renumber misleads it. A statement
+//      that names the function (CREATE, DROP [IF EXISTS], COMMENT ON, GRANT
+//      or REVOKE … FUNCTION) is no call;
+//   4. replays a capture only as read back from an `ob1.acl_` setting that a
+//      capture earlier in the same file set. A setting another file's capture
+//      left in the session would carry that file's grants and record the
+//      form under its number, and a capture written into the replay's call
+//      runs after the CREATE;
+//   5. captures a function before it drops or creates it: after either, the
+//      old form is gone or the new one stands, and the capture carries
+//      nothing. The rule reads by name, not by overload, so DDL of another
+//      form of the name before the capture is reported too: a file captures
+//      at its top.
+// The files through 166 are hashed and stay as written; 166 is the helpers'
+// own.
+const ACL_HELPERS_AT = 166;
+type AclRule = "replay" | "ladder" | "number" | "orphan" | "order";
+/** Each migration numbered after `after` (ACL_HELPERS_AT unless a self-check asks) and each rule it breaks, with the line. */
+function handAclProblems(files: { name: string; text: string }[], after = ACL_HELPERS_AT): [string, number, AclRule][] {
+  const out: [string, number, AclRule][] = [];
+  for (const { name, text } of files) {
+    const num = /^(\d+)_/.exec(name);
+    if (!num || Number(num[1]) <= after) continue;
+    // Each line with its `--` comment cut, so offsets still map to lines.
+    const code = text.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n");
+    const lineAt = (i: number) => code.slice(0, i).split("\n").length;
+    // A later file that redefines a helper is the helpers' own: from its CREATE to its body's closing tag, nothing is read.
+    const own: [number, number][] = [];
+    for (const m of code.matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?ob1_(?:capture|replay)_function_acl\s*\(/gi)) {
+      const open = /\$([A-Za-z_]*)\$/.exec(code.slice(m.index ?? 0));
+      if (!open) continue;
+      const bodyAt = (m.index ?? 0) + open.index + open[0].length;
+      const close = code.indexOf(open[0], bodyAt);
+      own.push([m.index ?? 0, close < 0 ? code.length : close + open[0].length]);
+    }
+    const mine = (i: number) => own.some(([a, b]) => i >= a && i < b);
+    for (const m of code.matchAll(/\baclitem\b/gi)) if (!mine(m.index ?? 0)) out.push([name, lineAt(m.index ?? 0), "replay"]);
+    for (const m of code.matchAll(/\bset_config\s*\(\s*'ob1\.acl_[^']*'\s*,/gi)) {
+      const from = (m.index ?? 0) + m[0].length;
+      const end = code.indexOf(";", from);
+      if (!/\bob1_capture_function_acl\s*\(/i.test(code.slice(from, end < 0 ? undefined : end))) out.push([name, lineAt(m.index ?? 0), "ladder"]);
+    }
+    for (const m of code.matchAll(/\bob1_capture_function_acl\s*\(\s*([^,)]*)/gi)) {
+      // A statement naming the function (CREATE, DROP [IF EXISTS], COMMENT ON, GRANT or REVOKE … FUNCTION) is no call.
+      if (mine(m.index ?? 0) || /\bFUNCTION\s+(?:IF\s+EXISTS\s+)?(?:public\.)?$/i.test(code.slice(Math.max(0, (m.index ?? 0) - 60), m.index ?? 0))) continue;
+      const arg = m[1].trim();
+      if (!/^\d+$/.test(arg) || Number(arg) !== Number(num[1])) out.push([name, lineAt(m.index ?? 0), "number"]);
+    }
+    // Rule 4: a replay reads a setting that a capture earlier in this file set. One that another file's capture left in
+    // the session would carry that file's grants and record the form under its number.
+    for (const m of code.matchAll(/\bob1_replay_function_acl\s*\(/gi)) {
+      const at = m.index ?? 0;
+      if (mine(at) || /\bFUNCTION\s+(?:IF\s+EXISTS\s+)?(?:public\.)?$/i.test(code.slice(Math.max(0, at - 60), at))) continue;
+      const end = code.indexOf(";", at);
+      const read = /\bcurrent_setting\s*\(\s*'(ob1\.acl_[^']*)'/i.exec(code.slice(at, end < 0 ? undefined : end));
+      // A capture written into the call, which runs after the CREATE, or a literal reads back no setting.
+      if (!read) { out.push([name, lineAt(at), "orphan"]); continue; }
+      const setting = read[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (!new RegExp(`\\bset_config\\s*\\(\\s*'${setting}'\\s*,`, "i").test(code.slice(0, at))) out.push([name, lineAt(at), "orphan"]);
+    }
+    // Rule 5: a capture runs before the file drops or creates the function. After either, it finds the old form gone
+    // or the new one standing, and carries nothing. Read by name, not by overload, so DDL of another form of the name
+    // before the capture is reported too. (A statement naming a helper has no quoted second argument, so this pattern
+    // never reads one as a call.)
+    for (const m of code.matchAll(/\bob1_capture_function_acl\s*\(\s*[^,)]*,\s*'([a-z_][a-z0-9_]*)'/gi)) {
+      const at = m.index ?? 0;
+      if (mine(at)) continue;
+      const ddl = new RegExp(`\\b(?:DROP\\s+FUNCTION(?:\\s+IF\\s+EXISTS)?|CREATE\\s+(?:OR\\s+REPLACE\\s+)?FUNCTION)\\s+(?:public\\.)?${m[1]}\\s*\\(`, "i");
+      if (ddl.test(code.slice(0, at))) out.push([name, lineAt(at), "order"]);
+    }
+  }
+  return out.sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]);
+}
+const ACL_RULE_SAID: Record<AclRule, string> = {
+  replay: "names aclitem, the mark of a captured ACL replayed by hand: call ob1_replay_function_acl",
+  ladder: "sets an ob1.acl_ setting from something other than ob1_capture_function_acl: a hand-written capture loses the grants unsaid on a mistyped signature",
+  number: "passes ob1_capture_function_acl another first argument than its own number, written as digits: the replay records the form under it, and the capture of an earlier file reads it to tell a re-apply from a mistyped list",
+  orphan: "replays a capture not read back from an ob1.acl_ setting a capture earlier in the file set: a setting another file's capture left in the session would carry that file's grants and number, and a capture written into the replay's call runs after the CREATE",
+  order: "captures a function after dropping or creating it: the old form is gone, or the new one stands, so the capture carries nothing and the grants are lost",
+};
+function checkHandAcl() {
+  const REPLAY = "  FOR v_item IN SELECT grantee, privilege_type, is_grantable FROM aclexplode(v_acl::aclitem[]) LOOP\n";
+  const LADDER = "SELECT set_config('ob1.acl_f',\n  CASE WHEN to_regprocedure('f(int, text)') IS NOT NULL THEN ''\n  ELSE COALESCE((SELECT p.proacl::text FROM pg_proc p WHERE p.oid = to_regprocedure('f(int)')), '') END,\n  false);\n";
+  const capture = (n: string) => `SELECT set_config('ob1.acl_f', ob1_capture_function_acl(${n}, 'f', ARRAY['int, text', 'int']), false);\n`;
+  const MIRROR = "  FOR v_item IN SELECT DISTINCT a.grantee FROM pg_class c, aclexplode(c.relacl) AS a WHERE c.oid = 'x'::regclass LOOP\n";
+  const HELPERS = MIGRATION_TEXTS.find(([n]) => n.startsWith(`${ACL_HELPERS_AT}_`))?.[1] ?? "";
+  // [why, name, text, the lines and rules reported, or none]
+  const probes: [string, string, string, string[]][] = [
+    ["148's replay, after the helpers' file", "167_x.sql", `DO $acl$\nBEGIN\n${REPLAY}END\n$acl$;\n`, ["3 replay"]],
+    ["148's ladder with the helper's replay", "167_x.sql", `${LADDER}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, ["1 ladder"]],
+    ["the helpers, called with the file's number", "167_x.sql", `${capture("167")}SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
+    ["the capture called with another file's number", "168_x.sql", capture("167"), ["1 number"]],
+    ["the capture called with a number as text", "167_x.sql", capture("'164'"), ["1 number"]],
+    ["the capture called with the number in a leading-zero spelling", "167_x.sql", capture("0167"), []],
+    ["a table's grants mirrored, as 160 does", "167_x.sql", MIRROR, []],
+    ["a function's grants read from the catalog, as 144 does", "167_x.sql", "SELECT a.grantee FROM pg_proc p, aclexplode(p.proacl) AS a;\n", []],
+    ["another case and spacing in the replay", "167_x.sql", "SELECT * FROM ACLEXPLODE ( x :: ACLITEM [ ] );\n", ["1 replay"]],
+    ["the replay over the setting itself", "167_x.sql", "SELECT aclexplode(current_setting('ob1.acl_f', true)::aclitem[]);\n", ["1 replay"]],
+    ["the replay through CAST", "167_x.sql", "SELECT aclexplode(CAST(v_acl AS aclitem[]));\n", ["1 replay"]],
+    ["the capture wrapped in COALESCE", "167_x.sql", "SELECT set_config('ob1.acl_f', COALESCE(ob1_capture_function_acl(167, 'f', ARRAY['int']), ''), false);\n", []],
+    ["a statement naming the capture, not calling it", "167_x.sql", "COMMENT ON FUNCTION ob1_capture_function_acl(integer, text, text[]) IS 'x';\nREVOKE ALL ON FUNCTION public.ob1_capture_function_acl(integer, text, text[]) FROM PUBLIC;\n", []],
+    ["166's helpers redefined by a later file", "170_x.sql", HELPERS, []],
+    ["the capture's old form dropped by a later file", "170_x.sql", "DROP FUNCTION IF EXISTS ob1_capture_function_acl(integer, text, text[]);\nDROP FUNCTION IF EXISTS public.ob1_replay_function_acl(regprocedure, text);\n", []],
+    ["a replay of a setting the file never captured", "167_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n", ["1 orphan"]],
+    ["a replay before its capture", "167_x.sql", `SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n${capture("167")}`, ["1 orphan"]],
+    ["a replay of another function's setting than the one captured", "167_x.sql", `${capture("167")}SELECT ob1_replay_function_acl('g(int)'::regprocedure, current_setting('ob1.acl_g', true));\n`, ["2 orphan"]],
+    ["the recipe in order", "167_x.sql", `${capture("167")}DROP FUNCTION IF EXISTS f(int);\nCREATE OR REPLACE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\nSELECT ob1_replay_function_acl('f(int, text)'::regprocedure, current_setting('ob1.acl_f', true));\n`, []],
+    ["the capture after the DROP", "167_x.sql", `DROP FUNCTION IF EXISTS f(int);\n${capture("167")}`, ["2 order"]],
+    ["the capture after the CREATE", "167_x.sql", `CREATE OR REPLACE FUNCTION public.f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["another function created before the capture", "167_x.sql", `CREATE OR REPLACE FUNCTION g(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, []],
+    ["functions whose names hold the captured one, created before it", "167_x.sql", `CREATE FUNCTION f_old(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\nCREATE FUNCTION xf(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, []],
+    ["the capture after a plain DROP", "167_x.sql", `DROP FUNCTION f(int);\n${capture("167")}`, ["2 order"]],
+    ["the capture after a plain CREATE", "167_x.sql", `CREATE FUNCTION f(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["the capture after another overload's CREATE, which the rule reads by name", "167_x.sql", `CREATE OR REPLACE FUNCTION f(a text) RETURNS int LANGUAGE sql AS 'SELECT 1';\n${capture("167")}`, ["2 order"]],
+    ["the capture written into the replay's call", "167_x.sql", "SELECT ob1_replay_function_acl('f(int, text)'::regprocedure, ob1_capture_function_acl(167, 'f', ARRAY['int, text', 'int']));\n", ["1 orphan"]],
+    ["a ladder for one setting, then a capture into another", "167_x.sql", `${LADDER}SELECT set_config('ob1.acl_g', ob1_capture_function_acl(167, 'g', ARRAY['int']), false);\n`, ["1 ladder"]],
+    ["a replay beside a later file's redefinition of the helpers", "170_x.sql", `${HELPERS}${REPLAY}`, [`${HELPERS.split("\n").length} replay`]],
+    ["the replay in a comment only", "167_x.sql", "-- 148 ran aclexplode(v_acl::aclitem[]) by hand\nSELECT 1;\n", []],
+    ["the ladder after code on a line, in its comment", "167_x.sql", "SELECT 1; -- set_config('ob1.acl_f', CASE ...\n", []],
+    ["the replay in the helpers' own file", "166_x.sql", REPLAY, []],
+    ["the replay well after the helpers' file", "300_x.sql", REPLAY, ["1 replay"]],
+  ];
+  if (!/\bCREATE OR REPLACE FUNCTION ob1_replay_function_acl\(/.test(HELPERS) || !/\baclitem\b/.test(HELPERS)) fail(SELF, `check 64 finds no migration ${ACL_HELPERS_AT} defining the helpers, so its redefinition probes read nothing (SMD-4742)`);
+  const wrong = probes.filter(([, name, text, want]) => JSON.stringify(handAclProblems([{ name, text }]).map(([, l, r]) => `${l} ${r}`)) !== JSON.stringify(want)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 64 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4742)`);
+  // Every file is read, not just the first that breaks a rule.
+  const both = handAclProblems([{ name: "167_a.sql", text: REPLAY }, { name: "168_b.sql", text: LADDER }]).map(([name]) => name);
+  if (JSON.stringify(both) !== JSON.stringify(["167_a.sql", "168_b.sql"])) fail(SELF, `check 64 no longer reports each of two files that break its rules (reported ${JSON.stringify(both)}) (SMD-4742)`);
+  const files = MIGRATION_TEXTS.map(([name, text]) => ({ name, text }));
+  // 148 holds the last hand-written ladder and replay. Read from 147 on through the check's own reader, it must show both: were either missing, the reading is broken, not the tree clean.
+  const at148 = handAclProblems(files, 147).filter(([name]) => name.startsWith("148_")).map(([, , rule]) => rule);
+  if (!at148.includes("replay") || !at148.includes("ladder")) fail(SELF, `check 64 does not find both the ladder and the replay in migration 148, the last hand-written pair (found ${JSON.stringify(at148)}) — the reading is broken, not the tree clean (SMD-4742)`);
+  for (const [name, line, rule] of handAclProblems(files)) {
+    fail(`db/migrations/${name}:${line}`, `${ACL_RULE_SAID[rule]}. A migration after ${ACL_HELPERS_AT} carries a function's grants across a change of its signature through ob1_capture_function_acl and ob1_replay_function_acl (db/README.md §4; check 64, SMD-4742)`);
+  }
+}
+checkHandAcl();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
