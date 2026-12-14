@@ -424,27 +424,6 @@ export function extractOutputBudget(inputTokens) {
   return Math.ceil(inputTokens * EXTRACT_OUTPUT_RATIO) + EXTRACT_OUTPUT_FLOOR;
 }
 
-/**
- * How many estimated tokens of thought text one extraction call carries, for
- * the metadata model (SMD-1879): OB1_EXTRACT_CHUNK_TOKENS when it is set to a
- * positive number; otherwise, for a model in KNOWN_CHAT_MODEL_WINDOW, what its
- * served context holds beside the rules, the part marker and an answer at the
- * output ratio (extractWindowThatFits) — never above `fallback`, the window
- * measured to extract reliably (chunk.ts's DEFAULT_EXTRACT_WINDOW_TOKENS,
- * passed in because this file cannot import it under Node); a model the table
- * does not know gets `fallback`. So a 32,768-token model derives the fallback
- * (its context would hold 7,688 and the cap holds it to what the model was
- * measured to finish), a 4,096-token one 520, where the fallback's text plus
- * its answer would not fit, and a 2,048-token one holds no window at all
- * (`unfit`: the rules, the reserve and the answer floor leave 34 tokens). One
- * rule for the worker, the evals and preflight, which names the source it
- * reports; `capped` says the context would have allowed more. Not the
- * embedding rule (resolveChunkTokens): the two models differ, and so do the two
- * costs — an embedding has no answer to budget for.
- *
- * Empty, non-numeric and non-positive mean unset, as every numeric variable
- * server-portable/embed.ts reads (deploy/compose.yaml forwards `${VAR:-}`).
- */
 /** The smallest window a served context is derived into; below it the context cannot hold an extraction call at all. */
 export const EXTRACT_MIN_WINDOW_TOKENS = 64;
 
@@ -585,6 +564,27 @@ export function resolveExtractMaxWindows(raw) {
   return { windows: EXTRACT_MAX_WINDOWS, from: "default" };
 }
 
+/**
+ * How many estimated tokens of thought text one extraction call carries, for
+ * the metadata model (SMD-1879): OB1_EXTRACT_CHUNK_TOKENS when it is set to a
+ * positive number; otherwise, for a model in KNOWN_CHAT_MODEL_WINDOW, what its
+ * served context holds beside the rules, the part marker and an answer at the
+ * output ratio (extractWindowThatFits) — never above `fallback`, the window
+ * measured to extract reliably (chunk.ts's DEFAULT_EXTRACT_WINDOW_TOKENS,
+ * passed in because this file cannot import it under Node); a model the table
+ * does not know gets `fallback`. So a 32,768-token model derives the fallback
+ * (its context would hold 7,688 and the cap holds it to what the model was
+ * measured to finish), a 4,096-token one 520, where the fallback's text plus
+ * its answer would not fit, and a 2,048-token one holds no window at all
+ * (`unfit`: the rules, the reserve and the answer floor leave 34 tokens). One
+ * rule for the worker, the evals and preflight, which names the source it
+ * reports; `capped` says the context would have allowed more. Not the
+ * embedding rule (resolveChunkTokens): the two models differ, and so do the two
+ * costs — an embedding has no answer to budget for.
+ *
+ * Empty, non-numeric and non-positive mean unset, as every numeric variable
+ * server-portable/embed.ts reads (deploy/compose.yaml forwards `${VAR:-}`).
+ */
 export function resolveExtractWindow(raw, model, fallback) {
   // Floored BEFORE the positivity test (fifth review pass): 0.5 passed `n > 0`
   // and floored to a 0-token window, one call per word.
@@ -845,11 +845,11 @@ export function composeChunkForEmbedding(context, chunk) {
  * HNSW ceiling. `qwen3-embedding:4b` is 2560 natively and unindexable, but scored
  * the best result measured on real data at 1024 — better than any model that fits
  * natively. That is what this flag is for.
- */
-/**
+ *
  * Resolve the truncation decision. A FUNCTION rather than only the constant
  * below, because the server (server-portable/root.ts) reads its environment
- * lazily — it cannot use a value computed at module load. Both it and preflight.ts call this, so the rule exists once.
+ * lazily — it cannot use a value computed at module load. Both it and
+ * preflight.ts call this, so the rule exists once.
  *
  * Getting that wrong is not theoretical: the auto-enable below was added here
  * while index.ts and preflight.ts kept their own copy of the old regex, and the

@@ -697,11 +697,11 @@ function poolRules(sql: SQL, target: string, backfill: boolean) {
    */
   const accepted = () => sql`status = 'succeeded' AND last_error IS NOT NULL AND starts_with(last_error, ${ACCEPTED_CAVEAT_PREFIX})`;
   /**
-   * The bound an acceptance stands within: the thought `x` written no later than
-   * the claim row's attempt read it. Named for a thought aliased x beside an
-   * unaliased claim row, which is how every reader here joins the two; pass-keys.mjs
-   * spells it once more for preflight and the corpus query, where the aliases
-   * differ. See "Saying I know".
+   * The bound an acceptance stands within: the thought `x` written no later
+   * than the claim row's attempt read it. Named for a thought aliased x beside
+   * an unaliased claim row, which is how every reader here joins the two;
+   * pass-keys.mjs spells it once more for preflight and the corpus query, where
+   * the aliases differ. See "Saying I know".
    */
   const standingBound = () => sql`COALESCE(x.updated_at, x.created_at) <= COALESCE(claimed_at, finished_at, '-infinity'::timestamptz)`;
   /**
@@ -1176,9 +1176,9 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
 
   /**
    * How this key pools — see "The row says which model it is at" in the header.
-   * poolModelFor (pass-keys.mjs, shared with preflight) names the model a model's
-   * own key pools against and null for a backfill key, which pools every
-   * thought. The target the rows are judged against is the KEY's model where it
+   * poolModelFor (pass-keys.mjs, shared with preflight) names the model a
+   * model's own key pools against and null for a backfill key, which pools
+   * every thought. The target the rows are judged against is the KEY's model where it
    * names one — for a run that is the configured model, since a --job naming
    * another model is refused; --status answers for any key, and counts as
    * preflight does for it — and this shell's model otherwise.
@@ -1320,20 +1320,20 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
   }
 
   /**
-   * What preflight will say until the pass finishes — the same rule and the same
-   * phrase (pass-keys.mjs) for the claim counts, so an operator reading either sees
-   * one account — and, since 021, what its `vector models` line will say about
-   * the rows: vectors at another model are a warning there whether or not any
-   * claim row remembers them — except those the operator accepted, which are
-   * detail there as here — and a corpus with NO vector known to be at the model,
-   * accepted or unlabelled as its vectors may be, is a warning there too
-   * (second review pass: the first note alone missed it). Preflight judges the rows against the RECORDED
-   * model, this tool against its own, so the second note is given only when the
-   * two agree AS THEY STAND — after a run that recorded the model they do,
-   * whatever they did before it (second review pass); when they do not,
-   * preflight's embedding-contract line already says so. Printed under --status
-   * and at the end of a run; a --dry-run describes a run, not the state, and
-   * says nothing here.
+   * What preflight will say until the pass finishes — the same rule and the
+   * same phrase (pass-keys.mjs) for the claim counts, so an operator reading
+   * either sees one account — and, since 021, what its `vector models` line
+   * will say about the rows: vectors at another model are a warning there
+   * whether or not any claim row remembers them — except those the operator
+   * accepted, which are detail there as here — and a corpus with NO vector
+   * known to be at the model, accepted or unlabelled as its vectors may be, is
+   * a warning there too (second review pass: the first note alone missed it).
+   * Preflight judges the rows against the RECORDED model, this tool against its
+   * own, so the second note is given only when the two agree AS THEY STAND —
+   * after a run that recorded the model they do, whatever they did before it
+   * (second review pass); when they do not, preflight's embedding-contract line
+   * already says so. Printed under --status and at the end of a run; a
+   * --dry-run describes a run, not the state, and says nothing here.
    */
   /** Whether the rows here are judged against the model preflight judges by — the record, as it stands (after this run recorded it, or as found). */
   const judgedAsPreflight = (afterRecord: boolean) => TARGET === (afterRecord ? embedConfig.embeddingModel : recorded.embedding_model);

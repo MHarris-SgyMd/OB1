@@ -146,10 +146,12 @@ export function poolModelFor(key) {
 export const CONSOLIDATE_KEY_PREFIX = "consolidate:";
 
 /**
- * …and the ending of decide mode's (SMD-3115): `consolidate:<decider>+<writer>@p<prompt version>d<decide version>`,
- * built by server-portable/consolidate-decide.ts's decideKey(). As a regular expression that SQL's reads too: the
- * one spelling for a read that knows no key, for isDecideKey (server-portable/consolidate.ts) and for
- * config.mjs's restartCommand, which names the knobs a follower of such a job needs.
+ * …and the ending of decide mode's (SMD-3115):
+ * `consolidate:<decider>+<writer>@p<prompt version>d<decide version>`, built by
+ * server-portable/consolidate-decide.ts's decideKey(). As a regular expression
+ * that SQL's reads too: the one spelling for a read that knows no key, for
+ * isDecideKey (server-portable/consolidate.ts) and for config.mjs's
+ * restartCommand, which names the knobs a follower of such a job needs.
  */
 export const DECIDE_KEY_TAIL_SQL = "@p[0-9]+d[0-9]+$";
 
@@ -330,9 +332,9 @@ export function summariseCorpusByModel(rows, atModel, acceptedRows = []) {
  * data rule leaves it in place, and preflight's `vector models` counts its
  * vector as detail rather than as a warning — each only while nothing has
  * written the thought since (`updated_at <= claimed_at` — the moment the
- * attempt read the content; finished_at for a row never claimed — the shape
- * of 021's own evidence rule): an edit is a new question. `--retry-fallbacks` returns it like any
- * caveat, which spends the acceptance.
+ * attempt read the content; finished_at for a row never claimed — the shape of
+ * 021's own evidence rule): an edit is a new question. `--retry-fallbacks`
+ * returns it like any caveat, which spends the acceptance.
  */
 export const ACCEPTED_CAVEAT_PREFIX = "kept the vector it had; accepted by the operator: ";
 
@@ -358,18 +360,17 @@ export const HUNG_MARK = "hung the provider once: ";
  * written the thought since the attempt READ it, claimed_at (015 keeps it on
  * the row after release; finished_at stands in for a row never claimed, and a
  * hand-written row with neither is never standing — -infinity, so no reader
- * evaluates NULL and leaves it stuck between them) —
- * under $1, the OWN key of the model the corpus is
- * judged against (`reembedKey(model, dim)`, exactly). The own key only: a
- * backfill key's failure is about the backfill, and its acceptance tells the
- * backfill; whether the VECTOR is at the model is the own pass's question, and
- * that pass pools the thought by its label whatever another key accepted — so
- * an acceptance under `reembed:B@d:ctx` counted here would have silenced this
- * check while the own key's pass re-failed the same thought on every run
- * (first review pass). And judged against C, an acceptance under B's key says
- * nothing: C's own pass asks the thought again. Parameters: $1 the key, $2
- * ACCEPTED_CAVEAT_PREFIX. Needs thought_work_claims (015) — run it only where
- * that exists, and only when a vector at another model was found.
+ * evaluates NULL and leaves it stuck between them) — under $1, the OWN key of
+ * the model the corpus is judged against (`reembedKey(model, dim)`, exactly).
+ * The own key only: a backfill key's failure is about the backfill, and its
+ * acceptance tells the backfill; whether the VECTOR is at the model is the own
+ * pass's question, and that pass pools the thought by its label whatever
+ * another key accepted — so an acceptance under `reembed:B@d:ctx` counted here
+ * would have silenced this check while the own key's pass re-failed the same
+ * thought on every run (first review pass). And judged against C, an acceptance
+ * under B's key says nothing: C's own pass asks the thought again. Parameters:
+ * $1 the key, $2 ACCEPTED_CAVEAT_PREFIX. Needs thought_work_claims (015) — run
+ * it only where that exists, and only when a vector at another model was found.
  */
 export const ACCEPTED_BY_MODEL_SQL =
   "SELECT t.embedding_model AS model, count(*)::int AS accepted FROM thoughts t " +
@@ -380,11 +381,11 @@ export const ACCEPTED_BY_MODEL_SQL =
 
 /**
  * What returning a claim row to its pool sets — reembed.ts's requeue() for
- * --retry-fallbacks and --retry-failed. One spelling (the seventh review pass
- * of SMD-1193 counted four; the statement migrate.ts printed as a way back
- * went with SMD-1421, and nothing prints it now). claimed_at stays: 030's
- * bound is the enqueue, and readers of an acceptance read the claim — neither
- * is this row's to move.
+ * --retry-fallbacks and --retry-failed, and extract-entities.ts's returnRows().
+ * One spelling (the seventh review pass of SMD-1193 counted four; the statement
+ * migrate.ts printed as a way back went with SMD-1421, and nothing prints it
+ * now). claimed_at stays: 030's bound is the enqueue, and readers of an
+ * acceptance read the claim — neither is this row's to move.
  */
 export const REQUEUE_SET_SQL = "status = 'pending', last_error = NULL, finished_at = NULL, attempt_count = 0, ttl_expires_at = NULL";
 
