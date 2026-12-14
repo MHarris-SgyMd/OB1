@@ -4793,6 +4793,12 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     const claimSc = c.state === "old-server" ? { id: args.id, issue: "SMD-9001", piece: null, expiresAt } : { id: args.id, issue: "SMD-9001", piece: null, expiresAt, ...c.place };
     const placeSc = c.state === "place-past" ? { placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } : c.state === "before-167" ? { placeUnrecorded: "before_167" } : c.state === "place-failed" ? { placeUnrecorded: "not_filled" } : {};
     // claim_changed with the claim still live (the fill refused, the claim call's claim kept): the store's answer when the fill names no claim.
+    // …and the renewal revived it after another claim was made on its work meanwhile: the lapse facts beside claim_changed.
+    if (c.state === "place-changed-revived") {
+      const was = new Date(Date.now() - 600_000).toISOString();
+      return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). It had lapsed at ${was}, and since then another claim was made or renewed on its work: SMD-9001 by codex, claimed at ${was} (released, claim ${uuid(8996)}). Another agent may have built part of the work: stop, and tell the user before carrying on. Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }],
+        structuredContent: { claim: claimSc, placeUnrecorded: "claim_changed", lapsed: { at: was, claimedSince: [{ id: uuid(8996), issue: "SMD-9001", piece: null, holder: "codex", claimedAt: was, expiresAt: was, ownKey: false, state: "released", releasedAt: was }] } } } }));
+    }
     if (c.state === "place-changed-live") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }], structuredContent: { claim: claimSc, placeUnrecorded: "claim_changed" } } }));
     // The renewal landed, then the claim was released before its place was recorded: the claim as it stands now, released.
     if (c.state === "place-changed") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). Its place was not recorded: the claim ended or changed hands meanwhile.` }], structuredContent: { claim: { ...claimSc, releasedAt: new Date().toISOString() }, placeUnrecorded: "claim_changed" } } }));
@@ -4904,6 +4910,8 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   writeFileSync(join(WTB, ".git"), "gitdir: ../gitdirs/wt-b\n");
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/rel\n");
   assert(branchOf(WTB) === "rel", "a relative gitdir is read against the worktree's root");
+  writeFileSync(join(WTB, ".git"), "gitdir: ../gitdirs/wt-b\r\n");
+  assert(branchOf(WTB) === "rel", "a .git file written with CRLF is read, the carriage return no part of the path (review pass 3: `$` in multiline mode ends before it)");
   rmSync(join(GITDIR, "HEAD"));
   const fifo = spawnSync("mkfifo", [join(GITDIR, "HEAD")]);
   // Not skipped in silence (review pass 1): every runner the suite runs on has mkfifo; Windows has no FIFO to read.
@@ -4950,9 +4958,13 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(landedFirst, "…(the claim had a landed renewal on record before)");
   const changedAt = stateOf(134)?.expiresAt;
   assert(new RegExp(`claims: kept: SMD-9001 \\(claim ${C(134)}\\) — the brain renewed it, then said it ended or changed hands before its place was recorded \\(claim_changed\\)`).test(logText())
-      && stateOf(134)?.at === 0 && stateOf(134)?.ok === undefined && isFinite(Date.parse(changedAt)) && Date.parse(changedAt) > Date.now() && Date.parse(changedAt) > expiryBefore && existsSync(pChanged),
+      && Date.now() - stateOf(134)?.at >= renewEveryMs(14_400) - 60_000 && Date.now() - stateOf(134)?.at < renewEveryMs(14_400) && stateOf(134)?.ok === undefined && isFinite(Date.parse(changedAt)) && Date.parse(changedAt) > Date.now() && Date.parse(changedAt) > expiryBefore && existsSync(pChanged),
     "a renewal answered claim_changed with the claim still live is kept, not counted as renewed: due again at once, the reply's expiry recorded (review pass 2), no landed renewal on record");
+  const renewsAfterChanged = renews().length;
+  await claimsHook();
+  assert(renews().length === renewsAfterChanged, "…tried again in a minute, not at the very next event (review pass 3: a fill refusing each time renewed at every tool call)");
   claims.get(C(134)).state = "released";
+  age(134, 61);
   await claimsHook();
   assert(existsSync(join(CLAIMS, `${C(134)}.ended.json`)) && !existsSync(pChanged), "…and the next event's renewal meets the release and ends its file");
   // Answered claim_changed with the claim released: ended at once, as CLAIM_RELEASED is (review pass 2).
@@ -4960,7 +4972,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   const pReleased = putClaim(135, {}, "place-changed");
   await claimsHook();
   const endedNow = (() => { try { return JSON.parse(readFileSync(join(CLAIMS, `${C(135)}.ended.json`), "utf8")); } catch { return null; } })();
-  assert(endedNow?.ended?.code === "CLAIM_RELEASED" && !existsSync(pReleased) && !JSON.stringify(endedNow).includes("wc_")
+  assert(endedNow?.ended?.code === "CLAIM_RELEASED" && /^CLAIM_RELEASED: the claim was released before its place was recorded \(claim_changed\)/.test(endedNow.ended.message) && !existsSync(pReleased) && !JSON.stringify(endedNow).includes("wc_")
       && new RegExp(`claims: ended: SMD-9001 \\(claim ${C(135)}\\) — the brain renewed it, then released it before its place was recorded \\(claim_changed\\)`).test(logText()),
     "a renewal answered claim_changed whose claim reads released ends its file at once, its token dropped");
   // A bare not_filled (the fill failed) recorded none of the place, and says so (review pass 2).
@@ -4978,6 +4990,21 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(137), token: tok(137) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(137)}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }] });
   assert(renews().length === beforeAgent + 1 && new RegExp(`claims: the agent's own renew_claim renewed SMD-9001 \\(claim ${C(137)}\\), then the brain said it ended or changed hands before its place was recorded \\(claim_changed\\)`).test(logText()),
     "the agent's own renewal answered claim_changed is not recorded as landed: the claim is made due and the hook renews it in the same run");
+  // claim_changed beside a revival with claims made on its work meanwhile: the warning is kept, as a .blocked.json,
+  // from the hook's renewal and from the agent's own (review pass 3).
+  clearClaims();
+  putClaim(138, {}, "place-changed-revived");
+  await claimsHook();
+  const revivedChanged = (() => { try { return JSON.parse(readFileSync(join(CLAIMS, `${C(138)}.blocked.json`), "utf8")); } catch { return null; } })();
+  assert(revivedChanged?.blocked?.code === "CLAIMED_WHILE_LAPSED" && /since then another claim was made or renewed on its work/.test(revivedChanged.blocked.message) && stateOf(138)?.ok === undefined,
+    "a renewal answered claim_changed that revived the claim after another was made on its work writes the .blocked.json, and counts no renewal");
+  clearClaims();
+  putClaim(139);
+  await claimsHook();
+  const was139 = new Date(Date.now() - 600_000).toISOString();
+  await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(139), token: tok(139) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(139)}). It had lapsed at ${was139}, and since then another claim was made or renewed on its work: SMD-9001 by codex, claimed at ${was139} (released, claim ${uuid(8996)}). Another agent may have built part of the work: stop, and tell the user before carrying on. Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }] });
+  const agentRevived = (() => { try { return JSON.parse(readFileSync(join(CLAIMS, `${C(139)}.blocked.json`), "utf8")); } catch { return null; } })();
+  assert(agentRevived?.blocked?.code === "CLAIMED_WHILE_LAPSED", "…and so does the agent's own renewal answered so");
   clearClaims();
   putClaim(131, {}, "place-past");
   await claimsHook();

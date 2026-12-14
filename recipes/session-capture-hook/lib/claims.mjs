@@ -367,27 +367,29 @@ export async function renewClaim(cfg, claim, place = {}) {
   if (!result?.isError) {
     // A time, or none: a brain's words go into the state and the log unmasked (review pass 3).
     const at = [result?.structuredContent?.claim?.expiresAt, /\buntil (\S+)/.exec(text)?.[1]].find(isTime);
+    // Renewed, but it had lapsed and claims were made on its work meanwhile (or they, or whether it had lapsed, couldn't be read) — the server
+    // says so since SMD-3654: renewed, and marked as a covered claim is, so the agent hears it before carrying on.
+    const lapsed = result?.structuredContent?.lapsed;
+    const covered = lapsed && (lapsed.at === null || lapsed.claimedSince === null || (Array.isArray(lapsed.claimedSince) && lapsed.claimedSince.length));
+    const coveredSaid = covered ? markerSaid(`CLAIMED_WHILE_LAPSED: ${scrubTokens(oneLine(text))}`) : undefined;
+    const coveredTail = () => ` — but ${coveredSaid.replace(new RegExp(`^CLAIMED_WHILE_LAPSED: Renewed your claim .*?\\(claim ${UUID}\\)\\.\\s*`, "i"), "").replace(/^(It|Whether) /, (w) => w.toLowerCase())} (renewals wait until the .blocked.json beside its token file is deleted)`;
     // The renewal landed, but the claim ended or changed hands before its place was recorded (SMD-5193 PR 2 review
-    // passes 1 and 2): the reply's claim is the claim as it stands now. Released there, it ended, as CLAIM_RELEASED
-    // says; else it is no renewal counted, due again at once with the reply's expiry (the old one may read as a lapse),
-    // so the next run's renewal finds where it stands.
+    // passes 1-3): the reply's claim is the claim as it stands now. Released there, it ended, as CLAIM_RELEASED says,
+    // in the hook's words first (the server's begin "Renewed"). Else no renewal is counted: kept with the reply's expiry
+    // (the old one may read as a lapse), tried again in a minute (`due`), and marked first if the renewal revived it
+    // after claims were made on its work, so that warning isn't lost.
     const facts = resultFacts(result);
     if (facts?.placeUnrecorded === "claim_changed") {
       const now = facts.claim && typeof facts.claim === "object" ? facts.claim : {};
       if (now.state === "released" || isTime(now.releasedAt)) {
-        const said = markerSaid(`CLAIM_RELEASED: ${scrubTokens(oneLine(text))}`);
-        return { ended: { code: "CLAIM_RELEASED", message: said }, line: `ended: ${what} — the brain renewed it, then released it before its place was recorded (claim_changed): ${said}` };
+        const said = markerSaid(`CLAIM_RELEASED: the claim was released before its place was recorded (claim_changed), after the brain renewed it; stop work on it. The brain's reply: ${scrubTokens(oneLine(text))}`);
+        return { ended: { code: "CLAIM_RELEASED", message: said }, line: `ended: ${what} — the brain renewed it, then released it before its place was recorded (claim_changed)` };
       }
-      return { keep: true, due: true, expiresAt: at, line: `kept: ${what} — the brain renewed it, then said it ended or changed hands before its place was recorded (claim_changed); not counted as renewed, and renewed again at the next run to learn which` };
+      const kept = `kept: ${what} — the brain renewed it, then said it ended or changed hands before its place was recorded (claim_changed); not counted as renewed, and renewed again in a minute to learn which`;
+      return { keep: true, due: true, expiresAt: at, ...(covered ? { blocked: { code: "CLAIMED_WHILE_LAPSED", message: coveredSaid }, line: `${kept}${coveredTail()}` } : { line: kept }) };
     }
     const o = { ok: true, expiresAt: at, line: `renewed ${what}${at ? ` until ${at}` : ""}${placeNote(place, resultFacts(result))}` };
-    // Renewed, but it had lapsed and claims were made on its work meanwhile (or they, or whether it had lapsed, couldn't be read) — the server
-    // says so since SMD-3654: renewed, and marked as a covered claim is, so the agent hears it before carrying on.
-    const lapsed = result?.structuredContent?.lapsed;
-    if (lapsed && (lapsed.at === null || lapsed.claimedSince === null || (Array.isArray(lapsed.claimedSince) && lapsed.claimedSince.length))) {
-      const said = markerSaid(`CLAIMED_WHILE_LAPSED: ${scrubTokens(oneLine(text))}`);
-      return { ...o, blocked: { code: "CLAIMED_WHILE_LAPSED", message: said }, line: `${o.line} — but ${said.replace(new RegExp(`^CLAIMED_WHILE_LAPSED: Renewed your claim .*?\\(claim ${UUID}\\)\\.\\s*`, "i"), "").replace(/^(It|Whether) /, (w) => w.toLowerCase())} (renewals wait until the .blocked.json beside its token file is deleted)` };
-    }
+    if (covered) return { ...o, blocked: { code: "CLAIMED_WHILE_LAPSED", message: coveredSaid }, line: `${o.line}${coveredTail()}` };
     // A lapse with nothing since is said in the log too: the agent's own renewal after it sees a live claim, and the
     // rule's search after a lapse needs to know there was one (review pass 2).
     if (lapsed && typeof lapsed.at === "string") o.line += quietLapse(lapsed.at);
@@ -653,8 +655,9 @@ async function renewOne(b, path, claim, place = {}) {
   else {
     if (o.ended) o.line += " (its token file could not be ended now; the next run tries again)"; // the line said "ended" while the file stayed (review pass 5)
     if (o.blocked && !writeMarker(path, claim, "blocked", o.blocked)) o.line += " (the marker could not be written)";
-    // `due` (claim_changed): no last landed renewal on record either, so no prompt stamps the claim until one lands.
-    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? 0 : Date.now(), ...(o.due ? { ok: undefined, expiresAt: o.expiresAt } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
+    // `due` (claim_changed): tried again in a minute, not at every event (review pass 3: a fill refusing each time would
+    // renew at each tool call), and no last landed renewal on record, so no prompt stamps the claim until one lands.
+    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? Date.now() - renewEveryMs(claim.lease ?? DEFAULT_LEASE_S) + CHECKPOINT_RENEW_MS : Date.now(), ...(o.due ? { ok: undefined, expiresAt: o.expiresAt } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
   }
   if (closed.length) o.line += ` (${closed.join("; ")})`;
   log(`claims: ${o.line}`);
@@ -717,6 +720,12 @@ function noteAgentClaimCall(hook, brains) {
       const line = `the agent's own ${m[2]} renewed ${claimLabel(f.claim)}, then the brain said it ended or changed hands before its place was recorded (claim_changed); made due, so the hook's renewal finds where it stands`;
       writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: 0, ok: undefined, expiresAt: until, last: line });
       log(`claims: ${line}`);
+      // A revival with claims made on its work meanwhile is marked too, as below (review pass 3: the warning was lost).
+      if (REVIVED_COVERED_RE.test(text) && !existsSync(markerPath(f.path, "blocked"))) {
+        const said = markerSaid(`CLAIMED_WHILE_LAPSED: ${scrubTokens(oneLine(text))}`);
+        const wrote = writeMarker(f.path, f.claim, "blocked", { code: "CLAIMED_WHILE_LAPSED", message: said });
+        log(`claims: blocked: ${claimLabel(f.claim)} — the agent's own ${m[2]} revived it: ${said}${wrote ? "" : " (the marker could not be written)"}`);
+      }
       return;
     }
     writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: Date.now(), ok: Date.now(), expiresAt: until, last: `the agent renewed ${claimLabel(f.claim)}${until ? ` until ${until}` : ""}` });
