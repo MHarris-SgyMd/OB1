@@ -4947,6 +4947,14 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(stackRenews.length === 2 && stackRenews.every((r) => !("branch" in r.args) && r.args.worktree === "wt" && r.args.session === "s-claims"),
     "with several claims in the worktree (a stack), no renewal sends the checked-out branch, which is one claim's; the worktree and session go");
   rmSync(join(CLAIMS, `${C(140)}.json`));
+  putClaim(145);
+  writeFileSync(join(CLAIMS, `${C(145)}.blocked.json`), JSON.stringify({ id: C(145), blocked: {} }));
+  age(1, 61);
+  await claimsHook();
+  assert(renews().at(-1)?.args.id === C(1) && renews().at(-1)?.args.branch === "me/smd-9001-place",
+    "a token file held back by its .blocked.json is no second claim in work: the one claim's branch is still sent (review pass 6)");
+  rmSync(join(CLAIMS, `${C(145)}.json`));
+  rmSync(join(CLAIMS, `${C(145)}.blocked.json`));
   // The branch checked out names the claim's own only where it names the claim's ticket (review pass 5): a worktree
   // switched to `main` or a scratch branch sends none, and the agent's own branch stands.
   const { branchNamesTicket } = await import(SCRIPT);
@@ -4985,13 +4993,15 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(landedFirst, "…(the claim had a landed renewal on record before)");
   const changedAt = stateOf(134)?.expiresAt;
   assert(new RegExp(`claims: kept: SMD-9001 \\(claim ${C(134)}\\) — the brain renewed it, then said it ended or changed hands before its place was recorded \\(claim_changed\\)`).test(logText())
-      && Date.now() - stateOf(134)?.at >= renewEveryMs(14_400) - 60_000 && Date.now() - stateOf(134)?.at < renewEveryMs(14_400) && stateOf(134)?.ok === undefined && isFinite(Date.parse(changedAt)) && Date.parse(changedAt) > Date.now() && Date.parse(changedAt) > expiryBefore && existsSync(pChanged),
+      && stateOf(134)?.retryAt > Date.now() && stateOf(134)?.retryAt <= Date.now() + 60_000 && stateOf(134)?.ok === undefined && isFinite(Date.parse(changedAt)) && Date.parse(changedAt) > Date.now() && Date.parse(changedAt) > expiryBefore && existsSync(pChanged),
     "a renewal answered claim_changed with the claim still live is kept, not counted as renewed: due again at once, the reply's expiry recorded (review pass 2), no landed renewal on record");
   const renewsAfterChanged = renews().length;
   await claimsHook();
   assert(renews().length === renewsAfterChanged, "…tried again in a minute, not at the very next event (review pass 3: a fill refusing each time renewed at every tool call)");
+  await renewClaims(SUB, brainsHere, { force: true });
+  assert(renews().length === renewsAfterChanged, "…nor at a checkpoint, which renews what a minute has passed since (review pass 6: a back-dated time read as due at once)");
   claims.get(C(134)).state = "released";
-  age(134, 61);
+  writeFileSync(join(STATE, "claims", `${C(134)}.json`), JSON.stringify({ ...stateOf(134), retryAt: Date.now() - 1 }));
   await claimsHook();
   assert(existsSync(join(CLAIMS, `${C(134)}.ended.json`)) && !existsSync(pChanged), "…and the next event's renewal meets the release and ends its file");
   // Answered claim_changed with the claim released: ended at once, as CLAIM_RELEASED is (review pass 2).
@@ -5029,6 +5039,14 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(typeof held143 === "string" && stateOf(143)?.expiresAt === held143 && stateOf(143)?.ok === undefined,
     "a claim_changed reply with no expiry keeps the expiry the record held, so a later lapse is still checked");
+  clearClaims();
+  putClaim(144);
+  await claimsHook();
+  const held144 = stateOf(144)?.expiresAt;
+  claims.get(C(144)).state = "place-changed-noexpiry";
+  await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(144), token: tok(144) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until soon (claim ${C(144)}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }] });
+  assert(typeof held144 === "string" && stateOf(144)?.expiresAt === held144,
+    "…and so does the agent's own renewal answered claim_changed with no time in its words (review pass 6)");
   // The agent's own renewal answered claim_changed, seen by the claims hook in its words alone: made due, so the same
   // run renews it to learn where it stands (review pass 2).
   clearClaims();

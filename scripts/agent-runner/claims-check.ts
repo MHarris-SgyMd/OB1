@@ -215,6 +215,16 @@ export async function selfCheck(): Promise<number> {
       // claim_changed with the claim still live keeps the claim and its token (review pass 2: dropping it left a live claim no token held).
       const changedLive = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "b".repeat(64), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(changedLive.kind === "claimed" && changedLive.token === "wc_" + "b".repeat(64), "a claim answered claim_changed that still reads live is claimed, its token kept");
+      // "Live" there may be the claim call's own row (a fill that names no claim): one renewal asks the brain (review pass 6).
+      const changedRoute = (renew: Route) => stub((u) => (u.endsWith("/renew") ? renew : u.endsWith("/release") ? { body: { outcome: "released", claim: row({ state: "released" }) } } : { body: { outcome: "claimed", claim: row(), token: "wc_" + "d".repeat(64), placeUnrecorded: "claim_changed" } }));
+      const holds = changedRoute({ body: { claim: row() } });
+      const holdsReply = await claimWork(holds.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(holdsReply.kind === "claimed" && holds.calls.map((c) => c.url.replace(BASE, "")).join() === `/v1/claims,/v1/claims/${row().id}/renew`,
+        "a claim_changed claim that reads live is checked with one renewal, and claimed when it lands");
+      const lost = changedRoute({ status: 409, body: { code: "CLAIM_RELEASED", message: "released" } });
+      const lostReply = await claimWork(lost.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(lostReply.kind === "error" && lostReply.detail.includes("claim_changed") && lost.calls.some((c) => c.url.endsWith("/release")) && !lostReply.detail.includes("wc_"),
+        "…and when that renewal is refused the run stops, the token given back with a release");
     });
 
     await section("a server message is masked and shortened: no token leaks into a reply detail", async () => {

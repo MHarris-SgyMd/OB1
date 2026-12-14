@@ -210,10 +210,19 @@ export async function claimWork(fetchImpl: Fetch, base: string, key: string, inp
   if (r.status === 200 && isObject(r.body)) {
     const claim = rowOf(r.body.claim);
     const token = str(r.body.token);
-    // The claim was made, then ended before its place was recorded (SMD-5193 PR 2 review passes 1 and 2): the reply's
-    // claim, as it stands now, released. Its token holds nothing, so the run stops as for any claim not made, nothing
-    // moved; a later tick tries again. A claim_changed whose claim still reads live keeps its token, as any claim does.
-    if (r.body.placeUnrecorded === "claim_changed" && claim && (typeof claim.releasedAt === "string" || claim.state === "released")) return { kind: "error", detail: "claim_work made the claim, then it was released before its branch was recorded (claim_changed): not run" };
+    // The claim was made, then ended or changed hands before its place was recorded (SMD-5193 PR 2 review passes 1, 2
+    // and 6). Released in the reply: its token holds nothing, so the run stops as for any claim not made, nothing moved,
+    // and a later tick tries again. Live in the reply proves nothing, since a fill that names no claim leaves the claim
+    // call's own row in it: one renewal with the token asks the brain. Renewed, the claim is this key's and the run goes
+    // on; else the token is given back (a release, best effort, so a claim it may still hold isn't left a day) and the
+    // run stops.
+    if (r.body.placeUnrecorded === "claim_changed" && claim && token) {
+      if (typeof claim.releasedAt === "string" || claim.state === "released") return { kind: "error", detail: "claim_work made the claim, then it was released before its branch was recorded (claim_changed): not run" };
+      const check = await renewClaim(fetchImpl, base, key, { id: claim.id, token, lease_seconds: input.lease_seconds });
+      if (check.kind === "renewed") return { kind: "claimed", claim: check.claim, token, ticketClosed: closedOf(r.body.ticketClosed) ?? check.ticketClosed };
+      await releaseClaim(fetchImpl, base, key, { id: claim.id, token, reason: "claim_work answered claim_changed and a renewal to check it did not land: not run" });
+      return { kind: "error", detail: `claim_work made the claim, then said it ended or changed hands before its branch was recorded (claim_changed), and a renewal to check it answered ${check.kind}: not run` };
+    }
     // A ticket already closed still mints a token (the claim is made): keep it and release at once (docs step 3), never drop it unreleased.
     if (claim && token) return { kind: "claimed", claim, token, ticketClosed: closedOf(r.body.ticketClosed) };
     return { kind: "error", detail: "claim_work answered 200 in a shape the runner doesn't know" };

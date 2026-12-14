@@ -667,9 +667,10 @@ async function renewOne(b, path, claim, place = {}) {
   else {
     if (o.ended) o.line += " (its token file could not be ended now; the next run tries again)"; // the line said "ended" while the file stayed (review pass 5)
     if (o.blocked && !writeMarker(path, claim, "blocked", o.blocked)) o.line += " (the marker could not be written)";
-    // `due` (claim_changed): tried again in a minute, not at every event (review pass 3: a fill refusing each time would
-    // renew at each tool call), and no last landed renewal on record, so no prompt stamps the claim until one lands.
-    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? Date.now() - renewEveryMs(claim.lease ?? DEFAULT_LEASE_S) + CHECKPOINT_RENEW_MS : Date.now(), ...(o.due ? { ok: undefined, ...(o.expiresAt ? { expiresAt: o.expiresAt } : {}) } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
+    // `due` (claim_changed): tried again in a minute (`retryAt`), not at every event (review pass 3: a fill refusing each
+    // time would renew at each tool call) nor at each checkpoint (review pass 6: a back-dated `at` read as due at once),
+    // and no last landed renewal on record, so no prompt stamps the claim until one lands. Any other outcome clears it.
+    writeClaimState(claim.id, { ...readClaimState(claim.id), at: Date.now(), retryAt: o.due ? Date.now() + CHECKPOINT_RENEW_MS : undefined, ...(o.due ? { ok: undefined, ...(o.expiresAt ? { expiresAt: o.expiresAt } : {}) } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
   }
   if (closed.length) o.line += ` (${closed.join("; ")})`;
   log(`claims: ${o.line}`);
@@ -730,7 +731,7 @@ function noteAgentClaimCall(hook, brains) {
     // and ends the file if it ended (SMD-5193 PR 2 review pass 2).
     if (resultFacts(answer)?.placeUnrecorded === "claim_changed" || CLAIM_CHANGED_RE.test(text)) {
       const line = `the agent's own ${m[2]} renewed ${claimLabel(f.claim)}, then the brain said it ended or changed hands before its place was recorded (claim_changed); made due, so the hook's renewal finds where it stands`;
-      writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: 0, ok: undefined, expiresAt: until, last: line });
+      writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: 0, ok: undefined, ...(until ? { expiresAt: until } : {}), last: line });
       log(`claims: ${line}`);
       // A revival with claims made on its work meanwhile is marked too, as below (review pass 3: the warning was lost).
       if (REVIVED_COVERED_RE.test(text) && !existsSync(markerPath(f.path, "blocked"))) {
@@ -824,7 +825,9 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     // The child sends what its parent chose and stamped; a run of its own counts the claims it could stamp, and chooses below.
     if (stampIt && stampOnly && stampStill(f, st, now)) stamps.push({ brain, f });
     if (stampIt && !stampOnly && stampable(f, st, now)) live.push({ brain, f });
-    if (renewIt && (atOnce || now - (st.at ?? 0) >= (force ? CHECKPOINT_RENEW_MS : renewEveryMs(f.claim.lease ?? DEFAULT_LEASE_S)))) {
+    // A claim_changed retry (`retryAt`) holds the claim back until it passes, checkpoint or not, and is due then.
+    const retrying = Number.isFinite(st.retryAt) && st.retryAt > now;
+    if (renewIt && (atOnce || (!retrying && (Number.isFinite(st.retryAt) || now - (st.at ?? 0) >= (force ? CHECKPOINT_RENEW_MS : renewEveryMs(f.claim.lease ?? DEFAULT_LEASE_S)))))) {
       next = { ...next, at: now };
       work.push({ brain, f });
     }
@@ -864,7 +867,9 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   // And only where it names that claim's ticket (review pass 5): a worktree switched to `main`, or to a scratch branch,
   // would otherwise replace the branch the agent claimed with. A branch that names no ticket is left to the agent's own.
   const place = placeOf(root, sessionArg);
-  const held = files.filter((f) => f.claim);
+  // Counted among the claims the hook renews here: a token file held back by its .blocked.json, or for a brain with no
+  // claim key, is no second claim in work (review pass 6).
+  const held = files.filter((f) => f.claim && !existsSync(markerPath(f.path, "blocked")) && brainForClaim(f.claim, brains).brain);
   if (held.length !== 1 || !branchNamesTicket(place.branch, held[0].claim.ticket)) delete place.branch;
   for (const { brain, f } of work) outcomes.push(await renewOne(brain, f.path, f.claim, place));
   return outcomes;
