@@ -252,6 +252,22 @@ export async function selfCheck(): Promise<number> {
     ok(!nonff.ok && nonff.final && nonff.detail.startsWith("the push was rejected"), "a non-fast-forward is final, and said as git's rejection, not GitHub's");
   });
 
+  await section("pushOutcome: GitHub's refusal of a workflow file the App may not write is marked, and no other refusal is (SMD-5306)", () => {
+    const ref = `refs/heads/${BRANCH}:refs/heads/${BRANCH}`;
+    const line = (words: string) => pushOutcome({ code: 1, stdout: `To https://github.com/o/r.git\n!\t${ref}\t${words}\nDone\n`, stderr: "" }, BRANCH);
+    // GitHub's words as the SMD-5097 run's push got them, 2026-12-14.
+    const seen = line("[remote rejected] (refusing to allow a GitHub App to create or update workflow `.github/workflows/brain-checks.yml` without `workflows` permission)");
+    ok(!seen.ok && seen.final && seen.workflow === true && seen.detail.includes("brain-checks.yml"), "GitHub's words for a workflow file are final and marked `workflow`, the file named in the detail");
+    const ruleset = line("[remote rejected] (push declined due to repository rule violations)");
+    ok(!ruleset.ok && ruleset.final && !("workflow" in ruleset), "a ruleset's refusal is final, not marked");
+    const local = line("[rejected] (refusing to allow a GitHub App to create or update workflow `x.yml` without `workflows` permission)");
+    ok(!local.ok && local.final && !("workflow" in local), "the words after git's own `[rejected]` are not GitHub's refusal, so not marked");
+    const passing = line("[remote rejected] (refusing to allow a GitHub App to create or update workflow `x.yml`: Internal Server Error)");
+    ok(!passing.ok && !passing.final && !("workflow" in passing), "GitHub's words saying it was passing are retried, not marked");
+    const quoted = line("[remote rejected] (hook declined: refusing to allow a GitHub App to create or update workflow)");
+    ok(!quoted.ok && quoted.final && !("workflow" in quoted), "the words anywhere but first in GitHub's reason are not its refusal");
+  });
+
   await section("pushOutcome: pushed, already there, refused (final), or failed (retry)", () => {
     const ref = `refs/heads/${BRANCH}:refs/heads/${BRANCH}`;
     const out = (flag: string, code = 0, stderr = "") => ({ code, stdout: `To x\n${flag}\t${ref}\t[note]\nDone\n`, stderr });

@@ -319,6 +319,8 @@ function whyOf(r: RunRecord, now: Date): { where: string; words: string } | null
   if (r.gate && r.gate.pass === false) return { where: "at the gate", words: `the gate failed: ${strings(r.gate.failed).join(", ") || "no check named"}` };
   if (typeof r.bound === "string") return { where: "over a bound", words: `over a bound: ${word(r.bound)}` };
   if (r.packages && r.packages.ok === false) return { where: "at the install", words: "the install of the base's packages failed" };
+  // A push GitHub refused for a workflow `main` changed since the run's base (SMD-5306) is said apart: its cause is no fault of the branch.
+  if (r.stop && r.stop.workflow === true) return { where: "at its publish", words: "its publish stopped at push: GitHub refused a workflow change `main` made since the run's base" };
   if (r.stop && typeof r.stop.step === "string") return { where: "at its publish", words: `its publish stopped at ${word(r.stop.step)}` };
   // A step is one of the runner's own (record.ts STEPS): any other word, which is JSON from disk, is not said, so no
   // record can put words of its own into the summary's count of where runs stopped.

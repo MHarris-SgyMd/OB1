@@ -392,14 +392,14 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // the runner's own error, said so, with nothing sent.
   const prep = pub && result.outcome === null && result.publishable !== null ? preparePublish(pub, input, result, toProgress.ok) : null;
   if (prep && !prep.ok) {
-    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: prep.reason };
+    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: prep.reason };
     unpublished = { words: stopWords(stoppedRes), pushed: "no", over: false, released: false };
     note(result.dir, `publish: ${maskTokens(prep.reason).slice(0, 2000)}`);
   }
   // A body that can't be kept beside the record stops the publish as the runner's own error, nothing sent (review pass 1).
   const bodyKept = pub && prep?.ok ? keepBody(result.dir, prep.body) : false;
   if (pub && prep?.ok && !bodyKept) {
-    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: "the PR body couldn't be kept beside the run's record" };
+    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: "the PR body couldn't be kept beside the run's record" };
     unpublished = { words: stopWords(stoppedRes), pushed: "no", over: false, released: false };
     note(result.dir, `publish: ${stoppedRes.reason}`);
   }
@@ -618,7 +618,7 @@ function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: Pu
     r.outcome = outcome;
     r.endedAt = new Date().toISOString();
     r.owed.push(...owedSteps);
-    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent };
+    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent, ...(res.workflow ? { workflow: true as const } : {}) };
   });
 }
 
@@ -665,6 +665,9 @@ export function stopWords(res: PublishResult, triesRanOut = false): string {
     case "renew":
       return final ? (res.acted ? "another claim holds the work, or the claim was ended, before publishing" : "the claim's renewal before publishing didn't confirm it: the brain refused it, or couldn't say who claimed the work meanwhile") : `the claim's renewal before publishing didn't land: ${later}`;
     case "push":
+      // GitHub reads a new branch against `main` as it is now, so a workflow `main` changed since the run's base reads as
+      // the branch's change, which the App may not make (SMD-5306). Nothing reached GitHub.
+      if (final && res.workflow) return "GitHub refused the push: `main` changed a workflow file since the run's base, which the runner's App may not write. A person can publish the branch with `main` merged in";
       if (final) return "the push was refused (by GitHub, or by the runner's own checks)";
       // Stopped before the push ran (no token, the bare repository's config unread): nothing can have reached GitHub.
       return res.unsent ? `the push couldn't start, so nothing reached GitHub: ${later}` : `the push didn't complete, and may have reached GitHub: ${later}`;
@@ -736,6 +739,6 @@ export async function publishWith(pub: LivePublish, d: Pick<LiveDeps, "fetch" | 
       precheck: () => pub.precheck({ briefed, leftIn: a.input.leftIn, own }),
     }, deps);
   } catch (e) {
-    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
+    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
   }
 }
