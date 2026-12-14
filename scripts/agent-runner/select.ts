@@ -290,7 +290,7 @@ export function workReasons(identifier: string, facts: Facts): string[] {
 /** How one ticket stands to `of`, in words: `blocked_by` as "blocked by SMD-9"; a relation the rule doesn't know, as it came. */
 function standsWords(relation: string, of: string): string {
   const words: Record<string, string> = { parent: "parent of", child: "child of", blocks: "blocks", blocked_by: "blocked by", relates_to: "related to", duplicate: "a duplicate of", original: "the original of" };
-  return `${words[relation] ?? relation} ${of}`;
+  return `${Object.hasOwn(words, relation) ? words[relation] : relation} ${of}`;
 }
 
 /** Where a neighbour stands: its key, and how it stands to the ticket, or at two links to the settled ticket between. */

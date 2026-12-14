@@ -102,7 +102,7 @@ export type LiveInput = {
 
 /** How far the live run got, and what it left owed for step 0 to retry (docs, "A step that can't be done now"). */
 export type LiveResult = {
-  /** `brain`: stable wasn't ready, no claim made. `claim`: not claimed (held or refused), nothing moved. `closed`: the ticket was closed, claimed then released without running. `neighbour`: the read after the claim found a live claim next door (SMD-5137 PR 3b), claimed then released without running, nothing moved. `ran`: run() ran and the ticket was handed back (or, closed before its publish or handed over at it, left as it is). `published`: the run's draft PR is open and its claim held. `owed`: its publish stopped in a way a retry may mend, left owed for step 0 with its claim held (cut 3b-3c). */
+  /** `brain`: stable wasn't ready, no claim made. `claim`: not claimed (held or refused), nothing moved. `closed`: the ticket was closed, claimed then released without running. `neighbour`: the read after the claim held the ticket (SMD-5137 PR 3b: a live claim next door, or the ticket no longer known), claimed then released without running, nothing moved. `ran`: run() ran and the ticket was handed back (or, closed before its publish or handed over at it, left as it is). `published`: the run's draft PR is open and its claim held. `owed`: its publish stopped in a way a retry may mend, left owed for step 0 with its claim held (cut 3b-3c). */
   stage: "brain" | "claim" | "closed" | "neighbour" | "ran" | "published" | "owed";
   claimId: string | null;
   outcome: Outcome | null;
@@ -307,8 +307,10 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // nothing, as at the selection, and the brief says so.
   const nearRead = (await readNeighbours(d.fetch, input.cfg, d.brainKey, [ident])).get(ident) ?? { notRun: "the neighbours were not read" };
   const near = neighbourVerdict(nearRead);
+  // A check that couldn't run is the run's note, as at the selection (review pass 1: the brief alone said it).
+  notes.push(...near.notes);
   if (near.reasons.length > 0) {
-    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: `${ident} has a claimed neighbour since the selection; claimed and released without running` });
+    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: `${ident}'s neighbours, read again after the claim, hold it (a claim next door, or the ticket not known); claimed and released without running` });
     const released = settleRelease(rel, d.runnerDir, claimId, owed);
     return { stage: "neighbour", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `the read after the claim: ${near.reasons.join("; ")}` };
   }

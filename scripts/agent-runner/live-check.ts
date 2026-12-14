@@ -381,7 +381,7 @@ export async function selfCheck(): Promise<number> {
           `${near === "live" ? "a live claim next door" : "a ticket the brain no longer holds"} found after the claim: claimed and released without running, nothing moved on the board`);
         ok(m.seq.join() === "brain,claim,brain,neighbours,release", `the order: the brain, the claim, the neighbours read again, the release (${m.seq.join()})`);
         const rel = m.fetchCalls.find((c) => c.url.includes("/release"));
-        ok(rel !== undefined && !rel.body.includes("codex") && !rel.body.includes("IGNORE"), "the release's reason names no other session's holder or words");
+        ok(rel !== undefined && !rel.body.includes("codex") && !rel.body.includes("IGNORE") && rel.body.includes("read again after the claim, hold it (a claim next door, or the ticket not known)"), "the release's reason names no other session's holder or words, and fits each cause (review pass 1)");
         if (near === "live") ok(r.detail.startsWith("the read after the claim: a live claim on its neighbour SMD-11 (related to it)"), "the result says what was found");
       }
       {
@@ -389,7 +389,7 @@ export async function selfCheck(): Promise<number> {
         const seen = { claimId: undefined as string | null | undefined } as { claimId: string | null | undefined; neighbours?: RunInput["neighbours"] };
         const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", near: "lapsed" }, {}, "work-failure", seen);
         const r = await liveRun(m.input);
-        ok(r.stage === "ran" && seen.claimId === "claim-1" && seen.neighbours?.notRun === null && seen.neighbours.lapsed.length === 1 && seen.neighbours.lapsed[0].startsWith("SMD-11 (related to it): a lapsed claim by codex on one of its pieces, never released, its lease ended 2026-12-20T00:00:00.000Z"),
+        ok(r.stage === "ran" && seen.claimId === "claim-1" && seen.neighbours?.notRun === false && seen.neighbours.lapsed.length === 1 && seen.neighbours.lapsed[0].startsWith("SMD-11 (related to it): a lapsed claim by codex on one of its pieces, never released, its lease ended 2026-12-20T00:00:00.000Z"),
           "a lapsed claim next door holds nothing: the run goes on, the claim's neighbour handed to the brief in the runner's words");
         ok(!JSON.stringify(seen.neighbours).includes("IGNORE") && !JSON.stringify(seen.neighbours).includes("codex@laptop"), "never the claim's piece or label, another session's words");
       }
@@ -398,14 +398,14 @@ export async function selfCheck(): Promise<number> {
         const seen = { claimId: undefined as string | null | undefined } as { claimId: string | null | undefined; neighbours?: RunInput["neighbours"] };
         const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", near: "free" }, {}, "work-failure", seen);
         await liveRun(m.input);
-        ok(seen.neighbours?.notRun === null && seen.neighbours.lapsed.length === 0, "nothing claimed next door: the run goes on, with nothing to say of it");
+        ok(seen.neighbours?.notRun === false && seen.neighbours.lapsed.length === 0, "nothing claimed next door: the run goes on, with nothing to say of it");
       }
       {
         const dir = join(root, "near-unread");
         const seen = { claimId: undefined as string | null | undefined } as { claimId: string | null | undefined; neighbours?: RunInput["neighbours"] };
         const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released" }, {}, "work-failure", seen);
         const r = await liveRun(m.input);
-        ok(r.stage === "ran" && seen.claimId === "claim-1" && (seen.neighbours?.notRun ?? "").includes("carries no worker heartbeats"), "a read after the claim that can't run holds nothing: the run goes on, the brief to say why");
+        ok(r.stage === "ran" && seen.claimId === "claim-1" && seen.neighbours?.notRun === true && r.notes.some((n) => n.startsWith("the neighbour check did not run:") && n.includes("carries no worker heartbeats")), "a read after the claim that can't run holds nothing: the run goes on, the brief to say why");
       }
     });
 
