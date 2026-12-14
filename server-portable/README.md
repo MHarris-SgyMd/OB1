@@ -372,7 +372,7 @@ under 037's gate, at least 1 − 1/e of them for a filter at its boundary above 
 against `work_mem`, and a generic-plan walk's over the whole heap. A lossy
 routing count costs little under its LIMIT, and whether `match_thoughts` takes
 a generic plan is SMD-1464's to settle, so it recommends nothing.
-`db/config.mjs`'s `memorySizing` holds the arithmetic.
+`db/plan-config.mjs`'s `memorySizing` holds the arithmetic.
 
 ## Choosing a data layer
 
