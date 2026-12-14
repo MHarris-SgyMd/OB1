@@ -2443,7 +2443,8 @@ export class SqlStore implements ThoughtStore {
     // By name: 016's (entity_type, normalized_name) key read once per type, so its unique index answers each probe
     // (no type leads the index otherwise), and merged_from by its GIN index (@>, which a GIN answers and `= ANY` is
     // not). Per type, as the writer resolves a name (record_thought_entities, 053 to 162): the entity a human merged
-    // the name into before one whose own name it is, so the read finds the entity a mention of the name is written to.
+    // the name into before one whose own name it is, so a lookup finds the entity a mention of the name is written to.
+    // No operation looks a name up since PR 1b; PR 2's listing will.
     const types = by.type === undefined ? [...MENTION_TYPES] : [by.type];
     const rows = await this.sql`
       WITH n AS (SELECT normalize_entity_name(${by.name}::text) AS n),
