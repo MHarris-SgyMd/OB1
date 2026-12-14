@@ -112,7 +112,8 @@ export async function selfCheck(): Promise<number> {
       await ok(() => mentionsVerify("the report checks the sandbox denies the socket", "the sandbox denies the socket") && !mentionsVerify("unrelated text here entirely", "the sandbox denies the socket entirely"), "mentionsVerify is a loose word-overlap check");
       // The reader's definition, as docs/agent-runner.md, "The gate", states it and the worker's brief relies on it
       // (SMD-4091 PR 3 review pass 1: a reader with a share of 0.9, with words of two or six characters, that minded
-      // case, that matched whole words alone, or that left a wordless item unanswered passed every row).
+      // case, that matched whole words alone, or that left a wordless item unanswered passed every row; pass 2: so
+      // did one with a share of 0.3, one that rounded to the nearest, and one whose words held no digit).
       const five = "alpha bravo charlie delta echoes";
       const ten = `${five} foxtrot golfer hotel india juliet`;
       const twenty = `${ten} kilos limas mikes novembers oscars papas quebecs romeos sierras tangos`;
