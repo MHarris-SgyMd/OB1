@@ -5146,9 +5146,10 @@ else {
       // Preflight reads the row's age on the database's clock, so the age it adds is the stamp's plus however long it
       // took to start and reach the read, rounded: a row stamped 10 s old with 50 s down read 61 s, not 60 s, at half a
       // second's start (SMD-4775). So each time below lands a second past a half minute, and reads the minute above
-      // until preflight takes 58.5 s to reach its read. Down and answering: 1171 s, stamped 30 min old, is 2971 s, which
-      // reads 50 min; the age dropped reads 20, the age alone 30, the age twice 80, and none reads 50 short of a
-      // 19-minute start. Those rows stamp every hour, so 30 min is not stale. Gone quiet: stamped 571 s old, 10 min.
+      // until preflight takes 58.5 s to reach its read. Down and answering: `for_s` 1171 s plus the row's 30 min (1800 s)
+      // age is 2971 s, which reads 50 min; a preflight that drops the age reads 20 min, one that reads the age alone 30,
+      // one that counts it twice 80, and none reads 50 short of a 19-minute start. Those rows stamp every hour, so 30 min
+      // is not stale. Gone quiet: stamped 571 s old, which reads 10 min.
       const slow = (relay: object) => ({ ...coord(relay), every_s: 3600 });
       await put(slow({ broker: "down", for_s: 1171, sockets: 1 }), 1800);
       const down = await at(KEY);
