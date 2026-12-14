@@ -73,7 +73,7 @@ export type Refusal =
   | { code: "THOUGHT_MENTIONS_BUSY"; retryable: true; id: string } // a lock the statement waits for (the thought's row, an entity it names, the supersession lock) was held past 162's second, Postgres ended the statement as a deadlock's victim (40P01, mapped in the store), or the statement waited past the store's one-at-a-time gate (MentionsGate); nothing was written, and the same call can land a moment later
   // Work claims (115, SMD-3598): claim_work, renew_claim, release_claim. Never a token: 115 returns one only to the
   // caller who claimed, in the value, and no refusal carries one.
-  | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[] } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work
+  | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[]; renewal?: true | "unread" } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work; renewal, claim_work's alone: its token proved the caller's own unreleased claim on exactly this work, a renewal to 115, so that claim lapsed and another covers its work (SMD-5097) — "unread" where the read that says so failed
   | { code: "CLAIM_LIMIT"; retryable: false; ticket: string; piece: string | null; cap: number; held: number } // the holder already holds `held` live claims, the operator's cap (set_work_claim_cap); a new claim is refused until one ends or the cap is raised (SMD-3606)
   | { code: "CLAIM_NOT_FOUND"; retryable: false; id: string }         // no claim with that id
   | { code: "CLAIM_NOT_YOURS"; retryable: false; id: string; holder: string; forced: boolean; ownKey: boolean; expiresAt: string | null } // not this key with this token; forced: a force refused (the key is no operator named by its agent id); ownKey: the caller's own key holds it, under a token this call did not give
@@ -279,8 +279,8 @@ const FACTS: Facts = {
   REFUSED_MENTION: (r) => ({ index: r.index, problem: r.problem }),
   THOUGHT_MENTIONS_BUSY: none,
   // The claims in the way, as values a client acts on: ids, holders (a key's name, the env's), kinds and times — the
-  // piece rides the text, being another key's words (SMD-3598).
-  WORK_CLAIMED: (r) => ({ heldBy: r.heldBy.map((c) => ({ id: c.id, holder: c.holder, holderKind: c.holderKind, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey })) }),
+  // piece rides the text, being another key's words (SMD-3598). claim_work's renewal mark too, which its words say (SMD-5097).
+  WORK_CLAIMED: (r) => ({ heldBy: r.heldBy.map((c) => ({ id: c.id, holder: c.holder, holderKind: c.holderKind, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey })), ...(r.renewal !== undefined ? { renewal: r.renewal } : {}) }),
   // The holder's cap and how many live claims it holds, as values a client acts on; the ticket and piece ride the text (the piece is the caller's own words).
   CLAIM_LIMIT: (r) => ({ cap: r.cap, held: r.held }),
   CLAIM_NOT_FOUND: none,
