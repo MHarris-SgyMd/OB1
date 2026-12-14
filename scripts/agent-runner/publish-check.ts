@@ -26,7 +26,7 @@ import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
-import { PLACEHOLDERS, USER_MIN, hostPathList, hostPathsIn, scrubHost, scrubUser, type HostPath } from "./text.ts";
+import { PLACEHOLDERS, USER_MIN, hostNameIn, hostNameSpellings, hostPathList, hostPathsIn, scrubHost, scrubHostName, scrubNames, scrubUser, type HostPath } from "./text.ts";
 import { OUTSIDE_CLONE } from "./run.ts";
 
 const DAY = 86_400;
@@ -46,6 +46,12 @@ const FAKE_TMP = "/private/tmp/obr-9b299e5d";
 const HOST_PATHS: HostPath[] = [[FAKE_RUN, "<run>"], [FAKE_HOME, "~"], [FAKE_TMP, "<tmp>"], [FAKE_TMP.slice("/private".length), "<tmp>"]];
 /** The runner's user name a body's input names (SMD-5247): the fake home's own. */
 const FAKE_USER = "maintainer-5199";
+/** A made-up host's names a body's input names (SMD-5270), as live-run.ts hostNamesOf gives them: never this machine's own. */
+const FAKE_HOST = "Example-MacBook-Pro.local";
+const FAKE_COMPUTER = "Example\u2019s MacBook Pro";
+const HOST_NAMES = hostNameSpellings([FAKE_HOST, FAKE_COMPUTER, "Example-MacBook-Pro"]);
+/** Whether a text holds any piece of the fake host's names: its own word, in any case. */
+const holdsHost = (t: string): boolean => /example/i.test(t);
 
 /** A PrBodyInput with the given model text, the rest fixed. */
 function body(over: Partial<PrBodyInput>): PrBodyInput {
@@ -69,6 +75,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     suites: { kind: "not-run", why: "podman isn't there" },
     hostPaths: HOST_PATHS,
     hostUser: FAKE_USER,
+    hostNames: HOST_NAMES,
     ...over,
   };
 }
@@ -410,6 +417,48 @@ export async function selfCheck(): Promise<number> {
     // "maintainer-5", the name's first part, which the body's own prose ("a maintainer reviews") can't hold.
     ok(!cut.includes(FAKE_USER.slice(0, 12)) && cut.includes("x <user>"), "a name the command's cap would cut is replaced first");
     ok(!buildPrBody(body({ hostUser: null, workerReport: `whoami: ${FAKE_USER}` }), clean).includes("<user>"), "with no user name known, nothing is replaced");
+  });
+
+  await section("buildPrBody: this host's names are <host> in outside text, replaced before any cut and before the user name, and the runner's own words keep them (SMD-5270)", () => {
+    // `uname -a` and a shell prompt in the worker's report: the Verify's case.
+    const report = `uname -a:\nDarwin ${FAKE_HOST} 25.0.0 Darwin Kernel Version 25.0.0 arm64\nhostname: ${FAKE_HOST}\n${FAKE_USER}@Example-MacBook-Pro scripts % bun x.ts\nscutil --get ComputerName: ${FAKE_COMPUTER}`;
+    const listed = buildPrBody(body({ workerReport: report }), clean);
+    ok(listed.includes("Darwin <host> 25.0.0") && listed.includes("hostname: <host>\n") && listed.includes("<user>@<host> scripts % bun x.ts") && listed.includes("ComputerName: <host>") && !holdsHost(listed), "a report's uname -a, hostname, prompt and computer name show <host>, and no row of the body holds any of the host's names");
+    // In another case, and with the computer name's apostrophe straight, as a person or a tool may write them.
+    const other = buildPrBody(body({ workerReport: "ssh example-macbook-pro.local; EXAMPLE-MACBOOK-PRO; Example's MacBook Pro" }), clean);
+    ok(other.includes("ssh <host>; <host>; <host>") && !holdsHost(other), "the names in another case, and the computer name's apostrophe written straight, show <host>");
+    // A host name holding the user name, as macOS builds one: the host's names go first, so it is <host>, not <user>-mbp.
+    const own = buildPrBody(body({ hostNames: hostNameSpellings([`${FAKE_USER}-mbp.local`]), workerReport: `on ${FAKE_USER}-mbp.local as ${FAKE_USER}` }), clean);
+    ok(own.includes("on <host> as <user>"), "a host name holding the user name shows <host>: the host's names are replaced first");
+    // Every section of outside text, and a name a section's cap would cut is replaced first.
+    const all = buildPrBody(body({
+      checks: [{ command: `ssh ${FAKE_HOST} true`, dir: ".", ok: true, resumed: false }],
+      suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `connect to ${FAKE_HOST} refused` }] },
+      resume: "taken", resumeReport: `back on ${FAKE_COMPUTER}`,
+    }), clean);
+    ok(!holdsHost(all) && all.includes("ssh <host> true") && all.includes("connect to <host> refused") && all.includes("back on <host>"), "a check's command, a suite's tail and the resumed report show <host>");
+    // 210 characters with the name, 191 with <host>: over the command's cap of 200 before the pass, under it after.
+    const cut = buildPrBody(body({ checks: [{ command: `bun ${"x".repeat(180)} ${FAKE_HOST}`, dir: ".", ok: true, resumed: false }] }), clean);
+    ok(!holdsHost(cut) && cut.includes("x <host>"), "a name the command's cap would cut is replaced first");
+    // The runner's own words and the branch's own file names are left whole, however the host is named.
+    const runner = buildPrBody(body({ hostNames: ["runner", "test"], workerReport: "the runner's clone", diffStat: " server-portable/test-rest.ts | 2 +-\n 1 file changed" }), clean);
+    ok(runner.includes("The agent runner produced this branch") && runner.includes("the <host>'s clone") && runner.includes("server-portable/test-rest.ts | 2 +-"), "a host named runner or test leaves the runner's own words and the diff's stat whole; the worker's report shows <host>");
+    ok(!buildPrBody(body({ hostNames: [], workerReport: `hostname: ${FAKE_HOST}` }), clean).includes("<host>"), "with no host names known, nothing is replaced");
+  });
+
+  await section("text.ts: this host's names (SMD-5270)", () => {
+    // What the system gives, as live-run.ts hostNamesOf reads it: scutil's answers end in a line break.
+    const names = hostNameSpellings([FAKE_HOST, `${FAKE_COMPUTER}\n`, "Example-MacBook-Pro\n", null, undefined, "", "mb"]);
+    ok(JSON.stringify(names) === JSON.stringify([FAKE_HOST, FAKE_COMPUTER, "Example-MacBook-Pro"]), "the host name, the computer name and the host name's first label, each once and trimmed, the longest first; none shorter than USER_MIN");
+    ok(JSON.stringify(hostNameSpellings(["Example-Mini.lan", "example-mini"])) === JSON.stringify(["Example-Mini.lan", "Example-Mini"]), "a name in another case is the same name: kept once");
+    ok(hostNameSpellings(["localhost", "localhost.localdomain", "LOCALHOST", "192.168.1.5", "::1"]).length === 0, "localhost and an address name no one: none kept");
+    ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
+    ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");
+    ok(scrubHostName("Ex(1).b Exa1b", ["Ex(1).b"]) === "<host> Exa1b", "a name's own . or ( is matched as itself, not as a pattern");
+    ok(scrubHostName("at Example-Mini.lan", ["Example-Mini", "Example-Mini.lan"]) === "at <host>", "names given shortest first are matched longest first: the host name whole, not its first label and `.lan`");
+    ok(scrubHostName(`${FAKE_HOST} me`, ["me"]) === `${FAKE_HOST} me` && scrubHostName("x", null) === "x" && scrubHostName("x", []) === "x", `a name shorter than ${USER_MIN}, or none, replaces nothing`);
+    ok(scrubNames(`${FAKE_USER}-mbp ${FAKE_USER}`, FAKE_USER, [`${FAKE_USER}-mbp`]) === "<host> <user>", "scrubNames: the host's names, then the user name");
+    ok(hostNameIn("ssh EXAMPLE-MACBOOK-PRO", HOST_NAMES) && !hostNameIn("xExample-MacBook-Pro", HOST_NAMES) && !hostNameIn(FAKE_HOST, []), "hostNameIn finds what scrubHostName would replace, and nothing with no names");
   });
 
   await section("text.ts: the runner's user name (SMD-5247)", () => {

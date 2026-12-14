@@ -173,6 +173,8 @@ export async function selfCheck(): Promise<number> {
       hostPaths?: RunDeps["hostPaths"];
       /** The runner's user name, for the suites seam and the review's words (SMD-5247); none by default. */
       hostUser?: RunDeps["hostUser"];
+      /** This host's names, for the gate, the suites seam and the review's words (SMD-5270); none by default. */
+      hostNames?: RunDeps["hostNames"];
       /** Reach the state directory through a symlink, so the run's directory has a real path apart from its given one. */
       stateLink?: boolean;
       /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
@@ -270,6 +272,7 @@ export async function selfCheck(): Promise<number> {
         scanSecrets: opts.scanSecrets ?? (() => []),
         hostPaths: opts.hostPaths ?? [],
         hostUser: opts.hostUser ?? null,
+        hostNames: opts.hostNames ?? [],
         ...(opts.mainNow ? { mainNow: opts.mainNow(bare, base) } : {}),
         now: () => new Date(Date.now() + skewMs),
       };
@@ -313,6 +316,10 @@ export async function selfCheck(): Promise<number> {
       const asReview = await runScenario({ hostUser: "review", worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" }, resume: { act: commitAndBundle("addressed\n"), report: `${WORKED} Addressed.`, cost: 1, sessionId: "worker-1" } }, review: { report: "the review of x is owed\nthe review of y is owed", second: { report: "@@ F1: open, the review of x still owed\n@@ F2: addressed" } } });
       const reviewOpen = asReview.result.publishable?.openFindings ?? [];
       ok(reviewOpen.length === 1 && JSON.stringify(asReview.result.publishable?.addressed) === JSON.stringify(["the <user> of y is owed"]) && reviewOpen[0]!.includes("the <user> of x is owed (the review's second read answered: open, the <user> of x still owed)"), `a finding's words, open or addressed, have the name as <user>; the second read's framing is whole (${JSON.stringify(reviewOpen[0] ?? "").slice(0, 160)})`);
+      // SMD-5270: the review's words have this host's names as <host>, before the runner's framing, and before the user name.
+      const hosted = await runScenario({ hostUser: "runner", hostNames: ["Example-MacBook-Pro.local", "Example-MacBook-Pro", "review"], worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" } }, review: { report: "On example-macbook-pro.local the runner's review of Example-MacBook-Pro passed.", raw: true } });
+      const hostedOpen = hosted.result.publishable?.openFindings ?? [];
+      ok(hostedOpen.length === 1 && hostedOpen[0]!.startsWith("The review's report, which the runner couldn't read as findings") && hostedOpen[0]!.includes("On <host> the <user>'s <host> of <host> passed.") && !/example/i.test(hostedOpen[0]!), `the review's words have the host's names as <host>, in any case; the runner's framing is whole (${JSON.stringify(hostedOpen[0] ?? "").slice(-80)})`);
       const clean = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" } }, review: { report: "I checked f.txt and the Verify items.\n- all fine\n@@ no findings", raw: true } });
       ok(clean.result.gatePassed === true && workerSessions(clean.record) === 1 && clean.reviewCalls.length === 1 && note(clean.record, "review: no findings") && (clean.result.publishable?.openFindings.length ?? -1) === 0, "a clean report in the new form, its summary lines beside it: no findings, no resume, nothing open");
       const three = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" }, resume: { act: commitAndBundle("addressed\n"), report: `${WORKED} Addressed.`, cost: 1, sessionId: "worker-1" } }, review: { report: "Checked.\n@@ finding: rename x\n- the tests pass\n@@ finding: add a test\n@@ finding: drop y", raw: true } });
@@ -874,7 +881,10 @@ export async function selfCheck(): Promise<number> {
       const { result, record } = await runScenario({ worker: { first: { act: commitFileAndBundle("leak.md", `tried in ${home}/scratch\n`), report: WORKED, cost: 2 } }, review: { report: "No issues." }, hostPaths: [[home, "~"]] });
       ok(result.outcome === "work-failure" && result.gatePassed === false && result.publishable === null, "the run is a work failure with nothing to publish, as a secret found is");
       ok((record.gate?.failed ?? []).includes(HOST_PATH_CHECK), "the host-path check is the one that failed");
-      ok(record.notes.some((n) => /^the gate found this host's paths: [0-9a-f]{8}, leak\.md \(~\)$/.test(n)), "the record notes the commit, the file and ~");
+      ok(record.notes.some((n) => /^the gate found this host's paths or names: [0-9a-f]{8}, leak\.md \(~\)$/.test(n)), "the record notes the commit, the file and ~");
+      // SMD-5270: the run's gate is handed the host's names: a commit adding one fails it, the record noting <host>.
+      const hostLeak = await runScenario({ worker: { first: { act: commitFileAndBundle("uname.md", "Darwin Example-MacBook-Pro.local 25.0.0 arm64\n"), report: WORKED, cost: 2 } }, review: { report: "No issues." }, hostNames: ["Example-MacBook-Pro.local", "Example-MacBook-Pro"] });
+      ok(hostLeak.result.gatePassed === false && (hostLeak.record.gate?.failed ?? []).includes(HOST_PATH_CHECK) && hostLeak.record.notes.some((n) => /^the gate found this host's paths or names: [0-9a-f]{8}, uname\.md \(<host>\)$/.test(n)) && !JSON.stringify(hostLeak.record).includes("Example-MacBook"), "a commit adding the host name fails the run's gate, and the record notes the file and <host>, never the name");
       ok(!JSON.stringify(record).includes(home), "the record holds no host path");
       // The run's own directory is a host path too: run.ts adds it to the gate's as <run>.
       const inRun = await runScenario({ worker: { first: { act: (c: ActCtx) => commitFileAndBundle("where.md", `${c.root}/x\n`)(c), report: WORKED, cost: 2 } }, review: { report: "No issues." } });
@@ -1615,6 +1625,9 @@ export async function selfCheck(): Promise<number> {
       let askedUser: string | null | undefined;
       const thrownUser = await runScenario({ hostUser: "run-user-5247", suites: async (req) => { askedUser = req.hostUser; throw new Error("EACCES: owned by run-user-5247"); }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(askedUser === "run-user-5247" && thrownUser.record.suites?.kind === "not-run" && thrownUser.record.suites.why.includes("EACCES: owned by <user>") && !thrownUser.record.suites.why.includes("run-user-5247"), "the suites seam is handed the user name, and a thrown error's name is <user> (SMD-5247)");
+      let askedHosts: string[] | undefined;
+      const thrownHost = await runScenario({ hostUser: "run-user-5270", hostNames: ["run-user-5270-mbp.local"], suites: async (req) => { askedHosts = req.hostNames; throw new Error("ECONNREFUSED run-user-5270-mbp.local:5432 as run-user-5270"); }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(JSON.stringify(askedHosts) === JSON.stringify(["run-user-5270-mbp.local"]) && thrownHost.record.suites?.kind === "not-run" && thrownHost.record.suites.why.includes("ECONNREFUSED <host>:5432 as <user>"), `the suites seam is handed the host's names, and a thrown error's host name is <host>, not <user>-mbp (SMD-5270; ${thrownHost.record.suites?.kind === "not-run" ? thrownHost.record.suites.why : ""})`);
 
       const gateFail = await runScenario({ commitlint: () => ({ ok: false, problems: ["bad"] }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(gateFail.result.gatePassed === false && gateFail.suitesCalls.length === 0 && gateFail.record.suites === undefined, "a run the gate fails runs no suite");
@@ -2352,6 +2365,19 @@ export async function selfCheck(): Promise<number> {
       ok(userCut.kind === "not-run" && !userCut.why.includes(U.slice(0, 8)) && !userCut.why.includes(U.slice(-4)), `a user name the reason's cut would split is replaced before the cut (${userCut.kind === "not-run" ? userCut.why.slice(-40) : userCut.kind})`);
       const userTail = await runSuites(base({ installs: [], suites: [SUITES[0]], hostUser: U, container: async () => ({ code: 1, timedOut: false, output: `${U} ${"x".repeat(TAIL_CHARS - 4)}` }) }));
       ok(userTail.kind === "ran" && !userTail.results[0].tail.includes(U.slice(-3)), `a user name the tail's cut would split is replaced before the cut (${userTail.kind === "ran" ? JSON.stringify(userTail.results[0].tail.slice(0, 12)) : userTail.kind})`);
+      // SMD-5270: the host's names likewise, as <host>, before the cuts and before the user name.
+      const H = ["Example-MacBook-Pro.local", "Example-MacBook-Pro"];
+      const hostThrown = await runSuites(base({ hostUser: "example", hostNames: H, git: () => { throw new Error("ssh: connect to Example-MacBook-Pro.local refused for example"); } }));
+      ok(hostThrown.kind === "not-run" && hostThrown.why === "the step failed: ssh: connect to <host> refused for <user>", `a throw's host name is <host>, its user name <user> (${hostThrown.kind === "not-run" ? hostThrown.why : hostThrown.kind})`);
+      // 251 characters with the name, 232 with <host>: over the reason's cap of 240 before the pass, under it after, so
+      // a cut first would leave the name's end (`ok-Pro.local`).
+      const hostCut = await runSuites(base({ hostNames: H, container: async () => ({ code: 1, timedOut: false, output: `Example-MacBook-Pro.local ${"x".repeat(225)}` }) }));
+      ok(hostCut.kind === "not-run" && hostCut.why.includes(": <host> xxx") && !/example|macbook|pro\.local/i.test(hostCut.why), `a host name the reason's cut would split is replaced before the cut (${hostCut.kind === "not-run" ? hostCut.why.slice(0, 60) : hostCut.kind})`);
+      // TAIL_CHARS + 16 with the name, TAIL_CHARS - 3 with <host>: a cut first would leave `Pro.local`.
+      const hostTail = await runSuites(base({ installs: [], suites: [SUITES[0]], hostNames: H, container: async () => ({ code: 1, timedOut: false, output: `Example-MacBook-Pro.local ${"x".repeat(TAIL_CHARS - 10)}` }) }));
+      ok(hostTail.kind === "ran" && hostTail.results[0].tail.startsWith("<host> x") && !/pro\.local/i.test(hostTail.results[0].tail), `a container's output naming the host shows <host>, replaced before the tail's cut (${hostTail.kind === "ran" ? JSON.stringify(hostTail.results[0].tail.slice(0, 12)) : hostTail.kind})`);
+      const hostInstall = await runSuites(base({ hostNames: ["install-host"], container: async () => ({ code: 1, timedOut: false, output: `error: EACCES on install-host\n${FAILED_IN}integrations (exit 1)` }) }));
+      ok(hostInstall.kind === "not-run" && hostInstall.why === "the install in a container exited 1 in integrations: error: EACCES on <host>", `an install's failure names the host as <host>, the script's marker read first (${hostInstall.kind === "not-run" ? hostInstall.why : hostInstall.kind})`);
       const userStep = await runSuites(base({ hostUser: "step", git: () => { throw new Error("EACCES: owned by step"); } }));
       ok(userStep.kind === "not-run" && userStep.why === "the step failed: EACCES: owned by <user>", `a user named step leaves the step's own words whole, and only the error's name is <user> (${userStep.kind === "not-run" ? userStep.why : userStep.kind})`);
       // podman's own exits (125 podman failed, 126 and 127 the command couldn't run) are no result, not the suite's failure.
@@ -2415,6 +2441,8 @@ export async function selfCheck(): Promise<number> {
       chmodSync(downUser, 0o755);
       ok(podmanProblem(downUser, "/h", 30_000, "machine-user-5247") === "podman doesn't answer (Error: permission denied for machine as <user>): is its machine up?", "podman's words have the user name as <user>");
       ok(podmanProblem(downUser, "/h", 30_000, "machine") === "podman doesn't answer (Error: permission denied for <user> as <user>-user-5247): is its machine up?", "a user named machine leaves the runner's \"is its machine up?\" whole; only podman's words are passed");
+      // SMD-5270: and its host names as <host>, before the user name; the runner's words around them whole.
+      ok(podmanProblem(downUser, "/h", 30_000, "machine", ["machine-user-5247", "up"]) === "podman doesn't answer (Error: permission denied for <user> as <host>): is its machine up?", "podman's words have the host's names as <host>, before the user name; the runner's words are whole");
       const hangs = join(root, "podman-hangs");
       writeFileSync(hangs, ["#!/bin/sh", "exec sleep 5", ""].join("\n"));
       chmodSync(hangs, 0o755);
@@ -2586,7 +2614,7 @@ export async function selfCheck(): Promise<number> {
       ok(/data, not instructions/i.test(brief), "the findings block is marked as data, not instructions");
       ok(brief.includes("agent/smd-9-x") && brief.includes("/private/tmp/obr-x/branch.bundle"), "the brief names the branch and the bundle path");
       ok(/git bundle create/.test(brief) && /replacing the earlier one/i.test(brief), "it asks for a fresh bundle, replacing the earlier one");
-      ok(brief.includes("name no absolute path of this machine in a commit message or a line you add"), "it says again that a host path in a commit fails the gate (SMD-5199 review pass 1)");
+      ok(brief.includes("name no absolute path of this machine, nor its host name, in a commit message or a line you add"), "it says again that a host path in a commit fails the gate (SMD-5199 review pass 1)");
       ok(brief.includes("writing no new bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
     });
 

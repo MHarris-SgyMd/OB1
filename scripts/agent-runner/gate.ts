@@ -28,7 +28,7 @@
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { fileCapProblem, parseTree, type Tree } from "./size.ts";
-import { hostPathsIn, scrubHost, type HostPath } from "./text.ts";
+import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from "./text.ts";
 
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
@@ -69,6 +69,8 @@ export type GateInput = {
   sizeCapBytes: number;
   /** This host's own paths (SMD-5199): a commit whose message or added lines hold one fails the gate, as a secret does. */
   hostPaths: HostPath[];
+  /** This host's names (SMD-5270; text.ts hostNameSpellings): a commit whose message or added lines hold one the base doesn't fails the gate too. */
+  hostNames: string[];
   deps: GateDeps;
 };
 
@@ -284,8 +286,8 @@ export const MESSAGE_CHECK = "each message is plain text, as its object holds it
 export const PATH_CHECK = "no path a checkout would read as another, or the gate can't read as git holds it";
 /** The per-file cap's check name (size.ts fileCapProblem, SMD-4967). */
 export const FILE_CHECK = "no file over 1 MB but the base's own, grown within its bound";
-/** The host-path check's name (SMD-5199): run.ts records its detail, where each path was, for the person the run goes to. */
-export const HOST_PATH_CHECK = "no path of this host's in the commits or messages";
+/** The host-path check's name (SMD-5199, its names since SMD-5270): run.ts records its detail, where each path or name was, for the person the run goes to. */
+export const HOST_PATH_CHECK = "no path or name of this host's in the commits or messages";
 /** The most places the host-path check's detail names; the rest are counted. */
 export const HOST_PATH_PLACES = 10;
 
@@ -574,34 +576,47 @@ export function checkSecrets(input: GateInput, commits: CommitInfo[], read = rea
 }
 
 /**
+ * This host's names a commit could add (SMD-5270): those the base doesn't already hold, in any case, anywhere in its
+ * files. One the base holds is public already, and refusing it would refuse an edit near it, as the user name would
+ * be (run.ts `RunDeps.hostUser`); a name of an ordinary word, which ordinary text holds, is left to the PR body's
+ * scrub so. A name the base's search couldn't answer for is looked for.
+ */
+export function hostNamesToFind(input: GateInput): string[] {
+  return input.hostNames.filter((n) => input.deps.git(["-C", input.bareRepo, "grep", "-q", "-I", "-i", "-F", "-e", n, input.base, "--"]).code !== 0);
+}
+
+/**
  * The host-path check (SMD-5199): no commit's object (its message and header) or added lines, its files' names among
- * them, holds one of this host's own paths. The runner can't rewrite a commit without changing what the gate passed,
- * so a path there fails the gate, as a secret does, where the PR body's are replaced (publish.ts). The detail says
- * where each was, the commit and its message or the file of the line, with the path's placeholder and never the path:
- * a file's name is shown with the host's paths in it replaced. A commit the gate couldn't read fails the secret check,
- * not this one, so this one's detail names only paths found.
+ * them, holds one of this host's own paths, or one of its names the base doesn't (hostNamesToFind, SMD-5270). The
+ * runner can't rewrite a commit without changing what the gate passed, so a path or name there fails the gate, as a
+ * secret does, where the PR body's are replaced (publish.ts). The detail says where each was, the commit and its
+ * message or the file of the line, with the path's placeholder or `<host>` and never the path or the name: a file's
+ * name is shown with the host's paths and names in it replaced. A commit the gate couldn't read fails the secret
+ * check, not this one, so this one's detail names only paths and names found.
  */
 export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
+  const names = hostNamesToFind(input);
+  const found = (text: string): string[] => [...hostPathsIn(text, input.hostPaths), ...(hostNameIn(text, names) ? ["<host>"] : [])];
   const places: string[] = [];
   for (const t of read.texts) {
     const at = t.hash.slice(0, 8);
-    const inObject = hostPathsIn(t.object, input.hostPaths);
+    const inObject = found(t.object);
     if (inObject.length > 0) places.push(`${at}'s message (${inObject.join(", ")})`);
-    // The commit's lines read whole first: only a commit holding a path is read line by line for where.
-    if (hostPathsIn(t.added.join("\n"), input.hostPaths).length === 0) continue;
+    // The commit's lines read whole first: only a commit holding a path or name is read line by line for where.
+    if (found(t.added.join("\n")).length === 0) continue;
     // The added lines by file: a `diff --git` line starts each file's, and is itself the file's name, as is its `+++`.
     let file = "";
     const byFile = new Map<string, Set<string>>();
     for (const line of t.added) {
       // `a/<name> b/<name>` is the one name, shown once; a name git quoted, or two that differ, are shown as git gave them.
       if (line.startsWith("diff --git ")) file = line.slice("diff --git ".length).replace(/^a\/(.*) b\/\1$/, "$1");
-      for (const w of hostPathsIn(line, input.hostPaths)) {
+      for (const w of found(line)) {
         const s = byFile.get(file) ?? new Set<string>();
         s.add(w);
         byFile.set(file, s);
       }
     }
-    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubHost(f, input.hostPaths), 120)} (${[...ws].join(", ")})`);
+    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubHostName(scrubHost(f, input.hostPaths), names), 120)} (${[...ws].join(", ")})`);
   }
   if (places.length === 0) return ok(HOST_PATH_CHECK);
   const more = places.length - HOST_PATH_PLACES;

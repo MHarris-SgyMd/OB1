@@ -94,8 +94,8 @@ export function scrubHost(text: string, paths: HostPath[]): string {
 /** The shortest user name scrubUser replaces: a shorter one (`me`) is an ordinary word, which replacing would garble, and names little. */
 export const USER_MIN = 3;
 
-/** The placeholders the runner writes for this host's paths and its user (SMD-4998, SMD-5199, SMD-5247): scrubUser passes over these whole, and only these. */
-export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>", "<install>", "<main-checkout>", "<repository>", "<checkout>", "<cache>", "<user>"] as const;
+/** The placeholders the runner writes for this host's paths, its user and its names (SMD-4998, SMD-5199, SMD-5247, SMD-5270): scrubUser and scrubHostName pass over these whole, and only these. */
+export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>", "<install>", "<main-checkout>", "<repository>", "<checkout>", "<cache>", "<user>", "<host>"] as const;
 
 /**
  * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
@@ -120,6 +120,60 @@ export function scrubUser(text: string, user: string | null | undefined): string
   // `<`, so a match that starts with one is a placeholder.
   return text.replace(new RegExp(`${kept}|(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "g"), (m) => (m.startsWith("<") ? m : "<user>"));
 }
+
+/**
+ * This host's names as tools print them (SMD-5270), from what the system gives: `os.hostname()`, the computer name and
+ * the local host name (live-run.ts `hostNamesOf`). macOS builds them from its owner's full name (`<First>s-MacBook-Pro`,
+ * `<First>’s MacBook Pro`), so each names the maintainer. Each name as given, and a dotted one's first label too
+ * (`hostname` without its `.local`); none shorter than USER_MIN, which would be an ordinary word, nor `localhost` (with
+ * a domain after it or none), nor an address's digits, which name no one. Each once, whatever its case, the longest
+ * first.
+ */
+export function hostNameSpellings(given: readonly (string | null | undefined)[]): string[] {
+  const out: string[] = [];
+  for (const g of given) {
+    const name = g?.trim() ?? "";
+    for (const n of name.includes(".") ? [name, name.split(".")[0]!] : [name]) {
+      if (n.length < USER_MIN || /^localhost(?:\.|$)/i.test(n) || /^[0-9.:]+$/.test(n)) continue;
+      if (!out.some((o) => o.toLowerCase() === n.toLowerCase())) out.push(n);
+    }
+  }
+  return out.sort((a, b) => b.length - a.length);
+}
+
+/**
+ * The pattern of this host's names (hostNameSpellings), or null for none: the longest first, so a name and its first
+ * label are matched whole; each name's own characters as themselves, but an apostrophe as any of its spellings, since
+ * the computer name's is the curly one and a tool or a person may write it straight.
+ */
+const hostNamePattern = (names: readonly string[]): string | null => {
+  const kept = names.filter((n) => n.length >= USER_MIN).sort((a, b) => b.length - a.length);
+  if (kept.length === 0) return null;
+  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, "['’‘]")).join("|");
+};
+
+/**
+ * Text bound for the PR body with this host's names (hostNameSpellings) replaced by `<host>` (SMD-5270), as `uname -a`,
+ * `hostname`, a shell prompt or a tool's error prints them, after the host's paths have gone. Used where scrubUser is,
+ * and before it (scrubNames), so a host name holding the user name shows as `<host>`, not `<user>-mbp`. Matched in any
+ * case, as names are, wherever no letter or digit adjoins them; the runner's placeholders are passed over whole, as
+ * scrubUser passes them, so a second pass changes nothing. No names, or none of USER_MIN, replace nothing.
+ */
+export function scrubHostName(text: string, names: readonly string[] | null | undefined): string {
+  const alt = hostNamePattern(names ?? []);
+  if (alt === null) return text;
+  const kept = PLACEHOLDERS.join("|");
+  return text.replace(new RegExp(`${kept}|(?<![A-Za-z0-9])(?:${alt})(?![A-Za-z0-9])`, "gi"), (m) => (m.startsWith("<") ? m : "<host>"));
+}
+
+/** Whether a text holds one of this host's names, as scrubHostName would replace it: the gate's test (SMD-5270). */
+export function hostNameIn(text: string, names: readonly string[] | null | undefined): boolean {
+  const alt = hostNamePattern(names ?? []);
+  return alt !== null && new RegExp(`(?<![A-Za-z0-9])(?:${alt})(?![A-Za-z0-9])`, "i").test(text);
+}
+
+/** Outside text with this host's names, then the runner's user name, replaced (scrubHostName, scrubUser): the paths must have gone first. */
+export const scrubNames = (text: string, user: string | null | undefined, hosts: readonly string[] | null | undefined): string => scrubUser(scrubHostName(text, hosts), user);
 
 /**
  * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path
