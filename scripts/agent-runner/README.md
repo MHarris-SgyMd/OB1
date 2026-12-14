@@ -169,6 +169,14 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
   The dry run looks for a branch's PR only in this repo owner's account. A PR from another account's copy reads as none, which holds the work.
 
   **Limits.** A branch names a ticket only by its whole id: a joint branch like `smd-3336-3173-x` names SMD-3336 alone. A worktree counts by its branch, so a locked worktree on a branch merged at its commit frees its ticket, uncommitted work and all. Claims cover both cases, since CLAUDE.md has every session at work hold one.
+* **no claimed neighbour** (SMD-5137), from the stable brain's `claimed_neighbours`:
+  * no live claim, a piece's or the whole ticket's, on a ticket one link away, or two through a settled one reached over relates-to or blocks links and linked to at most 20 tickets;
+  * a neighbour's claim in a state the rule doesn't know holds it; a lapsed one never released doesn't;
+  * the brain holds the ticket's own row (`known`); an answer that doesn't say holds it.
+
+  A check that can't run holds nothing: the ticket is taken, and the dry run's `note:` line and the tick's `note on <ticket>` line say why. It can't run with no route on the brain (a release before SMD-5137), a read that fails or answers in a shape the runner doesn't read, or board-sync stale, stopped, its last pass failed or stopped, no pass finished since it started, or holding on Linear's rate limit. Only a ticket the other checks leave clear is asked.
+
+  **Limits.** The links are board-sync's copy. A link made on the board since its last pass is unseen, and board-sync reads each ticket's parent but not its children, so a claimed child it never takes in is no neighbour of its parent (SMD-5218). Two links away, the server steps only through a settled ticket reached over relates-to or blocks links and linked to at most 20 tickets, so a claim beyond a settled parent, child or hub is not seen.
 
 **Vouched for by the label:**
 

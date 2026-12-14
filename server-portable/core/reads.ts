@@ -29,6 +29,7 @@ import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./se
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { itemKey, marksOn, type Markable, type MarkItem } from "./marks.ts";
+import { faultCode, readFailedLine } from "../sqlstate.ts";
 
 // ── The one search operation ─────────────────────────────────────────────────
 
@@ -481,8 +482,7 @@ export async function claimedOf(store: Pick<ThoughtStore, "unreleasedClaimsOn">,
   } catch (e) {
     // The replies say the claims could not be read; the log says why — a missing grant (42501), a brain before 115
     // (42P01), or a fault of this code — so an operator need not guess (whole-branch review). No token reaches it.
-    const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-    console.error(`claimed: the work claims read failed (${String(err.errno ?? err.code ?? "no code")}): ${String(err.message ?? e).slice(0, 200)}; results carry claimed: null`);
+    console.error(`${readFailedLine("claimed: the work claims read failed", e)}; results carry claimed: null`);
     return null;
   }
   const byTicket = new Map<string, ClaimedOn[]>();
@@ -733,7 +733,7 @@ export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority"
     // deadline (plan_context's, in its own transaction) it is settled before the reply goes, its wait bounded (review
     // pass 4); elsewhere it is left to finish, so a failed read never waits on an unbounded one (review pass 5). It
     // never rejects, nor logs.
-    console.error(`priority: the effective priority read failed (${sqlState(e) || "no code"}): ${String((e as { message?: unknown }).message ?? e).slice(0, 200)}; results carry priority: null`);
+    console.error(`${readFailedLine("priority: the effective priority read failed", e)}; results carry priority: null`);
     if (marks.leftMs) await first;
     return { labels: null, unread: null };
   }
@@ -762,8 +762,6 @@ export const UNREVIEWED_READ = 1000;
  * `fault`, its log line, which the caller says (sayFault) unless another failure already speaks for the reply.
  */
 type UnreviewedRead = { asked: Set<string>; cut: Set<string>; by: Map<string, Unreviewed>; failed: "deadline" | "failed" | null; fault: string | null };
-/** A store error's SQLSTATE, or "" (one reading for the marks' reads and plan_context's board, review pass 2). */
-export const sqlState = (e: unknown) => String((e as { errno?: unknown; code?: unknown })?.errno ?? (e as { code?: unknown })?.code ?? "");
 /** A failed read's log line, said once. */
 const sayFault = (r: UnreviewedRead) => { if (r.fault) console.error(r.fault); };
 
@@ -792,9 +790,8 @@ export async function unreviewedOf(store: Pick<ThoughtStore, "staleUnreviewedOn"
     const found = await (opts.timeoutMs === undefined ? store.staleUnreviewedOn(ask) : store.staleUnreviewedOn(ask, { timeoutMs: opts.timeoutMs }));
     return { asked, cut, by: new Map(found.map((f) => [itemKey(f.item), f.unreviewed])), failed: null, fault: null };
   } catch (e) {
-    const code = sqlState(e);
-    if (opts.timeoutMs !== undefined && code === "57014") return none("deadline");
-    return none("failed", `unreviewed: the priority findings read failed (${code || "no code"}): ${String((e as { message?: unknown }).message ?? e).slice(0, 200)}; priorities carry unreviewed: null`);
+    if (opts.timeoutMs !== undefined && faultCode(e) === "57014") return none("deadline");
+    return none("failed", `${readFailedLine("unreviewed: the priority findings read failed", e)}; priorities carry unreviewed: null`);
   }
 }
 

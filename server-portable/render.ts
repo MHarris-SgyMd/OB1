@@ -19,9 +19,9 @@
 
 import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
-import { cutByCodePoint, LINE_BREAK, oneLine, PASS_SETTLED_PREFIX, REASON_MAX, snipText, UNSHOWN } from "./consolidate.ts";
+import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
+import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
-import { visibleIn } from "./one-line.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
@@ -492,8 +492,9 @@ const safeChanges: Safe<ChangesResult> = (v) => ({
 });
 
 /**
- * snipText, a reply's one-line cut of untrusted text, lives beside oneLine and cutByCodePoint in consolidate.ts
- * since SMD-4446 PR 3c-2's review pass 5, so the core cuts a statement by it without importing this file:
+ * snipText, a reply's one-line cut of untrusted text, lives in consolidate.ts, over the oneLine and cutByCodePoint
+ * it takes from one-line.ts, since SMD-4446 PR 3c-2's review pass 5, so the core cuts a statement by it without
+ * importing this file:
  * core/plan.ts kept a copy of its three steps, which review passes 2, 3 and 4 each mended to match. Exported from
  * here as before, for the readers that take it from this file.
  */
@@ -706,7 +707,7 @@ const inGuillemets = (text: string, max: number): string => `«${ownMarks(snipTe
  * that bound a typed quote, and a statement across a link lost its last words, which no other line of the block
  * shows).
  */
-const PART_QUOTE_MAX = 2000;
+export const PART_QUOTE_MAX = 2000;
 
 /**
  * One of a settled part's two quotes in its thought's text, on one line (SMD-4446 PR 3a): the text either side as the
@@ -866,6 +867,9 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     `${indent}   part ${p.id} — judged by ${judgeKeyText(p.judgeKey)} on ${day(p.judgedAt)}`,
     // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
     // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
+    // A part's decision is said in the parts' own words (reviewerText's "part"): one that names nobody adds no cause
+    // a part cannot have, and one under a name with no agent names no CLI and no worker, which decide no part (PR
+    // 3d-1's review pass 4 for the first, pass 5 for the second, and for the two arms that stood here saying one thing).
     ...(decided ? [`${indent}   decided by: ${ownMarks(reviewerText(p.reviewer, undefined, "part"))}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
     // What the row can know, and no more. Review pass 1: the line promised a run of every waiting part, and no run
@@ -3094,7 +3098,15 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
   const agent = r ? ("agentRecorded" in r ? r.agentRecorded : id !== null) : false;
-  // The name as it is printed, and none where it shows nothing (nameShown).
+  // The name as it is printed, and none where it shows nothing (nameShown). It is asked whole, as the row holds it:
+  // PR 3a-1's review pass 6, which gave every reader of who decided the one question. This cut's passes had each
+  // moved this line's own: the cleaned name (review pass 3: the raw name was tested, so a row of white space with no
+  // agent read "an agent with no name", where the GUI's settled parts page says no actor was recorded); a name
+  // nobody can see (review pass 4: a zero-width space or a soft hyphen alone was a name of nothing here); and what
+  // is kept of it after the cut (review pass 5: a name of 81 or more unseen characters was printed as a name of
+  // "…"). That last parted this line from the row for a name whose first 80 characters show nothing and a later
+  // one something: the row called it a reviewer and the line nobody. Whole, it is somebody's to both, and prints
+  // as its cut.
   const said = nameShown(r?.name);
   // What a row that names nobody can be is the row's to say, not the listing's (review pass 5: one flag for the
   // listing chose the sentence; PR 3a-1's review pass 6 took the sentence down to its own cut). Nothing recorded:
@@ -3111,7 +3123,7 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   if (!said && !agent) return listed ? `${NO_ACTOR} (a raw call)` : NO_ACTOR;
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
-  // A name with no agent: why, where the listing can say. No CLI and no worker decides a part (the same pass: a
+  // A name with no agent: why, where the listing can say. No CLI and no worker decides a part (review pass 5: a
   // part's line named both), so a part's says no more than the row does.
   const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
@@ -4005,15 +4017,21 @@ function neighbourNote(ns: readonly AgendaNeighbour[] | null | undefined, more =
 
 /**
  * claimed_neighbours (SMD-5137): one ticket's claimed neighbours in the agenda note's words, every one and every claim
- * said (a read of one ticket needs no budget), the nearest first; none said as none. The waiting state not read is a
- * line where a live claim is said. The value is the JSON. A ticket that is no ticket key, which the op refuses before
- * any read, is still quoted on one line (a guard).
+ * said (a read of one ticket needs no budget), the nearest first; none said as none for a ticket the brain holds, and
+ * as not known for one it does not. The waiting state not read is a line where a live claim is said. The value is the
+ * JSON. A ticket that is no ticket key, which the op refuses before any read, is still quoted on one line (a guard).
  */
 export const renderClaimedNeighbours = (o: Outcome<ClaimedNeighboursResult, ClaimedNeighboursCode>): Reply => render(o, (v) => {
   const t = /^[A-Z][A-Z0-9]*-[0-9]+$/.test(v.ticket) ? v.ticket : quoted(v.ticket, 80);
   // What the brain's links show, as synced from the board (review pass 1: the words had said it as a fact of the board).
+  // SMD-5137 PR 2: a ticket the brain holds no row of its own for is said apart from none, never as none. Neighbours
+  // other links reach are still listed, under a line saying there may be more (review pass 1: they were left out).
+  // `known` absent is an answer from a server before PR 2, which said nothing of it either.
+  const why = "(for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten)";
+  if (v.known === false && v.neighbours.length === 0) return `The brain holds no row of its own for ${t} ${why}, so whether a ticket near it is claimed is not known here.`;
+  const unknownLine = `The brain holds no row of its own for ${t} ${why}, so a ticket near it may be claimed beyond those below.`;
   if (v.neighbours.length === 0) return `The brain's links show no ticket near ${t} holding an unreleased claim (one link away, or two through a Done, Canceled or Duplicate ticket).`;
-  const lines = [`${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
+  const lines = [...(v.known === false ? [unknownLine] : []), `${t} has ${v.neighbours.length} claimed neighbour${v.neighbours.length === 1 ? "" : "s"}, the nearest first:`,
     ...v.neighbours.map((n) => {
       const how = n.via ? `${standsWords(n.relation, n.via.key)} (settled), which ${standsWords(n.via.relation, "this ticket")}` : standsWords(n.relation, "this ticket");
       return `- ${n.key}, which ${how}: ${n.claims.map(neighbourClaimWords).join("; ")}`;

@@ -17,6 +17,7 @@ import { claimCursor, parseClaimCursor, sameClaimSelection, type ClaimSelection 
 import { ok, refuse, type HeldClaim, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { actorOf } from "./writes.ts";
+import { readFailedLine } from "../sqlstate.ts";
 
 /**
  * A renewal that revived a lapsed claim (SMD-3654): when its lease had run out,
@@ -138,8 +139,7 @@ async function lapseOf(ctx: Ctx, principal: Principal, before: LeaseBefore | und
 /** Whether the claim's ticket is one board-sync will release it from (SMD-3600): best-effort, as the claimed label is — a failed read says nothing, and the claim stands. */
 async function closedOf(ctx: Ctx, issue: string): Promise<ClosedTicket | null> {
   try { return await (await ctx.store()).closedTicket(issue); } catch (e) {
-    const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-    console.error(`claims: whether ${issue} is closed could not be read (${String(err.errno ?? err.code ?? "no code")}): ${String(err.message ?? e).slice(0, 200)}; the reply says nothing of it`);
+    console.error(`${readFailedLine(`claims: whether ${issue} is closed could not be read`, e)}; the reply says nothing of it`);
     return null;
   }
 }
