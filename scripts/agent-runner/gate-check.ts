@@ -110,6 +110,15 @@ export async function selfCheck(): Promise<number> {
       await ok(() => REFUSED_EXT.test("x.zip") && REFUSED_EXT.test("a/b.tar.gz") && REFUSED_EXT.test("i.png") && !REFUSED_EXT.test("x.ts") && !REFUSED_EXT.test("readme.md"), "REFUSED_EXT catches archives, binaries and images, not source");
       await ok(() => DEP_FILE.test("package.json") && DEP_FILE.test("x/bun.lock") && DEP_FILE.test("yarn.lock") && !DEP_FILE.test("x/config.json"), "DEP_FILE catches manifests and lockfiles");
       await ok(() => mentionsVerify("the report checks the sandbox denies the socket", "the sandbox denies the socket") && !mentionsVerify("unrelated text here entirely", "the sandbox denies the socket entirely"), "mentionsVerify is a loose word-overlap check");
+      // The reader's definition, as docs/agent-runner.md, "The gate", states it and the worker's brief relies on it
+      // (SMD-4091 PR 3 review pass 1: a share of 0.9, a word of two or six characters, case, whole-word matching and
+      // a wordless item unanswered each passed every row).
+      const five = "alpha bravo charlie delta echoes";
+      await ok(() => mentionsVerify("alpha bravo", five) && !mentionsVerify("alpha", five) && mentionsVerify("alpha", "alpha bravo") && !mentionsVerify("zulu", "alpha bravo"), "an item is answered at two in five of its words, rounded up, and at least one: two of five, not one; one of two, not none");
+      await ok(() => mentionsVerify("defg", "abc defg") && !mentionsVerify("abc", "abc defg") && mentionsVerify("defg", "defg hijklm"), "a word is a run of four or more letters, digits or underscores: three don't count, and four do beside a longer one");
+      await ok(() => mentionsVerify("THE SUITE PASSES", "the suite passes") && mentionsVerify("suite thing", "SUITE THING passes"), "case doesn't matter, the report's or the item's");
+      await ok(() => mentionsVerify("all reruns went green", "the test runs") && !mentionsVerify("all rerun went green", "the test runs"), "a word is looked for anywhere in the report, inside another word too");
+      await ok(() => mentionsVerify("", "It is ok.") && mentionsVerify("anything", "a b c"), "an item with no such word counts as answered, whatever the report says");
     });
 
     // A real fixture: a bare "runner" repo, a base commit, and a session branch the bot committed, so the whole gate runs.
@@ -720,6 +729,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ sizeCapBytes: 10 })); return !r.pass && r.checks.some((c) => c.name === "diff under the size cap" && !c.pass); }, "a diff over the size cap fails");
       await ok(() => { const r = gate(input({ workerReport: "" })); return !r.pass && r.checks.some((c) => c.name === "the worker left a report" && !c.pass); }, "an empty report fails");
       await ok(() => { const r = gate(input({ ticket: { identifier: "SMD-9", verify: ["something the report never mentions at all anywhere"] } })); return !r.pass && r.checks.some((c) => c.name === "the report addresses each Verify item" && !c.pass); }, "a Verify item the report never addresses fails");
+      await ok(() => { const c = checkWork(input({ workerReport: "the first thing changed", ticket: { identifier: "SMD-9", verify: ["the first thing changed", "another matter entirely unaddressed"] } })).find((x) => x.name === "the report addresses each Verify item"); return c?.pass === false && c.detail.startsWith("1 unaddressed: another matter"); }, "every Verify item is looked for, not the first alone: the second, unanswered, fails the check and is named");
       await ok(() => { const r = gate(input({ reviewFindings: [{ summary: "", fixed: false }] })); return !r.pass && r.checks.some((c) => c.name === "every review finding is fixed or listed" && !c.pass); }, "an open finding with no text to list fails");
       await ok(() => checkWork(input({ reviewFindings: [{ summary: "x", fixed: false }, { summary: "y", fixed: true }] })).every((c) => c.pass), "an open finding WITH text, and a fixed one, pass the work check");
       // A CI-check file touched: named for the PR body.
