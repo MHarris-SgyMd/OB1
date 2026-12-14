@@ -115,16 +115,17 @@ function sandboxSection(installed: string[]): string[] {
  * The bar an unattended run's work is held to on its way to a maintainer (SMD-4091; docs/agent-runner.md, "The bar"):
  * its five parts, each in the words the worker's brief gives it. The first and the last are the worker's own to do. The
  * review (run.ts), the gate (gate.ts) and CI hold the others once it has stopped, so the brief says them while the
- * worker can still meet them. It lists none of the gate's checks but the report's, which nothing else in the brief
- * says: the rules above it in the brief are the gate's too, and the docs' "The gate", in the worker's clone, has them
- * all. The last part says how the gate reads a report (gate.ts `mentionsVerify`).
+ * worker can still meet them. The gate part is no list of the gate's checks: it names what a worker can do something
+ * about and the brief says nowhere else (review passes 1 and 2: a list by hand was wrong both ways, and a pointer to
+ * the docs' section cost a long read for rules a worker rarely meets). The last part says how the gate reads a report
+ * (gate.ts `mentionsVerify`).
  */
 export const BAR: readonly { part: string; says: string }[] = [
   { part: "Your own checks", says: "run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went." },
-  { part: "One review", says: "a review session reads your diff against the ticket. If it has findings you may be resumed once to address them, and a finding it does not then read as fixed is listed open on the PR." },
-  { part: "The runner's gate", says: "it reads your branch and your report as data, and runs none of your code. It holds the rules above (no refused path, no new dependency, no absolute path of this machine in a commit, the commit grammar with the ticket named in every commit's subject) and more: `docs/agent-runner.md`, \"The gate\", in your clone says what it checks. It also fails a key or token-like string in a commit or in your report, an empty report, and a report that leaves a Verify item unanswered (the last part). A branch that fails the gate is not published, and the ticket goes back to a person." },
-  { part: "CI on the draft PR", says: "it runs your code under every check the paths you touched call for, the consistency checker, the landing check and commitlint among them, and the suites your sandbox can't run. You will not see its result." },
-  { part: "Each Verify item answered", says: "in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. Leave out of the quote any key or token-like string the item holds. The PR body shows your report, a long one cut short, and the maintainer judges each answer there." },
+  { part: "One review", says: "a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer." },
+  { part: "The runner's gate", says: "it reads your branch and your report as data, and runs none of your code. Among what it fails: a commit whose subject doesn't name the ticket; anything shaped like a secret, in a commit or in your report (a key or token, a password or credential assignment, a URL with a password, a long hex or random string), a fixture's or an example's default too; an empty report; and a Verify item your report leaves unanswered (below). A branch that fails the gate is not published, and the ticket goes back to a person." },
+  { part: "CI on the draft PR", says: "it runs your code under every check the paths you touched call for, the consistency checker, the landing check and commitlint among them, and the suites your sandbox can't run. Those are CI's to run, not yours, and you will not see the result." },
+  { part: "Each Verify item answered", says: "in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. For an item only CI or a live run can show, say so: that is no reason to stop. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered." },
 ];
 
 /** The brief's section on the bar (BAR). It takes the place of "Before you stop": its first part is that section's one line. */
@@ -329,7 +330,7 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "# Done condition",
     `- Commits on ${branch} and a clean working tree.`,
     `- A fresh git bundle of the branch written to ${bundlePath} (\`git bundle create ${bundlePath} ${branch}\`), replacing the earlier one.`,
-    "- An updated short report: what you changed for the findings, each of the ticket's Verify items again (quote it, then say how it now stands), and anything left undone. When your changes are taken, the gate reads this report in place of your first, and looks in it for each item's own words.",
+    "- An updated short report, whole in itself: when your changes are taken it takes your first one's place, at the gate and on the PR. Say what the branch changes, what you changed for the findings, each of the ticket's Verify items again (quote it, then say how you checked it or why you couldn't), and anything left undone.",
     "",
     "# The way out",
     "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, or is bigger than this ticket: stop and say why, writing no new bundle. That is a clean end, not a failure — the runner keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them, for a person to decide.",
