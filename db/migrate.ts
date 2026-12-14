@@ -40,7 +40,7 @@
  * definition of everything. One kind of statement is left out: a rule a later
  * file loosened — a CHECK a later file adds again, a unique index a later file
  * drops — which run again would refuse the brain's own rows (SMD-3149,
- * config.mjs's supersededStatements); the run says so beside the file's line,
+ * sql-rules.mjs's supersededStatements); the run says so beside the file's line,
  * and fails, rolled back, if a constraint it left out is not there at the end.
  * One transaction, so a failure part-way leaves the
  * schema as it was rather than with some objects at an older definition than
@@ -92,8 +92,6 @@ import {
   pluginLoginPassword,
   pluginLoginUrl,
   migrationNameProblem,
-  supersededStatements,
-  type SupersededStatement,
   DB_LEVEL_SETTINGS_SQL,
   EMBEDDING_DIM,
   EMBEDDING_MODEL,
@@ -118,6 +116,7 @@ import {
   validateEmbeddingConfig,
   versionAtLeast,
 } from "./config.mjs";
+import { supersededStatements, type SupersededStatement } from "./sql-rules.mjs";
 import { migrationSha, versionForMigration, readReleases } from "./version.mjs";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql } from "./connect.ts";
@@ -1360,7 +1359,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
           progress.short = true;
           throw new Error(
             `the re-run would end without ${[...lost].join(", ")}: an earlier file's ADD was left out for the file that defines the constraint last, and that file did not add it. ` +
-              "This is the migrator's reading of the files (config.mjs's supersededStatements), not the database's fault"
+              "This is the migrator's reading of the files (sql-rules.mjs's supersededStatements), not the database's fault"
           );
         }
       });
