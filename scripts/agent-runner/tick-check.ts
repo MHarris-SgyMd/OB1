@@ -55,9 +55,9 @@ const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("n
  * What a stub `runTaken` answers for a ticket: the stage a run reached (with the claim in its way, if any), a refusal
  * (about the ticket or the run; Linear's rate limit, or its answer, said apart), or a throw.
  */
-type Answer = { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string } | { refused: 1 | 2; scope?: "ticket" | "run"; limited?: boolean; answered?: boolean } | { throws: string };
-const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string }): LiveResult => ({
-  stage: a.stage, claimId: null, outcome: null, ran: a.stage === "ran", handedBack: false, commented: false, released: "n/a", owed: [], notes: [], prUrl: null, detail: a.block || a.stage === "closed" || a.stage === "brain" ? `not claimed: held, the key lin_api_${"k".repeat(40)} in its words` : "done", ...(a.block ? { claimBlock: a.block } : {}), ...(a.installFailed ? { installFailed: a.installFailed, outcome: "env-failure" as const } : {}),
+type Answer = { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string; detail?: string; released?: LiveResult["released"]; owed?: string[] } | { refused: 1 | 2; scope?: "ticket" | "run"; limited?: boolean; answered?: boolean } | { throws: string };
+const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string; detail?: string; released?: LiveResult["released"]; owed?: string[] }): LiveResult => ({
+  stage: a.stage, claimId: null, outcome: null, ran: a.stage === "ran", handedBack: false, commented: false, released: a.released ?? "n/a", owed: a.owed ?? [], notes: [], prUrl: null, detail: a.detail !== undefined ? a.detail : a.block || a.stage === "closed" || a.stage === "brain" ? `not claimed: held, the key lin_api_${"k".repeat(40)} in its words` : "done", ...(a.block ? { claimBlock: a.block } : {}), ...(a.installFailed ? { installFailed: a.installFailed, outcome: "env-failure" as const } : {}),
 });
 /** The tickets that reached `runTaken`, in order. */
 const ranIds = (d: { ran: { id: string }[] }): string => d.ran.map((r) => r.id).join(", ");
@@ -482,7 +482,7 @@ export async function selfCheck(): Promise<number> {
       const blocked = await drive({ answers: { "SMD-9": { stage: "claim", block: "none" } } });
       ok(blocked.code === 1 && blocked.ran.length === 1, "a claim that failed with none in the way: the tick ends, as the live run's exit says");
       const both = await drive({ answers: { "SMD-9": { stage: "claim", block: "other-key" }, "SMD-10": { stage: "claim", block: "other-key" } } });
-      ok(both.code === 0 && both.ran.length === 2 && both.out.includes("no run: every candidate was refused before its claim, held by another key's claim, or closed"), "every candidate another key's: no run, said");
+      ok(both.code === 0 && both.ran.length === 2 && both.out.includes("no run: every candidate was refused before its claim, held by another key's claim, closed, or released for its neighbours"), "every candidate another key's: no run, said");
       const seen: boolean[] = [];
       await drive({ bareLockSeen: seen });
       ok(seen.length === 1 && seen[0] === true, "the bare repository's lock is held while the run runs: a run started by hand is refused it (review pass 1)");
@@ -496,8 +496,14 @@ export async function selfCheck(): Promise<number> {
       const { runner: rq, state: sq } = dirs();
       const unreadLimited = await drive({ runner: rq, state: sq, answers: { "SMD-9": { refused: 1, scope: "ticket", limited: true } } });
       ok(unreadLimited.code === 1 && !existsSync(join(sq, OUTAGES_FILE)), "a ticket Linear's rate limit keeps from being read again: exit 1, never an outage (review pass 3)");
-      const closed = await drive({ answers: { "SMD-9": { stage: "closed" } } });
+      const closed = await drive({ answers: { "SMD-9": { stage: "closed", released: "released" } } });
       ok(closed.code === 0 && ranIds(closed) === "SMD-9, SMD-10" && closed.out.includes("closed on the brain"), "a claim released at once because the brain records the ticket closed: back to the next candidate (docs, step 3)");
+      const closedOwed = await drive({ answers: { "SMD-9": { stage: "closed", released: "owed", owed: ["release claim c9: the brain didn't answer"] } } });
+      ok(closedOwed.code === 0 && ranIds(closedOwed) === "SMD-9" && closedOwed.out.includes("its release owed (release claim c9: the brain didn't answer): this tick ends"), "a closed ticket whose release is left owed ends the tick too: its live claim would release a next candidate next door (SMD-5137 PR 3b review pass 2)");
+      const nextDoor = await drive({ answers: { "SMD-9": { stage: "neighbour", released: "released", detail: "the read after the claim: a live claim on its neighbour SMD-11 (related to it) by codex, until t" } } });
+      ok(nextDoor.code === 0 && ranIds(nextDoor) === "SMD-9, SMD-10" && nextDoor.out.includes("SMD-9: the read after the claim: a live claim on its neighbour SMD-11") && nextDoor.out.includes("released, on to the next candidate"), "a claim released because the read after it found a live claim next door: back to the next candidate, as for a closed ticket (SMD-5137 PR 3b)");
+      const owedNextDoor = await drive({ answers: { "SMD-9": { stage: "neighbour", released: "owed", owed: ["release claim c9: the brain didn't answer"], detail: "the read after the claim: a live claim on its neighbour SMD-11 (related to it) by codex, until t" } } });
+      ok(owedNextDoor.code === 0 && ranIds(owedNextDoor) === "SMD-9" && owedNextDoor.out.includes("its release is owed (release claim c9: the brain didn't answer): this tick ends") && !owedNextDoor.out.includes("released, on to the next candidate"), "a release left owed ends the tick: the runner's own claim, still live, would hold a next candidate next door to it (review pass 1)");
       ok(!closed.out.includes("lin_api_"), "its words with a key masked");
       const brainDown = await drive({ answers: { "SMD-9": { stage: "brain" } } });
       ok(brainDown.code === 0 && brainDown.ran.length === 1 && brainDown.out.includes("this tick ends") && !brainDown.out.includes("lin_api_"), "the brain down at the claim: the tick ends quietly, as at step 0, its words masked");

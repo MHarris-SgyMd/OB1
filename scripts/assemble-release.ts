@@ -132,10 +132,13 @@ export function renderChangelogSection(version: string, date: string, fragments:
  * section to insert under.
  */
 export function insertChangelogSection(clText: string, sectionText: string, core: string, compareUrl: string): string {
-  const withSection = clText.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${sectionText}`);
+  // Each replacement is a function, so the text goes in as it is: in a replacement string JavaScript reads `$``,
+  // `$'`, `$&` and `$1` as patterns, and v2.3.0's first cut pasted CHANGELOG.md's preamble into an entry that held
+  // `$tag$` (SMD-5294).
+  const withSection = clText.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, (_m, head: string) => `${head}\n${sectionText}`);
   if (withSection === clText) throw new Error("CHANGELOG.md has no ## [Unreleased] section to insert under");
   // The Unreleased compare link now runs from this version's tag; the version's own link follows it.
-  return withSection.replace(/\[Unreleased\]:\s*(\S+?)\/compare\/\S+\n/, `[Unreleased]: $1/compare/v${core}...HEAD\n[${core}]: ${compareUrl}\n`);
+  return withSection.replace(/\[Unreleased\]:\s*(\S+?)\/compare\/\S+\n/, (_m, base: string) => `[Unreleased]: ${base}/compare/v${core}...HEAD\n[${core}]: ${compareUrl}\n`);
 }
 
 /** The frozen shas for a migration range, computed from the templates on disk. */
@@ -406,6 +409,14 @@ function selfCheck() {
   // The mutation helper: the changelog section lands under Unreleased with its link.
   const clOut = insertChangelogSection("# Changelog\n\n## [Unreleased]\n\n_placeholder_\n\n[Unreleased]: https://x/compare/upstream-pin-abc...HEAD\n", "## [1.0.0] - 2026-09-30\n### Added\n- x (SMD-1)\n", "1.0.0", "COMPARE");
   ok(clOut.indexOf("## [Unreleased]") < clOut.indexOf("## [1.0.0] - 2026-09-30") && /\[1\.0\.0\]: COMPARE/.test(clOut) && /\[Unreleased\]: https:\/\/x\/compare\/v1\.0\.0\.\.\.HEAD/.test(clOut) && !/_placeholder_/.test(clOut), "a changelog section lands under Unreleased, with its compare link, replacing the placeholder; Unreleased now compares from this version's tag");
+  // SMD-5294: a section and a compare link holding every replacement pattern go in verbatim, the text before and after
+  // them unchanged; with a replacement string, `$`` pasted the file's preamble into the section.
+  const dollars = "## [1.0.0] - 2026-09-30\n### Fixed\n- a `$tag$` in a comment; $` and $' and $& and $1 and $$ and $<g> (SMD-1)\n";
+  const clHead = "# Changelog\n\nA preamble that must not be copied.\n\n## [Unreleased]\n\n_placeholder_\n\n[Unreleased]: https://x/compare/upstream-pin-abc...HEAD\n";
+  const clDollars = insertChangelogSection(clHead, dollars, "1.0.0", "https://x/compare/$&...$1");
+  ok(clDollars.includes(dollars) && clDollars.split("A preamble that must not be copied.").length === 2 && clDollars.includes("[1.0.0]: https://x/compare/$&...$1\n")
+     && clDollars.startsWith("# Changelog\n\nA preamble that must not be copied.\n\n## [Unreleased]\n\n## [1.0.0]"),
+     "a section and a compare link holding $`, $', $&, $1, $$ and $<g> go in verbatim, the preamble once (SMD-5294)");
   let clThrew = false;
   try { insertChangelogSection("# Changelog\n\nno unreleased\n", "x", "1.0.0", "u"); } catch { clThrew = true; }
   ok(clThrew, "insertChangelogSection throws when there is no Unreleased section");
