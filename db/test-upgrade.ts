@@ -8614,6 +8614,17 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   assert(noActor.ok === false && noActor.error === "ACTOR_REQUIRED" && nullActor.ok === false && nullActor.error === "ACTOR_REQUIRED" && pendingStill === "pending",
     `a decision with no actor, which the file before made, is refused ACTOR_REQUIRED, called with two arguments and with the old form's six, and the part is left pending (${noActor.error}; ${nullActor.error}; ${pendingStill})`);
 
+  // Review pass 2: the name rule on Postgres, whose pattern engine reads white space by the database's ctype and
+  // takes the class's eight-digit escapes: a name of one character the listing reads as nothing is no actor, U+1680
+  // and the supplementary planes' among them, and the character after is a name (the id of no part: NOT_FOUND).
+  const nameSaid = async (cp: number) => String(((await sql`SELECT review_settled_part('00000000-0000-4000-8000-0000000020db'::uuid, 'reject', 'a note', (${JSON.stringify({ name: String.fromCodePoint(cp) })}::text)::jsonb) AS r`)[0].r as Decided).error);
+  const unseenNames = [0x9, 0xa0, 0x200b, 0x600, 0x1680, 0xe000, 0xfff9, 0x110bd, 0x1d173, 0xe0061, 0xf0000, 0x10fffd], seenNames = [0x606, 0x1681, 0xf900, 0xfffc, 0x110be, 0xe0100];
+  const unseenSaid: string[] = [], seenSaid: string[] = [];
+  for (const cp of unseenNames) unseenSaid.push(await nameSaid(cp));
+  for (const cp of seenNames) seenSaid.push(await nameSaid(cp));
+  assert(unseenSaid.every((e) => e === "ACTOR_REQUIRED") && seenSaid.every((e) => e === "NOT_FOUND"),
+    `on Postgres, a name of one character a reader does not see is no actor, ${unseenNames.length} of them, a format, a private-use and a supplementary one among them, and the character after is a name, ${seenNames.length} of them (${[...new Set(unseenSaid)].join()}; ${[...new Set(seenSaid)].join()})`);
+
   // A part decided before the file keeps its time in microseconds. Its reader holds the time as the client gives it,
   // a Date of milliseconds: that reader is on the row as read, and one that gives no time for a decided row is not let
   // through on the status alone. The decision made then records what an accept records.

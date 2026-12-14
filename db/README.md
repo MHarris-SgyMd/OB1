@@ -5720,8 +5720,12 @@ decision is the ticket's next cut.
   - **It asks an actor (167),** where a proposal's decision asks none.
     `p_actor` must be an object that names its reviewer: a `name` that is
     a JSON string and shows something, or a well-formed `agent_id`. A name
-    of white space, control or zero-width characters alone names nobody, as
-    the listing reads one, and a `name` that is no string is none. Without
+    of white space, control, format or private-use characters alone names
+    nobody, as the listing reads one, and a `name` that is no string is
+    none; beside a good `agent_id` such a name is not stamped. The class is
+    written out in the function, a Postgres pattern having no Unicode
+    categories: it holds no code point that is not assigned, which the
+    listing reads as nothing too. Without
     one the decision is refused, `ACTOR_REQUIRED`, before anything is read
     or locked. The session's
     envelope does not stand in, nor an earlier decision's in the same
@@ -5741,8 +5745,10 @@ decision is the ticket's next cut.
   - **Each decision of a row has its own time (167):** `reviewed_at` is
     `now()` cut to the millisecond, or one millisecond after the row's last
     where that is not later, in one transaction or two. This holds for
-    decisions made through the function: a time written by hand is the
-    hand's to keep apart, and one that is not finite is stepped over. A row
+    decisions made through the function, one after the other: a time
+    written by hand is the hand's to keep apart, as is one cleared by hand
+    (a status taken back to pending leaves no last time to step past), and
+    one that is not finite is stepped over. A row
     decided under 151 keeps its microseconds, and is matched by its
     milliseconds.
   - **An accept records what it read (167):** `accepted_forced`, true only
