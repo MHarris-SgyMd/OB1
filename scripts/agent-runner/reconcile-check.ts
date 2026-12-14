@@ -945,12 +945,12 @@ export async function selfCheck(): Promise<number> {
       await reconcile(pubDeps(quiet, {}, { commentOk: false }, { prs: [PR15], pr: "merged", del: "gone" }).d);
       const both = readRecord(quiet.dir);
       ok(both.owed.map((o) => o.about).join() === "merged" && both.branchEnd === "deleted", "Linear refusing the comment leaves it owed; a branch GitHub had already deleted counts as deleted");
-      const next = pubDeps(quiet, {}, {}, {});
+      const next = pubDeps(quiet);
       await reconcile(next.d);
       const said = commentBodies(next.gqlCalls);
       ok(said.length === 1 && said[0].includes("merged") && said[0].includes("is deleted") && isFinished(readRecord(quiet.dir)), "the next tick says it");
       const pair = pubWorld((r) => { r.outcome = "published"; r.prEnd = { state: "merged", at: "t" }; r.branchEnd = "deleted"; r.claimEnd = "released"; r.owed = [{ kind: "comment", why: "c", at: "t1", about: "ci" }, { kind: "comment", why: "m", at: "t2", about: "merged" }]; r.ci = { head: H, failed: [] }; });
-      const tt = pubDeps(pair, {}, {}, {});
+      const tt = pubDeps(pair);
       await reconcile(tt.d);
       const twoSaid = commentBodies(tt.gqlCalls);
       ok(twoSaid.length === 2 && twoSaid[0].includes("CI passed") && twoSaid[1].includes("merged") && isFinished(readRecord(pair.dir)), "two comments owed: both said in one tick, in the order owed");
@@ -972,7 +972,7 @@ export async function selfCheck(): Promise<number> {
       await reconcile(x.d);
       const rec = readRecord(w.dir);
       ok(rec.outcome === "published" && x.deletes.length === 1 && updates(x.seq).length === 0 && comments(x.gqlCalls) === 0 && ["release", "move", "label", "comment"].every((k) => rec.owed.some((o) => o.kind === k)), "the brain down: its branch deleted, but no Linear write or comment while its release is owed");
-      const y = pubDeps(w, { release: "already-closed" }, {}, {});
+      const y = pubDeps(w, { release: "already-closed" });
       await reconcile(y.d);
       ok(isFinished(readRecord(w.dir)) && updates(y.seq).length === 0 && comments(y.gqlCalls) === 0, "the release then finds board-sync had ended it (the ticket closed): the ticket left as it is");
       const v = pubWorld();
