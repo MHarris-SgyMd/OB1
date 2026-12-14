@@ -31,8 +31,9 @@ export function sqlState(e: unknown): string {
 
 /**
  * The error's code as a log line or a label says it: `errno`, else `code`, else "no code". That is the SQLSTATE for a
- * server error, and the driver's or the socket's code for a failure on the client's side. A site that has always
- * read `code` too compares this one, and gets the same answer as before.
+ * server error, and the driver's or the socket's code for a failure on the client's side. For text: to ask whether an
+ * error is a given state, use sqlState. The few sites that compare this one always read `code` too (a fake error can
+ * carry a state there), and keep that.
  */
 export const faultCode = (e: unknown): string => said(() => fields(e).errno ?? fields(e).code ?? "no code");
 
@@ -44,9 +45,15 @@ export const readFailedLine = (what: string, e: unknown): string => `${what} (${
 
 /**
  * Whether the error is Postgres's 42883 for the function `name` itself: a brain whose migrations stop before it, or
- * a role's search_path that misses it. A 42883 for a function it calls is not. `name` is an identifier.
+ * a role's search_path that misses it. A 42883 for a function it calls is not, nor one for a longer name
+ * (`agenda_v2(`). The name is matched as written, as a whole word followed by its `(`. It is never read as a
+ * pattern, so this cannot throw inside the catch it runs in, whatever name a caller passes (review pass 1).
  */
 export function missingFunction(e: unknown, name: string): boolean {
-  if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`missingFunction: ${JSON.stringify(name)} is not a function's name`);
-  return sqlState(e) === "42883" && new RegExp(`\\b${name}\\(`).test(faultMessage(e));
+  if (name === "" || sqlState(e) !== "42883") return false;
+  const message = faultMessage(e);
+  for (let at = message.indexOf(`${name}(`); at !== -1; at = message.indexOf(`${name}(`, at + 1)) {
+    if (at === 0 || !/[A-Za-z0-9_]/.test(message[at - 1])) return true;
+  }
+  return false;
 }

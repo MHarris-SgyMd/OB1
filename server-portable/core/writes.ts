@@ -26,6 +26,7 @@ import { isoTime } from "./since.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
 import { faultCode, sqlState } from "../sqlstate.ts";
+import { isRecord } from "../is-record.ts";
 
 // A caller-set metadata key (SMD-2014): lower-case, starts with a letter, 2-40
 // characters — the shape a reader can filter on. The server owns some keys of
@@ -1195,7 +1196,7 @@ export async function appendThoughtEvidence(ctx: Ctx, principal: Principal, { id
     const meta: unknown = row.metadata;
     // The stored type where the store read it: a SQL NULL or a JSON null reads as {} above, and a patch merged into a
     // JSON null makes an array of the row's metadata (review pass 1).
-    const notObject = row.metadataType !== undefined ? row.metadataType !== "object" : meta === null || typeof meta !== "object" || Array.isArray(meta);
+    const notObject = row.metadataType !== undefined ? row.metadataType !== "object" : !isRecord(meta);
     if (notObject) return refuse({ code: "REFUSED_THOUGHT_EVIDENCE", retryable: false, id, problem: "metadata_not_object" });
     const held: unknown = (meta as Record<string, unknown>).evidence ?? [];
     if (!Array.isArray(held)) return refuse({ code: "REFUSED_THOUGHT_EVIDENCE", retryable: false, id, problem: "not_list" });

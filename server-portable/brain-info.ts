@@ -18,8 +18,8 @@
 // deadline keeps what was read and names the rest. (A transaction per read,
 // each with its own budget, added past one deadline and lost every fact at it.)
 //
-// No imports but priority-kinds.ts and is-record.ts, leaves that import nothing
-// (142's finding kinds and the plain-object guard, SMD-3671 PR 2): the SQL client is taken structurally rather
+// No imports but priority-kinds.ts, is-record.ts and sqlstate.ts, leaves that import nothing
+// (142's finding kinds and the plain-object guard, SMD-3671 PR 2; an error's SQLSTATE, SMD-4733): the SQL client is taken structurally rather
 // than from "bun", so a suite can hand it a fake.
 
 import { FINDING_KINDS, isFindingKind, type FindingKind } from "./priority-kinds.ts";
@@ -777,7 +777,7 @@ export function parseCoordinator(r: { value: unknown; at: unknown; age_s: unknow
   const p = v.passes;
   if (!Array.isArray(p) || new Set(p).size !== p.length || !p.every((x) => (COORDINATOR_PASSES as readonly unknown[]).includes(x))) return null;
   const c = v.children;
-  if (c === null || typeof c !== "object" || Array.isArray(c)) return null;
+  if (!isRecord(c)) return null;
   const children: Partial<Record<Coordinated, ChildMark>> = {};
   for (const [name, m] of Object.entries(c)) {
     if (!(COORDINATED as readonly string[]).includes(name)) return null;
@@ -901,7 +901,7 @@ const MODELS_PASS = /^(?:-|[a-z][a-z-]{0,39})$/;
 
 /** A stamp's `models` (SMD-3379 PR 2b-2a), or undefined where any of it is not of the shape: at most 16 passes. */
 function parseModels(m: unknown): WorkerHeartbeat["models"] {
-  if (m === null || typeof m !== "object" || Array.isArray(m)) return undefined;
+  if (!isRecord(m)) return undefined;
   const entries = Object.entries(m as Record<string, unknown>);
   if (entries.length === 0 || entries.length > 16) return undefined;
   const out: NonNullable<WorkerHeartbeat["models"]> = {};

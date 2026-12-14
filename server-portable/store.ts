@@ -2777,7 +2777,7 @@ export function normaliseRecaptureLabel(r: unknown): RecaptureLabel | undefined 
   const o = isRecord(r) ? r : undefined;
   const word = (v: unknown): string | null => (typeof v === "string" ? v : null);
   const stampOf = (v: unknown): ActorStamp | undefined => {
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
+    if (!isRecord(v)) return undefined;
     const m = v as Record<string, unknown>;
     return { actorKind: word(m.actor_kind), actorName: word(m.actor_name), trust: word(m.trust) };
   };

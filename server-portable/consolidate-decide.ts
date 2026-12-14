@@ -164,7 +164,7 @@ export function parseProposal(raw: string): Proposal {
   const text = raw.trim().replace(/^```(?:json)?\s*\n?/, "").replace(/\n?\s*```$/, "");
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return bad; }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return bad;
+  if (!isRecord(parsed)) return bad;
   const o = parsed as Record<string, unknown>;
   const c = typeof o.current === "string" ? o.current.trim().toUpperCase() : "";
   const current = c === "A" || c === "OLDER" ? "older" : c === "B" || c === "NEWER" ? "newer" : c === "NONE" || c === "" ? "none" : null;

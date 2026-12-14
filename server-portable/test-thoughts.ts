@@ -4607,13 +4607,18 @@ console.log("\n[19] What a database error says (SMD-4733): its SQLSTATE from `er
     Object.assign(new Error("x"), { code: "42P01" }), pg("EPIPE!", "x"), null, undefined, "thrown text", getterThrows, gone.proxy].map(sqlState);
   assert(JSON.stringify(states) === JSON.stringify(["23505", "", "", "", "", "", "", "", "", "", ""]),
     `sqlState reads a state from errno alone: a socket's number, a driver's code, a code with no errno, no object, a getter that throws and a revoked proxy read "" (${JSON.stringify(states)})`);
+  // Review pass 1: a state is five digits and capitals, whole: a longer code, text before one, lower case or four characters is none.
+  const shapes = ["ECONNREFUSED", "x23505", "23505x", "p0001", "1234", "123456", "P0001", "OB005"].map((n) => sqlState(pg(n, "x")));
+  assert(JSON.stringify(shapes) === JSON.stringify(["", "", "", "", "", "", "P0001", "OB005"]),
+    `sqlState takes an errno only in a state's shape, anchored at both ends and in capitals (${JSON.stringify(shapes)})`);
 
   const unprintable = Object.create(null);
-  const codes = [pg("23505", "x"), pg(undefined, "x", "ERR_POSTGRES_CONNECTION_CLOSED"), pg(-61, "x", "ECONNREFUSED"), new Error("x"), null, undefined, getterThrows, { errno: unprintable }].map(faultCode);
-  assert(JSON.stringify(codes) === JSON.stringify(["23505", "ERR_POSTGRES_CONNECTION_CLOSED", "-61", "no code", "no code", "no code", "a value that cannot be made text", "a value that cannot be made text"]),
+  // An errno of "" beside a code is said as "" (`??`, as core/settled.ts and four of the log lines read it): review pass 1.
+  const codes = [pg("23505", "x"), pg(undefined, "x", "ERR_POSTGRES_CONNECTION_CLOSED"), pg(-61, "x", "ECONNREFUSED"), new Error("x"), null, undefined, getterThrows, { errno: unprintable }, pg("", "x", "ECONNREFUSED")].map(faultCode);
+  assert(JSON.stringify(codes) === JSON.stringify(["23505", "ERR_POSTGRES_CONNECTION_CLOSED", "-61", "no code", "no code", "no code", "a value that cannot be made text", "a value that cannot be made text", ""]),
     `faultCode says errno, else code, else "no code", as the log lines said them, and words for one it cannot make text (${JSON.stringify(codes)})`);
-  const messages = [new Error("the words"), "thrown text", null, { message: "m" }, Object.defineProperty({}, "message", { get() { throw new Error("no words"); } }), gone.proxy].map(faultMessage);
-  assert(JSON.stringify(messages) === JSON.stringify(["the words", "thrown text", "null", "m", "a value that cannot be made text", "a value that cannot be made text"]),
+  const messages = [new Error("the words"), "thrown text", null, { message: "m" }, Object.defineProperty({}, "message", { get() { throw new Error("no words"); } }), gone.proxy, new Error("")].map(faultMessage);
+  assert(JSON.stringify(messages) === JSON.stringify(["the words", "thrown text", "null", "m", "a value that cannot be made text", "a value that cannot be made text", ""]),
     `faultMessage says the message, or what was thrown made text, never throwing (${JSON.stringify(messages)})`);
   const line = readFailedLine("relations: the judged relations read failed", pg("57014", "m".repeat(300)));
   assert(line === `relations: the judged relations read failed (57014): ${"m".repeat(200)}` && readFailedLine("x", null) === "x (no code): null",
@@ -4628,11 +4633,25 @@ console.log("\n[19] What a database error says (SMD-4733): its SQLSTATE from `er
     missing(pg("42501", "permission denied for function agenda"), "agenda"),
     missing(pg("42501", "function agenda(text) does not exist"), "agenda"),
     missing(null, "agenda"),
+    // Review pass 1: a longer name is another function; a later whole mention still counts; a name is matched as
+    // written, never as a pattern, so one holding a dot neither throws nor matches another character there.
+    missing(pg("42883", "function agenda_v2(text) does not exist"), "agenda"),
+    missing(pg("42883", "function my_agenda(text) calls agenda(text), which does not exist"), "agenda"),
+    missing(pg("42883", "function public.agenda(text) does not exist"), "public.agenda"),
+    missing(pg("42883", "function publicXagenda(text) does not exist"), "public.agenda"),
+    missing(pg("42883", "function agenda(text) does not exist"), "agenda(("),
+    // Review pass 2: a letter before the name makes another word; the name may open the message; the state is read
+    // from errno alone, as sqlState reads it (a 42883 on `code`, or as a number, is none); an empty name is no name.
+    missing(pg("42883", "function myagenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function 2agenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function Xagenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "agenda(text) does not exist"), "agenda"),
+    missing(Object.assign(new Error("function agenda(text) does not exist"), { code: "42883" }), "agenda"),
+    missing(pg(42883, "function agenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function agenda(text) does not exist (none of that name)"), ""),
   ];
-  let badName = "no throw";
-  try { missingFunction(pg("42883", "x"), "a.b("); } catch (e) { badName = (e as Error).message; }
-  assert(JSON.stringify(said) === JSON.stringify([true, true, false, false, false, false, false]) && /is not a function's name/.test(badName),
-    `missingFunction: the function's own 42883, by its name as a whole word, schema-qualified or not; another function's, another state, or none is not; a name that is no identifier is refused (${JSON.stringify(said)} | ${badName})`);
+  assert(JSON.stringify(said) === JSON.stringify([true, true, false, false, false, false, false, false, true, true, false, false, false, false, false, true, false, false, false]),
+    `missingFunction: the function's own 42883, by its name as a whole word before its "(", schema-qualified or not; another function's, a longer name, another state, or none is not; a name is matched as written (${JSON.stringify(said)})`);
 }
 
 report();

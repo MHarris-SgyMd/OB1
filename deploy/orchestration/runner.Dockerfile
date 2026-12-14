@@ -36,7 +36,7 @@ COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts db/cli.ts db/
      db/ingest-contract.ts db/ingest-items.ts db/ingest-linear.ts db/ingest-markdown.ts db/ingest-records.ts db/ingest-structure.ts \
      db/reembed.ts db/weekly-digest.ts db/sensitivity.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
 COPY server-portable/*.ts /app/server-portable/
-# The trust words (core/filter.ts, no imports of its own), which the store's
+# The trust words (core/filter.ts, whose one import, is-record.ts, the line above copies), which the store's
 # proposal guard ranks WRITER flags by (standing.ts, SMD-3338).
 COPY server-portable/core/filter.ts /app/server-portable/core/
 # scripts/commit-grammar.ts (no imports of its own) for the words a record's
