@@ -198,6 +198,9 @@ export async function claimWork(fetchImpl: Fetch, base: string, key: string, inp
   if (r.status === 200 && isObject(r.body)) {
     const claim = rowOf(r.body.claim);
     const token = str(r.body.token);
+    // The claim was made, then ended or changed hands before its place was recorded (SMD-5193 PR 2 review pass 1): its
+    // token holds nothing now, so the run stops as for any claim not made, nothing moved; a later tick tries again.
+    if (r.body.placeUnrecorded === "claim_changed") return { kind: "error", detail: "claim_work made the claim, then it ended or changed hands before its branch was recorded (claim_changed): not run" };
     // A ticket already closed still mints a token (the claim is made): keep it and release at once (docs step 3), never drop it unreleased.
     if (claim && token) return { kind: "claimed", claim, token, ticketClosed: closedOf(r.body.ticketClosed) };
     return { kind: "error", detail: "claim_work answered 200 in a shape the runner doesn't know" };

@@ -196,6 +196,11 @@ export async function selfCheck(): Promise<number> {
       const past = await bodyOf("b".repeat(CLAIM_BRANCH_MAX + 1));
       const blank = await bodyOf("  ");
       ok(!("branch" in past) && !("branch" in blank) && past.ticket === "SMD-9", "one past the bound, or blank, is left out, and the claim is still made");
+      // Made, then ended or changed hands before its branch was recorded (review pass 1): not a claim to run under.
+      const changed = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row({ releasedAt: "t3", state: "released" }), token: "wc_" + "a".repeat(64), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(changed.kind === "error" && changed.detail.includes("claim_changed") && !changed.detail.includes("wc_"), "a claim answered claim_changed is no claim: an error, the run not started, no token in the detail");
+      const notFilled = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "a".repeat(64), placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(notFilled.kind === "claimed", "a branch not recorded (not_filled) leaves the claim made");
     });
 
     await section("a server message is masked and shortened: no token leaks into a reply detail", async () => {

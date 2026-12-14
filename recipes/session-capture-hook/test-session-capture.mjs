@@ -4791,7 +4791,9 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     c.place = { worktree: args.worktree ?? was.worktree ?? null, branch: args.branch ?? was.branch ?? null, session: args.session ?? was.session ?? null };
     // A server from before 167 echoes no place keys at all; one whose fill left a field past its bound says which.
     const claimSc = c.state === "old-server" ? { id: args.id, issue: "SMD-9001", piece: null, expiresAt } : { id: args.id, issue: "SMD-9001", piece: null, expiresAt, ...c.place };
-    const placeSc = c.state === "place-past" ? { placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } : {};
+    const placeSc = c.state === "place-past" ? { placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } : c.state === "before-167" ? { placeUnrecorded: "before_167" } : {};
+    // The renewal landed, then the claim was released before its place was recorded: the claim as it stands now, released.
+    if (c.state === "place-changed") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). Its place was not recorded: the claim ended or changed hands meanwhile.` }], structuredContent: { claim: { ...claimSc, releasedAt: new Date().toISOString() }, placeUnrecorded: "claim_changed" } } }));
     return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}).` }], structuredContent: { claim: claimSc, ...placeSc } } }));
   } });
   const CLAIMS_URL = `http://127.0.0.1:${claimsBrain.port}/`;
@@ -4902,7 +4904,9 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(branchOf(WTB) === "rel", "a relative gitdir is read against the worktree's root");
   rmSync(join(GITDIR, "HEAD"));
   const fifo = spawnSync("mkfifo", [join(GITDIR, "HEAD")]);
-  if (fifo.status === 0) assert(branchOf(WTB) === null, "a HEAD that is a FIFO reads as no branch, without waiting on it");
+  // Not skipped in silence (review pass 1): every runner the suite runs on has mkfifo; Windows has no FIFO to read.
+  if (process.platform === "win32") console.log("  -  a HEAD that is a FIFO: no FIFOs on Windows, not checked");
+  else assert(fifo.status === 0 && branchOf(WTB) === null, "a HEAD that is a FIFO reads as no branch, without waiting on it");
   rmSync(join(GITDIR, "HEAD"), { force: true });
   writeFileSync(join(GITDIR, "HEAD"), `ref: refs/heads/${"b".repeat(PLACE_BOUNDS.branch + 1)}\n`);
   const pastPlace = placeOf(WTB, "s".repeat(PLACE_BOUNDS.session + 1));
@@ -4923,8 +4927,30 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   clearClaims();
   putClaim(130, {}, "old-server");
   await claimsHook();
-  assert(new RegExp(`claims: renewed SMD-9001 \\(claim ${C(130)}\\) until \\S+ \\(its place not recorded: this brain's server is from before migration 167, SMD-5193\\)$`, "m").test(logText()),
-    "a renewal echoed with no place at all says the brain's server is from before migration 167");
+  assert(new RegExp(`claims: renewed SMD-9001 \\(claim ${C(130)}\\) until \\S+ \\(its place not recorded: this brain's server code is from before SMD-5193, and drops the fields unread\\)$`, "m").test(logText()),
+    "a renewal echoed with no place at all says the brain's server code is from before SMD-5193");
+  clearClaims();
+  putClaim(133, {}, "before-167");
+  await claimsHook();
+  assert(new RegExp(`claims: renewed SMD-9001 \\(claim ${C(133)}\\) until \\S+ \\(its place not recorded: before_167\\)$`, "m").test(logText()),
+    "a database without migration 167 (before_167) says none of the place was recorded, not \"not all\" (review pass 1)");
+  // The renewal landed, then the claim ended before its place was recorded (claim_changed): no renewal counted, due
+  // again at once, no prompt stamps it, and the next run's renewal meets the end and ends the file (review pass 1).
+  clearClaims();
+  // A landed renewal first, so the record holds one the claim_changed reply must take away.
+  const pChanged = putClaim(134);
+  await claimsHook();
+  const landedFirst = Number.isFinite(stateOf(134)?.ok);
+  claims.get(C(134)).state = "place-changed";
+  age(134, 61);
+  await claimsHook();
+  assert(landedFirst, "…(the claim had a landed renewal on record before)");
+  assert(new RegExp(`claims: kept: SMD-9001 \\(claim ${C(134)}\\) — the brain renewed it, then said it ended or changed hands before its place was recorded \\(claim_changed\\)`).test(logText())
+      && stateOf(134)?.at === 0 && stateOf(134)?.ok === undefined && existsSync(pChanged),
+    "a renewal answered claim_changed is kept, not counted as renewed: due again at once, with no landed renewal on record");
+  claims.get(C(134)).state = "released";
+  await claimsHook();
+  assert(existsSync(join(CLAIMS, `${C(134)}.ended.json`)) && !existsSync(pChanged), "…and the next event's renewal meets the release and ends its file");
   clearClaims();
   putClaim(131, {}, "place-past");
   await claimsHook();
@@ -4942,10 +4968,15 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(badSessions.every((r) => r.code === 2 && /--session takes one session id/.test(r.err) && !r.err.includes(tok(9)) && !r.out.includes(tok(9))) && renews().length === renewsBefore,
     "a --session that is a token, no id, missing or given twice is refused, unechoed, and nothing is renewed");
   // The hook's detached child is told the session (it has no hook input of its own), so its renewal passes it too.
+  // Waited on to the child's log line, counted before the hook runs, not to the request alone: its state and log writes
+  // land before the next section (review pass 1).
+  const childLine = new RegExp(`claims: renewed SMD-9001 \\(claim ${C(132)}\\)`, "g");
+  const linesBefore = (logText().match(childLine) ?? []).length;
   age(132, 61);
   await claimsHook({ session_id: "s-detached-claims" }, { OB1_SESSION_CAPTURE_SYNC: "0" });
-  for (let t0 = Date.now(); renews().length === renewsBefore && Date.now() - t0 < 10_000;) await sleep(50);
-  assert(renews().at(-1)?.args.session === "s-detached-claims" && renews().at(-1)?.args.worktree === "wt", "the hook's detached child renews with the session's id (--session) and the worktree");
+  for (let t0 = Date.now(); (logText().match(childLine) ?? []).length === linesBefore && Date.now() - t0 < 10_000;) await sleep(50);
+  assert(renews().at(-1)?.args.session === "s-detached-claims" && renews().at(-1)?.args.worktree === "wt" && (logText().match(childLine) ?? []).length === linesBefore + 1,
+    "the hook's detached child renews with the session's id (--session) and the worktree, and logs it");
 
   // A lease the file names is the one renewed, and its quarter the interval.
   clearClaims();

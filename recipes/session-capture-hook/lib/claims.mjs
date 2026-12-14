@@ -196,20 +196,23 @@ export function placeOf(root, session) {
  * What a landed renewal's reply says of the place it passed, as a note for its
  * log line, or "" when the place was recorded (or none was passed, or the
  * reply carries no facts to tell by). `placeUnrecorded` is the server's own
- * cause (store.ts's ClaimAnswer); a claim echoed without a `worktree` key at
- * all is a server from before migration 167, which drops the fields unread.
+ * cause (store.ts's ClaimAnswer): `before_167` (a database without migration
+ * 167) and `fill_missing` recorded none of it, `not_filled` recorded all but
+ * the fields `placeFields` names. A claim echoed without a `worktree` key at
+ * all comes from server code before SMD-5193, which drops the fields unread.
+ * `claim_changed` is no note: renewClaim reads it as a claim that may have ended.
  */
 function placeNote(place, sc) {
   if (!Object.keys(place).length || !sc || typeof sc !== "object") return "";
-  const code = typeof sc.placeUnrecorded === "string" && /^[a-z_]{1,40}$/.test(sc.placeUnrecorded) ? sc.placeUnrecorded : undefined;
+  const code = typeof sc.placeUnrecorded === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(sc.placeUnrecorded) ? sc.placeUnrecorded : undefined;
   if (code) {
     const fields = sc.placeFields && typeof sc.placeFields === "object" && !Array.isArray(sc.placeFields)
       ? Object.entries(sc.placeFields).filter(([k, v]) => k in PLACE_BOUNDS && typeof v === "string" && /^[a-z_]{1,40}$/.test(v)).map(([k, v]) => `${k} ${v}`)
       : [];
-    return ` (its place not all recorded: ${code}${fields.length ? `, ${fields.join(", ")}` : ""})`;
+    return ` (its place ${code === "not_filled" ? "not all" : "not"} recorded: ${code}${fields.length ? `, ${fields.join(", ")}` : ""})`;
   }
   const claim = sc.claim;
-  if (claim && typeof claim === "object" && !Array.isArray(claim) && !("worktree" in claim)) return " (its place not recorded: this brain's server is from before migration 167, SMD-5193)";
+  if (claim && typeof claim === "object" && !Array.isArray(claim) && !("worktree" in claim)) return " (its place not recorded: this brain's server code is from before SMD-5193, and drops the fields unread)";
   return "";
 }
 
@@ -359,6 +362,10 @@ export async function renewClaim(cfg, claim, place = {}) {
   }
   const text = textOfResult(result);
   if (!result?.isError) {
+    // The renewal landed, but the claim ended or changed hands before its place was recorded (SMD-5193 PR 2 review pass
+    // 1): the reply's claim is the claim as it stands now, perhaps released. Not a renewal: kept, and due again at once,
+    // so the next run's renewal meets the end and ends the file, or finds the claim still the holder's.
+    if (resultFacts(result)?.placeUnrecorded === "claim_changed") return { keep: true, due: true, line: `kept: ${what} — the brain renewed it, then said it ended or changed hands before its place was recorded (claim_changed); not counted as renewed, and renewed again at the next run to learn which` };
     // A time, or none: a brain's words go into the state and the log unmasked (review pass 3).
     const at = [result?.structuredContent?.claim?.expiresAt, /\buntil (\S+)/.exec(text)?.[1]].find(isTime);
     const o = { ok: true, expiresAt: at, line: `renewed ${what}${at ? ` until ${at}` : ""}${placeNote(place, resultFacts(result))}` };
@@ -634,7 +641,8 @@ async function renewOne(b, path, claim, place = {}) {
   else {
     if (o.ended) o.line += " (its token file could not be ended now; the next run tries again)"; // the line said "ended" while the file stayed (review pass 5)
     if (o.blocked && !writeMarker(path, claim, "blocked", o.blocked)) o.line += " (the marker could not be written)";
-    writeClaimState(claim.id, { ...readClaimState(claim.id), at: Date.now(), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
+    // `due` (claim_changed): no last landed renewal on record either, so no prompt stamps the claim until one lands.
+    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? 0 : Date.now(), ...(o.due ? { ok: undefined } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
   }
   if (closed.length) o.line += ` (${closed.join("; ")})`;
   log(`claims: ${o.line}`);

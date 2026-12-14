@@ -76,7 +76,9 @@
  *   3  foreign at restore     a ticket named in the summary, or in a named PR's branch, with a claim live at T_r
  *                             that is not the session's own and that names another worktree than the session's
  *                             working directory. A claim names the worktree it recorded (`worktree`, migration
- *                             167, SMD-5193), else the one its label names. It is the session's own when it names
+ *                             167, SMD-5193), else the one its label names. The recorded one is the latest its
+ *                             holder gave, not the one at T_r: a claim renewed later from another worktree reads
+ *                             as that one at every restore. It is the session's own when it names
  *                             the session's worktree or the transcript made it (claim_work's reply). A live claim
  *                             not its own is counted apart (unknown) when it names no worktree, or when the
  *                             summary has no working directory to compare with. Only summaries restored after the
@@ -498,8 +500,9 @@ export type Report = {
 };
 
 /**
- * A claim is the session's own when its label names the session's worktree, or when the session's transcript made
- * it (claim_work's reply, before the summary): a session can claim work for a worktree it then creates.
+ * A claim is the session's own when it names the session's worktree (the one it recorded, else its label's: claimOf),
+ * or when the session's transcript made it (claim_work's reply, before the summary): a session can claim work for a
+ * worktree it then creates.
  */
 export const ownClaim = (c: Claim, mine: string | null, made: ReadonlySet<string>): boolean =>
   (mine !== null && c.worktree === mine) || made.has(c.id);
@@ -728,7 +731,7 @@ export function render(r: Report): string {
     `  references left unresolved: ${r.unresolvedPrs} PR numbers not in --prs, ${r.ambiguousClaims} claim prefixes beginning two claims`,
     `  summaries read twice (one uuid in two transcripts), counted once: ${r.duplicates}`,
     `  file order against time: ${r.order.backwards} entries stamped before an entry above them; ${r.order.restoresBefore} restores stamped before their summary`,
-    ...(r.claimsNoWorktree ? [`  claims naming no worktree, recorded or in the label: ${r.claimsNoWorktree.none} of ${r.claimsNoWorktree.of}; ${r.claimsNoWorktree.recorded} recorded theirs`] : []),
+    ...(r.claimsNoWorktree ? [`  claims naming no worktree, recorded or in the label: ${r.claimsNoWorktree.none} of ${r.claimsNoWorktree.of}; ${r.claimsNoWorktree.recorded} recorded theirs (the latest recorded, not the one at each restore)`] : []),
     "",
     `1. Stale at restore (T_o: the last entry naming it)`,
     `   PRs ${tl(r.staleAtRestore.pr)}; claims ${tl(r.staleAtRestore.claim)}`,
