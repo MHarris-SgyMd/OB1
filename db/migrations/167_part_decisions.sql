@@ -51,10 +51,13 @@
 --        1: a tab, a zero-width space and `{}` each passed, and were
 --        stamped). The class is written out, since a Postgres pattern has no
 --        Unicode categories: it holds each such character assigned in
---        Unicode 15, and no code point that is not assigned, which the
---        listing reads as nothing too (review pass 2: the format and the
---        private-use characters were not in it, and U+1680 only where the
---        database's ctype calls it a space). A name that names nobody
+--        Unicode 15, and of the code points not assigned U+2065 alone,
+--        inside a run of format characters; the listing reads every one of
+--        those as nothing (review pass 2: the private-use characters and
+--        the format characters outside the zero-width runs were not in it,
+--        and U+1680 only where the database's ctype calls it a space; review
+--        pass 3: this said it holds no unassigned code point). A name that
+--        names nobody
 --        beside a good agent_id is not handed to the stamp, which would
 --        write a `name` of {} as the text {} (review pass 2: it was).
 --        The session's or the transaction's earlier envelope does not stand
@@ -292,7 +295,7 @@ BEGIN
   -- name as no reviewer); a name that is no JSON string would be stamped as
   -- its JSON text. The class is written out: each such character assigned in
   -- Unicode 15, U+1680 by name since a pattern's white space follows the
-  -- database's ctype, and no code point that is not assigned. Refused before
+  -- database's ctype, and of the code points not assigned U+2065 alone. Refused before
   -- any row is read or locked. The envelope a session or an earlier
   -- statement of this transaction set does not stand in for it.
   v_named := COALESCE(p_actor IS NOT NULL AND jsonb_typeof(p_actor) = 'object'
