@@ -1310,6 +1310,54 @@ export async function reviewSupersessionProposal(ctx: Ctx, principal: Principal,
   });
 }
 
+/**
+ * A settled part's decision (SMD-4446 PR 3b-2): the status it left and the one it replaced, the time of the decision
+ * it replaced (null: the part was undecided) and its own, which a caller passes back as `was_at` to decide the part
+ * again, and who the row records as deciding it. `forced`: an accept that waived a moved text, as the row records it
+ * (false where `force` was given and no text had moved).
+ */
+export type PartReview = {
+  id: string; decision: "accept" | "reject"; status: "accepted" | "rejected";
+  previousStatus: string; previousReviewedAt: string | null; reviewedAt: string; forced: boolean;
+  reviewer: Reviewer | null; caller: string;
+};
+export type PartReviewCode = "NOT_FOUND" | "REFUSED_REVIEW_ARGUMENT" | "REFUSED_PART_STALE_READ" | "REFUSED_PART_ALREADY_DECIDED" | "REFUSED_EDITED_SINCE" | "REFUSED";
+
+/**
+ * Accept or reject a settled part (SMD-4446 PR 3b-2), open to any write key, the key that recorded the part included
+ * (the maintainer's answer of 2026-12-13: no bar, as a proposal's). The decision is 167's: it asks an actor, which
+ * this passes from the key, and the decision its caller read, which this requires where SQL leaves it to the
+ * caller: `was` always, and `was_at` with a decided status. An accepted part writes no thought.
+ */
+export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, decision, was, was_at: wasAt, note, force }: Input<"review_settled_part">): Promise<Outcome<PartReview, PartReviewCode>> {
+  // The argument rules, each refused by name before the store is asked. 167 raises on the two about the time, which
+  // would reach the caller as a fault.
+  if (decision === "reject" && force === true) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "force_on_reject" });
+  const decided = was === "accepted" || was === "rejected";
+  if (decided && wasAt === undefined) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "was_at_missing" });
+  if (!decided && wasAt !== undefined) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "was_at_without_decision" });
+  // A string that is no uuid names no part; the function's cast would raise it as a fault.
+  if (!UUID_RE.test(id)) return refuse({ code: "NOT_FOUND", retryable: false, id });
+  const r = await (await ctx.store()).reviewSettledPart({
+    id, decision, note, force, was, ...(wasAt === undefined ? {} : { wasAt: isoTime(wasAt, false) ?? wasAt }), actor: actorOf(ctx, principal),
+  });
+  if (!r.ok) {
+    switch (r.error) {
+      case "NOT_FOUND": return refuse({ code: "NOT_FOUND", retryable: false, id });
+      case "STALE_READ": return refuse({ code: "REFUSED_PART_STALE_READ", retryable: false, id, status: r.status ?? "unknown", reviewedAt: r.reviewedAt ?? null });
+      case "ALREADY_ACCEPTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "accepted" });
+      case "ALREADY_REJECTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "rejected" });
+      case "EDITED_SINCE": return refuse({ code: "REFUSED_EDITED_SINCE", retryable: false, id, olderEdited: r.olderEdited === true, newerEdited: r.newerEdited === true });
+      // ACTOR_REQUIRED among them: a key's name is the envelope's, so the function refusing it is this server's fault to show, not a rule the caller broke.
+      default: return refuse({ code: "REFUSED", retryable: false, error: String(r.error) });
+    }
+  }
+  return ok({
+    id, decision, status: r.status, previousStatus: r.was, previousReviewedAt: r.wasAt, reviewedAt: r.reviewedAt, forced: r.forced,
+    reviewer: r.reviewer, caller: principal.name,
+  });
+}
+
 /** At most this many items are proposed from one capture: an extraction listing more is reading a list, not to-dos. */
 const MAX_PROPOSED_PER_CAPTURE = 20;
 

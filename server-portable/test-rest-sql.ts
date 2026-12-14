@@ -1053,6 +1053,136 @@ console.log("\n[3a] review_supersession_proposal (SMD-3338): a decision through 
   }
 }
 
+console.log("\n[3c] review_settled_part (SMD-4446 PR 3b-2, migration 167): a part decided through either door under the caller's key, no thought written; the read required and proved — the listing's own status and time passed back, a decision made in between refused through both doors alike with the part's read now; each argument the decision does not take refused by name; a moved text refused, then forced and recorded so; a read key and a capture key refused");
+{
+  const capture = async (content: string) => String((await rest("POST", "/v1/thoughts", { content, source: "rest-suite" })).body.id);
+  const O = await capture("lambda parts: the count stands at 40; the review is open; the gate opens at nine; the door is red");
+  const N = await capture("lambda parts: the count is 52 now; the review closed; the gate opens at ten now; the door is blue");
+  const KEY3C = "consolidate:rest3c+writer@p4d6";
+  const part = async (statement: string, shown: string) => {
+    const [{ r }] = await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for [3c]', ${KEY3C},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${O}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${N}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+    const rec = r as { action?: string; id?: string };
+    if (rec.action !== "recorded" || !rec.id) throw new Error(`[3c]'s part was not recorded: ${JSON.stringify(rec)}`);
+    return rec.id;
+  };
+  type Row = { status: string; at: Date | null; by: string | null; agent: string | null; note: string | null; forced: boolean | null; ofp: boolean | null; nfp: boolean | null };
+  const row = async (id: string) => (await sql`SELECT status, reviewed_at AS at, reviewed_by AS by, reviewed_by_agent_id::text AS agent, review_note AS note, accepted_forced AS forced,
+      accepted_older_fingerprint = older_fingerprint AS ofp, accepted_newer_fingerprint = newer_fingerprint AS nfp FROM settled_parts WHERE id = ${id}::uuid`)[0] as Row;
+  const review = (id: string, body: Record<string, unknown>, key: string = KEYS.writer) => rest("POST", `/v1/settled-parts/${id}/review`, body, key);
+  // The two thoughts whole and their audit rows: what no decision may move.
+  const thoughts = async () => JSON.stringify(await sql`SELECT t.id::text AS id, t.content, t.supersedes::text AS s, t.updated_at::text AS u, (SELECT count(*)::int FROM thought_audit a WHERE a.thought_id = t.id) AS events
+                                                         FROM thoughts t WHERE t.id IN (${O}::uuid, ${N}::uuid) ORDER BY t.id`);
+  // A part as the listing gives it: its status and the time of its decision, which a decision passes back.
+  const listed = async (id: string, status: string) => (((await rest("GET", `/v1/settled-parts?status=${status}&judge_key=${encodeURIComponent(KEY3C)}&limit=50`)).body.parts ?? []) as { id: string; status: string; reviewedAt: string | null }[]).find((p) => p.id === id);
+  // A value's facts in one order, the reply's text aside: what the two doors are held to.
+  const facts = (b: unknown) => JSON.stringify(Object.fromEntries(Object.entries((b ?? {}) as Record<string, unknown>).filter(([k]) => k !== "text").sort(([a], [c]) => a.localeCompare(c))));
+  const p1 = await part("the count stands at 40", "the count is 52 now");
+  const p2 = await part("the review is open", "the review closed");
+  const p3 = await part("the gate opens at nine", "the gate opens at ten now");
+  const p4 = await part("the door is red", "the door is blue");
+  const before = await thoughts();
+
+  try {
+    // An accept through REST, on the read the listing gave: the part's row under the caller's key, what the accept
+    // read recorded, and neither thought touched.
+    const read1 = await listed(p1, "pending");
+    const acc = await review(p1, { decision: "accept", was: read1?.status, note: "the newer count stands" });
+    const r1 = await row(p1);
+    const said1 = acc.body as { id: string; decision: string; status: string; previousStatus: string; previousReviewedAt: string | null; reviewedAt: string; forced: boolean; reviewer: { agentId: string | null; kind: string | null; kindNow: string | null } | null };
+    assert(read1?.status === "pending" && read1.reviewedAt === null && acc.status === 200
+        && Object.keys(acc.body).sort().join() === "caller,decision,forced,id,previousReviewedAt,previousStatus,reviewedAt,reviewer,status" && acc.body.caller === "writer"
+        && said1.id === p1 && said1.decision === "accept" && said1.status === "accepted" && said1.previousStatus === "pending" && said1.previousReviewedAt === null && said1.forced === false
+        && r1.status === "accepted" && r1.by === "writer" && r1.agent !== null && said1.reviewer?.agentId === r1.agent && r1.note === "the newer count stands" && r1.forced === false && r1.ofp === true && r1.nfp === true
+        && said1.reviewedAt === r1.at?.toISOString() && (await thoughts()) === before,
+      `an accept over REST of a pending part, on the read the listing gave: the part is accepted under the caller's key and its agent, the note kept, the accept recorded as not forced at the judged fingerprints, the reply's time the row's, and neither thought nor its audit trail touched (${acc.status} ${JSON.stringify(acc.body).slice(0, 200)})`);
+
+    // The listing gives the decided part's status and the time of its decision; a reject over MCP passes them back.
+    const read2 = await listed(p1, "accepted");
+    const rej = await mcp("review_settled_part", { id: p1, decision: "reject", was: read2?.status, was_at: read2?.reviewedAt, note: "on a second look" });
+    const r1b = await row(p1);
+    const sc = rej.sc as { status?: string; previousStatus?: string; previousReviewedAt?: string | null; reviewedAt?: string; text?: string };
+    assert(read2?.status === "accepted" && read2.reviewedAt === said1.reviewedAt && rej.isError === false && sc.status === "rejected" && sc.previousStatus === "accepted" && sc.previousReviewedAt === said1.reviewedAt
+        && rej.text === [`Rejected part ${p1}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`, `To decide it again, pass was: "rejected", was_at: "${sc.reviewedAt}".`, rej.text.split("\n")[2]].join("\n")
+        && rej.text.split("\n")[2].startsWith("Decided by: writer (your key), ") && rej.text.split("\n").length === 3
+        && r1b.status === "rejected" && r1b.forced === null && r1b.ofp === null && r1b.nfp === null && r1b.note === "on a second look" && sc.reviewedAt === r1b.at?.toISOString() && (await thoughts()) === before,
+      `the listing gives a decided part's status and the time of its decision, and a reject over MCP that passes them back is made: the accept's record cleared, the reply naming the read to pass next and the caller as who decided, no thought written (${rej.text.split("\n")[0]})`);
+
+    // A decision made in between. The writer reads the part, rejected at one time. A rival accepts it and rejects it
+    // again, which leaves the status as the writer read it. The writer's accept on its old read is refused through
+    // REST and through MCP alike, each naming the part's read now; with that read it is made.
+    const old = { was: "rejected", was_at: String(sc.reviewedAt) };
+    const between1 = await review(p1, { decision: "accept", ...old }, KEYS.rival);
+    const between2 = await review(p1, { decision: "reject", was: "accepted", was_at: between1.body.reviewedAt }, KEYS.rival);
+    const now = await row(p1);
+    const lateRest = await review(p1, { decision: "accept", ...old });
+    const lateMcp = await mcp("review_settled_part", { id: p1, decision: "accept", ...old });
+    const afterLate = await row(p1);
+    const current = { was: String(lateRest.body.status), was_at: String(lateRest.body.reviewedAt) };
+    const taken = await review(p1, { decision: "accept", ...current });
+    assert(between1.status === 200 && between2.status === 200 && now.status === "rejected" && now.by === "rival" && now.at?.toISOString() !== old.was_at
+        && lateRest.status === 409 && facts(lateRest.body) === facts({ code: "REFUSED_PART_STALE_READ", retryable: false, id: p1, status: "rejected", reviewedAt: now.at?.toISOString() })
+        && lateMcp.isError === true && facts(lateMcp.sc) === facts(lateRest.body) && lateMcp.text.includes(`pass was: "rejected", was_at: "${now.at?.toISOString()}"`)
+        && afterLate.status === "rejected" && afterLate.by === "rival" && afterLate.at?.getTime() === now.at?.getTime()
+        && taken.status === 200 && taken.body.previousStatus === "rejected" && (await row(p1)).by === "writer",
+      `a rival's accept and reject in between leave the status as the writer read it, and the writer's accept on its old read is refused 409 through REST and as the same value through MCP, each with the part's read now, the rival's decision standing; on that read it is made (${lateRest.status} ${JSON.stringify(lateRest.body)})`);
+
+    // The read is required, and each argument the decision does not take is refused by name, before anything is decided.
+    const p2Before = JSON.stringify(await row(p2));
+    const noWas = await review(p2, { decision: "accept" });
+    const badWas = await review(p2, { decision: "accept", was: "open" });
+    const badTime = await review(p1, { decision: "reject", was: "accepted", was_at: "yesterday" });
+    const noTime = await review(p1, { decision: "reject", was: "accepted" });
+    const timeOnPending = await review(p2, { decision: "accept", was: "pending", was_at: current.was_at });
+    const forceOnReject = await review(p2, { decision: "reject", was: "pending", force: true });
+    const noPart = await review("00000000-0000-4000-8000-0000000003c0", { decision: "reject", was: "pending" });
+    const noPartMcp = await mcp("review_settled_part", { id: "00000000-0000-4000-8000-0000000003c0", decision: "reject", was: "pending" });
+    const repeat = await review(p1, { decision: "accept", was: "accepted", was_at: taken.body.reviewedAt });
+    assert(noWas.status === 400 && noWas.body.code === "REFUSED_INPUT" && badWas.status === 400 && badWas.body.code === "REFUSED_INPUT" && badTime.status === 400 && badTime.body.code === "REFUSED_INPUT"
+        && noTime.status === 400 && noTime.body.code === "REFUSED_REVIEW_ARGUMENT" && noTime.body.problem === "was_at_missing"
+        && timeOnPending.status === 400 && timeOnPending.body.problem === "was_at_without_decision" && forceOnReject.status === 400 && forceOnReject.body.problem === "force_on_reject"
+        && noPart.status === 404 && noPart.body.code === "NOT_FOUND" && noPartMcp.isError === true && noPartMcp.text.startsWith('No settled part with id "00000000-0000-4000-8000-0000000003c0"')
+        && repeat.status === 409 && facts(repeat.body) === facts({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: p1, status: "accepted" })
+        && JSON.stringify(await row(p2)) === p2Before,
+      `a decision with no read, a read that is no status and a time that is no time are refused as input (400); a decided read with no time, a time with a pending read and force on a reject each by name (400); no such part is 404 through REST and said through MCP; a decision that repeats the status is 409; and the pending part is as it was (${noWas.body.code} ${noTime.body.problem} ${timeOnPending.body.problem} ${forceOnReject.body.problem} ${noPart.body.code} ${repeat.body.code})`);
+
+    // A read key and a capture key are refused at the door, the part untouched.
+    const asReader = await review(p2, { decision: "accept", was: "pending" }, KEYS.reader);
+    const asHook = await review(p2, { decision: "accept", was: "pending" }, KEYS.hook);
+    // Over MCP a read key is not offered the tool at all: the call names a tool that key's list does not hold.
+    const readerMcp = await mcp("review_settled_part", { id: p2, decision: "accept", was: "pending" }, KEYS.reader).then(() => "answered", (e: Error) => e.message);
+    assert(asReader.status === 403 && asReader.body.code === "FORBIDDEN" && asReader.body.needs === "write" && asHook.status === 403 && asHook.body.needs === "write" && /Tool review_settled_part not found/.test(readerMcp)
+        && JSON.stringify(await row(p2)) === p2Before,
+      `a read key and a capture key are refused the decision at the door, through REST with the scope it needs, and over MCP a read key's list holds no such tool; the part is as it was (${asReader.status} ${asReader.body.code}; ${asHook.status}; ${readerMcp.slice(0, 80)})`);
+
+    // A text moves. An accept of a part judged before the move is refused, naming the side; forced, it is made, and
+    // the part records that and the moved text's fingerprint as accepted. A reject asks no text.
+    const moved = await rest("PATCH", `/v1/thoughts/${N}`, { content: "lambda parts: the count is 53 now; the review closed; the gate opens at ten now; the door is blue" });
+    const afterMove = await thoughts();
+    const refusedEdit = await review(p2, { decision: "accept", was: "pending" });
+    const editMcp = await mcp("review_settled_part", { id: p2, decision: "accept", was: "pending" });
+    const forced = await review(p2, { decision: "accept", was: "pending", force: true });
+    const r2 = await row(p2);
+    const rejectMoved = await review(p3, { decision: "reject", was: "pending" });
+    assert(moved.status === 200 && refusedEdit.status === 409 && facts(refusedEdit.body) === facts({ code: "REFUSED_EDITED_SINCE", retryable: false, id: p2, olderEdited: false, newerEdited: true })
+        && facts(editMcp.sc) === facts(refusedEdit.body) && editMcp.text.startsWith("Refused: the newer thought has been edited since the part was judged")
+        && forced.status === 200 && forced.body.forced === true && r2.status === "accepted" && r2.forced === true && r2.ofp === true && r2.nfp === false
+        && rejectMoved.status === 200 && rejectMoved.body.status === "rejected" && (await thoughts()) === afterMove,
+      `over a text that moved, an accept is refused 409 naming the side, the same value through MCP in the part's words; with force it is made, the part recording that it was forced and the moved text's fingerprint as accepted; a reject asks no text; and no decision touched a thought (${refusedEdit.status} ${JSON.stringify(refusedEdit.body)}; forced ${r2.forced})`);
+
+    // A stale part read as pending is refused with what it is, and decided as stale.
+    await sql`UPDATE settled_parts SET status = 'stale' WHERE id = ${p4}::uuid`;
+    const asPending = await review(p4, { decision: "reject", was: "pending" });
+    const asStale = await review(p4, { decision: "reject", was: "stale" });
+    assert(asPending.status === 409 && facts(asPending.body) === facts({ code: "REFUSED_PART_STALE_READ", retryable: false, id: p4, status: "stale", reviewedAt: null })
+        && asStale.status === 200 && asStale.body.previousStatus === "stale" && asStale.body.previousReviewedAt === null,
+      `a part a rebuild set stale is not decided as the pending part its reader saw: refused 409 with its status and no time, and decided on a stale read (${JSON.stringify(asPending.body)})`);
+  } finally {
+    // The section's parts go, each with its lineage row (151's trigger); its two thoughts stay, as [3a]'s do.
+    await sql`DELETE FROM settled_parts WHERE older_id = ${O}::uuid AND newer_id = ${N}::uuid`.catch(() => {});
+  }
+}
+
 console.log("\n[3b] A GET sent with a body, as curl or n8n may send it: Bun drops the body, the REST core refuses the request rather than answer without it");
 {
   // Bun's fetch will not send a GET body, so a raw request on a socket.

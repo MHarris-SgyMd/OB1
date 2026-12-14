@@ -897,7 +897,7 @@ as the pass's, with the settle's note. REST's answer carries each quote with its
 and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
 `status` and `judge_key` (the GUI's page filters by status alone), with a cursor
-of its own. Nothing decides a part through a surface yet.
+of its own. `review_settled_part` decides one ("Deciding a settled part", below).
 An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
@@ -1528,6 +1528,50 @@ then, or else the registry's kind now, said so.
 before it is refused the decision — the MCP reply naming the grant, REST answering
 `FAILED` with Postgres's "permission denied" — until `migrate.ts
 --grant <role> --groups server` is run for it; every other tool runs as before.
+
+## Deciding a settled part (SMD-4446)
+
+**`review_settled_part(id, decision, was, was_at?, note?, force?)`** is a
+**write-scoped** tool, `POST /v1/settled-parts/{id}/review` on the REST core. It
+accepts or rejects a part `list_settled_parts` listed. Any write key may decide,
+the key that recorded the part included (the maintainer's answer of 2026-12-13:
+no bar, as a proposal's). A read or capture key does not see it.
+
+It runs migration 167's `review_settled_part` and the read of who decided, in
+one transaction (`part-review.ts`). The function is always called with its
+seven arguments.
+
+- **The caller says what it read.** `was` is the part's status in the listing,
+  and is required. With `accepted` or `rejected`, `was_at` is required too: the
+  part's `reviewedAt` there. With `pending` or `stale` it is left out. The
+  decision is refused, `REFUSED_PART_STALE_READ` (409), when the part is no
+  longer as read: another reviewer decided it since, even to the same status, or
+  a rebuild set it stale. The refusal carries the part's `status` and
+  `reviewedAt` now. SQL leaves this proof to its caller; the surface requires it.
+- **An accept** writes no thought, sets no `supersedes` and demotes nothing. It
+  is refused, `REFUSED_EDITED_SINCE` (409), when either thought's text was edited
+  since the part was judged (a stale part's was). `force: true` waives that and
+  nothing else; the part then records that its accept was forced, and each
+  text's fingerprint as accepted.
+- **A reject** records that the statement stands. Of an accepted part, it takes
+  the part off its thought and clears what the accept recorded.
+- **Other refusals.** A decision that repeats the part's status is
+  `REFUSED_PART_ALREADY_DECIDED` (409). Force on a reject, a decided `was` with
+  no `was_at`, and a `was_at` with an undecided `was` are each
+  `REFUSED_REVIEW_ARGUMENT` (400), by its `problem`. No such part is `NOT_FOUND`
+  (404): also the answer for a part the pass judged again at a text that moved,
+  which is another part with another id.
+- **The reply** says what the decision left and replaced, the read a later
+  decision of the part passes (`was` and `was_at`), and who the row records as
+  deciding it. The value carries `previousStatus`, `previousReviewedAt`,
+  `reviewedAt`, `forced` and the reviewer's agent id and kind.
+- **The listing gives the time:** a decided part's block has a `decided at:`
+  line with the time whole, and its value `reviewedAt`.
+
+On a brain short of migration 167 the tool faults, and the fault names the
+file. Where 151 was applied again by hand over 167, its six-argument form
+stands beside the seven-argument one: this server's decisions are still made,
+and preflight's `settled parts` row warns and names the file to apply.
 
 ## A write copied to another brain: `client_key` (SMD-3314)
 
@@ -2410,7 +2454,9 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `flags` force would also waive), `REFUSED_REVIEW_ARGUMENT` (with its `problem`),
   `REFUSED_DIRECTION_REQUIRED` (with the `verdict`), `REFUSED_ALREADY_ACCEPTED`,
   `REFUSED_ALREADY_SUPERSEDES`, `REFUSED_PROPOSAL_WOULD_CYCLE`, `REFUSED_SUPERSEDED_GONE`
-  (with the thoughts' ids; SMD-3338). The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
+  (with the thoughts' ids; SMD-3338). A settled part's decision's (SMD-4446): `NOT_FOUND`, `REFUSED_PART_STALE_READ`
+  (with the part's `status` and `reviewedAt` now), `REFUSED_PART_ALREADY_DECIDED` (with its `status`),
+  `REFUSED_EDITED_SINCE` and `REFUSED_REVIEW_ARGUMENT`. The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
   `RUN_WORKER_DRAIN_NOT_AVAILABLE` — the codes their REST POSTs answer as a 400. Which
   facts a refusal carries is declared beside its code (`core/refusal.ts`'s `FACTS`),
   so a new code does not compile until they are.
@@ -2435,7 +2481,7 @@ stripped (`X-Forwarded-Prefix`).
   /v1/thoughts/{id}`, `POST /v1/thoughts`, `POST
   /v1/thoughts/{id}/reset-capture-stamp`, `/evidence`, `/mentions` and `/forget`, `POST /v1/search` (and
   `/keyword`, `/compat`), `GET /v1/stats`, `/v1/changes`, `/v1/thought-ids`,
-  `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts`, `/v1/brain`, `/v1/workers`, `POST
+  `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts` (and `POST /v1/settled-parts/{id}/review`), `/v1/brain`, `/v1/workers`, `POST
   /v1/workers/retry`, `/release-leases`, `/run`, `POST /v1/scans`, `GET
   /v1/jobs/{job_id}` and its `/stream`. A GET or DELETE reads its input from the
   query string, a POST or PATCH from a JSON body, and input sent the other way is

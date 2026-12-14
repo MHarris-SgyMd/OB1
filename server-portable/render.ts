@@ -62,9 +62,10 @@ import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
-import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
+import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
-import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type SettledPart } from "./part-listing.ts";
+import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
+import { PART_REVIEW_MISSING } from "./part-review.ts";
 import { PROPOSAL_STATUS_WORDS, PROPOSAL_VERDICT_WORDS } from "./store.ts";
 import type { PluginOutcome } from "./plugin-sdk.ts";
 
@@ -866,6 +867,10 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     // a part cannot have, and one under a name with no agent names no CLI and no worker, which decide no part (PR
     // 3d-1's review pass 4 for the first, pass 5 for the second, and for the two arms that stood here saying one thing).
     ...(decided ? [`${indent}   decided by: ${ownMarks(reviewerText(p.reviewer, undefined, "part"))}`] : []),
+    // The decision's time whole, under the day the first line gives: a later decision of the part passes it back
+    // (review_settled_part's was_at; SMD-4446 PR 3b-2), and a day does not tell two decisions apart. Only a time this
+    // server reads as one is printed: the value may be off the wire.
+    ...(decided && p.reviewedAt && TIME.test(p.reviewedAt) ? [`${indent}   decided at: ${p.reviewedAt}`] : []),
     ...(decided && note ? [`${indent}   note: ${note}`] : []),
     // What the row can know, and no more. Review pass 1: the line promised a run of every waiting part, and no run
     // takes one up while it waits for a vector, for a rebuild or behind a failed claim, which this row does not read.
@@ -1720,6 +1725,8 @@ export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply 
 }
 
 /** What every listing of settled parts says first of what a part is, the CLI's --parts and the tool's reply alike. */
+/** What decides a part, said under the listing's first line since the decision shipped (SMD-4446 PR 3b-2): the tool and what it takes from this page. */
+export const PARTS_DECIDED_BY = "review_settled_part decides one: it takes the part's id, its status here as was and, for a decided part, the time of its decision as was_at.";
 export const PARTS_ARE = "Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought";
 
 /**
@@ -1775,7 +1782,7 @@ export function renderSettledParts(o: Outcome<PartsResult>): Reply {
     // What WAITS means, once a page that shows a waiting part (review pass 2: every waiting part's block carried the
     // sentence, a fifth of a stale page's text at the default ten).
     const waits = parts.some(partWaits) ? ` ${PARTS_WAIT_KEY}` : "";
-    return `${parts.length} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. Nothing decides a part through this server yet.${waits}\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${nextPageLine(cursor, remaining)}`;
+    return `${parts.length} ${selected.replace("settled parts", "settled part(s)")}${pastCursor ? " past the cursor" : ""}, oldest judged first. ${PARTS_ARE}. ${PARTS_DECIDED_BY}${waits}\n\n${parts.map((p, i) => partBlock(p, i + 1)).join("\n\n")}${nextPageLine(cursor, remaining)}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "filters" && r.made && r.made.list === "parts"
       ? `Refused: that cursor was made with \`status: ${r.made.status}\`${r.made.judgeKey === null ? " and no other filter" : `, \`judge_key: ${judgeKeyText(r.made.judgeKey)}\``} — pass the same filters with it, or leave out \`after\` to start the list again.`
@@ -3133,6 +3140,66 @@ export const reviewHint = (msg: string): string => {
   if (denied?.kind === "table" && denied.name === "supersession_proposals")
     return ` — this server's database role may not decide a proposal: ${grantGroup("server")}, which holds UPDATE on supersession_proposals since SMD-3338`;
   return NAMES_OF_029.test(msg) && /does not exist|could not find/i.test(msg) ? " — migration 029 (db/migrations/029_supersession_proposals.sql) is not applied" : "";
+};
+
+// ── review_settled_part (SMD-4446 PR 3b-2) ───────────────────────────────────
+
+/** How a reply names the read a later decision of the part passes: its status and, decided, the time of that decision. */
+const partRead = (status: string, at: string | null): string => `was: "${snipText(status, 20)}"${at ? `, was_at: "${at}"` : ""}`;
+
+/**
+ * review_settled_part's reply: what the decision left and what it replaced, that no thought was written, what the
+ * part's read is now (a later decision passes it back), and who the row records as deciding it. A refusal names its
+ * check and what the caller does next, with the part's read where the refusal knows it.
+ */
+export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply {
+  return render(o, (v) => {
+    const head = v.decision === "accept"
+      ? `Accepted part ${v.id}${v.previousStatus === "rejected" ? ", which was rejected" : v.previousStatus === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it, and the search and list pages mark that thought. No thought was written: no supersedes pointer is set and nothing is demoted.${v.forced ? " The accept was forced over a text edited since the part was judged, and the part records that, with each text's fingerprint as accepted." : ""}`
+      : v.previousStatus === "accepted"
+        ? `Rejected part ${v.id}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`
+        : `Rejected part ${v.id}${v.previousStatus === "stale" ? ", which was stale" : ""}: the statement stands, and the pass does not propose it for this pair again.`;
+    return [head, `To decide it again, pass ${partRead(v.status, v.reviewedAt)}.`, `Decided by: ${reviewerText(v.reviewer, v.caller)}.`].join("\n");
+  }, (r) => {
+    switch (r.code) {
+      // The id quoted, bounded, on one line: a non-uuid one is the caller's own text.
+      case "NOT_FOUND": return `No settled part with id ${JSON.stringify(snipText(r.id, 80))}: a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id — list_settled_parts gives the part ids (not the thoughts').`;
+      case "REFUSED_PART_STALE_READ":
+        return `Refused: part ${r.id} is no longer as you read it — it is ${snipText(r.status, 20)} now${r.reviewedAt ? `, decided at ${r.reviewedAt}` : ", with no decision"}: ${r.status === "stale" ? "a thought's text moved and a rebuild set it stale" : r.status === "pending" ? "it is undecided" : "a reviewer decided it since"}. Read it again (list_settled_parts with status ${PART_STATUSES.includes(r.status as PartStatus) ? r.status : "all"}), and if your decision still holds pass ${partRead(r.status, r.reviewedAt)}.`;
+      case "REFUSED_PART_ALREADY_DECIDED":
+        return `Refused: part ${r.id} is already ${r.status}; the decision would change nothing. ${r.status === "accepted" ? "A reject takes it off its thought" : "An accept puts it on the thought that holds its statement"}.`;
+      case "REFUSED_EDITED_SINCE":
+        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged (a stale part's has), so its quotes are of a text that is gone. Read both (list_settled_parts shows each quote in the text as it stands; fetch takes the thoughts' ids) and pass force: true if the part still holds, or reject it.`;
+      case "REFUSED_REVIEW_ARGUMENT":
+        return r.problem === "force_on_reject" ? "Refused: force goes with an accept — it waives an accept's check; a reject has none to waive."
+          : r.problem === "was_at_missing" ? "Refused: a `was` of accepted or rejected comes with `was_at`, the part's reviewedAt as you read it in list_settled_parts — the time of the decision you are deciding over."
+          : r.problem === "was_at_without_decision" ? "Refused: `was_at` goes with a `was` of accepted or rejected; a pending or stale part has no decision, so leave it out."
+          : mutationRefusalText(r);
+      default: return mutationRefusalText(r);
+    }
+  }, (v) => ({
+    id: v.id, decision: v.decision, status: v.status, previousStatus: oneOf(PART_STATUSES, v.previousStatus), previousReviewedAt: v.previousReviewedAt, reviewedAt: v.reviewedAt, forced: v.forced,
+    reviewer: v.reviewer ? { agentId: v.reviewer.agentId, kind: oneOf(SAID_BY, v.reviewer.kind), kindNow: oneOf(SAID_BY, v.reviewer.kindNow) } : null,
+  }));
+}
+
+/** 167's function and the parts' table, each by its whole name. */
+const NAMES_OF_PART_REVIEW = /(?<![A-Za-z0-9_])(?:review_settled_part|settled_parts)(?![A-Za-z0-9_])/;
+
+/**
+ * review_settled_part's fault. The function runs as the caller (SECURITY INVOKER), so a server role without UPDATE
+ * on settled_parts, the server group's since 151, is refused the decision, and one that may not read thoughts is
+ * refused an accept, which reads the two texts. A brain short of 167 holds no seven-argument form, which is the one
+ * this server calls: the hint names the file. A brain before 151 has no parts.
+ */
+export const partReviewHint = (msg: string): string => {
+  if (PART_REVIEW_MISSING.test(msg)) return " — this brain is short of migration 167 (db/migrations/167_part_decisions.sql), whose form of review_settled_part this server calls: cd db && bun migrate.ts --url <the owner's connection string>";
+  const denied = deniedObject(msg);
+  if (denied?.kind === "table" && denied.name === "settled_parts")
+    return ` — this server's database role may not decide a settled part: ${grantGroup("server")}, which holds UPDATE on settled_parts`;
+  if (denied?.kind === "table" && denied.name === "thoughts")
+    return ` — this server's database role may not read thoughts, where an accept reads the part's two texts: ${grantGroup("capture")}`;
+  return NAMES_OF_PART_REVIEW.test(msg) && /does not exist|could not find/i.test(msg) ? " — migration 151 (db/migrations/151_settled_parts.sql) is not applied, or the files after it" : "";
 };
 
 // ── The worker actions (SMD-2283 PR 3) ───────────────────────────────────────

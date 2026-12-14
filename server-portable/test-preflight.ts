@@ -3718,8 +3718,34 @@ else {
   const formsByHand = await decisionForms();
   const callByHand = await parts067.unsafe(`SELECT review_settled_part('00000000-0000-4000-8000-000000000167'::uuid, 'reject'::text, 'a note'::text, '{"name": "preflight-reviewer"}'::jsonb, false, 'pending'::text) AS r`)
     .then((r) => JSON.stringify(r[0].r), (e: { errno?: string; message: string }) => `${e.errno ?? "?"}: ${e.message}`);
+  // SMD-4446 PR 3b-2: with the two forms standing, the settled parts row warns and names the file; after the file it
+  // does not. And with the seven-argument form away, on a ledger that records its file, the row fails.
+  const partsRowOf = (out: string) => (out.split("\n").find((l) => /^\s*[✓✗!·]\s+settled parts\s/.test(l)) ?? "").trim();
+  const besideRun = await run(SQL_ENV).catch(() => null);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === DECISIONS_067 });
   const formsAfter = await decisionForms();
+  const oneFormRun = await run(SQL_ENV).catch(() => null);
+  // The ladder's brain has no ledger: one is planted that records the file, as the rows for a ledger above plant theirs,
+  // and without it the same state says nothing of the decision (a brain from before the file, which the migrator brings up).
+  await parts067.unsafe(`ALTER FUNCTION review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz) RENAME TO review_settled_part_away`);
+  let awayRun: Awaited<ReturnType<typeof run>> | null = null, awayNoLedgerRun: Awaited<ReturnType<typeof run>> | null = null;
+  try {
+    awayNoLedgerRun = await run(SQL_ENV);
+    await parts067.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+    await parts067.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${DECISIONS_067}', 'test')`);
+    awayRun = await run(SQL_ENV);
+  } catch { /* said by the row below */ } finally {
+    await parts067.unsafe(`DROP TABLE IF EXISTS schema_migrations`);
+    await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(uuid, text, text, jsonb, boolean, text, timestamptz) RENAME TO review_settled_part`);
+  }
+  const APPLY_DECISIONS = `Apply db/migrations/${DECISIONS_067}: it makes the seven-argument review_settled_part and drops the six-argument form`;
+  assert(besideRun !== null && /^!\s+settled parts\s.*; an older review_settled_part stands beside the seven-argument one \(151 re-applied by hand over the file that changed its arguments\): a decision called with six arguments or fewer, as SQL by hand calls it, is refused as not unique, while this server's, which passes seven, is made$/.test(partsRowOf(besideRun.out))
+         && fix(besideRun.out, "settled parts").includes(APPLY_DECISIONS)
+         && oneFormRun !== null && /^✓\s+settled parts\s/.test(partsRowOf(oneFormRun.out)) && !partsRowOf(oneFormRun.out).includes("review_settled_part")
+         && awayRun !== null && awayRun.code !== 0 && /^✗\s+settled parts\s.*; the seven-argument review_settled_part is missing though the ledger records its migration: every review_settled_part faults$/.test(partsRowOf(awayRun.out))
+         && fix(awayRun.out, "settled parts").includes(APPLY_DECISIONS)
+         && awayNoLedgerRun !== null && /^✓\s+settled parts\s/.test(partsRowOf(awayNoLedgerRun.out)) && !partsRowOf(awayNoLedgerRun.out).includes("review_settled_part"),
+         `with the six-argument decision beside the seven-argument one the settled parts row warns, saying which calls are refused and which are made, and names the part decisions' file; after that file the row is the queue's alone; with the seven-argument form away on a ledger that records its file the row fails, naming the file, and with no ledger that records it the row says nothing of the decision (${besideRun ? partsRowOf(besideRun.out).slice(-150) : "no run"} | ${oneFormRun ? partsRowOf(oneFormRun.out).slice(0, 60) : "no run"} | ${awayRun ? partsRowOf(awayRun.out).slice(-120) : "no run"})`);
   const callAfter = await parts067.unsafe(`SELECT review_settled_part('00000000-0000-4000-8000-000000000167'::uuid, 'reject'::text, 'a note'::text, '{"name": "preflight-reviewer"}'::jsonb, false, 'pending'::text) AS r`)
     .then((r) => String((r[0].r as { error?: string }).error), (e: { errno?: string; message: string }) => `${e.errno ?? "?"}: ${e.message}`);
   // The chain's last two files are not followed here: this suite's brain has had its proposals' table dropped and

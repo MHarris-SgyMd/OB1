@@ -1564,6 +1564,25 @@ console.log("\n[10b] listSettledParts reads migration 163's listing through the 
          && rejected.parts[0].reviewer?.name === "store-reviewer" && rejected.parts[0].reviewer.agentRecorded === false && !("agentId" in rejected.parts[0].reviewer)
          && everything.parts.length === 3 && keyed.parts.map((x) => x.id).join() === [a, c].join() && nobody.parts.length === 0,
     `a status selects, null lists every status, and a key one pass's alone; a decided part names its reviewer without the agent's id (${rejected.parts.length}/${everything.parts.length}/${keyed.parts.length}/${nobody.parts.length})`);
+  // SMD-4446 PR 3b-2: the store's decision, migration 167's function through part-review.ts. An accept on the read the
+  // listing gave, under an actor: the answer by the store's names, its time the one the listing then gives, and the
+  // reviewer as the row records it. A reject on a read of another time is the function's refusal with the row's
+  // read; on the listing's it is made, at a later time. An actor that names nobody, and a part that is not there,
+  // are the function's refusals as values, and nothing throws.
+  const decider = { name: "store-decider", via: "test" };
+  const acceptedA = await store.reviewSettledPart({ id: a, decision: "accept", was: "pending", note: "so", actor: decider });
+  const listedA = (await store.listSettledParts({ status: "accepted" })).parts.find((x) => x.id === a);
+  const onOldRead = await store.reviewSettledPart({ id: a, decision: "reject", was: "accepted", wasAt: "2000-01-01T00:00:00.000Z", actor: decider });
+  const undoneA = await store.reviewSettledPart({ id: a, decision: "reject", was: "accepted", wasAt: listedA?.reviewedAt ?? undefined, actor: decider });
+  const noActor = await store.reviewSettledPart({ id: c, decision: "reject", was: "pending" });
+  const noPart = await store.reviewSettledPart({ id: "00000000-0000-4000-8000-00000000010b", decision: "reject", was: "pending", actor: decider });
+  const cStill = (await store.listSettledParts({})).parts.some((x) => x.id === c);
+  assert(acceptedA.ok && acceptedA.status === "accepted" && acceptedA.was === "pending" && acceptedA.wasAt === null && acceptedA.forced === false && acceptedA.reviewer?.name === "store-decider" && acceptedA.reviewer.agentId === null
+         && listedA?.reviewedAt === acceptedA.reviewedAt && listedA.reviewNote === "so"
+         && !onOldRead.ok && onOldRead.error === "STALE_READ" && onOldRead.status === "accepted" && onOldRead.reviewedAt === acceptedA.reviewedAt
+         && undoneA.ok && undoneA.status === "rejected" && undoneA.was === "accepted" && undoneA.wasAt === acceptedA.reviewedAt && undoneA.reviewedAt > acceptedA.reviewedAt
+         && !noActor.ok && noActor.error === "ACTOR_REQUIRED" && cStill && !noPart.ok && noPart.error === "NOT_FOUND",
+    `the store decides a part through 167's function: an accept on the listing's read answers the statuses, the times and the reviewer, its time the one the listing then gives; a reject on a read of another time is STALE_READ with the row's; on the listing's it is made, later; no actor and no such part are the function's refusals as values (${JSON.stringify(onOldRead)}; ${noActor.ok ? "made" : noActor.error}; ${noPart.ok ? "made" : noPart.error})`);
   await admin6`DELETE FROM thoughts WHERE id IN (${older.id}::uuid, ${newer.id}::uuid)`;
   await admin6.close();
 }

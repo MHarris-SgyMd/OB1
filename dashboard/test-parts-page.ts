@@ -570,8 +570,8 @@ console.log('▸ the page around the list');
 	// a reworded copy of the listing's, and no suite read it). Its last sentence turns false with a decision's controls.
 	const intro = /<p [^>]*data-testid="intro">([^<]*)<\/p>/.exec(page([{}]))?.[1] ?? '';
 	assert(unescaped(intro) === PARTS_INTRO && count(page([]), 'data-testid="intro"') === 1
-			&& PARTS_INTRO.endsWith('and a part writes no thought. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them; nothing decides a part through a surface yet.'),
-		`the page says above its list, with rows or with none, what a part is in the listing's sentence, whose judgement it is, the order, and that nothing decides one through a surface yet (${unescaped(intro).length} characters)`);
+			&& PARTS_INTRO.endsWith('and a part writes no thought. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them and offers no decision; the review_settled_part tool decides one.'),
+		`the page says above its list, with rows or with none, what a part is in the listing's sentence, whose judgement it is, the order, and that the page offers no decision, with the tool that decides one named (${unescaped(intro).length} characters)`);
 	// Review pass 3: the page's own server load, the core's reader stood in for. What it asks is the address's filters
 	// and cursor; its pager's links stand under the GUI's base path (the smoke strips that path before it reads a
 	// link, and the rows below pass the path themselves: with the load passing '/parts', every suite passed); and Next

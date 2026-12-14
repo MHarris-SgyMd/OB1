@@ -360,6 +360,8 @@ const WORDS: Record<ToolName, Words> = {
   // A caller's statement of a thought's entity mentions (SMD-3339 PR 2, migration 162).
   record_thought_mentions: { render: (o) => say.renderRecordThoughtMentions(o), fault: writeFault("record_thought_mentions failed: ", say.recordMentionsHint) },
   review_supersession_proposal: { render: (o) => say.renderReviewProposal(o), fault: writeFault("review_supersession_proposal failed: ", say.reviewHint) },
+  // A reviewer's decision on a settled part (SMD-4446 PR 3b-2, migration 167).
+  review_settled_part: { render: (o) => say.renderReviewPart(o), fault: writeFault("review_settled_part failed: ", say.partReviewHint) },
   retry_failed: { render: (o) => say.renderRetryFailed(o), fault: writeFault("retry_failed failed: ") },
   release_stale_leases: { render: (o) => say.renderReleaseStaleLeases(o), fault: writeFault("release_stale_leases failed: ") },
   run_worker: { render: (o) => say.renderRunWorker(o), fault: writeFault("run_worker failed: ") },

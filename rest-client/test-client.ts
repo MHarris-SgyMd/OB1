@@ -124,6 +124,7 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     // SMD-3339 PR 2: the thought in the path, the source and the set in the body; a role, nulls and a name with odd characters.
     record_thought_mentions: { id: ID, source: "gmail", mentions: [{ name: "Ada & more?", type: "person", confidence: 0.9, role: "author" }, { name: "PostgreSQL", type: "tool", confidence: null, role: null }] },
     review_supersession_proposal: { id: ID, decision: "accept", direction: "older", note: "a note & more?", force: true },
+    review_settled_part: { id: ID, decision: "accept", was: "rejected", was_at: "2026-12-14T05:00:52.419Z", note: "a note & more?", force: true },
     retry_failed: { work_type: "extract:x@p1" },
     release_stale_leases: { work_type: "extract:x@p1", include_live: false },
     run_worker: { work_type: "extract:x@p1", dry_run: true, limit: 3 },

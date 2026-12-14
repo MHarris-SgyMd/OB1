@@ -2722,10 +2722,10 @@ export const ROLE_GRANTS = Object.freeze({
     // preflight's lineage census and its proposals row; and
     // thought_validity, which takes a part's lineage row by its part (154)
     // and marks a thought with its accepted parts through 164's read (165,
-    // PR 3c-3). The decision arrives with the
-    // ticket's later review surfaces, and 151 carries this grant to the roles
-    // that hold the proposals' (SELECT and UPDATE both) so those surfaces need
-    // no grant of their own. An accept reads both thoughts' texts, which is
+    // PR 3c-3). The decision is review_settled_part's (SMD-4446 PR 3b-2,
+    // through 167's function, which runs as the caller), and 151 carries this
+    // grant to the roles that hold the proposals' (SELECT and UPDATE both) so
+    // it needs no grant of its own. An accept reads both thoughts' texts, which is
     // the capture group's SELECT on `thoughts`: with this group alone a
     // reject is made and an accept refused there. Recording a part stays the
     // worker group's (INSERT, DELETE).

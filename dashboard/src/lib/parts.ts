@@ -82,9 +82,10 @@ export const PARTS_ARE = 'Each is a statement in one thought that the other thou
 /**
  * What the page says above its list: what a part is, who judged it, the order, and that the page decides nothing.
  * Review pass 3: the paragraph was typed in the markup, a reworded copy of the listing's sentence, and no suite read
- * it. Its last sentence turns false with the decision's controls (PR 3b), and test-parts-page.ts holds it by value.
+ * it. Its last sentence turns false with the decision's controls (PR 3d-2), and test-parts-page.ts holds it by value.
+ * Until SMD-4446 PR 3b-2 it said that nothing decides a part through a surface; the review_settled_part tool does now.
  */
-export const PARTS_INTRO = `${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them; nothing decides a part through a surface yet.`;
+export const PARTS_INTRO = `${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them and offers no decision; the review_settled_part tool decides one.`;
 /** Why an undecided part waits: the listing's WAITS line, which is this one clause since the listing's second review. */
 export const PART_WAITS = {
 	stale: 'a rebuild marked this part stale',
