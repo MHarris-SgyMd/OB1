@@ -8129,6 +8129,50 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     assert(!ownClosed.ok && ownClosed.refusal.code === "CLAIM_RELEASED" && ownClosed.refusal.ticketClosed === true,
       `claim_work with its token after board-sync's release reads the release by the lease's own ticket, an invisible mark in the caller's ignored (${JSON.stringify(!ownClosed.ok && ownClosed.refusal)})`);
   }
+  // SMD-5097: claim_work whose token proves the caller's own unreleased claim on exactly this work is a renewal, as 115
+  // counts it (db/test-schema.ts [103] holds 115's refusal of one whose claim lapsed under another's). Its WORK_CLAIMED
+  // is marked a renewal by the core, and said in renew_claim's words and value for the same claim and the same claim in
+  // the way. A token the store says is for other work, no token, a token no claim has, and a lease read that failed
+  // are told apart.
+  {
+    const { createCore } = await import("./core/index.ts");
+    const ID = "11111111-1111-4111-8111-111111111111";
+    // The caller's own lapsed claim on SMD-3379 PR 1b-2, and a whole-ticket claim made over it while it had lapsed.
+    const mine = claim({ expiresAt: "2026-10-30T13:00:00.000Z", state: "lapsed" });
+    const cover = (over: Record<string, unknown> = {}) => claim({ id: "22222222-2222-4222-8222-222222222222", piece: null, holder: "codex", label: "theirs", claimedAt: "2026-10-30T13:30:00.000Z", expiresAt: "2026-10-31T13:30:00.000Z", ...over });
+    const lapsedOwn = { id: ID, expiresAt: "2026-10-30T13:00:00.000Z", releasedAt: null, releasedBy: null, releaseReason: null, ownOnThisWork: true, byAgentId: false };
+    const writes: string[] = [];
+    const core = (lease: () => Promise<unknown>, coverer = cover()) => createCore({ env: () => ({}), door: "test", store: () => Promise.resolve({
+      claimLease: async () => lease(),
+      claimWork: async () => { writes.push("claim_work"); return { outcome: "refused", code: "WORK_CLAIMED", token: null, claim: null, heldBy: [coverer] }; },
+      renewClaim: async () => ({ outcome: "refused", code: "WORK_CLAIMED", token: null, claim: mine, heldBy: [coverer] }),
+      logActions: async () => {},
+    } as never) });
+    const principal = { name: "claude-code", scope: "write", keyHash: "x" } as never;
+    const ask = { ticket: "SMD-3379", piece: "PR 1b-2", token: TOKEN };
+    const renewing = await core(async () => lapsedOwn).claimWork(principal, ask as never);
+    const renewed = await core(async () => lapsedOwn).renewClaim(principal, { id: ID, token: TOKEN } as never);
+    // This session's own claim in the way: renew_claim's own-key words, which name the claim being renewed as spare.
+    const ownRenewing = await core(async () => lapsedOwn, cover({ holder: "claude-code" })).claimWork(principal, ask as never);
+    const ownRenewed = await core(async () => lapsedOwn, cover({ holder: "claude-code" })).renewClaim(principal, { id: ID, token: TOKEN } as never);
+    const otherWork = await core(async () => ({ ...lapsedOwn, ownOnThisWork: false })).claimWork(principal, { ...ask, piece: "PR 2" } as never);
+    const noToken = await core(async () => lapsedOwn).claimWork(principal, { ticket: "SMD-3379", piece: "PR 1b-2" } as never);
+    const noClaim = await core(async () => null).claimWork(principal, ask as never);
+    const unread = await core(async () => { throw new Error("connection reset"); }).claimWork(principal, ask as never);
+    const renewal = (o: typeof renewing) => (o.ok ? "claimed" : o.refusal.code === "WORK_CLAIMED" ? o.refusal.renewal ?? "none" : o.refusal.code);
+    const claimSaid = say.renderClaimWork(renewing as never), renewSaid = say.renderRenewClaim(renewed as never);
+    const ownClaimSaid = say.renderClaimWork(ownRenewing as never), ownRenewSaid = say.renderRenewClaim(ownRenewed as never);
+    const fresh = say.renderClaimWork(otherWork as never), unreadSaid = say.renderClaimWork(unread as never);
+    const marks = [renewing, ownRenewing, otherWork, noToken, noClaim, unread].map(renewal);
+    assert(JSON.stringify(marks) === JSON.stringify([true, true, "none", "none", "none", "unread"]) && writes.length === 6
+        && text(claimSaid) === text(renewSaid) && text(ownClaimSaid) === text(ownRenewSaid)
+        && unruled(text(claimSaid), "WORK_CLAIMED") === "Refused: SMD-3379 PR 1b-2 is covered by a live claim: SMD-3379 by codex since 2026-10-30T13:30:00.000Z, until 2026-10-31T13:30:00.000Z (claim 22222222-2222-4222-8222-222222222222). A whole ticket and any of its pieces are the same work. Leave it to its holder, or claim other work. Your claim lapsed before another covered its work."
+        && /\(its id is in your worktree's \.work-claims\/: work under it, and release the claim you were renewing and delete its token file\)/.test(text(ownClaimSaid))
+        && claimSaid.structuredContent?.renewal === true && JSON.stringify({ ...claimSaid.structuredContent, renewal: undefined }) === JSON.stringify(renewSaid.structuredContent)
+        && !/Your claim lapsed|could not be read/.test(text(fresh)) && /Leave it to its holder, or claim other work\.$/.test(unruled(text(fresh), "WORK_CLAIMED")) && !("renewal" in (fresh.structuredContent ?? {}))
+        && unreadSaid.structuredContent?.renewal === "unread" && /if it does, this call was a renewal, and your claim lapsed before another covered its work\.$/.test(unruled(text(unreadSaid), "WORK_CLAIMED")),
+      `claim_work whose token proves the caller's own unreleased claim on exactly this work, refused WORK_CLAIMED, is marked a renewal and said in renew_claim's words and value, its own-key words too; other work, no token and an unknown token keep a new claim's words; a failed lease read says the condition (${JSON.stringify(marks)} | ${text(claimSaid).slice(-140)})`);
+  }
   // A closed ticket (SMD-3600): a claim on one says board-sync will release it; a renewal of one board-sync released
   // says it is done if the holder's work merged, else to tell the user — not to ask about claiming again; a release after it says who ended it and why.
   {
@@ -8212,6 +8256,10 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     ["WORK_CLAIMED (renew)", say.renderRenewClaim({ ok: false, refusal: { code: "WORK_CLAIMED", retryable: false, ticket: "SMD-3379", piece: "PR 1b-2", heldBy: [held] } } as never), /Your claim lapsed before another covered its work\.$/],
     // On a renewal, this session's own claim in the way makes the lapsed one spare (review pass 1).
     ["WORK_CLAIMED (renew, own key)", say.renderRenewClaim({ ok: false, refusal: { code: "WORK_CLAIMED", retryable: false, ticket: "SMD-3379", piece: "PR 1b-2", heldBy: [{ ...held, holder: "claude-code", ownKey: true }] } } as never), /\.work-claims\/: work under it, and release the claim you were renewing and delete its token file\), another session of yours, .* Your claim lapsed before another covered its work\.$/],
+    // SMD-5097: claim_work whose token renewed the caller's own claim on this work says a renewal's words; where that
+    // could not be read, the condition.
+    ["WORK_CLAIMED (claim_work, renewing)", say.renderClaimWork({ ok: false, refusal: { code: "WORK_CLAIMED", retryable: false, ticket: "SMD-3379", piece: "PR 1b-2", heldBy: [held], renewal: true } } as never), /^Refused: SMD-3379 PR 1b-2 is covered by a live claim: .* Your claim lapsed before another covered its work\.$/],
+    ["WORK_CLAIMED (claim_work, renewal unread)", say.renderClaimWork({ ok: false, refusal: { code: "WORK_CLAIMED", retryable: false, ticket: "SMD-3379", piece: "PR 1b-2", heldBy: [held], renewal: "unread" } } as never), /Leave it to its holder, or claim other work\. Whether the token given names your own claim on exactly this work could not be read: if it does, this call was a renewal, and your claim lapsed before another covered its work\.$/],
     ["CLAIM_NOT_YOURS (forced)", say.renderReleaseClaim({ ok: false, refusal: { code: "CLAIM_NOT_YOURS", retryable: false, id: "33333333-3333-4333-8333-333333333333", holder: "codex", forced: true, ownKey: false, expiresAt: null } } as never), /^Refused: only an operator key, classified operator by its agent id, may release another holder's claim/],
     // A token passed where the id goes, or quoted by 115's words, is never echoed back.
     ["CLAIM_NOT_FOUND (a token for an id)", say.renderReleaseClaim({ ok: false, refusal: { code: "CLAIM_NOT_FOUND", retryable: false, id: TOKEN } } as never), /^Refused: no claim has that id — a claim id is a uuid, from claim_work's reply or list_claims\.$/],

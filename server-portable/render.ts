@@ -3360,6 +3360,17 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
+/** A renewal refused WORK_CLAIMED: renew_claim's, and claim_work's where its token names the caller's own claim on this work (SMD-5097). */
+const renewalInTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>) => `${inTheWay(r, OWN_KEY_RENEWING)} Your claim lapsed before another covered its work.`;
+/**
+ * claim_work's WORK_CLAIMED (SMD-5097): a renewal's words where its token proved the caller's own unreleased claim on
+ * exactly this work, a renewal to 115, so that the reference's "On a renewal" is read, not a new claim's bullets; the
+ * condition said where that could not be read; a new claim's words otherwise.
+ */
+const claimInTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>) =>
+  r.renewal === true ? renewalInTheWay(r)
+  : r.renewal === "unread" ? `${inTheWay(r)} Whether the token given names your own claim on exactly this work could not be read: if it does, this call was a renewal, and your claim lapsed before another covered its work.`
+  : inTheWay(r);
 /** The holder is at (or over) the operator's per-holder cap on live claims (SMD-3606): what holds, and the two ways out. */
 const capText = (r: Extract<Refusal, { code: "CLAIM_LIMIT" }>) =>
   `Refused: you hold ${r.held} live claim${r.held === 1 ? "" : "s"}, ${r.held > r.cap ? "over" : "at"} the cap of ${r.cap}, so ${workText(r.ticket, r.piece)} is not claimed. Release one you have finished (list_claims shows yours), or ask an operator to raise the cap with set_work_claim_cap.`;
@@ -3453,7 +3464,7 @@ export const renderClaimWork = (o: Outcome<ClaimWorkResult, ClaimWorkCode>): Rep
   v.outcome === "claimed"
     ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${placeText(v)}${closedText(v)}${okPointers(v)}`
     : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${placeText(v)}${closedText(v)}${okPointers(v)}`,
-claimRefusal((r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
+claimRefusal((r) => r.code === "WORK_CLAIMED" ? claimInTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
   // Its own ended claim's token, refused before 115 made a new claim of it (review pass 3), in renew_claim's words.
   : r.code === "CLAIM_RELEASED" ? endedText(r)
   : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
@@ -3465,7 +3476,7 @@ export const renderRenewClaim = (o: Outcome<RenewClaimResult, RenewClaimCode>): 
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)
     : r.code === "CLAIM_RELEASED" ? endedText(r)
-    : r.code === "WORK_CLAIMED" ? `${inTheWay(r, OWN_KEY_RENEWING)} Your claim lapsed before another covered its work.`
+    : r.code === "WORK_CLAIMED" ? renewalInTheWay(r)
     : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r) : unknownRefusal(r)), AS_JSON);
 
 /** Who ended a claim already ended, and why (review pass 1): taken over; released because its ticket closed — done if the work merged, else tell the user; or released, by whom and for what. */
