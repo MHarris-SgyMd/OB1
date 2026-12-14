@@ -699,7 +699,7 @@ function poolRules(sql: SQL, target: string, backfill: boolean) {
   /**
    * The bound an acceptance stands within: the thought `x` written no later than
    * the claim row's attempt read it. Named for a thought aliased x beside an
-   * unaliased claim row, which is how every reader here joins the two; config.mjs
+   * unaliased claim row, which is how every reader here joins the two; pass-keys.mjs
    * spells it once more for preflight and the corpus query, where the aliases
    * differ. See "Saying I know".
    */
@@ -1266,7 +1266,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
       out("  corpus:    the rows carry no model (migration 021 not applied)");
       return { unaccepted: 0, noneAt: false };
     }
-    // The queries and the arithmetic are config.mjs's, shared with preflight.
+    // The queries and the arithmetic are pass-keys.mjs's, shared with preflight.
     // Against the target the counts are judged against — the key's model where
     // it names one (--status for a foreign key), this shell's otherwise.
     const rows = (await sql.unsafe(CORPUS_BY_MODEL_SQL)) as { model: string | null; c: number }[];
@@ -1321,7 +1321,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
 
   /**
    * What preflight will say until the pass finishes — the same rule and the same
-   * phrase (config.mjs) for the claim counts, so an operator reading either sees
+   * phrase (pass-keys.mjs) for the claim counts, so an operator reading either sees
    * one account — and, since 021, what its `vector models` line will say about
    * the rows: vectors at another model are a warning there whether or not any
    * claim row remembers them — except those the operator accepted, which are

@@ -1,12 +1,17 @@
 /**
- * pass-keys.mjs — a pass's keys, and the SQL that reads its claim rows.
+ * pass-keys.mjs — the bulk passes' keys, and the SQL their readers share.
  *
- * A bulk pass pools thoughts in thought_work_claims under a key: re-embed's
- * `reembed:`, consolidation's `consolidate:`, re-tag's `retag:`, the subject
- * sweep's `subjects:`. Each key's grammar is spelled here once — built, read
- * back, and as the regular expression SQL reads it by — beside the re-tag
- * backlog, the corpus by model, the operator's accepted failures, the evidence
- * rows migration 030 reads, and the counts a pass reports.
+ * A bulk pass pools thoughts in thought_work_claims under a key. Four of the
+ * prefixes are constants here: re-embed's `reembed:`, consolidation's
+ * `consolidate:`, re-tag's `retag:` and the subject sweep's `subjects:`;
+ * extraction's `extract:` is server-portable/entities.ts's. Re-embed's and
+ * re-tag's keys are built and read back here too, with the regular expressions
+ * SQL reads re-embed's by; consolidation's and the subject pool's are built
+ * beside their passes, and only decide mode's ending is here as well. Beside
+ * them: the re-tag backlog, the corpus by model, the operator's accepted
+ * failures, the evidence rows migration 030 reads, the requeue's SET list, the
+ * subject sweep's hang mark, and the counts a pass reports. Which characters a
+ * door takes in a key is server-portable/pass-key.ts's rule.
  *
  * Moved out of config.mjs (SMD-4745), which imports four of these names back
  * for migrationValues and restartCommand. It imports nothing. Every image that

@@ -45,8 +45,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginForeignOwned, pluginIdents, pluginLoginUrl, SHARED_PLUGIN_LOGIN } from "../db/config.mjs";
 import { migrationSha } from "../db/version.mjs";
-import { MIGRATION_EXIT, ROLE_GRANTS, restartCommand, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves
-import { parseReembedKey, parseRetagKey, reembedKey, retagHoldWays, retagKey } from "../db/pass-keys.mjs"; // static: the re-embed keys are read by several rows
+import { MIGRATION_EXIT, ROLE_GRANTS, restartCommand, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import of config.mjs after it resolves
+import { parseReembedKey, parseRetagKey, reembedKey, retagHoldWays, retagKey } from "../db/pass-keys.mjs"; // static: the re-embed and re-tag keys are read by several rows
 import type { PassCounts } from "../db/pass-keys.mjs";
 import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
 import { sqlState } from "./sqlstate.ts";
