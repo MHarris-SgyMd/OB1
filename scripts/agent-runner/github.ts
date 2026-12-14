@@ -616,8 +616,8 @@ export const PR_COMMITS_LISTED = 250;
 
 /**
  * What a workflow's first go at a commit came to (SMD-4091): `cancelled` apart from `failed`, since a later push to a
- * PR cancels the runs on the commit before it, and so does a job at its time limit or a person. `rerun`: the run has
- * been re-run since (GitHub lists it at a later attempt).
+ * PR cancels the runs on the commit before it, and a job at its time limit or a person cancels a run too. `rerun`: the
+ * run has been re-run since (GitHub lists it at a later attempt).
  */
 export type FirstGo = { name: string; result: "passed" | "failed" | "cancelled" | "unfinished"; rerun: boolean };
 
@@ -637,8 +637,8 @@ export type PrReads = Omit<PublishedGitHub, "deleteBranch"> & {
 
 /**
  * The reads step 0's reconcile makes of a published run (cut 3b-3b, reconcile.ts `PublishedGitHub`): the run's PR, who
- * asked for changes on it, the App's PRs from its branch, the open PRs based on its branch, and CI's runs on a commit; and the
- * two a report of the run makes (`PrReads`). They read a public repository as the
+ * asked for changes on it, the App's PRs from its branch, the open PRs based on its branch, and CI's runs on a commit;
+ * and the two a report of the run makes (`PrReads`). They read a public repository as the
  * dry run does (facts.ts): with the runner's read token when it has one, which raises GitHub's rate limit, else
  * unauthenticated; never with the App's token, which holds no read of CI (decision 13). Nothing they return is the
  * agent's text: GitHub's words go through `said`, and a login only when it is shaped like one. None throws.
@@ -773,7 +773,7 @@ export function prReads(d: ReadDeps): PrReads {
         // An older first-attempt run that never ran or was cut off, with a newer run of its workflow after it on the
         // commit, was superseded (cancelled by the workflows' concurrency, left queued, awaiting an approval never
         // given, marked stale): the first go is the run after it. One still going is the first go, and hasn't
-        // finished (review pass 5). A run that was re-run is read by its first attempt, whatever it is listed as now.
+        // finished. A run that was re-run is read by its first attempt, whatever it is listed as now.
         const never = (x: CiRun): boolean => parked(x) || (x.attempt <= 1 && x.status === "completed" && ["cancelled", "action_required", "stale"].includes(x.conclusion as string));
         const w = inOrder.find((x, i) => i === inOrder.length - 1 || !never(x)) as CiRun;
         let at: { status: string; conclusion: string | null } = w;

@@ -6,9 +6,9 @@
  *   - the run records (record.ts), each whole;
  *   - what is left beside a record, by name alone: its work trees, and whether its claim's token file is still there
  *     (claims.ts `tokenState`, an lstat: no token is opened);
- *   - for a run that opened a PR, GitHub, as step 0 reads it (github.ts `prReads`: a public repository's reads, with the
- *     optional read token, never the App's): the PR's state, the commits made on it after the runner's own, and what
- *     CI's first go at the commit the runner pushed came to.
+ *   - for a run that opened a PR, GitHub, as step 0 reads it (github.ts `prReads`: a public repository's reads, with
+ *     the optional read token, never the App's): the PR's state, the commits made on it after the runner's own, and
+ *     what CI's first go at the commit the runner pushed came to.
  *
  * It writes nothing, takes no lock (a record is replaced whole, by rename), and reads no key but that read token. A
  * read of GitHub that fails leaves its fields `unread`, said under the summary; the record's own word stands in where
@@ -81,7 +81,8 @@ export type ReportGitHub = Pick<PrReads, "pr" | "commits" | "ciFirst">;
 /**
  * What GitHub said of a run's PR: the PR, its commits and CI's first go at the runner's commit (each null when not
  * asked: the PR itself unread, or for CI the record naming no commit). `unasked`: GitHub was asked nothing at all for
- * the run, its record's branch being none the runner makes; that is no read that failed.
+ * the run, its record's PR number being none GitHub gives or its branch none the runner makes; that is no read
+ * that failed.
  */
 export type GitHubFacts = {
   pr: Awaited<ReturnType<PrReads["pr"]>>;
@@ -116,7 +117,8 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
  * How a run fared, one of these for every run. The first five are a PR's (the ticket's "merged unchanged, merged
  * after changes, closed", one merged whose commits couldn't be read, and one still open); the rest opened none, or
  * none the record names. `publish unfinished`: at its publish with no PR recorded, in flight or owed to step 0.
- * `unsettled`: no outcome yet: at work, or stopped and not found yet (`why` says which, by how long ago it started).
+ * `unsettled`: no outcome yet: at work, or stopped and not found yet (`why` says which, by how long ago it started);
+ * or an outcome the runner writes only with a PR (`published`), in a record that names none.
  */
 export const FATES = [
   "merged unchanged",
@@ -140,8 +142,8 @@ export type Fate = (typeof FATES)[number];
  * which a branch kept up with main gathers and which count as no change); `some` too when the runner's commit is no
  * longer among the PR's (its history was rewritten). `letGo`: the runner gave the PR up while it was open, handed to a
  * person or its claim taken. `from`, here and in `CiReport`, is whose word it is, not when it was read: `github` is
- * what GitHub itself said of the PR, its commits or CI's first go; `record` is step 0's lesser word, which the summary
- * counts apart.
+ * what GitHub itself said of the PR, its commits or CI's first go; `record` is step 0's lesser word, which for CI the
+ * summary counts apart.
  */
 export type PrReport = ChangesAfter & {
   number: number;
@@ -149,6 +151,7 @@ export type PrReport = ChangesAfter & {
   letGo: "handed" | "taken" | null;
   from: "github" | "record";
 };
+
 /** What was made on a PR after the runner's own commit (`changesAfter`). */
 export type ChangesAfter = { changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null };
 
@@ -165,7 +168,8 @@ export type ChangesAfter = { changes: "none" | "some" | "unread"; commitsAfter: 
  *     has finished with the head unmoved. Measured on this repository's 5,970 runs (review pass 4): of 48 cancelled
  *     runs never re-run, 45 were superseded by a newer run; all 4 cancelled first attempts that were re-run had hit a
  *     job's time limit.
- *   - `unfinished`: no first go failed, and one is still going or queued. `none`: GitHub has no run on the commit.
+ *   - `unfinished`: no first go failed, and one is still going or queued, whatever was cancelled beside it. `none`:
+ *     GitHub has no run on the commit.
  * From the record (`from`), when GitHub isn't read: step 0's first finished read of CI on the commit, which is
  * `passed` or `failed` alone. It knows no re-run, counts a cancelled run as failed, and has no word at all once the
  * PR's head has moved before CI finished: such a PR reads `unread`.
@@ -212,8 +216,9 @@ const DETAIL_MAX = 300;
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, LIST_MAX).map((x) => shown(x, 120)) : []);
 /** One of a record's own words, shown the same way; `fallback` when it isn't a string. */
 const word = (v: unknown, fallback = ""): string => (typeof v === "string" ? shown(v, 120) : fallback);
-/** A time as the runner writes one (`toISOString`), in milliseconds; NaN for anything else. `Date.parse` alone reads "12" as a date. */
+/** A time as the runner writes one (`toISOString`): `Date.parse` alone reads "12" as a date. */
 const ISO_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/** Such a time in milliseconds; NaN for anything else. */
 const timeOf = (v: unknown): number => (typeof v === "string" && ISO_Z.test(v) ? Date.parse(v) : Number.NaN);
 
 /**
@@ -379,9 +384,9 @@ export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null, n
   // `startRecord`): null still, its work never ended by the run's own hand, and whoever settled it wrote `endedAt`.
   // A record from before has no such field, only `endedAt`, which is the end of the run's work only when the run
   // itself wrote it. A published run's is its PR's end, days on; one step 0 found dead has the time it was found; and
-  // an old record step 0 settled has the time of that tick, which may be weeks on (the first run on the real records
-  // read one as 36,654 minutes). So it is taken only for a run with no PR, not found dead, and within the longest a
-  // run's own work lasts.
+  // an old record step 0 settled has the time of that tick, which may be weeks on (the report, first made on the real
+  // records, read one as 36,654 minutes). So it is taken only for a run with no PR, not found dead, and within the
+  // longest a run's own work lasts.
   const old = r.workEndedAt === undefined && pr === null && r.died === undefined ? span(r.endedAt) : null;
   const minutes = typeof r.workEndedAt === "string" ? span(r.workEndedAt) : old !== null && old <= RUN_MAX_MIN ? old : null;
   let costUsd = 0;
@@ -445,7 +450,7 @@ export type Summary = {
    */
   prs: { opened: number; ended: number; open: number; mergedUnchanged: number; mergedChanged: number; mergedUnread: number; closed: number };
   /**
-   * CI's first go at the runner's own commit, over the PRs, as GitHub shows it: `judged` is the base of the
+   * CI's first go at the runner's own commit, over the PRs, as GitHub shows it. `judged` is the base of the
    * passed-first-time share: those that passed, passed only on a re-run, or failed. The rest say nothing of a first go
    * either way. `recordPassed` and `recordFailed` are the PRs whose CI is the record's word alone: in no count above,
    * since the record tells no re-run and counts a cancelled run as failed.
@@ -745,7 +750,8 @@ export async function main(io: Io): Promise<number> {
       }
       const facts = gh && stoppedAfter === null ? await githubFacts(gh, r) : null;
       // A GitHub that doesn't answer is asked no further: each read waits out its time limit (facts.ts TIME_LIMITS).
-      // A run GitHub wasn't asked about (no PR, or a branch that is none of the runner's) neither counts nor breaks the row.
+      // A run GitHub wasn't asked about (no PR, or a PR number that is none or a branch that is none of the runner's)
+      // neither counts nor breaks the row.
       if (facts && !facts.unasked) {
         const failed = !facts.pr.ok || facts.commits?.ok === false || facts.ci?.ok === false;
         failsInRow = failed ? failsInRow + 1 : 0;

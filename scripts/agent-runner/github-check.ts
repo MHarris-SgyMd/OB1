@@ -808,7 +808,8 @@ export async function selfCheck(): Promise<number> {
     await is("an older run still going is the first go, whatever a newer run of its workflow came to: unfinished, not the newer one's pass", "Brain Checks=unfinished|false|1", [wf("Brain Checks", null, 7, 41, { status: "in_progress" }), wf("Brain Checks", "success", 7, 42)]);
     await is("an older run GitHub marked stale is passed over, as one cancelled is", "Brain Checks=passed|true|1", [wf("Brain Checks", "stale", 7, 41), wf("Brain Checks", "success", 7, 42)]);
     await refused("a first attempt that gives the run's id as a string isn't it", "isn't it", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { id: "1041", status: "completed", conclusion: "failure", run_attempt: 1 } });
-    // What GitHub says is scrubbed of the read token before it is cut: a cut token no longer matches itself.
+    // What GitHub says is scrubbed of the read token before it is cut: a cut token no longer matches itself. A spent
+    // rate limit is said in the runner's own words: GitHub's name the address asked from.
     {
       const token = `ghp_${"A1b2C3d4E5".repeat(4).slice(0, 36)}`;
       const named = stubFetch(() => json({ total_count: 1, workflow_runs: [wf(`${"w".repeat(41)}${token}`, "failure", 7, 41)] }));
@@ -840,7 +841,7 @@ export async function selfCheck(): Promise<number> {
     await refused("a re-run listed with no id can't have its first attempt asked for", "with no id", [{ ...wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), id: undefined }]);
     const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ciFirst("main");
     ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
-    // Step 0's own read asks for no attempt, whatever the runs' attempts: a report's read is not its.
+    // Step 0's own read asks for no attempt, whatever the runs' attempts: only a report's read does.
     const stepZero = stubFetch((m, u) => (u.includes("/attempts/") ? json({ message: "x" }, 500) : json({ total_count: 1, workflow_runs: [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })] })));
     const standing = await prReads({ fetch: stepZero.fetch, app: APP, token: null }).ci(sha);
     ok(standing.ok && standing.finished && standing.failed.length === 0 && stepZero.sent.length === 1 && JSON.stringify(Object.keys(standing).sort()) === JSON.stringify(["failed", "finished", "ok", "runs"]), "step 0's read of CI is as it was: one request, the newest run of each workflow, and nothing of a first go in its answer");

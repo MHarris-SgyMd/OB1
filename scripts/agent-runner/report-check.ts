@@ -53,15 +53,22 @@ const rec = (more: Partial<RunRecord> = {}): RunRecord => ({
 });
 
 const NOTHING: Beside = { trees: [], token: "none" };
-/** When the fixtures' reports are made: days after their runs, so each run is long at rest. */
+/** When the fixtures' reports are made: days after their runs, so each run's rest (REST_MIN) is long over. */
 const LATER = new Date("2026-12-20T00:00:00.000Z");
 const reportAt = (r: RunRecord, beside: Beside, gh: GitHubFacts | null, now: Date = LATER): Report => reportOf(r, beside, gh, now);
 const commit = (sha: string, parents = 1): { sha: string; parents: number } => ({ sha, parents });
 
-/** CI's first go at a commit as github.ts `ciFirst` gives it: each workflow's result, whether CI passes there now (unless said: when every first go passed), and the workflows whose run has been re-run since. */
+/**
+ * CI's first go at a commit as github.ts `ciFirst` gives it: each workflow's result, whether CI passes there now
+ * (unless said: when every first go passed), and the workflows whose run has been re-run since.
+ */
 const ciFirst = (first: Record<string, "passed" | "failed" | "cancelled" | "unfinished">, passingNow = Object.values(first).every((r) => r === "passed"), rerun: string[] = []): GitHubFacts["ci"] => ({ ok: true, runs: Object.keys(first).length, first: Object.entries(first).map(([name, result]) => ({ name, result, rerun: rerun.includes(name) })), passingNow });
 
-/** What GitHub said of a PR: its state, its commits, and CI on the runner's commit, each as given or as a plain pass. */
+/**
+ * What GitHub said of a PR: its state and head, its commits, and CI's first go at the runner's commit; or `pr`, the
+ * read of the PR itself, as when it failed. Unless given: a merged PR whose head and only commit is the runner's,
+ * and whose CI passed first time. A null `commits` or `ci` stays null: not asked.
+ */
 const facts = (over: { state?: "open" | "merged" | "closed"; head?: string; commits?: GitHubFacts["commits"]; ci?: GitHubFacts["ci"]; pr?: GitHubFacts["pr"] } = {}): GitHubFacts => ({
   pr: over.pr ?? { ok: true, state: over.state ?? "merged", head: over.head ?? HEAD },
   commits: over.commits === undefined ? { ok: true, commits: [commit(HEAD)], more: false } : over.commits,
@@ -102,7 +109,10 @@ export async function selfCheck(): Promise<number> {
 
   const root = mkdtempSync(join(tmpdir(), "report-check-"));
   let n = 0;
-  /** A fresh state directory and runner directory (0700), the runner's with a config naming the App. */
+  /**
+   * A fresh state directory and runner directory (0700). The runner's has a config naming the App, with `config` laid
+   * over it; given null, it has no config file.
+   */
   const dirs = (config: Record<string, unknown> | null = {}): { state: string; runner: string } => {
     n++;
     const state = join(root, `state-${n}`);
@@ -193,8 +203,8 @@ export async function selfCheck(): Promise<number> {
       const oddText = render([odd, oddPr], summaryOf([odd, oddPr]));
       ok(!oddText.includes(ESC) && !JSON.stringify([odd.run, odd.ticket, odd.why, oddPr.ci?.failed]).includes("\\u001b") && odd.why === "the gate failed: commit<U+001B>[0m grammar" && oddPr.ci?.failed.join() === "Brain<U+001B>[0m Checks" && oddText.split("\n").filter((l) => l.includes("grammar")).length === 1, "an escape sequence or a line end in a record's words is shown, never printed: each row stays one line");
       for (const [what, r] of [["a bound", rec({ outcome: "work-failure", gate: null, bound: `files${ESC}` as RunRecord["bound"] })], ["the step a run died at", rec({ outcome: "work-failure", gate: null, died: { step: `work${ESC}` as RunRecord["step"], at: "x" } })], ["the step a publish stopped at", rec({ outcome: "handed-over", gate: null, stop: { step: `push${ESC}`, final: true, acted: false, pushed: false } })]] as const) ok(reportAt(r, NOTHING, null).why?.includes("<U+001B>") && !reportAt(r, NOTHING, null).why?.includes(ESC), `${what} is shown the same way`);
-      // A step is one of the runner's own: any other word in a record's step is not said at all, so none can write
-      // words of its own into a row or into the summary's count of where runs stopped.
+      // A step is one of the runner's own: any other word in a record's step is not said at all, so no record can
+      // write words of its own into a row or into the summary's count of where runs stopped.
       const forged = [`review${ESC}`, "work), 40 merged unchanged (0 at step x", 7, null].map((step) => reportAt(rec({ outcome: "work-failure", gate: null, step: step as RunRecord["step"] }), NOTHING, null));
       ok(forged.every((f) => f.why === "at no step the runner has" && f.stopped === "at no step the runner has") && !render(forged, summaryOf(forged)).includes("40 merged unchanged") && render(forged, summaryOf(forged)).includes("4 work failure (4 at no step the runner has)"), "a step that is none of the runner's (an escape sequence, words shaped like a summary line, a number, nothing) is said as no step the runner has");
     });
@@ -489,7 +499,7 @@ export async function selfCheck(): Promise<number> {
       ok(gh.sent.every((s) => s.auth === `Bearer ${READ_TOKEN}`) && !got.out.includes(READ_TOKEN) && !got.err.includes(READ_TOKEN), "the reads carry the read token, which is in no line printed, GitHub's own words quoting it included");
       ok(got.out.includes("PRs opened            3 (1 ended, 2 open)") && got.out.includes("merged unchanged      1 of 1 (100%) of the PRs that ended") && got.out.includes("CI passed first time  1 of 1 (100%)") && got.out.includes("(0 passed only on a re-run, 0 failed; in neither: 1 cut short, 0 unfinished, 0 with no run, 1 unread)"), "the summary over them");
 
-      // A GitHub that doesn't answer is asked no further, once GITHUB_FAILS PRs in a row went unread.
+      // A GitHub that doesn't answer is asked no further, once GITHUB_FAILS runs with a PR in a row had a read fail.
       const down = dirs();
       for (let i = 1; i <= 5; i++) addRun(down.state, `2026-12-14T1${i}-00-00-000Z`, (r) => { r.ticket = `SMD-${i}`; r.startedAt = `2026-12-14T1${i}:00:00.000Z`; r.pr = 20 + i; r.head = HEAD; });
       const dead = stubGitHub(() => json({ message: "Server Error" }, 502));
@@ -514,7 +524,8 @@ export async function selfCheck(): Promise<number> {
       });
       const third = await drive(down, [], { fetch: noCommits.fetch });
       ok(third.code === 0 && noCommits.sent.length === 9 && third.out.includes("GitHub was read no further once 3 runs with a PR") && /SMD-1\s+PR open\s+#21 \+\?\s+none/.test(third.out), "nor one whose commits alone don't answer: nine requests, and such a PR's cell says its commits couldn't be read (+?)");
-      // A run GitHub was never asked about is no failed read: three records whose branch is none of the runner's, then a healthy PR.
+      // A run GitHub was never asked about is no failed read: three records whose branch is none of the runner's, then
+      // a healthy PR.
       const unasked = dirs();
       for (let i = 1; i <= 3; i++) addRun(unasked.state, `2026-12-14T1${i}-00-00-000Z`, (r) => { r.ticket = `SMD-${i}`; r.pr = 20 + i; r.head = HEAD; r.branch = "michaelharris/not-the-runners"; });
       addRun(unasked.state, "2026-12-14T14-00-00-000Z", (r) => { r.ticket = "SMD-4"; r.pr = 24; r.head = HEAD; });
@@ -610,7 +621,8 @@ export async function selfCheck(): Promise<number> {
 
     await section("the summary's counts, each told from its neighbours", () => {
       const base = reportAt(rec(), NOTHING, null);
-      // Each fate a different number of times, a PR's fates with a PR: no two counts are equal, so none can stand in for another.
+      // Each fate a different number of times, a PR's fates with a PR: no two counts are equal, so none can stand in
+      // for another.
       const byFate = FATES.flatMap((fate, i) => Array.from({ length: i + 1 }, (_, k): Report => ({ ...base, why: null, stopped: null, run: `f${i}-${k}`, ticket: `SMD-${i}`, fate, pr: i < 5 ? { number: 100 + i * 10 + k, state: "open", changes: "unread", commitsAfter: null, mergedAfter: null, mergesAfter: null, letGo: null, from: "record" } as unknown as Report["pr"] : null })));
       const sf = summaryOf(byFate);
       ok(FATES.every((fate, i) => sf.fates[fate] === i + 1) && JSON.stringify(sf.prs) === JSON.stringify({ opened: 15, ended: 10, open: 5, mergedUnchanged: 1, mergedChanged: 2, mergedUnread: 3, closed: 4 }), `the PRs' counts over one, two, three, four and five of each fate: ended is merged and closed (${JSON.stringify(sf.prs)})`);
@@ -634,7 +646,8 @@ export async function selfCheck(): Promise<number> {
       const pct = (n: number, of: number): string => /merged unchanged\s+(.*) of the PRs/.exec(render([], summaryOf([...Array.from({ length: n }, (_, k): Report => ({ ...base, run: `a${k}`, fate: "merged unchanged", pr: { number: 1 } as unknown as Report["pr"] })), ...Array.from({ length: of - n }, (_, k): Report => ({ ...base, run: `b${k}`, fate: "closed unmerged", pr: { number: 1 } as unknown as Report["pr"] }))])))?.[1] ?? "";
       ok(pct(199, 200) === "199 of 200 (99%)" && pct(1, 200) === "1 of 200 (1%)" && pct(1, 201) === "1 of 201 (1%)" && pct(200, 200) === "200 of 200 (100%)" && pct(0, 3) === "0 of 3 (0%)" && pct(2, 3) === "2 of 3 (67%)", "a percent is never 100 short of all, nor 0 above none");
       ok(summaryOf([{ ...base, run: "x", pr: null, ci: { result: "passed", failed: [], from: "github" } }]).ci.passed === 0, "a run with no PR is in no count of CI's");
-      // The cost over each merged PR is every run's, the runs with no PR among them, over every merged PR, one whose changes are unread among them.
+      // The cost for each merged PR is every run's cost, the runs with no PR among them, over every merged PR, one
+      // whose changes are unread among them.
       const day = (d: number): string => `2026-12-${d}T15:00:00.000Z`;
       const mk = (i: number, more: Partial<RunRecord>, gh: GitHubFacts | null): Report => reportAt(rec({ run: `p${String(i).padStart(2, "0")}`, ticket: `SMD-${100 + i}`, startedAt: day(10 + i), ...more }), NOTHING, gh);
       const many = [mk(0, { pr: 30 }, facts()), mk(1, { pr: 31 }, facts({ commits: { ok: false, detail: "no commits" } })), mk(2, { outcome: "work-failure" }, null), mk(3, { outcome: "env-failure" }, null), mk(4, { pr: 34 }, facts({ state: "closed" }))];

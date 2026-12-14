@@ -220,8 +220,8 @@ export type RunRecord = {
    * When the run's own work was over (SMD-4091, run.ts `finish`): its sessions, its gate and its container suites done,
    * however it ended. `endedAt` is when the record got its outcome, which for a published run is when its PR ended,
    * days on, and for a run step 0 settled is that tick's time; a report reads a run's time from this. Null from the
-   * record's start until then, so a record still null is at work or stopped before its work was over; a record without the field
-   * was made before it was kept.
+   * record's start until then, so a record still null is at work or stopped before its work was over; a record without
+   * the field was made before it was kept.
    */
   workEndedAt?: string | null;
   /**

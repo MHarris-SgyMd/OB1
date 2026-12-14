@@ -368,14 +368,14 @@ Five to ten tickets the maintainer labels by hand, one run at a time, every PR a
 
 SMD-2682 step 4 widens acting further only with step 3's numbers in hand; this report is the first of them.
 
-`scripts/agent-runner/report.ts` reads them (SMD-4091 PR 1; the runner's README, "The report of the runs"): a read-only command over the run records and, for a run that opened a PR, GitHub.
+`scripts/agent-runner/report.ts` reads these measures (SMD-4091 PR 1; the runner's README, "The report of the runs"): a read-only command over the run records and, for a run that opened a PR, GitHub.
 
-* **Merged unchanged** is a merged PR with no commit made on it after the commit the runner pushed, merges aside. The share is over the PRs that ended; a merged PR whose commits couldn't be read may be either, so the share is then a range.
-* **CI first time** is what each workflow's first go at that commit came to: its first run there, at its first attempt, an older run that never ran or was cut off for a newer one passed over. A first go that failed and was re-run to a pass is counted apart, and is no first-time pass. GitHub doesn't say who cancelled a run: a cancelled first go is taken as cut short by a later push, neither a pass nor a failure, unless the PR's head hasn't moved, the run was re-run, or step 0 had recorded CI on the commit; then it failed.
-* **Time** is from a run's start to the end of its own work, and **cost** is what its sessions reported. The summary gives the cost of every run over each PR merged so far, decision 4's measure.
+* **Merged unchanged** is a merged PR with no commit made on it after the commit the runner pushed, merges aside. The share is over the PRs that ended; a merged PR whose commits couldn't be read may be unchanged or changed, so the share is then a range.
+* **CI first time** is what each workflow's first go at the commit the runner pushed came to: its first run there, at its first attempt. An older run cancelled, left queued, never approved or marked stale is passed over for a newer one. A first go that failed, with CI passing there now, is counted apart, and is no first-time pass. GitHub doesn't say who cancelled a run: a cancelled first go is taken as cut short by a later push, neither a pass nor a failure, unless the PR's head hasn't moved, the run was re-run, or step 0 had recorded CI on the commit; then it counts as failed.
+* **Time** is from a run's start to the end of its own work, and **cost** is what its sessions reported. The summary gives every run's cost over the PRs merged so far, decision 4's measure.
 * **Left behind** is read as far as a record shows: a work tree still there 30 minutes after a run's work ended, a claim's token still kept then by a settled run that owes no release, and a claim that couldn't be released because its token was lost. A touch of stable or the canary is not read: the sessions have no network, and no record could show one. Nor is a push of anything but an `agent/` branch: the runner refuses one before it pushes, and a record names only the branch it made.
 
-For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. Tokens are not kept: a record has each session's cost.
+For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. The tokens a session used are not kept: a record has each session's cost.
 
 ## Cuts
 
