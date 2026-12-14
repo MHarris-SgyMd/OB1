@@ -30,7 +30,9 @@
 
 import { brainReady, claimsDir, claimWork, deleteToken, releaseClaim, releaseOf, writeToken, type ClaimReply, type HeldBy } from "./claims.ts";
 import { comment, handBack, IN_PROGRESS, moveToInProgress } from "./board.ts";
-import type { Config, Fetch } from "./facts.ts";
+import { readNeighbours, type Config, type Fetch } from "./facts.ts";
+import { neighbourVerdict } from "./select.ts";
+import { briefNeighbours } from "./brief.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { Gql } from "../../db/linear-api.ts";
 import { existsSync } from "node:fs";
@@ -100,8 +102,8 @@ export type LiveInput = {
 
 /** How far the live run got, and what it left owed for step 0 to retry (docs, "A step that can't be done now"). */
 export type LiveResult = {
-  /** `brain`: stable wasn't ready, no claim made. `claim`: not claimed (held or refused), nothing moved. `closed`: the ticket was closed, claimed then released without running. `ran`: run() ran and the ticket was handed back (or, closed before its publish or handed over at it, left as it is). `published`: the run's draft PR is open and its claim held. `owed`: its publish stopped in a way a retry may mend, left owed for step 0 with its claim held (cut 3b-3c). */
-  stage: "brain" | "claim" | "closed" | "ran" | "published" | "owed";
+  /** `brain`: stable wasn't ready, no claim made. `claim`: not claimed (held or refused), nothing moved. `closed`: the ticket was closed, claimed then released without running. `neighbour`: the read after the claim found a live claim next door (SMD-5137 PR 3b), claimed then released without running, nothing moved. `ran`: run() ran and the ticket was handed back (or, closed before its publish or handed over at it, left as it is). `published`: the run's draft PR is open and its claim held. `owed`: its publish stopped in a way a retry may mend, left owed for step 0 with its claim held (cut 3b-3c). */
+  stage: "brain" | "claim" | "closed" | "neighbour" | "ran" | "published" | "owed";
   claimId: string | null;
   outcome: Outcome | null;
   ran: boolean;
@@ -298,6 +300,19 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     return { stage: "closed", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `ticket closed (${claim.ticketClosed.statusType})` };
   }
 
+  // SMD-5137 PR 3b: the neighbours read again, now the claim holds the ticket. The selection read them before, and a
+  // claim next door may have landed since: another session's, or another key's on the candidate the tick tried first.
+  // One holding the ticket (a live claim next door, or the ticket no longer known) releases the claim before anything
+  // moves, and the tick goes on to its next candidate; the rest go into the worker's brief. A check that can't run holds
+  // nothing, as at the selection, and the brief says so.
+  const nearRead = (await readNeighbours(d.fetch, input.cfg, d.brainKey, [ident])).get(ident) ?? { notRun: "the neighbours were not read" };
+  const near = neighbourVerdict(nearRead);
+  if (near.reasons.length > 0) {
+    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: `${ident} has a claimed neighbour since the selection; claimed and released without running` });
+    const released = settleRelease(rel, d.runnerDir, claimId, owed);
+    return { stage: "neighbour", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `the read after the claim: ${near.reasons.join("; ")}` };
+  }
+
   // Step 4 — move to In Progress. Best-effort and people-facing: the claim, not the state, holds the work. A failure
   // here is noted, never owed: a hand-back moves the ticket to Backlog anyway, a closed or handed-over run leaves it to
   // the person (step 0 must not re-move such a ticket to In Progress), and a published run tries the move again then.
@@ -309,7 +324,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // Verify): hand back as a work failure and release.
   let result: RunResult;
   try {
-    result = await d.run({ ...input.runInput, claimId });
+    result = await d.run({ ...input.runInput, claimId, neighbours: briefNeighbours(nearRead) });
   } catch (e) {
     const why = maskTokens(String((e as Error)?.message ?? e)).slice(0, 200);
     const reason = `agent-runner errored before finishing: ${why}`;

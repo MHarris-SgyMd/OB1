@@ -258,6 +258,8 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     }
     // Claimed and released at once because the brain records the ticket closed: back to the selection's next (docs, step 3).
     if (result.stage === "closed") { say(`${id}: closed on the brain (${mask(result.detail)}): on to the next candidate`); continue; }
+    // A claim next door since the selection (SMD-5137 PR 3b): claimed and released without running, nothing moved.
+    if (result.stage === "neighbour") { say(`${id}: ${mask(result.detail)}: released, on to the next candidate`); continue; }
     // The brain went down between step 0 and the claim: as a brain not ready at step 0, the tick ends quietly.
     if (result.stage === "brain") { say(`${id}: ${mask(result.detail)}: this tick ends`); return 0; }
     say(`${id}: ${result.stage}`);

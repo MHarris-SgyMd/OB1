@@ -55,9 +55,9 @@ const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("n
  * What a stub `runTaken` answers for a ticket: the stage a run reached (with the claim in its way, if any), a refusal
  * (about the ticket or the run; Linear's rate limit, or its answer, said apart), or a throw.
  */
-type Answer = { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string } | { refused: 1 | 2; scope?: "ticket" | "run"; limited?: boolean; answered?: boolean } | { throws: string };
-const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string }): LiveResult => ({
-  stage: a.stage, claimId: null, outcome: null, ran: a.stage === "ran", handedBack: false, commented: false, released: "n/a", owed: [], notes: [], prUrl: null, detail: a.block || a.stage === "closed" || a.stage === "brain" ? `not claimed: held, the key lin_api_${"k".repeat(40)} in its words` : "done", ...(a.block ? { claimBlock: a.block } : {}), ...(a.installFailed ? { installFailed: a.installFailed, outcome: "env-failure" as const } : {}),
+type Answer = { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string; detail?: string } | { refused: 1 | 2; scope?: "ticket" | "run"; limited?: boolean; answered?: boolean } | { throws: string };
+const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"]; installFailed?: string; detail?: string }): LiveResult => ({
+  stage: a.stage, claimId: null, outcome: null, ran: a.stage === "ran", handedBack: false, commented: false, released: "n/a", owed: [], notes: [], prUrl: null, detail: a.detail !== undefined ? a.detail : a.block || a.stage === "closed" || a.stage === "brain" ? `not claimed: held, the key lin_api_${"k".repeat(40)} in its words` : "done", ...(a.block ? { claimBlock: a.block } : {}), ...(a.installFailed ? { installFailed: a.installFailed, outcome: "env-failure" as const } : {}),
 });
 /** The tickets that reached `runTaken`, in order. */
 const ranIds = (d: { ran: { id: string }[] }): string => d.ran.map((r) => r.id).join(", ");
@@ -498,6 +498,8 @@ export async function selfCheck(): Promise<number> {
       ok(unreadLimited.code === 1 && !existsSync(join(sq, OUTAGES_FILE)), "a ticket Linear's rate limit keeps from being read again: exit 1, never an outage (review pass 3)");
       const closed = await drive({ answers: { "SMD-9": { stage: "closed" } } });
       ok(closed.code === 0 && ranIds(closed) === "SMD-9, SMD-10" && closed.out.includes("closed on the brain"), "a claim released at once because the brain records the ticket closed: back to the next candidate (docs, step 3)");
+      const nextDoor = await drive({ answers: { "SMD-9": { stage: "neighbour", detail: "the read after the claim: a live claim on its neighbour SMD-11 (related to it) by codex, until t" } } });
+      ok(nextDoor.code === 0 && ranIds(nextDoor) === "SMD-9, SMD-10" && nextDoor.out.includes("SMD-9: the read after the claim: a live claim on its neighbour SMD-11") && nextDoor.out.includes("released, on to the next candidate"), "a claim released because the read after it found a live claim next door: back to the next candidate, as for a closed ticket (SMD-5137 PR 3b)");
       ok(!closed.out.includes("lin_api_"), "its words with a key masked");
       const brainDown = await drive({ answers: { "SMD-9": { stage: "brain" } } });
       ok(brainDown.code === 0 && brainDown.ran.length === 1 && brainDown.out.includes("this tick ends") && !brainDown.out.includes("lin_api_"), "the brain down at the claim: the tick ends quietly, as at step 0, its words masked");

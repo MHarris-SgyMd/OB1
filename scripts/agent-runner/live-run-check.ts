@@ -90,7 +90,7 @@ export async function selfCheck(): Promise<number> {
   await ok(() => parseVerify("## Verify\n\n## Next").length === 0, "an empty Verify section → no items");
 
   console.log("--execute's exit code");
-  await ok(() => exitOf("ran") === 0 && exitOf("closed") === 0 && exitOf("published") === 0 && exitOf("owed") === 0 && exitOf("brain") === 1 && exitOf("claim") === 1, "--execute exits 0 once the run ran (an owed publish included, cut 3b-3c), 1 at the brain or the claim");
+  await ok(() => exitOf("ran") === 0 && exitOf("closed") === 0 && exitOf("neighbour") === 0 && exitOf("published") === 0 && exitOf("owed") === 0 && exitOf("brain") === 1 && exitOf("claim") === 1, "--execute exits 0 once the run ran (an owed publish included, cut 3b-3c), 1 at the brain or the claim");
 
   console.log("the named-id parser");
   await ok(() => JSON.stringify(parseNamed("relates to SMD-100 and SMD-200, and SMD-100 again", "SMD-9")) === JSON.stringify(["SMD-100", "SMD-200"]), "same-team ids are deduped and kept in order");

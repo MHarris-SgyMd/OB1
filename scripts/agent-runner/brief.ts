@@ -20,10 +20,54 @@
  */
 
 import { codePointName } from "./guard.ts";
-import { HIDDEN_TEXT, TICKET_ID } from "./select.ts";
+import { HIDDEN_TEXT, TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
 
 /** The ticket the brief is for: its id, its title, description and Verify items, and the ids it names (parsed by the runner). */
 export type BriefTicket = { identifier: string; title: string; description: string; verify: string[]; named: string[] };
+
+/**
+ * The work next door, as the run's read after its claim found it (SMD-5137 PR 3b): each lapsed claim never released on
+ * a neighbour, in words the runner built from checked fields alone (the neighbour's key, how it stands, the holder's key
+ * name, the lease's end), never a claim's piece or label, which are another session's words; or why the check couldn't
+ * run. A live claim next door never reaches a brief: the run hands such a ticket back first.
+ */
+export type BriefNeighbours = { lapsed: string[]; notRun: string | null };
+
+/** A key's name as the brief shows it: letters, digits, `.`, `_`, `@` and `-`, as key names are; else it isn't shown. */
+const HOLDER = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
+
+/** The neighbours' read as the brief says it (BriefNeighbours): lapsed claims, or the reason the check didn't run. */
+export function briefNeighbours(read: NeighboursRead): BriefNeighbours {
+  if ("notRun" in read) return { lapsed: [], notRun: read.notRun };
+  const lapsed: string[] = [];
+  for (const n of read.neighbours) {
+    for (const c of n.claims) {
+      if (c.state !== "lapsed") continue;
+      const holder = HOLDER.test(c.holder) ? c.holder : "a key whose name isn't shown";
+      const ended = HIDDEN_TEXT.test(c.expiresAt) || !Number.isFinite(Date.parse(c.expiresAt)) ? "" : `, its lease ended ${new Date(Date.parse(c.expiresAt)).toISOString()}`;
+      lapsed.push(`${neighbourWords(n)}: a lapsed claim by ${holder}${c.piece ? " on one of its pieces" : ""}, never released${ended}`);
+    }
+  }
+  return { lapsed, notRun: null };
+}
+
+/** The brief's section on the work next door, or nothing when there is none to say. */
+function neighboursSection(n: BriefNeighbours | undefined): string[] {
+  if (!n || (n.lapsed.length === 0 && n.notRun === null)) return [];
+  if (n.notRun !== null) {
+    return [
+      "# Work next door",
+      `- The runner couldn't check this ticket's neighbours for claims (${n.notRun}). Another session may hold a ticket linked to this one, and you can't check either. If this ticket's change reaches into work another ticket names, stop and say so (the way out) rather than change it.`,
+      "",
+    ];
+  }
+  return [
+    "# Work next door",
+    "- These tickets linked to this one hold a lapsed claim, never released: work that may be paused on another machine, not abandoned. Keep clear of the code each is about, and if this ticket can't be done without changing it, stop and say why (the way out).",
+    ...n.lapsed.map((l) => `  - ${l}`),
+    "",
+  ];
+}
 
 /** What the brief needs besides the ticket: where the session works, the claim it works under, and where its bundle goes. */
 export type BriefInput = {
@@ -40,6 +84,8 @@ export type BriefInput = {
   bundlePath: string;
   /** The directories whose base packages the runner installed in the clone before the session (packages.ts), in order; empty when it installed none. */
   installed: string[];
+  /** The work next door, from the run's read after its claim (SMD-5137 PR 3b); absent, the brief says nothing of it. */
+  neighbours?: BriefNeighbours;
 };
 
 /**
@@ -102,7 +148,7 @@ export function fence(text: string): string {
  * instruction. Call `ticketProblem` first: this assumes the ticket is clean.
  */
 export function buildBrief(input: BriefInput): string {
-  const { ticket, clonePath, branch, base, claimId, bundlePath, installed } = input;
+  const { ticket, clonePath, branch, base, claimId, bundlePath, installed, neighbours } = input;
   return [
     "You are an autonomous worker session. Do the one ticket below on the branch you are given, then stop. No one will reply to you while you run.",
     "",
@@ -120,6 +166,7 @@ export function buildBrief(input: BriefInput): string {
     '- It stands in for "the user". Wherever CLAUDE.md or a house rule says to ask the user, ask by stopping with your question (the way out). You will get no answer mid-run.',
     "- It, not you, pushes commits and writes any comment. You only commit on your branch and write the bundle named below.",
     "",
+    ...neighboursSection(neighbours),
     "# What you may and may not do",
     "- A sandbox and a pre-tool guard confine you to the clone and a short temp directory, a fixed set of tools, and plain shell commands. A blocked action is a boundary, not a puzzle to route around.",
     "- Your tools are Read, Edit, Write and Bash. Search the clone with `git grep` and list its files with `git ls-files`, through Bash: the Grep and Glob tools aren't yours.",
