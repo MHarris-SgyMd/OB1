@@ -34,7 +34,7 @@ import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN } from "./one-line.ts";
-import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/config.mjs";
+import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/pass-keys.mjs";
 
 /**
  * Bumped when the prompt or the parsing rules change what gets recorded. Part
@@ -767,7 +767,7 @@ export function passSettledNote(why: string, key: string): string {
 export type StaleStanding = "vector" | "decide" | "decideFailed" | "failed" | "pooled" | "waiting";
 export type StaleStandingRow = { id: string; vectorless: boolean; failed_keys: string[]; live_keys: string[]; left?: string[] };
 
-// A decide-mode key's ending as SQL's regular expression reads it (db/config.mjs's DECIDE_KEY_TAIL_SQL, beside the
+// A decide-mode key's ending as SQL's regular expression reads it (db/pass-keys.mjs's DECIDE_KEY_TAIL_SQL, beside the
 // prefix): isDecideKey's own, for a read that knows no key. Given on from here to the readers of a decide key.
 export { DECIDE_KEY_TAIL_SQL };
 /** DECIDE_KEY_TAIL_SQL as this file's own test: one spelling of the tail for the SQL and for isDecideKey. */
