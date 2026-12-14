@@ -188,8 +188,8 @@ jobs:
       # The scripts are type-checked where they run (SMD-1870): scripts/tsconfig.json
       # mirrors server-portable's and scripts/package.json pins the types at the
       # server's versions (check 18 holds the type-checked directories in step).
-      # They import ../db/config.mjs, ../db/sql-rules.mjs and ../db/version.mjs
-      # through their .d.mts files and ../server-portable/tools.ts; none of that
+      # They import ../db/config.mjs, ../db/plan-config.mjs, ../db/sql-rules.mjs
+      # and ../db/version.mjs through their .d.mts files and ../server-portable/tools.ts; none of that
       # needs a package installed, so this job installs only the types.
       - name: Install the scripts' pinned packages
         working-directory: scripts
@@ -2222,8 +2222,8 @@ jobs:
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
           # of the federated project's, self-contained, and with db/test-support.ts,
           # whose createAssert it counts by (SMD-4719); the files that one
-          # imports, config.mjs (with pass-keys.mjs, which it imports), version.mjs
-          # and connect.ts, the image has.
+          # imports, config.mjs (with pass-keys.mjs, which it imports),
+          # plan-config.mjs, version.mjs and connect.ts, the image has.
           docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,

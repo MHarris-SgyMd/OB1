@@ -13523,10 +13523,10 @@ console.log("\n[39] The validity read's partly settled mark in the value and the
   // for it by its name, so a later carrier with another count left the row passing. And a file that cannot be read
   // is the row's failure: read here bare, it ended the suite before this section's first row.
   const migrationText = (f: string): string => { try { return readFileSync(new URL(`../db/migrations/${f}`, import.meta.url), "utf8"); } catch { return ""; } };
-  // Review pass 4: by db/config.mjs's ownedFunctionsIn, the one reader of what the migrations define, and the count
+  // Review pass 4: by db/plan-config.mjs's ownedFunctionsIn, the one reader of what the migrations define, and the count
   // by its words and not its spacing. A pattern typed here read one spelling: a later carrier written as a DROP and
   // a CREATE, qualified, indented or in lower case left the row on this file's count.
-  const { ownedFunctionsIn } = await import("../db/config.mjs");
+  const { ownedFunctionsIn } = await import("../db/plan-config.mjs");
   const VALIDITY_DEFINER = String((ownedFunctionsIn(readdirSync(new URL("../db/migrations/", import.meta.url)).filter((f) => f.endsWith(".sql")).sort().map((f) => [f, migrationText(f)])) as Map<string, string>).get("thought_validity") ?? "no definer of thought_validity");
   const C_PARTS = Number((/\bc_parts\s+constant\s+int\s*:=\s*(\d+)\s*;/i.exec(migrationText(VALIDITY_DEFINER)) ?? [])[1]);
   // Review pass 7: the same for the 200 ms the read of the parts gives a lock, which the lock's note and the tool's

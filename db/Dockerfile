@@ -11,7 +11,9 @@
 #
 # No `bun install`: migrate.ts imports only Bun built-ins, node: modules,
 # db/config.mjs + db/version.mjs, db/pass-keys.mjs (a pass's keys, which
-# config.mjs imports too, SMD-4745), db/sql-rules.mjs (the reader of what
+# config.mjs imports too, SMD-4745), db/plan-config.mjs (the planner settings,
+# the search path and the core functions' signatures, which config.mjs and
+# login-role.ts import too, SMD-4745), db/sql-rules.mjs (the reader of what
 # `--reapply` leaves to a later migration, SMD-4745), db/cli.ts (the flag
 # scanner every db/ script shares, SMD-2134) and db/connect.ts (how each
 # reaches its database, SMD-2302); db/package.json's one dependency, PGlite,
@@ -23,14 +25,14 @@ FROM oven/bun:1.4.3-alpine
 # one of them came to import.
 ENV BUN_OPTIONS=--no-install
 WORKDIR /app
-# The runner, the two contracts it shares with the server and the pass keys
-# the first imports, the reader of what `--reapply` leaves to a later
-# migration, its flag scanner, its connection module and the migrations — at
-# the paths migrate.ts and config.mjs read them (./config.mjs, ./pass-keys.mjs,
-# ./version.mjs, ./sql-rules.mjs, ./cli.ts, ./connect.ts, ./migrations) — and
-# login-role.ts, which the orchestration profile's role step runs beside
-# `migrate.ts --grant` (SMD-2289).
-COPY db/migrate.ts db/login-role.ts db/config.mjs db/pass-keys.mjs db/version.mjs db/sql-rules.mjs db/cli.ts db/connect.ts ./
+# The runner, the two contracts it shares with the server, the pass keys and the
+# planner settings the first imports, the reader of what `--reapply` leaves to a
+# later migration, its flag scanner, its connection module and the migrations —
+# at the paths migrate.ts and config.mjs read them (./config.mjs,
+# ./pass-keys.mjs, ./plan-config.mjs, ./version.mjs, ./sql-rules.mjs, ./cli.ts,
+# ./connect.ts, ./migrations) — and login-role.ts, which the orchestration
+# profile's role step runs beside `migrate.ts --grant` (SMD-2289).
+COPY db/migrate.ts db/login-role.ts db/config.mjs db/pass-keys.mjs db/plan-config.mjs db/version.mjs db/sql-rules.mjs db/cli.ts db/connect.ts ./
 COPY db/migrations ./migrations
 # version.mjs resolves releases.json at its parent's parent — / here — so
 # `bun migrate.ts --dry-run` names the release each pending migration belongs

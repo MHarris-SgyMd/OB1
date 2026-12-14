@@ -80,27 +80,21 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LOCK_TIMEOUT_S,
-  REAPPLY_COMMAND,
   PUBLIC_THOUGHTS_EXISTS,
   PLUGIN_NAME_RE,
   SHARED_PLUGIN_LOGIN,
-  alignVectorSearchPath,
-  pinPublicFirst,
   pluginForeignOwned,
   pluginIdents,
   pluginLoginPassword,
   pluginLoginUrl,
   migrationNameProblem,
-  DB_LEVEL_SETTINGS_SQL,
   EMBEDDING_DIM,
   EMBEDDING_MODEL,
-  HNSW_SEEDS,
   ROLE_GRANT_GROUPS,
   RETIRED_GRANT_GROUPS,
   GRANT_LOCK,
   MIGRATE_LOCK,
   MIGRATE_LOCK_HOLDER_SQL,
-  SHARED_SETTING_SOURCES,
   TRGM_INDEX,
   grantPresenceSql,
   grantStatements,
@@ -108,13 +102,21 @@ import {
   grantedObjects,
   mergedGrants,
   migrationValues,
-  parseSetConfig,
-  quoteIdent,
-  setPathWithoutTemp,
   substituteMigration,
   validateEmbeddingConfig,
   versionAtLeast,
 } from "./config.mjs";
+import {
+  REAPPLY_COMMAND,
+  alignVectorSearchPath,
+  pinPublicFirst,
+  DB_LEVEL_SETTINGS_SQL,
+  HNSW_SEEDS,
+  SHARED_SETTING_SOURCES,
+  parseSetConfig,
+  quoteIdent,
+  setPathWithoutTemp,
+} from "./plan-config.mjs";
 import { ACCEPTED_CLAIM_SQL } from "./pass-keys.mjs";
 import { supersededStatements, type SupersededStatement } from "./sql-rules.mjs";
 import { migrationSha, versionForMigration, readReleases } from "./version.mjs";
@@ -230,7 +232,7 @@ export async function run(opts: MigrateOptions): Promise<number> {
 }
 
 /**
- * Put public first on `conn`'s path for this run (pinPublicFirst, config.mjs),
+ * Put public first on `conn`'s path for this run (pinPublicFirst, plan-config.mjs),
  * or write the refusal and return false — the caller returns 2, and the
  * connection is closed by whoever opened it. --grant's statements are
  * unqualified too, so it runs this before them, as the run does before its
@@ -762,7 +764,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // the session's search_path puts first (SMD-2247): every migration and the
   // ledger below are unqualified, and land in the path's first schema. Before
   // the ledger, so its CREATE neither fails with 3F000 on a path that names no
-  // schema nor lands in another. See pinPublicFirst (config.mjs).
+  // schema nor lands in another. See pinPublicFirst (plan-config.mjs).
   if (!(await publicFirst(sql, out, err))) return 2;
 
   // A schema applied without the migrator — public.thoughts there, and a ledger

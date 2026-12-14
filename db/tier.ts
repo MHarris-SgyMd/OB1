@@ -92,7 +92,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { alignVectorSearchPath, DB_LEVEL_SETTINGS_SQL, parseSetConfig, quoteIdent, searchPathSchemas } from "./config.mjs";
+import { alignVectorSearchPath, DB_LEVEL_SETTINGS_SQL, parseSetConfig, quoteIdent, searchPathSchemas } from "./plan-config.mjs";
 import { stampTier, TIERS, type Tier } from "./ingest-records.ts";
 import { runCompare, runTierReplay, type CompareArgs } from "./brain-compare.ts";
 import { commandLine, scriptArgv } from "./cli.ts";
@@ -210,7 +210,7 @@ const isIdentity = (v: unknown): v is DatabaseIdentity => {
  * restore copies from the SOURCE (stable's `stable`) before the final stamp,
  * so a refresh that failed after its restore would otherwise read as stable.
  * Read from the database's own row in pg_db_role_setting (setrole 0), through
- * config.mjs's DB_LEVEL_SETTINGS_SQL — not current_setting, since a session's
+ * plan-config.mjs's DB_LEVEL_SETTINGS_SQL — not current_setting, since a session's
  * value also comes from ALTER ROLE, ALTER SYSTEM or a connection option, any of
  * which would make every database it reaches read as marked, a stable brain
  * included. Only a value a refresh writes (canary, working) is a mark: an
