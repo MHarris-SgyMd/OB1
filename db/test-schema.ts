@@ -28515,7 +28515,8 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
   const comment = async (sig: string) => (await db.query<{ c: string | null }>(`SELECT obj_description($1::regprocedure, 'pg_proc') AS c`, [sig])).rows[0].c ?? "";
   try {
     const shipped = await restoreShipped("record_source_links", "thought_facets_validate", "consolidation_tickets_linked");
-    assert(shipped.at(-1) === file, `the three functions' last definer is ${file} (${shipped.join(", ")})`);
+    const definers = ["record_source_links", "thought_facets_validate", "consolidation_tickets_linked"].map(lastDefinerOf);
+    assert(shipped.at(-1) === file && definers.every((d) => d === file), `each of the three functions' last definer is ${file}, and the restore ends with it (${definers.join(", ")})`);
     // The parent's row, as board-sync writes one (SMD-5218 PR 2): its children as parent_of, its own parent as child_of.
     const parent = await thought("[153] SMD-8761 the parent", { source: "linear", issue: "SMD-8761" });
     const first = await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }, { relation: "parent", target: "SMD-8763" }]);

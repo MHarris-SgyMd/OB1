@@ -39,9 +39,10 @@
 --   reader counts it once.
 --
 -- NOT HERE
---   * 122 and 135's ob1_item_serves reads a ticket's parent off its own row's
---     child_of: a child with no row of its own is no item, so a parent_of
---     link gives it nothing to serve.
+--   * 135's ob1_item_serves still reads a ticket's parent off the ticket's own
+--     row's child_of: a thought filed under a sub-issue with no row inherits
+--     nothing from the parent its parent_of names. A gap of its own, outside
+--     the neighbour reads.
 --   * No row is written or rewritten: board-sync's next pass of each parent
 --     writes its parent_of links (PR 2), through record_source_links.
 --
