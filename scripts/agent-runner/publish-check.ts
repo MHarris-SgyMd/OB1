@@ -359,7 +359,7 @@ export async function selfCheck(): Promise<number> {
     ok(!buildPrBody(body({ workerReport: `at ${FAKE_HOME}/x` }), scanFor(FAKE_HOME)).includes("_Withheld"), "the secret scan reads what is shown, the path already replaced");
   });
 
-  await section("buildPrBody: the runner's user name is <user> in every section, replaced before any cut (SMD-5247)", () => {
+  await section("buildPrBody: the runner's user name is <user> in outside text, replaced before any cut, and the runner's own words keep it (SMD-5247)", () => {
     // `ls -l` and `whoami` in the worker's report: the Verify's case.
     const listing = buildPrBody(body({ workerReport: `ls -l:\n-rw-r--r--  1 ${FAKE_USER}  staff  12 Dec 13 a.ts\nwhoami: ${FAKE_USER}` }), clean);
     ok(listing.includes(`-rw-r--r--  1 <user>  staff  12 Dec 13 a.ts\nwhoami: <user>`) && !listing.includes(FAKE_USER), "a report's ls -l and whoami show <user>, and no row of the body holds the name");
