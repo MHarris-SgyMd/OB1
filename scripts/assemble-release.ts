@@ -154,8 +154,8 @@ export function insertChangelogSection(clText: string, sectionText: string, core
  *     mark on the fragment's title line is dropped, as the cut drops it), and each file is one fragment's;
  *   - the new version's CHANGELOG section holds one bullet per fragment, its `## Changelog` text under its type's
  *     heading, and else only type headings;
- *   - the text before `## [Unreleased]` is as it was, and appears no more often than the file before the cut and
- *     the new entries hold it.
+ *   - the text before `## [Unreleased]` is as it was, and appears exactly as often as the file before the cut
+ *     held it plus the copies the new entries carry.
  * It reads no more of CHANGELOG.md: the older sections, the Unreleased heading's body and the compare links are not
  * compared.
  */
