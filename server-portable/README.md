@@ -2268,8 +2268,13 @@ table, and nothing else. Preflight's `deliverables` row checks the functions and
 grant.
 Preflight's `link words` row (SMD-5218) reads the three bodies migration 169 gave the
 `parent_of` link: the facet validator, `record_source_links` and the linked-tickets
-rule. It warns, naming each that is older (169 not applied, an earlier file applied by
-hand over it, or an older tree's `--reapply`), and says what goes wrong.
+rule. It names each that is older (169 not applied, an earlier file applied by hand
+over it, or an older tree's `--reapply`) and what goes wrong beside the others: a
+`parent_of` write refused where the validator alone is older, dropped where the writer
+is, a parent and child judged as unlinked where the rule is, and first, where the
+validator is from before 134, that it refuses whole facet kinds (the deliverable tools
+fail). It warns: a brain holding an older body starts today. Its remedy is 169, or the migrator's re-run from a tree that holds 169
+where the ledger records it. Before 053, 079 or 134 it skips, naming what is missing.
 
 ### Validity (SMD-3887)
 

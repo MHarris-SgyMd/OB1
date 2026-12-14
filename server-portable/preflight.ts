@@ -739,8 +739,8 @@ const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
  * thought_facets_validate (on 134's, which carries every kind since 042),
  * each admitting the `parent_of` link (SMD-5218). 042, 079 or 134 applied by
  * hand alone puts its body back: a pair of thoughts filed under a parent and
- * the child it names is judged again, or every parent_of link board-sync
- * writes is refused, failing that ticket's write (042's validator refuses
+ * the child it names is judged again, or every parent_of link a write states
+ * is refused, failing that write (042's validator refuses
  * every link, relation, subject and deliverable facet besides: review pass
  * 1, 042's remedy had named neither 134 nor 169). So 042's, 079's and 134's
  * remedies name 169 after them, where 169 stands (any of its three bodies
@@ -750,7 +750,7 @@ const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
  * --reapply, read green).
  */
 const APPLY_169 = "Apply db/migrations/169_parent_of_link.sql.";
-const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last defines thought_facets_validate (on 134's body, so with every facet kind) and consolidation_tickets_linked, which 042, 079 and 134 also hold, so any of them applied alone puts back a validator that refuses every parent_of link board-sync writes, and 042's every link, relation, subject and deliverable facet too, or a link rule with no parent_of, a parent and its child judged as unlinked";
+const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last defines thought_facets_validate (on 134's body, so with every facet kind) and consolidation_tickets_linked, which 042, 079 and 134 also hold, so any of them applied alone puts back a validator that refuses every parent_of link a write states, and 042's every link, relation, subject and deliverable facet too, or a link rule with no parent_of, a parent and its child judged as unlinked";
 /**
  * 063 also holds rebuild_derived, derivation_descendants and
  * ob1_record_derivation, which the settled parts' file last defines
@@ -2070,7 +2070,7 @@ if (configFailed) {
                           WHERE n.nspname = 'public' AND p.proname = 'record_thought_mentions') AS has162,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname IN ('record_source_links', 'thought_facets_validate', 'consolidation_tickets_linked')
-                            AND p.prosrc LIKE '%parent_of%') AS has169`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean }[];
+                            AND p.prosrc LIKE '%''parent_of''%') AS has169`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean }[];
         /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
         const gateBehind = laterFiles.has139 && !laterFiles.gate139;
         /**
@@ -3835,37 +3835,56 @@ if (configFailed) {
         }
 
         /**
-         * Migration 169's link words (SMD-5218 review pass 2): the three bodies that admit the `parent_of` link, read
-         * themselves. Each earlier definer applied by hand puts back a body without it, and so does an older tree's
-         * --reapply over a ledger that records 169, and no other row sees any of it: 134's or 042's validator refuses
-         * every parent_of link a write states (the whole write fails), 053's record_source_links drops it and closes a
-         * stored one, 079's predicate judges a parent and its child as unlinked. A warning, as the server's reads stand:
-         * it is board-sync's writes and the consolidation pass that go wrong. Nothing to read before 053, 079 and 134,
-         * whose objects 169 needs (its guard): a skip.
+         * Migration 169's link words (SMD-5218 review passes 2 and 3): the three bodies that admit the `parent_of` link,
+         * read themselves. Each earlier definer applied by hand puts back a body without it, and so does an older tree's
+         * --reapply over a ledger that records 169, and no other row sees any of it. What goes wrong depends on which
+         * bodies are older, so each is said as it stands beside the others:
+         *   - a validator from before 134 refuses whole facet kinds added since (042's every link, relation, subject and
+         *     deliverable facet; 120's the deliverable kind), so capture_deliverable and verify_deliverable fail, or
+         *     every link write: said first;
+         *   - 134's validator under 169's record_source_links refuses a parent_of link a write states, and the whole
+         *     write; under 053's writer, which drops the word first, nothing is refused;
+         *   - 053's record_source_links drops a parent_of link, and closes a stored one at its parent's next sync;
+         *   - 079's rule judges a parent and a child its row names as unlinked, where the child's own row holds no
+         *     child_of.
+         * The writes of parent_of are the items file adapter's today and board-sync's after SMD-5218 PR 2. A warning in
+         * every case, the first too (review pass 3): no row read these bodies before, a brain holding an older one starts
+         * today, and test-preflight's own fixtures hold 053's validator for whole stretches; a failure would refuse to
+         * start them, where the warning says what fails. Nothing to read where 169's guard would refuse it (053's
+         * writer, 079's rule or 134's payload function missing): a skip, naming what is missing.
          */
         {
           const LINK_BODIES = [["thought_facets_validate()", "thought_facets_validate"], ["record_source_links(uuid, text, jsonb)", "record_source_links"], ["consolidation_tickets_linked(jsonb, jsonb)", "consolidation_tickets_linked"]] as const;
+          const bodies = `(VALUES ${LINK_BODIES.map(([f, n], i) => `('${f}', '${n}', ${i})`).join(", ")}) v(f, n, i)`;
           const lRows = await sql.unsafe(`
-            SELECT ARRAY(SELECT n FROM (VALUES ('record_source_links(uuid, text, jsonb)', '053'), ('consolidation_tickets_linked(jsonb, jsonb)', '079'), ('ob1_deliverable_payload(uuid)', '134')) v(f, n)
+            SELECT ARRAY(SELECT v.f || ' (' || v.n || ')' FROM (VALUES ('record_source_links(uuid, text, jsonb)', '053'), ('consolidation_tickets_linked(jsonb, jsonb)', '079'), ('ob1_deliverable_payload(uuid)', '134')) v(f, n)
                           WHERE to_regprocedure('public.' || v.f) IS NULL) AS before,
-                   ARRAY(SELECT v.n FROM (VALUES ${LINK_BODIES.map(([f, n], i) => `('${f}', '${n}', ${i})`).join(", ")}) v(f, n, i)
-                          WHERE NOT COALESCE((SELECT p.prosrc LIKE '%''parent_of''%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || v.f)), false)
-                          ORDER BY v.i) AS older`)
-            .then((r) => r as { before: string[]; older: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                   ARRAY(SELECT v.n FROM ${bodies} WHERE to_regprocedure('public.' || v.f) IS NULL ORDER BY v.i) AS missing,
+                   ARRAY(SELECT v.n FROM ${bodies} JOIN pg_proc p ON p.oid = to_regprocedure('public.' || v.f)
+                          WHERE p.prosrc NOT LIKE '%''parent_of''%' ORDER BY v.i) AS older,
+                   COALESCE((SELECT p.prosrc LIKE '%''deliverable''%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_facets_validate()')), true) AS kinds`)
+            .then((r) => r as { before: string[]; missing: string[]; older: string[]; kinds: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const lk = Array.isArray(lRows) ? lRows[0] : null;
-          const harm: Record<string, string> = {
-            thought_facets_validate: "every parent_of link a write states is refused, and the whole write with it",
-            record_source_links: "a parent_of link is dropped, and one already stored is closed at its parent's next sync",
-            consolidation_tickets_linked: "a parent and the child its row names are judged for supersession as two unlinked tickets",
-          };
           if (!lk) {
             add("link words", "warn", `could not verify: ${(lRows as Error).message}`, "The check reads three functions' bodies in pg_proc; the message says why it failed.");
           } else if (lk.before.length) {
-            add("link words", "skip", `not checked — migration ${lk.before.join(", ")} not applied, which 169's parent_of link needs`);
-          } else if (lk.older.length) {
-            add("link words", "warn",
-                `${lk.older.join(", ")} ${lk.older.length === 1 ? "is" : "are"} from before migration 169 (169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply): ${lk.older.map((n) => harm[n]).join("; ")} (SMD-5218)`,
-                ledgerRemedy("169", APPLY_169));
+            add("link words", "skip", `not checked — ${lk.before.join(", ")} missing, which migration 169's parent_of link needs`);
+          } else if (lk.older.length || lk.missing.length) {
+            const older = new Set(lk.older);
+            const harms: string[] = [];
+            const preKinds = older.has("thought_facets_validate") && !lk.kinds;
+            if (preKinds) harms.push("thought_facets_validate is from before migration 134 too, so it refuses whole facet kinds added since (by its age, every link, relation, subject or deliverable facet): capture_deliverable and verify_deliverable fail, or every link write");
+            else if (older.has("thought_facets_validate")) {
+              harms.push(older.has("record_source_links")
+                ? "thought_facets_validate would refuse a parent_of link, but record_source_links drops it first"
+                : "every parent_of link a write states is refused, and the whole write with it");
+            }
+            if (older.has("record_source_links")) harms.push("a parent_of link is dropped, and one already stored is closed at its parent's next sync");
+            if (older.has("consolidation_tickets_linked")) harms.push("a parent and a child its row names, where the child's own row holds no child_of, are judged for supersession as two unlinked tickets");
+            if (lk.missing.length) harms.push(`${lk.missing.join(", ")} ${lk.missing.length === 1 ? "is" : "are"} missing`);
+            const which = lk.older.length ? `${lk.older.join(", ")} ${lk.older.length === 1 ? "is" : "are"} from before migration 169 (169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply): ` : "";
+            add("link words", "warn", `${which}${harms.join("; ")} (SMD-5218)`,
+                ledgerRemedy("169", APPLY_169, "Run it from a tree that holds db/migrations/169_parent_of_link.sql: an older tree's --reapply puts the older bodies back."));
           } else {
             add("link words", "ok", "thought_facets_validate, record_source_links and consolidation_tickets_linked admit the parent_of link (migration 169)");
           }

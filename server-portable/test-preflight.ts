@@ -3658,8 +3658,18 @@ else {
          `134 re-applied by hand over 169 warns on the validator alone, naming 169 (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079") });
   const link079 = await run(SQL_ENV);
-  assert(/^!\s+link words\s+thought_facets_validate, consolidation_tickets_linked are from before migration 169 [^\n]*: every parent_of link a write states is refused, and the whole write with it; a parent and the child its row names are judged for supersession as two unlinked tickets \(SMD-5218\)$/.test(linkRow(link079.out)),
+  assert(/^!\s+link words\s+thought_facets_validate, consolidation_tickets_linked are from before migration 169 [^\n]*: every parent_of link a write states is refused, and the whole write with it; a parent and a child its row names, where the child's own row holds no child_of, are judged for supersession as two unlinked tickets \(SMD-5218\)$/.test(linkRow(link079.out)),
          `…and 079 after it adds the linked-tickets rule, each said with what goes wrong (${linkRow(link079.out)})`);
+  // Review pass 3: each harm as it stands beside the others. In the 079 rung's state above, 134's validator stood over
+  // 053's writer, which drops parent_of first, so nothing was refused; and a validator from before 134 (120's) refuses
+  // whole facet kinds, the deliverable tools' among them, said first (a warning: a failure would refuse brains that
+  // start today, these fixtures' own among them).
+  assert(/^!\s+link words\s+thought_facets_validate, record_source_links are from before migration 169 [^\n]*: thought_facets_validate would refuse a parent_of link, but record_source_links drops it first; a parent_of link is dropped, and one already stored is closed at its parent's next sync \(SMD-5218\)$/.test(linkRow(pre079.out)),
+         `under 053's writer the validator refuses nothing: the writer drops the word first (${linkRow(pre079.out)})`);
+  await claims.unsafe(bodyFrom("120_", "thought_facets_validate"));
+  const link120 = await run(SQL_ENV);
+  assert(link120.code === 0 && /^!\s+link words\s+thought_facets_validate, consolidation_tickets_linked are from before migration 169 [^\n]*: thought_facets_validate is from before migration 134 too, so it refuses whole facet kinds added since \(by its age, every link, relation, subject or deliverable facet\): capture_deliverable and verify_deliverable fail, or every link write; /.test(linkRow(link120.out)),
+         `a validator from before 134 is said first: it refuses whole facet kinds, the deliverable tools' among them (${link120.code}: ${linkRow(link120.out)})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parent_of_link\.sql$/.test(f) });
   const linkBack = await run(SQL_ENV);
   assert(/^✓\s+link words\s/.test(linkRow(linkBack.out)), `169 applied as the remedy says makes the row green again (${linkRow(linkBack.out)})`);
