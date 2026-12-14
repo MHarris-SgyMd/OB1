@@ -79,7 +79,6 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ACCEPTED_CLAIM_SQL,
   LOCK_TIMEOUT_S,
   REAPPLY_COMMAND,
   PUBLIC_THOUGHTS_EXISTS,
@@ -116,6 +115,7 @@ import {
   validateEmbeddingConfig,
   versionAtLeast,
 } from "./config.mjs";
+import { ACCEPTED_CLAIM_SQL } from "./pass-keys.mjs";
 import { supersededStatements, type SupersededStatement } from "./sql-rules.mjs";
 import { migrationSha, versionForMigration, readReleases } from "./version.mjs";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";

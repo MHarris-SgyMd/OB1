@@ -626,6 +626,9 @@ export async function selfCheck(): Promise<number> {
       ok(isFinished(readRecord(over.dir)) && body.includes("passed the gate, but it was not published") && body.includes("changed since the run began") && body.includes("labelled the ticket for a person"), "a hand-over's comment says what stopped its publish, and that the ticket was relabelled");
       const overOwing = readRecord(world(settled("handed-over", [{ kind: "release", why: "x", at: "t" }], stoppedAtPrecheck), false).dir);
       ok(commentFor("/nonexistent", overOwing, "owner/name").includes("the release is owed, and retried"), "a hand-over's comment while its release is owed says so");
+      const byWorkflow = readRecord(world(settled("work-failure", [{ kind: "comment", why: "x", at: "t" }], (r) => { r.step = "publish"; r.stop = { step: "push", final: true, acted: false, pushed: false, unsent: false, workflow: true }; }), false).dir);
+      const byOther = readRecord(world(settled("work-failure", [{ kind: "comment", why: "x", at: "t" }], (r) => { r.step = "publish"; r.stop = { step: "push", final: true, acted: false, pushed: false, unsent: false }; }), false).dir);
+      ok(commentFor("/nonexistent", byWorkflow, "owner/name").includes("`main` changed a workflow file since the run's base") && !commentFor("/nonexistent", byOther, "owner/name").includes("workflow"), "a comment owed after GitHub refused the push for main's workflow change says so from the record's mark, and one without the mark doesn't (SMD-5306)");
       const stillOwed = world(settled("work-failure", [{ kind: "label", why: "x", at: "t" }, { kind: "comment", why: "x", at: "t" }], stoppedAtPush), false);
       const t2 = deps(stillOwed, {}, { updateOk: false });
       await reconcile(t2.d);
@@ -1322,7 +1325,7 @@ export async function selfCheck(): Promise<number> {
       if (body) writeFileSync(prBodyFile(w.dir), "the PR body, built once");
       return w;
     };
-    const RES = (over: Partial<PublishResult>): PublishResult => ({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "push", reason: "stub", ...over });
+    const RES = (over: Partial<PublishResult>): PublishResult => ({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, workflow: false, step: "push", reason: "stub", ...over });
     const OWED = (step: PublishResult["step"] = "push", over: Partial<PublishResult> = {}) => RES({ step, owed: [{ kind: "publish", why: `stopped at ${step}`, at: "t1" }], ...over });
     /**
      * A publish stub over a world: answers `res`, recording each input, what its check before publishing was given
@@ -1452,7 +1455,17 @@ export async function selfCheck(): Promise<number> {
         await reconcile(x.d);
         const rec = readRecord(w.dir);
         ok(rec.outcome === outcome && isFinished(rec) && !hasToken(claimsDir(w.runnerDir), "claim-1") && updates(x.seq).join() === update && (comments(x.gqlCalls) === 1) === commented && rec.stop?.final === true, `${what}: settled ${outcome}, released${update ? ", " + update : ", the ticket left as it is"}${commented ? ", one comment" : ", no comment"}`);
+        ok(rec.stop?.workflow === undefined, `${what}: its record's stop isn't marked a workflow's`);
       }
+      // A retry GitHub refuses for a workflow `main` changed since the run's base (SMD-5306): main may move while the
+      // publish is owed, so step 0's try says so as the live run's does.
+      const w = owedWorld();
+      const x = withPub(deps(w, {}, {}, [], {}, { prs: [] }), stubPub(w, RES({ step: "push", handToPerson: true, workflow: true })).pub);
+      await reconcile(x.d);
+      const rec = readRecord(w.dir);
+      const words = "`main` changed a workflow file since the run's base";
+      const released = String((JSON.parse(x.fetchCalls.find((c) => c.url.includes("/release"))?.body ?? "{}") as { reason?: string }).reason ?? "");
+      ok(rec.outcome === "work-failure" && isFinished(rec) && rec.stop?.workflow === true && commentBody(x.gqlCalls).includes(words) && rec.notes.some((n) => n.includes(words)) && released.includes(words), "a retry GitHub refused for main's workflow change: handed back, its stop marked, its comment, note and release reason saying so");
     });
 
     await section("an owed publish not retried: a claim recorded lost, a body or commit gone, a token unread, the brain down, its PR found; and tries stopping before their push, until their stall's bound", async () => {

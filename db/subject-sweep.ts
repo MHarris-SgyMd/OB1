@@ -154,7 +154,7 @@ import { admitted, AbortedInHand, inHandCalls, callWaitsFor, setBack, sleepUnles
 import type { PassStamper } from "./pass-stamp.ts";
 import { andList, consoleWriter, numberProblem, type Writer } from "./cli.ts";
 import { databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
-import { HUNG_MARK } from "./config.mjs";
+import { HUNG_MARK } from "./pass-keys.mjs";
 
 /** 130's door for a set, by its signature: the sweep's one write (SMD-3306 PR 7a-3b-1). */
 const DOOR = "record_thought_subjects(uuid, text[], text, text, uuid, text, jsonb)";
@@ -363,7 +363,7 @@ export const PROBE_CAP = { ms: 60_000 };
 export const SET_BACK_AHEAD_MS = 30 * 86_400_000;
 
 /**
- * What a following run writes in a hung thought's claim (last_error; db/config.mjs's HUNG_MARK, where the store's retry
+ * What a following run writes in a hung thought's claim (last_error; db/pass-keys.mjs's HUNG_MARK, where the store's retry
  * reads it too) as it sets it back (backTo), and the probe after a call aborted in hand going unanswered
  * (hangAborted), the words after it the hang's: the claim, the set-back, a put-back and a run's hand-back keep it, so
  * the thought's next hang in any following run, any period, is its own, whatever outages came between, which

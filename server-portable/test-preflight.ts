@@ -32,7 +32,8 @@ import { consolidateKey } from "./consolidate.ts";
 import { consolidatePassKey } from "./consolidate-decide.ts";
 import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
-import { ACCEPTED_CAVEAT_PREFIX, apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, retagKey, UPDATE_THOUGHT_SIGNATURE } from "../db/config.mjs";
+import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/config.mjs";
+import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -2535,7 +2536,7 @@ else {
    * behind their tags under retag:<metadata model>@p<prompt version>, records
    * that key in ob1_config.retag_key, and rebuild_derived feeds it (150). The
    * re-embed and consolidate rows' rule; "not yet in the pool" is the worker's
-   * own backlog, db/config.mjs's RETAG_BACKLOG_SQL. A live lease, or a
+   * own backlog, db/pass-keys.mjs's RETAG_BACKLOG_SQL. A live lease, or a
    * follower's fresh heartbeat for the key (PR 4a-2), is a run going, unless
    * the key's follower row is stale or ended (a follower gone); the sleep
    * scheduler's run of it is read since PR 4b-4, a fresh scheduler row naming
@@ -6804,7 +6805,7 @@ else {
           && /Re-tag followers run by hand run here \((retag:stub-meta@p1, retag:old-meta@p1|retag:old-meta@p1, retag:stub-meta@p1)\), and the scheduler will not run beside them: stop those retag\.ts --follow runs \(Ctrl-C, or their containers\) — each row ends as its run stops/.test(retagTwoFix),
         `a hand re-tag follower keeping a scheduler that runs re-tag down is named with its stop; running beside one, the next poll's end; a stopped one under OB1_SLEEP_RETAG=off, nothing; with re-tag on, named, its start taking re-tag (${retagDownFix} | ${retagBesideFix} | ${retagNoneFix} | ${retagStoppedOnFix} | ${retagTwoFix})`);
       // The sleep row's own words for re-tag (SMD-2298 PR 4b-4), by the subject sweep's rule: held (key), the ways out the
-      // scheduler's log gives (db/config.mjs's retagHoldWays), the recorded key read here; a record put right since, the
+      // scheduler's log gives (db/pass-keys.mjs's retagHoldWays), the recorded key read here; a record put right since, the
       // next poll's lift; set down for a period, by its kind, with no generic "a pass failed" beside its hold alone;
       // OB1_SLEEP_RETAG=off said, by a stopped row's start or a running one's word.
       await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;

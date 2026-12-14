@@ -90,6 +90,8 @@ on:
       - "db/migrations/**"
       - "db/config.mjs"
       - "db/config.d.mts"
+      - "db/pass-keys.mjs"
+      - "db/pass-keys.d.mts"
       - "db/sql-rules.mjs"
       - "db/version.mjs"
       - "db/version.d.mts"
