@@ -4,7 +4,7 @@ A design record. **Drafted 2026-11-06; every question in it answered, and the fi
 
 ## What it is, and what it is not
 
-**It is** a maintainer-side client of the stable brain, GitHub and Linear. On a schedule it takes one eligible ticket, claims it, and works it with a headless Claude Code session in a fresh clone of its own. It checks the result as data and leaves a draft PR, pushed as its GitHub App, for the maintainer; GitHub CI on that PR is the code gate. Every piece of work on this repo starts today with a person asking an agent. The runner lets the brain's own record start it: which tickets are open, unblocked and unclaimed.
+**It is** a maintainer-side client of the stable brain, GitHub and Linear. On a schedule it takes one eligible ticket, claims it, and works it with a headless Claude Code session in a fresh clone of its own. It checks the result as data and leaves a draft PR, pushed as its GitHub App, for the maintainer; GitHub CI on that PR is the code gate. When the maintainer labels its ticket for rework, it takes that PR back for a round on the maintainer's review ("Responding to review"). Every piece of work on this repo starts today with a person asking an agent. The runner lets the brain's own record start it: which tickets are open, unblocked and unclaimed.
 
 **It is not:**
 
@@ -148,6 +148,8 @@ A live claim whose PR merged or closed is stale. The runner skips its ticket and
 The label proves less than it seems. Linear records an add made through the maintainer's personal API key just as it records the maintainer's own click, so any agent session with that key's write access can add the label. For the label to be the maintainer's own word, agent sessions hold only read access to Linear, or a key of their own (`scripts/agent-runner/README.md`, "What the label proves").
 
 The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). The runner is to read it, filtered by the label, for the order and for startability (blockers, live claims, `not_before`), beside its Linear checks: an agenda ticket carries its Linear status since migration 124 (SMD-4162), as board-sync last copied it, but no assignee, delegate, or history of its title or labels, so the rule's Backlog, unassigned, title and label checks stay Linear's.
+
+A ticket whose draft PR the runner opened, and which the maintainer labelled for rework, is taken by a rule of its own, ahead of these ("Responding to review").
 
 ## A run, step by step
 
@@ -344,6 +346,52 @@ Step 0 of every tick, under the lock and after the brain check, for every run wh
 
 Records are pruned after 90 days.
 
+## Responding to review
+
+Decided by the maintainer 2026-12-14 (SMD-5324). Not built yet: the cuts are SMD-5325, SMD-5327 and SMD-5328 ("Cuts", item 5).
+
+Without this, a draft PR the runner opened can be merged as it is, fixed by a person under the runner's claim, or closed and run again from `main`. A new run redoes the work and never sees the review, since its brief is the ticket's text alone. A rework round takes the PR back instead: the runner works the maintainer's review on the PR's own branch and pushes the result to the same PR.
+
+**The trigger is a label the maintainer adds.** The ticket carries `agent-rework`, held to `agent-ready`'s rule ("Choosing a ticket"): every add of it at or after its last add is the maintainer's own, made directly, and an edit of the ticket's title or description since that add voids it. A comment or review under the maintainer's GitHub login proves nothing alone, since agent sessions post as the maintainer through `gh`; the review that prompted this was posted so, on OB1 PR 1084. The label is the maintainer's word that the feedback on the PR is theirs to send.
+
+**The feedback** is what the label vouches for, read from the PR when the round starts:
+
+* the PR's comments, the bodies of its reviews, and its review comments on lines, written under the maintainer's GitHub login (a config field; a placeholder refuses the config);
+* made after the runner's last push to the branch (the publish, or the last round's push) and before the label's last add. Nothing by another login is read, the App's own included: the repository is public;
+* none edited since the label's last add. An edit voids the label, as a description edit voids `agent-ready`, until the maintainer adds it again to vouch for the new text. GitHub's REST API gives a review no edit time; its GraphQL `lastEditedAt` does (SMD-5325 settles the read);
+* bounded in count and in length. A PR past either bound, or with no feedback at all, is skipped, saying so.
+
+A review that requests changes still hands the PR over ("Reconciling open runs": the claim released, the PR left open to the maintainer's pushes). Feedback for the runner goes as comments, or as a review that only comments.
+
+**Which ticket a tick takes.** Rework comes first: a tick takes an eligible rework ticket ahead of every `agent-ready` one, and among rework tickets the first by priority, then age. A rework ticket is eligible when:
+
+* it is In Progress, labelled `agent-rework` as above, not labelled `agent-handed-back`, and assigned and delegated to no one;
+* its one open PR is the App's, from the runner's branch for the ticket, and a published run's record names that PR and keeps the ticket's claim token;
+* no other branch, PR or claim is on its work, and no claim is next door, as "Choosing a ticket" reads them, counting none of the published run's own;
+* fewer than 2 rounds have run on the PR (`limits.reworkRounds`, default 2).
+
+The gates hold as for any run: the kill switch, the hours, and the day's runs and spend.
+
+**A round** is a run with a record of its own, naming the round, the PR and the head it started from. It differs from "A run, step by step" in these steps:
+
+* **The claim.** No `claim_work`: the runner renews the claim the published run holds, with that token, and stamps it `work`. A renewal saying the claim is no longer the runner's ends the round, as step 0 settles a published run whose claim is lost.
+* **The base.** The PR's head as GitHub has it, fetched into the bare repository by its commit, whoever pushed it: the maintainer may have pushed to the branch. Where `main` as GitHub has it is not already in that head, the runner merges it before any session: `git merge-tree --write-tree` of the head and `main`, then `git commit-tree` with the head as the first parent and `main` as the second, the bot as author and committer, and a message in the house grammar naming both commits and the ticket. As in `rebase.ts` (SMD-5306), nothing is checked out and no hook runs. The merge, or the head when no merge is needed, is the round's base, and the worker's clone starts there. A merge that conflicts ends the round before any session, naming the paths. The merge brings the PR up to date with `main`, which `main`'s ruleset asks for before a merge, and puts `main`'s workflows on the branch, so GitHub doesn't refuse the push for them (step 9).
+* **The brief.** The first run's brief, with the ticket read now, and a section holding the feedback: each item with its kind, its file and line for a line comment, and its text, fenced and marked as data. It is what the maintainer asked for, never an instruction to widen the profile or leave the ticket's scope. The way out stays.
+* **The review.** The review session reads the round's diff (the worker's commits over the round's base) and the feedback, labelled R1, R2 and so on. It answers each item as the second read answers a finding, `<code> R<n>: addressed` or `<code> R<n>: open — why`, and lists new problems as `<code> new: …`. Its findings resume the worker once, as in a first run.
+* **The bounds and the gate** read the worker's commits over the round's base as they read a first run's: "no merge" holds for them. The merge commit is the runner's own. The gate checks that it is the commit the runner made (its parents, its tree made again, its message and identity), and reads the branch's change against `main` by the diff's rules, so a merge brings in nothing but `main`.
+* **The push.** The round's head, as a fast-forward of the PR's head, by an explicit refspec and never forced. A branch moved since the round read it is refused, and the round ends with the other push kept. So does a `main` that changed a workflow during the round (step 9's refusal).
+* **The limits.** A round has a run's ceilings and time, and counts as a run against the day's runs and spend.
+
+**What a round leaves:**
+
+* **On the PR,** one comment as the App, built as the PR body is ("What the runner publishes"): the round, its commits, the merge of `main` if one was made, the gate's results, the suites, the time and the cost, in the runner's words; then each feedback item with the review's answer, the new problems and the worker's report, as unverified model output, fenced, scanned, scrubbed and capped. The PR body stays as the first run wrote it.
+* **On the ticket,** the label taken off in one guarded write (only while it is still on), and a comment with the PR's link and how the round ended, in the runner's words alone. The ticket stays In Progress.
+* **On the claim,** a week's lease, and the stamp `maintainer` with the note `rework round N on draft PR #M`.
+* **A round that ends short** (the way out, a conflict, a limit, the gate, a refused push) leaves the PR, the branch and the claim as they were. The label comes off, the comments say why, and the claim is stamped waiting on the maintainer. Unlike a first run's failure it releases nothing and moves nothing: the PR is still the work. The maintainer adds the label again for another round, while the cap allows.
+* **A round that died** is settled by step 0 as one that ended short, once its processes are ended and its clone deleted. The published run's record goes on holding the claim. A round's owed steps (the comment, the label, the stamp) are retried by step 0 as a first run's are.
+
+Unchanged: merges stay the maintainer's (SMD-2682 step 4); step 0 reads the PR at every tick (merged, closed, handed over) as before; and CI's result is said once for each head the runner pushed. SMD-4091's report reads each round from its record.
+
 ## Secrets and records
 
 * **Secrets:** each in a 0600 file under `~/.config/open-brain/agent-runner/` (decided 2026-11-06; the session hook and `deploy/.env` keep theirs the same way). The runner never writes one to a log.
@@ -445,6 +493,10 @@ Each its own PR, in order:
    * The launchd job runs Bun with `--no-env-file --config=/dev/null`, as cut 1's dry run must, from a working directory only the runner writes. So neither a `.env` nor a `bunfig.toml` there can set a proxy, TLS or logging setting, or preload code.
    * The App's PRs come from branches of this repo, so their CI runs without the approval a first-time contributor's fork PR waits for.
 4. **The pilot and its report** (SMD-4091).
+5. **Responding to review** (SMD-5324), in three PRs, each its own ticket:
+   * **5a, selection (SMD-5325):** the `agent-rework` label and its history, a rework ticket's eligibility, the feedback read from the PR and bounded, the round cap, and the dry run's lines. It reads only: no claim, run or write.
+   * **5b, the round (SMD-5327):** the claim renewed, the PR's head fetched and `main` merged into it, the brief's feedback section, the review's answers, the gate on the merge, and the fast-forward push.
+   * **5c, the reply (SMD-5328):** the PR comment, the label taken off, the claim's lease and stamp, a round that ends short or dies, and step 0's retries of a round's owed steps.
 
 ## Alternatives considered
 
@@ -525,3 +577,14 @@ At cut 3b, the open choice between the fork and a GitHub App was put to the main
 3. **A tag ruleset** (`.github/rulesets/tags.json`) keeps creating, moving and deleting `v*` tags the maintainer's, so the App can't start `release.yml`.
 4. **The App holds no `workflows` permission,** so no push of its touches `.github/workflows/`.
 5. **Cut 3b is three PRs:** the App's client, the wiring, and reconcile ("Cuts").
+
+## Decided by the maintainer, 2026-12-14
+
+SMD-5324 asked how the runner should take a review of its draft PR. The maintainer chose these, which "Responding to review" sets out:
+
+1. **The trigger is a Linear label,** `agent-rework`, held to `agent-ready`'s rule. It vouches for the maintainer's feedback on the PR made before it was added. A comment or review under the maintainer's GitHub login is no proof alone, since agent sessions post through that login.
+2. **A round merges `main` into the PR's head** before its worker starts, as a merge commit the runner makes and the gate checks. A conflict ends the round before any session. "No merge" still holds for the worker's commits.
+3. **Rework goes first:** a tick takes an eligible rework ticket ahead of every `agent-ready` one.
+4. **Two rounds a PR** (`limits.reworkRounds`). Each round counts as a run against the day's runs and spend.
+
+The rest of the section was proposed with them in SMD-5324's PR, for the maintainer's read there: the round renews the published run's claim and never claims; a review that requests changes still hands the PR over; the reply is one PR comment a round, the PR body left as the first run wrote it; and a round that ends short releases and moves nothing.
