@@ -220,6 +220,8 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
 
 /** The home the run's deps name as a host path (SMD-5199); live.ts adds the run's directory as `<run>`. */
 const FAKE_HOME = "/Users/live-check-5199";
+/** The runner's user name the run's deps give (SMD-5247): the fake home's own. */
+const FAKE_USER = "live-check-5199";
 
 /** Build a LiveInput over the stubs, recording the claimId run() is called with (null if it isn't). */
 function makeInput(dir: string, fetchS: FetchScenario, gqlS: GqlScenario, outcome: Outcome | null, seen: { claimId: string | null | undefined }): { input: LiveInput; fetchCalls: { url: string; method: string; body: string }[]; gqlCalls: { query: string; variables: Record<string, unknown> }[]; seq: string[] } {
@@ -233,7 +235,7 @@ function makeInput(dir: string, fetchS: FetchScenario, gqlS: GqlScenario, outcom
     return fakeResult(outcome);
   };
   const deps: LiveDeps = { fetch: f.fetch, gql: g.gql, brainKey: `bk${"0".repeat(60)}`, runnerDir: dir, readyLabelId: READY, handedBackLabelId: HANDED, run };
-  const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]] } } as unknown as Omit<RunInput, "claimId">;
+  const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]], hostUser: FAKE_USER } } as unknown as Omit<RunInput, "claimId">;
   return { input: { leaseSeconds: 86400, claimLabel: "runner", runInput, cfg: CFG, deps }, fetchCalls: f.calls, gqlCalls: g.calls, seq };
 }
 
@@ -463,7 +465,7 @@ export async function selfCheck(): Promise<number> {
         throw new Error("record unwritable");
       };
       const deps: LiveDeps = { fetch: f.fetch, gql: g.gql, brainKey: `bk${"0".repeat(60)}`, runnerDir: dir, readyLabelId: READY, handedBackLabelId: HANDED, run };
-      const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]] } } as unknown as Omit<RunInput, "claimId">;
+      const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]], hostUser: FAKE_USER } } as unknown as Omit<RunInput, "claimId">;
       const r = await liveRun({ leaseSeconds: 86400, claimLabel: "runner", runInput, cfg: CFG, deps });
       ok(r.ran && r.outcome === "work-failure", "a run() throw is handled as a work failure");
       ok(r.handedBack && r.released === "released", "the ticket is handed back and the claim released");
@@ -519,6 +521,14 @@ export async function selfCheck(): Promise<number> {
       ok(sent.includes("I ran <run>/clone/x.ts and read ~/y.") && sent.includes("in <run>/clone: bun <run>/clone/x.ts"), "the report and the checks show <run> and ~");
       ok(sent !== "" && !sent.includes(p.run.dir) && !sent.includes(FAKE_HOME), "the body sent holds neither the run's directory nor the home");
       ok(!readFileSync(prBodyFile(p.run.dir), "utf8").includes(p.run.dir), "nor does the body kept beside the record, which a retry publishes");
+    });
+
+    await section("the PR body shows the deps' user name as <user> (SMD-5247)", async () => {
+      const p = publishing("host-user", { published: true, pushed: true, prNumber: 7, prUrl: "https://github.com/o/r/pull/7", step: "done", reason: "ok" });
+      p.run.publishable!.workerReport = `ls -l: -rw-r--r--  1 ${FAKE_USER}  staff  12 a.ts; whoami: ${FAKE_USER}`;
+      await liveRun(p.input);
+      const sent = p.pubSeen.input?.body ?? "";
+      ok(sent.includes("1 <user>  staff  12 a.ts; whoami: <user>") && !sent.includes(FAKE_USER), "the report's user name is <user>, and the body sent holds it nowhere");
     });
 
     await section("a run's step says publish before anything goes to GitHub, so step 0 never hands a publishing run back blind (cut 3b-3a review pass 1)", async () => {

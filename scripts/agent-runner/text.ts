@@ -91,6 +91,36 @@ export function scrubHost(text: string, paths: HostPath[]): string {
   return RUN_TMPS.reduce((t, re) => t.replace(re, "<tmp>"), scrubPaths(text, paths));
 }
 
+/** The shortest user name scrubUser replaces: a shorter one (`me`) is an ordinary word, which replacing would garble, and names little. */
+export const USER_MIN = 3;
+
+/** The placeholders the runner writes for this host's paths and its user (SMD-4998, SMD-5199, SMD-5247): scrubUser passes over these whole, and only these. */
+export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>", "<install>", "<main-checkout>", "<repository>", "<checkout>", "<cache>", "<user>"] as const;
+
+/**
+ * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
+ * process listing or an error prints it bare, after the host's paths have gone (scrubHost, scrubPaths). Used on
+ * outside text only (the worker's, a session's, a tool's), never on the runner's own words or the branch's own file
+ * names, which a name that is an ordinary word (`run`, `clone`) would garble.
+ *   - Matched in its own case, as the system gives it and tools print it: so the name capitalised shows (review pass
+ *     2's choice), and the repository's owner in mixed case is left whole, though its lowercase spelling, as in an
+ *     image name, shows as `<user>-` and the rest.
+ *   - Wherever no letter or digit adjoins it, so `<user>-mbp.local` and `@<user>` are replaced too (in the body
+ *     replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule).
+ *   - The runner's own placeholders already in the text (PLACEHOLDERS, `<user>` among them) are passed over whole, so
+ *     a name that is one of their words leaves them as they are, and a second pass changes nothing (review pass 1).
+ *     Only those: the name in brackets of its own (`<name>`) is replaced (review pass 2).
+ * A name shorter than USER_MIN, or none, replaces nothing.
+ */
+export function scrubUser(text: string, user: string | null | undefined): string {
+  if (user == null || user.length < USER_MIN) return text;
+  const name = user.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const kept = PLACEHOLDERS.join("|");
+  // One pass over the placeholders and the name: a placeholder matched is put back as it was. A user name holds no
+  // `<`, so a match that starts with one is a placeholder.
+  return text.replace(new RegExp(`${kept}|(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "g"), (m) => (m.startsWith("<") ? m : "<user>"));
+}
+
 /**
  * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path
  * it can't replace, each matched as `strict` (pathPattern). A path found is taken out before the shorter ones are
