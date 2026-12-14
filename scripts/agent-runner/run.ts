@@ -33,7 +33,7 @@ import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets }
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { hostPathList, maskTokens, oneLine, realOrNull, scrubPaths, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubPaths, scrubUser, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
@@ -186,7 +186,7 @@ export type Publishable = {
 export type ReviewUnread = "empty" | "unparsed" | null;
 
 /** What a run asks of the container suites' seam (RunDeps `suites`). */
-export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number; runDir: string };
+export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number; runDir: string; hostUser: string | null };
 
 /**
  * The runner's container suites for a gated commit (SMD-4998): every listed suite (suites.ts SUITES), whatever the
@@ -194,10 +194,11 @@ export type SuitesRequest = { checkout: string; installCheckout: string; bareRep
  * install is the base's. A seam that throws is said as not run: the step never stops a publish.
  */
 async function containerSuites(dir: string, base: string, head: string, branch: string, input: RunInput, deps: RunDeps): Promise<SuitesOutcome> {
-  // The reason goes into the public PR body: the host's paths in git's words or an error's are placeholders.
-  const scrub = (t: string): string => scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]);
+  // The reason goes into the public PR body: the host's paths and the user name in an error's words are placeholders,
+  // put in before the cut (SMD-5247 review pass 2).
+  const scrub = (t: string): string => scrubUser(scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]), deps.hostUser);
   try {
-    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs, runDir: dir });
+    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs, runDir: dir, hostUser: deps.hostUser });
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
   }

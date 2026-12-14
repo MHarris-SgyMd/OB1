@@ -27,7 +27,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, 
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { PIPE_GRACE_MS, dirProblem, readTail, walkProblem } from "./packages.ts";
-import { maskTokens, oneLine, scrubPaths } from "./text.ts";
+import { maskTokens, oneLine, scrubPaths, scrubUser } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
 export const SUITE_IMAGE = "docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373";
@@ -179,6 +179,8 @@ export type SuitesInput = {
   home?: string;
   /** The run's directory, shown as `<run>` (SMD-5199 review pass 2): replaced before the home it is under, so a path in it shows as `<run>/…`, not `~/.local/…`. */
   runDir?: string;
+  /** The runner's user name, shown as `<user>` where git's or podman's words or a container's output name it (SMD-5247 review pass 2): replaced here, before the cuts, so no cut leaves a piece of it. */
+  hostUser?: string | null;
 };
 
 /** Text cut to its last `n` code points (never half of a surrogate pair). */
@@ -247,11 +249,11 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
  * node_modules is refused first. The suites run in containers with no network, CONCURRENCY at a time, the longest
  * first, while the deadline leaves a suite its floor past the stop margin (floorMs): a suite whose turn comes after,
  * whose needs the base can't install, or whose file the gated commit lacks is said not to have run. A checkout,
- * install or move that fails is `not-run`, with why. The host's paths in git's or podman's words are placeholders, put
- * in before any cut.
+ * install or move that fails is `not-run`, with why. The host's paths and the user name in git's or podman's words or a
+ * container's output are placeholders, put in before any cut (the runner's own words around them are not passed).
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
-  const scrub = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.runDir ?? "", "<run>"], [input.home ?? "", "~"]]);
+  const scrub = (t: string): string => scrubUser(scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.runDir ?? "", "<run>"], [input.home ?? "", "~"]]), input.hostUser);
   try {
     return await runSuitesRaw(input, scrub);
   } catch (e) {

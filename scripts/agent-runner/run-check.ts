@@ -28,7 +28,7 @@ import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } fro
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
 import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
@@ -169,6 +169,8 @@ export async function selfCheck(): Promise<number> {
       scanSecrets?: RunDeps["scanSecrets"];
       /** This host's paths, for the gate (SMD-5199); none by default. */
       hostPaths?: RunDeps["hostPaths"];
+      /** The runner's user name, for the suites seam and the body (SMD-5247); none by default. */
+      hostUser?: RunDeps["hostUser"];
       /** Reach the state directory through a symlink, so the run's directory has a real path apart from its given one. */
       stateLink?: boolean;
       /** Stand in for git around the real one, e.g. to act at a given git call as a process racing the run would. */
@@ -263,7 +265,7 @@ export async function selfCheck(): Promise<number> {
         commitlint: opts.commitlint ?? (() => ({ ok: true, problems: [] })),
         scanSecrets: opts.scanSecrets ?? (() => []),
         hostPaths: opts.hostPaths ?? [],
-        hostUser: null,
+        hostUser: opts.hostUser ?? null,
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
@@ -1583,6 +1585,10 @@ export async function selfCheck(): Promise<number> {
       if (process.getuid?.() !== 0) ok(sealed.result.publishable !== null && !existsSync(join(sealed.dir, "suites")), "a directory the runner can't read or search (mode 000) is cleared and deleted too");
       const thrown = await runScenario({ suites: async () => { throw new Error(`podman went away: ${homedir()}/.config/containers/x`); }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(thrown.result.gatePassed === true && thrown.record.suites?.kind === "not-run" && thrown.record.suites.why.includes("podman went away: ~/.config/containers/x"), "a seam that throws is said as not run, the home a placeholder, and the run still passes");
+      // SMD-5247 review pass 2: the seam is handed the user name, and a thrown error's name is <user>.
+      let askedUser: string | null | undefined;
+      const thrownUser = await runScenario({ hostUser: "run-user-5247", suites: async (req) => { askedUser = req.hostUser; throw new Error("EACCES: owned by run-user-5247"); }, worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(askedUser === "run-user-5247" && thrownUser.record.suites?.kind === "not-run" && thrownUser.record.suites.why.includes("EACCES: owned by <user>") && !thrownUser.record.suites.why.includes("run-user-5247"), "the suites seam is handed the user name, and a thrown error's name is <user> (SMD-5247)");
 
       const gateFail = await runScenario({ commitlint: () => ({ ok: false, problems: ["bad"] }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(gateFail.result.gatePassed === false && gateFail.suitesCalls.length === 0 && gateFail.record.suites === undefined, "a run the gate fails runs no suite");
@@ -2150,6 +2156,17 @@ export async function selfCheck(): Promise<number> {
       throwPath = throwIn.checkout;
       const thrownIn = await runSuites(throwIn);
       ok(thrownIn.kind === "not-run" && thrownIn.why === "the step failed: EACCES: mkdir '<checkout>/z'", `a throw inside the step: not run, its path a placeholder (${thrownIn.kind === "not-run" ? thrownIn.why : thrownIn.kind})`);
+      // SMD-5247 review pass 2: the user name in git's, an error's or a container's words is <user>, put in before the
+      // cuts, so no cut leaves a piece of it; the step's own words are not passed.
+      const U = "host-user-5247";
+      const userThrown = await runSuites(base({ hostUser: U, git: () => { throw new Error(`EACCES: owned by ${U}`); } }));
+      ok(userThrown.kind === "not-run" && userThrown.why === "the step failed: EACCES: owned by <user>", `a throw's user name is <user> (${userThrown.kind === "not-run" ? userThrown.why : userThrown.kind})`);
+      const userCut = await runSuites(base({ hostUser: U, container: async () => ({ code: 1, timedOut: false, output: `${"x".repeat(190)} ${U}/y` }) }));
+      ok(userCut.kind === "not-run" && !userCut.why.includes(U.slice(0, 8)) && !userCut.why.includes(U.slice(-4)), `a user name the reason's cut would split is replaced before the cut (${userCut.kind === "not-run" ? userCut.why.slice(-40) : userCut.kind})`);
+      const userTail = await runSuites(base({ installs: [], suites: [SUITES[0]], hostUser: U, container: async () => ({ code: 1, timedOut: false, output: `${U} ${"x".repeat(TAIL_CHARS - 4)}` }) }));
+      ok(userTail.kind === "ran" && !userTail.results[0].tail.includes(U.slice(-3)), `a user name the tail's cut would split is replaced before the cut (${userTail.kind === "ran" ? JSON.stringify(userTail.results[0].tail.slice(0, 12)) : userTail.kind})`);
+      const userStep = await runSuites(base({ hostUser: "step", git: () => { throw new Error("EACCES: owned by step"); } }));
+      ok(userStep.kind === "not-run" && userStep.why === "the step failed: EACCES: owned by <user>", `a user named step leaves the step's own words whole, and only the error's name is <user> (${userStep.kind === "not-run" ? userStep.why : userStep.kind})`);
       // podman's own exits (125 podman failed, 126 and 127 the command couldn't run) are no result, not the suite's failure.
       const podmanFailed = await runSuites(base({ installs: [], suites: SUITES.slice(0, 3), container: async (args) => ({ code: args.includes("test-thoughts.ts") ? 125 : args.includes("test-rest.ts") ? 127 : 1, timedOut: false, output: "Error: pinging container registry" }) }));
       ok(podmanFailed.kind === "ran" && podmanFailed.results.map((r) => `${r.ok}:${r.note}`).join() === "null:podman couldn't run the suite (exit 125),null:podman couldn't run the suite (exit 127),false:null", "podman's own exits are no result, with a note; any other is the suite's");

@@ -345,21 +345,25 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
-/** An input bound for the body with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. Every input passes through it, before its section is built (withoutHostPaths). */
+/** Outside text bound for the body (the worker's, a session's, a tool's, the branch's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. */
 const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
 
 /**
- * The body's inputs with this host's paths and the runner's user name replaced by their placeholders (SMD-5179,
- * SMD-5247): every input whose text is the worker's, a session's or the branch's, so every one a name can come in by:
- * the worker's commands and where they ran, its report and words, the review's findings, the suites' words and tails,
- * the diff's stat, the CI-check files the branch changed and the directories installed. Before any section is cut, so
- * no cut leaves part of a path or a name the replacing can't match, and before the scan, which reads what is shown.
+ * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside text the runner's
+ * user name as well (SMD-5247). The outside text is the worker's commands, its report and words, the review's
+ * findings, the suites' output tails and the CI-check files the branch changed. The suites' notes and reasons, where
+ * each command ran (its directory or the runner's own label) and the directories installed are the runner's own words,
+ * or hold tools' words the suites step already replaced the name in, before its cuts (suites.ts): they get the paths
+ * alone, since a name that is an ordinary word (`run`, `clone`, `auth`) would garble them (SMD-5247 review pass 2).
+ * Before any section is cut, so no cut leaves part of a path or a name the replacing can't match, and before the
+ * scan, which reads what is shown.
  */
 function withoutHostPaths(input: PrBodyInput): PrBodyInput {
   const s = (t: string): string => scrubBody(t, input);
+  const p = (t: string): string => scrubHost(t, input.hostPaths);
   const suites: SuitesOutcome = input.suites.kind === "not-run"
-    ? { kind: "not-run", why: s(input.suites.why) }
-    : { kind: "ran", results: input.suites.results.map((r) => ({ ...r, note: r.note === null ? null : s(r.note), tail: s(r.tail) })) };
+    ? { kind: "not-run", why: p(input.suites.why) }
+    : { kind: "ran", results: input.suites.results.map((r) => ({ ...r, note: r.note === null ? null : p(r.note), tail: s(r.tail) })) };
   return {
     ...input,
     diffStat: s(input.diffStat),
@@ -367,10 +371,10 @@ function withoutHostPaths(input: PrBodyInput): PrBodyInput {
     resumeReport: input.resumeReport === null ? null : s(input.resumeReport),
     addressed: input.addressed.map(s),
     openFindings: input.openFindings.map(s),
-    checks: input.checks.map((c) => ({ ...c, command: s(c.command), dir: s(c.dir) })),
+    checks: input.checks.map((c) => ({ ...c, command: s(c.command), dir: p(c.dir) })),
     suites,
     gate: { ...input.gate, ciCheckFiles: input.gate.ciCheckFiles.map(s) },
-    installed: input.installed.map(s),
+    installed: input.installed.map(p),
   };
 }
 

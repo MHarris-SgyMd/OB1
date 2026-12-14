@@ -27,6 +27,7 @@ import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
 import { USER_MIN, hostPathList, hostPathsIn, scrubHost, scrubUser, type HostPath } from "./text.ts";
+import { OUTSIDE_CLONE } from "./run.ts";
 
 const DAY = 86_400;
 const WEEK = 604_800;
@@ -371,14 +372,20 @@ export async function selfCheck(): Promise<number> {
     ok(words.includes(`${FAKE_USER}x ${FAKE_USER}2 <user>-mbp.local @<user> (<user>).`), "a longer word holding the name is left whole; a host name, a mention and a parenthesis show <user>");
     // The paths go first: the home is ~, not /Users/<user>.
     ok(buildPrBody(body({ workerReport: `read ${FAKE_HOME}/x` }), clean).includes("read ~/x"), "a path holding the name is the path's placeholder, ~, since the paths go first");
-    // Every section, and the whole body as built (here the facts' installed directories, which no input's pass reaches).
+    // Every section of outside text.
     const all = buildPrBody(body({
       checks: [{ command: `sudo -u ${FAKE_USER} bun x.ts`, dir: ".", ok: true, resumed: false }],
       openFindings: [`owned by ${FAKE_USER}`],
       suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `EACCES: ${FAKE_USER} can't write` }] },
-      installed: [`${FAKE_USER}-dir`],
     }), clean);
-    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("owned by <user>") && all.includes("EACCES: <user> can't write") && all.includes("`<user>-dir`"), "a check's command, a finding, a suite's tail and the directories installed show <user>");
+    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("owned by <user>") && all.includes("EACCES: <user> can't write"), "a check's command, a finding and a suite's tail show <user>");
+    // Review pass 2: the runner's own words in the inputs (a suite's note, a check's label, the directories installed)
+    // get the paths alone, however its user is named.
+    const notRun = buildPrBody(body({ hostUser: "run", suites: { kind: "ran", results: [{ suite: "a", ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }] } }), clean);
+    ok(/not run\s+a: the step's time ran out first/.test(notRun) && !notRun.includes("<user>") && notRun.includes("started none of its container suites"), "a user named run leaves a suite not run as not run");
+    ok(buildPrBody(body({ hostUser: "clone", checks: [{ command: "bun x.ts", dir: OUTSIDE_CLONE, ok: true, resumed: false }] }), clean).includes(`in ${OUTSIDE_CLONE}: bun x.ts`), "a user named clone leaves the runner's own label for a check's directory whole");
+    ok(buildPrBody(body({ hostUser: "auth", installed: ["deploy/auth"] }), clean).includes("`deploy/auth`"), "a user named auth leaves the directories installed whole");
+    ok(buildPrBody(body({ hostUser: "podman", suites: { kind: "not-run", why: "there is no podman at /opt/podman/bin/podman" } }), clean).includes("there is no podman at /opt/podman/bin/podman"), "a user named podman leaves the suites step's reason whole: the step replaced the name in the tools' words it holds");
     const ci = buildPrBody(body({ gate: { pass: true, failed: [], ciCheckFiles: [`scripts/check-${FAKE_USER}.ts`] } }), clean);
     ok(ci.includes("`scripts/check-<user>.ts`") && !ci.includes(FAKE_USER), "a CI-check file the branch named after the user shows <user>");
     // Review pass 1: a name that is a placeholder's word leaves the placeholder whole, and a second pass changes nothing.
@@ -399,7 +406,12 @@ export async function selfCheck(): Promise<number> {
 
   await section("text.ts: the runner's user name (SMD-5247)", () => {
     ok(scrubUser("for me, as me", "me") === "for me, as me" && scrubUser(`a${"b".repeat(USER_MIN - 2)} x`, `a${"b".repeat(USER_MIN - 2)}`) === `a${"b".repeat(USER_MIN - 2)} x`, `a name shorter than ${USER_MIN} replaces nothing: it is an ordinary word`);
-    ok(scrubUser("bob and bob.", "bob") === "<user> and <user>." && scrubUser("x", null) === "x", `a name of ${USER_MIN} is replaced; null replaces nothing`);
+    ok(scrubUser("bob and bob.", "bob") === "<user> and <user>." && scrubUser("x", null) === "x" && scrubUser("x bob", undefined) === "x bob", `a name of ${USER_MIN} is replaced; null or undefined replaces nothing`);
+    // Review pass 2: only the runner's placeholders are passed over; the name in brackets of its own is replaced.
+    // An all-letters name too, which pass 1's bracket pattern took for a placeholder.
+    ok(scrubUser(`<${FAKE_USER}> <${FAKE_USER}-mbp> <main-checkout>`, FAKE_USER) === "<<user>> <<user>-mbp> <main-checkout>" && scrubUser("<bob> <bob-mbp> <run>", "bob") === "<<user>> <<user>-mbp> <run>", "the name in brackets of its own is replaced; a placeholder is passed over");
+    // Review pass 2's choice: the name in another case shows, as it does in the repository owner's mixed-case name.
+    ok(scrubUser(`Maintainer-5199 ${FAKE_USER}`, FAKE_USER) === "Maintainer-5199 <user>", "the name is matched in its own case only");
     ok(scrubUser("a.b+c a_b+c", "a.b+c") === "<user> a_b+c", "a name's own . or + is matched as itself, not as a pattern");
     ok(scrubUser("<main-checkout>/x <run> <user> main", "main") === "<main-checkout>/x <run> <user> <user>" && scrubUser("<main-checkout> checkout", "checkout") === "<main-checkout> <user>", "a placeholder holding the name's word is passed over whole");
     ok(scrubUser(scrubUser("whoami: user", "user"), "user") === "whoami: <user>", "a second pass changes nothing");
