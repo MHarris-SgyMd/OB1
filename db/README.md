@@ -6152,8 +6152,8 @@ validity read, preflight's census and the two `--status` lines.
     would make it, the line says there is nothing to do; a decision that
     repeats the status `--was` gives is a repeat whatever `--was-at` it
     carries. The listing is oldest judged first and a page at a time, and
-    no flag reads a part by its id (SMD-5317): the line says so, since a
-    part judged lately can be pages on.
+    no flag reads a part by its id (SMD-5317): the line says the listing is
+    paged, since a part judged lately can be pages on.
   - **A decision time written by hand as `infinity`** prints no
     `decided at:` line, and `--was-at` takes no such word: that part is
     decided in SQL, where migration 167 steps the next decision past it.
@@ -6168,7 +6168,8 @@ validity read, preflight's census and the two `--status` lines.
     `--retry-failed` and `--dump`, which it would drop.
   - **A brain short of migration 167** is told so, with the file's name.
 
-It is SECURITY INVOKER and reads `settled_parts`, `thoughts` and
+The listing's function is SECURITY INVOKER and reads `settled_parts`,
+`thoughts` and
 `supersession_proposals`, and `ob1_agents` for a decided row whose decision
 named an agent. A role lists with the capture group and either the server
 group or the worker group: `thoughts` is the capture group's, and the worker
