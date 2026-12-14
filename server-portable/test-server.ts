@@ -1850,12 +1850,12 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   assert(V220_KEYS.every((k) => k in (partsInfo.database as Record<string, unknown>)) && from220.join("\n") === less(...SINCE_220),
     `the record the last release sends, cut to that release's ${V220_KEYS.length} keys, gives the table without the rows of the facts added since and every other row as it was (${from220.length} of ${partsTable.length} lines; ${from220[0].slice(0, 80)})`);
   // The tables the read asks after are one list: the statement's keys and its IN list are KNOWN_TABLES, each name once.
-  // Read with its comments taken out, by the config's own stripper (review pass 2: a name commented out of the
+  // Read with its comments taken out, by db/sql-rules.mjs's stripper (review pass 2: a name commented out of the
   // statement still counted; review pass 4: a pattern typed here took out line comments alone, so a name inside a
   // block comment counted again).
   // Review pass 5: both through one reader. The literal's cells stood beside the statement's own read, so a
-  // statement read by another pattern passed with the literal still read by the config's.
-  const { stripSqlComments } = await import("../db/config.mjs");
+  // statement read by another pattern passed with the literal still read by that stripper.
+  const { stripSqlComments } = await import("../db/sql-rules.mjs");
   const uncommented = (sqlText: string) => stripSqlComments(sqlText) as string;
   const catalogSql = uncommented(partsCatalog);
   const blockedOut = uncommented("SELECT jsonb_build_object('a', to_regclass('a') IS NOT NULL /*, 'b', to_regclass('b') IS NOT NULL */) -- 'c', to_regclass('c') IS NOT NULL");
@@ -7880,6 +7880,45 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
   assert(text(lapsedClosed).endsWith(`or files the rest as a ticket of its own.${CLAIM_RULES(LAPSE)}${CLAIM_RULES("ticketClosed")}`)
       && (text(lapsedClosed).match(/\(claim rules: /g) ?? []).length === 2 && text(lapsedClosed).indexOf("stop, and tell the user before carrying on.") < text(lapsedClosed).indexOf(" is closed (Done)"),
     `a renewal both lapsed and on a closed ticket says the lapse, then the closed ticket, then both pointers together (${text(lapsedClosed).slice(-170)})`);
+  // A place given and not recorded (migration 167, SMD-5193 review pass 1): said in the text an agent reads, after the
+  // claim's own words and before the closed ticket and the pointers; nothing said where it was recorded.
+  const BEFORE = " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands.";
+  const NOT_FILLED = " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; your next renew_claim with the place tries again.";
+  const placeClaimed = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "before_167" } } as never);
+  const placeRenewedByClaim = say.renderClaimWork({ ok: true, value: { outcome: "renewed", claim: claim(), placeUnrecorded: "not_filled" } } as never);
+  const placeRenewed = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "not_filled", ticketClosed: { status: "Done", statusType: "completed" } } } as never);
+  const placeLapsed = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "before_167", lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [] } } } as never);
+  assert(text(placeClaimed).endsWith(`never write it into a thought, a commit, a PR, a ticket or a log.${BEFORE}`)
+      && text(placeRenewedByClaim).endsWith(`(claim 11111111-1111-4111-8111-111111111111).${NOT_FILLED}`)
+      && text(placeRenewed).includes(`(claim 11111111-1111-4111-8111-111111111111).${NOT_FILLED} SMD-3379 is closed (Done)`) && text(placeRenewed).endsWith(CLAIM_RULES("ticketClosed"))
+      && text(placeLapsed).includes(`no other claim was made or renewed on its work meanwhile.${BEFORE}${CLAIM_RULES(LAPSE)}`)
+      && !/was not recorded/.test(text(live)) && !/was not recorded/.test(text(claimed)),
+    `a place not recorded is said in the text, before_167 or not_filled, after the claim's words and before a closed ticket and the pointers; nothing where it was (${text(placeRenewed).slice(-200)})`);
+  // The fields the fill named (review pass 3): each with its cause, the others recorded, and advice that does not send the
+  // same value back; one field said in the singular.
+  // fill_missing and claim_changed (review pass 4): a remedy for an operator, and no "claim stands" for a claim that
+  // ended between the calls.
+  const fillMissing = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "fill_missing" } } as never);
+  const claimChanged = say.renderClaimWork({ ok: true, value: { outcome: "renewed", claim: claim(), placeUnrecorded: "claim_changed" } } as never);
+  assert(text(fillMissing).endsWith(" Its place (worktree, branch, session) was not recorded: this brain has migration 167's columns but not its fill_work_claim_place, which an operator applies again (preflight's claim place row names it). The claim stands.")
+      && text(claimChanged).endsWith(" Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.")
+      && !/tries again/.test(text(fillMissing) + text(claimChanged)) && !/claim stands/.test(text(claimChanged)),
+    `fill_missing names the operator's remedy and claim_changed says the claim moved, neither advising a retry (${text(fillMissing).slice(-120)} | ${text(claimChanged).slice(-110)})`);
+  const fieldsTwo = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "not_filled", placeFields: { session: "empty", branch: "past_bound" } } } as never);
+  const fieldsOne = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "not_filled", placeFields: { worktree: "past_bound" } } } as never);
+  assert(text(fieldsTwo).endsWith("(claim 11111111-1111-4111-8111-111111111111). Its branch (longer than its 255 characters) and session (nothing left once control and invisible characters are taken out) were not recorded; any other field given was. The claim stands; pass those fields shorter or plain at your next renewal, or leave them out.")
+      && text(fieldsOne).endsWith(" Its worktree (longer than its 200 characters) was not recorded; any other field given was. The claim stands; pass that field shorter or plain at your next renewal, or leave it out.")
+      && !text(fieldsTwo).includes("tries again"),
+    `the fields the fill named are said with their causes, in the fields' order, and advice that does not resend them (${text(fieldsTwo).slice(-200)})`);
+  // Review pass 5's survivors: the session's bound in the text, and the place's sentence in claim_work's two outcomes,
+  // after the claim's own words (a lapse included) and before a closed ticket.
+  const sessionBound = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "not_filled", placeFields: { session: "past_bound" } } } as never);
+  const claimedClosed = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "before_167", ticketClosed: { status: "Done", statusType: "completed" } } } as never);
+  const renewedLapsed = say.renderClaimWork({ ok: true, value: { outcome: "renewed", claim: claim(), placeUnrecorded: "before_167", lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [] } } } as never);
+  assert(text(sessionBound).includes(" Its session (longer than its 100 characters) was not recorded;")
+      && text(claimedClosed).includes(`never write it into a thought, a commit, a PR, a ticket or a log.${BEFORE} SMD-3379 is closed (Done)`)
+      && text(renewedLapsed).includes(`no other claim was made or renewed on its work meanwhile.${BEFORE}${CLAIM_RULES(LAPSE)}`),
+    `the session's bound said as 100, and the place's sentence after claim_work's own words and a lapse and before a closed ticket (${text(claimedClosed).slice(-220)})`);
   // The core, over a store that answers as told: renew_claim reads the lease by id and token; a lease read that fails
   // is said as unknown, not as nothing; a lapse with more than ten claims since names ten and counts the rest (review pass 1).
   {
@@ -8004,7 +8043,7 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     ["CLAIM_NOT_YOURS", say.renderRenewClaim({ ok: false, refusal: { code: "CLAIM_NOT_YOURS", retryable: false, id: "33333333-3333-4333-8333-333333333333", holder: "codex", forced: false, ownKey: false, expiresAt: null } } as never), /held by codex, not by this key with this token\.$/],
     // The caller's own key holds it, under a token this call did not give: said so, with the way back.
     ["CLAIM_NOT_YOURS (own key)", say.renderReleaseClaim({ ok: false, refusal: { code: "CLAIM_NOT_YOURS", retryable: false, id: "33333333-3333-4333-8333-333333333333", holder: "claude-code", forced: false, ownKey: true, expiresAt: "2026-10-30T13:00:00.000Z" } } as never), /^Refused: claim 3333\S+ is held by your own key \(claude-code\) under a token this call did not give — another session of yours, or this one having lost its token\. If this session lost it, claim the work again once the claim lapses at 2026-10-30T13:00:00\.000Z, or ask an operator to release it with force and a reason\.$/],
-    ["WORK_CLAIMED (own key)", say.renderClaimWork({ ok: false, refusal: { code: "WORK_CLAIMED", retryable: false, ticket: "SMD-3379", piece: null, heldBy: [{ ...held, holder: "claude-code", ownKey: true }] } } as never), /by your own key \(claude-code\) since .*A claim by your own key is this session.s own \(its id is in your worktree.s \.work-claims\/: work under it, or release it and claim the piece\), another session of yours, or this one without its token: list_claims shows each claim.s label\./],
+    ["WORK_CLAIMED (own key)", say.renderClaimWork({ ok: false, refusal: { code: "WORK_CLAIMED", retryable: false, ticket: "SMD-3379", piece: null, heldBy: [{ ...held, holder: "claude-code", ownKey: true }] } } as never), /by your own key \(claude-code\) since .*A claim by your own key is this session.s own \(its id is in your worktree.s \.work-claims\/: work under it, or release it and claim the piece\), another session of yours, or this one without its token: list_claims shows each claim.s label and place \(worktree, branch, session\)\./],
     ["CLAIM_RELEASED", say.renderRenewClaim({ ok: false, refusal: { code: "CLAIM_RELEASED", retryable: false, id: "33333333-3333-4333-8333-333333333333", releasedAt: "2026-10-30T12:00:00.000Z", takenOver: false, releasedBy: "maint", reason: "stuck\nsession" } } as never), /^Refused: claim 3333\S+ was released by maint at 2026-10-30T12:00:00\.000Z \("stuck session"\); if the work is still yours to do, ask the user before claiming it again: a release may be an operator.s, made on purpose\.$/],
     // claim_work refuses its own ended claim's token in renew_claim's words (review pass 3).
     ["CLAIM_RELEASED (claim_work)", say.renderClaimWork({ ok: false, refusal: { code: "CLAIM_RELEASED", retryable: false, id: "33333333-3333-4333-8333-333333333333", releasedAt: "2026-10-30T12:00:00.000Z", takenOver: false, releasedBy: "maint", reason: "stuck" } } as never), /^Refused: claim 3333\S+ was released by maint at 2026-10-30T12:00:00\.000Z \("stuck"\); if the work is still yours to do, ask the user before claiming it again: a release may be an operator.s, made on purpose\.$/],

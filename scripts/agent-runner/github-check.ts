@@ -747,6 +747,144 @@ export async function selfCheck(): Promise<number> {
     ok(!notSha.ok && notSha.detail.includes("full commit id"), "a commit that isn't a full id is refused unread");
   });
 
+  await section("prReads: CI's first go at a commit — each workflow's oldest run there that wasn't superseded or dispatched, at its first attempt (SMD-4091)", async () => {
+    const sha = "d".repeat(40);
+    const api = "https://api.github.com/repos/MHarris-SgyMd/OB1";
+    const wf = (name: string, conclusion: string | null, workflow_id: number, run_number: number, more: Record<string, unknown> = {}) => ({ name, status: "completed", conclusion, head_sha: sha, workflow_id, run_number, id: 1000 + run_number, ...more });
+    const attempt1 = (conclusion: string | null, status = "completed", id = 1041) => ({ id, status, conclusion, run_attempt: 1 });
+    /** `ciFirst` over a stand-in: the runs listed, and what each run's first attempt answers (a number: that status). */
+    const firstOf = async (rows: unknown[], attempts: Record<number, unknown> = {}) => {
+      const f = stubFetch((m, u) => {
+        if (u === `${api}/actions/runs?head_sha=${sha}&per_page=100&page=1`) return json({ total_count: rows.length, workflow_runs: rows });
+        const a = /\/actions\/runs\/(\d+)\/attempts\/1$/.exec(u);
+        const body = a ? attempts[Number(a[1])] : undefined;
+        return body === undefined ? json({ message: "unrouted" }, 404) : typeof body === "number" ? json({ message: "Server Error" }, body) : json(body);
+      });
+      const got = await prReads({ fetch: f.fetch, app: APP, token: null }).ciFirst(sha);
+      return { sent: f.sent.length, said: got.ok ? `${got.first.map((x) => `${x.name}=${x.result}${x.rerun ? "*" : ""}`).join(",")}|${got.passingNow}|${got.runs}` : `refused: ${got.detail}` };
+    };
+    const is = async (what: string, want: string, rows: unknown[], attempts: Record<number, unknown> = {}, sent = 1 + Object.keys(attempts).length) => {
+      const r = await firstOf(rows, attempts);
+      ok(r.said === want && r.sent === sent, `${what} (${r.said}, ${r.sent} request(s))`);
+    };
+    await is("two workflows, each passed or skipped at its one run: both first goes passed, and CI passes now", "Brain Checks=passed,Release=passed|true|2", [wf("Brain Checks", "success", 7, 41), wf("Release", "skipped", 8, 5)]);
+    await is("a run that failed: its first go failed", "Brain Checks=failed|false|1", [wf("Brain Checks", "failure", 7, 41)]);
+    await is("a failed run, then a newer run of the workflow that passed: the first go is the older one, and CI passes now", "Brain Checks=failed|true|1", [wf("Brain Checks", "success", 7, 42), wf("Brain Checks", "failure", 7, 41)]);
+    await is("a passing run, then a newer one that failed: the first go passed, whatever came after", "Brain Checks=passed|false|1", [wf("Brain Checks", "success", 7, 41), wf("Brain Checks", "failure", 7, 42)]);
+    await is("a run cancelled with a newer run of its workflow after it was superseded: the first go is the newer one", "Brain Checks=passed|true|1", [wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "success", 7, 42)]);
+    await is("superseded, and the newer one failed", "Brain Checks=failed|false|1", [wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "failure", 7, 42)]);
+    await is("two superseded in a row", "Brain Checks=passed|true|1", [wf("Brain Checks", "cancelled", 7, 41), wf("Brain Checks", "cancelled", 7, 42), wf("Brain Checks", "success", 7, 43)]);
+    await is("a run cancelled with none after it: cancelled, which a report reads as cut short or failed", "Brain Checks=cancelled|false|1", [wf("Brain Checks", "cancelled", 7, 41)]);
+    await is("another workflow's run after it doesn't supersede it", "Brain Checks=cancelled,Release=passed|false|2", [wf("Brain Checks", "cancelled", 7, 41), wf("Release", "success", 8, 45)]);
+    await is("a timed-out run failed; one awaiting approval, or still going, hasn't finished", "A=failed,B=unfinished,C=unfinished|false|3", [wf("A", "timed_out", 1, 1), wf("B", "action_required", 2, 2), wf("C", null, 3, 3, { status: "in_progress" })]);
+    await is("two workflows of one name are two", "Checks=passed,Checks=failed|false|2", [wf("Checks", "success", 1, 1), wf("Checks", "failure", 2, 2)]);
+    await is("a run of another commit is not this commit's", "Brain Checks=passed|true|1", [wf("Brain Checks", "success", 7, 41), wf("Brain Checks", "failure", 7, 40, { head_sha: "e".repeat(40) })]);
+    await is("no run on the commit", "|false|0", []);
+    // GitHub lists a run by its latest attempt alone: the first is asked for by itself.
+    await is("a run listed at its second attempt, passing, whose first attempt failed: the first go failed, and CI passes now", "Brain Checks=failed*|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: attempt1("failure") });
+    await is("a passing run re-run to a third attempt, passing: the first go passed", "Brain Checks=passed*|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 3 })], { 1041: attempt1("success") });
+    await is("a first-go pass whose re-run failed: the first go passed, and CI doesn't pass now", "Brain Checks=passed*|false|1", [wf("Brain Checks", "failure", 7, 41, { run_attempt: 2 })], { 1041: attempt1("success") });
+    await is("a first attempt that was cancelled", "Brain Checks=cancelled*|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: attempt1("cancelled") });
+    await is("a re-run run that is cancelled now, a newer run after it, is not passed over as superseded: its first attempt is read", "Brain Checks=failed*|true|1", [wf("Brain Checks", "cancelled", 7, 41, { run_attempt: 2 }), wf("Brain Checks", "success", 7, 42)], { 1041: attempt1("failure") });
+    await is("only a run at a later attempt has its first asked for: one attempt asked for over two workflows, one of them re-run", "Brain Checks=failed*,Release=passed|true|2", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), wf("Release", "success", 8, 5)], { 1041: attempt1("failure") });
+    const refused = async (what: string, words: string, rows: unknown[], attempts: Record<number, unknown> = {}) => {
+      const r = await firstOf(rows, attempts);
+      ok(r.said.startsWith("refused: ") && r.said.includes(words), `${what} (${r.said})`);
+    };
+    await refused("a first attempt GitHub won't give is a refusal that names the read and GitHub's answer, never a guess", "GitHub answered 502 (the first attempt of CI run 1041)", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: 502 });
+    await refused("an answer that is some other attempt is refused", "isn't it", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { id: 1041, status: "completed", conclusion: "failure", run_attempt: 2 } });
+    await refused("so is one with no status", "isn't it", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { id: 1041, conclusion: "failure", run_attempt: 1 } });
+    await refused("and one that is another run's first attempt", "isn't it", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: attempt1("failure", "completed", 999) });
+    await refused("or that names no run at all", "isn't it", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { status: "completed", conclusion: "failure", run_attempt: 1 } });
+    await is("a first attempt whose conclusion is no string hasn't ended", "Brain Checks=unfinished*|true|1", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { id: 1041, status: "completed", conclusion: 7, run_attempt: 1 } });
+    await is("a first attempt that failed, its re-run still going: the first go failed, read off the first attempt and not the listed run", "Brain Checks=failed*|false|1", [wf("Brain Checks", null, 7, 41, { run_attempt: 2, status: "in_progress" })], { 1041: attempt1("failure") });
+    // A run a person dispatched is no first go of a workflow that ran on the commit by itself.
+    await is("a dispatched run that passed, then the PR's own run of the workflow, which failed: the first go is the PR's own (real: PR #61)", "Fork Checks=failed|false|1", [wf("Fork Checks", "success", 7, 268, { event: "workflow_dispatch" }), wf("Fork Checks", "failure", 7, 270, { event: "pull_request" })]);
+    await is("the same, the PR's run re-run to a pass: failed first, passing now", "Fork Checks=failed*|true|1", [wf("Fork Checks", "success", 7, 268, { event: "workflow_dispatch" }), wf("Fork Checks", "cancelled", 7, 269, { event: "pull_request" }), wf("Fork Checks", "success", 7, 270, { event: "pull_request", run_attempt: 3 })], { 1270: attempt1("failure", "completed", 1270) });
+    await is("a workflow only ever dispatched on the commit has its dispatched run as its first go", "Manual=failed|false|1", [wf("Manual", "failure", 9, 3, { event: "workflow_dispatch" })]);
+    // An older run that never ran is passed over for the run after it, as a cancelled one is; one still going is not.
+    await is("an older run left queued, or awaiting an approval never given, with a newer run after it: the first go is the newer one (real: a Release run queued for a week)", "Release=passed,Docs=failed|false|2", [wf("Release", null, 8, 4, { status: "queued" }), wf("Release", "success", 8, 5), wf("Docs", "action_required", 9, 1), wf("Docs", "failure", 9, 2)]);
+    await is("alone on the commit, such a run is the first go, and hasn't finished", "Release=unfinished|false|1", [wf("Release", null, 8, 4, { status: "queued" })]);
+    await is("an older run still going is the first go, whatever a newer run of its workflow came to: unfinished, not the newer one's pass", "Brain Checks=unfinished|false|1", [wf("Brain Checks", null, 7, 41, { status: "in_progress" }), wf("Brain Checks", "success", 7, 42)]);
+    await is("an older run GitHub marked stale is passed over, as one cancelled is", "Brain Checks=passed|true|1", [wf("Brain Checks", "stale", 7, 41), wf("Brain Checks", "success", 7, 42)]);
+    await refused("a first attempt that gives the run's id as a string isn't it", "isn't it", [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })], { 1041: { id: "1041", status: "completed", conclusion: "failure", run_attempt: 1 } });
+    // What GitHub says is scrubbed of the read token before it is cut: a cut token no longer matches itself. A spent
+    // rate limit is said in the runner's own words: GitHub's name the address asked from.
+    {
+      const token = `ghp_${"A1b2C3d4E5".repeat(4).slice(0, 36)}`;
+      const named = stubFetch(() => json({ total_count: 1, workflow_runs: [wf(`${"w".repeat(41)}${token}`, "failure", 7, 41)] }));
+      const got = await prReads({ fetch: named.fetch, app: APP, token }).ciFirst(sha);
+      ok(got.ok && got.first[0].name === `${"w".repeat(41)}…` && !JSON.stringify(got).includes("ghp_"), "a workflow's name that ends in the read token, the cut falling inside it: no part of the token is in the name");
+      const limited = (withToken: string | null) => prReads({ fetch: stubFetch(() => new Response(JSON.stringify({ message: "API rate limit exceeded for 203.0.113.77. (But here's the good news: Authenticated requests get a higher rate limit.)" }), { status: 403, headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" } })).fetch, app: APP, token: withToken }).ciFirst(sha);
+      const bare = await limited(null);
+      const held = await limited(token);
+      ok(!bare.ok && bare.detail === `GitHub's rate limit is spent (CI's runs on ${sha.slice(0, 12)}): a read token in the runner's github.token raises it from 60 requests an hour` && !held.ok && held.detail === `GitHub's rate limit is spent (CI's runs on ${sha.slice(0, 12)})`, "a spent rate limit is said in the runner's words, never GitHub's, which name the address asked from; the token is suggested only where none is held");
+      const refusedPlain = await prReads({ fetch: stubFetch(() => json({ message: "Resource not accessible" }, 403)).fetch, app: APP, token: null }).ciFirst(sha);
+      ok(!refusedPlain.ok && refusedPlain.detail === `GitHub answered 403 (CI's runs on ${sha.slice(0, 12)}): Resource not accessible`, "another 403 is still said with GitHub's message");
+      const pat = `github_pat_${"11MADEUP0aZ_Zy9Xw8Vu7Ts6Rq5P".repeat(3)}`;
+      const odd = await prReads({ fetch: stubFetch(() => json({ number: 7, state: pat, merged: pat, html_url: "https://github.com/MHarris-SgyMd/OB1/pull/7", head: { ref: "agent/smd-9-fix-the-thing", sha, repo: { full_name: "MHarris-SgyMd/OB1" } }, base: { ref: "main", repo: { full_name: "MHarris-SgyMd/OB1" } }, user: { login: APP.botLogin } })).fetch, app: APP, token: pat }).pr(7, "agent/smd-9-fix-the-thing");
+      ok(!odd.ok && odd.detail.includes("in a state the runner doesn't read") && !odd.detail.includes("github_pat_") && !odd.detail.includes("MADEUP"), `a PR whose state and merged word are the read token: neither is shown, whole or cut (${odd.ok ? "read" : odd.detail})`);
+    }
+    // More runs on a commit than one page: every page is read, to GitHub's count.
+    {
+      const many = Array.from({ length: 150 }, (_, i) => wf(`W${i}`, i === 149 ? "failure" : "success", 100 + i, 1));
+      const paged = stubFetch((m, u) => {
+        const page = /[?&]page=(\d+)$/.exec(u);
+        return page && u.includes(`head_sha=${sha}`) ? json({ total_count: many.length, workflow_runs: many.slice((Number(page[1]) - 1) * 100, Number(page[1]) * 100) }) : json({ message: "unrouted" }, 404);
+      });
+      const got = await prReads({ fetch: paged.fetch, app: APP, token: null }).ciFirst(sha);
+      ok(got.ok && got.runs === 150 && got.first.filter((f) => f.result === "failed").map((f) => f.name).join() === "W149" && !got.passingNow && paged.sent.length === 2, "150 runs on a commit are read over two pages: the failed one on the second is seen");
+      const endless = stubFetch(() => json({ total_count: 10_000, workflow_runs: many.slice(0, 100) }));
+      const over = await prReads({ fetch: endless.fetch, app: APP, token: null }).ciFirst(sha);
+      ok(!over.ok && over.detail.includes("more CI runs than the runner reads (500)") && endless.sent.length === 5, "more than five pages of runs is a refusal, never a judgement on the first 500");
+    }
+    await refused("a re-run listed with no id can't have its first attempt asked for", "with no id", [{ ...wf("Brain Checks", "success", 7, 41, { run_attempt: 2 }), id: undefined }]);
+    const notSha = await prReads({ fetch: stubFetch(() => json({})).fetch, app: APP, token: null }).ciFirst("main");
+    ok(!notSha.ok && notSha.detail.includes("full commit id"), "`ciFirst` refuses a commit that isn't a full id unread, as `ci` does");
+    // Step 0's own read asks for no attempt, whatever the runs' attempts: only a report's read does.
+    const stepZero = stubFetch((m, u) => (u.includes("/attempts/") ? json({ message: "x" }, 500) : json({ total_count: 1, workflow_runs: [wf("Brain Checks", "success", 7, 41, { run_attempt: 2 })] })));
+    const standing = await prReads({ fetch: stepZero.fetch, app: APP, token: null }).ci(sha);
+    ok(standing.ok && standing.finished && standing.failed.length === 0 && stepZero.sent.length === 1 && JSON.stringify(Object.keys(standing).sort()) === JSON.stringify(["failed", "finished", "ok", "runs"]), "step 0's read of CI is as it was: one request, the newest run of each workflow, and nothing of a first go in its answer");
+  });
+
+  await section("prReads: a PR's commits, oldest first, each with how many parents it has (SMD-4091)", async () => {
+    const id = (i: number): string => i.toString(16).padStart(40, "0");
+    const row = (i: number, parents = 1) => ({ sha: id(i), parents: Array.from({ length: parents }, () => ({ sha: id(0) })), commit: { message: "ignored" } });
+    const paged = (pages: unknown[][]) => {
+      const f = stubFetch((m, u) => {
+        const page = /^https:\/\/api\.github\.com\/repos\/MHarris-SgyMd\/OB1\/pulls\/901\/commits\?per_page=100&page=(\d+)$/.exec(u);
+        return page ? json(pages[Number(page[1]) - 1] ?? []) : json({ message: "unrouted" }, 404);
+      });
+      return { r: prReads({ fetch: f.fetch, app: APP, token: null }), f };
+    };
+    const few = paged([[row(1), row(2, 2), row(3, 0)]]);
+    const got = await few.r.commits(901);
+    ok(got.ok && got.commits.map((c) => `${c.sha === id(got.commits.indexOf(c) + 1)}:${c.parents}`).join() === "true:1,true:2,true:0" && !got.more && few.f.sent.length === 1, "a short page is the whole list: each commit's id and its parents counted, in GitHub's order");
+    const hundreds = Array.from({ length: 100 }, (_, i) => row(i + 1));
+    const two = paged([hundreds, [row(101)]]);
+    const twoGot = await two.r.commits(901);
+    ok(twoGot.ok && twoGot.commits.length === 101 && !twoGot.more && two.f.sent.length === 2, "a full page is followed by the next");
+    const exact = paged([hundreds, []]);
+    const exactGot = await exact.r.commits(901);
+    ok(exactGot.ok && exactGot.commits.length === 100 && !exactGot.more, "a full page that was the last: the empty one after it ends the list");
+    const capped = paged([hundreds, hundreds, hundreds.slice(0, 50), [row(999)]]);
+    const cappedGot = await capped.r.commits(901);
+    ok(cappedGot.ok && cappedGot.commits.length === 250 && cappedGot.more && capped.f.sent.length === 3, "as many as GitHub lists for a PR (250): said to have more");
+    const endless = paged([hundreds, hundreds, hundreds, hundreds, hundreds]);
+    const endlessGot = await endless.r.commits(901);
+    ok(endlessGot.ok && endlessGot.commits.length === 300 && endlessGot.more && endless.f.sent.length === 3, "a GitHub that went on listing full pages is read three pages and no further");
+    for (const [what, bad] of [["no id", { parents: [] }], ["an id that isn't a commit's", { sha: "main", parents: [] }], ["no parents", { sha: id(1) }]] as const) {
+      const r = await paged([[row(1), bad]]).r.commits(901);
+      ok(!r.ok && r.detail.includes("no id or no parents"), `a commit with ${what} is refused, the list not read short`);
+    }
+    const notList = await prReads({ fetch: stubFetch(() => json({ message: "x" })).fetch, app: APP, token: null }).commits(901);
+    ok(!notList.ok && notList.detail.includes("isn't a list"), "an answer that isn't a list isn't read as none");
+    const down = await prReads({ fetch: stubFetch(() => json({ message: "Server Error" }, 502)).fetch, app: APP, token: null }).commits(901);
+    ok(!down.ok && down.detail.includes("502") && down.detail.includes("PR #901's commits"), "a refusal comes back as words that name the read, never thrown");
+    const underGot = await paged([hundreds, hundreds, hundreds.slice(0, 49)]).r.commits(901);
+    ok(underGot.ok && underGot.commits.length === 249 && !underGot.more, "one fewer than GitHub lists (249): the list is whole");
+  });
+
   /** A PR client over a routed stand-in, minting from the token route. */
   const prClient = (route: (m: string, u: string, b: unknown) => Response | null) => {
     const f = stubFetch((m, u, b) => tokenRoute(m, u) ?? route(m, u, b) ?? json({ message: "unrouted" }, 404));
