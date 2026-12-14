@@ -194,7 +194,7 @@ export async function selfCheck(): Promise<number> {
         return JSON.parse(String(s.calls[0].init.body)) as Record<string, unknown>;
       };
       ok((await bodyOf("agent/smd-9-words")).branch === "agent/smd-9-words", "the body carries the branch");
-      ok((await bodyOf("b".repeat(CLAIM_BRANCH_MAX))).branch === "b".repeat(CLAIM_BRANCH_MAX), "a branch at the server's bound is sent");
+      ok(CLAIM_BRANCH_MAX === 255 && (await bodyOf("b".repeat(255))).branch === "b".repeat(255), "a branch at the server's bound, 255 (migration 167), is sent");
       const past = await bodyOf("b".repeat(CLAIM_BRANCH_MAX + 1));
       const blank = await bodyOf("  ");
       ok(!("branch" in past) && !("branch" in blank) && past.ticket === "SMD-9", "one past the bound, or blank, is left out, and the claim is still made");

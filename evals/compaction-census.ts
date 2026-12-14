@@ -709,6 +709,9 @@ export function prsOf(v: unknown, ticketKeys: ReadonlySet<string>): Pr[] | null 
   }
   return out;
 }
+/** The report's tally of claims naming no worktree, recorded or in the label, and of those that recorded theirs (SMD-5193). */
+export const noWorktreeTally = (claims: Claim[]): { none: number; of: number; recorded: number } =>
+  ({ none: claims.filter((c) => c.worktree === null).length, of: claims.length, recorded: claims.filter((c) => c.recorded).length });
 /** A claim's worktree is the one it recorded (SMD-5193), read as a working directory is (a name, or the last part of a path), else its label's. */
 export const claimOf = (c: ClaimRow): Claim => {
   const recorded = c.worktree ? worktreeOfCwd(c.worktree) : null;
@@ -852,6 +855,9 @@ export async function selfCheck(): Promise<number> {
   const blank = claimOf({ ...base, label: "worktree other-tree", worktree: "" });
   ok(byField.worktree === "calm-fox" && byField.recorded && byPath.worktree === "calm-fox" && byPath.recorded,
     "a claim's recorded worktree wins over its label: a name, or the worktree a path names, case folded");
+  const tally = noWorktreeTally([byField, byPath, byLabel, claimOf({ ...base, label: null, worktree: null })]);
+  ok(tally.none === 1 && tally.of === 4 && tally.recorded === 2,
+    "the report counts the claims naming no worktree and those that recorded theirs (mutation pass)");
   ok(byLabel.worktree === "other-tree" && !byLabel.recorded && blank.worktree === "other-tree" && !blank.recorded && !claims[0].recorded,
     "with none recorded (null, empty, or a row from before migration 167), the label's worktree is read");
   ok(claimStateAt(claims[1], at(19)) === "live" && claimStateAt(claims[1], at(20)) === "ended", "a released claim ends at its release");
@@ -1128,6 +1134,7 @@ export async function selfCheck(): Promise<number> {
   ok(bucketOf(H - 1) === "under 1 h" && bucketOf(H) === "1 to 4 h" && bucketOf(24 * H) === "24 h or more", "the buckets' edges");
   const text = render({ ...rep, transcripts: 1, memory: mem, claimsNoWorktree: { none: 1, of: 5, recorded: 2 } });
   ok(!/Summary:|talking of|continue/.test(text), "the report prints no transcript text");
+  ok(/claims naming no worktree, recorded or in the label: 1 of 5; 2 recorded theirs/.test(text), "the report says how many claims name no worktree and how many recorded theirs (mutation pass)");
   ok(/1\. Stale at restore/.test(text) && /5\. Recall proxy/.test(text), "the report prints every measure");
 
   console.log(`\n${pass} passed, ${fail} failed`);
@@ -1205,7 +1212,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     memory = measureMemory(index, refs, now, (file) => { const f = file.replace(/^\.\//, ""); return f.includes("/") ? null : modifiedOfFile(join(dir, f)); });
   }
   const report: Report = { transcripts: files.length, ...measure(reads, refs, before), memory,
-    claimsNoWorktree: { none: claims.filter((c) => c.worktree === null).length, of: claims.length, recorded: claims.filter((c) => c.recorded).length } };
+    claimsNoWorktree: noWorktreeTally(claims) };
   if (got.rows.every((r) => r.releasedAt === null)) console.error("compaction-census.ts: --claims: no claim in it has been released, so it was likely read without include_ended; measure 3 and the ownership splits read only what it holds");
   if (got.warning) console.error(`compaction-census.ts: --claims: ${got.warning}`);
   if (got.unread) console.error(`compaction-census.ts: --claims: ${got.unread} entries could not be read as claims and are left out`);

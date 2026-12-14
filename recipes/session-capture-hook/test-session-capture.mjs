@@ -4918,6 +4918,15 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(branchOf(WTB) === "rel", "a relative gitdir is read against the worktree's root");
   writeFileSync(join(WTB, ".git"), "gitdir: ../gitdirs/wt-b\r\n");
   assert(branchOf(WTB) === "rel", "a .git file written with CRLF is read, the carriage return no part of the path (review pass 3: `$` in multiline mode ends before it)");
+  writeFileSync(join(WTB, ".git"), "not a gitdir line\n");
+  assert(branchOf(WTB) === null && placeOf(WTB, "s-1").worktree === "wt-b", "a .git file with no gitdir line reads as no branch, and the rest of the place is still made (mutation pass)");
+  writeFileSync(join(WTB, ".git"), "gitdir: ../gitdirs/wt-b\n");
+  writeFileSync(join(TMP, "head-target"), "ref: refs/heads/linked\n");
+  rmSync(join(GITDIR, "HEAD"));
+  symlinkSync(join(TMP, "head-target"), join(GITDIR, "HEAD"));
+  assert(branchOf(WTB) === null, "a HEAD that is a symlink is not followed: no branch (mutation pass)");
+  rmSync(join(GITDIR, "HEAD"));
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/rel\n");
   rmSync(join(GITDIR, "HEAD"));
   const fifo = spawnSync("mkfifo", [join(GITDIR, "HEAD")]);
   // Not skipped in silence (review pass 1): every runner the suite runs on has mkfifo; Windows has no FIFO to read.
@@ -4930,6 +4939,8 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   const fullPlace = placeOf(WTB, "s".repeat(PLACE_BOUNDS.session));
   assert(JSON.stringify(pastPlace) === JSON.stringify({ worktree: "wt-b" }) && fullPlace.branch?.length === PLACE_BOUNDS.branch && fullPlace.session?.length === PLACE_BOUNDS.session,
     "a field past the server's bound is not sent (one over 4000 characters would refuse the whole renewal), and one at it is");
+  assert(placeOf(`/x/${"w".repeat(PLACE_BOUNDS.worktree)}`).worktree?.length === 200 && !("worktree" in placeOf(`/x/${"w".repeat(201)}`)),
+    "a worktree name of 200 characters is sent and one of 201 is not (mutation pass)");
   assert(["a b", "../x", "a/b", tok(9), "", undefined, 7].every((s) => !("session" in placeOf(WTB, s))), "a session id with white space or a path, a claim token, or no text is not sent");
   // Through the hook: a worktree whose branch can be read passes it.
   writeFileSync(join(WT, ".git"), `gitdir: ${GITDIR}\n`);
@@ -4955,6 +4966,12 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     "a token file held back by its .blocked.json is no second claim in work: the one claim's branch is still sent (review pass 6)");
   rmSync(join(CLAIMS, `${C(145)}.json`));
   rmSync(join(CLAIMS, `${C(145)}.blocked.json`));
+  writeFileSync(join(CLAIMS, `${C(147)}.json`), JSON.stringify({ id: C(147), token: tok(147), ticket: "SMD-9001", server: "other-brain" }), { mode: 0o600 });
+  age(1, 61);
+  await claimsHook();
+  assert(renews().at(-1)?.args.id === C(1) && renews().at(-1)?.args.branch === "me/smd-9001-place",
+    "a token file for a brain with no claim key is no second claim in work either: the one claim's branch is sent (mutation pass)");
+  rmSync(join(CLAIMS, `${C(147)}.json`));
   // The branch checked out names the claim's own only where it names the claim's ticket (review pass 5): a worktree
   // switched to `main` or a scratch branch sends none, and the agent's own branch stands.
   const { branchNamesTicket } = await import(SCRIPT);
@@ -5004,6 +5021,17 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   writeFileSync(join(STATE, "claims", `${C(134)}.json`), JSON.stringify({ ...stateOf(134), retryAt: Date.now() - 1 }));
   await claimsHook();
   assert(existsSync(join(CLAIMS, `${C(134)}.ended.json`)) && !existsSync(pChanged), "…and the next event's renewal meets the release and ends its file");
+  clearClaims();
+  putClaim(146, {}, "place-changed-live");
+  await claimsHook();
+  const retrySet = Number.isFinite(stateOf(146)?.retryAt);
+  claims.get(C(146)).state = "live";
+  writeFileSync(join(STATE, "claims", `${C(146)}.json`), JSON.stringify({ ...stateOf(146), retryAt: Date.now() - 1 }));
+  await claimsHook();
+  const afterRetry = renews().length;
+  await claimsHook();
+  assert(retrySet && stateOf(146)?.retryAt === undefined && Number.isFinite(stateOf(146)?.ok) && renews().length === afterRetry,
+    "a renewal that lands after the retry clears the retry time, so the claim is not due at every event after (mutation pass)");
   // Answered claim_changed with the claim released: ended at once, as CLAIM_RELEASED is (review pass 2).
   clearClaims();
   const pReleased = putClaim(135, {}, "place-changed");
@@ -5047,6 +5075,15 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(144), token: tok(144) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until soon (claim ${C(144)}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }] });
   assert(typeof held144 === "string" && stateOf(144)?.expiresAt === held144,
     "…and so does the agent's own renewal answered claim_changed with no time in its words (review pass 6)");
+  clearClaims();
+  putClaim(148);
+  await claimsHook();
+  const landed148 = Number.isFinite(stateOf(148)?.ok);
+  away = true;
+  await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(148), token: tok(148) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(148)}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }] });
+  away = false;
+  assert(landed148 && stateOf(148)?.ok === undefined,
+    "the agent's own renewal answered claim_changed leaves no landed renewal on record, even when the hook's renewal after it fails, so no prompt stamps it (mutation pass)");
   // The agent's own renewal answered claim_changed, seen by the claims hook in its words alone: made due, so the same
   // run renews it to learn where it stands (review pass 2).
   clearClaims();
@@ -5119,6 +5156,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(renews().length === 1, "a Stop turn inside the quarter lease renews nothing");
   await runHook({ session_id: "s-claims-cp", transcript_path: CLAUDE_T, cwd: SUB, hook_event_name: "PreCompact", trigger: "auto" }, env);
   assert(renews().length === 2 && calls.some((c) => c.name === "capture_thought"), "a compaction captures and renews the claim, two minutes after the last renewal");
+  assert(renews()[1]?.args.session === "s-claims-cp" && renews()[1]?.args.worktree === "wt", "…passing the place with the compaction's own session id, as the claims hook does (SMD-5193 PR 2 mutation pass)");
   await runHook({ session_id: "s-claims-end", transcript_path: CLAUDE_T, cwd: SUB, hook_event_name: "SessionEnd" }, env);
   assert(renews().length === 2, "…and a session's end a moment later renews nothing again — inside the minute");
   age(6, 2);
