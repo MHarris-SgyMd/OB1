@@ -33,7 +33,7 @@ import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets }
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { hostPathList, maskTokens, oneLine, realOrNull, scrubPaths, scrubUser, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubPaths, scrubUser, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
@@ -1062,12 +1062,17 @@ export async function run(input: RunInput): Promise<RunResult> {
   }
   // The review's own findings, each addressed only as its second read said, an open one with that read's answer
   // (`not a finding` included, so a person sees it); then the second read's new ones, open; and an unparsed report's
-  // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130).
+  // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130). The review's
+  // words have this host's paths and the user name replaced here, before the runner's own words frame them, which a
+  // name that is one of their words (`review`, `runner`) would garble; the PR body gives these the paths alone
+  // (SMD-5247 review pass 4).
+  const bodyPaths = [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths];
+  const theirs = (t: string): string => scrubUser(scrubHost(t, bodyPaths), deps.hostUser);
   const reviewFindings = [
-    ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${summary} (the review's second read answered: ${answers[i]})` : summary, fixed: addressed[i] === true })),
-    ...added.map((summary) => ({ summary, fixed: false })),
-    ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${unparsed}`, fixed: false }] : []),
-    ...unreadLines.map((line) => ({ summary: `A line of the review's report the runner couldn't read as a finding: ${line}`, fixed: false })),
+    ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${theirs(summary)} (the review's second read answered: ${theirs(answers[i])})` : theirs(summary), fixed: addressed[i] === true })),
+    ...added.map((summary) => ({ summary: theirs(summary), fixed: false })),
+    ...(unparsed !== null && unparsed !== "" ? [{ summary: `The review's report, which the runner couldn't read as findings (no line in the form its brief asks for):\n${theirs(unparsed)}`, fixed: false }] : []),
+    ...unreadLines.map((line) => ({ summary: `A line of the review's report the runner couldn't read as a finding: ${theirs(line)}`, fixed: false })),
   ];
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
@@ -1090,7 +1095,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     workerReport,
     reviewFindings,
     sizeCapBytes,
-    hostPaths: [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths],
+    hostPaths: bodyPaths,
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
   const summary: GateSummary = { pass: result.pass, failed: result.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: result.ciCheckFiles };
@@ -1122,7 +1127,7 @@ export async function run(input: RunInput): Promise<RunResult> {
       resumeReport,
       diffStat,
       openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
-      addressed: findings.filter((_, i) => addressed[i]),
+      addressed: findings.filter((_, i) => addressed[i]).map(theirs),
       installed,
       checks: checks.slice(-CHECKS_CAP),
       checksOmitted: Math.max(0, checks.length - CHECKS_CAP),

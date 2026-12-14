@@ -18,7 +18,7 @@
  *   bun scripts/agent-runner/publish-check.ts --self-check
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
@@ -26,7 +26,7 @@ import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
-import { USER_MIN, hostPathList, hostPathsIn, scrubHost, scrubUser, type HostPath } from "./text.ts";
+import { PLACEHOLDERS, USER_MIN, hostPathList, hostPathsIn, scrubHost, scrubUser, type HostPath } from "./text.ts";
 import { OUTSIDE_CLONE } from "./run.ts";
 
 const DAY = 86_400;
@@ -375,10 +375,13 @@ export async function selfCheck(): Promise<number> {
     // Every section of outside text.
     const all = buildPrBody(body({
       checks: [{ command: `sudo -u ${FAKE_USER} bun x.ts`, dir: ".", ok: true, resumed: false }],
-      openFindings: [`owned by ${FAKE_USER}`],
       suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `EACCES: ${FAKE_USER} can't write` }] },
     }), clean);
-    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("owned by <user>") && all.includes("EACCES: <user> can't write"), "a check's command, a finding and a suite's tail show <user>");
+    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("EACCES: <user> can't write"), "a check's command and a suite's tail show <user>");
+    // Review pass 4: the findings come framed in the runner's words, the review's already passed (run.ts): the body
+    // gives them the paths alone, so a user named review leaves the framing whole.
+    const framed = buildPrBody(body({ hostUser: "review", openFindings: ["x is owed (the review's second read answered: open)"], addressed: ["y (the review's words)"] }), clean);
+    ok(framed.includes("x is owed (the review's second read answered: open)") && framed.includes("y (the review's words)") && !framed.includes("<user>"), "the findings get the paths alone: a user named review leaves the runner's framing whole");
     // Review pass 2: the runner's own words in the inputs (a suite's note, a check's label, the directories installed)
     // get the paths alone, however its user is named.
     const notRun = buildPrBody(body({ hostUser: "run", suites: { kind: "ran", results: [{ suite: "a", ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }] } }), clean);
@@ -416,6 +419,11 @@ export async function selfCheck(): Promise<number> {
     ok(scrubUser("a.b+c a_b+c", "a.b+c") === "<user> a_b+c", "a name's own . or + is matched as itself, not as a pattern");
     ok(scrubUser("<main-checkout>/x <run> <user> main", "main") === "<main-checkout>/x <run> <user> <user>" && scrubUser("<main-checkout> checkout", "checkout") === "<main-checkout> <user>", "a placeholder holding the name's word is passed over whole");
     ok(scrubUser(scrubUser("whoami: user", "user"), "user") === "whoami: <user>", "a second pass changes nothing");
+    // Review pass 4: every placeholder the runner's scrubs write is one scrubUser passes over, so a new one can't be
+    // garbled by a user named after its word unseen.
+    const written = ["suites.ts", "run.ts", "live-run.ts", "live.ts", "text.ts"].flatMap((f) => [...readFileSync(join(import.meta.dir, f), "utf8").matchAll(/"(<[a-z][a-z-]*>)"/g)].map((m) => m[1]!));
+    const missing = [...new Set(written)].filter((w) => !(PLACEHOLDERS as readonly string[]).includes(w));
+    ok(written.length > 10 && missing.length === 0, `every placeholder the scrubs write is in PLACEHOLDERS${missing.length ? `: missing ${missing.join(", ")}` : ""}`);
   });
 
   await section("text.ts: the host's paths and their placeholders (SMD-5199)", () => {
