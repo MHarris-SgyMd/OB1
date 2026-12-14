@@ -118,7 +118,8 @@ function sandboxSection(installed: string[]): string[] {
  * the worker can still meet them. It takes the place of "Before you stop": its first part is that section's one line.
  * The gate part is no list of the gate's checks: it names what a worker can do something about (review passes 1 to 3:
  * a list by hand was wrong both ways, a pointer to the docs' section cost a long read, and a description of the secret
- * scan by kinds of secret missed that it flags ordinary lines). The last part says how the gate reads a report
+ * scan by kinds of secret missed that it flags ordinary lines; pass 4: an example of such a line in the brief is a
+ * line the scan flags in a report that echoes it, so the brief holds none). The last part says how the gate reads a report
  * (gate.ts `mentionsVerify`). brief-check.ts holds the text word for word.
  */
 function barSection(): string[] {
@@ -127,9 +128,9 @@ function barSection(): string[] {
     "Your work goes to a maintainer as a draft PR, and this is what it is held to. After you stop, only the review can bring you back, once, so meet it now.",
     "- Your own checks: run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
     "- One review: a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer.",
-    "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides a key or a token it flags a fixture's default password, and a line that only names a password and gives it a value or a type (`password: string`). If the work can't be done without such a line, stop and say so (the way out).",
+    "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides keys and tokens it can flag a fixture's default password, and a line that only gives a password a type or passes it on. If the work can't be done without a line of that kind, stop and say so (the way out), and put no such line in your report.",
     "- CI on the draft PR: it runs your code under every check the paths you touched call for, and the suites your sandbox can't run. Past your own checks (the first part), its checks are CI's to run, not yours, the consistency checker and the landing check among them, and you will not see the result.",
-    "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. An item only CI or a live run can show is one to say so of in your report: the way out is for work you can't do, not for an item you can't check.",
+    "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. If only CI or a live run can show an item, say that in your report: the way out is for work you can't do, not for an item you can't check.",
   ];
 }
 
@@ -214,7 +215,7 @@ export function buildBrief(input: BriefInput): string {
     "- A short final message as your report: what changed, each Verify item quoted with how you checked it (the bar's last part), and anything left undone.",
     "",
     "# The way out",
-    "- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.",
+    "- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, needs a line the gate's secret scan would flag (the bar, above), or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.",
   ].join("\n");
 }
 

@@ -475,6 +475,8 @@ export async function selfCheck(): Promise<number> {
       ok(late.result.gatePassed === true, `and one that answers each passes it, though the first report answered none${late.result.gatePassed ? "" : `: ${late.record.gate?.failed.join(", ")}`}`);
       const silent = await gated(WORKED, "");
       ok(silent.result.gatePassed === true && silent.result.publishable?.workerReport === WORKED, "a resumed worker that wrote no report leaves the first one gated and handed on");
+      const blank = await gated(WORKED, "  \n");
+      ok(blank.result.gatePassed === false && blank.record.gate?.failed.some((f) => f.includes("the worker left a report")) === true, "one whose report is white space alone has it read, and fails the gate as an empty report");
     });
 
     await section("a cost the record can't vouch for is recorded as not reported (SMD-4087 cut 3c-1 review pass 4)", async () => {
