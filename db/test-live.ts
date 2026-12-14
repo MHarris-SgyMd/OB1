@@ -26045,8 +26045,10 @@ if (want("26")) {
         async fetch(req) {
           // The mode as the call arrives, and the only one it answers by. A "slow" call sleeps 2.5 s, past its run's 1 s
           // OB1_LLM_TIMEOUT: by the time it wakes its run may have exited and the next case set its own mode, and a read of
-          // `mode` then could take the one-shot "half" answer meant for the next run's first call (SMD-5269).
+          // `mode` then could take the one-shot "half" answer meant for the next run's first call (SMD-5269). A one-shot
+          // mode ("half", "flaky") is spent in the same step it is read, so two calls arriving together never both take it.
           const asked = mode;
+          if (asked === "half" || asked === "flaky") mode = "answer";
           const body = (await req.json()) as { messages?: { content?: string }[] };
           bodies.push(body as Record<string, unknown>);
           prompts.push(String(body.messages?.at(-1)?.content ?? ""));
@@ -26061,18 +26063,12 @@ if (want("26")) {
           if (asked === "null") return new Response("null", { headers: { "content-type": "application/json" } });
           if (asked === "slow") await Bun.sleep(2500);
           // Prose once, then the answer: some answers unreadable, not every one.
-          if (asked === "half") {
-            mode = "answer";
-            return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
-          }
+          if (asked === "half") return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
           if (asked === "cut") return Response.json({ choices: [{ message: { content: '{"contradictions": [{"refs": ["t1", "t2"], "issue": "cut sh' }, finish_reason: "length" }] });
           // Transient every time: the retries run out (review pass 8, mutant).
           if (asked === "down") return new Response("busy", { status: 503 });
           // Transient once: a 503, then the answer.
-          if (asked === "flaky") {
-            mode = "answer";
-            return new Response("busy", { status: 503 });
-          }
+          if (asked === "flaky") return new Response("busy", { status: 503 });
           if (asked === "refs") {
             return Response.json({ choices: [{ message: { content: JSON.stringify({ stale_facts: [
               { refs: [2], issue: "zq3 two" }, { refs: ["3"], issue: "zq3 three" }, { refs: ["T4"], issue: "zq3 four" },
