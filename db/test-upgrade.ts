@@ -8538,6 +8538,140 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
   await sql.close();
 }
 
+console.log("\n[20db] Migration 167: onto a populated brain at the file before it — refused by name without 166's helpers, 151's table or a column of it, nothing made; then applied: every part as it was and none holding an accept's record, the six-argument decision gone and the seven-argument one holding its grants, on Postgres; a decision with no actor refused where the file before made one; a part decided before the file, its time in microseconds, decided by the reader of that decision as the client holds it; a decision that waits behind two others, which leave the status it read, a stale read once they commit; a re-apply is a no-op (SMD-4446 PR 3b-1)");
+{
+  const the167 = MIGRATIONS.find((f) => /^\d{3}_part_decisions\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the167.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the167 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
+  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const KEY = "consolidate:stub+writer@p4d6";
+  const O = await thought("upgrade 167: the count stands at 40; the review is open; the rota is Ana's; the gate opens at nine; the door is red");
+  const N = await thought("upgrade 167: the count is 52 now; the review closed; the rota went to Cy; the gate opens at ten now; the door is blue");
+  const part = async (statement: string, shown: string) =>
+    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(O)}, ${await fp(N)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  const OLD = "review_settled_part(uuid, text, text, jsonb, boolean, text)", SIG = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";
+  const WHO = `{"name": "upgrade-167-op"}`;
+  type Decided = { ok: boolean; error?: string; status?: string; was?: string; was_at?: string | null; reviewed_at?: string | null; forced?: boolean };
+
+  // A brain at the file before it: a part accepted with no actor, as that file's decision allowed; one accepted and
+  // one rejected by a named reviewer; two left pending. A role granted the decision, and PUBLIC's EXECUTE revoked.
+  const unnamed = await part("the count stands at 40", "the count is 52 now");
+  const accepted = await part("the review is open", "the review closed");
+  const rejected = await part("the rota is Ana's", "the rota went to Cy");
+  const pending = await part("the gate opens at nine", "the gate opens at ten now");
+  const raced = await part("the door is red", "the door is blue");
+  const unnamedSaid = (await sql`SELECT review_settled_part(${unnamed}::uuid, 'accept') AS r`)[0].r as Decided;
+  await sql`SELECT review_settled_part(${accepted}::uuid, 'accept', 'right', (${WHO}::text)::jsonb)`;
+  await sql`SELECT review_settled_part(${rejected}::uuid, 'reject', 'not so', (${WHO}::text)::jsonb)`;
+  await sql`SELECT review_settled_part(${raced}::uuid, 'accept', 'right', (${WHO}::text)::jsonb)`;
+  // A time with microseconds, which the file before wrote (now()) and a client's Date does not hold.
+  await sql`UPDATE settled_parts SET reviewed_at = date_trunc('milliseconds', reviewed_at) + interval '456 microseconds' WHERE id IN (${accepted}::uuid, ${raced}::uuid)`;
+  const DECIDER = "ob1_upgrade_167_decider", OTHER = "ob1_upgrade_167_other";
+  await sql.unsafe(`DROP ROLE IF EXISTS ${DECIDER}; DROP ROLE IF EXISTS ${OTHER}; CREATE ROLE ${DECIDER} NOLOGIN; CREATE ROLE ${OTHER} NOLOGIN; REVOKE ALL ON FUNCTION ${OLD} FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${OLD} TO ${DECIDER}`);
+  const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at, reviewed_at::text AS reviewed_at, reviewed_by, review_note FROM settled_parts ORDER BY id`);
+  const forms = async () => (await sql`SELECT pg_get_function_identity_arguments(oid) AS a FROM pg_proc WHERE proname = 'review_settled_part' ORDER BY 1`).map((r: { a: string }) => r.a.split(", ").length).join();
+  const columns = async () => Number((await sql`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = current_schema() AND table_name IN ('settled_parts', 'settled_parts_away') AND column_name LIKE 'accepted\_%'`)[0].n);
+  const checks = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conname = 'settled_parts_accept_record'`)[0].n);
+  const apply167 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the167 }).then(() => "applied", (e: Error) => e.message);
+  const partsBefore = await parts();
+  assert(unnamedSaid.ok === true && unnamedSaid.status === "accepted" && (await forms()) === "6" && (await columns()) === 0,
+    `at the file before it the decision is the six-argument one, an accept with no actor is made, and no part holds an accept's record (${JSON.stringify(unnamedSaid)}; ${await forms()} arguments; ${await columns()} columns)`);
+
+  // Refused by name without either of 166's helpers, 151's table, or a column of it the decision reads: nothing made,
+  // the decision the brain had left standing with its grants.
+  const NEEDS = `migration ${NUM} needs 016, 151 and 166; this schema lacks `;
+  const unrefused: string[] = [];
+  const tryWithout = async (away: string, back: string, lacks: string) => {
+    await sql.unsafe(away);
+    const got = await apply167();
+    await sql.unsafe(back).catch((e: Error) => unrefused.push(`${lacks} could not be put back: ${e.message.slice(0, 60)}`));
+    if (got !== `${NEEDS}${lacks}` || (await columns()) !== 0 || (await checks()) !== 0 || (await forms()) !== "6") unrefused.push(`${lacks}: ${got.slice(0, 90)}`);
+  };
+  await tryWithout(`ALTER FUNCTION ob1_capture_function_acl(integer, text, text[]) RENAME TO ob1_capture_function_acl_away`, `ALTER FUNCTION ob1_capture_function_acl_away(integer, text, text[]) RENAME TO ob1_capture_function_acl`, "ob1_capture_function_acl");
+  await tryWithout(`ALTER FUNCTION ob1_replay_function_acl(regprocedure, text) RENAME TO ob1_replay_function_acl_away`, `ALTER FUNCTION ob1_replay_function_acl_away(regprocedure, text) RENAME TO ob1_replay_function_acl`, "ob1_replay_function_acl");
+  await tryWithout(`ALTER TABLE settled_parts RENAME TO settled_parts_away`, `ALTER TABLE settled_parts_away RENAME TO settled_parts`, "settled_parts, settled_parts.status, settled_parts.reviewed_at, settled_parts.review_note, settled_parts.older_fingerprint, settled_parts.newer_fingerprint");
+  await tryWithout(`ALTER TABLE settled_parts RENAME COLUMN review_note TO review_note_away`, `ALTER TABLE settled_parts RENAME COLUMN review_note_away TO review_note`, "settled_parts.review_note");
+  const can = async (role: string, sig: string) => Boolean((await sql`SELECT has_function_privilege(${role}, ${sig}, 'EXECUTE') AS y`)[0].y);
+  assert(unrefused.length === 0 && (await parts()) === partsBefore && (await can(DECIDER, OLD)) && !(await can(OTHER, OLD)),
+    `without either of 166's helpers, 151's table or a column the decision reads, the file is refused and names what is missing; no column and no CHECK made, the six-argument decision standing with its grants, every part as it was (${unrefused.join(" | ") || "4 tried"})`);
+
+  const applied = await apply167();
+  const record = await sql`SELECT count(*)::int AS n, count(*) FILTER (WHERE accepted_forced IS NULL AND accepted_older_fingerprint IS NULL AND accepted_newer_fingerprint IS NULL)::int AS none, count(*) FILTER (WHERE status = 'accepted')::int AS accepted FROM settled_parts`;
+  const formRow = await sql`SELECT migration, arg_types FROM ob1_function_forms WHERE function_name = 'review_settled_part'`;
+  assert(applied === "applied" && (await parts()) === partsBefore && (await columns()) === 3 && (await checks()) === 1 && Number(record[0].n) === 5 && Number(record[0].none) === 5 && Number(record[0].accepted) === 3,
+    `applied: every part as it was, the three accepted ones among them holding no accept's record, which that accept did not make; three columns and one CHECK made (${applied}; ${record[0].none} of ${record[0].n} with none, ${record[0].accepted} accepted)`);
+  assert((await forms()) === "7" && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)) && formRow.length === 1 && Number(formRow[0].migration) === Number(NUM),
+    `the six-argument decision is gone and the seven-argument one holds its grants: the role granted before the file may run it, and a role that was not may not, PUBLIC's EXECUTE revoked as it was; the form is recorded as ${NUM}'s (${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)}; ${formRow.map((r: { migration: number }) => r.migration).join()})`);
+
+  // A decision with no actor is refused now, by position as a caller of the old form gave it, and the part stays pending.
+  const noActor = (await sql`SELECT review_settled_part(${pending}::uuid, 'accept') AS r`)[0].r as Decided;
+  const nullActor = (await sql`SELECT review_settled_part(${pending}::uuid, 'accept', 'right', NULL, false, 'pending') AS r`)[0].r as Decided;
+  const pendingStill = String((await sql`SELECT status FROM settled_parts WHERE id = ${pending}::uuid`)[0].status);
+  assert(noActor.ok === false && noActor.error === "ACTOR_REQUIRED" && nullActor.ok === false && nullActor.error === "ACTOR_REQUIRED" && pendingStill === "pending",
+    `a decision with no actor, which the file before made, is refused ACTOR_REQUIRED, called with two arguments and with the old form's six, and the part is left pending (${noActor.error}; ${nullActor.error}; ${pendingStill})`);
+
+  // A part decided before the file keeps its time in microseconds. Its reader holds the time as the client gives it,
+  // a Date of milliseconds: that reader is on the row as read, and one that gives no time for a decided row is not let
+  // through on the status alone. The decision made then records what an accept records.
+  const before = (await sql`SELECT reviewed_at, to_char(reviewed_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') AS at FROM settled_parts WHERE id = ${accepted}::uuid`)[0] as { reviewed_at: Date; at: string };
+  const noTime = await sql`SELECT review_settled_part(${accepted}::uuid, 'reject', 'no time', (${WHO}::text)::jsonb, false, 'accepted') AS r`.then(() => "made", (e: { errno?: string; message: string }) => `${e.errno ?? "?"}: ${e.message}`);
+  const undone = (await sql`SELECT review_settled_part(${accepted}::uuid, 'reject', 'on a second look', (${WHO}::text)::jsonb, false, 'accepted', ${before.reviewed_at.toISOString()}::timestamptz) AS r`)[0].r as Decided;
+  const after = (await sql`SELECT reviewed_at, to_char(reviewed_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') AS at FROM settled_parts WHERE id = ${accepted}::uuid`)[0] as { reviewed_at: Date; at: string };
+  const redone = (await sql`SELECT review_settled_part(${accepted}::uuid, 'accept', 'right after all', (${WHO}::text)::jsonb, false, 'rejected', ${after.reviewed_at.toISOString()}::timestamptz) AS r`)[0].r as Decided;
+  const redoneRow = (await sql`SELECT accepted_forced AS forced, accepted_older_fingerprint = older_fingerprint AS o, accepted_newer_fingerprint = newer_fingerprint AS n FROM settled_parts WHERE id = ${accepted}::uuid`)[0] as { forced: boolean | null; o: boolean | null; n: boolean | null };
+  assert(/\.\d{3}456$/.test(before.at) && /^22023: review_settled_part: a p_was of accepted or rejected needs p_was_at/.test(noTime)
+         && undone.ok === true && undone.was === "accepted" && /\.\d{3}000$/.test(after.at) && after.reviewed_at.getTime() > before.reviewed_at.getTime()
+         && redone.ok === true && redone.forced === false && redoneRow.forced === false && redoneRow.o === true && redoneRow.n === true,
+    `a part accepted before the file, its time in microseconds, is decided by the reader that gives that time as a Date holds it, and not on its status with no time; the decision's own time is in milliseconds and later, and an accept after it records that it was not forced and both fingerprints (${before.at} -> ${after.at}; ${noTime.slice(0, 50)}; forced ${redoneRow.forced})`);
+
+  // Two sessions read one decision, an accept. The second makes two decisions in a transaction not yet committed, a
+  // reject and an accept, which leave the status as both read it. The first's reject waits behind them on the lock;
+  // when they commit it is a stale read, told the row's status and time, and the row is as the second left it. Under
+  // the file before, which compared the status alone, the first's reject landed.
+  const other = new SQL({ url: URL_, max: 1 }), third = new SQL({ url: URL_, max: 1 });
+  const thirdPid = Number((await third`SELECT pg_backend_pid() AS p`)[0].p);
+  const waitOf = async (answered: Promise<unknown>): Promise<string> => {
+    let done = false;
+    void answered.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 600 && !done; i++) {
+      const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${thirdPid}`)[0] as { t: string | null; e: string | null } | undefined;
+      if (w?.t === "Lock") return String(w.e);
+      await Bun.sleep(20);
+    }
+    return done ? "answered without waiting" : "never seen waiting";
+  };
+  const read = ((await sql`SELECT reviewed_at FROM settled_parts WHERE id = ${raced}::uuid`)[0].reviewed_at as Date).toISOString();
+  let waitedOn = "", late: Promise<Decided> = Promise.resolve({ ok: true }), between: Decided[] = [];
+  try {
+    await other.begin(async (held) => {
+      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'reject', 'the second, first', '{"name": "upgrade-167-second"}'::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided);
+      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'accept', 'the second, again', '{"name": "upgrade-167-second"}'::jsonb, false, 'rejected', ${String(between[0].reviewed_at)}::timestamptz) AS r`)[0].r as Decided);
+      late = (async () => (await third`SELECT review_settled_part(${raced}::uuid, 'reject', 'the first, late', (${WHO}::text)::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided)();
+      waitedOn = await waitOf(late);
+    });
+  } catch (e) { between = [{ ok: false, error: `threw: ${(e as Error).message.slice(0, 100)}` }]; }
+  const lateSaid = await Promise.race([late, Bun.sleep(10_000).then(() => ({ ok: true, error: "still waiting 10 s after the commit" }) as Decided)]).catch((e: Error) => ({ ok: true, error: `threw: ${e.message.slice(0, 100)}` }) as Decided);
+  const racedRow = (await sql`SELECT status, reviewed_by, review_note, reviewed_at FROM settled_parts WHERE id = ${raced}::uuid`)[0] as { status: string; reviewed_by: string | null; review_note: string | null; reviewed_at: Date };
+  await other.close(); await third.close();
+  assert(between.length === 2 && between.every((b) => b.ok === true) && new Date(String(between[1].reviewed_at)).getTime() > new Date(String(between[0].reviewed_at)).getTime() && waitedOn !== "answered without waiting" && waitedOn !== "never seen waiting"
+         && lateSaid.ok === false && lateSaid.error === "STALE_READ" && lateSaid.status === "accepted" && new Date(String(lateSaid.reviewed_at)).getTime() === racedRow.reviewed_at.getTime() && racedRow.reviewed_at.toISOString() !== read
+         && racedRow.status === "accepted" && racedRow.reviewed_by === "upgrade-167-second" && racedRow.review_note === "the second, again",
+    `on Postgres, a reject by the reader of an accept waits on the lock behind another session's reject and accept of that part, each at its own time; once they commit it is STALE_READ, told the row's status, the one it read, and the row's time, which is not; the row is as the other session left it (waited on ${waitedOn}; ${lateSaid.error ?? "made"} ${lateSaid.status}; ${racedRow.reviewed_by}: ${racedRow.review_note})`);
+
+  // A re-apply is a no-op: the parts and what each accept recorded, the one form and its grants.
+  const whole = async () => `${await parts()} ${JSON.stringify(await sql`SELECT id::text AS id, accepted_forced, accepted_older_fingerprint, accepted_newer_fingerprint FROM settled_parts ORDER BY id`)}`;
+  const wholeBefore = await whole();
+  const again = await apply167();
+  assert(again === "applied" && (await whole()) === wholeBefore && (await forms()) === "7" && (await checks()) === 1 && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)),
+    `applied again is a no-op: every part and what its accept recorded as they were, one decision of seven arguments, one CHECK, the grants kept (${again}; ${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)})`);
+
+  await sql.unsafe(`DROP OWNED BY ${DECIDER}; DROP ROLE ${DECIDER}; DROP ROLE ${OTHER}`);
+  await sql.close();
+}
+
 console.log("\n[21] test-support's schema reset leaves nothing of Daemonic Brain's in public — every table, function and type a migration creates is on its drop lists (SMD-1749)");
 {
   // The reset drops a hand-kept list, and a name a migration added without a

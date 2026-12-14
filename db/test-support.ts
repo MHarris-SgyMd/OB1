@@ -629,6 +629,9 @@ const FUNCTIONS = [
   // the lineage row's drop.
   "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)",
   "review_settled_part(uuid, text, text, jsonb, boolean, text)",
+  // 167 (SMD-4446 PR 3b-1): the decision under one more argument, the time of the decision its caller read. The
+  // six-argument form stays listed: a database that stopped before 167 still holds it.
+  "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)",
   "ob1_keep_part_judgement()",
   "ob1_drop_part_derivation()",
   // 154 (SMD-4446): the pass's removal of a part that is no longer a judgement of its texts. (154 also carries 149's
