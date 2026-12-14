@@ -42,10 +42,6 @@ import {
   substituteMigration,
   DEFAULT_CHUNK_CONTEXT,
   resolveBackfillLimit,
-  ACCEPTED_CAVEAT_PREFIX,
-  CLAIM_EVIDENCE_ROWS_SQL,
-  REEMBED_KEY_MODEL_SQL_RE,
-  REEMBED_OWN_KEY_SQL_RE,
   RELEASE_SHIPPED_RE,
   THOUGHT_STATS_SHIPPED_RE,
   UPSERT_THREE_ARG_SHIPPED_RE,
@@ -82,6 +78,12 @@ import {
   walkRemedy,
   UPDATE_THOUGHT_SIGNATURE_9,
 } from "./config.mjs";
+import {
+  ACCEPTED_CAVEAT_PREFIX,
+  CLAIM_EVIDENCE_ROWS_SQL,
+  REEMBED_KEY_MODEL_SQL_RE,
+  REEMBED_OWN_KEY_SQL_RE,
+} from "./pass-keys.mjs";
 import { stripSqlComments, supabaseIsmsIn } from "./sql-rules.mjs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
@@ -3512,7 +3514,7 @@ console.log("\n[28] Migration 029: supersession proposals — candidates, the on
 console.log("\n[29] Migration 030's substituted literals are pinned — 021's grammar, the caveat prefix, the own-key spelling, the evidence rows (SMD-1193)");
 {
   // 030 is hashed as a template: what it DOES on a brain where it is still
-  // pending, and what every --reapply does, comes from these config.mjs values
+  // pending, and what every --reapply does, comes from these pass-keys.mjs values
   // at run time, with no drift signal from the ledger. Changing one is a data
   // migration and gets a new file; this pins the spellings applied brains ran.
   const file021 = readFileSync(join(MIGRATIONS, "021_embedding_model_per_row.sql"), "utf8");

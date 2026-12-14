@@ -659,7 +659,8 @@ import { orphanCensus, sweepOrphans, type SweepResult } from "./rebuild.ts";
 import { databaseUnavailable, outageWait, PERMANENT_REFUSALS, throughOutage, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { liveGate, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { MIN_STAMP_EVERY_S, passStamper, type MalformedBlock, type PassOutcome, type PassStamper, type SleepMark } from "./pass-stamp.ts";
-import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagHoldWays, retagKey, startRefusalRemedy } from "./config.mjs";
+import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, startRefusalRemedy } from "./config.mjs";
+import { reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagHoldWays, retagKey } from "./pass-keys.mjs";
 import { commandLine, consoleWriter, flagList, numberProblem, optionReader, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
 
@@ -1161,7 +1162,7 @@ async function subjectsPool(sql: SQL, job: string, at: { bound?: string; mineSin
 
 /**
  * The re-tag pass's pool (SMD-2298 PR 4b-3): its claims under its key by status, and as `unpooled` the backlog its
- * pool step adds or puts back — db/config.mjs's RETAG_BACKLOG_AS_KEY_SQL with the key as the target, the backlog a run
+ * pool step adds or puts back — db/pass-keys.mjs's RETAG_BACKLOG_AS_KEY_SQL with the key as the target, the backlog a run
  * recording it finds, which while the key is recorded is the recorded key's, and before a first period records it is
  * what that period re-tags. The backlog read first: a thought the pass pools between the two reads is counted twice
  * for a poll rather than nowhere (consolidation's parts' rule). A failed claim is the operator's, as every pass's is.
@@ -2313,7 +2314,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   const retagKeyLine = (named: string): string => {
     const shown = cleanForDisplay(named);
     const lead = `  re-tag held (key): ob1_config.retag_key is ${shown}, and this stack tags under ${JOBS.retag} (OB1_METADATA_MODEL, and this tree's tag prompt version ${METADATA_PROMPT_VERSION}) — the scheduler records the key when none is, and never switches one.`;
-    // The ways out, defined once with preflight's sleep row (db/config.mjs's retagHoldWays, SMD-2298 PR 4b-4).
+    // The ways out, defined once with preflight's sleep row (db/pass-keys.mjs's retagHoldWays, SMD-2298 PR 4b-4).
     return `${lead} ${retagHoldWays(named, cfg.metadataModel, METADATA_PROMPT_VERSION, shellWord, cleanForDisplay)} Read again at each idle poll, each period's start and while re-tag runs; the other passes run on`;
   };
   /**

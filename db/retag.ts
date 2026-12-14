@@ -112,7 +112,7 @@
  * held to the background slots' share (installBackgroundSlots).
  *
  * The pool's key is `retag:<metadata model>@p<METADATA_PROMPT_VERSION>`
- * (db/config.mjs's retagKey). The first run that writes records it in
+ * (db/pass-keys.mjs's retagKey). The first run that writes records it in
  * `ob1_config.retag_key`; a run under another key — OB1_METADATA_MODEL set
  * differently in this shell, or a new prompt version — is refused without
  * --switch-key, since the tags would then be a mixture of two models'
@@ -129,7 +129,7 @@
  * `succeeded` when it is locked: review pass 1); a failed one waits for
  * --retry-failed, and a claimed one is its holder's. Preflight's
  * `retag pass` row counts the pool and the backlog by the same predicate,
- * db/config.mjs's RETAG_DUE_SQL (PR 3a). The engine takes what a caller like
+ * db/pass-keys.mjs's RETAG_DUE_SQL (PR 3a). The engine takes what a caller like
  * the sleep scheduler passes (PR 4a-1, RetagOptions): the abort of a call in
  * hand, the admit gate, session settings, the banner and summary left out, the
  * start told. --follow (PR 4a-2) runs it on the shared follower helpers
@@ -167,7 +167,7 @@ import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
-import { parseRetagKey, RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_DUE_SQL, RETAG_TAGS_ROW_SQL, retagKey } from "./config.mjs";
+import { parseRetagKey, RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_DUE_SQL, RETAG_TAGS_ROW_SQL, retagKey } from "./pass-keys.mjs";
 
 /** Every argument accounted for (db/cli.ts): an unknown flag, or one given twice, is refused before anything is read (SMD-2015). */
 const FLAGS = {
@@ -480,7 +480,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
 
   /**
    * Whether thought `t`, beside its tags row `d`, is in the backlog: the
-   * header's five kinds, db/config.mjs's RETAG_DUE_SQL over its
+   * header's five kinds, db/pass-keys.mjs's RETAG_DUE_SQL over its
    * RETAG_TAGS_ROW_SQL — the definition preflight's `retag pass` row counts by
    * (SMD-2298 PR 3a).
    */

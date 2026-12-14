@@ -21,11 +21,12 @@
  * whose inside is scanned the same way (a plpgsql body's `--` is a comment; its
  * literals are literals). Newlines are kept, so a line number in the result is
  * a line number in the source (SMD-1796; the literal-aware strip SMD-1316 asked
- * for — a `--` inside a string no longer hides the rest of its line). Shared by
- * test-schema [10] and check-consistency's Supabase-isms check through
- * supabaseIsmsIn(); config.mjs's ownedFunctionsIn reads sqlMasked instead,
- * which blanks literals and bodies whole too, because a CREATE inside a body
- * is not a definition.
+ * for — a `--` inside a string no longer hides the rest of its line). Read by
+ * the three readers below — supersededStatements, supabaseIsmsIn (test-schema
+ * [10]'s and check-consistency's Supabase-isms check) and destructiveSqlIn —
+ * and called directly by test-schema, check-consistency and test-server;
+ * config.mjs's ownedFunctionsIn reads sqlMasked instead, which blanks literals
+ * and bodies whole too, because a CREATE inside a body is not a definition.
  */
 export function stripSqlComments(text) {
   let out = "";
