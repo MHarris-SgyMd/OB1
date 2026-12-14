@@ -2709,6 +2709,19 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       if (refusals.length) {
         problems.push(refusedWords(c.older_id, refusals));
         partsUnrecorded = true;
+        // The store refused a part, and no text was found moved: the pair's waiting parts are not tested below, and
+        // nothing after this gives them an outcome. One a write of this judgement recorded again, or met, is named:
+        // its row is gone, its statement in the row that took its place, whatever an earlier attempt of the run left
+        // it as. SMD-4446 PR 3b-4: such a part kept that attempt's outcome, so a row left where a write found the
+        // text moved, then recorded again by the next attempt, was still counted as left (run on Postgres: two parts
+        // counted where one waited). The others keep what they had: they wait as they were.
+        if (textMoved === null) {
+          for (const wp of waitingByOlder.get(c.older_id) ?? []) {
+            if (!partRowsMet.has(wp.id)) continue;
+            dealt.add(wp.id);
+            partEnds.set(wp.id, "named");
+          }
+        }
       }
       /**
        * Nothing more of the judgement is recorded: it is of a text that is no longer there or of a thought that is
@@ -2809,6 +2822,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
               alsoLeft++;
             }
           }
+          // …and so is each row this judgement's writes made, which is at the text as it was, as where a write finds
+          // the move (above). SMD-4446 PR 3b-4: they were marked there and not here, so where the move was found by a
+          // removal at every attempt, past the bound on put-backs, the summary was short by the row the last attempt
+          // made (run on Postgres: one part counted left where two waited). Where the thought is put back, the next
+          // attempt meets the row as a waiting part and gives it its end.
+          for (const made of partRowsMade) partEnds.set(made, "moved");
           break;
         }
       }

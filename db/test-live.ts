@@ -20169,7 +20169,7 @@ if (want("16")) {
           : /gateway/.test(both) ? { unrelated: 0.02, related: 0.15, evolves: 0.1, duplicate: 0.03, outdates: 0.7 }
           : /pager/.test(both) ? { unrelated: 0.05, related: 0.2, evolves: 0.6, duplicate: 0.05, outdates: 0.1 }
           // Decide version 6's pairs (SMD-4446), each an outdates at the floor the writer names a part of.
-          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
+          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chancel|infirmary|hospice|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
           : { unrelated: 0.9, related: 0.05, evolves: 0.02, duplicate: 0.01, outdates: 0.02 };
         const probabilities: Record<string, number> = { ...Object.fromEntries(d.options.map((o) => [o.id, p[o.id] ?? 0])), __insufficient_evidence__: 0 };
         const ids = Object.keys(probabilities);
@@ -20183,7 +20183,7 @@ if (want("16")) {
     // and a judge-mode pass's are counted in `calls` too, under names of their own.
     // `siloMoves` names the calls during which the silo pair's newer text moves, and `siloHides` the one during which
     // its older thought's vector leaves the pair's axis. `probeCalls`, above, counts the pass's one-token calls.
-    const parts6 = { rotaOld: "", badgeNew: "", lockerOld: "", vaultNew: "", kioskOld: "", jettyNew: "", lagoonNew: "", canalOld: "", quayNew: "", slipNew: "", pierNew: "", wharfNew: "", depotNew: "", hangarNew: "", kilnNew: "", millNew: "", yardNew: "", siloOld: "", siloNew: "", siloMoves: [] as number[], siloHides: 0, easelNew: "", granaryNew: "", sacristyNew: "", krakenNew: "", titheOld: "", glebeOld: "", almonryOld: "", sundialNew: "", turretNew: "", barbicanOld: "", posternOld: "", pightleNew: "", wicketNew: "", ploughNew: "", transeptNew: "", clerestoryNew: "", cloisterNew: "", calls: {} as Record<string, number> };
+    const parts6 = { rotaOld: "", badgeNew: "", lockerOld: "", vaultNew: "", kioskOld: "", jettyNew: "", lagoonNew: "", canalOld: "", quayNew: "", slipNew: "", pierNew: "", wharfNew: "", depotNew: "", hangarNew: "", kilnNew: "", millNew: "", yardNew: "", siloOld: "", siloNew: "", siloMoves: [] as number[], siloHides: 0, easelNew: "", granaryNew: "", sacristyNew: "", krakenNew: "", titheOld: "", almonryOld: "", sundialNew: "", turretNew: "", barbicanOld: "", posternOld: "", wicketNew: "", transeptNew: "", clerestoryNew: "", cloisterNew: "", calls: {} as Record<string, number> };
     /** While set, the writer's next proposal call is refused 401, and the tier's address answers 404 from then on, as an address that is no tier (SMD-4352). */
     let writerRefusesAsTierMoves = false;
     let tierIsGone = false;
@@ -20614,6 +20614,15 @@ if (want("16")) {
           // Two parts at every judgement.
           called("dorter");
           answer = { parts: [partOf("dorter roof leaks", "dorter roof was leaded in May", "resolves", "the roof was leaded"), partOf("dorter door sticks", "dorter door was eased", "resolves", "the door was eased")], a_falls: "no", b_falls: "no" };
+        } else if (/hospice/.test(both)) {
+          // Two parts at every judgement.
+          called("hospice");
+          answer = { parts: [partOf("hospice roof leaks", "hospice roof was leaded in May", "resolves", "the roof was leaded"), partOf("hospice door sticks", "hospice door was eased", "resolves", "the door was eased")], a_falls: "no", b_falls: "no" };
+        } else if (/infirmary/.test(both)) {
+          // Two parts at the first judgement; from the second the first alone: the second, which no item names, is
+          // the pass's to remove.
+          const roof = partOf("infirmary roof leaks", "infirmary roof was leaded in May", "resolves", "the roof was leaded");
+          answer = { parts: called("infirmary") === 1 ? [roof, partOf("infirmary door sticks", "infirmary door was eased", "resolves", "the door was eased")] : [roof], a_falls: "no", b_falls: "no" };
         } else if (/garth well is dry/.test(both)) {
           // The cloister thought's second pair: a part at every judgement, and during the second call the thought's
           // own text moves, so that part's write finds it moved.
@@ -20639,6 +20648,12 @@ if (want("16")) {
           const bench = partOf("narthex bench is broken", "narthex bench was mended in May", "resolves", "the bench was mended");
           answer = { parts: called("narthex") === 1 ? [bench, partOf("narthex lamp is dim", "narthex lamp was trimmed", "resolves", "the lamp was trimmed")]
             : [{ ...bench, word: "fixes" }, ...Array.from({ length: 13 }, (_, i) => ({ ...bench, stale: `narthex pew is loose by ${i}`, word: "fixes" }))], a_falls: "no", b_falls: "no" };
+        } else if (/chancel/.test(both)) {
+          // One part at the first judgement; from the second fourteen items that are no part, as the narthex pair's:
+          // the first quotes the part's statement, the others statements of their own, two more than the pass keeps.
+          const rail = partOf("chancel rail is loose", "chancel rail was pinned in May", "resolves", "the rail was pinned");
+          answer = { parts: called("chancel") === 1 ? [rail]
+            : [{ ...rail, word: "fixes" }, ...Array.from({ length: 13 }, (_, i) => ({ ...rail, stale: `chancel step is worn by ${i}`, word: "fixes" }))], a_falls: "no", b_falls: "no" };
         } else if (/chapter roof leaks/.test(both)) {
           // Two parts and no whole at the first judgement; from the second the first part again, the second's
           // statement in an item that is no part, and the older thought said to fall whole.
@@ -21391,8 +21406,10 @@ if (want("16")) {
           const lifeCalls = () => CALLED.map((n) => `${n} ${parts6.calls[n] ?? 0}`).join(", ");
           const poolLine = (out: string) => out.split("\n").find((l) => /^ {2}pool: /.test(l))?.trim() ?? "no pool line";
           const judgedLine = (out: string) => out.split("\n").find((l) => /thought\(s\) judged/.test(l))?.trim().slice(0, 60) ?? "no summary";
-          /** Whether a row is the same row, undecided and still at the earlier text: a part that waits as it was. */
-          const waitsAsItWas = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === "pending";
+          /** Whether a read holds the one row an earlier read held, in this status: the same row, and not another that took its place. */
+          const sameRow = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>, status: string) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === status;
+          /** …undecided and still at the earlier text: a part that waits as it was. (SMD-4446 PR 3b-4: this, sameRow and staysStale were three copies of one test.) */
+          const waitsAsItWas = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => sameRow(now, was, "pending");
           const lifeFirstRun = await decide(denv);
           const lifeFirst = await lifeParts();
           const proposalOf = async (o: string, n: string) => ((await sql`SELECT id::text AS id, status, older_fingerprint AS ofp, newer_fingerprint AS nfp, (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = newer_id) AS nfp_now
@@ -22080,36 +22097,36 @@ if (want("16")) {
           parts6.titheOld = await seed("[16d] The tithe barn is empty.", 133, 4, ["tithe"]);
           const harrowNew = await seed("[16d] The harrow frame was straightened. The tithe barn was filled in May.", 133, 0, ["harrow", "tithe"]);
           const ploughOld = await seed("[16d] The plough share is dull.", 135, 3, ["plough"]);
-          parts6.glebeOld = await seed("[16d] The glebe field is fallow. The glebe gate is off its post. The glebe ditch is choked. The glebe hedge is gapped. The glebe stile is broken.", 135, 4, ["glebe"]);
+          const glebeOld = await seed("[16d] The glebe field is fallow. The glebe gate is off its post. The glebe ditch is choked. The glebe hedge is gapped. The glebe stile is broken.", 135, 4, ["glebe"]);
           const PLOUGH_TEXT = "[16d] The plough share was sharpened. The glebe field was sown in May, its gate rehung, its ditch cleared, its hedge laid and its stile mended.";
-          parts6.ploughNew = await seed(PLOUGH_TEXT, 135, 0, ["plough", "glebe"]);
+          const ploughNew = await seed(PLOUGH_TEXT, 135, 0, ["plough", "glebe"]);
           const byreOld = await seed("[16d] The byre door is off.", 189, 3, ["byre"]);
           const STILE_TEXT = "[16d] The stile step is rotten. The stile post is loose. The stile rail is split. The stile latch is bent.";
           const stileOld = await seed(STILE_TEXT, 189, 4, ["stile"]);
           const BYRE_TEXT = "[16d] The byre door was rehung. The stile step was renewed in May, its post reset, its rail spliced and its latch straightened.";
           const byreNew = await seed(BYRE_TEXT, 189, 0, ["byre", "stile"]);
           await decide(denv);
-          const [titheFirst, tithePropFirst, glebeFirst, glebePropFirst, stileFirst, stilePropFirst] = [await partsOf(parts6.titheOld, harrowNew), await proposalOf(parts6.titheOld, harrowNew), await partsOf(parts6.glebeOld, parts6.ploughNew), await proposalOf(parts6.glebeOld, parts6.ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew)];
+          const [titheFirst, tithePropFirst, glebeFirst, glebePropFirst, stileFirst, stilePropFirst] = [await partsOf(parts6.titheOld, harrowNew), await proposalOf(parts6.titheOld, harrowNew), await partsOf(glebeOld, ploughNew), await proposalOf(glebeOld, ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew)];
           await moveText(harrowNew, "[16d] The harrow frame was straightened. The tithe barn was filled in May. Checked on Tuesday.");
-          await moveText(parts6.ploughNew, `${PLOUGH_TEXT} Checked on Tuesday.`);
+          await moveText(ploughNew, `${PLOUGH_TEXT} Checked on Tuesday.`);
           await moveText(byreNew, `${BYRE_TEXT} Checked on Tuesday.`);
           await sql`UPDATE thoughts SET embedding = ${unit(192)}::vector WHERE id = ${stileOld}::uuid`;
           const [{ r: harrowRebuilt }] = (await sql`SELECT rebuild_derived(${harrowNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
-          const [{ r: ploughRebuilt }] = (await sql`SELECT rebuild_derived(${parts6.ploughNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
+          const [{ r: ploughRebuilt }] = (await sql`SELECT rebuild_derived(${ploughNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
           const [{ r: byreRebuilt }] = (await sql`SELECT rebuild_derived(${byreNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
           await sql`UPDATE thoughts SET embedding = ${unit(140)}::vector WHERE id = ${parts6.titheOld}::uuid`;
-          await sql`UPDATE thoughts SET embedding = ${unit(141)}::vector WHERE id = ${parts6.glebeOld}::uuid`;
-          const ploughStill = await movesAtPartDelete("plough", parts6.ploughNew, parts6.ploughNew, PLOUGH_TEXT);
+          await sql`UPDATE thoughts SET embedding = ${unit(141)}::vector WHERE id = ${glebeOld}::uuid`;
+          const ploughStill = await movesAtPartDelete("plough", ploughNew, ploughNew, PLOUGH_TEXT);
           const stileStill = await movesAtPartDelete("stile", byreNew, stileOld, STILE_TEXT);
           const loopRun = await decide(denv);
           await ploughStill();
           await stileStill();
           const [titheAfter, tithePropAfter, titheLineage, harrowClaim] = [await partsOf(parts6.titheOld, harrowNew), await proposalOf(parts6.titheOld, harrowNew), await lineageNow(parts6.titheOld, harrowNew), await claim6(harrowNew)];
-          const [glebeAfter, glebePropAfter, ploughClaim, stileAfter, stilePropAfter, byreClaim] = [await partsOf(parts6.glebeOld, parts6.ploughNew), await proposalOf(parts6.glebeOld, parts6.ploughNew), await claim6(parts6.ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew), await claim6(byreNew)];
+          const [glebeAfter, glebePropAfter, ploughClaim, stileAfter, stilePropAfter, byreClaim] = [await partsOf(glebeOld, ploughNew), await proposalOf(glebeOld, ploughNew), await claim6(ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew), await claim6(byreNew)];
           const loopCalls = `harrow ${parts6.calls.harrow}, tithe ${parts6.calls.tithe}, plough ${parts6.calls.plough}, glebe ${parts6.calls.glebe}, byre ${parts6.calls.byre}, stile ${parts6.calls.stile}`;
           const loopIdle = await decide(denv);
           const BYRE_BACK = `  ${byreNew}: the text of ${stileOld}, the older thought of one of its pairs, moved while the thought was in hand, found as a settled part of its pair with ${stileOld}, which is not judged again, was to be removed — the part is kept, and a stale proposal of that pair is left as it is; the thought is pending again, to be judged at the texts as they stand`;
-          const PLOUGH_BACK = `  ${parts6.ploughNew}: its own text moved while the thought was in hand, found as a settled part of its pair with ${parts6.glebeOld}, which is not judged again, was to be removed — the part is kept, and a stale proposal of that pair is left as it is; the thought is pending again, to be judged at the texts as they stand`;
+          const PLOUGH_BACK = `  ${ploughNew}: its own text moved while the thought was in hand, found as a settled part of its pair with ${glebeOld}, which is not judged again, was to be removed — the part is kept, and a stale proposal of that pair is left as it is; the thought is pending again, to be judged at the texts as they stand`;
           assert(titheFirst.length === 1 && tithePropFirst?.status === "pending" && harrowRebuilt.stale_proposals === 1 && harrowRebuilt.stale_parts === 1
               && titheAfter.length === 0 && tithePropAfter?.status === "rejected" && titheLineage?.older === false && titheLineage.newer === true && harrowClaim?.status === "succeeded"
               && parts6.calls.harrow === 2 && parts6.calls.tithe === 1 && !loopRun.out.includes(`found as a settled part of its pair with ${parts6.titheOld}`)
@@ -22117,7 +22134,7 @@ if (want("16")) {
             `a part whose pair is not judged again is removed before the thought's first pair is asked, its pair holding a stale proposal or not: that pair's older text moving during the call puts nothing back, no pair is asked twice, and the proposal is settled after the call at the texts as the attempt read them (${titheAfter.length} part(s); proposal ${tithePropAfter?.status}, its lineage row at the texts as they stand ${JSON.stringify(titheLineage ?? null)}; claim ${harrowClaim?.status}; writer calls ${loopCalls})`);
           assert(glebeFirst.length === 5 && glebePropFirst?.status === "pending" && ploughRebuilt.stale_proposals === 1 && ploughRebuilt.stale_parts === 5
               && glebeAfter.length === 2 && glebeAfter.every((r) => r.status === "stale" && glebeFirst.some((f) => f.id === r.id)) && glebePropAfter?.status === "stale" && ploughClaim?.status === "failed"
-              && ploughClaim.last_error === `2 settled parts of a moved text were not removed — this thought's text moved as its part on the pair with ${parts6.glebeOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, a stale proposal of that pair is left as it is, and the thought is not put back again; none of the thought's 1 pair(s) was asked`
+              && ploughClaim.last_error === `2 settled parts of a moved text were not removed — this thought's text moved as its part on the pair with ${glebeOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, a stale proposal of that pair is left as it is, and the thought is not put back again; none of the thought's 1 pair(s) was asked`
               && loopRun.out.split(PLOUGH_BACK).length === 3 && parts6.calls.plough === 1 && parts6.calls.glebe === 1
               && /^ {2}1 thought\(s\) judged, 2 failed, 0 deleted mid-pass, 4 put back by the pass for a text that moved while the thought was in hand \(each named above; a thought put back twice is two\)/m.test(loopRun.out)
               && partsMovedLine(loopRun.out) === "parts whose text moved: 7 removed by the pass (7 on a pair that is not judged again); 3 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so"
@@ -22128,7 +22145,7 @@ if (want("16")) {
               && byreClaim.last_error === `a settled part of a moved text was not removed — the older thought's text moved as its part on the pair with ${stileOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, a stale proposal of that pair is left as it is, and the thought is not put back again`
               && loopRun.out.split(BYRE_BACK).length === 3 && parts6.calls.byre === 2 && parts6.calls.stile === 1,
             `…and where it is the OLDER text of such a pair that moves after the thought's row is read, at every find, the thought is put back twice, and at the third find the part then in hand is kept, the thought is not put back, its other pair is still judged in that attempt, the pair's stale proposal is left stale with the part and not settled by that attempt, and its claim fails saying so (${stileFirst.length} parts at first, left: ${stileAfter.map((r) => r.status).join() || "none"}; proposal ${stilePropAfter?.status}; claim ${JSON.stringify(byreClaim ?? null)}; put back ${loopRun.out.split(BYRE_BACK).length - 1} time(s); writer calls ${loopCalls})`);
-          await sql`DELETE FROM thoughts WHERE id IN (${harrowOld}::uuid, ${parts6.titheOld}::uuid, ${harrowNew}::uuid, ${ploughOld}::uuid, ${parts6.glebeOld}::uuid, ${parts6.ploughNew}::uuid, ${byreOld}::uuid, ${stileOld}::uuid, ${byreNew}::uuid)`;
+          await sql`DELETE FROM thoughts WHERE id IN (${harrowOld}::uuid, ${parts6.titheOld}::uuid, ${harrowNew}::uuid, ${ploughOld}::uuid, ${glebeOld}::uuid, ${ploughNew}::uuid, ${byreOld}::uuid, ${stileOld}::uuid, ${byreNew}::uuid)`;
 
           // Review pass 4: the removal of a part whose pair is not judged again comes before the thought's first pair
           // is asked, where that pair holds no stale proposal. (It came after every call: an edit of that pair's older
@@ -22159,7 +22176,7 @@ if (want("16")) {
           const lecternNew = await seed("[16d] The lectern hinge was tightened. The almonry door was freed in May and the almonry bell was recast in May.", 150, 0, ["lectern", "almonry"]);
           const pightleOld = await seed("[16d] The pightle fence is down and the pightle gate is off.", 173, 3, ["pightle"]);
           const PIGHTLE_TEXT = "[16d] The pightle fence was put up in May and the pightle gate was rehung.";
-          parts6.pightleNew = await seed(PIGHTLE_TEXT, 173, 0, ["pightle"]);
+          const pightleNew = await seed(PIGHTLE_TEXT, 173, 0, ["pightle"]);
           const croftOld = await seed("[16d] The croft wall is down. The croft gate is off. The croft well is dry. The croft shed is bare.", 199, 3, ["croft"]);
           const CROFT_TEXT = "[16d] The croft wall was rebuilt in May, its gate rehung, its well cleaned and its shed stocked.";
           const croftNew = await seed(CROFT_TEXT, 199, 0, ["croft"]);
@@ -22170,10 +22187,10 @@ if (want("16")) {
           const smithyOld = await seed("[16d] The smithy bellows are split.", 152, 4, ["smithy"]);
           parts6.turretNew = await seed("[16d] The turret stair was mended. The smithy bellows were patched in May.", 152, 0, ["turret", "smithy"]);
           await decide(denv);
-          const [almonryFirst, garretFirst, smithyFirst, pightleFirst, croftFirst] = [await partsOf(parts6.almonryOld, lecternNew), await partsOf(garretOld, parts6.sundialNew), await partsOf(smithyOld, parts6.turretNew), await partsOf(pightleOld, parts6.pightleNew), await partsOf(croftOld, croftNew)];
-          const earlyProposals = (await proposalsOf(lecternNew)).length + (await proposalsOf(parts6.sundialNew)).length + (await proposalsOf(parts6.turretNew)).length + (await proposalsOf(parts6.pightleNew)).length;
+          const [almonryFirst, garretFirst, smithyFirst, pightleFirst, croftFirst] = [await partsOf(parts6.almonryOld, lecternNew), await partsOf(garretOld, parts6.sundialNew), await partsOf(smithyOld, parts6.turretNew), await partsOf(pightleOld, pightleNew), await partsOf(croftOld, croftNew)];
+          const earlyProposals = (await proposalsOf(lecternNew)).length + (await proposalsOf(parts6.sundialNew)).length + (await proposalsOf(parts6.turretNew)).length + (await proposalsOf(pightleNew)).length;
           await moveText(lecternNew, "[16d] The lectern hinge was tightened. The almonry door was freed in May and the almonry bell was recast in May. Checked on Tuesday.");
-          await moveText(parts6.pightleNew, `${PIGHTLE_TEXT} Checked on Tuesday.`);
+          await moveText(pightleNew, `${PIGHTLE_TEXT} Checked on Tuesday.`);
           await sql`UPDATE thoughts SET embedding = ${unit(174)}::vector WHERE id = ${pightleOld}::uuid`;
           await moveText(croftNew, `${CROFT_TEXT} Checked on Tuesday.`);
           await sql`UPDATE thoughts SET embedding = ${unit(200)}::vector WHERE id = ${croftOld}::uuid`;
@@ -22182,7 +22199,7 @@ if (want("16")) {
           await sql`UPDATE thoughts SET embedding = ${unit(160)}::vector WHERE id = ${parts6.almonryOld}::uuid`;
           await sql`UPDATE thoughts SET embedding = ${unit(161)}::vector WHERE id = ${garretOld}::uuid`;
           await sql`UPDATE thoughts SET embedding = ${unit(162)}::vector WHERE id = ${smithyOld}::uuid`;
-          const pightleStill = await movesAtPartDelete("pightle", parts6.pightleNew, parts6.pightleNew, PIGHTLE_TEXT);
+          const pightleStill = await movesAtPartDelete("pightle", pightleNew, pightleNew, PIGHTLE_TEXT);
           const croftStill = await movesAtPartDelete("croft", croftNew, croftNew, CROFT_TEXT);
           const earlyRun = await decide(denv, "--batch", "64", "--workers", "1");
           await pightleStill();
@@ -22190,7 +22207,7 @@ if (want("16")) {
           await sql.unsafe("DROP FUNCTION IF EXISTS zz_part_moves()");
           const [almonryAfter, garretAfter, smithyAfter, lecternClaim, sundialClaim, turretClaim] = [await partsOf(parts6.almonryOld, lecternNew), await partsOf(garretOld, parts6.sundialNew), await partsOf(smithyOld, parts6.turretNew), await claim6(lecternNew), await claim6(parts6.sundialNew), await claim6(parts6.turretNew)];
           const earlyCalls = `lectern ${parts6.calls.lectern}, almonry ${parts6.calls.almonry}, sundial ${parts6.calls.sundial}, garret ${parts6.calls.garret}, turret ${parts6.calls.turret}, smithy ${parts6.calls.smithy}`;
-          const [pightleAfter, pightleClaim, croftAfter, croftClaim] = [await partsOf(pightleOld, parts6.pightleNew), await claim6(parts6.pightleNew), await partsOf(croftOld, croftNew), await claim6(croftNew)];
+          const [pightleAfter, pightleClaim, croftAfter, croftClaim] = [await partsOf(pightleOld, pightleNew), await claim6(pightleNew), await partsOf(croftOld, croftNew), await claim6(croftNew)];
           // With its sign: a count that went below nought read as its digits (the fifth review: "-1" passed as 1).
           const noCandidate = /(-?\d+) thought\(s\) had no candidate;/.exec(earlyRun.out)?.[1] ?? "no such line";
           const ownBack = (n: string, o: string) => `  ${n}: its own text moved while the thought was in hand, found as a settled part of its pair with ${o}, which is not judged again, was to be removed — the part is kept; the thought is pending again, to be judged at the texts as they stand`;
@@ -22204,13 +22221,13 @@ if (want("16")) {
               && partsMovedLine(earlyRun.out) === "parts whose text moved: 9 removed by the pass (9 on a pair that is not judged again); 1 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
             `…and a thought whose own text moved after its row was read with a batch's is put back by that removal before a call is paid for, then judged at the text as it stands: one put-back between the two thoughts, each pair asked once in the run (put back ${ownBacks} time(s); writer calls ${earlyCalls}; claims ${sundialClaim?.status} and ${turretClaim?.status}; ${garretAfter.length + smithyAfter.length} part(s) left; ${judgedLine(earlyRun.out)}; ${partsMovedLine(earlyRun.out)})`);
           assert(pightleFirst.length === 2 && pightleAfter.length === 0 && pightleClaim?.status === "succeeded" && parts6.calls.pightle === 1
-              && earlyRun.out.split(ownBack(parts6.pightleNew, pightleOld)).length === 2 && noCandidate === "2",
-            `…and a thought with no candidate, put back by that removal and judged at the text as it stands, is counted once among the thoughts that had none, the croft thought the other (${pightleAfter.length} part(s) left; claim ${pightleClaim?.status}; put back ${earlyRun.out.split(ownBack(parts6.pightleNew, pightleOld)).length - 1} time(s); ${noCandidate} thought(s) had no candidate; writer calls for its pair ${parts6.calls.pightle})`);
+              && earlyRun.out.split(ownBack(pightleNew, pightleOld)).length === 2 && noCandidate === "2",
+            `…and a thought with no candidate, put back by that removal and judged at the text as it stands, is counted once among the thoughts that had none, the croft thought the other (${pightleAfter.length} part(s) left; claim ${pightleClaim?.status}; put back ${earlyRun.out.split(ownBack(pightleNew, pightleOld)).length - 1} time(s); ${noCandidate} thought(s) had no candidate; writer calls for its pair ${parts6.calls.pightle})`);
           assert(croftFirst.length === 4 && croftAfter.length === 1 && croftFirst.some((f) => f.id === croftAfter[0].id) && croftAfter[0].status === "pending" && croftClaim?.status === "failed" && parts6.calls.croft === 1
               && croftClaim.last_error === `a settled part of a moved text was not removed — this thought's text moved as its part on the pair with ${croftOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, and the thought is not put back again`
               && earlyRun.out.split(ownBack(croftNew, croftOld)).length === 3,
             `…and one whose own text moves at every find fails its claim at the third, the part then in hand kept; having no candidate, its claim says nothing of pairs that were not asked, and it too is counted once (${croftFirst.length} parts at first, left: ${croftAfter.map((r) => r.status).join() || "none"}; claim ${JSON.stringify(croftClaim ?? null)}; put back ${earlyRun.out.split(ownBack(croftNew, croftOld)).length - 1} time(s))`);
-          await sql`DELETE FROM thoughts WHERE id IN (${lecternOld}::uuid, ${parts6.almonryOld}::uuid, ${lecternNew}::uuid, ${sundialOld}::uuid, ${garretOld}::uuid, ${parts6.sundialNew}::uuid, ${turretOld}::uuid, ${smithyOld}::uuid, ${parts6.turretNew}::uuid, ${pightleOld}::uuid, ${parts6.pightleNew}::uuid, ${croftOld}::uuid, ${croftNew}::uuid)`;
+          await sql`DELETE FROM thoughts WHERE id IN (${lecternOld}::uuid, ${parts6.almonryOld}::uuid, ${lecternNew}::uuid, ${sundialOld}::uuid, ${garretOld}::uuid, ${parts6.sundialNew}::uuid, ${turretOld}::uuid, ${smithyOld}::uuid, ${parts6.turretNew}::uuid, ${pightleOld}::uuid, ${pightleNew}::uuid, ${croftOld}::uuid, ${croftNew}::uuid)`;
 
           // Review pass 4: the pair loop's removal, the side of it no row drove, and its bound.
           //   barbican: one pair with two parts, neither named at the second judgement, during which the OLDER
@@ -22254,7 +22271,6 @@ if (want("16")) {
           const [barbicanAfter, barbicanClaim, posternAfter, vineryAfter, posternClaim] = [await partsOf(parts6.barbicanOld, barbicanNew), await claim6(barbicanNew), await partsOf(parts6.posternOld, posternNew), await partsOf(vineryOld, posternNew), await claim6(posternNew)];
           const sidesCalls = `barbican ${parts6.calls.barbican}, wainscot ${parts6.calls.wainscot}, postern ${parts6.calls.postern}, vinery ${parts6.calls.vinery}, wicket ${parts6.calls.wicket}, lodge ${parts6.calls.lodge}`;
           const [wainscotAfter, wicketAfter, lodgeAfter, wicketClaim] = [await partsOf(wainscotOld, posternNew), await partsOf(wicketOld, parts6.wicketNew), await partsOf(lodgeOld, parts6.wicketNew), await claim6(parts6.wicketNew)];
-          const sameRow = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>, status: string) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === status;
           const sidesIdle = await decide(denv);
           const BARBICAN_BACK = `  ${barbicanNew}: the text of ${parts6.barbicanOld}, the older thought of one of its pairs, moved while the pair was judged — that pair's judgement is of a text no longer there: no proposal or relation of it is recorded, and the settled part whose removal found so is kept, and nothing more of the thought was judged; it is pending again, to be judged at the texts as they stand`;
           assert(barbicanFirst.length === 2 && barbicanAfter.length === 0 && barbicanClaim?.status === "succeeded" && sidesRun.out.split(BARBICAN_BACK).length === 2 && parts6.calls.barbican === 3,
@@ -22404,6 +22420,11 @@ if (want("16")) {
           //   narthex: two parts, and fourteen items that are no part: one quotes the first part's statement, and
           //            the pass keeps the statements of twelve. The first part is kept as named again; the second,
           //            which the two items it did not keep might name, is kept as not read whole.
+          //   chancel: one part, and the narthex pair's fourteen items. The part is named again AND its answer was
+          //            not read whole: it is kept as named again, the reason that says which statement the answer
+          //            names. (SMD-4446 PR 3b-4, a leftover of PR 2b-2's read: the narthex row takes either of two
+          //            claim texts, its two parts' order being the pool's, so no row held which reason such a part
+          //            gets, and a pass that gave the other passed every row.)
           //   chapter: two parts. The answer records the first again, names the second in an item that is no part,
           //            and says the older thought falls whole. The second part is kept, and nothing more of the
           //            judgement is recorded: no whole is proposed. (No row had such an item beside a whole: a
@@ -22426,6 +22447,8 @@ if (want("16")) {
           const galileeNew = await seed("[16d] The galilee roof was leaded in May and the galilee door was eased.", 209, 0, ["galilee"]);
           const narthexOld = await seed("[16d] The narthex bench is broken and the narthex lamp is dim.", 210, 3, ["narthex"]);
           const narthexNew = await seed("[16d] The narthex bench was mended in May and the narthex lamp was trimmed.", 210, 0, ["narthex"]);
+          const chancelOld = await seed("[16d] The chancel rail is loose.", 221, 3, ["chancel"]);
+          const chancelNew = await seed("[16d] The chancel rail was pinned in May.", 221, 0, ["chancel"]);
           const chapterOld = await seed("[16d] The chapter roof leaks and the chapter floor is cracked.", 211, 3, ["chapter"]);
           const chapterNew = await seed("[16d] The chapter roof was leaded in May and the chapter floor was relaid.", 211, 0, ["chapter"]);
           const slypeOld = await seed("[16d] The slype passage\nis flooded.", 212, 3, ["slype"]);
@@ -22433,6 +22456,12 @@ if (want("16")) {
           const dorterOld = await seed("[16d] The dorter roof leaks and the dorter door sticks.", 219, 3, ["dorter"]);
           const DORTER_TEXT = "[16d] The dorter roof was leaded in May and the dorter door was eased.";
           const dorterNew = await seed(DORTER_TEXT, 219, 0, ["dorter"]);
+          const hospiceOld = await seed("[16d] The hospice roof leaks and the hospice door sticks.", 223, 3, ["hospice"]);
+          const HOSPICE_TEXT = "[16d] The hospice roof was leaded in May and the hospice door was eased.";
+          const hospiceNew = await seed(HOSPICE_TEXT, 223, 0, ["hospice"]);
+          const infirmaryOld = await seed("[16d] The infirmary roof leaks and the infirmary door sticks.", 222, 3, ["infirmary"]);
+          const INFIRMARY_TEXT = "[16d] The infirmary roof was leaded in May and the infirmary door was eased.";
+          const infirmaryNew = await seed(INFIRMARY_TEXT, 222, 0, ["infirmary"]);
           const cloisterOld = await seed("[16d] The cloister roof leaks and the cloister door sticks.", 215, 3, ["cloister"]);
           const garthOld = await seed("[16d] The garth well is dry.", 215, 4, ["garth"]);
           const CLOISTER_TEXT = "[16d] The cloister roof was leaded in May and the cloister door was eased. The garth well was cleaned.";
@@ -22441,6 +22470,7 @@ if (want("16")) {
           await decide(denv);
           const [fraterFirst, reredosFirst, galileeFirst, narthexFirst, chapterFirst, slypeFirst] = [await partsOf(fraterOld, fraterNew), await partsOf(reredosOld, reredosNew), await partsOf(galileeOld, galileeNew), await partsOf(narthexOld, narthexNew), await partsOf(chapterOld, chapterNew), await partsOf(slypeOld, slypeNew)];
           const lavaboFirst = await partsOf(lavaboOld, lavaboNew);
+          const chancelFirst = await partsOf(chancelOld, chancelNew);
           await moveText(fraterNew, `${FRATER_TEXT} Checked on Tuesday.`);
           await sql.unsafe(`
             CREATE OR REPLACE FUNCTION zz_part_written() RETURNS trigger LANGUAGE plpgsql AS $f$
@@ -22502,16 +22532,80 @@ if (want("16")) {
               && partsMovedLine(dorterRun.out) === "parts whose text moved: 2 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
             `…and where the text moves so at every attempt, past the bound: the claim fails, and the summary counts the two parts that wait, the row the last attempt made and the one never written again, and none of the rows the attempts replaced (door ${dorterDoor ? `as it was: ${dorterDoor.id === dorterDoorFirst?.id}` : "gone"}; roof ${dorterRoof ? `${dorterRoof.nfp === dorterRoof.nfp_now ? "at the texts as they stand" : "at an earlier text"}, a new row: ${!dorterFirst.some((f) => f.id === dorterRoof.id)}` : "gone"}; claim ${JSON.stringify(dorterClaim ?? null)}; put back ${dorterRun.out.split(DORTER_BACK).length - 1} time(s); writer calls ${parts6.calls.dorter}; ${partsMovedLine(dorterRun.out)})`);
           await sql`DELETE FROM thoughts WHERE id IN (${dorterOld}::uuid, ${dorterNew}::uuid)`;
+          // SMD-4446 PR 3b-4 (a leftover of PR 2b-2's read, noted there as not run). The dorter pair's text moves at a
+          // part's write and is found moved by the pair's NEXT WRITE. Here it is found by a REMOVAL: the answer names
+          // the roof alone, the roof's write makes a row and moves the text, and the door, which no item names, is the
+          // pass's to remove at a text that is then gone. At every attempt, past the bound on put-backs. The row the
+          // last attempt made is at an earlier text and waits, as the door's does: the summary counts both.
+          const infirmaryFirst = await partsOf(infirmaryOld, infirmaryNew);
+          await moveText(infirmaryNew, `${INFIRMARY_TEXT} Checked on Tuesday.`);
+          await sql.unsafe(`
+            CREATE OR REPLACE FUNCTION zz_part_moves_at_removal() RETURNS trigger LANGUAGE plpgsql AS $f$
+            DECLARE v text := TG_ARGV[1] || ' Seen at write ' || txid_current()::text || '.';
+            BEGIN
+              UPDATE thoughts SET content = v, content_fingerprint = content_fingerprint_of(v) WHERE id = TG_ARGV[0]::uuid;
+              RETURN NULL;
+            END $f$;
+            CREATE TRIGGER zz_part_moves_at_removal_infirmary AFTER INSERT ON settled_parts FOR EACH ROW WHEN (NEW.statement = 'infirmary roof leaks')
+              EXECUTE FUNCTION zz_part_moves_at_removal('${infirmaryNew}', '${INFIRMARY_TEXT}')`);
+          const infirmaryRun = await decide(denv);
+          await sql.unsafe("DROP TRIGGER IF EXISTS zz_part_moves_at_removal_infirmary ON settled_parts; DROP FUNCTION IF EXISTS zz_part_moves_at_removal()");
+          const [infirmaryAfter, infirmaryClaim] = [await partsOf(infirmaryOld, infirmaryNew), await claim6(infirmaryNew)];
+          const [infirmaryDoorFirst, infirmaryDoor, infirmaryRoof] = [infirmaryFirst.find((r) => r.statement === "infirmary door sticks"), infirmaryAfter.find((r) => r.statement === "infirmary door sticks"), infirmaryAfter.find((r) => r.statement === "infirmary roof leaks")];
+          assert(infirmaryFirst.length === 2 && infirmaryAfter.length === 2 && infirmaryDoorFirst !== undefined && infirmaryDoor?.id === infirmaryDoorFirst.id && infirmaryDoor.status === "pending"
+              && infirmaryRoof !== undefined && !infirmaryFirst.some((f) => f.id === infirmaryRoof.id) && infirmaryRoof.nfp !== infirmaryRoof.nfp_now
+              && infirmaryClaim?.status === "failed" && parts6.calls.infirmary === 4
+              && infirmaryClaim.last_error === `a settled part of a moved text was not removed — this thought's text moved as its part on the pair with ${infirmaryOld} was to be removed, the thought already put back 2 times running for a moved text — the part is kept, nothing more of the pair's judgement is recorded, and the thought is not put back again`
+              && partsMovedLine(infirmaryRun.out) === "parts whose text moved: 2 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
+            `…and where the move is found by a removal, the answer naming one part and not the other, at every attempt past the bound: the claim fails, and the summary counts the two parts that wait, the row the last attempt made and the one it could not remove (door ${infirmaryDoor ? `as it was: ${infirmaryDoor.id === infirmaryDoorFirst?.id}` : "gone"}; roof ${infirmaryRoof ? `${infirmaryRoof.nfp === infirmaryRoof.nfp_now ? "at the texts as they stand" : "at an earlier text"}, a new row: ${!infirmaryFirst.some((f) => f.id === infirmaryRoof.id)}` : "gone"}; claim ${JSON.stringify(infirmaryClaim ?? null)}; writer calls ${parts6.calls.infirmary}; ${partsMovedLine(infirmaryRun.out)})`);
+          await sql`DELETE FROM thoughts WHERE id IN (${infirmaryOld}::uuid, ${infirmaryNew}::uuid)`;
+          // SMD-4446 PR 3b-4 (the other leftover noted as not run). A part an attempt recorded again keeps no outcome
+          // of an earlier attempt. The first attempt's roof write makes a row and moves the text, once; its door write
+          // finds the text moved, and the thought is put back: the row the roof's write made is counted as left where
+          // a text moved, and so is the door's. The second attempt, at the texts as they stand, records the roof
+          // again, in that row's place, and the store refuses the door's write. No text moves, so the pair's waiting
+          // parts are not tested and the attempt ends on the refusal. One part is left at an earlier text, the door's:
+          // the row that was recorded again is gone, and is not counted.
+          const hospiceFirst = await partsOf(hospiceOld, hospiceNew);
+          await moveText(hospiceNew, `${HOSPICE_TEXT} Checked on Tuesday.`);
+          await sql.unsafe(`
+            CREATE OR REPLACE FUNCTION zz_part_written_once() RETURNS trigger LANGUAGE plpgsql AS $f$
+            BEGIN
+              UPDATE thoughts SET content = TG_ARGV[1], content_fingerprint = content_fingerprint_of(TG_ARGV[1]) WHERE id = TG_ARGV[0]::uuid AND content <> TG_ARGV[1];
+              RETURN NULL;
+            END $f$;
+            CREATE OR REPLACE FUNCTION zz_part_refused_after() RETURNS trigger LANGUAGE plpgsql AS $f$
+            BEGIN
+              RAISE EXCEPTION USING MESSAGE = 'record_settled_part takes no such row in the live suite', ERRCODE = 'P0001';
+            END $f$;
+            CREATE TRIGGER zz_part_written_once_hospice AFTER INSERT ON settled_parts FOR EACH ROW WHEN (NEW.statement = 'hospice roof leaks')
+              EXECUTE FUNCTION zz_part_written_once('${hospiceNew}', '${HOSPICE_TEXT} Checked on Wednesday.');
+            CREATE TRIGGER zz_part_refused_after_hospice BEFORE INSERT ON settled_parts FOR EACH ROW WHEN (NEW.statement = 'hospice door sticks')
+              EXECUTE FUNCTION zz_part_refused_after()`);
+          const hospiceRun = await decide(denv);
+          await sql.unsafe("DROP TRIGGER IF EXISTS zz_part_written_once_hospice ON settled_parts; DROP TRIGGER IF EXISTS zz_part_refused_after_hospice ON settled_parts; DROP FUNCTION IF EXISTS zz_part_written_once(); DROP FUNCTION IF EXISTS zz_part_refused_after()");
+          const [hospiceAfter, hospiceClaim] = [await partsOf(hospiceOld, hospiceNew), await claim6(hospiceNew)];
+          const HOSPICE_BACK = `  ${hospiceNew}: its own text (found at its pair with ${hospiceOld}) moved while the pair was judged`;
+          const [hospiceDoorFirst, hospiceDoor, hospiceRoof] = [hospiceFirst.find((r) => r.statement === "hospice door sticks"), hospiceAfter.find((r) => r.statement === "hospice door sticks"), hospiceAfter.find((r) => r.statement === "hospice roof leaks")];
+          assert(hospiceFirst.length === 2 && hospiceAfter.length === 2 && hospiceDoorFirst !== undefined && hospiceDoor?.id === hospiceDoorFirst.id && hospiceDoor.nfp !== hospiceDoor.nfp_now
+              && hospiceRoof !== undefined && !hospiceFirst.some((f) => f.id === hospiceRoof.id) && hospiceRoof.nfp === hospiceRoof.nfp_now
+              && hospiceClaim?.status === "failed" && hospiceClaim.last_error === `1 of 1 pair(s) not judged or with a settled part unrecorded: pair with ${hospiceOld}: a settled part was refused — record_settled_part takes no such row in the live suite`
+              && parts6.calls.hospice === 3 && hospiceRun.out.split(HOSPICE_BACK).length === 2
+              && partsMovedLine(hospiceRun.out) === "parts whose text moved: 1 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
+            `…and a part an attempt recorded again keeps no outcome of the attempt before it: a row left where a write found the text moved, then recorded again by the next attempt, whose other write the store refuses with no text moved, is gone and not counted, and the part whose write was refused is the one left (door ${hospiceDoor ? `as it was: ${hospiceDoor.id === hospiceDoorFirst?.id}` : "gone"}; roof ${hospiceRoof ? `${hospiceRoof.nfp === hospiceRoof.nfp_now ? "at the texts as they stand" : "at an earlier text"}` : "gone"}; claim ${JSON.stringify(hospiceClaim ?? null)}; put back ${hospiceRun.out.split(HOSPICE_BACK).length - 1} time(s); writer calls ${parts6.calls.hospice}; ${partsMovedLine(hospiceRun.out)})`);
+          await sql`DELETE FROM thoughts WHERE id IN (${hospiceOld}::uuid, ${hospiceNew}::uuid)`;
           await moveText(reredosNew, "[16d] The reredos gilding was finished in May, in gold. The reredos frame is unpainted.");
           await moveText(lavaboNew, "[16d] The lavabo tap was reseated in May, though the lavabo tap drips again.");
           await moveText(galileeNew, "[16d] The galilee roof was leaded in May and the galilee door was eased, at last.");
           await moveText(narthexNew, "[16d] The narthex bench was mended in May and the narthex lamp was trimmed, at last.");
+          await moveText(chancelNew, "[16d] The chancel rail was pinned in May, at last.");
           await moveText(chapterNew, "[16d] The chapter roof was leaded in May and the chapter floor was relaid, at last.");
           await moveText(slypeOld, "[16d] The slype\npassage is flooded, the verger noted.");
           const eachRun = await decide(denv);
           const [reredosKept, reredosClaim, galileeAfter, galileeClaim, narthexKept, narthexClaim] = [await partsOf(reredosOld, reredosNew), await claim6(reredosNew), await partsOf(galileeOld, galileeNew), await claim6(galileeNew), await partsOf(narthexOld, narthexNew), await claim6(narthexNew)];
           const [chapterAfter, chapterClaim, chapterProposals, slypeKept, slypeClaim] = [await partsOf(chapterOld, chapterNew), await claim6(chapterNew), (await proposalsOf(chapterNew)).length, await partsOf(slypeOld, slypeNew), await claim6(slypeNew)];
           const [lavaboAfter, lavaboClaim] = [await partsOf(lavaboOld, lavaboNew), await claim6(lavaboNew)];
+          const [chancelKept, chancelClaim] = [await partsOf(chancelOld, chancelNew), await claim6(chancelNew)];
           const NOT_REMOVED = "a settled part of a moved text was not removed — the answer for its pair with";
           const NAMED_AGAIN = "names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept";
           assert(reredosFirst.length === 2 && byStatement(reredosFirst, "reredos frame is unpainted")?.holder === "newer" && reredosKept.length === 1 && reredosKept[0].status === "pending"
@@ -22525,16 +22619,19 @@ if (want("16")) {
               && [`2 settled parts of a moved text were not removed — the answer for its pair with ${narthexOld} ${NAMED_AGAIN}`,
                   `2 settled parts of a moved text were not removed — the answer for its pair with ${narthexOld} was not read whole (2 more item(s) of it quote a statement than the pass keeps), and the part is kept`].includes(narthexClaim.last_error ?? ""),
             `…and where the answer holds more such items than the pass keeps the statements of, a part named again is kept as named and the other as not read whole, both counted on the claim (${narthexKept.map((r) => r.status).join() || "gone"}; claim ${JSON.stringify(narthexClaim ?? null)})`);
+          assert(chancelFirst.length === 1 && chancelKept.length === 1 && chancelKept[0].id === chancelFirst[0]?.id && chancelKept[0].status === "pending" && parts6.calls.chancel === 2
+              && chancelClaim?.status === "failed" && chancelClaim.last_error === `${NOT_REMOVED} ${chancelOld} ${NAMED_AGAIN}`,
+            `…and a part that is both, named again in an answer that holds more such items than the pass keeps, is kept as named again: the claim says which statement the answer names, not that the answer was not read whole (${chancelKept.map((r) => r.status).join() || "gone"}; writer calls ${parts6.calls.chancel}; claim ${JSON.stringify(chancelClaim ?? null)})`);
           assert(chapterFirst.length === 2 && chapterAfter.length === 2 && chapterProposals === 0 && chapterClaim?.status === "failed" && chapterClaim.last_error === `${NOT_REMOVED} ${chapterOld} ${NAMED_AGAIN}`
               && byStatement(chapterAfter, "chapter floor is cracked")?.id === byStatement(chapterFirst, "chapter floor is cracked")?.id && byStatement(chapterAfter, "chapter floor is cracked")?.nfp !== byStatement(chapterAfter, "chapter floor is cracked")?.nfp_now
               && byStatement(chapterAfter, "chapter roof leaks")?.id !== byStatement(chapterFirst, "chapter roof leaks")?.id && byStatement(chapterAfter, "chapter roof leaks")?.nfp === byStatement(chapterAfter, "chapter roof leaks")?.nfp_now,
             `…and beside a whole as beside none: the part named again in an item that makes no row is kept, the part the answer records again is written, and the whole is not proposed (${chapterAfter.map((r) => `${r.statement}: ${r.nfp === r.nfp_now ? "at the texts as they stand" : "at an earlier text"}`).join("; ")}; ${chapterProposals} proposal(s); claim ${JSON.stringify(chapterClaim ?? null)})`);
           assert(slypeFirst.length === 1 && slypeFirst[0].statement === "slype passage\nis flooded" && waitsAsItWas(slypeKept, slypeFirst) && slypeClaim?.status === "failed" && slypeClaim.last_error === `${NOT_REMOVED} ${slypeOld} ${NAMED_AGAIN}`
               && lavaboFirst.length === 1 && lavaboAfter.length === 0 && lavaboClaim?.status === "succeeded" && parts6.calls.lavabo === 2
-              && /^ {2}1 thought\(s\) judged, 5 failed, 0 deleted mid-pass/m.test(eachRun.out)
-              && partsMovedLine(eachRun.out) === "parts whose text moved: 3 removed by the pass (3 judged again and not recorded again); 4 kept, their statement named again in an item of the answer that is not recorded (each said on its thought's claim, which failed); 1 kept, their pair's answer unread or not read whole (each said on its thought's claim, which failed); 1 kept, an item of their pair's answer quoting a statement of their thought that was not read back (each said on its thought's claim, which failed)",
+              && /^ {2}1 thought\(s\) judged, 6 failed, 0 deleted mid-pass/m.test(eachRun.out)
+              && partsMovedLine(eachRun.out) === "parts whose text moved: 3 removed by the pass (3 judged again and not recorded again); 5 kept, their statement named again in an item of the answer that is not recorded (each said on its thought's claim, which failed); 1 kept, their pair's answer unread or not read whole (each said on its thought's claim, which failed); 1 kept, an item of their pair's answer quoting a statement of their thought that was not read back (each said on its thought's claim, which failed)",
             `…and a statement its thought writes over a line break, the break moved by an edit, is the same statement as the store reads one, and its part is kept; one named as the OTHER thought's statement, where that thought holds the words too, is another statement, and its part is removed; the summary counts each part by its end (slype ${slypeKept.map((r) => r.status).join() || "gone"}, claim ${JSON.stringify(slypeClaim ?? null)}; lavabo ${lavaboAfter.length} part(s), claim ${lavaboClaim?.status}, writer calls ${parts6.calls.lavabo}; ${judgedLine(eachRun.out)}; ${partsMovedLine(eachRun.out)})`);
-          await sql`DELETE FROM thoughts WHERE id IN (${fraterOld}::uuid, ${fraterNew}::uuid, ${reredosOld}::uuid, ${reredosNew}::uuid, ${galileeOld}::uuid, ${galileeNew}::uuid, ${narthexOld}::uuid, ${narthexNew}::uuid, ${chapterOld}::uuid, ${chapterNew}::uuid, ${slypeOld}::uuid, ${slypeNew}::uuid, ${lavaboOld}::uuid, ${lavaboNew}::uuid)`;
+          await sql`DELETE FROM thoughts WHERE id IN (${fraterOld}::uuid, ${fraterNew}::uuid, ${reredosOld}::uuid, ${reredosNew}::uuid, ${galileeOld}::uuid, ${galileeNew}::uuid, ${narthexOld}::uuid, ${narthexNew}::uuid, ${chapterOld}::uuid, ${chapterNew}::uuid, ${slypeOld}::uuid, ${slypeNew}::uuid, ${lavaboOld}::uuid, ${lavaboNew}::uuid, ${chancelOld}::uuid, ${chancelNew}::uuid)`;
 
           // Review pass 4: what a kept part leaves of its pair's judgement, and what holds no part back.
           //   undercroft: a whole and its part, the text edited and rebuilt, so the pair's proposal is stale too, and
@@ -22680,7 +22777,7 @@ if (want("16")) {
           const judgeAskedAgain4 = writerCalls - askedBeforeAgain4;
           const staleWaits4 = staleLeft(judgeStatus4.out);
           const staleNext4 = /(\d+) waiting for the next run/.exec(judgeStatus4.out)?.[1] ?? "none";
-          const noCandidates4 = /(\d+) thought\(s\) had no candidate;/.exec(judgeRun4.out)?.[1] ?? "no such line";
+          const noCandidates4 = /(-?\d+) thought\(s\) had no candidate;/.exec(judgeRun4.out)?.[1] ?? "no such line";
           const listTags4 = judgeList4.out.split(LEFT_TAG).length - 1;
           const decideTags4 = `${decideList4.out.split(LEFT_TAG).length - 1} so tagged, ${decideList4.out.split("(stale — in this pass's pool").length - 1} in the pass's pool`;
           await sql`DELETE FROM thought_work_claims WHERE work_type = ${judgeKey4}`;
@@ -22701,7 +22798,7 @@ if (want("16")) {
           const [malthouseAfter, malthouseClaim, penstockKept, penstockClaim, weighbridgeKept, weighbridgeClaim] = [await partsOf(malthouseOld, malthouseNew), await claim6(malthouseNew), await partsOf(penstockOld, penstockNew), await claim6(penstockNew), await partsOf(weighbridgeOld, weighbridgeNew), await claim6(weighbridgeNew)];
           const [thuribleAfter, thuribleClaim, pyxAfter, pyxPropAfter, pyxClaim] = [await partsOf(thuribleOld, thuribleNew), await claim6(thuribleNew), await partsOf(pyxOld, pyxNew), await proposalOf(pyxOld, pyxNew), await claim6(pyxNew)];
           const [piscinaAfter, aumbryClaim, amboAfter] = [await partsOf(piscinaOld, aumbryNew), await claim6(aumbryNew), await partsOf(aumbryOld, amboNew)];
-          const staysStale = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === "stale";
+          const staysStale = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => sameRow(now, was, "stale");
           assert(undercroftFirst.length === 1 && undercroftRebuilt.stale_proposals === 1 && undercroftRebuilt.stale_parts === 1 && relationBefore === 1
               && staysStale(undercroftKept, undercroftFirst) && undercroftProp?.status === "stale" && (await standingRelations(undercroftNew)) === 1 && undercroftClaim?.status === "failed"
               && undercroftClaim.last_error === `a settled part of a moved text was not removed — the answer for its pair with ${undercroftOld} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept`,
