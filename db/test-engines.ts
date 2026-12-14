@@ -479,8 +479,10 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
   ok(reviewProblem({ acceptPart: ID, was: "pending" }) === null && reviewProblem({ rejectPart: ID, was: "stale", note: "not so" }) === null
       && reviewProblem({ acceptPart: ID, was: "rejected", wasAt: AT_READ, force: true, note: "read both" }) === null && reviewProblem({ rejectPart: ID, was: "accepted", wasAt: "2026-12-14 05:00:52.419+00" }) === null
       && reviewProblem({ acceptPart: ID, was: "pending", parts: "accepted" }) === null && reviewProblem({ acceptPart: ID, was: "pending", note: "settled by the pass: a part's note takes it" }) === null
-      && reviewProblem({ acceptPart: null, rejectPart: null, was: null, wasAt: null } as never) === null,
-     "consolidate's reviewProblem admits a part's decision on its read: the status, and with a decided one its time; a note, the pass's marker in it too, force on an accept, a listing beside it; null as absent");
+      && reviewProblem({ acceptPart: null, rejectPart: null, was: null, wasAt: null } as never) === null
+      && reviewProblem({ acceptPart: ID, was: "pending", retryFailed: false, limit: undefined, follow: undefined, dump: undefined }) === null
+      && reviewProblem({ accept: ID, limit: 5, follow: 15, retryFailed: true }) === null,
+     "consolidate's reviewProblem admits a part's decision on its read: the status, and with a decided one its time; a note, the pass's marker in it too, force on an accept, a listing beside it; null as absent; the pass's flags absent beside a part's decision, and present beside a proposal's (SMD-5308's to refuse)");
   // Refused, each in its own words: an id that is none, two decisions, no read, a read that is no status, a decided
   // read with no time, a time with an undecided read or one that is no time, the read with no part's decision, the
   // pass's report beside it, and force or a direction that is a proposal's.
@@ -502,7 +504,15 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     [{ accept: ID, was: "pending" }, "--was goes with --accept-part or --reject-part: it is the part's read the decision is made on."],
     [{ acceptPart: ID, was: "pending", dryRun: true }, "--dry-run writes nothing, and --accept-part writes a decision; pass one (--parts shows the part without deciding it)."],
     [{ rejectPart: ID, was: "pending", status: true }, "--status writes nothing, and --reject-part writes a decision; pass one (--parts shows the part without deciding it)."],
-    [{ rejectPart: ID, was: "pending", force: true }, "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged."],
+    // Review pass 1: --force beside a part's reject is answered in the part's words, and the pass's own flags
+    // beside a part's decision are refused where they were dropped without a word.
+    [{ rejectPart: ID, was: "pending", force: true }, "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged; a reject has no check to waive."],
+    [{ reject: ID, force: true }, "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged."],
+    [{ acceptPart: ID, was: "pending", limit: 5 }, "--limit goes with a run of the pass, and --accept-part takes the pass's place, so --limit would be dropped without a word; pass one."],
+    [{ rejectPart: ID, was: "pending", follow: 15 }, "--follow goes with a run of the pass, and --reject-part takes the pass's place, so --follow would be dropped without a word; pass one."],
+    [{ acceptPart: ID, was: "pending", retryFailed: true }, "--retry-failed goes with a run of the pass, and --accept-part takes the pass's place, so --retry-failed would be dropped without a word; pass one."],
+    [{ rejectPart: ID, was: "stale", dump: "/tmp/pairs.jsonl" }, "--dump goes with a run of the pass, and --reject-part takes the pass's place, so --dump would be dropped without a word; pass one."],
+    [{ acceptPart: ID, was: "pending", limit: 5, parts: "pending" }, "--limit goes with a run of the pass, and --accept-part takes the pass's place, so --limit would be dropped without a word; pass one."],
     [{ acceptPart: ID, was: "pending", direction: "newer" }, "--direction takes newer or older, and only with --accept."],
     [{ note: "alone" }, "--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision."],
   ];

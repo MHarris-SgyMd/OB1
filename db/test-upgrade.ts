@@ -8574,7 +8574,8 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at, reviewed_at::text AS reviewed_at, reviewed_by, review_note FROM settled_parts ORDER BY id`);
   const forms = async () => (await sql`SELECT pg_get_function_identity_arguments(oid) AS a FROM pg_proc WHERE proname = 'review_settled_part' ORDER BY 1`).map((r: { a: string }) => r.a.split(", ").length).join();
   const columns = async () => Number((await sql`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = current_schema() AND table_name IN ('settled_parts', 'settled_parts_away') AND column_name LIKE 'accepted\_%'`)[0].n);
-  const checks = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conname = 'settled_parts_accept_record'`)[0].n);
+  const checks = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conname = 'settled_parts_accept_record'`)[0].n)
+    + 10 * Number((await sql`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'settled_parts_clear_accept_record'`)[0].n);  // 11: the CHECK and the trigger
   const apply167 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the167 }).then(() => "applied", (e: Error) => e.message);
   const partsBefore = await parts();
   assert(unnamedSaid.ok === true && unnamedSaid.status === "accepted" && (await forms()) === "6" && (await columns()) === 0,
@@ -8601,8 +8602,8 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   const applied = await apply167();
   const record = await sql`SELECT count(*)::int AS n, count(*) FILTER (WHERE accepted_forced IS NULL AND accepted_older_fingerprint IS NULL AND accepted_newer_fingerprint IS NULL)::int AS none, count(*) FILTER (WHERE status = 'accepted')::int AS accepted FROM settled_parts`;
   const formRow = await sql`SELECT migration, arg_types FROM ob1_function_forms WHERE function_name = 'review_settled_part'`;
-  assert(applied === "applied" && (await parts()) === partsBefore && (await columns()) === 3 && (await checks()) === 1 && Number(record[0].n) === 5 && Number(record[0].none) === 5 && Number(record[0].accepted) === 3,
-    `applied: every part as it was, the three accepted ones among them holding no accept's record, which that accept did not make; three columns and one CHECK made (${applied}; ${record[0].none} of ${record[0].n} with none, ${record[0].accepted} accepted)`);
+  assert(applied === "applied" && (await parts()) === partsBefore && (await columns()) === 3 && (await checks()) === 11 && Number(record[0].n) === 5 && Number(record[0].none) === 5 && Number(record[0].accepted) === 3,
+    `applied: every part as it was, the three accepted ones among them holding no accept's record, which that accept did not make; three columns, one CHECK and the trigger that clears the record made (${applied}; ${record[0].none} of ${record[0].n} with none, ${record[0].accepted} accepted)`);
   assert((await forms()) === "7" && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)) && formRow.length === 1 && Number(formRow[0].migration) === Number(NUM),
     `the six-argument decision is gone and the seven-argument one holds its grants: the role granted before the file may run it, and a role that was not may not, PUBLIC's EXECUTE revoked as it was; the form is recorded as ${NUM}'s (${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)}; ${formRow.map((r: { migration: number }) => r.migration).join()})`);
 
@@ -8645,28 +8646,48 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   };
   const read = ((await sql`SELECT reviewed_at FROM settled_parts WHERE id = ${raced}::uuid`)[0].reviewed_at as Date).toISOString();
   let waitedOn = "", late: Promise<Decided> = Promise.resolve({ ok: true }), between: Decided[] = [];
+  let noActorWaited = "not asked", noActorCall: Promise<Decided> = Promise.resolve({ ok: true });
   try {
     await other.begin(async (held) => {
       between.push((await held`SELECT review_settled_part(${raced}::uuid, 'reject', 'the second, first', '{"name": "upgrade-167-second"}'::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided);
       between.push((await held`SELECT review_settled_part(${raced}::uuid, 'accept', 'the second, again', '{"name": "upgrade-167-second"}'::jsonb, false, 'rejected', ${String(between[0].reviewed_at)}::timestamptz) AS r`)[0].r as Decided);
+      // Review pass 1: a decision with no actor is refused before anything is locked. Sent now, while this
+      // transaction holds the lock every decision waits on, it answers without waiting. (The row for it asked a part
+      // that is not there, which no lock keeps a caller from: with the check moved after the lock every row passed.)
+      // Its answer is awaited after this transaction ends: a call that does wait here waits on this very lock, and
+      // awaiting it inside would hold the row up for good, where it should fail (it did, under the mutant).
+      noActorCall = (async () => (await third`SELECT review_settled_part(${raced}::uuid, 'reject') AS r`)[0].r as Decided)();
+      noActorWaited = await waitOf(noActorCall);
       late = (async () => (await third`SELECT review_settled_part(${raced}::uuid, 'reject', 'the first, late', (${WHO}::text)::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided)();
       waitedOn = await waitOf(late);
     });
   } catch (e) { between = [{ ok: false, error: `threw: ${(e as Error).message.slice(0, 100)}` }]; }
+  const noActorSaid = await Promise.race([noActorCall, Bun.sleep(10_000).then(() => ({ ok: true, error: "still waiting 10 s after the commit" }) as Decided)]).catch((e: Error) => ({ ok: true, error: `threw: ${e.message.slice(0, 100)}` }) as Decided);
   const lateSaid = await Promise.race([late, Bun.sleep(10_000).then(() => ({ ok: true, error: "still waiting 10 s after the commit" }) as Decided)]).catch((e: Error) => ({ ok: true, error: `threw: ${e.message.slice(0, 100)}` }) as Decided);
   const racedRow = (await sql`SELECT status, reviewed_by, review_note, reviewed_at FROM settled_parts WHERE id = ${raced}::uuid`)[0] as { status: string; reviewed_by: string | null; review_note: string | null; reviewed_at: Date };
   await other.close(); await third.close();
+  assert(noActorWaited === "answered without waiting" && noActorSaid.ok === false && noActorSaid.error === "ACTOR_REQUIRED",
+    `on Postgres, a decision with no actor answers ACTOR_REQUIRED while another session holds the lock a decision waits on: it is refused before anything is locked (${noActorWaited}; ${noActorSaid.error ?? "made"})`);
   assert(between.length === 2 && between.every((b) => b.ok === true) && new Date(String(between[1].reviewed_at)).getTime() > new Date(String(between[0].reviewed_at)).getTime() && waitedOn !== "answered without waiting" && waitedOn !== "never seen waiting"
          && lateSaid.ok === false && lateSaid.error === "STALE_READ" && lateSaid.status === "accepted" && new Date(String(lateSaid.reviewed_at)).getTime() === racedRow.reviewed_at.getTime() && racedRow.reviewed_at.toISOString() !== read
          && racedRow.status === "accepted" && racedRow.reviewed_by === "upgrade-167-second" && racedRow.review_note === "the second, again",
     `on Postgres, a reject by the reader of an accept waits on the lock behind another session's reject and accept of that part, each at its own time; once they commit it is STALE_READ, told the row's status, the one it read, and the row's time, which is not; the row is as the other session left it (waited on ${waitedOn}; ${lateSaid.error ?? "made"} ${lateSaid.status}; ${racedRow.reviewed_by}: ${racedRow.review_note})`);
 
+  // Review pass 1: a part whose last decision is ahead of the clock, at a time with microseconds, is decided one
+  // millisecond after that time's millisecond: a whole millisecond, as every time this function writes. (On PGlite
+  // the clock has no microseconds, and the cut of this branch could be dropped with no row failing.)
+  await sql`UPDATE settled_parts SET reviewed_at = date_trunc('milliseconds', now()) + interval '1 hour 456 microseconds' WHERE id = ${rejected}::uuid`;
+  const aheadSaid = (await sql`SELECT review_settled_part(${rejected}::uuid, 'accept', 'ahead of the clock', (${WHO}::text)::jsonb) AS r`)[0].r as Decided;
+  const aheadRow = (await sql`SELECT to_char(reviewed_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') AS at, reviewed_at > now() + interval '59 minutes' AS ahead FROM settled_parts WHERE id = ${rejected}::uuid`)[0] as { at: string; ahead: boolean };
+  assert(aheadSaid.ok === true && /\.\d{3}000$/.test(aheadRow.at) && aheadRow.ahead === true && new Date(String(aheadSaid.reviewed_at)).getTime() - new Date(String(aheadSaid.was_at)).getTime() === 1,
+    `on Postgres, a part whose last decision is an hour ahead of the clock at a time with microseconds is decided at the next whole millisecond after it (${aheadSaid.was_at} then ${aheadRow.at})`);
+
   // A re-apply is a no-op: the parts and what each accept recorded, the one form and its grants.
   const whole = async () => `${await parts()} ${JSON.stringify(await sql`SELECT id::text AS id, accepted_forced, accepted_older_fingerprint, accepted_newer_fingerprint FROM settled_parts ORDER BY id`)}`;
   const wholeBefore = await whole();
   const again = await apply167();
-  assert(again === "applied" && (await whole()) === wholeBefore && (await forms()) === "7" && (await checks()) === 1 && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)),
-    `applied again is a no-op: every part and what its accept recorded as they were, one decision of seven arguments, one CHECK, the grants kept (${again}; ${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)})`);
+  assert(again === "applied" && (await whole()) === wholeBefore && (await forms()) === "7" && (await checks()) === 11 && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)),
+    `applied again is a no-op: every part and what its accept recorded as they were, one decision of seven arguments, one CHECK and one trigger, the grants kept (${again}; ${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)})`);
 
   await sql.unsafe(`DROP OWNED BY ${DECIDER}; DROP ROLE ${DECIDER}; DROP ROLE ${OTHER}`);
   await sql.close();

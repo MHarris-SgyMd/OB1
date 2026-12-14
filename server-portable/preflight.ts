@@ -5811,7 +5811,7 @@ if (configFailed) {
             recorded: ledger.has("151") ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false,
             queue: facts.settledParts, unread: facts.unread.settledParts,
             remedy: ledgerRemedy("151", APPLY_151),
-            ...(decision ? { decision: { current: decision.current === true, forms: Number(decision.forms), recorded: ledger.has(PART_DECISIONS_FILE.slice(0, 3)), remedy: APPLY_PART_DECISIONS } } : {}),
+            ...(decision ? { decision: { current: decision.current === true, forms: Number(decision.forms), recorded: ledger.has(PART_DECISIONS_FILE.slice(0, 3)) ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false, remedy: APPLY_PART_DECISIONS } } : {}),
           });
           add("settled parts", r.status, r.detail, r.fix);
         }

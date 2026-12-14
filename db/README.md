@@ -5720,8 +5720,11 @@ REST and MCP (`server-portable/README.md`, Deciding a settled part), and
     replaced is `NOT_FOUND`.
   - **It asks an actor (167),** where a proposal's decision asks none.
     `p_actor` must be an object that names its reviewer: a `name` that is
-    not blank, or a well-formed `agent_id`. Without one the decision is
-    refused, `ACTOR_REQUIRED`, before anything is read. The session's
+    a JSON string and shows something, or a well-formed `agent_id`. A name
+    of white space, control or zero-width characters alone names nobody, as
+    the listing reads one, and a `name` that is no string is none. Without
+    one the decision is refused, `ACTOR_REQUIRED`, before anything is read
+    or locked. The session's
     envelope does not stand in, nor an earlier decision's in the same
     transaction. Under 151 a decision made with no envelope was made, and
     named no reviewer.
@@ -5738,13 +5741,18 @@ REST and MCP (`server-portable/README.md`, Deciding a settled part), and
     the row as it stands: the proof is a surface's to require.
   - **Each decision of a row has its own time (167):** `reviewed_at` is
     `now()` cut to the millisecond, or one millisecond after the row's last
-    where that is not later, in one transaction or two. A row decided under
-    151 keeps its microseconds, and is matched by its milliseconds.
+    where that is not later, in one transaction or two. This holds for
+    decisions made through the function: a time written by hand is the
+    hand's to keep apart, and one that is not finite is stepped over. A row
+    decided under 151 keeps its microseconds, and is matched by its
+    milliseconds.
   - **An accept records what it read (167):** `accepted_forced`, true only
     where `p_force` waived a moved text, and each text's fingerprint as the
     accept read it (`accepted_older_fingerprint`,
-    `accepted_newer_fingerprint`). A reject clears the three. A part
-    accepted under 151 holds none: that accept recorded nothing.
+    `accepted_newer_fingerprint`). A reject clears the three, and so does
+    any move of the status off `accepted` by hand, which 151 allows a role
+    holding `UPDATE` (`settled_parts_clear_accept_record`). A part accepted
+    under 151 holds none: that accept recorded nothing.
   - **What it answers.** Each refusal is a value, `{ok: false, error, id}`,
     `STALE_READ` with the row's `status` and `reviewed_at` and
     `EDITED_SINCE` with `older_edited` and `newer_edited`. A decision made
@@ -6079,25 +6087,6 @@ validity read, preflight's census and the two `--status` lines.
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
   `server-portable/README.md`), which the GUI's Settled parts page reads
   (PR 3d-1; `dashboard/README.md`).
-- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
-  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
-  core makes (`server-portable/part-review.ts`).
-  - **`--was <status>` is required:** the part's status as `--parts` showed
-    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
-    `decided at:` line `--parts` prints under a decided part. With `pending`
-    or `stale` it is refused.
-  - **A part decided since is refused,** exit 1, even to the same status, and
-    the line gives the part's status and time now and the flags to pass if
-    the decision still holds.
-  - **`--force` goes with `--accept-part`,** for a thought edited since the
-    part was judged; the part then records that its accept was forced.
-    `--note` is recorded with either decision.
-  - **The part records the run's name as who decided,** with the worker
-    key's agent where `OB1_WORKER_KEY` resolves.
-  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
-    beside it reads after it is written. `--dry-run` and `--status` are
-    refused beside it.
-  - **A brain short of migration 167** is told so, with the file's name.
   - **A quote is printed whole.** The row's run holds the markup and the
     link targets inside it, up to the store's 2,000 characters.
   - **`WAITS` and `--status`.** The listing tells a moved text by hashing
@@ -6158,6 +6147,28 @@ milliseconds at the dogfood brains' size. test-schema [148], test-upgrade
 **Migration 164 reads the settled parts that stand on a thought** (SMD-4446
 PR 3c): what a read of a thought shows of its accepted parts.
 
+- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
+  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
+  core makes (`server-portable/part-review.ts`).
+  - **`--was <status>` is required:** the part's status as `--parts` showed
+    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
+    `decided at:` line `--parts` prints under a decided part. With `pending`
+    or `stale` it is refused.
+  - **A part decided since is refused,** exit 1, even to the same status.
+    The line gives the part's status now and the listing that shows who
+    decided it and with what note; it gives no time to pass, so the next
+    decision is made on a read. Where the part already is what the decision
+    would make it, the line says there is nothing to do.
+  - **`--force` goes with `--accept-part`,** for a thought edited since the
+    part was judged; the part then records that its accept was forced.
+    `--note` is recorded with either decision.
+  - **The part records who decided:** the worker key's name and agent where
+    `OB1_WORKER_KEY` resolves, else `consolidate` with no agent.
+  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
+    beside it reads after it is written. `--dry-run` and `--status` are
+    refused beside it, and so are the pass's own `--limit`, `--follow`,
+    `--retry-failed` and `--dump`, which it would drop.
+  - **A brain short of migration 167** is told so, with the file's name.
 - **`settled_parts_on(thought ids, per)`** returns, for each thought asked for
   that holds one, the accepted parts that stand on it: the first `per` of each
   (3 by default, 1 to 50), with `total`, how many stand in all. Nothing lists
@@ -6421,14 +6432,17 @@ an accept records whether it was forced and each text's fingerprint.
 six-argument form is dropped and its grants carried by 166's helpers. Three
 nullable columns join `settled_parts` (`accepted_forced`,
 `accepted_older_fingerprint`, `accepted_newer_fingerprint`), which
-`settled_parts_accept_record` holds together and to an accepted row. The
+`settled_parts_accept_record` holds together and to an accepted row; a
+trigger on the status (`settled_parts_clear_accept_record`) clears them when
+a part is no longer accepted, so a status moved by hand stays inside it. The
 rules are under `review_settled_part`, above.
 
 - **No row is rewritten.** A part accepted before the file holds none of
   the three columns.
 - **A caller of the old form by position still resolves:** the new argument
-  is last and has a default. One that gave no actor is refused where it was
-  let through.
+  is last and has a default. Two of its calls are answered otherwise: one
+  that gave no actor is refused where it was let through, and one that gave
+  a `p_was` of `accepted` or `rejected` raises for want of `p_was_at`.
 - **REST and MCP call the decision since PR 3b-2** (`review_settled_part`,
   through `server-portable/part-review.ts`, always with seven arguments), and
   the CLI since PR 3b-3 (`--accept-part`, `--reject-part`, through the same

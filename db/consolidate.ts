@@ -44,8 +44,9 @@
  *   bun db/consolidate.ts --url … --reject <proposal-id> [--note "…"]
  *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163, SMD-4446)
  *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
- *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (167, SMD-4446): --was its status as --parts showed it, --was-at its `decided at:` time
- *   bun db/consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <time>] [--note "…"]             # for a decided part; --force: a text edited since the part was judged (a stale part's was)
+ *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (167, SMD-4446): --was its status as --parts showed it; --was-at, for an accepted or rejected part, its `decided at:` time
+ *                                                                                                                  # --force: accept though a thought was edited since the part was judged
+ *   bun db/consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <time>] [--note "…"]
  *   bun db/consolidate.ts --url … --stale [DAYS]          # entities nothing has mentioned within DAYS (90; at most 2000000, inside Postgres's timestamp range)
  *   await run({ url, dryRun: true })                      # a dry run, in-process: import { run } from "./consolidate.ts" (SMD-2304)
  *   --k N (3)   --min-sim F (0.6)   --min-confidence F (0.5)
@@ -310,7 +311,7 @@ const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", d
   "accept-part": "<part id>", "reject-part": "<part id>", was: `<${PART_STATUSES.join("|")}> (with --accept-part or --reject-part: the part's status as --parts showed it)`, "was-at": "<time> (with --was accepted or rejected: the part's `decided at:` time)" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** What a --parts page says under its parts: the flags that decide one, and where the page gives what they take. */
-export const PARTS_DECIDE_LINE = "  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>";
+export const PARTS_DECIDE_LINE = "  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged";
 /**
  * A --parts page's selection: its status word (`all` for --parts all) and its --key. What --parts lists is one status
  * of 151's four, or all: list-cursor.ts's PART_SELECTION_WORDS, the one list (review pass 3).
@@ -567,7 +568,7 @@ function numbers(opts: ConsolidateOptions): Numbers | string {
  * --list, --parts and --stale do combine with a decision: they only read,
  * after it is written.
  */
-export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun">): string | null {
+export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun" | "follow" | "retryFailed" | "dump">): string | null {
   const { list, accept, reject, direction, note } = { list: opts.list ?? undefined, accept: opts.accept ?? undefined, reject: opts.reject ?? undefined, direction: opts.direction ?? undefined, note: opts.note ?? undefined };
   if (list !== undefined && !LIST_STATUSES.includes(list)) return `--list takes ${LIST_STATUSES.slice(0, -1).join(", ")} or ${LIST_STATUSES.at(-1)} (or nothing, for pending).`;
   // SMD-4446 PR 3a: the settled parts' listing, a listing of its own. Beside --list, one --key and one --after
@@ -629,11 +630,19 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
     return `${report} writes nothing, and ${accept !== undefined ? "--accept" : "--reject"} writes a decision; pass one (--list shows the proposal without deciding it).`;
   }
   if (report !== undefined && partFlag !== undefined) return `${report} writes nothing, and ${partFlag} writes a decision; pass one (--parts shows the part without deciding it).`;
+  // Review pass 1: the pass's own flags beside a part's decision, which takes the pass's place. Each was taken and
+  // dropped without a word, the decision made (SMD-2015's kind; a proposal's decision still drops them, SMD-5308).
+  if (partFlag !== undefined) {
+    const dropped = opts.limit != null ? "--limit" : opts.follow != null ? "--follow" : opts.retryFailed === true ? "--retry-failed" : opts.dump != null ? "--dump" : undefined;
+    if (dropped !== undefined) return `${dropped} goes with a run of the pass, and ${partFlag} takes the pass's place, so ${dropped} would be dropped without a word; pass one.`;
+  }
   // A listing takes the pass's place: the pass's report beside it was dropped without a word (SMD-2015's kind, SMD-2405).
   if (report !== undefined && (list !== undefined || parts !== undefined || (opts.stale ?? 0) > 0)) {
     return `${report} reports on the pass, and ${list !== undefined ? "--list" : parts !== undefined ? "--parts" : "--stale"} takes the pass's place, so ${report} would be dropped without a word; pass one.`;
   }
   if (direction !== undefined && (!accept || !["newer", "older"].includes(direction))) return "--direction takes newer or older, and only with --accept.";
+  // A part's case first where the decision is a part's (review pass 1: --force beside --reject-part read four of a proposal's cases before the one sentence that was its own).
+  if (opts.force === true && rejectPart !== undefined) return "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged; a reject has no check to waive.";
   if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged.";
   // The pass's thought cap: beside --list it would be dropped without a word (SMD-2015's kind) — the
   // listing prints up to 50 of a status and --status counts each status (adversarial re-run, third review pass), and,
@@ -1341,18 +1350,36 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         out(decision === "accept"
           ? `  accepted part ${id}${res.was === "rejected" ? ", which was rejected" : res.was === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written${res.forced ? " (forced over a text edited since the part was judged, which the part records)" : ""}`
           : `  rejected part ${id}${res.was === "accepted" ? ", which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared" : res.was === "stale" ? ", which was stale" : ""}`);
-        out(`  decided by: ${partReviewerText(res.reviewer, undefined, "part")}`);
+        // Who the row records, in the listing's words, and for a name with no agent this door's cause, as a
+        // proposal's decision says it here (reviewerText above). Review pass 1: the line gave none.
+        const by = partReviewerText(res.reviewer, undefined, "part");
+        out(`  decided by: ${by}${by.endsWith(", no agent id recorded") ? " (run with no key, or a key that did not resolve)" : ""}`);
         out(`  to decide it again: --was ${res.status} --was-at ${res.reviewedAt}`);
       } else {
         code = 1;
-        const now = `${snipText(res.status ?? "unknown", 20)} now${res.reviewedAt ? `, decided at ${res.reviewedAt}` : ", with no decision"}`;
+        const status = snipText(res.status ?? "unknown", 20);
         const listed = (PART_STATUSES as readonly string[]).includes(res.status ?? "") ? res.status : "all";
+        const decidedNow = res.status === "accepted" || res.status === "rejected";
+        // A part no longer as read. Review pass 1, three things. The line gave the part's status and the time of its
+        // decision as flags to pass, which made the refusal the read: an operator, or an agent over MCP with the same
+        // words, overrode another reviewer's decision on it without seeing who had decided or with what note. It
+        // names the listing that shows them and gives no time. Where the part already is what the decision would
+        // make it, another reviewer made that decision since, and there is nothing to do: the flags it gave were
+        // then refused as a repeat. And where --was is right and --was-at is not, it says that, not that --was is wrong.
+        const staleRead = res.status === (decision === "accept" ? "accepted" : "rejected")
+          ? `the part is already ${status}: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts ${listed} shows who decided it and with what note)`
+          : res.status === WAS
+            ? `the part is ${status}, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its \`decided at:\` time to the millisecond. Read it again with --parts ${listed}: its block says who decided it, when and with what note, and a decision made on that read passes that \`decided at:\` time as --was-at`
+            : `the part is not as --was says: it is ${status} now. Read it again with --parts ${listed} before deciding${decidedNow ? `: its block says who decided it, when and with what note, and a decision made on that read passes --was ${status} and that \`decided at:\` time as --was-at` : res.status === "stale" || res.status === "pending" ? `, and decide it with --was ${status}` : ""}`;
         const why: Record<string, string> = {
-          NOT_FOUND: "no such part: a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id (--parts lists them)",
-          STALE_READ: `the part is no longer as --was says: it is ${now}. Read it again with --parts ${listed}, and if the decision still holds pass --was ${listed === "all" ? "<its status>" : listed}${res.reviewedAt ? ` --was-at ${res.reviewedAt}` : ""}`,
+          NOT_FOUND: "no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id",
+          STALE_READ: staleRead,
           ALREADY_ACCEPTED: "already accepted; the decision would change nothing (--reject-part takes it off its thought)",
           ALREADY_REJECTED: "already rejected; the decision would change nothing (--accept-part puts it on the thought that holds its statement)",
-          EDITED_SINCE: `the ${res.olderEdited && res.newerEdited ? "older and newer thoughts have" : res.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so its quotes are of a text that is gone; read both with --parts and pass --force if the part still holds, or --reject-part it`,
+          // The listing that shows this part, by the status given; no reject offered for a part that is rejected; and
+          // for an undecided one the third choice, the pass's (review pass 1: "read both with --parts" listed the
+          // pending parts for a rejected or a stale one, and "or --reject-part it" was refused as a repeat).
+          EDITED_SINCE: `the ${res.olderEdited && res.newerEdited ? "older and newer thoughts have" : res.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts ${WAS}, then pass --force if the part still holds${WAS === "rejected" ? "" : ", or --reject-part it"}${WAS === "pending" || WAS === "stale" ? ", or leave it: a decide-mode run of the pass takes a waiting part up where it can (--status says how many)" : ""}`,
         };
         err(`  ${decision} refused: ${why[res.error] ?? res.error}`);
       }

@@ -1129,7 +1129,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   // The page as a client reads it: what a part is, each part's block, and nothing a thought can do to the terminal.
   const listed = await call("list_settled_parts", {});
   const lines = listed.split("\n");
-  assert(listed.startsWith("2 pending settled part(s), oldest judged first. Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought. review_settled_part decides one: it takes the part's id, its status here as was and, for a decided part, the time of its decision as was_at.")
+  assert(listed.startsWith("2 pending settled part(s), oldest judged first. Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought. review_settled_part, a write key's tool, decides one: it takes the part's id (its `part` line's, not an `ID:` line's), its status here as was and, for a decided part, its `decided at:` time as was_at.")
       && lines.includes("1. [pending] done or settled (the writer's word: implements)") && lines.includes("2. [pending] done or settled (the writer's word: updates)")
       && listed.indexOf(`part ${p1}`) > 0 && listed.indexOf(`part ${p1}`) < listed.indexOf(`part ${p2}`),
     `the tool lists the pending parts, oldest judged first, under a line that says what a part is (${lines[0].slice(0, 60)})`);
