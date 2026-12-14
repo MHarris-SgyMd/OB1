@@ -5209,11 +5209,19 @@ else {
       const noBroker = await at(KEY);
       await put(coord({ broker: "up", for_s: 60 }));
       const passesOnly = await at(KEY);
-      await put(coord({ broker: "down", for_s: 50, sockets: 1 }));
+      // Preflight reads the row's age on the database's clock, so that age is the stamp's plus however long it
+      // took to start and reach the read, rounded: a row stamped 10 s old with 50 s down read 61 s, not 60 s, at half a
+      // second's start (SMD-4775). So each time below lands a second past a half minute, and reads the minute above
+      // until preflight takes 58.5 s to reach its read. Down and answering: `for_s` 1171 s plus the row's 30 min (1800 s)
+      // age is 2971 s, which reads 50 min; a preflight that drops the age reads 20 min, one that reads the age alone 30,
+      // one that counts it twice 80, and none reads 50 short of a 19-minute start. Those rows stamp every hour, so 30 min
+      // is not stale. Gone quiet: stamped 571 s old, which reads 10 min.
+      const slow = (relay: object) => ({ ...coord(relay), every_s: 3600 });
+      await put(slow({ broker: "down", for_s: 1171, sockets: 1 }), 1800);
       const down = await at(KEY);
-      await put(coord({ broker: "up", for_s: 290, sockets: 0 }));
+      await put(slow({ broker: "up", for_s: 1171, sockets: 0 }), 1800);
       const up = await at(KEY);
-      await put(coord({ broker: "up", for_s: 290, sockets: 1 }), 600);
+      await put(coord({ broker: "up", for_s: 290, sockets: 1 }), 571);
       const stale = await at(KEY);
       assert(/^\s*·\s+slot relay\s+off: OB1_SLOT_RELAY_KEY is unset/.test(off) && /^\s*·\s+slot relay\s+off for the api: .*while the coordinator asks the host's broker for its passes'/.test(offForApi),
         `no key: a skip, saying whether the coordinator relays the passes' all the same (${off} | ${offForApi})`);
@@ -5223,9 +5231,9 @@ else {
       assert(/^\s*!\s+slot relay\s+OB1_SLOT_RELAY_KEY is set, but the coordinator does not listen for the api — it names no broker/.test(noBroker) && /→ Set OB1_SLOT_BROKER_URL and OB1_SLOT_BROKER_KEY beside OB1_SLOT_RELAY_KEY/.test(noBroker)
           && /^\s*!\s+.*does not listen for the api — it relays its passes' calls alone: it was made before the key was set/.test(passesOnly),
         `a coordinator that does not listen warns, naming the broker's settings or the recreate (${noBroker} | ${passesOnly})`);
-      assert(/^\s*!\s+slot relay\s+the coordinator listens for the api, but the host's broker has not answered it for 60 s by its last stamp/.test(down) && /slot relay:" lines say why/.test(down),
+      assert(/^\s*!\s+slot relay\s+the coordinator listens for the api, but the host's broker has not answered it for 50 min by its last stamp/.test(down) && /slot relay:" lines say why/.test(down),
         `a broker away warns, its time counted from the row's stamp (${down})`);
-      assert(/^\s*✓\s+slot relay\s+the coordinator listens for the api, and its broker has answered for 5 min by its last stamp — the api's log says/.test(up),
+      assert(/^\s*✓\s+slot relay\s+the coordinator listens for the api, and its broker has answered for 50 min by its last stamp — the api's log says/.test(up),
         `listening, the broker answering: ok, whatever the count of api sockets at the api's start (${up})`);
     } finally {
       await claims`DELETE FROM ob1_config WHERE key LIKE 'heartbeat:%'`;
