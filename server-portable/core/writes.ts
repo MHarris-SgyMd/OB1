@@ -1348,8 +1348,11 @@ export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, de
         const status = r.status ?? "unknown";
         // The part already is what this decision would make it: another reviewer made the same decision since the
         // caller's read, and there is nothing to do (review pass 1: the refusal told the caller to read again and
-        // pass the new read, which was then refused as a decision that repeats the status).
-        if (status === (decision === "accept" ? "accepted" : "rejected")) return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status, sinceRead: true });
+        // pass the new read, which was then refused as a decision that repeats the status). Since the read only
+        // where the caller read another status. One that read this status and gave another time is repeating the
+        // decision with a time that is not its own, and nobody need have decided since (review pass 2: it was told
+        // a reviewer had; and the two answers told a guessed time from the right one, at no cost to the guesser).
+        if (status === (decision === "accept" ? "accepted" : "rejected")) return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status, sinceRead: status !== was });
         // The function gives the time of the part's decision too. It is not passed on: the caller reads the part
         // again, where the listing gives that time beside who decided and with what note.
         return refuse({ code: "REFUSED_PART_STALE_READ", retryable: false, id, status, sameStatus: status === was });

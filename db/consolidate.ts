@@ -1366,20 +1366,30 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // names the listing that shows them and gives no time. Where the part already is what the decision would
         // make it, another reviewer made that decision since, and there is nothing to do: the flags it gave were
         // then refused as a repeat. And where --was is right and --was-at is not, it says that, not that --was is wrong.
-        const staleRead = res.status === (decision === "accept" ? "accepted" : "rejected")
-          ? `the part is already ${status}: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts ${listed} shows who decided it and with what note)`
+        // Review pass 2. A decision that repeats the status --was gives, with a --was-at that is not the decision's,
+        // is the plain repeat: nobody need have decided since, and the line said a reviewer had (the "already" arm
+        // was asked before the status was compared with --was). And each line that sends its reader to --parts says
+        // the listing is paged: a part under review is the one judged last, and no flag reads a part by its id
+        // (SMD-5317; run with 56 rejected parts, the part the line named was on the second page).
+        const made = decision === "accept" ? "accepted" : "rejected";
+        const repeat = { accepted: "already accepted; the decision would change nothing (--reject-part takes it off its thought)", rejected: "already rejected; the decision would change nothing (--accept-part puts it on the thought that holds its statement)" };
+        const PAGED = `; --parts lists the oldest judged first, a page at a time, so a part judged lately can be pages on, by each page's \`next page:\` line`;
+        const staleRead = res.status === made
+          ? WAS === made
+            ? repeat[made]
+            : `the part is already ${status}: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts ${listed} shows who decided it and with what note)${PAGED}`
           : res.status === WAS
-            ? `the part is ${status}, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its \`decided at:\` time to the millisecond. Read it again with --parts ${listed}: its block says who decided it, when and with what note, and a decision made on that read passes that \`decided at:\` time as --was-at`
-            : `the part is not as --was says: it is ${status} now. Read it again with --parts ${listed} before deciding${decidedNow ? `: its block says who decided it, when and with what note, and a decision made on that read passes --was ${status} and that \`decided at:\` time as --was-at` : res.status === "stale" || res.status === "pending" ? `, and decide it with --was ${status}` : ""}`;
+            ? `the part is ${status}, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its \`decided at:\` time to the millisecond. Read it again with --parts ${listed}: its block says who decided it, when and with what note, and a decision made on that read passes that \`decided at:\` time as --was-at${PAGED}`
+            : `the part is not as --was says: it is ${status} now. Read it again with --parts ${listed} before deciding${decidedNow ? `: its block says who decided it, when and with what note, and a decision made on that read passes --was ${status} and that \`decided at:\` time as --was-at` : res.status === "stale" || res.status === "pending" ? `, and decide it with --was ${status}` : ""}${PAGED}`;
         const why: Record<string, string> = {
           NOT_FOUND: "no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id",
           STALE_READ: staleRead,
-          ALREADY_ACCEPTED: "already accepted; the decision would change nothing (--reject-part takes it off its thought)",
-          ALREADY_REJECTED: "already rejected; the decision would change nothing (--accept-part puts it on the thought that holds its statement)",
+          ALREADY_ACCEPTED: repeat.accepted,
+          ALREADY_REJECTED: repeat.rejected,
           // The listing that shows this part, by the status given; no reject offered for a part that is rejected; and
           // for an undecided one the third choice, the pass's (review pass 1: "read both with --parts" listed the
           // pending parts for a rejected or a stale one, and "or --reject-part it" was refused as a repeat).
-          EDITED_SINCE: `the ${res.olderEdited && res.newerEdited ? "older and newer thoughts have" : res.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts ${WAS}, then pass --force if the part still holds${WAS === "rejected" ? "" : ", or --reject-part it"}${WAS === "pending" || WAS === "stale" ? ", or leave it: a decide-mode run of the pass takes a waiting part up where it can (--status says how many)" : ""}`,
+          EDITED_SINCE: `the ${res.olderEdited && res.newerEdited ? "older and newer thoughts have" : res.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts ${WAS}, then pass --force if the part still holds${WAS === "rejected" ? "" : ", or --reject-part it"}${WAS === "pending" || WAS === "stale" ? ", or leave it: a decide-mode run of the pass takes a waiting part up where it can (--status says how many)" : ""}${PAGED}`,
         };
         err(`  ${decision} refused: ${why[res.error] ?? res.error}`);
       }
@@ -3728,7 +3738,10 @@ if (import.meta.main) {
   // The review flags' rules before the client, where the script refused them:
   // a URL Bun's client rejects then still meets a bad --list word first, as on
   // main (review pass 3). run() refuses through the same function.
-  const review = reviewProblem({ list, parts, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), acceptPart: cli.value("accept-part"), rejectPart: cli.value("reject-part"), was: cli.value("was"), wasAt: cli.value("was-at"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run") });
+  const review = reviewProblem({ list, parts, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), acceptPart: cli.value("accept-part"), rejectPart: cli.value("reject-part"), was: cli.value("was"), wasAt: cli.value("was-at"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run"),
+    // Review pass 2: the pass's flags that a part's decision refuses. run() asks the rules with every option, so
+    // without these the script named one refusal for a command with two problems and the run another.
+    follow, retryFailed: cli.has("retry-failed"), dump: cli.value("dump") });
   if (review !== null) {
     console.error(review);
     process.exit(2);

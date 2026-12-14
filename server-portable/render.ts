@@ -3171,6 +3171,10 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
     return [head, `To decide it again, pass ${partRead(v.status, v.reviewedAt)}.`, `Decided by: ${reviewerText(v.reviewer, v.caller)}.`].join("\n");
   }, (r) => {
     const listing = (status: string): string => `list_settled_parts with status ${PART_STATUSES.includes(status as PartStatus) ? status : "all"}`;
+    // Said after each refusal that sends its reader to the listing (review pass 2: a part under review is the one
+    // judged last, so on a brain with more parts of that status than a page holds it is not on the first page, and
+    // no read takes a part's id).
+    const PAGED = " The listing is oldest judged first, a page at a time: a part judged lately can be pages on, each page giving the `after` that lists the next.";
     switch (r.code) {
       // Where a part's id is, first: the block's two `ID:` lines are its thoughts', and that is the id most often
       // given for it (review pass 1: the text led with two causes that hold only for a part's id). The id quoted,
@@ -3185,23 +3189,27 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
         const status = snipText(r.status, 20);
         const decided = r.status === "accepted" || r.status === "rejected";
         if (r.sameStatus) {
-          return `Refused: part ${r.id} is ${status}, as you read it, but its decision is not the one you gave: it was decided again since your read, or was_at is not its \`decided at:\` time to the millisecond. Read it again (${listing(r.status)}): its block says who decided it, when and with what note. A decision made on that read passes that \`decided at:\` time as was_at.`;
+          return `Refused: part ${r.id} is ${status}, as you read it, but its decision is not the one you gave: it was decided again since your read, or was_at is not its \`decided at:\` time to the millisecond. Read it again (${listing(r.status)}): its block says who decided it, when and with what note. A decision made on that read passes that \`decided at:\` time as was_at.${PAGED}`;
         }
-        const cause = decided ? "a reviewer decided it since your read" : r.status === "stale" ? "a rebuild set it stale since your read" : r.status === "pending" ? "it is undecided again" : "its status is one this server does not know";
+        // No cause for a part found pending (review pass 2: "it is undecided again", said of a stale part too, which was undecided).
+        const cause = decided ? " (a reviewer decided it since your read)" : r.status === "stale" ? " (a rebuild set it stale since your read)" : r.status === "pending" ? "" : " (its status is one this server does not know)";
         const next = decided ? `its block says who decided it, when and with what note. A decision made on that read passes was: "${status}" and that \`decided at:\` time as was_at`
           : r.status === "stale" ? `a stale part is decided with was: "stale", and an accept of it takes force where a text has moved`
           : r.status === "pending" ? `it is decided with was: "pending"` : "its block says what it is";
-        return `Refused: part ${r.id} is not as you read it: it is ${status} now (${cause}). Read it again (${listing(r.status)}) before deciding: ${next}.`;
+        return `Refused: part ${r.id} is not as you read it: it is ${status} now${cause}. Read it again (${listing(r.status)}) before deciding: ${next}.${PAGED}`;
       }
       case "REFUSED_PART_ALREADY_DECIDED":
         return r.sinceRead
-          ? `Refused: part ${r.id} is already ${r.status}: a reviewer made that decision since your read, so there is nothing to do. ${listing(r.status)} shows who decided it and with what note.`
+          ? `Refused: part ${r.id} is already ${r.status}: a reviewer made that decision since your read, so there is nothing to do. ${listing(r.status)} shows who decided it and with what note.${PAGED}`
           : `Refused: part ${r.id} is already ${r.status}; the decision would change nothing. ${r.status === "accepted" ? "A reject takes it off its thought" : "An accept puts it on the thought that holds its statement"}.`;
+      // Review pass 2: the reject is not offered for a part rejected already (it was, and was then refused as a
+      // repeat; the refusal does not carry the status read, so the sentence says the condition), and the third
+      // choice promises no run, as the listing's own sentence does not (PARTS_WAIT_KEY).
       // Three choices, the third the listing's own (review pass 1: the refusal said force or reject, while the
       // listing marks such a part WAITS and says the pass takes it up). And what is known of the quotes: the text
       // moved, which is not to say they are gone from it.
       case "REFUSED_EDITED_SINCE":
-        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed. list_settled_parts shows each quote in its thought's text as the text stands, and says where one is no longer there (fetch takes the thoughts' ids). Then: accept it with force: true if the part still holds; reject it if it does not; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass judges its pair again.`;
+        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed. list_settled_parts shows each quote in its thought's text as the text stands, and says where one is no longer there (fetch takes the thoughts' ids). Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.`;
       case "REFUSED_REVIEW_ARGUMENT":
         return r.problem === "force_on_reject" ? "Refused: force goes with an accept — it waives an accept's check; a reject has none to waive."
           : r.problem === "was_at_missing" ? "Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value) — the time of the decision you are deciding over."

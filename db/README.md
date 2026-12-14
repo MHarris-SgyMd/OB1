@@ -5721,8 +5721,12 @@ REST and MCP (`server-portable/README.md`, Deciding a settled part), and
   - **It asks an actor (167),** where a proposal's decision asks none.
     `p_actor` must be an object that names its reviewer: a `name` that is
     a JSON string and shows something, or a well-formed `agent_id`. A name
-    of white space, control or zero-width characters alone names nobody, as
-    the listing reads one, and a `name` that is no string is none. Without
+    of white space, control, format or private-use characters alone names
+    nobody, as the listing reads one, and a `name` that is no string is
+    none; beside a good `agent_id` such a name is not stamped. The class is
+    written out in the function, a Postgres pattern having no Unicode
+    categories: it holds no code point that is not assigned, which the
+    listing reads as nothing too. Without
     one the decision is refused, `ACTOR_REQUIRED`, before anything is read
     or locked. The session's
     envelope does not stand in, nor an earlier decision's in the same
@@ -5742,8 +5746,10 @@ REST and MCP (`server-portable/README.md`, Deciding a settled part), and
   - **Each decision of a row has its own time (167):** `reviewed_at` is
     `now()` cut to the millisecond, or one millisecond after the row's last
     where that is not later, in one transaction or two. This holds for
-    decisions made through the function: a time written by hand is the
-    hand's to keep apart, and one that is not finite is stepped over. A row
+    decisions made through the function, one after the other: a time
+    written by hand is the hand's to keep apart, as is one cleared by hand
+    (a status taken back to pending leaves no last time to step past), and
+    one that is not finite is stepped over. A row
     decided under 151 keeps its microseconds, and is matched by its
     milliseconds.
   - **An accept records what it read (167):** `accepted_forced`, true only
@@ -6132,6 +6138,35 @@ validity read, preflight's census and the two `--status` lines.
     The block printed it on its second line, above the notice of the side
     it may repeat (review pass 7). That side's own notice stays where it
     was, before the side's text.
+- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
+  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
+  core makes (`server-portable/part-review.ts`).
+  - **`--was <status>` is required:** the part's status as `--parts` showed
+    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
+    `decided at:` line `--parts` prints under a decided part. With `pending`
+    or `stale` it is refused.
+  - **A part decided since is refused,** exit 1, even to the same status.
+    The line gives the part's status now and the listing that shows who
+    decided it and with what note; it gives no time to pass, so the next
+    decision is made on a read. Where the part already is what the decision
+    would make it, the line says there is nothing to do; a decision that
+    repeats the status `--was` gives is a repeat whatever `--was-at` it
+    carries. The listing is oldest judged first and a page at a time, and
+    no flag reads a part by its id (SMD-5317): the line says so, since a
+    part judged lately can be pages on.
+  - **A decision time written by hand as `infinity`** prints no
+    `decided at:` line, and `--was-at` takes no such word: that part is
+    decided in SQL, where migration 167 steps the next decision past it.
+  - **`--force` goes with `--accept-part`,** for a thought edited since the
+    part was judged; the part then records that its accept was forced.
+    `--note` is recorded with either decision.
+  - **The part records who decided:** the worker key's name and agent where
+    `OB1_WORKER_KEY` resolves, else `consolidate` with no agent.
+  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
+    beside it reads after it is written. `--dry-run` and `--status` are
+    refused beside it, and so are the pass's own `--limit`, `--follow`,
+    `--retry-failed` and `--dump`, which it would drop.
+  - **A brain short of migration 167** is told so, with the file's name.
 
 It is SECURITY INVOKER and reads `settled_parts`, `thoughts` and
 `supersession_proposals`, and `ob1_agents` for a decided row whose decision
@@ -6147,28 +6182,6 @@ milliseconds at the dogfood brains' size. test-schema [148], test-upgrade
 **Migration 164 reads the settled parts that stand on a thought** (SMD-4446
 PR 3c): what a read of a thought shows of its accepted parts.
 
-- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
-  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
-  core makes (`server-portable/part-review.ts`).
-  - **`--was <status>` is required:** the part's status as `--parts` showed
-    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
-    `decided at:` line `--parts` prints under a decided part. With `pending`
-    or `stale` it is refused.
-  - **A part decided since is refused,** exit 1, even to the same status.
-    The line gives the part's status now and the listing that shows who
-    decided it and with what note; it gives no time to pass, so the next
-    decision is made on a read. Where the part already is what the decision
-    would make it, the line says there is nothing to do.
-  - **`--force` goes with `--accept-part`,** for a thought edited since the
-    part was judged; the part then records that its accept was forced.
-    `--note` is recorded with either decision.
-  - **The part records who decided:** the worker key's name and agent where
-    `OB1_WORKER_KEY` resolves, else `consolidate` with no agent.
-  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
-    beside it reads after it is written. `--dry-run` and `--status` are
-    refused beside it, and so are the pass's own `--limit`, `--follow`,
-    `--retry-failed` and `--dump`, which it would drop.
-  - **A brain short of migration 167** is told so, with the file's name.
 - **`settled_parts_on(thought ids, per)`** returns, for each thought asked for
   that holds one, the accepted parts that stand on it: the first `per` of each
   (3 by default, 1 to 50), with `total`, how many stand in all. Nothing lists
