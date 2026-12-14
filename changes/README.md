@@ -44,8 +44,8 @@ from this line), and the migration numbers.
 ## Record
 
 The change's record, to the end of the file. Its FIRST line is the title —
-"Thing — consequence (SMD-NNNN)", ending in every ticket the front matter lists,
-as "(SMD-1 / 2)" — what will follow `# N. ` once numbered; then a blank line,
+"Thing — consequence (SMD-NNNN)", ending in every ticket the front matter lists
+and no other, as "(SMD-1 / 2)" — what will follow `# N. ` once numbered; then a blank line,
 then the body in the shape below; `## ` sub-headings of its own are kept. Cite
 tickets, migration numbers and existing change numbers; do not give the record
 its own number or heading — the release step does.
