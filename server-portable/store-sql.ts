@@ -33,9 +33,9 @@ import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, n
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
-import { MENTION_TYPES } from "./mentions.ts";
+import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, sqlState } from "./sqlstate.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, SYMMETRIC_ENTITY_RELATIONS, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -316,6 +316,15 @@ export const MENTIONS_GATE_WAIT_MS = 1_000;
  */
 export const ENTITY_WALK: { minMentions: number; minShare: number; minWindow: number; maxWindow: number; windows: number; probesPerMention: number; force: "walk" | "sort" | null; lastPlan: string | null } = {
   minMentions: 5_000, minShare: 0.01, probesPerMention: 0.2, minWindow: 1_000, maxWindow: 50_000, windows: 4, force: null, lastPlan: null,
+};
+/**
+ * SMD-2993 PR 2's listing walk (store.listEntities, the most recently seen first): a call reads windows of entities,
+ * the first of `firstWindow` or four pages, whichever is more, each next four times the last up to `maxWindow`, and
+ * `windows` of them at most; a page still short after them comes back with where the walk stopped. `lastPlan` is the
+ * suites': which read answered.
+ */
+export const ENTITY_LIST: { firstWindow: number; maxWindow: number; windows: number; lastPlan: string | null } = {
+  firstWindow: 100, maxWindow: 20_000, windows: 5, lastPlan: null,
 };
 export class MentionsGate {
   private held = false;
@@ -2443,7 +2452,7 @@ export class SqlStore implements ThoughtStore {
     // (no type leads the index otherwise), and merged_from by its GIN index (@>, which a GIN answers and `= ANY` is
     // not). Per type, as the writer resolves a name (record_thought_entities, 053 to 162): the entity a human merged
     // the name into before one whose own name it is, so a lookup finds the entity a mention of the name is written to.
-    // No operation looks a name up since PR 1b; PR 2's listing will.
+    // The listing looks a name up (PR 2, list_entities' `name`); the entity read asks by id alone since PR 1b.
     const types = by.type === undefined ? [...MENTION_TYPES] : [by.type];
     const rows = await this.sql`
       WITH n AS (SELECT normalize_entity_name(${by.name}::text) AS n),
@@ -2628,6 +2637,156 @@ export class SqlStore implements ThoughtStore {
       neighboursTotal = near.length ? Number(near[0].total ?? 0) : 0;
     }
     return { total, thoughts: rows.map(normaliseEntityThought), neighboursTotal, neighbours };
+  }
+
+  /**
+   * The mentions a listing or a count reads, as a fragment that follows a condition: each filter only where it is given
+   * (an index-only count otherwise, PR 1's rule), and a source's key with migration 170's partial predicate stated
+   * beside it — the plan a prepared statement keeps for any key proves the partial index from the text, never from the
+   * parameter's value.
+   */
+  private mentionFilters(role: string | null, key: string | null) {
+    const source = key !== null && key.startsWith("source:");
+    return this.sql`${role === null ? this.sql`` : this.sql` AND m.mention_role = ${role}::text`}${key === null ? this.sql`` : this.sql` AND m.extraction_key = ${key}::text`}${source ? this.sql` AND m.extraction_key LIKE 'source:%'` : this.sql``}`;
+  }
+
+  async listEntities(w: EntityListWindow): Promise<EntityListPage> {
+    const role = w.role ?? null, key = w.extractionKey ?? null, after = w.after ?? null;
+    const f = this.mentionFilters(role, key);
+    const types = this.sql.array([...(w.types ?? MENTION_TYPES)], "TEXT");
+    const pick = this.sql`e.id, e.entity_type, e.name, e.first_seen_at, e.last_seen_at, e.last_seen_at::text AS at`;
+    const page = (rows: Record<string, unknown>[], next: EntityListPosition | null = null): EntityListPage => ({ rows: rows.map((r) => normaliseEntityListRow(r, w.order)), next });
+    try {
+      // The entities a name stands for (at most one a type, resolved under the type asked): each counted, kept at the
+      // minimum, in type order.
+      if (w.ids !== undefined) {
+        const ids = idList([...w.ids]);
+        if (ids.length === 0) return page([]);
+        ENTITY_LIST.lastPlan = "ids";
+        return page(await this.sql`
+          SELECT ${pick}, c.n
+            FROM ob1_entities e CROSS JOIN LATERAL (SELECT count(*)::int AS n FROM thought_entities m WHERE m.entity_id = e.id${f}) c
+           WHERE e.id = ANY(${this.sql.array(ids, "TEXT")}::uuid[]) AND c.n >= ${w.minMentions}::int
+           ORDER BY array_position(${types}::text[], e.entity_type)
+           LIMIT ${w.limit}::int`);
+      }
+      // Counted first, then the page: the most mentioned (the brain's mentions under the filters, or a source key's by
+      // migration 170's partial index), or the most recently seen of those a source's key names at least once. A count
+      // reads every mention under its filters, so these hold only the entities with one: the most mentioned order
+      // takes a minimum of 0 as 1.
+      const min = Math.max(1, w.minMentions);
+      if (w.order === "mentions") {
+        // The page of counts first, then its entities: joined before the page, every entity counted read its row (15 s
+        // at a million thoughts, 1.8 s counted first). A type is joined while counting, so only its mentions are
+        // grouped; without one, no entity is read but the page's.
+        ENTITY_LIST.lastPlan = "counted, most mentioned";
+        const typed = w.types === null ? this.sql`` : this.sql` JOIN ob1_entities x ON x.id = m.entity_id AND x.entity_type = ANY(${types}::text[])`;
+        const cut = after === null ? this.sql`TRUE` : this.sql`(c.n < ${after.n ?? 0}::int OR (c.n = ${after.n ?? 0}::int AND c.entity_id > ${after.id}::uuid))`;
+        return page(await this.sql`
+          WITH c AS (SELECT m.entity_id, count(*)::int AS n FROM thought_entities m${typed} WHERE TRUE${f} GROUP BY m.entity_id HAVING count(*) >= ${min}::int),
+          p AS (SELECT c.entity_id, c.n FROM c WHERE ${cut} ORDER BY c.n DESC, c.entity_id ASC LIMIT ${w.limit}::int)
+          SELECT ${pick}, p.n FROM p JOIN ob1_entities e ON e.id = p.entity_id ORDER BY p.n DESC, e.id ASC`);
+      }
+      if (key !== null && key.startsWith("source:") && w.minMentions >= 1) {
+        ENTITY_LIST.lastPlan = "counted, a source's key";
+        const cut = after === null ? this.sql`TRUE`
+          : this.sql`(e.last_seen_at < ${after.at}::timestamptz OR (e.last_seen_at = ${after.at}::timestamptz AND e.id < ${after.id}::uuid))`;
+        return page(await this.sql`
+          WITH c AS (SELECT m.entity_id, count(*)::int AS n FROM thought_entities m WHERE TRUE${f} GROUP BY m.entity_id HAVING count(*) >= ${min}::int)
+          SELECT ${pick}, c.n
+            FROM c JOIN ob1_entities e ON e.id = c.entity_id
+           WHERE e.entity_type = ANY(${types}::text[]) AND ${cut}
+           ORDER BY e.last_seen_at DESC, e.id DESC
+           LIMIT ${w.limit}::int`);
+      }
+      // The walk: the entities newest last_seen_at first by migration 170's (entity_type, last_seen_at DESC, id DESC)
+      // index, each type's read from its place and the types merged, a window at a time. An entity is kept when its
+      // mentions under the filters reach the minimum, counted no further than the minimum; the page's own are then
+      // counted whole. A window is four pages or ENTITY_LIST.firstWindow, whichever is more, each next four times the
+      // last up to ENTITY_LIST.maxWindow, and a call reads ENTITY_LIST.windows of them at most: a page still short then
+      // comes back with where the walk stopped (sparse filters, or a high minimum, over many entities), so no call
+      // reads every entity.
+      ENTITY_LIST.lastPlan = "walk";
+      const window = async (from: EntityListPosition | null, size: number, need: number) => {
+        const cut = from === null || from.at === null ? this.sql`TRUE`
+          : this.sql`x.last_seen_at <= ${from.at}::timestamptz AND (x.last_seen_at < ${from.at}::timestamptz OR x.id < ${from.id}::uuid)`;
+        // Each type read from its own run of the index, then merged: the index leads with the type, so a read of
+        // several types by `= ANY` would sort every entity of them.
+        const branches = [...(w.types ?? MENTION_TYPES)].map((t) => this.sql`(SELECT x.id, x.last_seen_at FROM ob1_entities x WHERE x.entity_type = ${t}::text AND ${cut} ORDER BY x.last_seen_at DESC, x.id DESC LIMIT ${size}::int)`)
+          .reduce((a, b) => this.sql`${a} UNION ALL ${b}`);
+        // The window's last entity, where the next starts, read in the window's own statement (PR 1's rule: read by a
+        // second one, an entity seen again between the two moved it, and a page skipped one).
+        const got = await this.sql`
+          WITH win AS MATERIALIZED (SELECT u.id, u.last_seen_at FROM (${branches}) u ORDER BY u.last_seen_at DESC, u.id DESC LIMIT ${size}::int),
+          hit AS (
+            SELECT win.id, win.last_seen_at FROM win
+             WHERE (SELECT count(*) FROM (SELECT 1 FROM thought_entities m WHERE m.entity_id = win.id${f} LIMIT ${w.minMentions}::int) k) >= ${w.minMentions}::int
+             ORDER BY win.last_seen_at DESC, win.id DESC LIMIT ${need}::int)
+          SELECT s.scanned, s.last_id, s.last_at, h.* FROM (
+            SELECT (SELECT count(*)::int FROM win) AS scanned,
+                   (SELECT v.id::text FROM win v ORDER BY v.last_seen_at ASC, v.id ASC LIMIT 1) AS last_id,
+                   (SELECT v.last_seen_at::text FROM win v ORDER BY v.last_seen_at ASC, v.id ASC LIMIT 1) AS last_at) s
+          LEFT JOIN LATERAL (
+            SELECT ${pick}, (SELECT count(*)::int FROM thought_entities m WHERE m.entity_id = hit.id${f}) AS n
+              FROM hit JOIN ob1_entities e ON e.id = hit.id
+             ORDER BY hit.last_seen_at DESC, hit.id DESC) h ON true`;
+        const scanned = Number(got[0]?.scanned ?? 0);
+        const last: EntityListPosition | null = got[0]?.last_id == null ? null : { at: String(got[0].last_at), n: null, id: String(got[0].last_id) };
+        return { rows: got.filter((r: Record<string, unknown>) => r.id != null), whole: scanned < size, last };
+      };
+      const out: Record<string, unknown>[] = [];
+      let from = after, size = Math.min(ENTITY_LIST.maxWindow, Math.max(ENTITY_LIST.firstWindow, 4 * w.limit));
+      for (let i = 0; i < ENTITY_LIST.windows; i++) {
+        const got = await window(from, size, w.limit - out.length);
+        out.push(...got.rows);
+        // A full page, or the last entity read: nothing to say about where the walk stopped.
+        if (out.length >= w.limit || got.whole || got.last === null) return page(out);
+        from = got.last;
+        size = Math.min(ENTITY_LIST.maxWindow, size * 4);
+      }
+      return page(out, from);
+    } catch (e) {
+      // A cursor's time Postgres cannot read is the caller's, as the entity read's is.
+      if (!after?.at || !timeCastFailed(e)) throw e;
+      const unread = await this.sql`SELECT ${after.at}::timestamptz`.then(() => false, (p: unknown) => (timeCastFailed(p) ? true : Promise.reject(p)));
+      if (unread) throw new ListCursorRefused();
+      throw e;
+    }
+  }
+
+  async entityCounts(c: { types: readonly string[] | null; role?: string; extractionKey?: string }): Promise<EntityCounts> {
+    const asked = [...(c.types ?? MENTION_TYPES)];
+    const types = this.sql.array(asked, "TEXT");
+    const f = this.mentionFilters(c.role ?? null, c.extractionKey ?? null);
+    // Every entity of each type, mentioned or not: one read of the entities (migration 170's index leads with the type).
+    const entityRows = await this.sql`SELECT entity_type, count(*)::bigint AS n FROM ob1_entities WHERE entity_type = ANY(${types}::text[]) GROUP BY entity_type`;
+    // By type: each entity's mentions under the filters counted first (a source's key by migration 170's partial index,
+    // any other by 016's entity index), then joined to its type. An entity has one type, so the lines add up to the
+    // whole, the lines of the types asked read from it. One pass grouping by entity, role and type with distinct counts
+    // took 15 s at a million thoughts; this, 0.1 s under a source's key and 5 s under none.
+    const typeRows = await this.sql`
+      WITH c AS (SELECT m.entity_id, count(*)::bigint AS n FROM thought_entities m WHERE TRUE${f} GROUP BY m.entity_id)
+      SELECT e.entity_type, count(*)::bigint AS mentioned, sum(c.n)::bigint AS mentions
+        FROM c JOIN ob1_entities e ON e.id = c.entity_id
+       GROUP BY e.entity_type`;
+    // By role: the mentions alone when every type is asked (no entity read), joined to the type when one is. The
+    // mentions only: a count of the entities in each role sorted every mention (6 s at a million thoughts).
+    const typed = c.types === null ? this.sql`` : this.sql` JOIN ob1_entities e ON e.id = m.entity_id AND e.entity_type = ANY(${types}::text[])`;
+    const roleRows = await this.sql`
+      SELECT m.mention_role, count(*)::bigint AS mentions
+        FROM thought_entities m${typed} WHERE TRUE${f} GROUP BY m.mention_role`;
+    const num = (v: unknown) => Number(v ?? 0);
+    const entities = new Map<string, number>(entityRows.map((r: Record<string, unknown>) => [String(r.entity_type), num(r.n)] as const));
+    const line = (r: Record<string, unknown> | undefined) => ({ mentioned: num(r?.mentioned), mentions: num(r?.mentions) });
+    const byType = new Map<string, Record<string, unknown>>(typeRows.map((r: Record<string, unknown>) => [String(r.entity_type), r] as const));
+    const lines = asked.map((type) => ({ type, entities: entities.get(type) ?? 0, ...line(byType.get(type)) }));
+    const roleOrder = (r: string | null) => (r === null ? MENTION_ROLES.length : MENTION_ROLES.indexOf(r as (typeof MENTION_ROLES)[number]));
+    return {
+      types: lines,
+      roles: roleRows.map((r: Record<string, unknown>) => ({ role: textOrNull(r.mention_role), mentions: num(r.mentions) }))
+        .sort((a: { role: string | null }, b: { role: string | null }) => roleOrder(a.role) - roleOrder(b.role)),
+      total: lines.reduce((t, l) => ({ entities: t.entities + l.entities, mentioned: t.mentioned + l.mentioned, mentions: t.mentions + l.mentions }), { entities: 0, mentioned: 0, mentions: 0 }),
+    };
   }
 
   /**

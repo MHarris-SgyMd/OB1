@@ -10,7 +10,7 @@ import type { ToolName } from "../tools.ts";
 import { SAID_BY, TRUST } from "./filter.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_VALUE_MAX, RESERVED_META_TEXT, TICKET_META_KEYS_TEXT } from "./refusal.ts";
 import { PASS_KEY_CHARS } from "../pass-key.ts";
-import { PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS } from "./list-cursor.ts";
+import { ENTITY_LIST_ORDERS, ENTITY_MIN_MENTIONS_MAX, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS } from "./list-cursor.ts";
 import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kinds.ts";
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP, VALIDITY_PARTS } from "../validity.ts";
@@ -391,7 +391,7 @@ export const SPECS = {
   entity: {
     title: "Read an Entity",
     description:
-      "Read one entity of the brain's entity graph — a person, organization, project, tool, topic or place the entity extraction or a caller of record_thought_mentions recorded — by its `id`: the Entity ID thought_entities lists, or a neighbour's here. To reach an entity by its name, find a thought that names it (search_thoughts_keyword with the name) and read that thought's entities; one a caller of record_thought_mentions stated but no thought's text names is reached through another entity's neighbours. " +
+      "Read one entity of the brain's entity graph — a person, organization, project, tool, topic or place the entity extraction or a caller of record_thought_mentions recorded — by its `id`: the Entity ID list_entities or thought_entities lists, or a neighbour's here. To reach an entity by its name, list_entities with `name` lists the entities it stands for, one a type, each with its id. " +
       "The reply is `{entity, role, extractionKey, total, thoughts, cursor, neighbours, neighboursTotal}`. `entity` is its id, type, name (the first form written) and when the brain first and last recorded a mention of it (not when the thoughts were written: a backfill records old thoughts' mentions on its own day); `role` and `extractionKey` echo the filters asked (null for none). " +
       "`thoughts` are the thoughts that mention it, newest first (an undated one first of all), each with its id, title, time, trust, the thought superseding it (`supersededBy`; a superseded thought is listed all the same) and its mention's role, confidence and recording pass (`extractionKey`); `role` and `extraction_key` keep the mentions of one role or one pass alone (e.g. `source:api:gmail` for what a caller recorded under the source gmail), and `total` counts every thought under them. A thought holds one mention of an entity, with one role and one pass: where another pass's row on the entity stood when a source stated it (record_thought_mentions' `heldElsewhere`), the thought is that pass's, with its role, and not the source's. " +
       "`limit` thoughts a page; when more follow the reply carries a `cursor`, passed as `after` with the same entity, role and extraction_key for the next page. A walk reads each thought mentioning it throughout once, whatever is captured meanwhile: a newer thought lands before the walk's place, and one backdated past it (an importer's) is read in its turn. " +
@@ -403,13 +403,58 @@ export const SPECS = {
       readOnlyHint: true,
     },
     inputSchema: {
-      id: z.string().min(1).max(100).describe("The entity's id: an Entity ID thought_entities lists, or a neighbour's"),
+      id: z.string().min(1).max(100).describe("The entity's id: an Entity ID list_entities or thought_entities lists, or a neighbour's"),
       role: z.enum(MENTION_ROLES).optional().describe("Only the thoughts that mention it in this role: author, recipient, cc or participant"),
       extraction_key: z.string().regex(PASS_KEY_CHARS, "is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)").optional()
         .describe("Only the mentions one pass recorded, by its key: source:api:<source> for a caller's statement, extract:<model>@p<prompt> for the extraction"),
       after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same entity, role and extraction_key"),
       limit: z.number().int().min(1).max(100).optional().default(20).describe("Thoughts per page, 1–100 (default 20)"),
       neighbours: z.number().int().min(0).max(100).optional().default(20).describe("How many neighbours to read, the most supported first, 0–100 (default 20; 0 for none)"),
+    },
+  },
+  // The entity graph's listing and counts (SMD-2993 PR 2, migration 170's indexes).
+  list_entities: {
+    title: "List Entities",
+    description:
+      "List the brain's entities — people, organizations, projects, tools, topics and places the entity extraction or a caller of record_thought_mentions recorded — each with its id (pass it to the `entity` tool for its thoughts and neighbours), type, name (the first form written), when the brain first and last recorded a mention of it, and `mentions`: how many thoughts mention it, under `role` and `extraction_key` when given (a superseded thought's mention counted too; it is the `total` the entity tool gives under the same filters). " +
+      "`name` lists the entities that name stands for, as the writer resolves it (case, spacing and punctuation folded; a name a person merged into an entity finds that entity): at most one a type, in type order (person, organization, project, tool, topic, place), so a name under two types lists both — give `type` for one. A name's entities come whole, with no cursor, `order` and `limit` aside. " +
+      "Otherwise the listing is of `type` (all six when omitted), in `order`: `recent` (default), the most recently seen first (last_seen_at, ties by id), or `mentions`, the most mentioned first (ties by id). `min_mentions` (default 1) keeps the entities with at least that many mentions under the filters; 0 lists an entity none mentions too, under `recent` (the most mentioned are counted from the mentions, so there 0 reads as 1, and the reply's `minMentions` says so). " +
+      "`limit` entities a page; when more follow the reply carries a `cursor`, passed as `after` with the same selection for the next page. The most recently seen are walked a bounded number of entities a call, so under sparse filters or a high minimum a page can come back short with a cursor (`partial` true): pass it on for the rest. A walk lists each entity once while its last sighting holds; one mentioned again meanwhile moves to the front and is listed by a walk from the start. Under `mentions` an entity whose count moves meanwhile may be listed twice or missed. " +
+      "Cost: the most recently seen read a page from migration 170's index; under a source's key (source:…), and in the `mentions` order, the mentions under the filters are counted first — milliseconds under a source's key at a million thoughts, by the index; 1 to 2 s under no key or an extraction's at a million thoughts, every mention read. " +
+      "The reply is `{name, type, role, extractionKey, minMentions, order, entities, cursor, partial}`. MCP's structured value leaves out each entity's name and the name asked: the text carries them, quoted. " +
+      "Refused: a cursor that is not this tool's (REFUSED_CURSOR, `reason` shape), or one made under another order, type, role, extraction key or minimum, or given with a name (`reason` filters)." +
+      " A brain before migration 162 (the mention's role), or a server role that cannot read ob1_entities or thought_entities (the extraction group's grants), faults it, the error naming the column or the table.",
+    annotations: {
+      readOnlyHint: true,
+    },
+    inputSchema: {
+      name: z.string().min(1).max(200).optional().describe("List the entities this name stands for, one a type (with `type`, that type's alone); no cursor"),
+      type: z.enum(MENTION_TYPES).optional().describe("Only this type's entities: person, organization, project, tool, topic or place"),
+      role: z.enum(MENTION_ROLES).optional().describe("Count only the mentions in this role: author, recipient, cc or participant"),
+      extraction_key: z.string().regex(PASS_KEY_CHARS, "is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)").optional()
+        .describe("Count only the mentions one pass recorded, by its key: source:api:<source> for a caller's statement, extract:<model>@p<prompt> for the extraction"),
+      min_mentions: z.number().int().min(0).max(ENTITY_MIN_MENTIONS_MAX).optional().default(1).describe("Only the entities with at least this many mentions under the filters (default 1; 0 for every entity, under `recent`)"),
+      order: z.enum(ENTITY_LIST_ORDERS).optional().default("recent").describe("recent: the most recently seen first (default); mentions: the most mentioned first"),
+      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same type, role, extraction_key, min_mentions and order"),
+      limit: z.number().int().min(1).max(100).optional().default(20).describe("Entities per page, 1–100 (default 20)"),
+    },
+  },
+  entity_counts: {
+    title: "Count Entities",
+    description:
+      "Count the brain's entities and their mentions: for each type (all six, or `type` alone) how many entities it holds (`entities`, every one, mentioned or not), how many of them have a mention under `role` and `extraction_key` (`mentioned`), and those mentions (`mentions`, one a thought and entity; a superseded thought's counted too); the same by role (`roles`: author, recipient, cc, participant, and null for a plain mention — those present); and in all (`total`). " +
+      "Under `extraction_key` a source's statements count alone — `source:api:gmail` for what callers recorded under the source gmail, with `roles` its authors, recipients and copies. A thought holds one mention of an entity, with one role and one pass: where another pass's row stood when a source stated it (record_thought_mentions' `heldElsewhere`), the mention is that pass's, so a source's counts can fall short of what it stated. " +
+      "Cost: every mention under the filters is read once — a source's key by migration 170's index, milliseconds to a few hundred at a million thoughts; under no key or an extraction's, every mention of the brain, seconds at a million thoughts. " +
+      "The reply is `{type, role, extractionKey, types, roles, total}`." +
+      " A brain before migration 162 (the mention's role), or a server role that cannot read ob1_entities or thought_entities (the extraction group's grants), faults it, the error naming the column or the table.",
+    annotations: {
+      readOnlyHint: true,
+    },
+    inputSchema: {
+      type: z.enum(MENTION_TYPES).optional().describe("Only this type: person, organization, project, tool, topic or place"),
+      role: z.enum(MENTION_ROLES).optional().describe("Count only the mentions in this role: author, recipient, cc or participant"),
+      extraction_key: z.string().regex(PASS_KEY_CHARS, "is a pass key: 1-200 letters, digits and . _ : / @ + -, starting with a letter or digit (in a URL's query, encode + as %2B)").optional()
+        .describe("Count only the mentions one pass recorded, by its key: source:api:<source> for a caller's statement, extract:<model>@p<prompt> for the extraction"),
     },
   },
   list_supersession_proposals: {
