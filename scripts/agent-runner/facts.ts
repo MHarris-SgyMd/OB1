@@ -373,12 +373,14 @@ export async function readClaims(fetchImpl: Fetch, cfg: Config, key: string | nu
 /**
  * Whether the stable brain's board-sync is current, from `/v1/brain`'s worker heartbeats (server-portable/brain-info.ts
  * WorkerHeartbeat): null when it is, else why not. Current is a board-sync row neither stale (older than three of its
- * intervals) nor ended, whose last pass ended ok: one that failed or stopped, or none yet since board-sync started,
- * leaves the links as they were (review pass 1); and not holding on Linear's rate limit (`limited`), which it does
- * while still stamping, its outcome still the last pass's (review pass 2). The neighbour check reads links board-sync copied, so links it
- * stopped copying say nothing of the board now (SMD-5137 PR 3a, the maintainer's call of 2026-12-13).
+ * intervals) nor ended (a stopped pass ends the row, brain-info.ts), whose last pass ended ok: one that failed, or none
+ * yet since board-sync started, leaves the links as they were (review pass 1); and not holding on Linear's rate limit
+ * (`limited`, until a time still ahead of `now`), which it does while still stamping, its outcome still the last
+ * pass's (review passes 2 and 3: the field stays on the row once its time has passed, until the next pass). The
+ * neighbour check reads links board-sync copied, so links it stopped copying say nothing of the board now (SMD-5137
+ * PR 3a, the maintainer's call of 2026-12-13).
  */
-export function boardSyncStale(brain: unknown): string | null {
+export function boardSyncStale(brain: unknown, now: number = Date.now()): string | null {
   const workers = (brain as { database?: { workers?: { heartbeats?: unknown } } } | null)?.database?.workers;
   const beats = workers?.heartbeats;
   if (!Array.isArray(beats)) return "the brain's answer carries no worker heartbeats, so board-sync's state can't be read";
@@ -388,10 +390,13 @@ export function boardSyncStale(brain: unknown): string | null {
   if (b.stale !== false) return "board-sync's heartbeat is stale, so the links it copied may be old";
   if (b.ended !== false) return "board-sync has stopped, so the links it copied may be old";
   if (b.outcome === "failed") return "board-sync's last pass failed, so the links it copied may be old";
-  if (b.outcome === "stopped") return "board-sync's last pass stopped before it ended, so the links it copied may be old";
   if (b.outcome !== "ok") return "board-sync has finished no pass since it started, so the links it copied may be old";
   const limited = (b as { limited?: { until?: unknown } }).limited;
-  if (limited !== undefined && limited !== null) return `board-sync is holding on Linear's rate limit${typeof limited.until === "string" ? ` until ${limited.until}` : ""}, so the links it copied may be old`;
+  if (limited !== undefined && limited !== null) {
+    const until = typeof limited.until === "string" ? Date.parse(limited.until) : NaN;
+    // A hold whose time has passed is over: the field waits for the next pass to clear it. One that can't be read holds.
+    if (!(Number.isFinite(until) && until <= now)) return `board-sync is holding on Linear's rate limit${typeof limited.until === "string" ? ` until ${limited.until}` : ""}, so the links it copied may be old`;
+  }
   return null;
 }
 
@@ -426,9 +431,9 @@ function neighbourOf(v: unknown): Neighbour | null {
  * Each candidate's claimed neighbours from the stable brain's `claimed_neighbours` (`GET /v1/claims/neighbours`,
  * SMD-5137), or why the check could not run, for every ticket at once or for one: no REST URL or key, a brain that
  * doesn't say it is stable, board-sync not current (boardSyncStale), no route (the REST core's `NO_ROUTE`: a release
- * before SMD-5137 PR 1), or a read that failed or came back in a shape the rule doesn't read. A check that could not run holds no ticket
- * (select.ts neighbourReasons). `known` absent or null reads as null, which the rule holds. The key goes in the `x-brain-key` header, never the URL, and no request follows a
- * redirect.
+ * before SMD-5137 PR 1), or a read that failed or came back in a shape the rule doesn't read. A check that could not
+ * run holds no ticket (select.ts neighbourReasons). `known` absent or null reads as null, which the rule holds. The
+ * key goes in the `x-brain-key` header, never the URL, and no request follows a redirect.
  */
 export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string | null, tickets: string[]): Promise<Map<string, NeighboursRead>> {
   const out = new Map<string, NeighboursRead>();

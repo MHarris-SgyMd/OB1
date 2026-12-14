@@ -1036,12 +1036,14 @@ async function selfCheck(): Promise<number> {
     const nr = async (f: Fetch, tickets = ["SMD-1"], c: Config = cfg, k: string | null = "k") => readNeighbours(f, c, k, tickets);
     const notRun = (m: Map<string, NeighboursRead>, id = "SMD-1"): string => { const r = m.get(id); return r && "notRun" in r ? r.notRun : "(read)"; };
     await ok(() => boardSyncStale(brainOf()) === null, "board-sync current: a row neither stale nor ended, its last pass not failed");
+    await ok(() => boardSyncStale(brainOf([{ ...FRESH, limited: { until: "2026-12-13T00:00:00Z", by: "linear" } }]), Date.parse("2026-12-13T00:00:01Z")) === null && boardSyncStale(brainOf([{ ...FRESH, limited: { until: "2026-12-13T00:00:00Z", by: "linear" } }]), Date.parse("2026-12-12T23:59:59Z")) !== null, "a rate-limit hold whose time has passed is over, though the field waits on the row for the next pass; one still ahead holds (review pass 3)");
     await ok(() => [
       [{ tier: "stable", database: { workers: {} } }, "carries no worker heartbeats"], [{ tier: "stable" }, "carries no worker heartbeats"], [brainOf([]), "no board-sync heartbeat"],
       [brainOf([{ ...FRESH, worker: "sleep" }]), "no board-sync heartbeat"], [brainOf([{ ...FRESH, stale: true }]), "is stale"], [brainOf([{ ...FRESH, stale: undefined }]), "is stale"],
       [brainOf([{ ...FRESH, ended: true }]), "has stopped"], [brainOf([{ ...FRESH, outcome: "failed" }]), "last pass failed"],
-      [brainOf([{ ...FRESH, outcome: null }]), "finished no pass"], [brainOf([{ ...FRESH, outcome: "stopped" }]), "last pass stopped"],
-      [brainOf([{ ...FRESH, limited: { until: "2026-12-14T00:00:00Z", by: "linear" } }]), "holding on Linear's rate limit until 2026-12-14T00:00:00Z"],
+      [brainOf([{ ...FRESH, outcome: null }]), "finished no pass"], [brainOf([{ ...FRESH, ended: true, outcome: "stopped" }]), "has stopped"],
+      [brainOf([{ ...FRESH, limited: { until: "2099-01-01T00:00:00Z", by: "linear" } }]), "holding on Linear's rate limit until 2099-01-01T00:00:00Z"],
+      [brainOf([{ ...FRESH, limited: { until: "not a time", by: "backoff" } }]), "holding on Linear's rate limit until not a time"],
     ].every(([b, has]) => (boardSyncStale(b) ?? "").includes(has as string)), "board-sync stale, stopped, failed, absent or unread is said, and never read as current");
     const none: { url: string }[] = [];
     const quiet = brain(brainOf(), () => json(neighboursOf({})), none);
@@ -1060,7 +1062,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => notRun(noRoute).includes("no claimed_neighbours route") && notRun(noRoute, "SMD-2").includes("no claimed_neighbours route") && routeless.filter((x) => x.url.includes("/neighbours")).length === 1, "no route (a release before SMD-5137): asked once, every ticket says the check didn't run");
     const LIVE = [{ key: "SMD-9", relation: "blocks", via: null, claims: [{ holder: "codex", piece: null, state: "live", expiresAt: "2026-12-20T00:00:00.000Z" }] }];
     // Review pass 2: no route is the REST core's own refusal, by its code, wherever it comes; any other 404 is one ticket's.
-    const proxy404 = await nr(brain(brainOf(), (t) => (t === "SMD-1" ? json({ message: "not found" }, 404) : json(neighboursOf({ neighbours: LIVE })))), ["SMD-1", "SMD-2"]);
+    const proxy404 = await nr(brain(brainOf(), (t) => (t === "SMD-1" ? json({ code: "NOT_FOUND", message: "not found" }, 404) : json(neighboursOf({ neighbours: LIVE })))), ["SMD-1", "SMD-2"]);
     await ok(() => notRun(proxy404) === "claimed_neighbours answered 404" && JSON.stringify(proxy404.get("SMD-2")) === JSON.stringify({ known: true, neighbours: LIVE }), "a 404 that isn't the REST core's NO_ROUTE, on the first ticket too, is that ticket's alone: the next is read, its live claim with it (review pass 2)");
     const method = await nr(brain(brainOf(), () => json({ code: "METHOD_NOT_ALLOWED" }, 405)), ["SMD-1", "SMD-2"]);
     await ok(() => notRun(method).includes("no claimed_neighbours route") && notRun(method, "SMD-2").includes("no claimed_neighbours route"), "a 405 (a path the core serves another method on) is no route too");
