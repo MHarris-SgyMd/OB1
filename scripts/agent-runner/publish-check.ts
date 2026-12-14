@@ -378,7 +378,17 @@ export async function selfCheck(): Promise<number> {
       suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `EACCES: ${FAKE_USER} can't write` }] },
       installed: [`${FAKE_USER}-dir`],
     }), clean);
-    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("owned by <user>") && all.includes("EACCES: <user> can't write") && all.includes("`<user>-dir`"), "a check's command, a finding, a suite's tail and a part no input's pass reaches show <user>");
+    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("owned by <user>") && all.includes("EACCES: <user> can't write") && all.includes("`<user>-dir`"), "a check's command, a finding, a suite's tail and the directories installed show <user>");
+    const ci = buildPrBody(body({ gate: { pass: true, failed: [], ciCheckFiles: [`scripts/check-${FAKE_USER}.ts`] } }), clean);
+    ok(ci.includes("`scripts/check-<user>.ts`") && !ci.includes(FAKE_USER), "a CI-check file the branch named after the user shows <user>");
+    // Review pass 1: a name that is a placeholder's word leaves the placeholder whole, and a second pass changes nothing.
+    const runs = buildPrBody(body({ hostUser: "run", workerReport: `ran ${FAKE_RUN}/clone; whoami: run` }), clean);
+    ok(runs.includes("ran <run>/clone; whoami: <user>"), "a user named run leaves <run> whole and replaces the name");
+    ok(buildPrBody(body({ hostUser: "user", workerReport: "whoami: user" }), clean).includes("whoami: <user>\n"), "a user named user is <user>, not <<user>>");
+    // Review pass 1: the runner's own words are left whole, however its user is named; only the inputs are replaced.
+    const runner = buildPrBody(body({ hostUser: "runner", workerReport: "the runner's clone" }), clean);
+    ok(runner.includes("The agent runner produced this branch") && runner.includes("## Agent runner — automated draft") && runner.includes("the <user>'s clone"), "a user named runner leaves the runner's own words whole; the worker's report shows <user>");
+    ok(buildPrBody(body({ hostUser: "agent" }), clean).includes("**Branch:** `agent/smd-1234-fix-the-thing`"), "a user named agent leaves the runner's branch name whole");
     // A name cut by a section's cap is replaced first, so no piece of it is left.
     // 205 characters with the name, 196 with <user>: over the command's cap of 200 before the pass, under it after.
     const cut = buildPrBody(body({ checks: [{ command: `bun ${"x".repeat(185)} ${FAKE_USER}`, dir: ".", ok: true, resumed: false }] }), clean);
@@ -391,6 +401,8 @@ export async function selfCheck(): Promise<number> {
     ok(scrubUser("for me, as me", "me") === "for me, as me" && scrubUser(`a${"b".repeat(USER_MIN - 2)} x`, `a${"b".repeat(USER_MIN - 2)}`) === `a${"b".repeat(USER_MIN - 2)} x`, `a name shorter than ${USER_MIN} replaces nothing: it is an ordinary word`);
     ok(scrubUser("bob and bob.", "bob") === "<user> and <user>." && scrubUser("x", null) === "x", `a name of ${USER_MIN} is replaced; null replaces nothing`);
     ok(scrubUser("a.b+c a_b+c", "a.b+c") === "<user> a_b+c", "a name's own . or + is matched as itself, not as a pattern");
+    ok(scrubUser("<main-checkout>/x <run> <user> main", "main") === "<main-checkout>/x <run> <user> <user>" && scrubUser("<main-checkout> checkout", "checkout") === "<main-checkout> <user>", "a placeholder holding the name's word is passed over whole");
+    ok(scrubUser(scrubUser("whoami: user", "user"), "user") === "whoami: <user>", "a second pass changes nothing");
   });
 
   await section("text.ts: the host's paths and their placeholders (SMD-5199)", () => {

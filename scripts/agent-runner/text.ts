@@ -99,13 +99,17 @@ export const USER_MIN = 3;
  * process listing or an error prints it bare, after the host's paths have gone (scrubHost). Matched in its own case,
  * as the system gives it, so the repository's owner, the same letters in another case, is left whole; and wherever no
  * letter or digit goes on past it on either side, so `<user>-mbp.local` and `@<user>` are replaced too (in the body
- * replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule). A name shorter than
- * USER_MIN, or null, replaces nothing.
+ * replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule). A placeholder already in
+ * the text (`<run>`, `<main-checkout>`, `<user>` itself) is passed over whole, so a name that is one of their words
+ * leaves them as they are and a second pass changes nothing (review pass 1). A name shorter than USER_MIN, or null,
+ * replaces nothing.
  */
 export function scrubUser(text: string, user: string | null): string {
   if (user === null || user.length < USER_MIN) return text;
   const name = user.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return text.replace(new RegExp(`(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "g"), "<user>");
+  // One pass over the placeholders and the name: a placeholder matched is put back as it was. A user name holds no
+  // `<`, so a match that starts with one is a placeholder.
+  return text.replace(new RegExp(`<[a-z][a-z-]*>|(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "g"), (m) => (m.startsWith("<") ? m : "<user>"));
 }
 
 /**

@@ -345,14 +345,15 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
-/** Text bound for the body with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. */
+/** An input bound for the body with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. Every input passes through it, before its section is built (withoutHostPaths). */
 const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
 
 /**
  * The body's inputs with this host's paths and the runner's user name replaced by their placeholders (SMD-5179,
- * SMD-5247): the worker's commands and where they ran, its report and words, the review's findings, the suites' words
- * and tails, and the diff's stat. Before any section is cut, so no cut leaves part of a path or a name the replacing
- * can't match, and before the scan, which reads what is shown.
+ * SMD-5247): every input whose text is the worker's, a session's or the branch's, so every one a name can come in by:
+ * the worker's commands and where they ran, its report and words, the review's findings, the suites' words and tails,
+ * the diff's stat, the CI-check files the branch changed and the directories installed. Before any section is cut, so
+ * no cut leaves part of a path or a name the replacing can't match, and before the scan, which reads what is shown.
  */
 function withoutHostPaths(input: PrBodyInput): PrBodyInput {
   const s = (t: string): string => scrubBody(t, input);
@@ -368,6 +369,8 @@ function withoutHostPaths(input: PrBodyInput): PrBodyInput {
     openFindings: input.openFindings.map(s),
     checks: input.checks.map((c) => ({ ...c, command: s(c.command), dir: s(c.dir) })),
     suites,
+    gate: { ...input.gate, ciCheckFiles: input.gate.ciCheckFiles.map(s) },
+    installed: input.installed.map(s),
   };
 }
 
@@ -377,12 +380,15 @@ function withoutHostPaths(input: PrBodyInput): PrBodyInput {
  * the review's second read found addressed, and the open findings. If the whole body would pass GitHub's cap, the model
  * sections are dropped (never truncated mid-fence, which could free the text) and a note put in their place, so the
  * body is always well-formed and under cap. This host's paths and the runner's user name are replaced in each input
- * before its section is cut (SMD-5179, SMD-5247), and in the whole body as built (SMD-5199), so a section added later
- * can't carry one through either. A placeholder holds no backtick or line end, so the replacing can't free fenced text.
+ * before its section is cut (SMD-5179, SMD-5247). The paths are replaced again in the whole body as built (SMD-5199),
+ * so a section added later can't carry one through; the name is not (SMD-5247 review pass 1): it can be an ordinary
+ * word (`runner`, `agent`), and the whole body holds the runner's own words, which it would rewrite. So a section added
+ * later must pass its input through scrubBody. A placeholder holds no backtick or line end, so the replacing can't free
+ * fenced text.
  */
 export function buildPrBody(given: PrBodyInput, scanSecrets: ScanSecrets): string {
   const input = withoutHostPaths(given);
-  const scrub = (t: string): string => scrubBody(t, input);
+  const scrub = (t: string): string => scrubHost(t, input.hostPaths);
   const facts = factsBlock(input, scanSecrets);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
   const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
