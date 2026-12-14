@@ -1603,7 +1603,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   // Migration 167 (SMD-5193): where the holder works. Given on a renewal over MCP, the place is recorded; over REST each
   // field a renewal passes replaces the claim's own (the latest wins, review pass 3); the listing carries it; a field
   // past its bound is not recorded while the renewal lands, and is named; only one past 4000 characters answers 400.
-  // With 167's columns and no fill, the renewal lands and the answer says not_filled.
+  // With 167's columns and no fill, the renewal lands and the answer says fill_missing.
   const placeOf = (c: unknown) => { const o = c as { worktree?: unknown; branch?: unknown; session?: unknown } | undefined; return o ? [o.worktree, o.branch, o.session].join("|") : "no claim"; };
   const placedMcp = await mcp("renew_claim", { id: String(mine?.id), token, worktree: "calm-fox", branch: "smd-9301-pr1" });
   const placedRest = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: "other-tree", session: "sess-1" });
@@ -1615,15 +1615,15 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   const pastBoundMcp = await mcp("renew_claim", { id: String(mine?.id), token, branch: "b".repeat(300) });
   const absurd = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: "w".repeat(4001) });
   await sql`ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away`;
-  // 167's columns there and no fill: the renewal lands, and the answer says not_filled, over REST and in the text an
-  // agent reads over MCP (review pass 1). (before_167, from a brain without the columns: test-store-sql [20e], and its
+  // 167's columns there and no fill: the renewal lands, and the answer says fill_missing, over REST and in the text an
+  // agent reads over MCP (review pass 1; its own code since review pass 4, a remedy for an operator, not a retry). (before_167, from a brain without the columns: test-store-sql [20e], and its
   // text test-server [33].)
   let notFilled: Awaited<ReturnType<typeof rest>>, notFilledMcp: Awaited<ReturnType<typeof mcp>>;
   try {
     notFilled = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, session: "sess-2" });
     notFilledMcp = await mcp("renew_claim", { id: String(mine?.id), token, session: "sess-2" });
   } finally { await sql`ALTER FUNCTION fill_work_claim_place_away(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place`; }
-  assert(!notFilledMcp.isError && notFilledMcp.sc.placeUnrecorded === "not_filled" && /Its place \(worktree, branch, session\) was not recorded: recording it failed after the claim landed\. The claim stands; your next renew_claim with the place tries again\./.test(notFilledMcp.text)
+  assert(!notFilledMcp.isError && notFilledMcp.sc.placeUnrecorded === "fill_missing" && /Its place \(worktree, branch, session\) was not recorded: this brain has migration 167's columns but not its fill_work_claim_place, which an operator applies again \(preflight's claim place row names it\)\. The claim stands\./.test(notFilledMcp.text)
       && !pastBoundMcp.isError && /Its branch \(longer than its 255 characters\) was not recorded; any other field given was\. The claim stands;/.test(pastBoundMcp.text)
       && JSON.stringify(pastBoundMcp.sc.placeFields) === JSON.stringify({ branch: "past_bound" }) && !/was not recorded/.test(placedMcp.text),
     `place over MCP: the reply's text says which field was not recorded and why, or that recording failed, and nothing where it was (${pastBoundMcp.text.slice(-170)} | ${notFilledMcp.text.slice(-120)})`);
@@ -1633,8 +1633,8 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
       && JSON.stringify(placedListed) === JSON.stringify(["rival:||", "writer:other-tree|smd-9301-pr1|sess-1"])
       && nullField.status === 200 && !("placeUnrecorded" in nullField.body) && pastBound.status === 200 && pastBound.body.placeUnrecorded === "not_filled"
       && JSON.stringify(pastBound.body.placeFields) === JSON.stringify({ branch: "past_bound" })
-      && placeOf(pastBound.body.claim) === "other-tree|smd-9301-pr1|sess-1" && absurd.status === 400 && notFilled.status === 200 && notFilled.body.placeUnrecorded === "not_filled" && placeOf(notFilled.body.claim) === "other-tree|smd-9301-pr1|sess-1",
-    `place: a new claim's null; recorded by a renewal over MCP, replaced field by field over REST, listed; a null field is none given and one past its bound is not recorded while the renewal lands, one past 4000 characters 400; with no fill the renewal lands and says not_filled (${JSON.stringify([placeOf(placedMcp.sc.claim), placeOf(placedRest.body.claim), placedListed, nullField.status, pastBound.status, pastBound.body.placeUnrecorded, absurd.status, notFilled.status, notFilled.body.placeUnrecorded])})`);
+      && placeOf(pastBound.body.claim) === "other-tree|smd-9301-pr1|sess-1" && absurd.status === 400 && notFilled.status === 200 && notFilled.body.placeUnrecorded === "fill_missing" && placeOf(notFilled.body.claim) === "other-tree|smd-9301-pr1|sess-1",
+    `place: a new claim's null; recorded by a renewal over MCP, replaced field by field over REST, listed; a null field is none given and one past its bound is not recorded while the renewal lands, one past 4000 characters 400; with no fill the renewal lands and says fill_missing (${JSON.stringify([placeOf(placedMcp.sc.claim), placeOf(placedRest.body.claim), placedListed, nullField.status, pastBound.status, pastBound.body.placeUnrecorded, absurd.status, notFilled.status, notFilled.body.placeUnrecorded])})`);
   const otherTicket = await rest("GET", "/v1/claims?ticket=SMD-9399", undefined, KEYS.reader);
   assert(otherTicket.status === 200 && (otherTicket.body.claims as unknown[]).length === 0, `…and a ticket nobody claimed lists nothing: the filter is the ticket's (${(otherTicket.body.claims as unknown[]).length})`);
   const readerClaim = await rest("POST", "/v1/claims", { ticket: "SMD-9302" }, KEYS.reader);

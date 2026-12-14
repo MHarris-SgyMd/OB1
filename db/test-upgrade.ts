@@ -8583,12 +8583,13 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
            && refill.claim!.worktree === "moved-tree" && refill.claim!.branch === "smd-7351" && refill.claim!.session === "s-1" && f.c === 1 && f.r === 1,
       `a claim standing at the upgrade keeps its count and label, its place NULL through a renewal; its holder's fill records the place, the latest winning and a field left out kept; claim_work and renew_work_claim keep one form each (${JSON.stringify([again.claim?.worktree, again.claim?.renewals, filled.claim?.worktree, refill.claim?.worktree, refill.claim?.session, f])})`);
 
-    // The server's listing (store-sql.ts's expressions): list_work_claims as 143 made it, the place read by each claim's id.
+    // The server's listing (store-sql.ts's listClaims, its join as written there): list_work_claims as 143 made it.
     const fresh = await claim("SMD-7352");
     const listed = (await sql`
-      SELECT l.issue, (SELECT to_jsonb(w) ->> 'worktree' FROM work_claims w WHERE w.id = l.id) AS worktree,
-             (SELECT to_jsonb(w) ->> 'session' FROM work_claims w WHERE w.id = l.id) AS session
-        FROM list_work_claims(ARRAY['SMD-7351', 'SMD-7352'], NULL, true, 10) WITH ORDINALITY AS l ORDER BY l.ordinality`) as { issue: string; worktree: string | null; session: string | null }[];
+      SELECT l.issue, wj.j ->> 'worktree' AS worktree, wj.j ->> 'session' AS session
+        FROM list_work_claims(ARRAY['SMD-7351', 'SMD-7352'], NULL, true, 10) WITH ORDINALITY AS l
+        LEFT JOIN LATERAL (SELECT to_jsonb(w) AS j FROM work_claims w WHERE w.id = l.id) wj ON true
+       ORDER BY l.ordinality`) as { issue: string; worktree: string | null; session: string | null }[];
     assert(JSON.stringify(listed.map((r) => [r.issue, r.worktree, r.session])) === JSON.stringify([["SMD-7351", "moved-tree", "s-1"], ["SMD-7352", null, null]]),
       `the server's listing carries each claim's place, NULL for the one never filled (${JSON.stringify(listed)})`);
 

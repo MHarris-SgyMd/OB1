@@ -34,8 +34,8 @@ export type ClaimLapse = { at: string | null; claimedSince: (HeldClaim & { renew
 const SINCE_MAX = 10;
 /** claim_work's value: the claim, and on `claimed` the token that proves it — shown this once. `ticketClosed` when the brain records its ticket as closed: board-sync releases the claim at its next pass (SMD-3600). */
 /**
- * `placeUnrecorded`: a place was given and not all of it recorded — the brain is before migration 167, or its fill did
- * not record a field or did not land; `placeFields` names the fields the fill did not record, and why (SMD-5193).
+ * `placeUnrecorded`: a place was given and not all of it recorded (SMD-5193; store.ts's ClaimAnswer says each cause);
+ * `placeFields` names the fields the fill did not record, and why.
  */
 export type ClaimWorkResult = { outcome: "claimed" | "renewed"; claim: WorkClaim; token?: string; lapsed?: ClaimLapse; ticketClosed?: ClosedTicket; placeUnrecorded?: PlaceUnrecorded; placeFields?: PlaceFields };
 export type ClaimWorkCode = "WORK_CLAIMED" | "CLAIM_LIMIT" | "REFUSED_CLAIM_INPUT" | "REFUSED_CLAIM_KEY" | "CLAIM_RELEASED" | "CLAIM_UNATTRIBUTED";
@@ -148,13 +148,13 @@ async function closedOf(ctx: Ctx, issue: string): Promise<ClosedTicket | null> {
   }
 }
 
+/** What the answer says of a place not recorded, for the result: nothing where it was recorded. */
+const placeOutcome = (a: { placeUnrecorded?: PlaceUnrecorded; placeFields?: PlaceFields }) =>
+  a.placeUnrecorded ? { placeUnrecorded: a.placeUnrecorded, ...(a.placeFields ? { placeFields: a.placeFields } : {}) } : {};
 /**
  * Where the caller works, from its input (SMD-5193): the fields given, or none; 167 cleans and bounds each. A field
  * given as null is none given (review pass 2: a null refused the whole call).
  */
-/** What the answer says of a place not recorded, for the result: nothing where it was recorded. */
-const placeOutcome = (a: { placeUnrecorded?: PlaceUnrecorded; placeFields?: PlaceFields }) =>
-  a.placeUnrecorded ? { placeUnrecorded: a.placeUnrecorded, ...(a.placeFields ? { placeFields: a.placeFields } : {}) } : {};
 const placeOf = (input: { worktree?: string | null; branch?: string | null; session?: string | null }): ClaimPlace | undefined =>
   input.worktree == null && input.branch == null && input.session == null
     ? undefined

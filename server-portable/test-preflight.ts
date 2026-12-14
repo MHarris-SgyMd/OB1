@@ -4626,11 +4626,15 @@ else {
         if (plantedP) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
         const heldP = (await claims.unsafe(`SELECT 1 FROM schema_migrations WHERE name = '${PLACE_FILE}'`)).length > 0;
         const placeOk = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
-        let fillGone: { out: string }, fillGoneUnrecorded: { out: string }, jsonOld: { out: string };
+        let fillGone: { out: string }, fillGoneUnrecorded: { out: string }, jsonOld: { out: string }, before167: { out: string };
         await claims.unsafe("ALTER FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) RENAME TO fill_work_claim_place_away_pf");
         try {
           if (heldP) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${PLACE_FILE}'`);
           fillGoneUnrecorded = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+          // A brain before 167 (review pass 4: the quiet state had no row): no fill, no column, the ledger silent.
+          await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree TO worktree_away_pf");
+          try { before167 = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); }
+          finally { await claims.unsafe("ALTER TABLE work_claims RENAME COLUMN worktree_away_pf TO worktree"); }
           await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${PLACE_FILE}', 'test') ON CONFLICT DO NOTHING`);
           fillGone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
         } finally {
@@ -4648,8 +4652,9 @@ else {
         assert(/^✓  claim place\s+fill_work_claim_place present; work_claims and ob1_work_claim_json carry the place \(worktree, branch, session\)$/.test(placeLine(placeOk.out))
                && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place missing though the ledger records ${PLACE_NUM}${TAIL}`).test(placeLine(fillGone.out))
                && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s fill_work_claim_place missing${TAIL}`).test(placeLine(fillGoneUnrecorded.out))
-               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s place in ob1_work_claim_json missing`).test(placeLine(jsonOld.out)),
-               `the claim place row: ok with everything there; the fill gone a warning, said recorded where the ledger records ${PLACE_NUM}; ob1_work_claim_json without the place a warning (${placeLine(placeOk.out).slice(0, 70)} | ${placeLine(fillGone.out).slice(0, 120)} | ${placeLine(fillGoneUnrecorded.out).slice(0, 90)} | ${placeLine(jsonOld.out).slice(0, 110)})`);
+               && new RegExp(`^!  claim place\\s+migration ${PLACE_NUM}'s place in ob1_work_claim_json missing`).test(placeLine(jsonOld.out))
+               && placeLine(before167.out) === "(no claim place row)",
+               `the claim place row: ok with everything there; the fill gone a warning, said recorded where the ledger records ${PLACE_NUM}; ob1_work_claim_json without the place a warning; on a brain before ${PLACE_NUM} no row (${placeLine(before167.out)} | ${placeLine(placeOk.out).slice(0, 70)} | ${placeLine(fillGone.out).slice(0, 120)} | ${placeLine(fillGoneUnrecorded.out).slice(0, 90)} | ${placeLine(jsonOld.out).slice(0, 110)})`);
       }
       // The agenda (SMD-3669 review pass 6): without SELECT on priority_assertions the priority row names it; without
       // SELECT on open_items both the priority row and the items row do.

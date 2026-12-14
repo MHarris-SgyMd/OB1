@@ -32,7 +32,7 @@ import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, n
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceField, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -113,6 +113,8 @@ const WAITING_READABLE_MS = 60_000;
  * The fields 167's fill names as not recorded, and why (SMD-5193 review pass 3), or null where it names none. Only
  * the three fields and the two reasons are read: anything else in the answer is dropped, never shown.
  */
+const textOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
 function placeFieldsOf(u: unknown): PlaceFields | null {
   if (u === null || typeof u !== "object") return null;
   const o: PlaceFields = {};
@@ -133,9 +135,18 @@ function placePayload(place: ClaimPlace | undefined): Record<string, string> | n
   const o: Record<string, string> = {};
   for (const k of ["worktree", "branch", "session"] as const) {
     const v = place[k];
-    if (typeof v === "string" && v.trim() !== "") o[k] = v;
+    if (typeof v === "string" && v.trim() !== "") o[k] = jsonbSafe(v);
   }
   return Object.keys(o).length ? o : null;
+}
+
+/**
+ * A value jsonb takes (review pass 4): Postgres refuses a NUL and a lone surrogate in jsonb (22P05), which failed the
+ * whole place, all three fields, the same way at every retry. A NUL becomes a space, as 115's cleaning makes every
+ * control character, and a lone surrogate U+FFFD.
+ */
+function jsonbSafe(v: string): string {
+  return v.replace(/\u0000/g, " ").replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
 /**
@@ -1225,7 +1236,8 @@ export class SqlStore implements ThoughtStore {
   // The place (migration 167, SMD-5193): claim_work and renew_work_claim are 152's, untouched; where a place is given
   // and the call claimed or renewed, 167's fill_work_claim_place records it next, a call of its own (115's rule: one
   // writer call per transaction). The latest wins: each field the place records replaces the claim's own, by either
-  // call (review pass 3: a fill of NULL fields alone kept a claim's first place for good). A brain before 167, asked
+  // call (review pass 3: a fill of NULL fields alone kept a claim's first place for good); of two calls at once with
+  // different places, the last fill to land. A brain before 167, asked
   // of the catalog at each such call (a claim is rare, and a brain migrated under a running server is read at once),
   // has no fill: the answer says the place was not recorded.
   async claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer> {
@@ -1244,29 +1256,35 @@ export class SqlStore implements ThoughtStore {
 
   /**
    * 167's fill after a claim or renewal that landed (SMD-5193): the answer's claim as the fill left it. The claim stands
-   * whatever the fill does, and a new claim's token is in this answer alone, so the fill never throws out of here: a
-   * brain before 167 answers `placeUnrecorded: "before_167"`; a fill refused, failed, or missing beside 167's columns
-   * `"not_filled"`; and a field the fill names as not recorded (past its bound, or nothing left once cleaned)
-   * `"not_filled"` with `placeFields` saying which and why, the other fields recorded. The fill says which fields it
-   * did not record (review pass 3: the store had inferred it from the answer's claim, and missed a correction cleaned to
-   * nothing and a claim read through an older ob1_work_claim_json). Not called where the claim already holds each field
-   * given: a hook renewing with the same place costs no call.
+   * whatever the fill does, and a new claim's token is in this answer alone, so the fill never throws out of here.
+   * What the answer says of a place not all recorded (`placeUnrecorded`), each with a remedy that can work:
+   *   - `before_167`: a brain without 167's columns;
+   *   - `fill_missing`: 167's columns and no fill (an operator applies 167 again; preflight's claim place row names it);
+   *   - `claim_changed`: the fill refused, the claim ended or changed hands between the two calls;
+   *   - `not_filled` with `placeFields`: the fields the fill named (past its bound, nothing left once cleaned), the
+   *     others recorded; `not_filled` alone: the fill failed, and a later renewal tries again.
+   * Always called where a place is given (review pass 4: a skip where the answer's claim held the place given compared
+   * raw values with cleaned ones, and decided on a read another call could overtake); the fill writes nothing when
+   * nothing would change. The fill names what it did not record and the place as the row holds it (review pass 3/4:
+   * the store had inferred both from the claim's jsonb).
    */
   private async fillPlace(a: ClaimAnswer, token: string | null | undefined, given: ClaimPlace | undefined, actor: Actor | undefined): Promise<ClaimAnswer> {
     const place = placePayload(given);
     if (!place || !token || !a.claim || (a.outcome !== "claimed" && a.outcome !== "renewed")) return a;
     const held = a.claim;
-    if ((Object.keys(place) as PlaceField[]).every((k) => held[k] === place[k])) return a;
     try {
       const [h] = (await this.sql`
         SELECT to_regprocedure('fill_work_claim_place(uuid, text, jsonb, jsonb)') IS NOT NULL AS has,
                EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('work_claims') AND attname = 'worktree' AND NOT attisdropped) AS cols`) as { has: boolean; cols: boolean }[];
-      if (h?.has !== true) return { ...a, placeUnrecorded: h?.cols === true ? "not_filled" : "before_167" };
+      if (h?.has !== true) return { ...a, placeUnrecorded: h?.cols === true ? "fill_missing" : "before_167" };
       const [row] = (await this.sql`
         SELECT fill_work_claim_place(${held.id}::uuid, ${token}::text, ${place}::jsonb, ${actorPayload(actor)}::jsonb) AS r`) as { r: unknown }[];
       const r = row?.r as Record<string, unknown> | undefined;
+      if (r?.outcome === "refused") return { ...a, placeUnrecorded: "claim_changed" };
       if (r?.outcome !== "filled" || !r.claim) return { ...a, placeUnrecorded: "not_filled" };
-      const claim = normaliseWorkClaim(r.claim, "fill_work_claim_place");
+      const read = normaliseWorkClaim(r.claim, "fill_work_claim_place");
+      const at = r.place !== null && typeof r.place === "object" ? (r.place as Record<string, unknown>) : null;
+      const claim = at ? { ...read, worktree: textOrNull(at.worktree), branch: textOrNull(at.branch), session: textOrNull(at.session) } : read;
       const fields = placeFieldsOf(r.unrecorded);
       return fields ? { ...a, claim, placeUnrecorded: "not_filled", placeFields: fields } : { ...a, claim };
     } catch {

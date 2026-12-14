@@ -16,8 +16,8 @@
 -- WHAT
 --   * work_claims.worktree, .branch and .session: nullable text, each cleaned
 --     as the label is (ob1_work_claim_text: control characters made spaces,
---     white space folded, trimmed, NULL when blank) and bounded at 200, 255 and
---     100 characters. The label stays the people's free text.
+--     invisible marks deleted, white space folded, trimmed, NULL when blank) and
+--     bounded at 200, 255 and 100 characters. The label stays the people's free text.
 --   * ob1_work_claim_place(p_place jsonb, p_what text): the three fields from one
 --     object, {worktree, branch, session}, each a string or null, and which of
 --     the strings given it does not record and why: `past_bound` (longer than
@@ -31,9 +31,11 @@
 --     holder works now, and the holder's own call (or its hook, in its worktree)
 --     is the best witness of that. A field is replaced, never cleared. Nothing
 --     is written when nothing would change. Answers {outcome, code, claim,
---     unrecorded} as the claim calls do. The server calls it after claim_work or
---     renew_work_claim answers claimed or renewed, unless the claim already
---     holds the place given. (Review pass 3 replaced a fill of NULL fields alone
+--     place, unrecorded}: `place` is the three as the row holds them, whatever
+--     ob1_work_claim_json carries (152's, applied again over this file, carries
+--     none). The server calls it after claim_work or renew_work_claim answers
+--     claimed or renewed: two calls, so of two calls at once with different
+--     places the last fill to land wins. (Review pass 3 replaced a fill of NULL fields alone
 --     with an overwrite by claim_work: a claim made before its worktree existed
 --     kept the canonical checkout for good, and `session` the first session.)
 --   * ob1_work_claim_json carries worktree, branch and session, so every answer
@@ -256,8 +258,11 @@ BEGIN
   IF (v_w, v_b, v_s) IS DISTINCT FROM (v_row.worktree, v_row.branch, v_row.session) THEN
     UPDATE work_claims SET worktree = v_w, branch = v_b, session = v_s WHERE id = p_claim RETURNING * INTO v_row;
   END IF;
-  RETURN jsonb_build_object('outcome', 'filled', 'code', NULL, 'claim', ob1_work_claim_json(v_row, v_now), 'unrecorded', v_place.unrecorded);
+  RETURN jsonb_build_object('outcome', 'filled', 'code', NULL, 'claim', ob1_work_claim_json(v_row, v_now), 'unrecorded', v_place.unrecorded,
+    -- The place as the row holds it, apart from the claim's jsonb (review pass 4: under an older ob1_work_claim_json the
+    -- claim carried none, and the answer read the place as null though the row held it).
+    'place', jsonb_build_object('worktree', v_row.worktree, 'branch', v_row.branch, 'session', v_row.session));
 END;
 $$;
 COMMENT ON FUNCTION fill_work_claim_place(uuid, text, jsonb, jsonb) IS
-  'The caller''s own unreleased claim (the key p_actor names and p_token, as renew_work_claim asks) takes each field p_place records (worktree, branch, session; ob1_work_claim_place): the latest wins, and a field left out, null or not recorded keeps the claim''s own; a field is replaced, never cleared. Nothing is written when nothing would change. Returns jsonb {outcome, code, claim, unrecorded}: filled, with the claim as it stands and the fields given that were not recorded ({field: past_bound | empty}), or refused — CLAIM_NOT_FOUND, CLAIM_NOT_YOURS (no claim of another key, nor its place, is shown), CLAIM_RELEASED. Neither the lease nor the renewals count moves. The server calls it after claim_work or renew_work_claim answers claimed or renewed. READ COMMITTED only. Migration 167 / SMD-5193.';
+  'The caller''s own unreleased claim (the key p_actor names and p_token, as renew_work_claim asks) takes each field p_place records (worktree, branch, session; ob1_work_claim_place): the latest wins, and a field left out, null or not recorded keeps the claim''s own; a field is replaced, never cleared. Nothing is written when nothing would change. Returns jsonb {outcome, code, claim, place, unrecorded}: filled, with the claim as it stands, the place as the row holds it, and the fields given that were not recorded ({field: past_bound | empty}), or refused — CLAIM_NOT_FOUND, CLAIM_NOT_YOURS (no claim of another key, nor its place, is shown), CLAIM_RELEASED. Neither the lease nor the renewals count moves. The server calls it after claim_work or renew_work_claim answers claimed or renewed. READ COMMITTED only. Migration 167 / SMD-5193.';

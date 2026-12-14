@@ -7878,6 +7878,14 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
     `a place not recorded is said in the text, before_167 or not_filled, after the claim's words and before a closed ticket and the pointers; nothing where it was (${text(placeRenewed).slice(-200)})`);
   // The fields the fill named (review pass 3): each with its cause, the others recorded, and advice that does not send the
   // same value back; one field said in the singular.
+  // fill_missing and claim_changed (review pass 4): a remedy for an operator, and no "claim stands" for a claim that
+  // ended between the calls.
+  const fillMissing = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "fill_missing" } } as never);
+  const claimChanged = say.renderClaimWork({ ok: true, value: { outcome: "renewed", claim: claim(), placeUnrecorded: "claim_changed" } } as never);
+  assert(text(fillMissing).endsWith(" Its place (worktree, branch, session) was not recorded: this brain has migration 167's columns but not its fill_work_claim_place, which an operator applies again (preflight's claim place row names it). The claim stands.")
+      && text(claimChanged).endsWith(" Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.")
+      && !/tries again/.test(text(fillMissing) + text(claimChanged)) && !/claim stands/.test(text(claimChanged)),
+    `fill_missing names the operator's remedy and claim_changed says the claim moved, neither advising a retry (${text(fillMissing).slice(-120)} | ${text(claimChanged).slice(-110)})`);
   const fieldsTwo = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "not_filled", placeFields: { session: "empty", branch: "past_bound" } } } as never);
   const fieldsOne = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "not_filled", placeFields: { worktree: "past_bound" } } } as never);
   assert(text(fieldsTwo).endsWith("(claim 11111111-1111-4111-8111-111111111111). Its branch (longer than its 255 characters) and session (nothing left once control and invisible characters are taken out) were not recorded; any other field given was. The claim stands; pass those fields shorter or plain at your next renewal, or leave them out.")

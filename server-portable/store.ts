@@ -1596,9 +1596,10 @@ export type ClaimAnswer = {
   cap?: number;   // CLAIM_LIMIT (SMD-3606, migration 140): the operator's per-holder cap and how many live claims the holder holds
   held?: number;
   /**
-   * A place was given and not all of it recorded (SMD-5193): the brain is before migration 167 (`before_167`), or
-   * 167's fill did not record a field, was refused, or failed after the claim landed (`not_filled`); the claim stands
-   * either way. Absent otherwise.
+   * A place was given and not all of it recorded (SMD-5193): the brain is before migration 167 (`before_167`); it has
+   * 167's columns and no fill (`fill_missing`); the fill refused, the claim having ended or changed hands between the
+   * two calls (`claim_changed`); or the fill did not record a field (`not_filled` with `placeFields`) or failed
+   * (`not_filled` alone). The claim answered stands but for `claim_changed`. Absent otherwise.
    */
   placeUnrecorded?: PlaceUnrecorded;
   /** Beside `not_filled` where the fill named them: the fields given that it did not record, and why (SMD-5193 review pass 3). */
@@ -1612,7 +1613,7 @@ export type ClaimAnswer = {
  */
 export type ClaimPlace = { worktree?: string; branch?: string; session?: string };
 /** Why a place given was not recorded (SMD-5193): see ClaimAnswer's `placeUnrecorded`. */
-export type PlaceUnrecorded = "before_167" | "not_filled";
+export type PlaceUnrecorded = "before_167" | "fill_missing" | "claim_changed" | "not_filled";
 export type PlaceField = "worktree" | "branch" | "session";
 /** A field given that 167's fill did not record: longer than its bound once cleaned, or nothing left once cleaned. */
 export type PlaceFields = Partial<Record<PlaceField, "past_bound" | "empty">>;

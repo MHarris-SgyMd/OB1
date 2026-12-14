@@ -3334,10 +3334,6 @@ const notYours = (r: Extract<Refusal, { code: "CLAIM_NOT_YOURS" }>) =>
 const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.ticketClosed
   ? ` ${v.claim.issue} is closed (${oneLine(snipText(v.ticketClosed.status ?? "", 60)) || v.ticketClosed.statusType}): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.`
   : "";
-/**
- * A place given and not recorded (migration 167, SMD-5193), said in the text as well as the value: an agent reads the
- * text (review pass 1: the value alone left it believing the place was there).
- */
 // Each field's bound, as 167 holds it.
 const PLACE_BOUND = { worktree: 200, branch: 255, session: 100 } as const;
 type PlaceWhy = Partial<Record<keyof typeof PLACE_BOUND, "past_bound" | "empty">>;
@@ -3350,8 +3346,15 @@ const placeFieldsText = (f: PlaceWhy) => {
     f[k] === "past_bound" ? `${k} (longer than its ${PLACE_BOUND[k]} characters)` : `${k} (nothing left once control and invisible characters are taken out)`);
   return ` Its ${named.join(" and ")} ${named.length === 1 ? "was" : "were"} not recorded; any other field given was. The claim stands; pass ${named.length === 1 ? "that field" : "those fields"} shorter or plain at your next renewal, or leave ${named.length === 1 ? "it" : "them"} out.`;
 };
-const placeText = (v: { placeUnrecorded?: "before_167" | "not_filled"; placeFields?: PlaceWhy }) =>
+/**
+ * A place given and not recorded (migration 167, SMD-5193), said in the text as well as the value: an agent reads the
+ * text (review pass 1: the value alone left it believing the place was there). Each cause with a remedy that can work
+ * (review pass 4: "renew again" was said where a renewal fails the same way).
+ */
+const placeText = (v: { placeUnrecorded?: "before_167" | "fill_missing" | "claim_changed" | "not_filled"; placeFields?: PlaceWhy }) =>
   v.placeUnrecorded === "before_167" ? " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands."
+  : v.placeUnrecorded === "fill_missing" ? " Its place (worktree, branch, session) was not recorded: this brain has migration 167's columns but not its fill_work_claim_place, which an operator applies again (preflight's claim place row names it). The claim stands."
+  : v.placeUnrecorded === "claim_changed" ? " Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now."
   : v.placeUnrecorded === "not_filled" && v.placeFields && Object.keys(v.placeFields).length ? placeFieldsText(v.placeFields)
   : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; your next renew_claim with the place tries again."
   : "";
