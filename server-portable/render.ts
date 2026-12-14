@@ -3256,7 +3256,7 @@ const holderText = (holder: string, ownKey: boolean) => ownKey ? `your own key (
  * work (its id in the worktree's token files — a whole-ticket claim while it claims a piece), another session of
  * the key, or this one without its token (SMD-3654: the words gave the lost-token way to a session holding both).
  */
-const ownKey = (mine: string) => `A claim by your own key is this session's own (its id is in your worktree's .work-claims/: ${mine}), another session of yours, or this one without its token: list_claims shows each claim's label. If this session lost its token, claim the work again once the claim lapses, or ask an operator to release it with force and a reason.`;
+const ownKey = (mine: string) => `A claim by your own key is this session's own (its id is in your worktree's .work-claims/: ${mine}), another session of yours, or this one without its token: list_claims shows each claim's label and place (worktree, branch, session). If this session lost its token, claim the work again once the claim lapses, or ask an operator to release it with force and a reason.`;
 const OWN_KEY = ownKey("work under it, or release it and claim the piece");
 /** On a renewal the caller's claim lapsed and another covers its work: one of this session's own makes the lapsed one spare (review pass 1). */
 const OWN_KEY_RENEWING = ownKey("work under it, and release the claim you were renewing and delete its token file");
@@ -3419,6 +3419,30 @@ const notYours = (r: Extract<Refusal, { code: "CLAIM_NOT_YOURS" }>) =>
 const closedText = (v: { claim: WorkClaim; ticketClosed?: ClosedTicket }) => v.ticketClosed
   ? ` ${v.claim.issue} is closed (${oneLine(snipText(v.ticketClosed.status ?? "", 60)) || v.ticketClosed.statusType}): board-sync releases every claim on a closed ticket at its next pass, this one included. If your work under it merged, that is its end; if not, the ticket closed under you: tell the user, who reopens it or files the rest as a ticket of its own.`
   : "";
+// Each field's bound, as 167 holds it.
+const PLACE_BOUND = { worktree: 200, branch: 255, session: 100 } as const;
+type PlaceWhy = Partial<Record<keyof typeof PLACE_BOUND, "past_bound" | "empty">>;
+/**
+ * Which fields the fill did not record and why (review pass 3), each with what mends it: the cause is the caller's
+ * value, so the same value would fail again, and the advice never sends it back unchanged.
+ */
+const placeFieldsText = (f: PlaceWhy) => {
+  const named = (Object.keys(PLACE_BOUND) as (keyof typeof PLACE_BOUND)[]).filter((k) => f[k]).map((k) =>
+    f[k] === "past_bound" ? `${k} (longer than its ${PLACE_BOUND[k]} characters)` : `${k} (nothing left once control and invisible characters are taken out)`);
+  return ` Its ${named.join(" and ")} ${named.length === 1 ? "was" : "were"} not recorded; any other field given was. The claim stands; pass ${named.length === 1 ? "that field" : "those fields"} shorter or plain at your next renewal, or leave ${named.length === 1 ? "it" : "them"} out.`;
+};
+/**
+ * A place given and not recorded (migration 167, SMD-5193), said in the text as well as the value: an agent reads the
+ * text (review pass 1: the value alone left it believing the place was there). Each cause with a remedy that can work
+ * (review pass 4: "renew again" was said where a renewal fails the same way).
+ */
+const placeText = (v: { placeUnrecorded?: "before_167" | "fill_missing" | "claim_changed" | "not_filled"; placeFields?: PlaceWhy }) =>
+  v.placeUnrecorded === "before_167" ? " Its place (worktree, branch, session) was not recorded: this brain is before migration 167. The claim stands."
+  : v.placeUnrecorded === "fill_missing" ? " Its place (worktree, branch, session) was not recorded: this brain has migration 167's columns but not its fill_work_claim_place, which an operator applies again (preflight's claim place row names it). The claim stands."
+  : v.placeUnrecorded === "claim_changed" ? " Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now."
+  : v.placeUnrecorded === "not_filled" && v.placeFields && Object.keys(v.placeFields).length ? placeFieldsText(v.placeFields)
+  : v.placeUnrecorded === "not_filled" ? " Its place (worktree, branch, session) was not recorded: recording it failed after the claim landed. The claim stands; your next renew_claim with the place tries again."
+  : "";
 /**
  * A claim or renewal's pointers to the reference, together after all its words (review pass 2: the lapse's, said
  * after its own sentence, sat mid-reply, where the session hook's marker cut counted it and cut it away).
@@ -3427,8 +3451,8 @@ const okPointers = (v: { lapsed?: ClaimLapse; ticketClosed?: ClosedTicket }) =>
   `${v.lapsed ? claimRulesPointer("A lapse and its revival") : ""}${v.ticketClosed ? claimRulesPointer("ticketClosed") : ""}`;
 export const renderClaimWork = (o: Outcome<ClaimWorkResult, ClaimWorkCode>): Reply => render(o, (v) =>
   v.outcome === "claimed"
-    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${closedText(v)}${okPointers(v)}`
-    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
+    ? `Claimed ${workText(v.claim.issue, v.claim.piece)} for ${oneLine(snipText(v.claim.holder, 80))} until ${v.claim.expiresAt} (claim ${v.claim.id}). Token: ${v.token} — keep it where only you read it, pass it to renew_claim and release_claim, and never write it into a thought, a commit, a PR, a ticket or a log.${placeText(v)}${closedText(v)}${okPointers(v)}`
+    : `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${placeText(v)}${closedText(v)}${okPointers(v)}`,
 claimRefusal((r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_LIMIT" ? capText(r) : r.code === "REFUSED_CLAIM_INPUT" ? claimInput(r)
   // Its own ended claim's token, refused before 115 made a new claim of it (review pass 3), in renew_claim's words.
   : r.code === "CLAIM_RELEASED" ? endedText(r)
@@ -3436,7 +3460,7 @@ claimRefusal((r) => r.code === "WORK_CLAIMED" ? inTheWay(r) : r.code === "CLAIM_
   : r.code === "REFUSED_CLAIM_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))} is an ingested (importer's) key, which cannot claim work.` : unknownRefusal(r)), AS_JSON);
 
 export const renderRenewClaim = (o: Outcome<RenewClaimResult, RenewClaimCode>): Reply => render(o,
-  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${closedText(v)}${okPointers(v)}`,
+  (v) => `Renewed your claim on ${workText(v.claim.issue, v.claim.piece)} until ${v.claim.expiresAt} (claim ${v.claim.id}).${lapseText(v.lapsed, v.claim)}${placeText(v)}${closedText(v)}${okPointers(v)}`,
   claimRefusal((r) => r.code === "CLAIM_NOT_FOUND" ? noClaim(r)
     : r.code === "CLAIM_NOT_YOURS" ? notYours(r)
     : r.code === "CLAIM_UNATTRIBUTED" ? unattributedText(r)

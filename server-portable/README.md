@@ -1667,7 +1667,26 @@ and MCP alike:
 - **`claim_work`** (`POST /v1/claims`, write scope): a ticket (`SMD-3379`) and,
   optionally, a piece (`PR 1b-2`), a label, a lease (60 seconds to a week, four
   hours by default) and the caller's token to renew. On success the value carries
-  a **token**, `wc_` and 64 hex digits, shown this once.
+  a **token**, `wc_` and 64 hex digits, shown this once. It and `renew_claim` take
+  where the holder works, `worktree`, `branch` and `session` (migration 167,
+  SMD-5193): each claim or renewal that passes a field sets it (the latest
+  wins), so a renewal from the worktree keeps the place current, the session
+  included; a field left out is kept, and a field is replaced, never cleared.
+  The store calls 167's `fill_work_claim_place` once the claim or renewal
+  lands, a second call, so of two calls at once with different places the last
+  fill to land wins; the fill writes nothing when nothing would change. Values
+  are stored cleaned (white space folded, invisible marks deleted). A place
+  field refuses the call only when it is neither a string nor null, or is over
+  4000 UTF-16 code units; otherwise null or blank is none given, and one past
+  its bound is not recorded while the claim or renewal lands. A field not given
+  or not recorded leaves the claim's last value. Where the place is not all
+  recorded, the answer says why, in the MCP reply's text too: `placeUnrecorded`
+  is `before_167` (a brain without 167's columns), `fill_missing` (167's
+  columns without its fill: an operator applies 167 again), `claim_changed`
+  (the claim ended or changed hands between the two calls), or `not_filled`,
+  with `placeFields` naming each field past its bound or with nothing left once
+  cleaned (the others recorded), or none named where the fill failed. The
+  claim stands but for `claim_changed`.
 - **`renew_claim`** (`POST /v1/claims/{id}/renew`) and **`release_claim`**
   (`POST /v1/claims/{id}/release`), write scope: the caller's own claim, by its key
   and its token. `release_claim` takes `force` with a `reason` for an operator key,
@@ -1686,7 +1705,10 @@ and MCP alike:
   set by its client (a Claude Code agent at each commit and push, and its
   session hook's timer where the claims hook is pasted; the agent runner when it
   publishes), and a live claim is held whatever it reads. Each claim also carries
-  `waiting`, whose move it is (migration 158, SMD-4596; below).
+  `waiting`, whose move it is (migration 158, SMD-4596; below), and its place,
+  `worktree`, `branch` and `session` (migration 167), each the last value its
+  holder's calls recorded, and null where none was recorded (none given, or not
+  recorded) or the brain is before 167.
 - **`claimed_neighbours`** (`GET /v1/claims/neighbours?ticket=…`, read scope;
   SMD-5137): the tickets near one ticket that hold an unreleased claim, live or
   lapsed, as the agenda's `claimedNeighbours` note says them for its rows (SMD-4517):

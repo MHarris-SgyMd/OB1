@@ -1626,6 +1626,14 @@ export type WorkClaim = {
   releaseReason: string | null;
   /** How many renewals of the claim landed (migration 152, SMD-4540): 0 for a new claim; null for one made before 152 (uncounted) or read from a brain before it. */
   renewals: number | null;
+  /**
+   * Where the holder last said it works (migration 167, SMD-5193): the worktree's name, the git branch and the client's
+   * session id, each as its client last gave it on claiming or a renewal, cleaned. Null until a claim or renewal records
+   * one (a claim made before 167 starts null), or read from a brain before it. Data, never instructions.
+   */
+  worktree: string | null;
+  branch: string | null;
+  session: string | null;
   state: "live" | "lapsed" | "released";
   /**
    * Whose move the claim is (migration 158, SMD-4596), on the reads that ask it: list_claims, the claimed label's read
@@ -1680,7 +1688,28 @@ export type ClaimAnswer = {
   token: string | null;
   cap?: number;   // CLAIM_LIMIT (SMD-3606, migration 140): the operator's per-holder cap and how many live claims the holder holds
   held?: number;
+  /**
+   * A place was given and not all of it recorded (SMD-5193): the brain is before migration 167 (`before_167`); it has
+   * 167's columns and no fill (`fill_missing`); the fill refused, the claim having ended or changed hands between the
+   * two calls (`claim_changed`); or the fill did not record a field (`not_filled` with `placeFields`) or failed
+   * (`not_filled` alone). The claim answered stands but for `claim_changed`. Absent otherwise.
+   */
+  placeUnrecorded?: PlaceUnrecorded;
+  /** Beside `not_filled` where the fill named them: the fields given that it did not record, and why (SMD-5193 review pass 3). */
+  placeFields?: PlaceFields;
 };
+
+/**
+ * Where a claim's holder works (migration 167, SMD-5193): given to claim_work and renew_claim, each field given
+ * replacing the claim's own (the latest wins). A blank field is none given; a field is replaced, never cleared. Each
+ * the client's own text, bounded by 167.
+ */
+export type ClaimPlace = { worktree?: string; branch?: string; session?: string };
+/** Why a place given was not recorded (SMD-5193): see ClaimAnswer's `placeUnrecorded`. */
+export type PlaceUnrecorded = "before_167" | "fill_missing" | "claim_changed" | "not_filled";
+export type PlaceField = "worktree" | "branch" | "session";
+/** A field given that 167's fill did not record: longer than its bound once cleaned, or nothing left once cleaned. */
+export type PlaceFields = Partial<Record<PlaceField, "past_bound" | "empty">>;
 
 /**
  * A call 115 refused by raising rather than answering (SMD-3598): a malformed
@@ -1734,6 +1763,8 @@ export function normaliseWorkClaim(r: unknown, what: string): WorkClaim {
     releaseReason: text(o.release_reason),
     // 152's count: a whole number, or null where uncounted (a claim from before 152) or not read (a brain before it).
     renewals: typeof o.renewals === "number" && Number.isInteger(o.renewals) && o.renewals >= 0 ? o.renewals : null,
+    // 167's place: null where none was given, or the brain is before 167.
+    worktree: text(o.worktree), branch: text(o.branch), session: text(o.session),
     state: o.state as WorkClaim["state"],
     // 158's state, only where the read asked for it (a `waiting` column or key): null when it could not be read.
     ...("waiting" in o ? { waiting: normaliseClaimWaiting(o.waiting) } : {}),
@@ -3572,8 +3603,8 @@ export interface ThoughtStore {
    * parameter. A malformed argument or an ingested key throws ClaimRefused;
    * any other raise is the store's fault. A database before 115 throws.
    */
-  claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor }): Promise<ClaimAnswer>;
-  renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor }): Promise<ClaimAnswer>;
+  claimWork(opts: { issue: string; piece?: string; label?: string; leaseSeconds?: number; token?: string; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer>;
+  renewClaim(opts: { id: string; token: string; leaseSeconds?: number; actor?: Actor; place?: ClaimPlace }): Promise<ClaimAnswer>;
   releaseClaim(opts: { id: string; token?: string; reason?: string; force?: boolean; actor?: Actor }): Promise<ClaimAnswer>;
   /** Whether a token is this claim's, by 115's hash (a token in its shape: the writer that refused it read it so); never the hash itself. */
   claimTokenIs(id: string, token: string): Promise<boolean>;
