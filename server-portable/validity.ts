@@ -15,6 +15,7 @@
 // shape for a client that reads both" stood here, and the two differ in `by`). It moves no state.
 
 import { isoTimestamp } from "./store.ts";
+import { isRecord } from "./is-record.ts";
 import { partGroupOf } from "./part-listing.ts";
 import type { SettledMark } from "./core/settled.ts";
 
@@ -121,7 +122,7 @@ export type ValidityAnswer =
   | { ok: false; error: "NO_IDS"; cap: number }
   | { ok: false; error: "NOT_READABLE"; cap: number; unread: string[] };
 
-const obj = (v: unknown): Record<string, unknown> | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+const obj = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
 const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((s) => typeof s === "string") ? (v as string[]) : undefined);
 /** The records as the database wrote them, a record's `at` put in the API's timestamp form (jsonb gives `+00:00` and microseconds; review pass 2). */
 const records = (v: unknown): ValidityRecord[] | undefined =>

@@ -18,6 +18,7 @@ import { actorOf } from "./writes.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { parseThreadCursor, threadCursor } from "./list-cursor.ts";
 import type { Input } from "./schemas.ts";
+import { readFailedLine } from "../sqlstate.ts";
 
 /** A member as the thread read shows it: its id, title, time and place, the thought superseding it, and a ticket row's ticket. */
 export type ThreadMemberShown = { id: string; title: string; created_at: string | null; place: number; supersededBy: string | null; ticket: ThreadTicket | null };
@@ -155,8 +156,7 @@ export async function fetchedThreads(store: Pick<ThoughtStore, "threadPlaces" | 
   try {
     places = await store.threadPlaces(id);
   } catch (e) {
-    const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-    console.error(`threads: the work threads read failed (${String(err.errno ?? err.code ?? "no code")}): ${String(err.message ?? e).slice(0, 200)}; fetch carries threads: null`);
+    console.error(`${readFailedLine("threads: the work threads read failed", e)}; fetch carries threads: null`);
     return null;
   }
   if (places.length === 0) return [];
