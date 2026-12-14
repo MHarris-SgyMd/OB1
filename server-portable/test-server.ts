@@ -14333,10 +14333,11 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
   const edited = (o: boolean, n: boolean) => words({ code: "REFUSED_EDITED_SINCE", olderEdited: o, newerEdited: n });
   assert(edited(true, false).startsWith("Refused: the older thought has been edited since the part was judged, so it was judged at a text that has since changed.")
       && edited(false, true).startsWith("Refused: the newer thought has been edited") && edited(true, true).startsWith("Refused: the older and newer thoughts have been edited")
-      && edited(true, false).endsWith("Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.")
+      && edited(true, false).endsWith(`Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.${PAGED}`)
+      && edited(true, false).includes(" list_settled_parts, with the status you read, shows each quote in its thought's text as the text stands,")
       && !edited(true, false).includes("judges its pair again")
       && !edited(true, false).includes("proposal") && !edited(true, false).includes("verdict") && !edited(true, false).includes("text that is gone"),
-    `a moved text names which thought moved, in the part's words and not a proposal's, without saying the quotes are gone, and gives the three choices: force, a reject of a part not rejected already, or leave an undecided part to the pass, which is promised no run (${edited(true, true).slice(0, 100)})`);
+    `a moved text names which thought moved, in the part's words and not a proposal's, without saying the quotes are gone, names the listing with the status read and says it is paged, and gives the three choices: force, a reject of a part not rejected already, or leave an undecided part to the pass, which is promised no run (${edited(true, true).slice(0, 100)})`);
   const noPartText = words({ code: "NOT_FOUND" });
   assert(words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "force_on_reject" }).startsWith("Refused: force goes with an accept")
       && words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "was_at_missing" }).startsWith("Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value)")

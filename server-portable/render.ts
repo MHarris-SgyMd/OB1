@@ -3199,6 +3199,8 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
         return r.sinceRead
           ? `Refused: part ${r.id} is already ${r.status}: a reviewer made that decision since your read, so there is nothing to do. ${listing(r.status)} shows who decided it and with what note.${PAGED}`
           : `Refused: part ${r.id} is already ${r.status}; the decision would change nothing. ${r.status === "accepted" ? "A reject takes it off its thought" : "An accept puts it on the thought that holds its statement"}.`;
+      // Review pass 3: the listing is named with the status read, and said to be paged, as the other refusals that
+      // send their reader there say it (named bare, it lists the pending, where a rejected or a stale part is not).
       // Review pass 2: the reject is not offered for a part rejected already (it was, and was then refused as a
       // repeat; the refusal does not carry the status read, so the sentence says the condition), and the third
       // choice promises no run, as the listing's own sentence does not (PARTS_WAIT_KEY).
@@ -3206,7 +3208,7 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
       // listing marks such a part WAITS and says the pass takes it up). And what is known of the quotes: the text
       // moved, which is not to say they are gone from it.
       case "REFUSED_EDITED_SINCE":
-        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed. list_settled_parts shows each quote in its thought's text as the text stands, and says where one is no longer there (fetch takes the thoughts' ids). Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.`;
+        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed. list_settled_parts, with the status you read, shows each quote in its thought's text as the text stands, and says where one is no longer there (fetch takes the thoughts' ids). Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.${PAGED}`;
       case "REFUSED_REVIEW_ARGUMENT":
         return r.problem === "force_on_reject" ? "Refused: force goes with an accept — it waives an accept's check; a reject has none to waive."
           : r.problem === "was_at_missing" ? "Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value) — the time of the decision you are deciding over."

@@ -1352,6 +1352,9 @@ export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, de
         // where the caller read another status. One that read this status and gave another time is repeating the
         // decision with a time that is not its own, and nobody need have decided since (review pass 2: it was told
         // a reviewer had; and the two answers told a guessed time from the right one, at no cost to the guesser).
+        // That is closed for a repeat. An accept without force of a decided part at a moved text still answers
+        // EDITED_SINCE on the right time and a stale read on another, the part unchanged either way: 167 compares the
+        // read before it reads the texts (review pass 3, which read this as closing every such case).
         if (status === (decision === "accept" ? "accepted" : "rejected")) return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status, sinceRead: status !== was });
         // The function gives the time of the part's decision too. It is not passed on: the caller reads the part
         // again, where the listing gives that time beside who decided and with what note.
