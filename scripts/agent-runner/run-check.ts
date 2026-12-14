@@ -316,10 +316,12 @@ export async function selfCheck(): Promise<number> {
       const empty = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" } }, review: { report: "", raw: true } });
       ok(empty.result.gatePassed === true && workerSessions(empty.record) === 1 && note(empty.record, "its report was empty") && !note(empty.record, "listed open") && empty.result.publishable?.reviewUnread === "empty" && (empty.result.publishable?.openFindings.length ?? -1) === 0, "an empty report resumes nothing, says it was empty without claiming anything listed, and tells the PR so");
       ok(p.result.publishable?.reviewUnread === "unparsed" && clean.result.publishable?.reviewUnread === null && three.result.publishable?.reviewUnread === null, "the PR is told only of a report the runner couldn't read");
+      ok(p.record.review?.read === "unparsed" && p.record.review.findings === 0 && p.record.review.open === 1 && empty.record.review?.read === "empty" && empty.record.review.open === 0 && clean.record.review?.read === "none", "the record says how each report read: unparsed with its text open, empty with nothing open, none (SMD-4091)");
       const contra = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" }, resume: { act: commitAndBundle("addressed\n"), report: `${WORKED} Addressed.`, cost: 1, sessionId: "worker-1" } }, review: { report: "@@ no findings\n@@ finding: rename x", raw: true } });
       ok(note(contra.record, 'says "no findings" beside 1 finding line(s); the findings are taken') && note(contra.record, "review: 1 finding(s); resuming the worker"), "a 'no findings' beside a finding is noted, and the finding resumes the worker");
       const offForm = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" } }, review: { report: "@@ no findings\n@@ Finding 2: add a test", raw: true } });
       ok(workerSessions(offForm.record) === 1 && note(offForm.record, "1 line(s) of its report start with the read's code but are neither") && JSON.stringify(offForm.result.publishable?.openFindings) === JSON.stringify(["A line of the review's report the runner couldn't read as a finding: Finding 2: add a test"]), "a coded line in neither form is listed open and resumes nothing");
+      ok(offForm.record.review?.read === "none" && offForm.record.review.findings === 0 && offForm.record.review.open === 1, "and the record counts it open, beside a report that read as no findings (SMD-4091)");
       const codeOf = (prompt: string | undefined): string | null => /Your answer code for this read is (R[0-9a-f]{10})\b/.exec(prompt ?? "")?.[1] ?? null;
       const codes = [p, clean, three].map((s) => codeOf(s.reviewCalls[0]?.prompt));
       ok(codes.every((c) => c !== null) && new Set(codes).size === 3 && codeOf(three.reviewCalls[1]?.prompt) !== codes[2], "each first read's brief carries a code of its own, made for that run, and the second read another");
@@ -339,6 +341,8 @@ export async function selfCheck(): Promise<number> {
       ok(existsSync(bundleFile(dir)) && existsSync(diffFile(dir)), "the bundle and the diff are kept beside the record");
       ok(note(record, "no findings"), "a note records that the review found nothing");
       ok(readRecord(dir).gate?.pass === true, "the record on disk holds the verdict");
+      ok(JSON.stringify(record.review) === JSON.stringify({ read: "none", findings: 0, addressed: 0, added: 0, open: 0, resume: "none" }) && JSON.stringify(record.checks) === JSON.stringify({ ran: 0, passed: 0, failed: 0, unended: 0 }), "the record keeps the review and the worker's checks as counts, for a report of the run (SMD-4091)");
+      ok(typeof record.workEndedAt === "string" && Number.isFinite(Date.parse(record.workEndedAt)) && Date.parse(record.workEndedAt) >= Date.parse(record.startedAt), "and when the run's own work ended, though it stays open for publishing (SMD-4091)");
     });
 
     await section("the gated commit is resolved once, recorded, and handed on for publishing (cut 3b-2a)", async () => {
@@ -458,6 +462,7 @@ export async function selfCheck(): Promise<number> {
       ok(result.publishable?.resume === "taken" && result.publishable?.resumeReport === null, "the resume is said taken, with no words apart: its report is the worker report (cut 3b-2b)");
       ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0 && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "with the resumed run's report, none open, and both findings handed on as the second read found them addressed");
       ok(note(record, "2 of 2 finding(s) addressed, 0 new"), "the note counts what the second read found");
+      ok(JSON.stringify(record.review) === JSON.stringify({ read: "findings", findings: 2, addressed: 2, added: 0, open: 0, resume: "taken" }), "and the record keeps the same as counts (SMD-4091)");
     });
 
     await section("a cost the record can't vouch for is recorded as not reported (SMD-4087 cut 3c-1 review pass 4)", async () => {
@@ -489,6 +494,7 @@ export async function selfCheck(): Promise<number> {
         "the lock is held",
       ]), "the others are open with the read's answer, then its coded new problems, the one after a quoted unclosed fence too; uncoded lines are neither answers nor listed");
       ok(note(record, "1 of 3 finding(s) addressed, 2 new"), "the note counts them");
+      ok(JSON.stringify(record.review) === JSON.stringify({ read: "findings", findings: 3, addressed: 1, added: 2, open: 4, resume: "taken" }), "the record's counts: three found, one addressed, two new, four open (SMD-4091)");
     });
 
     await section("a finding the second read answers `not a finding` stays listed open, with that answer, for a person (SMD-4573)", async () => {
@@ -781,6 +787,7 @@ export async function selfCheck(): Promise<number> {
         review: { report: "Finding: do X." },
       });
       ok(result.outcome === "work-failure" && result.publishable === null && note(record, "couldn't be set to the commit to gate"), "the run ends as a work failure (the worker session had started), before its gate, and hands nothing on");
+      ok(record.review?.findings === 1 && record.checks?.ran === 0 && record.gate === null, "a run that stops between its review and its gate keeps the review's and the checks' counts: they are written before the gate (SMD-4091)");
     });
 
     await section("findings with budget but no session id to resume by are listed open, and the note says why", async () => {
@@ -814,6 +821,7 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(result.publishable?.openFindings) === JSON.stringify(["Finding: do X."]) && result.publishable?.workerReport === WORKED, "the finding is handed on open, with the first run's report");
       ok(result.publishable?.resume === "none", "no resume is handed on (cut 3b-2b)");
       ok(note(record, "listed open") && note(record, "no budget"), "a note records the findings were listed open for lack of budget");
+      ok(JSON.stringify(record.review) === JSON.stringify({ read: "findings", findings: 1, addressed: 0, added: 0, open: 1, resume: "none" }), "the record's counts: one found, none addressed, one open, no resume (SMD-4091)");
     });
 
     await section("a worker that leaves no bundle (the way out) is a work failure", async () => {
@@ -823,6 +831,7 @@ export async function selfCheck(): Promise<number> {
       ok(note(record, "the worker's bundle"), "the note names the bundle problem");
       ok(!record.notes.some((n) => n.includes("decision I cannot make")), "the note carries no model text — the worker's words stay in the session's stream, not a note");
       ok(record.sessions.length === 1 && record.endedAt !== null, "only the worker ran, and endedAt is set");
+      ok(record.review === undefined && record.checks === undefined && record.workEndedAt === record.endedAt, "a run that never reached its review's end keeps no counts of it, and its work ended when it did (SMD-4091)");
       ok(!existsSync(clonePath(dir)), "the clone is still cleaned up");
     });
 
@@ -850,6 +859,7 @@ export async function selfCheck(): Promise<number> {
       ok(result.outcome === "work-failure" && result.gatePassed === false, "the run is a work failure");
       ok(record.step === "gate" && record.gate?.pass === false, "it reached the gate and the gate failed");
       ok(typeof record.head === "string" && result.publishable === null, "the record names the commit it gated, and nothing is handed on to publish");
+      ok(record.review?.read === "none" && record.checks?.ran === 0 && record.workEndedAt === record.endedAt, "a run its gate fails keeps the review's and the checks' counts, and its work ended when it did (SMD-4091)");
       ok((record.gate?.failed ?? []).includes("no refused file type"), "the refused-type check is the one that failed (the gate ran on the imported branch)");
       ok(!existsSync(clonePath(dir)) && !existsSync(reviewCheckout(dir)), "the clone and review checkout are cleaned up after a gate failure");
     });
@@ -1351,7 +1361,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("the latest checks of the first run and a resume taken are handed on, the resume's marked, and how many the cap left out (SMD-4973)", async () => {
       const many: BashCall[] = Array.from({ length: CHECKS_CAP + 5 }, (_, i) => ({ command: `bun suite-${i}.ts` }));
-      const { result } = await runScenario({
+      const { result, record } = await runScenario({
         worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, bash: [{ command: "cd pkg" }, { command: "bunx tsc --noEmit" }] }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: WORKED, cost: 3, bash: many } },
         review: { report: "Finding: do X." },
       });
@@ -1365,6 +1375,9 @@ export async function selfCheck(): Promise<number> {
         review: { report: "Finding: do X." },
       });
       ok(unTaken.result.publishable?.resume === "not-taken" && unTaken.result.publishable?.checks.map((c) => c.command).join() === "bunx tsc --noEmit" && unTaken.result.publishable?.checksOmitted === 0, "a resume not taken ran on changes the PR doesn't hold: its checks aren't listed, and can't push out the first run's");
+      ok(record.checks?.ran === CHECKS_CAP + 6 && record.checks.passed + record.checks.failed + record.checks.unended === record.checks.ran && few.record.checks?.ran === 1 && unTaken.record.checks?.ran === 1 && unTaken.record.review?.resume === "not-taken", "the record counts every check of the first run and a taken resume, past the cap the PR lists, and none of a resume not taken (SMD-4091)");
+      const mixed = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, bash: [{ command: "bun a.ts" }, { command: "bun b.ts", isError: true }, { command: "bun c.ts", isError: true }, { command: "bun d.ts", noResult: true }, { command: "bun e.ts", noResult: true }, { command: "bun f.ts", noResult: true }] } }, review: { report: "No issues found." } });
+      ok(JSON.stringify(mixed.record.checks) === JSON.stringify({ ran: 6, passed: 1, failed: 2, unended: 3 }), "the record tells a check that passed, one that failed and one that never ended apart (SMD-4091)");
     });
 
     await section("installDirs reads the directories CI installs as YAML, and refuses an install it can't read (SMD-4973)", () => {
@@ -2369,6 +2382,7 @@ export async function selfCheck(): Promise<number> {
       ok(!note(api.record, "review: no findings") && !note(api.record, "finding(s)"), "no note reads as a review that found nothing, or found something");
       ok(!api.record.notes.some((n) => n.includes("Invalid API key")), "the API's text is in no note");
       ok(api.record.sessions[1]?.ended === "api-error", "the review session is recorded as ended api-error");
+      ok(api.record.review?.read === "unfinished" && api.record.review.findings === 0 && api.record.review.open === 0, "the record says the review did not finish, with no findings counted (SMD-4091)");
       ok(api.result.gatePassed === true, "the run goes on to the gate with no findings, as for a review that ended any other way");
       const limit = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 }, resume }, review: { report: "Finding: half a thought", result: MAX_TURNS } });
       ok(limit.record.sessions.length === 2 && note(limit.record, "stopped by its turn limit"), "a review stopped by its limit yields no findings either, whatever text its result carries");
