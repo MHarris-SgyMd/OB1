@@ -996,8 +996,8 @@ console.log("\n[4] The secret scan catches every shape it names and leaves the s
     "https://docs.google.com/document/d/1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4a/edit", "https://www.notion.so/team/Design-Review-1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1u",
     "DATABASE_URL=postgres://ob1@127.0.0.1:5432/openbrain", "MCP_ACCESS_KEYS=laptop:write:" + "ab12".repeat(16) + ",session-hook:capture:" + "cd34".repeat(16),
     "ACTIONLINT_SHA256=" + "9f86".repeat(16), "--sha256 " + "9f86".repeat(16), "\n" + "9f86".repeat(16) + "  actionlint_1.7.7_linux_amd64.tar.gz", "\n" + "9f86".repeat(16) + "  a.tgz: OK\n" + "8e75".repeat(16) + "  b.tgz: OK", "sha256: " + "9f86".repeat(16), "SHA-256 = " + "9f86".repeat(16), "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>",
-    "/Users/mharris/.claude/projects/-Users-mharris-Projects-OB1/memory/ob1-compose-loopback-1844.md",
-    "/private/tmp/claude-501/-Users-mharris-Projects-OB1/8de5e1e1-c72c-4b7f-aa81-ccbce6558ef6/scratchpad/smd1298/patch1-server.py",
+    "/Users/maintainer/.claude/projects/-Users-maintainer-Projects-OB1/memory/ob1-compose-loopback-1844.md",
+    "/private/tmp/claude-501/-Users-maintainer-Projects-OB1/8de5e1e1-c72c-4b7f-aa81-ccbce6558ef6/scratchpad/smd1298/patch1-server.py",
     // A bracketed value is a placeholder — the hook's own marker first of all: the second scan must not read it as a value (SMD-2127).
     "password: [redacted:password assignment]", "psql --password [redacted:password flag] -h db", "tool --token [redacted:credential flag]", "MCP_ACCESS_KEY=[redacted:credential assignment, high-entropy token]",
     "postgres://u:[redacted:url with a password]@h/db", "Authorization: Bearer [redacted:bearer token]", "http://127.0.0.1:8010/?key=[redacted:access key in a URL]", "api_key = [YOUR_API_KEY_1]", "POSTGRES_PASSWORD=[set in the vault, rotated 2026]",
