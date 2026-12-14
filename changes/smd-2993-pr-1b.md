@@ -38,6 +38,9 @@ PR 1b of SMD-2993, between PR 1 (OB1 PR 1068, the two reads) and PR 2 (the entit
 | 1 | An empty id over MCP reached the REST client and faulted FAILED | run-it | min(1): an input error, held in [36] (e82d900c0) |
 | 1 | [36]'s old-route row passed on any 404, and its MCP row on any error | cold-read | NO_ROUTE asserted, and the input error by its words (e82d900c0) |
 | 1 | The description left a model no way from a name to an id; stale words in [23g]'s header, [36] and the store's name resolution | cold-read | said: search for a thought that names it and read its entities; the words corrected (e82d900c0) |
+| 2 | This PR's changelog line promised PR 2's listing to come, false in the release that likely carries PR 2, and announced removals no release had | cold-read | the shipped fact alone, under Added beside PR 1's; PR 1's line no longer counts its pull requests (a978b91f5) |
+| 2 | The way from a name to an id named no tool, and the not-found words gave none | cold-read | search_thoughts_keyword named in the description, the not-found words and the README (a978b91f5) |
+| 2 | An id a URL path cannot carry (`.`, `..`) faults over MCP in every read with its id in the path | run-it | Not taken: SMD-5316, the class across tools (a978b91f5) |
 
 **Not taken.**
 - **The name resolution stays in the store** with no operation over it until PR 2, which is next on the ticket's plan.
