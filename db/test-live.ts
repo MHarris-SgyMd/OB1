@@ -26333,7 +26333,7 @@ if (want("26")) {
           const lines: string[] = [];
           // Every line of every in-process run, never cleared: a run that fails whole says why only there (SMD-4509).
           // Each run is marked here with its report's name as it is called, so a failure is named by its run even
-          // when the run failed before printing a line of its own (review pass 3).
+          // when the run failed before printing a line of its own (SMD-4509 review pass 3).
           const said: string[] = [];
           const writer = { out: (l: string) => { lines.push(l); said.push(l); }, err: (l: string) => { lines.push(l); said.push(l); } };
           const RUN_MARK = "[in-process run] ";
@@ -26373,6 +26373,7 @@ if (want("26")) {
           const flakyCode = await lintRun({ sql: one, tier: "3", report: join(scratch, "t3fl.md"), tier3: { ...o3, cfg: allowAll, maxCalls: 1, pausesMs: [10] }, writer });
           const flakyLines = lines.join(" / ");
           const flakyCalls = prompts.length - flakyFrom;
+          const flakySent = prompts.slice(flakyFrom);
           const retryDropped = (prompts[flakyFrom] ?? "").includes("zq3 late twenty") && !(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty");
           // The cap: a read of the whole window counts W rows; capped at W it was not cut, at W - 1 it was.
           const none = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_API_KEY: "zq3-test-key", OB1_EGRESS_ALLOW: "marker:zq3-none" } as unknown as Parameters<typeof resolveEmbedConfig>[0]);
@@ -26461,6 +26462,7 @@ if (want("26")) {
           }
           const slotText = read(join(scratch, "t3slot.md"));
           const slotCalls = prompts.length - slotFrom;
+          const slotSent = prompts.slice(slotFrom);
           const slotDropped = waited && slotCalls === 1 && !(prompts[slotFrom] ?? "").includes("typed, long enough");
           // The cap's peek: a cap at a full fetch's last row with rows left is cut; a window that fills one fetch exactly,
           // capped at its size, is not.
@@ -26510,13 +26512,13 @@ if (want("26")) {
                  && /until the sample filled or the window ended\): /.test(recheckText),
             `…in process: so does a batch's second read, before its call (exit ${recheckCode}; ${stopOf(recheckText)}; ${tier3Lines(recheckText)}; runs failed whole: ${failedWhole})`);
           assert(flakyCode === 0 && flakyCalls === 2 && retryDropped && /\[tier 3\] a transient failure .*503.*retrying/.test(flakyLines) && /10 sent in 1 call\(s\): 2 finding\(s\)/.test(flakyLines),
-            `…in process: a 503 is retried, the retry reading its batch again, so a thought deleted while the 503 was out is not in it (exit ${flakyCode}; ${flakyCalls} call(s); the deleted thought in the first ${(prompts[flakyFrom] ?? "").includes("zq3 late twenty")}, in the retry ${(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty")}; ${tier3Said(flakyLines)}; runs failed whole: ${failedWhole})`);
+            `…in process: a 503 is retried, the retry reading its batch again, so a thought deleted while the 503 was out is not in it (exit ${flakyCode}; ${flakyCalls} call(s); the deleted thought in the first ${flakySent[0]?.includes("zq3 late twenty") ?? "no call"}, in the retry ${flakySent[1]?.includes("zq3 late twenty") ?? "no retry"}; ${tier3Said(flakyLines)}; runs failed whole: ${failedWhole})`);
           assert(downCode === 1 && downCalls === 2 && /\*Stopped: batch 1 of 1's call: 127\.0\.0\.1:\d+ answered 503/.test(downText),
             `…in process (review pass 8): a 503 every time stops once the pauses run out, one retry for one pause, exit 1 (exit ${downCode}; ${downCalls} call(s); ${stopOf(downText)}; runs failed whole: ${failedWhole})`);
           assert(oddCode === 1 && /127\.0\.0\.1:\d+: the request failed/.test(oddText) && !/zq3 provider words|zq3 bad code/.test(oddText),
             `…in process (review pass 8): a failure off the allowlist is said in this code's words, never the error's (exit ${oddCode}; ${stopOf(oddText)}; the error's words printed: ${/zq3 provider words|zq3 bad code/.test(oddText)}; runs failed whole: ${failedWhole})`);
           assert(slotDropped && /when read again just before their call: \*\*1\*\*/.test(slotText) && purposes.length > 0 && purposes.every((p) => p === "lint"),
-            `…in process (review pass 5): a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; the call's purpose "lint" (waited ${waited}; ${slotCalls} call(s); the deleted thought sent ${(prompts[slotFrom] ?? "").includes("typed, long enough")}; purposes ${purposes.join(", ") || "none"}; ${tier3Lines(slotText)}; runs failed whole: ${failedWhole})`);
+            `…in process (review pass 5): a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; (review pass 8) the call's purpose "lint" (waited ${waited}; ${slotCalls} call(s); the deleted thought sent ${slotSent[0]?.includes("typed, long enough") ?? "no call"}; purposes ${purposes.join(", ") || "none"}; ${tier3Lines(slotText)}; runs failed whole: ${failedWhole})`);
           assert(cappedCode === 0 && /The read stopped at its cap with the sample not full/.test(cappedText) && /Read \(dated, the last 365 days, 20 characters or more, newest first, until the sample filled or the window ended\): \*\*15\*\*/.test(cappedText) && /\*\*13\*\* in \*\*1\*\* call/.test(cappedText),
             `…in process: a capped read that still sends says so (exit ${cappedCode}; ${tier3Lines(cappedText)}; runs failed whole: ${failedWhole})`);
           assert(window > 10 && !/stopped at/.test(atWindow) && new RegExp(`of ${window - 1} read .*\\(the read stopped at ${window - 1}\\)`).test(belowWindow),
