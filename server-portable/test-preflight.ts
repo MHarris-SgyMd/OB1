@@ -5143,8 +5143,14 @@ else {
       const noBroker = await at(KEY);
       await put(coord({ broker: "up", for_s: 60 }));
       const passesOnly = await at(KEY);
+      // The row is stamped 10 s old on the database's clock, which preflight reads its age by too, so it reads
+      // 10 s plus however long it took to start and reach the read, rounded: half a second makes 61 s (SMD-4775).
+      // The words are held between 60 s and 60 s plus this case's own time, rounded up.
+      const downFrom = performance.now();
       await put(coord({ broker: "down", for_s: 50, sockets: 1 }));
       const down = await at(KEY);
+      const downMost = 60 + Math.ceil((performance.now() - downFrom) / 1000);
+      const downS = Number(/has not answered it for (\d+) s by its last stamp/.exec(down)?.[1] ?? NaN);
       await put(coord({ broker: "up", for_s: 290, sockets: 0 }));
       const up = await at(KEY);
       await put(coord({ broker: "up", for_s: 290, sockets: 1 }), 600);
@@ -5157,8 +5163,8 @@ else {
       assert(/^\s*!\s+slot relay\s+OB1_SLOT_RELAY_KEY is set, but the coordinator does not listen for the api — it names no broker/.test(noBroker) && /→ Set OB1_SLOT_BROKER_URL and OB1_SLOT_BROKER_KEY beside OB1_SLOT_RELAY_KEY/.test(noBroker)
           && /^\s*!\s+.*does not listen for the api — it relays its passes' calls alone: it was made before the key was set/.test(passesOnly),
         `a coordinator that does not listen warns, naming the broker's settings or the recreate (${noBroker} | ${passesOnly})`);
-      assert(/^\s*!\s+slot relay\s+the coordinator listens for the api, but the host's broker has not answered it for 60 s by its last stamp/.test(down) && /slot relay:" lines say why/.test(down),
-        `a broker away warns, its time counted from the row's stamp (${down})`);
+      assert(/^\s*!\s+slot relay\s+the coordinator listens for the api, but the host's broker has not answered it for \d+ s by its last stamp/.test(down) && downS >= 60 && downS <= downMost && /slot relay:" lines say why/.test(down),
+        `a broker away warns, its time counted from the row's stamp: ${downS} s, held to 60–${downMost} s (${down})`);
       assert(/^\s*✓\s+slot relay\s+the coordinator listens for the api, and its broker has answered for 5 min by its last stamp — the api's log says/.test(up),
         `listening, the broker answering: ok, whatever the count of api sockets at the api's start (${up})`);
     } finally {
