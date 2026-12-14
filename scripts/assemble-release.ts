@@ -148,16 +148,16 @@ export function insertChangelogSection(clText: string, sectionText: string, core
  * changelog line cut short, CHANGELOG.md's preamble pasted into it, and every check passed it (SMD-5294). This reads
  * the output as text, not through renderChangeFile, renderChangelogSection or insertChangelogSection, so a slip in
  * those is seen; the fragments themselves are read through fragments.ts's parsers, check 16's, as the cut reads
- * them. White space is folded throughout. A problem is a sentence naming the fragment, or the text, that does not
- * match; none is a match:
+ * them. White space is folded in the records, the headings and the bullets. A problem is a sentence naming the
+ * fragment, the change file or the text that does not match; an empty list is a match:
  *   - each fragment's record is exactly one of the change files written, the title's `# N. ` heading aside (a `#`
  *     mark on the fragment's title line is dropped, as the cut drops it), and each file is one fragment's;
  *   - the new version's CHANGELOG section holds one bullet per fragment, its `## Changelog` text under its type's
- *     heading, and else only type headings;
+ *     heading, and nothing else but type headings;
  *   - the text before `## [Unreleased]` is as it was, and appears exactly as often as the file before the cut
  *     held it plus the copies the new entries carry.
- * It reads no more of CHANGELOG.md: the older sections, the Unreleased heading's body and the compare links are not
- * compared.
+ * It compares no more of CHANGELOG.md: the older sections, the Unreleased heading's body and the compare links are
+ * only searched for the text before `## [Unreleased]`.
  */
 export function outputProblems(
   fragments: { name: string; fm: { type: string }; body: string }[],
@@ -185,7 +185,7 @@ export function outputProblems(
   const section = new RegExp(`(?:^|\\n)## \\[${escaped}\\] - [^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|\\n\\[Unreleased\\]:|$)`).exec(changelogAfter);
   if (!section) problems.push(`CHANGELOG.md: no ## [${core}] section`);
   else {
-    // A bullet is counted under the heading it sits under: `### <type heading>\t<entry>`, white space folded.
+    // A bullet is counted under the heading it sits under, keyed `<heading>\t<entry>`, white space folded.
     const types = new Set(Object.values(TYPE_HEADING));
     const bullets = new Map<string, number>();
     let heading = "";
@@ -218,8 +218,8 @@ export function outputProblems(
   else {
     const preamble = changelogBefore.slice(0, at);
     if (!changelogAfter.startsWith(preamble + "## [Unreleased]")) problems.push("CHANGELOG.md: the text before ## [Unreleased] is not as it was");
-    // As often as before the cut, and as the new entries carry it themselves: a short preamble such as `# Changelog`
-    // is in an entry that names a fragment's `## Changelog`, and a copy pasted mid-line, as SMD-5294's was, is counted.
+    // As often as the file before the cut held it, plus the copies the new entries carry: a short preamble such as
+    // `# Changelog` sits inside an entry naming `## Changelog`, and a copy pasted mid-line, as SMD-5294's was, counts.
     const text = preamble.trim();
     const count = (s: string) => (text ? s.split(text).length - 1 : 0);
     const times = count(changelogAfter);
@@ -395,8 +395,8 @@ function buildPlan() {
     core,
     releases.length ? `${REPO_URL}/compare/v${releases[releases.length - 1].version.split("+")[0]}...v${core}` : `${REPO_URL}/compare/upstream-pin-${UPSTREAM_PIN}...v${core}`,
   );
-  // The output read back against the fragments before a file is written, so a cut that would say something else than
-  // they do is refused, by the dry run too (SMD-5296).
+  // The output read back against the fragments before a file is written, so a cut that would say something other
+  // than they do is refused, by the dry run too (SMD-5296).
   const wrong = outputProblems(numbered, numbered.map((f) => f.file), core, changelogBefore, changelogAfter);
   if (wrong.length) throw new Error(`the cut would not write what its fragments say, so it writes nothing:\n  - ${wrong.join("\n  - ")}`);
   const entry: Release = { version, range, server: gitHead(), upstream: UPSTREAM_PIN, date, tickets, changes: changeRange };
@@ -512,13 +512,13 @@ function selfCheck() {
   let clThrew = false;
   try { insertChangelogSection("# Changelog\n\nno unreleased\n", "x", "1.0.0", "u"); } catch { clThrew = true; }
   ok(clThrew, "insertChangelogSection throws when there is no Unreleased section");
-  // SMD-5296: the output read back against the fragments. A cut of two, rendered by the functions above, matches;
-  // then each way the output can differ from them, one change at a time.
+  // SMD-5296: the output read back against the fragments. A cut of two fragments, rendered by the functions above,
+  // matches; then the output is changed one way at a time.
   const outFrags = [
     { name: "smd-1.md", fm: { type: "fixed" }, body: "## Changelog\nA `$tag$` in a comment\nno longer hides a function (SMD-1).\n\n## Record\n### A first title (SMD-1)\n\nIts body.\n" },
     { name: "smd-2.md", fm: { type: "added" }, body: "## Changelog\nA second thing (SMD-2).\n\n## Record\nA second title (SMD-2)\n" },
   ];
-  const outFiles = outFrags.map((f, i) => renderChangeFile(200 + i, fragmentRecord(f.body)!)); // each fixture has a record
+  const outFiles = outFrags.map((f, i) => renderChangeFile(200 + i, fragmentRecord(f.body)!)); // each has a record
   const outBefore = "# Changelog\n\nAll notable changes, newest first.\n\n## [Unreleased]\n\n_Nothing yet._\n\n## [1.0.0] - 2026-01-01\n\n### Added\n- the first (SMD-0)\n\n[Unreleased]: https://x/compare/v1.0.0...HEAD\n[1.0.0]: https://x/compare/p...v1.0.0\n";
   const outSection = renderChangelogSection("1.1.0", "2026-02-02", outFrags);
   const outAfter = insertChangelogSection(outBefore, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0");
@@ -538,8 +538,8 @@ function selfCheck() {
   const shortBefore = "# Changelog\n\n## [Unreleased]\n\n_Nothing yet._\n\n[Unreleased]: https://x/compare/v1.0.0...HEAD\n";
   const shortAfter = insertChangelogSection(shortBefore, renderChangelogSection("1.1.0", "2026-02-02", shortFrag), "1.1.0", "https://x/compare/v1.0.0...v1.1.0");
   ok(outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", shortBefore, shortAfter).length === 0, "an entry naming `## Changelog` holds a short preamble's `# Changelog` and is no second copy of it (SMD-5296)");
-  // SMD-5294's cut, replayed: the replacement string it used to insert with read the entry's `$`` as "the text before
-  // the match", pasting the preamble into the section.
+  // SMD-5294's cut, replayed: it inserted the section with a replacement string, which read the entry's `$`` as
+  // "the text before the match" and pasted the preamble into the section.
   const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
   const replayed = outOf(outFiles, oldInsert);
   ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble pasted twice (SMD-5296)");
