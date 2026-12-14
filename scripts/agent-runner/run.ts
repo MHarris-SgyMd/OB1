@@ -24,7 +24,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { lstatSync, renameSync, rmSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefTicket } from "./brief.ts";
+import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefNeighbours, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
@@ -125,6 +125,8 @@ export type RunInput = {
   base: string;
   /** The claim the run works under, or null in cut 2b (no claim). It appears in the worker's brief; null reads there as a local run. */
   claimId: string | null;
+  /** The work next door, from the live run's read after its claim (SMD-5137 PR 3b), for the worker's brief; absent, it says nothing. */
+  neighbours?: BriefNeighbours;
   /** The runner's bare repository: cloned for the worker, imported into, and read by the gate. */
   bareRepo: string;
   /** The bot the session's commits must be by (the clone's identity and the gate's branch check). */
@@ -891,7 +893,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.step = "work"; });
   const bundlePath = join(deps.workerTmp, "branch.bundle");
   const claimForBrief = input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
-  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed });
+  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}) });
   startSession(dir, "worker");
   const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: limits.workerBudgetUsd, timeLimitMs: limits.workerMs });
   const wEnd = recordSession(dir, "worker", w, null);
