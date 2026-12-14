@@ -22937,8 +22937,8 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     // read's ([149]); this file's two stand beside the key's.
     assert(named.test(tableComment) && idx.map((i) => i.n).join() === "settled_parts_accepted_holder_idx,settled_parts_listing_idx,settled_parts_newer_idx,settled_parts_one_statement,settled_parts_pkey"
         && cols === "id,older_id,newer_id,holder,holder_id,statement,shown_by,word,word_group,reason,older_fingerprint,newer_fingerprint,judge_key,judged_at,canonical_agent_id,status,reviewed_at,review_note,reviewed_by,reviewed_by_agent_id,reviewed_by_kind,accepted_forced,accepted_older_fingerprint,accepted_newer_fingerprint"
-        && trg === "settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
-      `the table, commented, its twenty-one columns, then the three an accept records, which the decision's later file adds ([152]), and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
+        && trg === "settled_parts_clear_accept_record=ob1_clear_part_accept_record,settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
+      `the table, commented, its twenty-one columns, then the three an accept records, which the decision's later file adds ([152]), and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function, and the one that later file adds to clear an accept's record (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
     // Each index by what it is, not by its name: the identity unique over the statement's fingerprint, and the newer side.
     assert(/^CREATE UNIQUE INDEX settled_parts_one_statement ON public\.settled_parts USING btree \(older_id, newer_id, holder, content_fingerprint_of\(statement\)\)$/.test(idxOf("settled_parts_one_statement"))
         && /USING btree \(newer_id\)$/.test(idxOf("settled_parts_newer_idx")),
@@ -23633,8 +23633,8 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     // ambiguous: the later file is applied over it before the rows below decide a part.
     const formsAtReapply = await functionsNamed("review_settled_part");
     await restoreShipped("review_settled_part");
-    assert(reapplied === file && (await snap()) === beforeReapply && trgAfter === 3 && checkAfter === 1 && (await functionsNamed("record_settled_part")) === 1 && formsAtReapply === 2 && (await functionsNamed("review_settled_part")) === 1,
-      `a re-apply with parts standing is a no-op: every row as it was, three triggers, the kind's CHECK validated over the parts' lineage rows, one record_settled_part; its six-argument review_settled_part stands beside the later file's until that file is applied over it (${reapplied.slice(0, 60)}, ${trgAfter}, ${checkAfter}; ${formsAtReapply} forms, then ${await functionsNamed("review_settled_part")})`);
+    assert(reapplied === file && (await snap()) === beforeReapply && trgAfter === 4 && checkAfter === 1 && (await functionsNamed("record_settled_part")) === 1 && formsAtReapply === 2 && (await functionsNamed("review_settled_part")) === 1,
+      `a re-apply with parts standing is a no-op: every row as it was, its three triggers and the later file's one, the kind's CHECK validated over the parts' lineage rows, one record_settled_part; its six-argument review_settled_part stands beside the later file's until that file is applied over it (${reapplied.slice(0, 60)}, ${trgAfter}, ${checkAfter}; ${formsAtReapply} forms, then ${await functionsNamed("review_settled_part")})`);
     await db.exec(`DO $$ DECLARE r text; BEGIN FOR r IN SELECT unnest(ARRAY['ob1_t136_reviewer', 'ob1_t136_pass', 'ob1_t136_reader', 'ob1_t136_updonly', 'ob1_t136_insonly']) LOOP EXECUTE format('DROP OWNED BY %I', r); EXECUTE format('DROP ROLE %I', r); END LOOP; END $$`);
 
     // The grant groups as `migrate.ts --grant` gives them (db/config.mjs's rows): a role holding capture and worker
@@ -28394,7 +28394,15 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     // read, so the id of no part answers it too, and the session's envelope does not stand in.
     const GONE = "00000000-0000-4000-8000-000000000152";
     const noActor: [string, unknown][] = [["none", undefined], ["a JSON null", "null-literal"], ["a string", "a reviewer"], ["an array", ["a reviewer"]], ["a number", 7], ["an empty object", {}], ["a blank name", { name: "  " }],
-      ["an agent id that is none", { agent_id: "not-a-uuid" }], ["a blank name and an agent id that is none", { name: "", agent_id: "152" }]];
+      ["an agent id that is none", { agent_id: "not-a-uuid" }], ["a blank name and an agent id that is none", { name: "", agent_id: "152" }],
+      // Review pass 1: a name is one a reader will see. Each of these passed the check, which trimmed spaces alone and
+      // read any JSON value as its text, and was stamped as the reviewer; the listing reads each as nobody.
+      ["a tab for a name", { name: "\t" }], ["a line break for a name", { name: "\r\n" }], ["a zero-width space for a name", { name: String.fromCharCode(0x200b) }],
+      ["a no-break space for a name", { name: String.fromCharCode(0xa0) }], ["a byte-order mark for a name", { name: String.fromCharCode(0xfeff) }], ["an escape for a name", { name: String.fromCharCode(0x1b) }],
+      ["a soft hyphen and a word joiner for a name", { name: String.fromCharCode(0xad, 0x2060) }],
+      ["an object for a name", { name: {} }], ["an array for a name", { name: [] }], ["false for a name", { name: false }], ["a number for a name", { name: 0 }],
+      // …and an agent id is the whole value (review pass 1: with the pattern's anchors dropped every row passed, and such a decision named nobody).
+      ["an agent id inside other text", { agent_id: `x${agId}y` }], ["an agent id and more", { agent_id: `${agId} ` }]];
     const actorMisses: string[] = [];
     for (const [what, actor] of noActor) {
       const r = actor === "null-literal"
@@ -28415,6 +28423,9 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     const p1b = await made("the review is open", "the review closed", "resolves");
     const byAgent = await review(p1b, "reject", { agent_id: agId });
     const byAgentRow = await row(p1b);
+    const p1d = await made("the count stands at 40; the review is open", "the count is 52 now; the review closed", "updates");
+    const byAgentUnseenName = await review(p1d, "reject", { name: "\t", agent_id: agId });
+    const byOneLetter = await review(p1d, "accept", { name: `${String.fromCharCode(0x200b)}a${String.fromCharCode(0x200b)}` });
     // Two decisions in one transaction each name their own reviewer: the first's envelope does not stamp the second.
     const p1c = await made("the door is red", "the door is blue now", "revises");
     const inOne = await db.transaction(async (tx) => {
@@ -28425,8 +28436,9 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     });
     const inOneRow = await row(p1c);
     assert(byName.ok === true && named.by === WHO.name && named.agent === null && byAgent.ok === true && byAgentRow.by === null && byAgentRow.agent === agId
-        && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[152] the second",
-      `a name alone names a reviewer and an agent id alone does: the row holds what the envelope gave; in one transaction a second decision that gives no actor is refused, not stamped with the first's, and one that gives its own is that reviewer's (${named.by}; agent ${byAgentRow.agent === agId}; ${inOne.b.error}; ${inOneRow.by})`);
+        && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[152] the second"
+        && byAgentUnseenName.ok === true && byOneLetter.ok === true,
+      `a name alone names a reviewer and an agent id alone does: the row holds what the envelope gave, a name that shows nothing passing beside an agent id and one visible letter being a name; in one transaction a second decision that gives no actor is refused, not stamped with the first's, and one that gives its own is that reviewer's (${named.by}; agent ${byAgentRow.agent === agId}; ${inOne.b.error}; ${inOneRow.by})`);
 
     // What an accept records: unmoved texts, not forced, each fingerprint the judged one. The reply says so, and when.
     assert(byName.status === "accepted" && byName.was === "pending" && byName.was_at === null && byName.forced === false && typeof byName.reviewed_at === "string"
@@ -28485,8 +28497,16 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     const offByOne = await review(p2, "reject", WHO, { was: "accepted", wasAt: "2026-11-20 10:11:12.346+00" });
     const toTheMs = await review(p2, "reject", WHO, { was: "accepted", wasAt: new Date("2026-11-20T10:11:12.345Z").toISOString() });
     const msRow = await row(p2);
-    assert(offByOne.ok === false && offByOne.error === "STALE_READ" && toTheMs.ok === true && toTheMs.was_at === "2026-11-20T10:11:12.345678+00:00" && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{1,3})?\+00$/.test(String(msRow.at)),
-      `a reviewed_at with microseconds is matched by its milliseconds, as a client's Date holds it, and not by the next millisecond; the decision made on it is stamped to the millisecond (${offByOne.error}; ${toTheMs.ok}; ${msRow.at})`);
+    // Review pass 1: the caller's time is cut to the millisecond as the row's is. A caller that gives the row's time
+    // whole, as SQL's text or the function's own refusal has it, is on the row as read, and so is one whose time
+    // holds other microseconds of that millisecond. (Every row gave a time already in milliseconds, and the cut of
+    // the caller's side could be dropped with no row failing.)
+    await db.query(`UPDATE settled_parts SET reviewed_at = '2026-11-20 10:11:12.345678+00' WHERE id = $1::uuid`, [p2]);
+    const givenWhole = await review(p2, "accept", WHO, { was: "rejected", wasAt: "2026-11-20 10:11:12.345678+00" });
+    await db.query(`UPDATE settled_parts SET reviewed_at = '2026-11-20 10:11:12.345678+00' WHERE id = $1::uuid`, [p2]);
+    const otherMicros = await review(p2, "reject", WHO, { was: "accepted", wasAt: "2026-11-20 10:11:12.345999+00" });
+    assert(givenWhole.ok === true && otherMicros.ok === true && offByOne.ok === false && offByOne.error === "STALE_READ" && toTheMs.ok === true && toTheMs.was_at === "2026-11-20T10:11:12.345678+00:00" && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{1,3})?\+00$/.test(String(msRow.at)),
+      `a reviewed_at with microseconds is matched by its milliseconds, as a client's Date holds it, as the same time given whole and as another microsecond of that millisecond, and not by the next millisecond; the decision made on it is stamped to the millisecond (${offByOne.error}; ${toTheMs.ok}; ${msRow.at})`);
 
     // Two decisions on one row never share a time: in one transaction, where now() does not move, each is a
     // millisecond after the last; and a row whose last decision is ahead of the clock is decided a millisecond on.
@@ -28507,6 +28527,16 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
         && afterAhead.ok === true && new Date(String(afterAhead.reviewed_at)).getTime() === Math.floor(aheadMs) + 1 && ahead !== null
         && trioRowMs === ms[2] && (await rowMs(p3)) === Math.floor(aheadMs) + 1,
       `three decisions on one part in one transaction are a millisecond apart, each reply's was_at the one before's reviewed_at; a part whose last decision is ahead of the clock is decided one millisecond after it; and the row holds the time each reply gave, an accept's and a reject's (${ms[1] - ms[0]}, ${ms[2] - ms[1]}; ${new Date(String(afterAhead.reviewed_at)).getTime() - aheadMs} ms on; row ${trioRowMs - ms[2]} and ${(await rowMs(p3)) - aheadMs} from the replies)`);
+
+    // Review pass 1: a last time that is not finite, written by hand, is stepped over. The next decision takes the
+    // clock's, and the one after it a later time: after `infinity` every decision was at `infinity`, and a reader of
+    // the first was let through on the third.
+    await db.query(`UPDATE settled_parts SET reviewed_at = 'infinity' WHERE id = $1::uuid`, [p3]);
+    const afterInfinity = await review(p3, "accept", WHO);
+    const afterThat = await review(p3, "reject", WHO);
+    const [infMs, thenMs] = [new Date(String(afterInfinity.reviewed_at)).getTime(), new Date(String(afterThat.reviewed_at)).getTime()];
+    assert(afterInfinity.ok === true && afterInfinity.was_at === "infinity" && Number.isFinite(infMs) && Math.abs(infMs - Date.now()) < 60_000 && afterThat.ok === true && thenMs > infMs,
+      `a part whose last decision's time is infinity, written by hand, is decided at the clock's time, and again at a later one (${afterInfinity.was_at} then ${afterInfinity.reviewed_at} then ${afterThat.reviewed_at})`);
 
     // A forced accept: a text moved, the accept refused, then forced; the row says it was forced and holds the moved
     // text's fingerprint as it now is beside the judged one. p_force of texts that have not moved forces nothing.
@@ -28542,6 +28572,23 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
         && CHECKED.test(olderAlone) && CHECKED.test(newerAlone) && CHECKED.test(noOlder) && CHECKED.test(noNewer) && (await row(p6)).ofp === null,
       `one of the three alone, on a pending part and on an accepted one, two without the third, the three on a part that is not accepted, and a blank fingerprint are each refused by the CHECK; a part accepted with none recorded, as one accepted before this file, stands (${oneAlone.slice(0, 40)}; by hand: ${byHandRow.status}, forced ${byHandRow.forced})`);
 
+    // Review pass 1: a status moved off accepted by hand takes the accept's record with it, as 151's stamp clears the
+    // reviewer's columns. 151 lets a role holding UPDATE move a part's status, and the CHECK alone refused that move
+    // on a row this file's accept wrote. A write that leaves the status accepted, or does not name it, keeps the record.
+    const clearTrigger = await q<{ def: string; c: string | null }>(`SELECT pg_get_triggerdef(t.oid) AS def, obj_description(t.tgfoid, 'pg_proc') AS c FROM pg_trigger t WHERE t.tgrelid = 'settled_parts'::regclass AND t.tgname = 'settled_parts_clear_accept_record'`);
+    const p5Before = await row(p5), p4Before = await row(p4), p1Before = await row(p1);
+    const handBack = await refused(`UPDATE settled_parts SET status = 'pending', reviewed_at = NULL WHERE id = $1::uuid`, [p5]);
+    const handReject = await refused(`UPDATE settled_parts SET status = 'rejected', reviewed_at = now() WHERE id = $1::uuid`, [p4]);
+    const handNote = await refused(`UPDATE settled_parts SET review_note = 'a note by hand' WHERE id = $1::uuid`, [p1]);
+    const handSame = await refused(`UPDATE settled_parts SET status = 'accepted' WHERE id = $1::uuid`, [p1]);
+    const [p5Back, p4Rejected, p1Kept] = [await row(p5), await row(p4), await row(p1)];
+    assert(clearTrigger.length === 1 && /BEFORE UPDATE OF status ON .*settled_parts FOR EACH ROW EXECUTE FUNCTION ob1_clear_part_accept_record\(\)/.test(clearTrigger[0].def) && new RegExp(`Migration ${NUM} / SMD-4446`).test(clearTrigger[0].c ?? "")
+        && p5Before.forced === false && p4Before.forced === true && p1Before.forced === false
+        && handBack === "" && p5Back.status === "pending" && p5Back.at === null && p5Back.forced === null && p5Back.ofp === null && p5Back.nfp === null
+        && handReject === "" && p4Rejected.status === "rejected" && p4Rejected.forced === null && p4Rejected.ofp === null && p4Rejected.nfp === null
+        && handNote === "" && handSame === "" && p1Kept.status === "accepted" && p1Kept.forced === false && p1Kept.ofp === p1Before.ofp && p1Kept.nfp === p1Before.nfp,
+      `a status moved off accepted by hand, back to pending or to rejected, is taken and clears what the accept recorded, by one trigger on the status; a write by hand that leaves the part accepted keeps it (${handBack || "taken"}: ${p5Back.status}, forced ${p5Back.forced}; ${handReject || "taken"}: ${p4Rejected.status}, forced ${p4Rejected.forced}; kept: forced ${p1Kept.forced})`);
+
     // The grants are carried across the change of arguments (166's helpers): a role granted the six-argument form,
     // which the parts' file applied again puts back, holds the new one once this file is applied over it, and PUBLIC,
     // revoked there, gains nothing; the form is recorded as this file's.
@@ -28559,7 +28606,8 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     // Applied again, it is a no-op: the columns, the CHECK and every part as they were, the grants kept.
     const again2 = await reapply(NUM);
     const checks = (await q(`SELECT 1 FROM pg_constraint WHERE conrelid = 'settled_parts'::regclass AND conname = 'settled_parts_accept_record'`)).length;
-    assert(again2 === file && (await snap()) === beforeApply && checks === 1 && (await functionsNamed("review_settled_part")) === 1 && (await can("ob1_t152_decider")) === true && (await can("public")) === false,
+    const clearTriggers = (await q(`SELECT 1 FROM pg_trigger WHERE tgrelid = 'settled_parts'::regclass AND tgname = 'settled_parts_clear_accept_record'`)).length;
+    assert(again2 === file && (await snap()) === beforeApply && checks === 1 && clearTriggers === 1 && (await functionsNamed("review_settled_part")) === 1 && (await can("ob1_t152_decider")) === true && (await can("public")) === false,
       `${NUM} applied again is a no-op: every part as it was, one CHECK, one function, its grants kept (${checks} check; decider ${await can("ob1_t152_decider")})`);
     await db.exec(`GRANT EXECUTE ON FUNCTION ${SIG} TO PUBLIC; REVOKE ALL ON FUNCTION ${SIG} FROM ob1_t152_decider; DROP ROLE ob1_t152_decider`);
     // The parts' file applied again alone leaves two forms, and a call of six arguments or fewer is then ambiguous,
