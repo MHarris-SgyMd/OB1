@@ -7,9 +7,9 @@
  * (SUPABASE_SQL_RULES, supabaseIsmsIn) and the statements that destroy rows
  * (DESTRUCTIVE_SQL_RULES, destructiveSqlIn).
  *
- * Moved out of config.mjs (SMD-4745), which keeps the embedding contract.
- * The other SQL reader, sqlMasked, behind ownedFunctionsIn and
- * ownedColumnCommentsIn, is plan-config.mjs's. It imports nothing.
+ * Moved out of config.mjs (SMD-4745), which keeps the embedding contract. The
+ * other SQL reader, sqlMasked, behind ownedFunctionsIn and
+ * ownedColumnCommentsIn, is plan-config.mjs's. sql-rules.mjs imports nothing.
  * migrate.ts, check-consistency.ts and the suites import it, and the migrate
  * image (db/Dockerfile) copies it beside migrate.ts.
  */
