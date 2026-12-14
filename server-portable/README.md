@@ -1521,7 +1521,8 @@ migration 162: on a brain before it they fault, the error naming the role column
   - **the entity**: id, type, name (the first form written) and when it was first and
     last seen, beside the `role` and `extractionKey` asked for (null for none). Not its
     aliases: `forget_thought` (139) leaves an entity the aliases a
-    forgotten text gave it, so the read does not serve them;
+    forgotten text gave it, so the read does not serve them. Its name can still be a
+    forgotten text's form, after a merge its words: SMD-5255;
   - **its thoughts**, newest first, an undated thought first of all (as
     `list_thoughts`' newest): each one's id, title, time, trust, the thought
     superseding it (a superseded thought is listed all the same) and its mention's role,
@@ -1529,7 +1530,8 @@ migration 162: on a brain before it they fault, the error naming the role column
     mentions alone, and `total` counts the thoughts under them. `limit` is 1–100 (20 by
     default), and the `cursor`, passed back as `after` with the same entity, role and
     extraction key, reads each thought mentioning the entity throughout the walk once: a
-    thought captured meanwhile is newer and lands before the walk's place;
+    thought captured meanwhile is newer and lands before the walk's place (one backdated
+    past it, an importer's, is read in its turn);
   - **its neighbours**: the entities it is related to, per relation and direction
     (`out` from it, `in` to it, `both` for `related_to` and `co_occurs_with`, which 016
     stores once, lower id first), each with its `support` (how many thoughts state the
@@ -1548,12 +1550,14 @@ migration 162: on a brain before it they fault, the error naming the role column
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
   Every read is a few milliseconds at stable's size, and at most a few tens of
   milliseconds at a million thoughts, but two, for an entity on a large share of the
-  brain. A page filtered by role counts each of its mentions' rows: 353 ms for one on
-  414,390 of a million thoughts. Its neighbours group every edge it has: 2.2 s there,
+  brain. A page filtered by role counts each of its mentions' rows: 305 ms for one on
+  414,390 of a million thoughts. Its neighbours group every edge it has: 2.4 s there,
   until SMD-2248's `edge_w`; pass `neighbours: 0` to skip them. An entity on few thoughts
   is paged by sorting its mentions. One on at least 5,000, and 1% of the brain, is paged
   by walking the thoughts newest first by their `created_at` index and probing each
-  (`ENTITY_WALK` in `store-sql.ts`). The answer is the same either way.
+  (`ENTITY_WALK` in `store-sql.ts`), within a budget of probes about the sort's own cost,
+  past which the sort answers. The answer is the same either way. No read has a time
+  bound or a concurrency bound yet (SMD-5256).
 
 ## Deciding a supersession proposal (SMD-3338)
 

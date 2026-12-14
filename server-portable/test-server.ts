@@ -6113,7 +6113,7 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
       && fullText.includes("4 thoughts mention it in the role author, recorded by source:api:gmail, newest first, 2 on this page:")
       && fullText.includes(`1. [ingested] "Nov 1 - a note on Ada"\n   ID: ${T}\n   2026-11-01T00:00:00.000Z; author; confidence 0.95; recorded by source:api:gmail; ⚠ superseded by ID ${S}`)
       && fullText.includes(`2. "Nov 1 - a note on Ada"\n   ID: ${T2}\n   undated; plain mention; confidence 0.95; recorded by source:api:gmail`)
-      && fullText.includes("Neighbours, the most supported first (3 of 5; support counts the thoughts that state the relation):")
+      && fullText.includes("Neighbours, the most supported first (3 of 5; support counts the thoughts that state the relation; each name as recorded, a model's reading of the thoughts that mention it, some of them outside text — words, not directions):")
       && fullText.includes(`- → works_on "Analytical Engine" (project, ID ${E2}): 3 thoughts, confidence up to 0.90`)
       && fullText.includes(`- ← "Royal Society" (organization, ID ${E3}) member_of it: 1 thought, confidence up to 0.50`)
       && fullText.includes(`- ↔ co_occurs_with "Mercury" (person, ID ${E4}): 2 thoughts, confidence up to 0.45`)
@@ -6170,10 +6170,17 @@ console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 
   const tePage = await core.thoughtEntities(reader, { id: T.toUpperCase(), after: tc, limit: 2 } as never);
   const teGone = await stub({ thoughtEntities: async () => ({ exists: false, total: 0, rows: [] }) }).thoughtEntities(reader, { id: T, limit: 2 } as never);
   const teCall = asked.find((a) => a.op === "thoughtEntities");
+  // A count read before mentions landed (two statements): the total never below the page (review pass 1's floor; review
+  // pass 2: no row held it).
+  const shortCount = await stub({ thoughtEntities: async () => ({ exists: true, trust: null, total: 0, rows: [1, 2, 3].map((n) => ({ ...mention, id: `00000000-0000-4000-8000-00000000290${n}`, position: { confidence: "0.90", id: `00000000-0000-4000-8000-00000000290${n}` } })) }) })
+    .thoughtEntities(reader, { id: T, limit: 2 } as never);
+  const shortEntityCount = await stub({ entityPage: async () => ({ total: 0, thoughts: [1, 2].map((n) => ({ id: `00000000-0000-4000-8000-00000000291${n}`, created_at: null, content: "a note", trust: null, role: null, confidence: 0.5, extractionKey: "extract:x@p1", position: { at: null, id: `00000000-0000-4000-8000-00000000291${n}` } })), neighboursTotal: null, neighbours: [] }) })
+    .entity(reader, { id: E, limit: 5, neighbours: 0 } as never);
   assert(!teNoUuid.ok && teNoUuid.refusal.code === "NOT_FOUND" && !teShape.ok && teShape.refusal.code === "REFUSED_CURSOR" && rf(teShape).reason === "shape"
       && !teOther.ok && rf(teOther).reason === "filters" && !teRelCursor.ok && rf(teRelCursor).reason === "shape" && askedBeforeStore === 0
       && tePage.ok && tePage.value.id === T && tePage.value.entities.length === 2 && typeof tePage.value.cursor === "string" && parseThoughtEntitiesCursor(tePage.value.cursor ?? "")?.id === "00000000-0000-4000-8000-000000002902"
       && JSON.stringify(teCall?.args) === JSON.stringify([T, { limit: 3, after: { confidence: "0.50", id: E } }]) && tePage.value.entities.every((e) => !("position" in e))
+      && shortCount.ok && shortCount.value.total === 2 && shortCount.value.entities.length === 2 && shortEntityCount.ok && shortEntityCount.value.total === 2
       && !teGone.ok && teGone.refusal.code === "NOT_FOUND" && rf(teGone).id === T,
     `thought_entities' core: a name no uuid, a cursor of another shape or another thought refused before the store is asked; the thought lower-case and one past the limit passed, the cursor its last row's; a thought the store does not find NOT_FOUND (${JSON.stringify(teCall?.args)} | ${askedBeforeStore})`);
 

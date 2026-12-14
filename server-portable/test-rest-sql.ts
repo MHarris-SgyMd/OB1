@@ -5832,7 +5832,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       undatedWalk = await onePerPage();
       // Windows of one thought, so a window's own order is the page's (pass 1's mutant run: in whole windows the
       // undated run's order was hidden, caught or not by which random id was lowest).
-      Object.assign(ENTITY_WALK, { minWindow: 1, maxWindow: 1, windows: 100_000 });
+      Object.assign(ENTITY_WALK, { minWindow: 1, maxWindow: 1, windows: 100_000, probesPerMention: Infinity });
       undatedByOne = await onePerPage();
     } finally {
       Object.assign(ENTITY_WALK, saved);
@@ -5850,7 +5850,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       authorsWalked = await walkAll({ role: "author" });
       Object.assign(ENTITY_WALK, { minWindow: 2, maxWindow: 2, windows: 1 });
       byShort = await walkAll();
-      Object.assign(ENTITY_WALK, { windows: 100_000 });
+      Object.assign(ENTITY_WALK, { windows: 100_000, probesPerMention: Infinity });
       byLong = await walkAll();
     } finally {
       Object.assign(ENTITY_WALK, saved);
@@ -5894,6 +5894,10 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     }
     (raced as unknown as { sql: unknown }).sql = watched;
     const newestFirst = [...byron].reverse();
+    // The row's teeth need the walk's windows (notes 10 to 2: 3 to 11 January) to hold Lord Byron's notes alone: no
+    // other section's thought dated among them (review pass 2: a thought dated there later would take them quietly).
+    // Earlier sections leave a few on 1 January, before the windows.
+    const [{ others: othersInRange }] = await sql`SELECT count(*)::int AS others FROM thoughts WHERE created_at >= '2026-01-02T00:00:00Z' AND created_at <= '2026-01-12T00:00:00Z' AND NOT (id = ANY(${sql.array(byron, "TEXT")}::uuid[]))`;
     const [{ at: newestAt }] = await sql`SELECT created_at::text AS at FROM thoughts WHERE id = ${byron[11]}::uuid`;
     const racedPage = async (w: () => Promise<unknown>) => {
       write = w; windowsRead = 0; armed = false;
@@ -5903,7 +5907,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     let afterInsert: string[] = [], afterDelete: string[] = [];
     let raceExtra = "";
     try {
-      Object.assign(ENTITY_WALK, { force: "walk", minWindow: 3, maxWindow: 3, windows: 100_000 });
+      Object.assign(ENTITY_WALK, { force: "walk", minWindow: 3, maxWindow: 3, windows: 100_000, probesPerMention: Infinity });
       // Backdated into the first window (notes 10, 9 and 8; between 9 and 8), naming nothing.
       afterInsert = await racedPage(async () => { raceExtra = await own("[36] graph: an imported note, backdated into a window"); await at(raceExtra, "2026-01-09T12:00:00Z"); });
       // Note 9, of the first window, deleted.
@@ -5912,8 +5916,30 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       Object.assign(ENTITY_WALK, raceSaved);
       await raced.close();
     }
+    // The writes ran, each where it was put (review pass 2: the row passed with a hook that never fired): the hook
+    // spent, the imported note there, note 9 gone.
+    const [{ there: importedThere }] = await sql`SELECT count(*)::int AS there FROM thoughts WHERE id = ${raceExtra || null}::uuid`;
+    const [{ gone: nineGone }] = await sql`SELECT count(*) = 0 AS gone FROM thoughts WHERE id = ${byron[9]}::uuid`;
+    assert(othersInRange === 0 && write === null && importedThere === 1 && nineGone === true,
+      `the race row's windows hold its own notes alone, and its two writes ran inside the walk, each fired by the hook (${othersInRange} others in range, ${write === null ? "spent" : "never fired"}, imported ${importedThere}, note 9 ${nineGone ? "deleted" : "standing"})`);
     assert(same(afterInsert, newestFirst.slice(1, 9)) && same(afterDelete, newestFirst.slice(1, 9)),
       `a thought written into a window, or one of it deleted, between two of the walk's windows: the page neither repeats one nor skips one (${JSON.stringify(afterInsert.map((id) => byron.indexOf(id)))} ${JSON.stringify(afterDelete.map((id) => byron.indexOf(id)))})`);
+
+    // The walk's budget (review pass 2): probes of about the sort's cost, 0.2 a mention, so Lord Byron's eleven
+    // standing mentions allow one window of three; a page of eight needs three windows, and goes to the sort, the same
+    // page either way.
+    const budgetSaved = { ...ENTITY_WALK };
+    let budgeted: string[] = [], budgetPlan = "";
+    try {
+      Object.assign(ENTITY_WALK, { force: "walk", minWindow: 3, maxWindow: 3, windows: 100_000 });
+      budgeted = (await rest("GET", `/v1/entity?${q({ id: lb, limit: 8, neighbours: 0 })}`)).body.thoughts as unknown as string[];
+      budgetPlan = String(ENTITY_WALK.lastPlan);
+    } finally {
+      Object.assign(ENTITY_WALK, budgetSaved);
+    }
+    const sortedByron = (await sql`SELECT t.id::text AS id FROM thought_entities m JOIN thoughts t ON t.id = m.thought_id WHERE m.entity_id = ${lb}::uuid ORDER BY t.created_at DESC NULLS FIRST, t.id DESC LIMIT 8`).map((r: { id: string }) => r.id);
+    assert(budgetPlan === "walk then sort" && same((budgeted as unknown as { id: string }[]).map((t) => t.id), sortedByron),
+      `a walk past its budget of probes (one window for eleven mentions) hands the page to the sort, the same page (${budgetPlan})`);
 
     // The plan chosen by the entity's mentions and its share of the brain: a few, the sort.
     await rest("GET", `/v1/entity?${q({ id: ids.ada, neighbours: 0 })}`);

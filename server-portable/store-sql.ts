@@ -267,11 +267,13 @@ export const MENTIONS_GATE_WAIT_MS = 1_000;
  * How the entity read pages a heavily mentioned entity's thoughts (SMD-2993 PR 1): by walking the brain's thoughts
  * newest first and probing each for a mention, once the entity is on `minMentions` thoughts or more under the read's
  * filters and on `minShare` of the brain; otherwise, by sorting its mentions. A walk reads windows of `minWindow` to `maxWindow` thoughts (about
- * eight times the page over the entity's share of the brain) and hands the page to the sort after `windows` windows
+ * eight times the page over the entity's share of the brain, and no more than the budget) and hands the page to the
+ * sort once the page's probes pass a budget of `probesPerMention` a mention under the filters (about the sort's own
+ * cost), or after `windows` windows
  * that left it short. `force` and `lastPlan` are the suites': one forces a plan, the other says which ran.
  */
-export const ENTITY_WALK: { minMentions: number; minShare: number; minWindow: number; maxWindow: number; windows: number; force: "walk" | "sort" | null; lastPlan: string | null } = {
-  minMentions: 5_000, minShare: 0.01, minWindow: 1_000, maxWindow: 50_000, windows: 4, force: null, lastPlan: null,
+export const ENTITY_WALK: { minMentions: number; minShare: number; minWindow: number; maxWindow: number; windows: number; probesPerMention: number; force: "walk" | "sort" | null; lastPlan: string | null } = {
+  minMentions: 5_000, minShare: 0.01, probesPerMention: 0.2, minWindow: 1_000, maxWindow: 50_000, windows: 4, force: null, lastPlan: null,
 };
 export class MentionsGate {
   private held = false;
@@ -2371,10 +2373,14 @@ export class SqlStore implements ThoughtStore {
       const cut = after === null ? this.sql`TRUE`
         : after.at === null ? this.sql`((t.created_at IS NULL AND t.id < ${after.id}::uuid) OR t.created_at IS NOT NULL)`
           : this.sql`(t.created_at IS NOT NULL AND (t.created_at, t.id) < (${after.at}::timestamptz, ${after.id}::uuid))`;
+      // The entity's mentions read first, by its index, then their thoughts: as one join, the custom plan a prepared
+      // statement takes for its first five runs walked 001's created_at index over every thought and probed each, 0.5
+      // s for an entity on 4,000 old thoughts of a million where the sort is milliseconds (review pass 2, run).
       return await this.sql`
+        WITH m AS MATERIALIZED (SELECT m.thought_id, m.mention_role, m.confidence, m.extraction_key FROM thought_entities m WHERE ${filters})
         SELECT ${pick}
-          FROM thought_entities m JOIN thoughts t ON t.id = m.thought_id
-         WHERE ${filters} AND ${cut}
+          FROM m JOIN thoughts t ON t.id = m.thought_id
+         WHERE ${cut}
          ORDER BY t.created_at DESC NULLS FIRST, t.id DESC
          LIMIT ${w.limit}::int`;
     };
@@ -2382,10 +2388,19 @@ export class SqlStore implements ThoughtStore {
     // window of them at a time, each probed on 016's primary key (thought_id, entity_id) for a mention under the
     // filters. Its cost is the thoughts walked past, about the page over the entity's share of the brain, where the
     // sort's is every mention. Two runs, the undated and then the dated, each read by a plain index condition, as
-    // list_thoughts reads them. A window walked whole that did not fill the page — the entity's mentions sparse
-    // there, an older run of them — hands the page to the sort, so the answer is the sort's either way.
+    // list_thoughts reads them. A window that reads fewer thoughts than it holds has reached the run's end. A page
+    // still short after ENTITY_WALK.windows full windows of a run — the entity's mentions sparse there, an older run
+    // of them — goes to the sort, so the answer is the sort's either way.
     const walked = async (brain: number): Promise<Record<string, unknown>[] | null> => {
-      const cap = Math.min(ENTITY_WALK.maxWindow, Math.max(ENTITY_WALK.minWindow, Math.ceil(8 * w.limit * Math.max(brain, 1) / Math.max(total, 1))));
+      // A page's walk spends at most a budget of probes, about what the sort of the entity's mentions would cost (a
+      // probe costs some five times a sorted mention, measured), and then hands the page to the sort: an entity whose
+      // mentions sit among old thoughts walked four empty windows before sorting anyway, 1.8 s a page at a million
+      // thoughts against the sort's 0.4 (review pass 2, run). A window is sized to fill the page at the entity's share
+      // of the brain, and never past the budget.
+      const budget = Math.max(ENTITY_WALK.minWindow, Math.ceil(total * ENTITY_WALK.probesPerMention));
+      const cap = Math.min(ENTITY_WALK.maxWindow, budget, Math.max(ENTITY_WALK.minWindow, Math.ceil(8 * w.limit * Math.max(brain, 1) / Math.max(total, 1))));
+      const allowed = Math.min(ENTITY_WALK.windows, Math.max(1, Math.floor(budget / cap)));
+      let shortWindows = 0;
       const window = async (undated: boolean, from: { at: string | null; id: string } | null, limit: number) => {
         const bound = undated
           ? this.sql`t0.created_at IS NULL AND (${from?.id ?? null}::uuid IS NULL OR t0.id < ${from?.id ?? null}::uuid)`
@@ -2421,14 +2436,15 @@ export class SqlStore implements ThoughtStore {
           : after.at === null ? [{ undated: true, from: after }, { undated: false, from: null }] : [{ undated: false, from: after }];
       for (const run of runs) {
         // A run walked by windows, each from the last thought the one before read, until the page is full or the run ends.
-        let from = run.from, windows = 0;
+        let from = run.from;
         while (out.length < w.limit) {
           const got = await window(run.undated, from, w.limit - out.length);
           out.push(...got.rows);
           if (got.whole) break;
           if (out.length >= w.limit) break;
-          // A window walked whole that left the page short: the mentions are sparse here, and the sort answers.
-          if (++windows >= ENTITY_WALK.windows) return null;
+          // Full windows that left the page short, across both runs: past the budget's the mentions are sparse here,
+          // and the sort answers.
+          if (++shortWindows >= allowed) return null;
           // A full window always has a last thought; none would be a window read empty, the run's end.
           if (got.last === null) break;
           from = got.last;
