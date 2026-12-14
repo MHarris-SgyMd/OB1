@@ -1,11 +1,12 @@
 /**
  * sql-rules.d.mts — types for sql-rules.mjs.
  *
- * sql-rules.mjs is plain JavaScript for the same reason config.mjs is: the
- * migrator and the checker import it with no build step between them. A
- * TypeScript consumer would see `any`, which `tsc --noEmit` rejects under
- * `noImplicitAny`; this file is the missing half, checked against the
- * implementation by CI's typecheck.
+ * sql-rules.mjs is plain JavaScript because it moved out of config.mjs as it
+ * was (SMD-4745). A TypeScript consumer would see `any`, which `tsc --noEmit`
+ * rejects under `noImplicitAny`; this file is the missing half. CI's typecheck
+ * reads this file, not sql-rules.mjs, so a name declared here and missing there
+ * passes it: a static import of the name then fails when its module loads, a
+ * dynamic one only when the value is used, and a type is never checked.
  */
 
 /** `text` with its comments blanked in place — literal-aware, dollar-quoted bodies scanned within, newlines kept so line numbers hold (SMD-1796, SMD-1316). */

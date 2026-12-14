@@ -1850,11 +1850,11 @@ console.log("\n[13a] brain-info.ts's rules, without a database: the ledger's jud
   assert(V220_KEYS.every((k) => k in (partsInfo.database as Record<string, unknown>)) && from220.join("\n") === less(...SINCE_220),
     `the record the last release sends, cut to that release's ${V220_KEYS.length} keys, gives the table without the rows of the facts added since and every other row as it was (${from220.length} of ${partsTable.length} lines; ${from220[0].slice(0, 80)})`);
   // The tables the read asks after are one list: the statement's keys and its IN list are KNOWN_TABLES, each name once.
-  // Read with its comments taken out, by the config's own stripper (review pass 2: a name commented out of the
+  // Read with its comments taken out, by db/sql-rules.mjs's stripper (review pass 2: a name commented out of the
   // statement still counted; review pass 4: a pattern typed here took out line comments alone, so a name inside a
   // block comment counted again).
   // Review pass 5: both through one reader. The literal's cells stood beside the statement's own read, so a
-  // statement read by another pattern passed with the literal still read by the config's.
+  // statement read by another pattern passed with the literal still read by that stripper.
   const { stripSqlComments } = await import("../db/sql-rules.mjs");
   const uncommented = (sqlText: string) => stripSqlComments(sqlText) as string;
   const catalogSql = uncommented(partsCatalog);

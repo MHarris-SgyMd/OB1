@@ -7,8 +7,10 @@
  * embedding contract and no build step between the runner and the server.
  *
  * The cost is that a TypeScript consumer sees `any`, which `tsc --noEmit` rejects
- * under `noImplicitAny`. This file is that missing half — it is checked against
- * the implementation by CI's typecheck, so the two cannot drift silently.
+ * under `noImplicitAny`. This file is that missing half. CI's typecheck reads
+ * this file, not config.mjs, so a name declared here and missing there passes
+ * it: a static import of the name then fails when its module loads, a dynamic
+ * one only when the value is used, and a type is never checked.
  */
 
 /** Default model and width, shared with the server so the two cannot drift. */
