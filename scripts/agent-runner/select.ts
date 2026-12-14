@@ -288,13 +288,17 @@ export function workReasons(identifier: string, facts: Facts): string[] {
 }
 
 /** How one ticket stands to `of`, in words: `blocked_by` as "blocked by SMD-9"; a relation the rule doesn't know, as it came. */
-function standsWords(relation: string, of: string): string {
+function standsWords(relation: string, of: string, known = false): string {
   const words: Record<string, string> = { parent: "parent of", child: "child of", blocks: "blocks", blocked_by: "blocked by", relates_to: "related to", duplicate: "a duplicate of", original: "the original of" };
-  return `${words[relation] ?? relation} ${of}`;
+  return `${Object.hasOwn(words, relation) ? words[relation] : known ? "linked to" : relation} ${of}`;
 }
 
-/** Where a neighbour stands: its key, and how it stands to the ticket, or at two links to the settled ticket between. */
-const neighbourWords = (n: Neighbour): string => (n.via ? `${n.key} (${standsWords(n.relation, n.via.key)}, which is settled and ${standsWords(n.via.relation, "it")})` : `${n.key} (${standsWords(n.relation, "it")})`);
+/**
+ * Where a neighbour stands: its key, and how it stands to the ticket, or at two links to the settled ticket between.
+ * `known` words only the relations the rule knows, any other as "linked to": the brief's, since a relation is the
+ * brain's word (SMD-5137 PR 3b review pass 2); the dry run says an unknown one as it came.
+ */
+export const neighbourWords = (n: Neighbour, known = false): string => (n.via ? `${n.key} (${standsWords(n.relation, n.via.key, known)}, which is settled and ${standsWords(n.via.relation, "it", known)})` : `${n.key} (${standsWords(n.relation, "it", known)})`);
 
 /**
  * The neighbour check (SMD-5137; docs/agent-runner.md, "Choosing a ticket"): no ticket near this one, one link away or
@@ -310,7 +314,14 @@ const neighbourWords = (n: Neighbour): string => (n.via ? `${n.key} (${standsWor
  * clear.
  */
 export function neighbourReasons(identifier: string, facts: Facts): { reasons: string[]; notes: string[] } {
-  const read = facts.neighbours?.(identifier) ?? { notRun: "the neighbours were not read" };
+  return neighbourVerdict(facts.neighbours?.(identifier) ?? { notRun: "the neighbours were not read" });
+}
+
+/**
+ * The neighbour check on one answer (neighbourReasons' rule): the selection's, and the live run's read after its claim
+ * (live.ts, SMD-5137 PR 3b), apply it alike.
+ */
+export function neighbourVerdict(read: NeighboursRead): { reasons: string[]; notes: string[] } {
   if ("notRun" in read) return { reasons: [], notes: [`the neighbour check did not run: ${read.notRun}`] };
   const reasons: string[] = [];
   if (read.known === null) reasons.push("the brain's neighbour answer doesn't say whether it holds the ticket (a server between SMD-5137's PR 1 and PR 2), so an empty list can't be read as none");
