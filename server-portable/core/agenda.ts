@@ -19,6 +19,7 @@ import { ok, refuse, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { markItems } from "./reads.ts";
+import { faultMessage, missingFunction, sqlState } from "../sqlstate.ts";
 import { claimsUnread, NEIGHBOURS_CEILING_MS, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours, type NeighboursUnread } from "./neighbours.ts";
 
 export type { AgendaResult };
@@ -56,13 +57,13 @@ export async function agenda(ctx: Ctx, principal: Principal, input: Input<"agend
   } catch (e) {
     // mine on a role without the claims group (123 raises 42501): designed, so a refusal, not a fault (review pass 2).
     // Only 123's own refusal, by its words: another table's 42501 is a fault naming that table (review pass 3).
-    if (holder && String((e as { errno?: unknown }).errno ?? "") === "42501" && /holder mine reads work_claims/.test(String((e as Error).message ?? ""))) {
+    if (holder && sqlState(e) === "42501" && /holder mine reads work_claims/.test(faultMessage(e))) {
       return refuse({ code: "CLAIMS_UNREADABLE", retryable: false });
     }
     // order due on a brain before 129, whose agendas take no tenth argument (42883): its schema's gap, refused alike
     // over both doors, not a fault (review pass 2). Only the agenda's own: another missing function stays a fault. By
     // the name alone, which lc_messages never translates, not the words around it (review pass 3).
-    if (input.order === "due" && String((e as { errno?: unknown }).errno ?? "") === "42883" && /\bagenda\(/.test(String((e as Error).message ?? ""))) {
+    if (input.order === "due" && missingFunction(e, "agenda")) {
       return refuse({ code: "ORDER_UNAVAILABLE", retryable: false });
     }
     // The weights 122 refused (22023, its words naming the weight): the caller's to mend, 400, not a fault.

@@ -24,6 +24,7 @@ import { honoPath, pathFields, readsQuery, REFUSAL_STATUS, ROUTES, type CallOpti
 export { REFUSAL_STATUS } from "./routes.ts";
 import { openApiDocument } from "./openapi.ts";
 import { beginRequest, endsWithStream, knowTools, logRequest, outcomeOf, requestLine, toolOutcome, traceOf, withToolSpan, type RequestRecord } from "../telemetry.ts";
+import { isRecord } from "../is-record.ts";
 
 /** The codes the REST core answers on its own, before or around an operation. */
 export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE";
@@ -750,8 +751,8 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       } catch {
         return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not JSON" }] });
       }
-      if (body === null || typeof body !== "object" || Array.isArray(body)) return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not a JSON object" }] });
-      rest = body as Record<string, unknown>;
+      if (!isRecord(body)) return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not a JSON object" }] });
+      rest = body;
     }
     for (const f of Object.keys(path)) {
       if (f in rest) return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: f, message: `${f} comes from the path` }] });
