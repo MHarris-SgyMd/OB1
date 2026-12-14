@@ -28408,7 +28408,7 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
       ["a no-break space for a name", { name: String.fromCharCode(0xa0) }], ["a byte-order mark for a name", { name: String.fromCharCode(0xfeff) }], ["an escape for a name", { name: String.fromCharCode(0x1b) }],
       ["a soft hyphen and a word joiner for a name", { name: String.fromCharCode(0xad, 0x2060) }],
       ["an object for a name", { name: {} }], ["an array for a name", { name: [] }], ["false for a name", { name: false }], ["a number for a name", { name: 0 }],
-      // Review pass 2: the format and the private-use characters were in no run of the class, U+1680 was a space
+      // Review pass 2: the private-use characters and the format characters outside the zero-width runs were in no run of the class, U+1680 was a space
       // only by the database's ctype, and with the class cut to five characters every row of this section passed.
       ...UNSEEN.map((cp): [string, unknown] => [`U+${cp.toString(16).toUpperCase()} for a name`, { name: String.fromCodePoint(cp) }]),
       // …and an agent id is the whole value (review pass 1: with the pattern's anchors dropped every row passed, and such a decision named nobody).
@@ -28461,6 +28461,22 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
         && unseenNameRow.by === null && unseenNameRow.agent === agId && byAgentObjectName.ok === true && objectNameRow.by === null && objectNameRow.agent === agId && seenRefused.length === 0
         && UNSEEN.every((cp) => !visibleIn(String.fromCodePoint(cp))) && SEEN.every((cp) => visibleIn(String.fromCodePoint(cp))),
       `a name alone names a reviewer and an agent id alone does: the row holds what the envelope gave, a name that shows nothing or is no string passing beside an agent id and stamped as no name, and one visible letter being a name, as is each of ${SEEN.length} characters beside the ${UNSEEN.length} the rule reads as nothing, the listing's own rule reading both lists the same way (${seenRefused.join(", ") || "none refused"}); in one transaction a second decision that gives no actor is refused, not stamped with the first's, and one that gives its own is that reviewer's (${named.by}; agent ${byAgentRow.agent === agId}; ${inOne.b.error}; ${inOneRow.by})`);
+    // Review pass 3: the class's whole extent. The two lists above ask 63 code points, and a class that also took
+    // the Latin-1 and the Cyrillic letters passed every row here and on Postgres, refusing a name anyone can read.
+    // The class is read from the function's source and asked of every code point in one statement: what it strips
+    // is these runs and no other, and the listing's rule sees none of them. (Not asked: that it holds every code
+    // point the listing reads as nothing. It holds each one assigned, as counted against Unicode 17, and of the
+    // unassigned U+2065 alone; a row for that would fail on the runtime's next Unicode.)
+    const NAME_RUNS = "1-20 7f-a0 ad 600-605 61c 6dd 70f 890-891 8e2 1680 180e 2000-200f 2028-202f 205f-206f 3000 e000-f8ff feff fff9-fffb 110bd 110cd 13430-1343f 1bca0-1bca3 1d173-1d17a e0001 e0020-e007f f0000-ffffd 100000-10fffd";
+    const nameClass = /regexp_replace\(p_actor->>'name', '(\[[^']+\])', '', 'g'\)/.exec((await one<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE proname = 'review_settled_part' AND pronargs = 7`)).src)?.[1] ?? "";
+    const strippedRuns = await q<{ lo: number; hi: number }>(`WITH hit AS (SELECT cp FROM generate_series(1, 1114111) cp WHERE cp NOT BETWEEN 55296 AND 57343 AND regexp_replace(chr(cp), $1, '', 'g') = ''),
+           grp AS (SELECT cp, cp - row_number() OVER (ORDER BY cp) AS g FROM hit)
+      SELECT min(cp)::int AS lo, max(cp)::int AS hi FROM grp GROUP BY g ORDER BY 1`, [nameClass]);
+    let strippedCount = 0, strippedSeen = 0;
+    for (const r of strippedRuns) for (let cp = r.lo; cp <= r.hi; cp++) { strippedCount++; if (visibleIn(String.fromCodePoint(cp))) strippedSeen++; }
+    const runsText = strippedRuns.map((r) => (r.lo === r.hi ? r.lo.toString(16) : `${r.lo.toString(16)}-${r.hi.toString(16)}`)).join(" ");
+    assert(nameClass.startsWith("[") && runsText === NAME_RUNS && strippedCount === 137722 && strippedSeen === 0,
+      `the name rule's class, read from the function and asked of every code point, strips ${strippedRuns.length} runs and no other, ${strippedCount} code points, and none of them is a character the listing's rule sees (${strippedSeen} seen; ${runsText === NAME_RUNS ? "the runs as written" : runsText.slice(0, 200)})`);
 
     // What an accept records: unmoved texts, not forced, each fingerprint the judged one. The reply says so, and when.
     assert(byName.status === "accepted" && byName.was === "pending" && byName.was_at === null && byName.forced === false && typeof byName.reviewed_at === "string"
