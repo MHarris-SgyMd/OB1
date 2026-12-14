@@ -5,6 +5,7 @@
 import type { SQL } from "bun";
 import { isoTimestampOrNull } from "./store.ts";
 import type { PartGroup } from "./part-listing.ts";
+import { sqlState } from "./sqlstate.ts";
 
 /** How many parts of one thought fetch shows; the rest are counted (164's p_per admits 1 to 50). */
 export const PARTS_ON_FETCH = 20;
@@ -101,10 +102,10 @@ export type PartsRead = { unread: null; parts: Record<string, PartsOn> } | { unr
  * its code and its words (partsFailure), and where the catalog still answers "readable" the same failure does not
  * ask it a second time: one question a minute while such a state lasts, as while nothing is wrong.
  */
-export const partsAnswerChanged = (e: unknown): boolean => ["42883", "42501"].includes(String((e as { errno?: unknown } | null | undefined)?.errno ?? ""));
+export const partsAnswerChanged = (e: unknown): boolean => ["42883", "42501"].includes(sqlState(e));
 /** A failure's code and words, by which a store tells one failure from the next: "" where they cannot be read. */
 export const partsFailure = (e: unknown): string => {
-  try { return `${String((e as { errno?: unknown } | null | undefined)?.errno ?? "")}: ${e instanceof Error ? e.message : String(e)}`; } catch { return ""; }
+  try { return `${sqlState(e)}: ${e instanceof Error ? e.message : String(e)}`; } catch { return ""; }
 };
 
 /**

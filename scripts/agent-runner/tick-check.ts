@@ -461,6 +461,7 @@ export async function selfCheck(): Promise<number> {
       ok(blind.code === 0 && blind.out.includes("no run: claims can't be read") && blind.ran.length === 0, "claims that can't be read: no run, said (the selection takes nothing)");
       const two = await drive();
       ok(two.out.includes("candidates: SMD-9, SMD-10"), "the candidates said, in the selection's order");
+      ok(two.out.includes("note on SMD-9, the neighbour check did not run: the brain's answer carries no worker heartbeats") && two.out.includes("note on SMD-10, the neighbour check did not run:"), "a candidate's note is said in the log: a neighbour check that couldn't run is never silent in an unattended run (SMD-5137 review pass 1)");
     });
 
     await section("step 3: one run a tick, another key's claim sending it to the next candidate", async () => {
