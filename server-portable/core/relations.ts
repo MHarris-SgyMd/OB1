@@ -20,6 +20,7 @@ import { TRUST, type Trust } from "./filter.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
 import { parseRelationsCursor, relationsCursor } from "./list-cursor.ts";
 import type { Input } from "./schemas.ts";
+import { readFailedLine } from "../sqlstate.ts";
 
 /** The other thought of a relation: its id, time, trust (`ingested` for outside text) and the thought superseding it — and, on fetch and the `relations` read alone, its title. */
 export type RelatedThought = { id: string; title?: string; trust: Trust | null; created_at: string | null; supersededBy: string | null };
@@ -76,8 +77,7 @@ export async function relationsOf(store: Pick<ThoughtStore, "relationsAmong" | "
     keys.push(...Object.keys(read));
     pages = await shown(store, keys.map((k) => read[k]), titles);
   } catch (e) {
-    const err = e as { errno?: unknown; code?: unknown; message?: unknown };
-    console.error(`relations: the judged relations read failed (${String(err.errno ?? err.code ?? "no code")}): ${String(err.message ?? e).slice(0, 200)}; results carry relations: null`);
+    console.error(`${readFailedLine("relations: the judged relations read failed", e)}; results carry relations: null`);
     return null;
   }
   keys.forEach((k, i) => { out[k] = { relations: pages[i], relationsMore: Math.max(0, read[k].total - pages[i].length) }; });

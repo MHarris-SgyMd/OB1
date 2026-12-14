@@ -6075,6 +6075,24 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
   const fnHint = forgetHint("permission denied for function forget_thought");
   assert(/apply migration 144/.test(tableHint) && /--url <the owner's connection string> --grant <role> --groups server/.test(fnHint) && forgetHint("connection refused") === "",
     `a forget refused a store's privilege names 144; one refused the function names the owner's grant; another fault no hint (${tableHint.slice(0, 60)} | ${fnHint.slice(0, 60)})`);
+  // A fault with no SQLSTATE, only the driver's code (a closed connection), is FAILED with no errno: the reply's
+  // errno is always a SQLSTATE, and that code is none (SMD-4733 review pass 2: a call site reading `code` too passed
+  // every row).
+  {
+    const { createCore: coreOver } = await import("./core/index.ts");
+    const N = "00000000-0000-4000-8000-0000000017e1", D = "00000000-0000-4000-8000-0000000017e2";
+    const closed = await coreOver({ env: () => ({}) as never, door: "test", store: async () => ({
+      thoughtsNamed: async () => new Map([[N, N]]),
+      thoughtsKeyed: async () => [D],
+      clientKeyOf: async () => null,
+      forgetThought: async ({ id }: { id: string }) => {
+        if (id === N) return { ok: true, ...evidence, id: N, itemIds: [], proposalIds: [] };
+        throw Object.assign(new Error("Connection closed"), { name: "PostgresError", code: "ERR_POSTGRES_CONNECTION_CLOSED" });
+      },
+    }) as never }).forgetThought({ name: "op", scope: "write", keyHash: "h" } as never, { id: N, confirm: N } as never);
+    assert(closed.ok && JSON.stringify(closed.value.notForgotten) === JSON.stringify([{ id: D, code: "FAILED" }]),
+      `a forget's fault with the driver's code alone is FAILED with no errno (${JSON.stringify(closed.ok ? closed.value.notForgotten : closed)})`);
+  }
   // A forget whose name is three thoughts: the first forgotten, the second refused REPLAYING, the third a fault — each
   // its own transaction, so the first stays forgotten and the other two are named, not lost (review pass 2).
   const { createCore } = await import("./core/index.ts");

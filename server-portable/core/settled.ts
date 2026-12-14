@@ -23,6 +23,7 @@ import { labelReadAgain, labelUnreadOnce, type ThoughtStore } from "../store.ts"
 import { partGroupOf, type PartGroup } from "../part-listing.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE, PARTS_UNREAD_WHY, type PartOn } from "../parts-on.ts";
 import { otherThought, type RelatedThought } from "./relations.ts";
+import { faultCode, faultMessage } from "../sqlstate.ts";
 
 /**
  * The thought that shows a part, as fetch gives it: a relation's other thought, always with its title. Its id,
@@ -142,11 +143,9 @@ async function standing<P>(store: Pick<ThoughtStore, "settledPartsAmong" | "supe
     // that cannot be made text (review pass 5: String() of an object with no prototype, or of a code whose toString
     // is no function, threw here). Nor one whose field throws as it is read (review pass 6: the two fields were read
     // outside the guard that makes them text, so a getter that throws, or a revoked proxy, made the label reject from
-    // inside its catch: the third of one family in three passes). Each half is read and made text inside one guard,
-    // so the family is closed by its shape.
-    const said = (read: () => unknown): string => { try { return String(read()); } catch { return "a value that cannot be made text"; } };
-    const err = () => (e ?? {}) as { errno?: unknown; code?: unknown; message?: unknown };
-    const code = said(() => err().errno ?? err().code ?? "no code"), message = said(() => err().message ?? e);
+    // inside its catch: the third of one family in three passes). faultCode and faultMessage (sqlstate.ts, SMD-4733)
+    // read each half and make it text inside one guard, so the family is closed by its shape.
+    const code = faultCode(e), message = faultMessage(e);
     // A reason is the code and the head of the message (settledReason; review pass 3: the code alone, so a second
     // cause under one SQLSTATE, another missing function or a second table refused, and every failure with no code
     // after the first, was never said while no read succeeded: the log's one line named a cause already mended).

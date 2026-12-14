@@ -48,6 +48,7 @@ import { migrationSha } from "../db/version.mjs";
 import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, parseRetagKey, reembedKey, restartCommand, retagHoldWays, retagKey, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
 import type { PassCounts } from "../db/config.mjs";
 import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
+import { sqlState } from "./sqlstate.ts";
 
 type Status = "ok" | "fail" | "warn" | "skip";
 type Check = { name: string; status: Status; detail: string; fix?: string };
@@ -1741,7 +1742,7 @@ if (configFailed) {
       // not make, a login trigger), which the count met too. A probe that
       // fails otherwise (no connection slot) leaves the SQLSTATE's own remedy
       // below.
-      const errno = String((e as { errno?: unknown }).errno ?? "");
+      const errno = sqlState(e);
       let probeErrno = "";
       let found: { detail: string; remedy: string } | null = null;
       if (conn && (errno === "42P01" || errno === "42501")) {
@@ -1859,7 +1860,7 @@ if (configFailed) {
           } finally {
             await probe.close();
           }
-        } catch (pe) { probeErrno = String((pe as { errno?: unknown }).errno ?? ""); }
+        } catch (pe) { probeErrno = sqlState(pe); }
       }
       add("schema", "fail",
           found ? `${msg} — ${found.detail}` : msg,
@@ -4038,7 +4039,7 @@ if (configFailed) {
               await tx.unsafe(`SET LOCAL statement_timeout = '${FORGOTTEN_TIMEOUT_MS}ms'`);
               return (await tx.unsafe(`SELECT thought_id::text AS id, store, n::int AS n FROM ob1_forget_leftovers()`)) as { id: string; store: string; n: number }[];
             }).then((r) => r, (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-            if (!Array.isArray(left) && (left as { errno?: string }).errno === "57014") {
+            if (!Array.isArray(left) && sqlState(left) === "57014") {
               add("forgotten", "warn", `not checked: reading every store forget_thought reaches took longer than ${FORGOTTEN_TIMEOUT_MS / 1000} s`,
                   "Run it by hand, unbounded: SELECT thought_id, store, n FROM ob1_forget_leftovers(); a row is a forgotten thought a store still holds, which forget_thought again sweeps.");
             } else if (!Array.isArray(left)) {

@@ -18,6 +18,7 @@ import { BRAIN_VERSION } from "../server-portable/version.ts";
 import { SPECS, type Input } from "../server-portable/core/schemas.ts";
 import type { ToolName } from "../server-portable/tools.ts";
 import { HEALTH_DEADLINE_MS } from "../server-portable/deadlines.ts";
+import { isRecord } from "../server-portable/is-record.ts";
 import { RETRY_AFTER_SECONDS, type Refusal } from "../server-portable/core/refusal.ts";
 import type { LoadedOp, LoadedPlugin } from "../server-portable/core/plugins.ts";
 import * as say from "../server-portable/render.ts";
@@ -871,7 +872,7 @@ export function createMcpApp(deps: McpDeps): Hono {
     // Liveness where the record was asked: the registry did not clear the key in time (index.ts's notCleared).
     if (!body || (Object.keys(body).length === 1 && body.status === "ok")) return notCleared(c, traceOf(c.req.raw), null);
     // An answer that is no object is no record (review pass 3: a string's characters were served as its fields).
-    if (typeof body !== "object" || Array.isArray(body)) return recordFault(new Error("the REST core answered /health with no record"));
+    if (!isRecord(body)) return recordFault(new Error("the REST core answered /health with no record"));
     // Beside the REST core's record, what this server alone knows: its view of the public origin, and, where it holds
     // listen streams, how many are open as it answers (SMD-4458). A server that holds none says nothing of them.
     const edgeSeen = await oauth;
@@ -911,7 +912,7 @@ export function createMcpApp(deps: McpDeps): Hono {
     const caller = await keyedCaller(c, route, tool);
     if (caller instanceof Response) return caller;
     const body = await c.req.json().catch(() => null);
-    const args: Record<string, unknown> = body !== null && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+    const args: Record<string, unknown> = isRecord(body) ? body : {};
     try {
       const answered = await deps.rest.call(tool, MIRROR_INPUT[tool](args) as never, credOf(caller));
       const word = turned(answered);
