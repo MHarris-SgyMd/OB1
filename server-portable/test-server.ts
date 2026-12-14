@@ -6058,7 +6058,7 @@ console.log("\n[23m] record_thought_mentions' reply, refusals, fault hints and c
     `162's envelope read strictly: a count that is none, an event that is no id, a BUSY with no id, a negative index, no envelope — each a fault; a BAD_MENTIONS with no index read as null`);
 }
 
-console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 PR 1): thought_entities and entity said page by page — none, an emptied page, a superseded thought, more to follow, each neighbour's direction, a filter named — and each refusal; the value keeps the two cursors and a pass key, and carries no name, title or alias; the core refuses what does not go together, a cursor of another shape or filters, before the store is asked, and passes the page one past its limit and the filters");
+console.log("\n[23g] The entity graph read's replies, values and core (SMD-2993 PR 1): thought_entities and entity said page by page — none, an emptied page, a superseded thought, more to follow, each neighbour's direction, a filter named — and each refusal; the value keeps the two cursors and a pass key, and carries no name, title or alias; the core refuses a blank id or one no uuid, and a cursor of another shape or filters, before the store is asked, and passes the page one past its limit and the filters");
 {
   // Ids with hex letters, so an upper-case id differs from the one the core passes.
   const T = "00000000-0000-4000-8000-0000000029ab", T2 = "00000000-0000-4000-8000-0000000029ac", S = "00000000-0000-4000-8000-0000000029ad";

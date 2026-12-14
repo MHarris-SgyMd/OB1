@@ -5829,7 +5829,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
         && punct.length === 0 && nobody.length === 0,
       `the store's name resolution, as the writer resolves names: a loosely written name and a merged one find Ada; a name under two types finds each, in type order, and one type asked finds its own; a name of punctuation alone or no entity's finds none (${JSON.stringify(mercury.map((e) => e.type))})`);
 
-    // Arguments that do not go together, and no entity.
+    // An id that is no entity's.
     // An id that is no uuid: no id among the facts, through either door (review pass 1, run: REST gave the text, MCP null).
     const [notUuidId, notUuidIdMcp] = await Promise.all([rest("GET", ent("not\na uuid")), mcp("entity", { id: "not\na uuid" })]);
     assert(notUuidId.status === 404 && notUuidId.body.code === "ENTITY_NOT_FOUND" && !("id" in notUuidId.body) && notUuidIdMcp.isError && !("id" in notUuidIdMcp.sc) && notUuidIdMcp.text.startsWith(`Refused: no entity with id "not a uuid". An entity's id is the one thought_entities lists`),
@@ -5838,10 +5838,13 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     const [oldRoute, nameQuery, noId, nameMcp] = await Promise.all([
       rest("GET", `/v1/entity?id=${ids.ada}`), rest("GET", ent(ids.ada, { name: "Ada Lovelace" })), rest("GET", ent("00000000-0000-4000-8000-000000000036")),
       mcp("entity", { name: "Ada Lovelace" })]);
-    assert(oldRoute.status === 404 && nameQuery.status === 400 && nameQuery.body.code === "REFUSED_INPUT"
+    // An empty id is no input over MCP (review pass 1: it reached the REST client and faulted, FAILED).
+    const emptyMcp = await mcp("entity", { id: "" });
+    assert(oldRoute.status === 404 && oldRoute.body.code === "NO_ROUTE" && nameQuery.status === 400 && nameQuery.body.code === "REFUSED_INPUT"
         && noId.status === 404 && noId.body.code === "ENTITY_NOT_FOUND" && noId.body.id === "00000000-0000-4000-8000-000000000036"
-        && nameMcp.isError,
-      `the old route /v1/entity answers 404; a name in the read's query refused 400 REFUSED_INPUT, and over MCP a name without an id is no call; no entity by that id 404 ENTITY_NOT_FOUND naming it (${JSON.stringify([oldRoute.status, nameQuery.status, nameQuery.body.code, noId.status])} | ${nameMcp.text.slice(0, 120)})`);
+        && nameMcp.isError && /Invalid input/.test(nameMcp.text) && /\bid\b/.test(nameMcp.text)
+        && emptyMcp.isError && /^Input validation error/.test(emptyMcp.text) && emptyMcp.sc.code !== "FAILED",
+      `the old route /v1/entity answers 404; a name in the read's query refused 400 REFUSED_INPUT, and over MCP a name without an id, or an empty id, is no call; no entity by that id 404 ENTITY_NOT_FOUND naming it (${JSON.stringify([oldRoute.status, nameQuery.status, nameQuery.body.code, noId.status])} | ${nameMcp.text.slice(0, 120)})`);
 
     // A walk of Ada's thoughts by cursor while a mention of her is captured between pages: each once, the new one before the walk's place.
     const walk: string[] = [];
