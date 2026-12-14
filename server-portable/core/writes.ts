@@ -25,6 +25,7 @@ import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
+import { faultCode, sqlState } from "../sqlstate.ts";
 
 // A caller-set metadata key (SMD-2014): lower-case, starts with a letter, 2-40
 // characters — the shape a reader can filter on. The server owns some keys of
@@ -360,8 +361,7 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
         // Bun's SQL puts the SQLSTATE, as agents.ts reads it; `code` where an
         // error carries it there); a dropped connection or a timeout gets the store's
         // own words, since `--grant` would change nothing there (sixth review pass).
-        const { errno, code } = e as { errno?: unknown; code?: unknown };
-        const noPrivilege = String(errno ?? code ?? "") === "42501" || /permission denied/i.test(why);
+        const noPrivilege = faultCode(e) === "42501" || /permission denied/i.test(why);
         return refuse({ code: "SUPERSEDES_UNJUDGED", retryable: true, cause: "check_failed", detail: why, noPrivilege });
       }
       // The audit row outlives a delete: a deleted thought of this key's
@@ -807,8 +807,8 @@ function forgottenText(forgottenAt: string | null | undefined, reader: boolean):
  * leaves the time out, not the refusal.
  */
 function forgottenRaised(e: unknown): { forgottenAt?: string } | null {
-  const { errno, detail } = (e ?? {}) as { errno?: unknown; detail?: unknown };
-  if (errno !== "OB005") return null;
+  if (sqlState(e) !== "OB005") return null;
+  const { detail } = (e ?? {}) as { detail?: unknown };
   try {
     const at = (JSON.parse(String(detail ?? "")) as { forgotten_at?: unknown })?.forgotten_at;
     const when = typeof at === "string" ? new Date(at) : null;
@@ -1097,8 +1097,8 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
       else if (r.error !== "NOT_FOUND" && r.error !== "FORGOTTEN") missed.push({ id, code: r.error });
     } catch (e) {
       // FAILED, its SQLSTATE beside it: a code is a word the reply's values keep (review pass 3: 57P01 read null).
-      const errno = (e as { errno?: unknown }).errno;
-      missed.push({ id, code: "FAILED", ...(typeof errno === "string" && errno ? { errno } : {}) });
+      const errno = sqlState(e);
+      missed.push({ id, code: "FAILED", ...(errno ? { errno } : {}) });
     }
   }
   if (!first) {

@@ -7524,6 +7524,8 @@ const EDGE_ROLE: TransportRole = {
     // The worker mirrors' inputs and the codes their words cover (SMD-2287): types alone.
     ["./core/schemas.ts", new Set(["Input"])],
     ["./core/workers.ts", new Set(["ReleaseLeasesCode", "RetryFailedCode", "RunWorkerCode"])],
+    // The one plain-object guard, a leaf with no logic of the core's (SMD-4733).
+    ["./is-record.ts", new Set(["isRecord"])],
   ]),
   wiring: false,
   mustImport: "./telemetry.ts",
@@ -7574,6 +7576,8 @@ const REST_IMPORTS = new Map<string, "*" | ReadonlySet<string>>([
   ["../oauth-token.ts", new Set(["TokenCheck"])],
   ["./routes.ts", "*"], ["./openapi.ts", "*"],
   ["../telemetry.ts", "*"],
+  // The one plain-object guard, a leaf with no logic of the core's (SMD-4733).
+  ["../is-record.ts", new Set(["isRecord"])],
 ]);
 const REST_ROLE: TransportRole = { imports: REST_IMPORTS, wiring: false, mustImport: "../core/index.ts" };
 const TRANSPORT_FILES = new Map<string, TransportRole>([

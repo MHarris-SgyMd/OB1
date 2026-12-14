@@ -24,6 +24,7 @@
 
 import { FINDING_KINDS, isFindingKind, type FindingKind } from "./priority-kinds.ts";
 import { isRecord } from "./is-record.ts";
+import { sqlState } from "./sqlstate.ts";
 
 /** A tagged-template SQL client — Bun's `SQL`, structurally. */
 export type SqlTag = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<any[]>;
@@ -861,7 +862,7 @@ export function parseRunner(r: { value: unknown; at: unknown; age_s: unknown }):
   if (!Array.isArray(running) || running.length > 1000 || new Set(running).size !== running.length || !running.every((n) => typeof n === "string" && PIPELINE_NAME.test(n))) return null;
   const l = v.last as Record<string, unknown> | undefined;
   const c = l !== null && typeof l === "object" ? (l.counts as Record<string, unknown> | undefined) : undefined;
-  const countsOk = c === undefined || (c !== null && typeof c === "object" && !Array.isArray(c) && Object.entries(c).every(([k, n]) => (RUNNER_COUNTS as readonly string[]).includes(k) && count(n)));
+  const countsOk = c === undefined || (isRecord(c) && Object.entries(c).every(([k, n]) => (RUNNER_COUNTS as readonly string[]).includes(k) && count(n)));
   const last = l !== null && typeof l === "object" && typeof l.pipeline === "string" && PIPELINE_NAME.test(l.pipeline) && typeof l.ok === "boolean"
       && (l.stage === undefined || (RUNNER_STAGES as readonly unknown[]).includes(l.stage)) && count(l.emitted) && count(l.for_s, MAX_FOR_S) && countsOk
     ? {
@@ -1125,19 +1126,9 @@ export const newProgress = (): ReadProgress => ({ facts: null, pending: new Set(
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0] || "no message";
 
-/**
- * The SQLSTATE an error carries: Bun's PostgresError gives it in `errno` as a string of five characters, as Postgres
- * does. A socket's error number is a number, and no state (SMD-4446 PR 3a-3, review pass 6: `errno` was made a string
- * first, so 10061 or 12345 read as a state; spans.ts and core/mend.ts ask a string of the same shape).
- */
-const sqlstateOf = (e: unknown): string | undefined => {
-  const n = (e as { errno?: unknown } | null | undefined)?.errno;
-  return typeof n === "string" && /^[0-9A-Z]{5}$/.test(n) ? n : undefined;
-};
-
 /** A failed read's entry: its reason by its SQLSTATE, its message's first line, and the SQLSTATE where the error carries one. */
 export function unreadOf(e: unknown): Unread {
-  const sqlstate = sqlstateOf(e);
+  const sqlstate = sqlState(e) || undefined;
   const reason: UnreadReason = sqlstate === "42501" ? "refused" : sqlstate === "57014" || sqlstate === "55P03" ? "timeout" : "error";
   return { reason, message: message(e), ...(sqlstate ? { sqlstate } : {}) };
 }
@@ -2421,8 +2412,8 @@ export type PriorityWeightSetting = { weights: Record<string, unknown>; setAt: s
  */
 export function weightSettingValue(r: unknown): PriorityWeightSetting | null {
   if (r === null || r === undefined) return null;
-  const o = typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : null;
-  const w = o && o.weights !== null && typeof o.weights === "object" && !Array.isArray(o.weights) ? (o.weights as Record<string, unknown>) : null;
+  const o = isRecord(r) ? r : null;
+  const w = o && isRecord(o.weights) ? o.weights : null;
   if (!o || !w) throw new Error("the priority weights read answered no setting");
   const at = typeof o.set_at === "string" && !Number.isNaN(Date.parse(o.set_at)) ? new Date(o.set_at).toISOString() : null;
   return { weights: w, setAt: at, setBy: typeof o.set_by === "string" ? o.set_by : null, refused: typeof o.refused === "string" ? o.refused : null };
@@ -2440,7 +2431,7 @@ export type WorkClaimCapSetting = { cap: number; source: "builtin" | "operator";
  */
 export function capSettingValue(r: unknown): WorkClaimCapSetting | null {
   if (r === null || r === undefined) return null;
-  const o = typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : null;
+  const o = isRecord(r) ? r : null;
   if (!o || typeof o.cap !== "number") throw new Error("the work-claim cap read answered no setting");
   const at = typeof o.set_at === "string" && !Number.isNaN(Date.parse(o.set_at)) ? new Date(o.set_at).toISOString() : null;
   return { cap: o.cap, source: o.source === "operator" ? "operator" : "builtin", setAt: at, setBy: typeof o.set_by === "string" ? o.set_by : null, refused: typeof o.refused === "string" ? o.refused : null };
@@ -2455,7 +2446,7 @@ export type SubjectRepoSetting = { repo: string | null; setAt: string | null; se
 /** subject_repo_setting()'s jsonb → the record's setting, `links` as the caller read it. An answer whose `source` is neither none nor operator throws: a reply this server cannot read is a fault. */
 export function subjectRepoValue(r: unknown, links = true): SubjectRepoSetting | null {
   if (r === null || r === undefined) return null;
-  const o = typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : null;
+  const o = isRecord(r) ? r : null;
   if (!o || (o.source !== "none" && o.source !== "operator")) throw new Error("the subject-key repository read answered no setting");
   if (o.source === "none") return { repo: null, setAt: null, setBy: null, refused: null, links };
   const at = typeof o.set_at === "string" && !Number.isNaN(Date.parse(o.set_at)) ? new Date(o.set_at).toISOString() : null;

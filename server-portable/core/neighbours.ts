@@ -6,7 +6,7 @@
 // refuses where the note would be null.
 
 import type { AgendaNeighbour, ClaimedNeighbours, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
-import { sqlState } from "./reads.ts";
+import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
 import type { Principal } from "../auth.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
@@ -48,9 +48,8 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
     const r = await store.claimedNeighbours(page, opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs });
     return { by: groupNeighbours(r), failed: null, waitingUnread: r.waitingUnread };
   } catch (e) {
-    const code = sqlState(e);
-    if (opts.timeoutMs !== undefined && code === "57014") return { by: new Map(), failed: "deadline", waitingUnread: null };
-    console.error(`neighbours: the claimed neighbours read failed (${code || "no code"}): ${String((e as { message?: unknown } | null | undefined)?.message ?? e).slice(0, 200)}; rows carry claimedNeighbours: null`);
+    if (opts.timeoutMs !== undefined && faultCode(e) === "57014") return { by: new Map(), failed: "deadline", waitingUnread: null };
+    console.error(`${readFailedLine("neighbours: the claimed neighbours read failed", e)}; rows carry claimedNeighbours: null`);
     return { by: new Map(), failed: "failed", waitingUnread: null };
   }
 }
@@ -162,7 +161,7 @@ export async function claimedNeighbours(ctx: Ctx, _principal: Principal, input: 
   } catch (e) {
     // A role without the claims group: the read's own refusal on work_claims, by the table's name (another table's
     // 42501 stays a fault naming that table).
-    if (sqlState(e) === "42501" && /\bwork_claims\b/.test(String((e as { message?: unknown } | null | undefined)?.message ?? ""))) {
+    if (faultCode(e) === "42501" && /\bwork_claims\b/.test(faultMessage(e))) {
       return refuse({ code: "CLAIMS_UNREADABLE", retryable: false });
     }
     throw e;

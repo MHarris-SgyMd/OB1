@@ -43,6 +43,8 @@ import { modelCall } from "./model-call.ts";
 import { buildJudgeMessages, consolidateKey, CONSOLIDATE_PROMPT_VERSION, cutByCodePoint, DECIDE_KEY_TAIL_SQL, evidenceIn, isDecideKey, oneLine, outdatesConfidence, ownWords, PASS_SETTLED_PREFIX, REASON_MAX, VERDICTS, type Judgement, type PairSide, type PartToRecord, type Verdict } from "./consolidate.ts";
 import { jevChoose, type JevConfig, type JevModelInfo, type JevOption } from "./jev.ts";
 import { CONSOLIDATE_KEY_PREFIX } from "../db/config.mjs";
+import { isRecord } from "./is-record.ts";
+import { faultCode } from "./sqlstate.ts";
 
 // ── What H2O is asked ─────────────────────────────────────────────────────────
 
@@ -382,7 +384,7 @@ export function parseParts(raw: string): PartsAnswer {
   for (const item of o.parts as unknown[]) {
     // Once PARTS_MAX parts are read, every further item is over the cap, whatever its shape.
     const full = parts.length >= PARTS_MAX;
-    const p = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : null;
+    const p = isRecord(item) ? item : null;
     const side = typeof p?.in === "string" ? p.in.trim().toUpperCase() : "";
     const holder = side === "A" || side === "OLDER" ? "older" : side === "B" || side === "NEWER" ? "newer" : null;
     const word = typeof p?.word === "string" ? p.word.trim().toLowerCase() : "";
@@ -852,10 +854,10 @@ export function partJudged<J extends { decide?: Record<string, unknown> }>(judge
  * it came, so the worker classifies it as it does any write's.
  */
 export function partWriteFault(e: unknown): { refused: string } | { sqlstate: string } | null {
-  const code = (e as { errno?: unknown } | null)?.errno ?? (e as { code?: unknown } | null)?.code;
+  const code = faultCode(e);
   const message = e instanceof Error ? e.message : "";
   if (/^(?:record_settled_part|ob1_record_derivation)\b/.test(message)) return { refused: message.slice(0, 200) };
-  return typeof code === "string" && code.startsWith("22") ? { sqlstate: code } : null;
+  return code.startsWith("22") ? { sqlstate: code } : null;
 }
 
 /**
@@ -1289,7 +1291,7 @@ export async function repooled<T>(run: () => Promise<T>, tries = 3): Promise<T> 
     try {
       return await run();
     } catch (e) {
-      const state = (e as { errno?: unknown } | null)?.errno ?? (e as { code?: unknown } | null)?.code;
+      const state = faultCode(e);
       if ((state === "23503" || state === "40P01") && tried < tries) continue;
       throw e;
     }

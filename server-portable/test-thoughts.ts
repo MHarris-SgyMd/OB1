@@ -15,6 +15,7 @@
 
 import { createHash } from "node:crypto";
 import { createAssert } from "../db/test-support.ts";
+import { faultCode, faultMessage, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
 import { applyChunkContextPrompt, applyEmbeddingPrompt, CHUNK_CONTEXT_PROMPTS, DEFAULT_LLM_BASE_URL, DEFAULT_METADATA_MODEL, EXTRACT_MARKER_TOKENS, EXTRACT_OUTPUT_FLOOR, EXTRACT_OUTPUT_RATIO, EXTRACT_PROMPT_TOKENS, extractContextNeeded, extractOutputBudget, extractWindowThatFits, KNOWN_CHAT_MODEL_WINDOW, MAX_WHOLE_TOKENS, resolveExtractWindow } from "../db/config.mjs";
 import { canonicalType, displayDate, normaliseType, thoughtTitle, thoughtUrl, THOUGHT_TYPES, TYPE_ALIASES } from "./thoughts.ts";
 import { createEmbedder, DEFAULT_LLM_TIMEOUT_S, providerCall, providerDown, providerFault, ProviderError, refuseRedirect, resolveEmbedConfig } from "./embed.ts";
@@ -4594,6 +4595,44 @@ console.log("\n[18] The priority a text states (SMD-3670): a due phrase resolved
   } finally {
     chat.stop(true);
   }
+}
+
+console.log("\n[19] What a database error says (SMD-4733): its SQLSTATE from `errno` alone, where Bun's SQL sets it, and only in a state's shape; its code and message as a log line says them, never throwing; a function's own 42883 by its name");
+{
+  const pg = (errno: unknown, message: string, code: unknown = "ERR_POSTGRES_SERVER_ERROR") => Object.assign(new Error(message), { errno, code });
+  const getterThrows = Object.defineProperty(new Error("m"), "errno", { get() { throw new Error("no code to read"); } });
+  const gone = Proxy.revocable({}, {});
+  gone.revoke();
+  const states = [pg("23505", "x"), pg(-61, "x", "ECONNREFUSED"), pg(12345, "x"), pg(undefined, "x", "ERR_POSTGRES_CONNECTION_CLOSED"),
+    Object.assign(new Error("x"), { code: "42P01" }), pg("EPIPE!", "x"), null, undefined, "thrown text", getterThrows, gone.proxy].map(sqlState);
+  assert(JSON.stringify(states) === JSON.stringify(["23505", "", "", "", "", "", "", "", "", "", ""]),
+    `sqlState reads a state from errno alone: a socket's number, a driver's code, a code with no errno, no object, a getter that throws and a revoked proxy read "" (${JSON.stringify(states)})`);
+
+  const unprintable = Object.create(null);
+  const codes = [pg("23505", "x"), pg(undefined, "x", "ERR_POSTGRES_CONNECTION_CLOSED"), pg(-61, "x", "ECONNREFUSED"), new Error("x"), null, undefined, getterThrows, { errno: unprintable }].map(faultCode);
+  assert(JSON.stringify(codes) === JSON.stringify(["23505", "ERR_POSTGRES_CONNECTION_CLOSED", "-61", "no code", "no code", "no code", "a value that cannot be made text", "a value that cannot be made text"]),
+    `faultCode says errno, else code, else "no code", as the log lines said them, and words for one it cannot make text (${JSON.stringify(codes)})`);
+  const messages = [new Error("the words"), "thrown text", null, { message: "m" }, Object.defineProperty({}, "message", { get() { throw new Error("no words"); } }), gone.proxy].map(faultMessage);
+  assert(JSON.stringify(messages) === JSON.stringify(["the words", "thrown text", "null", "m", "a value that cannot be made text", "a value that cannot be made text"]),
+    `faultMessage says the message, or what was thrown made text, never throwing (${JSON.stringify(messages)})`);
+  const line = readFailedLine("relations: the judged relations read failed", pg("57014", "m".repeat(300)));
+  assert(line === `relations: the judged relations read failed (57014): ${"m".repeat(200)}` && readFailedLine("x", null) === "x (no code): null",
+    `a failed read's line: what, the code in brackets, the message cut at 200 (${line.slice(0, 80)})`);
+
+  const missing = (e: unknown, name: string) => missingFunction(e, name);
+  const said = [
+    missing(pg("42883", "function agenda(text[], integer) does not exist"), "agenda"),
+    missing(pg("42883", "function public.subject_repo_setting() does not exist"), "subject_repo_setting"),
+    missing(pg("42883", "function my_agenda(text) does not exist"), "agenda"),
+    missing(pg("42883", "function ob1_helper(uuid) does not exist"), "agenda"),
+    missing(pg("42501", "permission denied for function agenda"), "agenda"),
+    missing(pg("42501", "function agenda(text) does not exist"), "agenda"),
+    missing(null, "agenda"),
+  ];
+  let badName = "no throw";
+  try { missingFunction(pg("42883", "x"), "a.b("); } catch (e) { badName = (e as Error).message; }
+  assert(JSON.stringify(said) === JSON.stringify([true, true, false, false, false, false, false]) && /is not a function's name/.test(badName),
+    `missingFunction: the function's own 42883, by its name as a whole word, schema-qualified or not; another function's, another state, or none is not; a name that is no identifier is refused (${JSON.stringify(said)} | ${badName})`);
 }
 
 report();

@@ -24,6 +24,7 @@ import { withSpan, withStoreSpan } from "./spans.ts";
 import type { Change, Status } from "./stated-status.ts";
 import { PLUGIN_NAME_RE } from "../db/config.mjs";
 import { isRecord } from "./is-record.ts";
+import { sqlState } from "./sqlstate.ts";
 import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
@@ -346,7 +347,7 @@ export class ListCursorRefused extends Error {
  * by before it is refused as ListCursorRefused, list_thoughts' and list_supersession_proposals' alike, and the CLI's
  * --after (SMD-3249 review pass 3: the list was written out three times).
  */
-export const timeCastFailed = (e: unknown): boolean => ["22007", "22008", "22009"].includes(String((e as { errno?: unknown }).errno ?? ""));
+export const timeCastFailed = (e: unknown): boolean => ["22007", "22008", "22009"].includes(sqlState(e));
 
 /**
  * Where a list_supersession_proposals page ended (SMD-3249, migration 110): the
@@ -511,7 +512,7 @@ export function normaliseVectorlessRow(r: Record<string, unknown>): VectorlessRo
     id: String(r.id),
     content: String(r.content),
     updatedAt: isoTimestamp(r.updated_at),
-    metadata: metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) ? (metadata as Record<string, unknown>) : null,
+    metadata: isRecord(metadata) ? metadata : null,
     origin: typeof r.origin === "string" ? r.origin : null,
   };
 }
@@ -1397,7 +1398,7 @@ export function normaliseMutation(r: Record<string, unknown> | undefined): Mutat
       // fingerprint — so this row could not take the fingerprint it should have.
       fingerprintHeldBy: r.fingerprint_held_by ? String(r.fingerprint_held_by) : undefined,
       // 088's answer (SMD-2744); absent before it, and read as saying nothing.
-      stamp: r.stamp !== null && typeof r.stamp === "object" && !Array.isArray(r.stamp) ? (r.stamp as Record<string, unknown>) : undefined,
+      stamp: isRecord(r.stamp) ? r.stamp : undefined,
       sameText: typeof r.same_text === "boolean" ? r.same_text : undefined,
       metadataMerged: typeof r.metadata_merged === "boolean" ? r.metadata_merged : undefined,
       patchDropped: r.patch_dropped === true ? true : undefined,
@@ -1435,16 +1436,16 @@ export function normaliseMutation(r: Record<string, unknown> | undefined): Mutat
  * and a forget the caller cannot see the evidence of must not read as done.
  */
 export function normaliseForget(r: unknown): ForgetResult {
-  const o = r !== null && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : undefined;
+  const o = isRecord(r) ? r : undefined;
   if (!o || typeof o.ok !== "boolean") throw new Error(`forget_thought answered no envelope: ${JSON.stringify(r)?.slice(0, 120)}`);
   const ids = (v: unknown): string[] => (Array.isArray(v) ? (v as unknown[]).filter((x): x is string => typeof x === "string") : []);
   const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   if (o.ok === true) {
     const removed: Record<string, number> = {};
-    if (o.removed !== null && typeof o.removed === "object" && !Array.isArray(o.removed)) {
+    if (isRecord(o.removed)) {
       for (const [k, v] of Object.entries(o.removed as Record<string, unknown>)) removed[k] = count(v);
     }
-    const src = o.source !== null && typeof o.source === "object" && !Array.isArray(o.source) ? (o.source as Record<string, unknown>) : null;
+    const src = isRecord(o.source) ? o.source : null;
     return {
       ok: true,
       id: String(o.id),
@@ -1830,7 +1831,7 @@ export type SetWeightsResult =
   | { ok: false; error: "BAD_WEIGHTS"; message: string };
 
 const weightsOrNull = (v: unknown): Partial<PriorityWeights> | null =>
-  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Partial<PriorityWeights>) : null;
+  isRecord(v) ? (v as Partial<PriorityWeights>) : null;
 
 /** set_priority_weights' jsonb (132) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
 export function normaliseSetWeights(r: unknown): SetWeightsResult {
@@ -2773,7 +2774,7 @@ export type RecaptureLabel =
  * is no label: the capture landed, and the reply says what it said before.
  */
 export function normaliseRecaptureLabel(r: unknown): RecaptureLabel | undefined {
-  const o = r !== null && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : undefined;
+  const o = isRecord(r) ? r : undefined;
   const word = (v: unknown): string | null => (typeof v === "string" ? v : null);
   const stampOf = (v: unknown): ActorStamp | undefined => {
     if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
