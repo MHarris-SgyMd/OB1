@@ -188,9 +188,9 @@ jobs:
       # The scripts are type-checked where they run (SMD-1870): scripts/tsconfig.json
       # mirrors server-portable's and scripts/package.json pins the types at the
       # server's versions (check 18 holds the type-checked directories in step).
-      # They import ../db/config.mjs and ../db/version.mjs through their .d.mts
-      # files and ../server-portable/tools.ts; none of that needs a package
-      # installed, so this job installs only the types.
+      # They import ../db/config.mjs, ../db/sql-rules.mjs and ../db/version.mjs
+      # through their .d.mts files and ../server-portable/tools.ts; none of that
+      # needs a package installed, so this job installs only the types.
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
