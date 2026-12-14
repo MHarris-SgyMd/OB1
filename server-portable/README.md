@@ -1539,7 +1539,8 @@ no bar, as a proposal's). A read or capture key does not see it.
 
 It runs migration 167's `review_settled_part` and the read of who decided, in
 one transaction (`part-review.ts`). The function is always called with its
-seven arguments.
+seven arguments. `db/consolidate.ts --accept-part` and `--reject-part` make the
+same decision at a terminal (`db/README.md`).
 
 - **The caller says what it read.** `was` is the part's status in the listing,
   and is required. With `accepted` or `rejected`, `was_at` is required too: the

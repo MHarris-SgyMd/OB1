@@ -5605,8 +5605,9 @@ thought that the other thought of a pair shows is no longer true or no longer
 open, while both thoughts stand (`docs/subject-anchored-claims.md`, rows 8 to
 10). Decide version 6 writes them (Decide mode, above), and they are listed
 (migration 163, below). The `review_settled_part` tool decides a part over
-REST and MCP (`server-portable/README.md`, Deciding a settled part); the CLI's
-decision is the ticket's next cut.
+REST and MCP (`server-portable/README.md`, Deciding a settled part), and
+`consolidate.ts --accept-part` and `--reject-part` decide one at a terminal
+(below).
 
 - **`settled_parts`**, one row a part: the pair, which thought holds the
   statement, the quote from each, the word and its group (`no_longer_holds`
@@ -6077,7 +6078,26 @@ validity read, preflight's census and the two `--status` lines.
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
   `server-portable/README.md`), which the GUI's Settled parts page reads
-  (PR 3d-1; `dashboard/README.md`). The decision follows (PR 3b).
+  (PR 3d-1; `dashboard/README.md`).
+- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
+  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
+  core makes (`server-portable/part-review.ts`).
+  - **`--was <status>` is required:** the part's status as `--parts` showed
+    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
+    `decided at:` line `--parts` prints under a decided part. With `pending`
+    or `stale` it is refused.
+  - **A part decided since is refused,** exit 1, even to the same status, and
+    the line gives the part's status and time now and the flags to pass if
+    the decision still holds.
+  - **`--force` goes with `--accept-part`,** for a thought edited since the
+    part was judged; the part then records that its accept was forced.
+    `--note` is recorded with either decision.
+  - **The part records the run's name as who decided,** with the worker
+    key's agent where `OB1_WORKER_KEY` resolves.
+  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
+    beside it reads after it is written. `--dry-run` and `--status` are
+    refused beside it.
+  - **A brain short of migration 167** is told so, with the file's name.
   - **A quote is printed whole.** The row's run holds the markup and the
     link targets inside it, up to the store's 2,000 characters.
   - **`WAITS` and `--status`.** The listing tells a moved text by hashing
@@ -6410,8 +6430,9 @@ rules are under `review_settled_part`, above.
   is last and has a default. One that gave no actor is refused where it was
   let through.
 - **REST and MCP call the decision since PR 3b-2** (`review_settled_part`,
-  through `server-portable/part-review.ts`, always with seven arguments); the
-  CLI is PR 3b-3. The listing (163) is not widened: it gives a part's status
+  through `server-portable/part-review.ts`, always with seven arguments), and
+  the CLI since PR 3b-3 (`--accept-part`, `--reject-part`, through the same
+  module). The listing (163) is not widened: it gives a part's status
   and `reviewed_at`, which a caller passes back, and does not show the three
   columns.
 - **This file is the decision's last definer.** 151 applied by hand over it
@@ -6442,6 +6463,8 @@ bun consolidate.ts --url … --accept <id> [--direction newer|older] [--note "�
 bun consolidate.ts --url … --reject <id> [--note "…"]
 bun consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163)
 bun consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
+bun consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (167): --was its status as --parts showed it, --was-at its `decided at:` time
+bun consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <time>] [--note "…"]
 bun consolidate.ts --url … --stale [DAYS]          # entities quiet for DAYS (90; at most 2000000, inside Postgres's timestamp range)
 #   --k N (3)  --min-sim F (0.6)  --min-confidence F (0.5)
 #   --workers N (2; at most 2147483647: a connection each and a spare, Bun's pool max of 2^31)  --batch N (1; at most 2147483647, claim_thoughts' int)  --ttl SECONDS (900)  --heartbeat SECONDS (60, or a third of the lease; at least 1, and the lease must cover two)  --timeout SECONDS (120, per model call — this flag, as extract-entities.ts's, not OB1_LLM_TIMEOUT; at most 9007199254740, a call signal's range)

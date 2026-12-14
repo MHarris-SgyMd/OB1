@@ -258,7 +258,13 @@ const entries = sources.filter((f) => {
   const tableAlone = run("hnsw-graph.ts", "--url", DEAD, "--table", "thought_chunks");
   ok(tableAlone.code === 2 && /--table goes with --index/.test(tableAlone.err), `hnsw-graph.ts refuses --table without --index (exit ${tableAlone.code})`);
   const noteAlone = run("consolidate.ts", "--url", DEAD, "--list", "--note", "why");
-  ok(noteAlone.code === 2 && /--note goes with --accept or --reject/.test(noteAlone.err), `consolidate.ts refuses --note without a decision (exit ${noteAlone.code})`);
+  // (A part's decision takes a note too since SMD-4446 PR 3b-3: the sentence names all four.)
+  ok(noteAlone.code === 2 && /--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision\./.test(noteAlone.err), `consolidate.ts refuses --note without a decision (exit ${noteAlone.code})`);
+  // SMD-4446 PR 3b-3: the read a part's decision is made on is refused alone, and a part's decision without it, before connecting.
+  const wasAlone = run("consolidate.ts", "--url", DEAD, "--was", "pending");
+  const partNoWas = run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001");
+  ok(wasAlone.code === 2 && /--was goes with --accept-part or --reject-part/.test(wasAlone.err) && partNoWas.code === 2 && /--accept-part takes --was <status>/.test(partNoWas.err),
+     `consolidate.ts refuses --was without a part's decision, and a part's decision without --was (exit ${wasAlone.code}, ${partNoWas.code})`);
   const limitList = run("consolidate.ts", "--url", DEAD, "--list", "--limit", "5");
   ok(limitList.code === 2 && /--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status \(--status counts each status, and the pending by pass\)\./.test(limitList.err), `consolidate.ts refuses --limit beside --list rather than dropping it (exit ${limitList.code})`);
   const listWord = run("consolidate.ts", "--url", DEAD, "--list", "postgres://u:s3cret@h/db");
