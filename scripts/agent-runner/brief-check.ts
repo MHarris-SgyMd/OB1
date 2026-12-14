@@ -11,9 +11,10 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BriefTicket, briefNeighbours, buildBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
+import { BAR, BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
 import { prepareClone } from "./clone.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { mentionsVerify } from "./gate.ts";
 
 const BOT = { name: "Agent Runner Bot", email: "bot@agent-runner.invalid" };
 
@@ -129,6 +130,35 @@ export async function selfCheck(): Promise<number> {
       ok(brief.indexOf("# What runs in your sandbox") > brief.indexOf("# What you may and may not do") && brief.indexOf("# What runs in your sandbox") < brief.indexOf("# Before you stop") && /that your sandbox can run \(above\)/.test(brief), "the section comes before the checks it asks for, which point back to it");
       const none = at([]);
       ok(none.includes("The runner installed no packages.") && !none.includes("locked packages in:"), "with nothing installed, it says so, naming no directory");
+    });
+
+    section("buildBrief states the bar the work must pass (SMD-4091 PR 3)", () => {
+      const brief = buildBrief({ ticket: cleanTicket(), clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: ["scripts"] });
+      const from = brief.indexOf("# The bar your work must pass");
+      const bar = brief.slice(from, brief.indexOf("# Before you stop"));
+      const part = (name: string): string => bar.split("\n").find((l) => l.startsWith(`- ${name}: `)) ?? "";
+      ok(BAR.map((b) => b.part).join(" | ") === "Your own checks | One review | The runner's gate | CI on the draft PR | Each Verify item answered", "the bar has its five parts: four in the order a run meets them, then the report's answers");
+      const at = BAR.map((b) => bar.indexOf(`\n- ${b.part}: ${b.says}`));
+      ok(from > brief.indexOf("# House rules") && from > brief.indexOf("# What runs in your sandbox") && at.every((p, i) => p > 0 && (i === 0 || p > at[i - 1])), "the brief gives each part whole, in that order, after the sandbox section its first part points back to and before the checks it asks for");
+      ok(/only as a draft PR/.test(bar) && /The first and the last are yours to do/.test(bar) && /after you stop: the review can bring you back once, and nothing after it does, so meet them now/.test(bar), "it says which parts are the worker's, and that the others come after it stops, with one way back");
+      ok(/the typecheck, and the suites and self-checks CI runs for the directories you touched/.test(part("Your own checks")) && /Your report says how each went/.test(part("Your own checks")), "its own checks: the typecheck, suites and self-checks of what it touched, each said in its report");
+      ok(/can change nothing/.test(part("One review")) && /resumed once/.test(part("One review")) && /one you fix is fixed, and any other is listed on the PR as open/.test(part("One review")), "the review: read-only, one resume, each finding fixed or listed on the PR");
+      const gate = part("The runner's gate");
+      ok(/reads your branch as data and runs none of it/.test(gate) && /not published: the ticket goes back to a person/.test(gate), "the gate: the branch as data, none of it run, and a failure publishes nothing");
+      ok(["outside the commit grammar", "subject doesn't name the ticket", "a merge commit", "a refused path", "a new dependency", "a symlink", "a binary file", "a file over 1 MB unless the base already holds it over that", "a diff past the runner's size cap", "a secret", "an absolute path of this machine", "a report that is empty or leaves a Verify item unanswered"].every((w) => gate.includes(w)), "and names what fails it: the commits' shape, the paths and files, a secret or a host path, and the report");
+      const ci = part("CI on the draft PR");
+      ok(/the code gate\. It runs your branch's code under every check the paths you touched call for/.test(ci) &&["`scripts/check-consistency.ts`", "`scripts/check-landing.ts`", "commitlint"].every((w) => ci.includes(w)) && /the suites your sandbox can't run/.test(ci) && /You will not see its result/.test(ci), "CI: the code gate, naming the checker, the landing check and commitlint, and that the worker never sees its result");
+      const verify = part("Each Verify item answered");
+      ok(/name each of the ticket's Verify items in its own words, then say how you checked it or why you couldn't/.test(verify) && /answered only by its number \("item 2: done"\) reads as unanswered and fails the gate/.test(verify) && /The PR body carries your report/.test(verify), "the Verify items: each answered in the report in its own words, since the gate looks for them, and shown on the PR");
+      ok(/how you checked each Verify item \(each named in its own words, as the bar asks\)/.test(brief.slice(brief.indexOf("# Done condition"))), "the done condition's report points back to it");
+      // The brief's claim about the gate, held against the gate's own reader: were mentionsVerify to change, this says so.
+      const items = ["`brief-check.ts`: the worker's brief names the fragment and its path for the ticket", "After a live run, a search on stable for the ticket finds the run's thought", "the suite passes"];
+      const asAsked = items.map((v) => `Verify, "${v}": checked by running the self-check, which passed.`).join("\n");
+      const byNumber = items.map((_, i) => `Item ${i + 1}: done.`).join("\n");
+      ok(items.every((v) => mentionsVerify(asAsked, v)), "a report that names each Verify item in its own words, as the brief asks, is read by the gate as answering each");
+      ok(items.every((v) => !mentionsVerify(byNumber, v)), "and one that answers each by its number alone is read as answering none, as the brief warns");
+      const resume = buildResumeBrief({ findings: ["a finding"], branch: "agent/smd-9-x", bundlePath: "/t/b.bundle" });
+      ok(/takes your first one's place as the one the gate reads, so answer every Verify item in it again/.test(resume) && /name each of the ticket's Verify items in its own words/.test(resume) && /reads as unanswered and fails the gate/.test(resume), "the resume's brief says it again: its report is the one gated once the resume is taken");
     });
 
     section("buildBrief fences a ticket that tries to break out", () => {
