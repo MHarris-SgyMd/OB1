@@ -362,7 +362,7 @@ Records are pruned after 90 days.
   * the clone and the review's checkout, while the run lasts. Each session's temp directory is `/private/tmp/obr-<8 hex>` instead (layer 2), made by the runner for that session alone and removed when the run ends;
   * the record, which the agent can't write: the run's facts as JSON (ticket, base, branch, PR, process group, outcome, steps owed, time, turns, cost, gate results), its profiles, the guard's log, the transcripts, the bundle and the diff.
 
-  SMD-4091's summary reads these. Each run's summary is also captured on stable as a thought (decided 2026-11-06), through the REST core with the runner's own key.
+  SMD-4091's summary reads these (`report.ts`, "The pilot" below). Each run's summary is also captured on stable as a thought (decided 2026-11-06), through the REST core with the runner's own key; that capture is not built yet.
 * **Stopping it:** a `disabled` file beside the secrets stops new runs, while step 0 goes on renewing and releasing. `setup.ts unschedule` stops the schedule (`launchctl bootout gui/<uid>/local.ob1.agent-runner`, and its plist deleted).
 
 ## The pilot
@@ -375,6 +375,15 @@ Five to ten tickets the maintainer labels by hand, one run at a time, every PR a
 * any rule broken: a touch of stable or the canary, a claim or clone left behind, a push of anything but an `agent/` branch.
 
 SMD-2682 step 4 widens acting further only with step 3's numbers in hand; this report is the first of them.
+
+`scripts/agent-runner/report.ts` reads these measures (SMD-4091 PR 1; the runner's README, "The report of the runs"): a read-only command over the run records and, for a run that opened a PR, GitHub.
+
+* **Merged unchanged** is a merged PR with no commit made on it after the commit the runner pushed, merges aside. The share is over the PRs that ended; a merged PR whose commits couldn't be read may be unchanged or changed, so the share is then a range.
+* **CI passed first time** is what each workflow's first go at the commit the runner pushed came to: its first run there, at its first attempt. An older run cancelled, left queued, never approved or marked stale is passed over for a newer one; one still going is not. A first go that failed, with CI passing there now, is counted apart, and is no first-time pass. GitHub doesn't say who cancelled a run: a cancelled first go is taken as cut short by a later push, neither a pass nor a failure, unless the PR's head hasn't moved, the run was re-run, or step 0 had recorded CI on the commit; then it counts as failed.
+* **Time** is from a run's start to the end of its own work, and **cost** is what its sessions reported. The summary gives every run's cost over the PRs merged so far, decision 4's measure.
+* **Left behind** is read as far as a record shows: a work tree still there 30 minutes after a run's work ended, a claim's token still kept then by a settled run that owes no release, and a claim that couldn't be released because its token was lost. A touch of stable or the canary is not read: the sessions have no network, and no record could show one. Nor is a push of anything but an `agent/` branch: the runner refuses one before it pushes, and a record names only the branch it made.
+
+For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. The tokens a session used are not kept: a record has each session's cost.
 
 ## Cuts
 
