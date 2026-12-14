@@ -1557,14 +1557,25 @@ same decision at a terminal (`db/README.md`).
   reviewer on it unseen (review pass 1).
 - **A decision another reviewer already made** since the caller's read is
   `REFUSED_PART_ALREADY_DECIDED` (409) with `sinceRead: true`: there is nothing
-  to do.
+  to do. `sinceRead` is true only where the caller read another status. A
+  caller that read this status and gave another time is repeating the
+  decision, and is answered as any repeat, `sinceRead: false` (review pass 2:
+  it was told a reviewer had decided since, and the two answers told a guessed
+  time from the right one).
+- **Reading a part again** is the listing, oldest judged first and a page at a
+  time: no read takes a part's id, so a part judged lately can be pages on.
+  Each refusal that sends its reader there says so.
+- **A decision time written by hand as `infinity`** prints no `decided at:`
+  line, and `was_at` takes no such word: that part is decided in SQL, where
+  migration 167 steps the next decision past it.
 - **An accept** writes no thought, sets no `supersedes` and demotes nothing. It
   is refused, `REFUSED_EDITED_SINCE` (409), when either thought's text was edited
   since the part was judged. The caller then has three choices: `force: true`,
   which waives that and nothing else (the part records that its accept was
-  forced, and each text's fingerprint as accepted); a reject; or, for an
-  undecided part, leaving it, since the pass judges its pair again (the listing
-  marks it `WAITS`). A decided part stands whatever its texts do afterwards.
+  forced, and each text's fingerprint as accepted); a reject, of a part not
+  rejected already; or, for an undecided part, leaving it, since a decide-mode
+  run of the pass takes a waiting part up where it can (the listing marks it
+  `WAITS`). A decided part stands whatever its texts do afterwards.
 - **A reject** records that the statement stands, and the pass does not propose
   that statement for the pair again. Of an accepted part, it takes the part off
   its thought and clears what the accept recorded. Either decision can be
