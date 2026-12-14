@@ -1036,14 +1036,13 @@ async function selfCheck(): Promise<number> {
     const nr = async (f: Fetch, tickets = ["SMD-1"], c: Config = cfg, k: string | null = "k") => readNeighbours(f, c, k, tickets);
     const notRun = (m: Map<string, NeighboursRead>, id = "SMD-1"): string => { const r = m.get(id); return r && "notRun" in r ? r.notRun : "(read)"; };
     await ok(() => boardSyncStale(brainOf()) === null, "board-sync current: a row neither stale nor ended, its last pass not failed");
-    await ok(() => boardSyncStale(brainOf([{ ...FRESH, limited: { until: "2026-12-13T00:00:00Z", by: "linear" } }]), Date.parse("2026-12-13T00:00:01Z")) === null && boardSyncStale(brainOf([{ ...FRESH, limited: { until: "2026-12-13T00:00:00Z", by: "linear" } }]), Date.parse("2026-12-12T23:59:59Z")) !== null, "a rate-limit hold whose time has passed is over, though the field waits on the row for the next pass; one still ahead holds (review pass 3)");
+    await ok(() => (boardSyncStale(brainOf([{ ...FRESH, outcome: "failed", limited: { until: "2026-12-13T00:00:00Z", by: "linear" } }])) ?? "").includes("last pass failed") && (boardSyncStale(brainOf([{ ...FRESH, limited: { until: "2000-01-01T00:00:00Z", by: "linear" } }])) ?? "").includes("holding on Linear's rate limit"), "a rate-limit hold as board-sync writes it, its last pass failed, is not current; nor is one past its time, since no pass has cleared it (review pass 4)");
     await ok(() => [
       [{ tier: "stable", database: { workers: {} } }, "carries no worker heartbeats"], [{ tier: "stable" }, "carries no worker heartbeats"], [brainOf([]), "no board-sync heartbeat"],
       [brainOf([{ ...FRESH, worker: "sleep" }]), "no board-sync heartbeat"], [brainOf([{ ...FRESH, stale: true }]), "is stale"], [brainOf([{ ...FRESH, stale: undefined }]), "is stale"],
       [brainOf([{ ...FRESH, ended: true }]), "has stopped"], [brainOf([{ ...FRESH, outcome: "failed" }]), "last pass failed"],
       [brainOf([{ ...FRESH, outcome: null }]), "finished no pass"], [brainOf([{ ...FRESH, ended: true, outcome: "stopped" }]), "has stopped"],
       [brainOf([{ ...FRESH, limited: { until: "2099-01-01T00:00:00Z", by: "linear" } }]), "holding on Linear's rate limit until 2099-01-01T00:00:00Z"],
-      [brainOf([{ ...FRESH, limited: { until: "not a time", by: "backoff" } }]), "holding on Linear's rate limit until not a time"],
     ].every(([b, has]) => (boardSyncStale(b) ?? "").includes(has as string)), "board-sync stale, stopped, failed, absent or unread is said, and never read as current");
     const none: { url: string }[] = [];
     const quiet = brain(brainOf(), () => json(neighboursOf({})), none);

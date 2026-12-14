@@ -375,12 +375,10 @@ export async function readClaims(fetchImpl: Fetch, cfg: Config, key: string | nu
  * WorkerHeartbeat): null when it is, else why not. Current is a board-sync row neither stale (older than three of its
  * intervals) nor ended (a stopped pass ends the row, brain-info.ts), whose last pass ended ok: one that failed, or none
  * yet since board-sync started, leaves the links as they were (review pass 1); and not holding on Linear's rate limit
- * (`limited`, until a time still ahead of `now`), which it does while still stamping, its outcome still the last
- * pass's (review passes 2 and 3: the field stays on the row once its time has passed, until the next pass). The
- * neighbour check reads links board-sync copied, so links it stopped copying say nothing of the board now (SMD-5137
- * PR 3a, the maintainer's call of 2026-12-13).
+ * (`limited`). The neighbour check reads links board-sync copied, so links it stopped copying say nothing of the board
+ * now (SMD-5137 PR 3a, the maintainer's call of 2026-12-13).
  */
-export function boardSyncStale(brain: unknown, now: number = Date.now()): string | null {
+export function boardSyncStale(brain: unknown): string | null {
   const workers = (brain as { database?: { workers?: { heartbeats?: unknown } } } | null)?.database?.workers;
   const beats = workers?.heartbeats;
   if (!Array.isArray(beats)) return "the brain's answer carries no worker heartbeats, so board-sync's state can't be read";
@@ -391,12 +389,12 @@ export function boardSyncStale(brain: unknown, now: number = Date.now()): string
   if (b.ended !== false) return "board-sync has stopped, so the links it copied may be old";
   if (b.outcome === "failed") return "board-sync's last pass failed, so the links it copied may be old";
   if (b.outcome !== "ok") return "board-sync has finished no pass since it started, so the links it copied may be old";
+  // A hold on Linear's rate limit: board-sync re-stamps its row alive with its last pass failed, which the check above
+  // reads, and clears `limited` only when a pass after the hold ends ok (db/sync-linear.ts triggerPasses). So while the
+  // field is on the row, past its time or not, no pass has copied the links since the hold began: a row saying both
+  // ok and limited is read as held (review pass 4: pass 3 let a hold past its time count as current).
   const limited = (b as { limited?: { until?: unknown } }).limited;
-  if (limited !== undefined && limited !== null) {
-    const until = typeof limited.until === "string" ? Date.parse(limited.until) : NaN;
-    // A hold whose time has passed is over: the field waits for the next pass to clear it. One that can't be read holds.
-    if (!(Number.isFinite(until) && until <= now)) return `board-sync is holding on Linear's rate limit${typeof limited.until === "string" ? ` until ${limited.until}` : ""}, so the links it copied may be old`;
-  }
+  if (limited !== undefined && limited !== null) return `board-sync is holding on Linear's rate limit${typeof limited.until === "string" ? ` until ${limited.until}` : ""}, so the links it copied may be old`;
   return null;
 }
 
