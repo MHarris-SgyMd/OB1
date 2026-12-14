@@ -241,7 +241,7 @@ import { openSql } from "./connect.ts";
 import type { Branch } from "./test-support.ts";
 import { digestOf, markerAnswers } from "./bench-oracle.ts";
 import type { OracleAnswer, OracleCache } from "./bench-oracle.ts";
-import { BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, HNSW_BOUNDS, HNSW_SEEDS, parseSetConfig } from "./config.mjs";
+import { BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, HNSW_BOUNDS, HNSW_SEEDS, parseSetConfig } from "./plan-config.mjs";
 import { assertDistinctBackends, closedLoop, summarise } from "./bench-load.ts";
 import { median } from "./bench-common.ts";
 import type { LoadRun, Mix, Slot, SlotLoad } from "./bench-load.ts";
