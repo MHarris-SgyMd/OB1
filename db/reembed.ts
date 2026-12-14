@@ -146,7 +146,7 @@
  * for), a raw INSERT, a capture from an older server — and counts as not at any
  * model; so does a row with no vector, whatever its label says. Under the
  * model's own key (`reembed:<model>@<dim>`, the default; poolModelFor in
- * config.mjs is the rule, shared with preflight) the pool is built from that
+ * pass-keys.mjs is the rule, shared with preflight) the pool is built from that
  * fact rather than from every thought: enqueue_thoughts is given the ids
  * not at the target, so a thought already at it with no row under the key is
  * finished and is never re-embedded "harmlessly" (one provider call each), and
@@ -216,7 +216,7 @@
  *
  * ── What preflight sees ─────────────────────────────────────────────────────
  * A pass is UNFINISHED while any row under its key is pending, still leased or
- * failed — the rule is passUnfinished() in config.mjs, shared with
+ * failed — the rule is passUnfinished() in pass-keys.mjs, shared with
  * server-portable/preflight.ts, which reads the claim table on every start and
  * warns, in the counts printed here (formatPassCounts, the other shared
  * definition), for every unfinished key that starts with `reembed:`. The
@@ -353,7 +353,7 @@
  * claim row by hand. --accept-failed <thought-id…> is the operator's way to
  * say "I know": the row becomes succeeded with the caveat
  * `kept the vector it had; accepted by the operator: <the failure>`
- * (ACCEPTED_CAVEAT_PREFIX in config.mjs, the one spelling both tools read) —
+ * (ACCEPTED_CAVEAT_PREFIX in pass-keys.mjs, the one spelling both tools read) —
  * SMD-1021's rule unchanged: a succeeded row's last_error is what the worker
  * could not do, here what the operator has accepted it will not do. The row's
  * timestamps are left as the FAILURE's, and the bound below is measured from
@@ -417,7 +417,7 @@
  * the row returns to the pool as any moved row does (a metadata-only edit
  * reopens it too: one evidence rule, not two). Preflight counts an acceptance
  * only under the OWN key of the model it judges against, the recorded one
- * (config.mjs's ACCEPTED_BY_MODEL_SQL says why not a backfill key of that
+ * (pass-keys.mjs's ACCEPTED_BY_MODEL_SQL says why not a backfill key of that
  * model): an acceptance under B's key says "stays where it is while the
  * corpus moves to B", and after a move to C it says nothing — C's own pass has
  * no row for the thought, pools it, and it is accepted under C's key or not.
@@ -469,13 +469,19 @@
 
 import type { SQL } from "bun";
 import {
-  ACCEPTED_BY_MODEL_SQL,
   REAPPLY_COMMAND,
+  embeddingConfigWarnings,
+  embeddingContract,
+  UPDATE_THOUGHT_SIGNATURE,
+  UPDATE_THOUGHT_SIGNATURE_9,
+  UPDATE_THOUGHT_SIGNATURE_10,
+  validateEmbeddingConfig,
+} from "./config.mjs";
+import {
+  ACCEPTED_BY_MODEL_SQL,
   REQUEUE_SET_SQL,
   ACCEPTED_CAVEAT_PREFIX,
   CORPUS_BY_MODEL_SQL,
-  embeddingConfigWarnings,
-  embeddingContract,
   formatPassCounts,
   parseReembedKey,
   type PassCounts,
@@ -484,11 +490,7 @@ import {
   REEMBED_KEY_PREFIX,
   reembedKey,
   summariseCorpusByModel,
-  UPDATE_THOUGHT_SIGNATURE,
-  UPDATE_THOUGHT_SIGNATURE_9,
-  UPDATE_THOUGHT_SIGNATURE_10,
-  validateEmbeddingConfig,
-} from "./config.mjs";
+} from "./pass-keys.mjs";
 import { createEmbedder, isRedirect, PROVIDER_ERROR_CHARS, ProviderError, providerDown, resolveEmbedConfig, shownBase, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, mayLeaveBox, ROW_UNITS, type EgressSubject } from "../server-portable/egress.ts";
@@ -691,7 +693,7 @@ function poolRules(sql: SQL, target: string, backfill: boolean) {
                 notAtTarget()})`;
   /**
    * An accepted row — see "Saying I know": a succeeded row whose caveat is the
-   * operator's. Recognised by the prefix config.mjs spells once for both tools.
+   * operator's. Recognised by the prefix pass-keys.mjs spells once for both tools.
    */
   const accepted = () => sql`status = 'succeeded' AND last_error IS NOT NULL AND starts_with(last_error, ${ACCEPTED_CAVEAT_PREFIX})`;
   /**
@@ -1174,7 +1176,7 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
 
   /**
    * How this key pools — see "The row says which model it is at" in the header.
-   * poolModelFor (config.mjs, shared with preflight) names the model a model's
+   * poolModelFor (pass-keys.mjs, shared with preflight) names the model a model's
    * own key pools against and null for a backfill key, which pools every
    * thought. The target the rows are judged against is the KEY's model where it
    * names one — for a run that is the configured model, since a --job naming

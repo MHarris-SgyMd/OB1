@@ -42,7 +42,7 @@ import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { buildJudgeMessages, consolidateKey, CONSOLIDATE_PROMPT_VERSION, cutByCodePoint, DECIDE_KEY_TAIL_SQL, evidenceIn, isDecideKey, oneLine, outdatesConfidence, ownWords, PASS_SETTLED_PREFIX, REASON_MAX, VERDICTS, type Judgement, type PairSide, type PartToRecord, type Verdict } from "./consolidate.ts";
 import { jevChoose, type JevConfig, type JevModelInfo, type JevOption } from "./jev.ts";
-import { CONSOLIDATE_KEY_PREFIX } from "../db/config.mjs";
+import { CONSOLIDATE_KEY_PREFIX } from "../db/pass-keys.mjs";
 import { isRecord } from "./is-record.ts";
 import { faultCode } from "./sqlstate.ts";
 

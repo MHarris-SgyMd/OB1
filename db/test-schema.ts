@@ -42,10 +42,6 @@ import {
   substituteMigration,
   DEFAULT_CHUNK_CONTEXT,
   resolveBackfillLimit,
-  ACCEPTED_CAVEAT_PREFIX,
-  CLAIM_EVIDENCE_ROWS_SQL,
-  REEMBED_KEY_MODEL_SQL_RE,
-  REEMBED_OWN_KEY_SQL_RE,
   RELEASE_SHIPPED_RE,
   THOUGHT_STATS_SHIPPED_RE,
   UPSERT_THREE_ARG_SHIPPED_RE,
@@ -82,6 +78,12 @@ import {
   walkRemedy,
   UPDATE_THOUGHT_SIGNATURE_9,
 } from "./config.mjs";
+import {
+  ACCEPTED_CAVEAT_PREFIX,
+  CLAIM_EVIDENCE_ROWS_SQL,
+  REEMBED_KEY_MODEL_SQL_RE,
+  REEMBED_OWN_KEY_SQL_RE,
+} from "./pass-keys.mjs";
 import { stripSqlComments, supabaseIsmsIn } from "./sql-rules.mjs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
