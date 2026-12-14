@@ -1700,6 +1700,26 @@ export async function selfCheck(): Promise<number> {
       ok(!conflict.ok && conflict.conflict === head && conflict.problem.includes(head.slice(0, 12)), `a commit that conflicts is named: the second, whose g.txt main wrote too (${JSON.stringify(conflict)})`);
       ok(!existsSync(scratch), "and the message's file is removed then too");
       rmSync(work, { recursive: true, force: true });
+
+      // Each commit is merged over its own parent (`--merge-base`): over the run's base, which git would pick itself, a
+      // later commit that undoes an earlier one's line would get it back with no conflict said (review pass 1).
+      const undo = freshRepo({ "x.txt": "1\n2\n3\n4\n5\n6\n7\n" });
+      const w2 = mkdtempSync(join(fixture, "rb-undo-"));
+      git(["clone", "-q", undo.bare, w2]);
+      git(["-C", w2, "switch", "-q", "-c", "agent/smd-9-undo"]);
+      const commitAs = (msg: string) => { git(["-C", w2, "add", "-A"]); git(["-C", w2, "-c", "user.name=Agent Bot", "-c", "user.email=bot@runner", "commit", "-q", "-m", msg]); };
+      writeFileSync(join(w2, "x.txt"), "1\nADDED\n2\n3\n4\n5\n6\n7\n");
+      commitAs("[core] add a line (SMD-9)");
+      writeFileSync(join(w2, "x.txt"), "1\n2\n3\n4\n5\n6\n7\n");
+      writeFileSync(join(w2, "y.txt"), "y\n");
+      commitAs("[core] take it out again (SMD-9)");
+      const undoHead = git(["-C", w2, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", w2, "push", "-q", "origin", "agent/smd-9-undo"]);
+      const undoOnto = githubMain(undo.bare, undo.base, WF_CHANGED);
+      const u = rebaseOnto(git, undo.bare, { base: undo.base, head: undoHead, onto: undoOnto, bot: { name: "Agent Bot", email: "bot@runner" }, scratch });
+      const blob = (c: string, p: string) => git(["-C", undo.bare, "rev-parse", `${c}:${p}`]).stdout.trim();
+      ok(u.ok && blob(u.head, "x.txt") === blob(undoHead, "x.txt") && blob(u.head, "y.txt") === blob(undoHead, "y.txt"), "a later commit that undoes an earlier one's line: the line stays undone, each file as the branch has it");
+      rmSync(w2, { recursive: true, force: true });
     });
 
     await section("main as GitHub has it after the gate: where its workflows differ, the commits are put on it and gated again, before the suites (SMD-5306)", async () => {

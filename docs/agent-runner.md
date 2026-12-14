@@ -254,7 +254,7 @@ The money limits below are settings with these defaults (SMD-4963): `config.json
   * 30 for the worker session;
   * 5 for the review;
   * 10 for the resumed worker;
-  * 5 for the gate and publishing;
+  * 5 for the gate and publishing, which in a run asked to publish includes the read of `main` and, where its workflows differ, putting the commits on it and the second gate (SMD-5306, step 7);
   * 5 for the runner's container suites after the gate (SMD-4998; `suitesMs`; up to 30 seconds more when podman must force a container out), the design's worker share cut from 35 to 30 for it (the code's worker cap was 30 already: SMD-4657).
 * **Money, per run:** the worker session's $10 covers both of its runs. The resumed run's `--max-budget-usd` is what the first run left, and the resume happens only when that is at least $1 (the flag takes no zero). The review's $3 covers both its reads: the second read's `--max-budget-usd` and time limit are what the first left of the review's, and the worker is resumed only when that is at least $1 and 5 minutes (`secondReviewMinUsd`, `secondReviewMinMs`), so no resume's changes go unread. A resumed session's `--max-budget-usd` counts only its new spend while its reported cost runs on from its first run's (read in the 2.1.319 binary, before the pin moved to 2.1.329, and not read again since; no probe runs a resume yet). The time figures above and the code's caps differ: SMD-4657. By those ceilings a run spends about $13; `--max-budget-usd` is Claude Code's own estimate and can overshoot.
 * **Money, per day:**
