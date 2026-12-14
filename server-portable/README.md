@@ -1492,28 +1492,36 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 
 Two **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
-extraction recorded, and what callers of `record_thought_mentions` stated. Neither names a
-table in its contract, so a graph store can answer it later (SMD-2758).
+extraction recorded, and what callers of `record_thought_mentions` stated. Nothing either
+returns is a table's shape, so a graph store can answer them later (SMD-2758). Both need
+migration 162: on a brain before it they fault, the error naming the role column.
 
 - **`thought_entities(id, after?, limit?)`** (REST `GET /v1/thoughts/{id}/entities`)
   reads the entities one thought mentions, the most confident mention first: each
   entity's id, type and name, and the thought's mention of it — its `role` (null for a
   plain mention), `confidence` and `extractionKey`, the pass that recorded it
   (`extract:<model>@p<prompt>` for the extraction, `source:api:<source>` for a caller's
-  statement, `source:<system>` for an importer's). `limit` is 1–200 (50 by default);
+  statement, `source:<system>` for an importer's), and when it was recorded
+  (`extractedAt`). The reply gives the thought's `trust`: an ingested thought's entities
+  are a model's reading of outside text, and the MCP text says its notice before them.
+  `limit` is 1–200 (50 by default);
   `total` counts every entity the thought mentions, and a `cursor` pages on, passed back
   as `after` with the same id. A superseded thought's entities are read, the reply naming
   the thought superseding it (`supersededBy`). No thought is `NOT_FOUND` (404).
 - **`entity(id | name, type?, role?, extraction_key?, after?, limit?, neighbours?)`**
   (REST `GET /v1/entity`) reads one entity, by its id or by a name. A name resolves as
   the extraction resolves names (016's `normalize_entity_name`, within a type), and a
-  name a reviewer merged into an entity (its `merged_from`) finds that entity. A name
-  under two or more types is refused, `ENTITY_AMBIGUOUS` (400, naming the `types`),
+  name a reviewer merged into an entity (its `merged_from`) finds that entity, as the
+  writer resolves it. The type is the one the name was filed under: the entity gate files
+  an identifier-shaped person or place (`SMD-12`) as a project or tool, so a read with no
+  type finds it under any. A name under two or more types is refused, `ENTITY_AMBIGUOUS` (400, naming the `types`),
   rather than guessed: ask again with `type`. Neither or both of id and name, or a
   type beside an id, is `REFUSED_ENTITY_INPUT` (400); no entity is `ENTITY_NOT_FOUND`
   (404). The reply carries:
-  - **the entity**: id, type, name, `aliases` (forms recorded, never used to
-    resolve) and when it was first and last seen;
+  - **the entity**: id, type, name (the first form written) and when it was first and
+    last seen, beside the `role` and `extractionKey` asked for (null for none). Not its
+    aliases: `forget_thought` (139) leaves an entity the aliases a
+    forgotten text gave it, so the read does not serve them;
   - **its thoughts**, newest first, an undated thought first of all (as
     `list_thoughts`' newest): each one's id, title, time, trust, the thought
     superseding it (a superseded thought is listed all the same) and its mention's role,
@@ -1526,20 +1534,22 @@ table in its contract, so a graph store can answer it later (SMD-2758).
     (`out` from it, `in` to it, `both` for `related_to` and `co_occurs_with`, which 016
     stores once, lower id first), each with its `support` (how many thoughts state the
     relation, a superseded one's included) and the highest confidence among them; the
-    `neighbours` most supported (20 by default, 0 for none), and `neighboursTotal`. Support
+    `neighbours` most supported (20 by default, 0 for none), and `neighboursTotal` (null
+    when none were asked for). Support
     is the count of 016's edge rows until SMD-2248's `edge_w` exists.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
-  confidences, counts, times and pass keys; an entity's name, its aliases and a thought's
-  title are the text's alone, quoted, as other reads keep outside text out of the value.
-  REST answers the whole value.
+  confidences, counts, times and pass keys; an entity's name and a thought's title are
+  the text's alone, quoted, as other reads keep outside text out of the value. REST
+  answers the whole value.
 - **The server's role** needs `SELECT` on the three tables, which the extraction group
   grants (`migrate.ts --grant <role> --groups extraction`); the compose stack's role holds
-  it. Without it both reads fault, the error naming the table, and preflight's `thought
-  mentions` row names the group's missing grants.
+  it. Without it both reads fault, the error naming the table. On a brain at 162 or
+  later, preflight's `thought mentions` row names the group's missing grants.
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
-  Every read is a few milliseconds at both sizes but two, for an entity on a large share
-  of the brain. A page filtered by role counts each of its mentions' rows: 279 ms for one
-  on 414,390 of a million thoughts. Its neighbours group every edge it has: 1.9 s there,
+  Every read is a few milliseconds at stable's size, and at most a few tens of
+  milliseconds at a million thoughts, but two, for an entity on a large share of the
+  brain. A page filtered by role counts each of its mentions' rows: 353 ms for one on
+  414,390 of a million thoughts. Its neighbours group every edge it has: 2.2 s there,
   until SMD-2248's `edge_w`; pass `neighbours: 0` to skip them. An entity on few thoughts
   is paged by sorting its mentions. One on at least 5,000, and 1% of the brain, is paged
   by walking the thoughts newest first by their `created_at` index and probing each

@@ -2304,7 +2304,7 @@ export class SqlStore implements ThoughtStore {
 
   async thoughtEntities(id: string, w: { limit: number; after?: ThoughtEntityPosition }): Promise<ThoughtEntitiesPage> {
     const [thought] = idList([id]);
-    if (thought === undefined) return { exists: false, total: 0, rows: [] };
+    if (thought === undefined) return { exists: false, trust: null, total: 0, rows: [] };
     const after = w.after ?? null;
     // The thought's mentions by 016's primary key (thought_id, entity_id): a thought of 700 (stable's largest, 12-13)
     // is read whole and sorted, and the count is the same rows'.
@@ -2312,19 +2312,20 @@ export class SqlStore implements ThoughtStore {
       : this.sql`(m.confidence < ${after.confidence}::numeric OR (m.confidence = ${after.confidence}::numeric AND m.entity_id > ${after.id}::uuid))`;
     const [head] = await this.sql`
       SELECT EXISTS (SELECT 1 FROM thoughts WHERE id = ${thought}::uuid) AS exists,
+             (SELECT metadata->>'trust' FROM thoughts WHERE id = ${thought}::uuid) AS trust,
              (SELECT count(*)::int FROM thought_entities WHERE thought_id = ${thought}::uuid) AS total`;
-    if (head?.exists !== true) return { exists: false, total: 0, rows: [] };
+    if (head?.exists !== true) return { exists: false, trust: null, total: 0, rows: [] };
     const rows = await this.sql`
       SELECT e.id, e.entity_type, e.name, m.mention_role, m.confidence, m.confidence::text AS rank, m.extraction_key, m.extracted_at
         FROM thought_entities m JOIN ob1_entities e ON e.id = m.entity_id
        WHERE m.thought_id = ${thought}::uuid AND ${cut}
        ORDER BY m.confidence DESC, m.entity_id ASC
        LIMIT ${w.limit}::int`;
-    return { exists: true, total: Number(head.total ?? 0), rows: rows.map(normaliseThoughtEntity) };
+    return { exists: true, trust: typeof head.trust === "string" ? head.trust : null, total: Number(head.total ?? 0), rows: rows.map(normaliseThoughtEntity) };
   }
 
   async findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]> {
-    const pick = this.sql`SELECT id, entity_type, name, aliases, first_seen_at, last_seen_at FROM ob1_entities`;
+    const pick = this.sql`SELECT id, entity_type, name, first_seen_at, last_seen_at FROM ob1_entities`;
     if ("id" in by) {
       const [id] = idList([by.id]);
       if (id === undefined) return [];
@@ -2343,7 +2344,7 @@ export class SqlStore implements ThoughtStore {
         UNION ALL
         SELECT e.id, 0 FROM ob1_entities e, n
          WHERE n.n IS NOT NULL AND e.merged_from @> ARRAY[n.n] AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]))
-      SELECT DISTINCT ON (e.entity_type) e.id, e.entity_type, e.name, e.aliases, e.first_seen_at, e.last_seen_at
+      SELECT DISTINCT ON (e.entity_type) e.id, e.entity_type, e.name, e.first_seen_at, e.last_seen_at
         FROM hit JOIN ob1_entities e ON e.id = hit.id
        ORDER BY e.entity_type, hit.rank, e.id`;
     return rows.map(normaliseEntityRecord);
@@ -2391,9 +2392,15 @@ export class SqlStore implements ThoughtStore {
           : from === null || from.at === null ? this.sql`t0.created_at IS NOT NULL`
             : this.sql`t0.created_at <= ${from.at}::timestamptz AND (t0.created_at < ${from.at}::timestamptz OR t0.id < ${from.id}::uuid)`;
         const order = undated ? this.sql`t0.id DESC` : this.sql`t0.created_at DESC, t0.id DESC`;
+        // The window's last thought, where the next starts, is read in the window's own statement: read by a second
+        // one, a thought written or deleted in the window between the two moved it by one, and a page read a thought
+        // twice or skipped one (review pass 1, run).
         const got = await this.sql`
-          WITH win AS MATERIALIZED (SELECT t0.id FROM thoughts t0 WHERE ${bound} ORDER BY ${order} LIMIT ${cap}::int)
-          SELECT s.scanned, h.* FROM (SELECT count(*)::int AS scanned FROM win) s
+          WITH win AS MATERIALIZED (SELECT t0.id, t0.created_at FROM thoughts t0 WHERE ${bound} ORDER BY ${order} LIMIT ${cap}::int)
+          SELECT s.scanned, s.last_id, s.last_at, h.* FROM (
+            SELECT (SELECT count(*)::int FROM win) AS scanned,
+                   (SELECT w.id::text FROM win w ORDER BY w.created_at ASC NULLS LAST, w.id ASC LIMIT 1) AS last_id,
+                   (SELECT w.created_at::text FROM win w ORDER BY w.created_at ASC NULLS LAST, w.id ASC LIMIT 1) AS last_at) s
           LEFT JOIN LATERAL (
             SELECT ${pick}
               FROM win
@@ -2404,7 +2411,8 @@ export class SqlStore implements ThoughtStore {
              ORDER BY t.created_at DESC NULLS FIRST, t.id DESC
              LIMIT ${limit}::int) h ON true`;
         const scanned = Number(got[0]?.scanned ?? 0);
-        return { rows: got.filter((r: Record<string, unknown>) => r.id != null), whole: scanned < cap };
+        const last = got[0]?.last_id == null ? null : { at: got[0].last_at == null ? null : String(got[0].last_at), id: String(got[0].last_id) };
+        return { rows: got.filter((r: Record<string, unknown>) => r.id != null), whole: scanned < cap, last };
       };
       const out: Record<string, unknown>[] = [];
       // The runs left from the cursor: the undated first (from its id), then the dated (from its time).
@@ -2421,14 +2429,9 @@ export class SqlStore implements ThoughtStore {
           if (out.length >= w.limit) break;
           // A window walked whole that left the page short: the mentions are sparse here, and the sort answers.
           if (++windows >= ENTITY_WALK.windows) return null;
-          const [last] = await this.sql`
-            SELECT t0.id::text AS id, t0.created_at::text AS at FROM thoughts t0
-             WHERE ${run.undated ? this.sql`t0.created_at IS NULL AND (${from?.id ?? null}::uuid IS NULL OR t0.id < ${from?.id ?? null}::uuid)`
-               : from === null || from.at === null ? this.sql`t0.created_at IS NOT NULL`
-                 : this.sql`t0.created_at <= ${from.at}::timestamptz AND (t0.created_at < ${from.at}::timestamptz OR t0.id < ${from.id}::uuid)`}
-             ORDER BY ${run.undated ? this.sql`t0.id DESC` : this.sql`t0.created_at DESC, t0.id DESC`} OFFSET ${cap - 1}::int LIMIT 1`;
-          if (!last) break;
-          from = { at: last.at == null ? null : String(last.at), id: String(last.id) };
+          // A full window always has a last thought; none would be a window read empty, the run's end.
+          if (got.last === null) break;
+          from = got.last;
         }
         if (out.length >= w.limit) break;
       }

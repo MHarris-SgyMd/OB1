@@ -1173,10 +1173,14 @@ export type ThoughtEntityRow = {
   id: string; type: string; name: string; role: string | null; confidence: number; extractionKey: string; extractedAt: string | null;
   position: ThoughtEntityPosition;
 };
-/** A thought's entities as read: whether the thought exists, how many entities it mentions, and the page. */
-export type ThoughtEntitiesPage = { exists: boolean; total: number; rows: ThoughtEntityRow[] };
-/** An entity as ob1_entities holds it: its type, name, the other forms the model offered (never resolved) and its first and last sighting. */
-export type EntityRecord = { id: string; type: string; name: string; aliases: string[]; firstSeenAt: string | null; lastSeenAt: string | null };
+/** A thought's entities as read: whether the thought exists, its `metadata.trust`, how many entities it mentions, and the page. */
+export type ThoughtEntitiesPage = { exists: boolean; trust: string | null; total: number; rows: ThoughtEntityRow[] };
+/**
+ * An entity as the reads show it: its type, name (the first form written) and first and last sighting. Not its
+ * aliases: forget_thought (139) leaves an entity the aliases a forgotten text gave it, so a read of them served the
+ * forgotten words to any read key (review pass 1, run).
+ */
+export type EntityRecord = { id: string; type: string; name: string; firstSeenAt: string | null; lastSeenAt: string | null };
 /**
  * Where a page of an entity's thoughts ends, newest first: the thought's created_at as Postgres's text, null for an
  * undated thought (which sorts first, as list_thoughts' newest puts it), then its id, descending.
@@ -1222,7 +1226,6 @@ export function normaliseThoughtEntity(r: Record<string, unknown>): ThoughtEntit
 export function normaliseEntityRecord(r: Record<string, unknown>): EntityRecord {
   return {
     id: String(r.id), type: String(r.entity_type), name: String(r.name ?? ""),
-    aliases: Array.isArray(r.aliases) ? r.aliases.filter((a): a is string => typeof a === "string") : [],
     firstSeenAt: isoTimestampOrNull(r.first_seen_at ?? null), lastSeenAt: isoTimestampOrNull(r.last_seen_at ?? null),
   };
 }

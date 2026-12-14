@@ -1530,20 +1530,22 @@ export function renderRelations(o: Outcome<RelationsResult>): Reply {
 
 // ── The entity graph, read (SMD-2993 PR 1) ───────────────────────────────────
 
-/** An entity's name as the text quotes it: one line, JSON's quotes, so a name holding a quote or a line break shows as itself. */
+/** An entity's name as the text quotes it: on one line (a line break as a space, as oneLine folds it), in JSON's quotes, so a name holding a quote shows as itself. */
 const entityName = (name: string) => JSON.stringify(oneLine(name));
 /** A mention's marks: its role (or a plain mention), confidence and the pass that recorded it. */
 const mentionMarks = (m: { role: string | null; confidence: number; extractionKey: string }) =>
   `${m.role ?? "plain mention"}; confidence ${m.confidence.toFixed(2)}; recorded by ${judgeKeyText(m.extractionKey)}`;
 /** thought_entities: the thought, its superseding thought, the count and cursor, each entity's typed fields — no name. */
 const safeThoughtEntities: Safe<ThoughtEntitiesResult> = (v) => ({
-  id: v.id, supersededBy: v.supersededBy, total: v.total, cursor: v.cursor,
+  id: v.id, trust: v.trust, supersededBy: v.supersededBy, total: v.total, cursor: v.cursor,
   entities: v.entities.map((e) => ({ id: e.id, type: e.type, role: e.role, confidence: e.confidence, extractionKey: e.extractionKey, extractedAt: e.extractedAt })),
 });
 
 export function renderThoughtEntities(o: Outcome<ThoughtEntitiesResult>): Reply {
-  return render(o, ({ id, supersededBy, total, entities, cursor }) => {
-    const superseded = supersededBy ? `\n⚠ Superseded by a newer thought — ID ${supersededBy}; its entities are read all the same.` : "";
+  return render(o, ({ id, trust, supersededBy, total, entities, cursor }) => {
+    // Outside text's entities are a model's reading of it: their names are its words, said so before them (review pass 1).
+    const notice = ingestedNotice({ trust });
+    const superseded = `${supersededBy ? `\n⚠ Superseded by a newer thought — ID ${supersededBy}; its entities are read all the same.` : ""}${notice ? `\n${notice} Its entities' names were read from it.` : ""}`;
     if (total === 0) return `Thought ${id} mentions no entity the brain has recorded.${superseded}`;
     const head = `Thought ${id} mentions ${total} entit${total === 1 ? "y" : "ies"}, the most confident first${entities.length < total ? `, ${entities.length} on this page` : ""}:${superseded}`;
     // A page past the cursor emptied by mentions withdrawn between pages (a re-extraction, a caller's new set).
@@ -1574,9 +1576,8 @@ const safeEntity: Safe<EntityResult> = (v) => ({
 
 export function renderEntity(o: Outcome<EntityResult>): Reply {
   return render(o, ({ entity, role, extractionKey, total, thoughts, cursor, neighbours, neighboursTotal }) => {
-    const aliases = entity.aliases.length ? `; also written ${entity.aliases.map(entityName).join(", ")}` : "";
     const seen = `first seen ${entity.firstSeenAt ?? "at an unknown time"}, last seen ${entity.lastSeenAt ?? "at an unknown time"}`;
-    const head = `Entity ${entityName(entity.name)} — ${entity.type} (ID ${entity.id}), ${seen}${aliases}.`;
+    const head = `Entity ${entityName(entity.name)} — ${entity.type} (ID ${entity.id}), ${seen}.`;
     const filters = `${role === null ? "" : ` in the role ${role}`}${extractionKey === null ? "" : `, recorded by ${judgeKeyText(extractionKey)}`}`;
     let said: string;
     if (total === 0) said = `No thought mentions it${filters}.`;
@@ -1599,7 +1600,7 @@ export function renderEntity(o: Outcome<EntityResult>): Reply {
     : r.code === "ENTITY_AMBIGUOUS" ? `Refused: that name stands under ${r.types.length} types — ${r.types.join(", ")}: each is an entity of its own. Ask again with \`type\` set to one of them.`
       : r.code === "ENTITY_NOT_FOUND" ? r.id !== undefined
         ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}.`
-        : "Refused: no entity by that name (under the type asked, when one was). A name resolves as the extraction resolves it — case, spacing, hyphens and surrounding punctuation aside, within a type; thought_entities lists a thought's entities with their ids."
+        : "Refused: no entity by that name (under the type asked, when one was). A name resolves as the extraction resolves it — case, spacing, hyphens and surrounding punctuation aside, within a type — and the entity gate files an identifier-shaped person or place (SMD-12) as a project or tool, so ask with no type to find it under any; thought_entities lists a thought's entities with their ids."
         : r.code === "REFUSED_CURSOR" ? r.reason === "filters"
           ? "Refused: that cursor was made for another entity, role or extraction_key — pass it with those of the page that ended with it, or leave out `after` to start from the newest."
           : "Refused: `after` is not an entity cursor — pass the `cursor` the previous page ended with, as it was given, with the same entity, role and extraction_key."
