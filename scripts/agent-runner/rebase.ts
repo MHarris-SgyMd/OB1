@@ -26,7 +26,7 @@ import { oneLine } from "./text.ts";
 export const WORKFLOWS_DIR = ".github/workflows";
 
 /** A full commit or tree id, SHA-1 or SHA-256. */
-const OBJECT_ID = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const OBJECT_ID = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /**
  * The entry for `.github/workflows` at `commit` in `repo`, as `<type>:<mode>:<id>`, `null` when the commit has none
@@ -44,8 +44,8 @@ export function workflowsEntry(git: GitRun, repo: string, commit: string): { ent
   return OBJECT_ID.test(id ?? "") ? { entry: `${type}:${mode}:${id}` } : { problem: `reading ${WORKFLOWS_DIR} at ${commit.slice(0, 12)} gave no object id` };
 }
 
-/** What `rebaseOnto` came to: the new head, a conflict at one of the branch's commits, or a problem. */
-export type RebaseResult = { ok: true; head: string; commits: number } | { ok: false; conflict: string; problem: string } | { ok: false; conflict: null; problem: string };
+/** What `rebaseOnto` came to: the new head, or a problem, `conflict` naming the commit when it is one (null when git failed). */
+export type RebaseResult = { ok: true; head: string; commits: number } | { ok: false; conflict: string | null; problem: string };
 
 /**
  * Put the commits `base..head` (each with exactly one parent: the gate has passed them) on `onto`, oldest first, and

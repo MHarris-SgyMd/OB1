@@ -35,7 +35,7 @@ import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubPaths, scrubUser, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
-import { rebaseOnto, workflowsEntry } from "./rebase.ts";
+import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -260,7 +260,7 @@ export async function ontoMain(a: OntoMainArgs): Promise<{ base: string; head: s
     return null;
   }
   const onto = read.sha;
-  if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(onto)) {
+  if (!OBJECT_ID.test(onto)) {
     note(`main as GitHub has it was read as no commit id, so the gated commit is kept on the run's base`);
     return null;
   }

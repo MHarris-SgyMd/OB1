@@ -1640,8 +1640,11 @@ export async function selfCheck(): Promise<number> {
       rmSync(work, { recursive: true, force: true });
       return sha;
     };
+    /** What a `mainWith` read did: how many times it was asked, and the `main` it gave last. */
+    type MainReads = { n: number; sha?: string };
+    const reads = (): MainReads => ({ n: 0 });
     /** A `mainNow` answering `main` with `files` changed over the base, counting its calls in `calls`. */
-    const mainWith = (files: Record<string, string>, calls: { n: number; sha?: string } = { n: 0 }) => (bare: string, base: string) => async () => {
+    const mainWith = (files: Record<string, string>, calls: MainReads = reads()) => (bare: string, base: string) => async () => {
       calls.n++;
       calls.sha = githubMain(bare, base, files);
       return { ok: true as const, sha: calls.sha };
@@ -1723,7 +1726,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("main as GitHub has it after the gate: where its workflows differ, the commits are put on it and gated again, before the suites (SMD-5306)", async () => {
-      const calls = { n: 0 } as { n: number; sha?: string };
+      const calls = reads();
       const r = await runScenario({ mainNow: mainWith(WF_CHANGED, calls), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       const onto = calls.sha ?? "";
       const p = r.result.publishable;
@@ -1739,11 +1742,11 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("main as GitHub has it after the gate: no change where its workflows are the commit's, where it is the base, or where it can't be read (SMD-5306)", async () => {
-      const same = { n: 0 } as { n: number; sha?: string };
+      const same = reads();
       const s = await runScenario({ mainNow: mainWith({ "README.md": "main moved, its workflows not\n" }, same), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(same.n === 1 && s.record.rebase === undefined && s.result.publishable?.base === s.base && s.result.publishable.head === s.record.head && note(s.record, "with the gated commit's workflow files"), "main moved, its workflows the commit's: the gated commit is kept on the run's base, and a note says why");
-      const atBase = await runScenario({ mainNow: () => async () => ({ ok: true, sha: "" }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
-      ok(atBase.result.gatePassed === true && atBase.record.rebase === undefined && note(atBase.record, "read as no commit id"), "a read that gives no commit id is no move, and said");
+      const noId = await runScenario({ mainNow: () => async () => ({ ok: true, sha: "" }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(noId.result.gatePassed === true && noId.record.rebase === undefined && note(noId.record, "read as no commit id"), "a read that gives no commit id is no move, and said");
       const unmoved = await runScenario({ mainNow: (_bare, base) => async () => ({ ok: true, sha: base }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(unmoved.record.rebase === undefined && unmoved.result.publishable?.base === unmoved.base && !unmoved.record.notes.some((n) => n.includes("main on GitHub")), "main still at the base: nothing to say");
       const token = `wc_${"a".repeat(64)}`;
@@ -1754,7 +1757,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("main as GitHub has it after the gate: a conflict, or a gate the new commit fails, keeps the gated commit and its branch, and says so (SMD-5306)", async () => {
-      const clash = { n: 0 } as { n: number; sha?: string };
+      const clash = reads();
       const c = await runScenario({ mainNow: mainWith({ ...WF_CHANGED, "f.txt": "main wrote this too\n" }, clash), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       const kept = c.record.rebase?.from ?? "";
       ok(c.result.gatePassed === true && c.record.rebase?.outcome === "conflict" && c.record.rebase.at === kept && c.record.rebase.onto === clash.sha, "a conflict: recorded, naming the commit");
@@ -1764,7 +1767,7 @@ export async function selfCheck(): Promise<number> {
 
       // A commitlint that passes the first gate's one commit and fails the second's: the new commit fails the gate.
       let seen = 0;
-      const second = { n: 0 } as { n: number; sha?: string };
+      const second = reads();
       const g = await runScenario({ mainNow: mainWith(WF_CHANGED, second), commitlint: () => (++seen === 1 ? { ok: true, problems: [] } : { ok: false, problems: ["subject-case"] }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       const from = g.record.rebase?.from ?? "";
       ok(g.result.gatePassed === true && g.record.rebase?.outcome === "gate-failed" && (g.record.rebase.failed ?? []).length > 0 && typeof g.record.rebase.head === "string" && g.record.rebase.head !== from, `the new commit failed the gate: recorded, with its checks (${JSON.stringify(g.record.rebase?.failed)})`);
