@@ -859,7 +859,7 @@ how many are pending, how long ago the oldest was judged (a pass that re-judges
 a stale proposal restarts it), how many pair two tickets the board does not link
 — filed under two different tickets, `metadata.ticket` else `metadata.issue`,
 with no active Linear link between them now (079's `child_of`, `blocks`,
-`blocked_by`, `relates_to`, and a `duplicate_of` either way), so a link made
+`blocked_by`, `relates_to`, 169's `parent_of`, and a `duplicate_of` either way), so a link made
 after a verdict takes the pair out; not counted before 079 — and the stale
 ones; `none pending` when there is none.
 `consolidate.ts --accept`/`--reject` and the `review_supersession_proposal` tool decide
@@ -1637,7 +1637,10 @@ and MCP alike:
 - **`claimed_neighbours`** (`GET /v1/claims/neighbours?ticket=…`, read scope;
   SMD-5137): the tickets near one ticket that hold an unreleased claim, live or
   lapsed, as the agenda's `claimedNeighbours` note says them for its rows (SMD-4517):
-  one Linear link away (parent or child, blocks, relates, duplicate), or two through
+  one Linear link away (parent or child, blocks, relates, duplicate; a child read off
+  its own row's `child_of` or its parent's `parent_of`, migration 169 (SMD-5218), so a
+  child the brain holds no row for is still its parent's neighbour, and one both rows
+  name is listed once), or two through
   a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
   or blocks links at each of the two hops. It answers `neighbours`, the nearest
   first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),

@@ -30,8 +30,8 @@
 import { ENTITY_TYPES, type EntityType } from "../server-portable/entities.ts";
 import type { PriorityScale } from "../server-portable/priority-scale.ts";
 
-/** The relations a source's structured layer may state between two of its items — 053's `link` facet admits exactly these. */
-export const LINK_RELATIONS = ["references", "child_of", "blocks", "blocked_by", "relates_to", "duplicate_of"] as const;
+/** The relations a source's structured layer may state between two of its items — 053's `link` facet admits exactly these (`parent_of` since 169, SMD-5218: the parent's side of `child_of`, as `blocked_by` is of `blocks`). */
+export const LINK_RELATIONS = ["references", "child_of", "parent_of", "blocks", "blocked_by", "relates_to", "duplicate_of"] as const;
 export type LinkRelation = (typeof LINK_RELATIONS)[number];
 
 /** A source system's name: one lower-case word, as thought_sources.system and a link's `system` spell it. */

@@ -734,6 +734,17 @@ const APPLY_110 = "Apply db/migrations/110_listing_pages.sql.";
 const APPLY_073 = "Apply db/migrations/073_thought_trust_on_the_row.sql.";
 const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
 /**
+ * 169 last defines consolidation_tickets_linked (on 079's body) and
+ * thought_facets_validate (on 134's), each admitting the `parent_of` link
+ * (SMD-5218). 079 or 134 applied by hand alone puts its body back: a pair of
+ * thoughts filed under a parent and the child it names is judged again, or
+ * every parent_of link board-sync writes is refused, failing that ticket's
+ * write. So 079's and 134's remedies name 169 after them, where 169 stands
+ * (record_source_links keeps parent_of, which no remedy undoes) and the
+ * ledger, if read, records it.
+ */
+const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last defines consolidation_tickets_linked and thought_facets_validate, which 079 and 134 also hold, so either applied alone puts back a link rule with no parent_of: a parent and its child judged as unlinked, or every parent_of link board-sync writes refused";
+/**
  * 063 also holds rebuild_derived, derivation_descendants and
  * ob1_record_derivation, which the settled parts' file last defines
  * (SMD-4446: rebuild_derived on 150's body, which is 067's with the tags'
@@ -2049,7 +2060,10 @@ if (configFailed) {
                           WHERE n.nspname = 'public' AND p.proname = 'thought_audit_refuse_mutation'
                             AND p.prosrc LIKE '%ob1:audit-amend-redacts-forgotten-only%') AS gate139,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'record_thought_mentions') AS has162`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean }[];
+                          WHERE n.nspname = 'public' AND p.proname = 'record_thought_mentions') AS has162,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'record_source_links'
+                            AND p.prosrc LIKE '%parent_of%') AS has169`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean }[];
         /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
         const gateBehind = laterFiles.has139 && !laterFiles.gate139;
         /**
@@ -2090,6 +2104,8 @@ if (configFailed) {
           // 162 last, after any remedy naming 060, 061 or 139 (SMD-3339): it last
           // defines a function each holds. 046's and 055's remedies name 060.
           const last162 = laterFiles.has162 && byHand("162") ? [THEN_162] : [];
+          // 169 after 079 and 134 (SMD-5218): it last defines a function each holds.
+          const last169 = laterFiles.has169 && byHand("169") ? [THEN_169] : [];
           const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162)
             : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
             // 055 re-applied by hand over 060 reads as a brain before 060, and
@@ -2104,6 +2120,7 @@ if (configFailed) {
             // 042's delete-signature remedy names 060 after it (THEN_060_DELETE),
             // and 060 holds ob1_thought_events_in_order (review pass 4).
             : migration === "042" && last162.length > 0 ? chain(...last162)
+            : (migration === "079" || migration === "134") && last169.length > 0 ? chain(...last169)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
             : migration === "073" && byHand("080") ? chain(THEN_080) : apply;

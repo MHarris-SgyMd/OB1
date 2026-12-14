@@ -1214,8 +1214,8 @@ export interface StandingRelations {
 // filed under two different tickets — coalesce(metadata->>'ticket',
 // metadata->>'issue'), the identity node_state and 079 read, so a Linear
 // section row (`ticket`) counts as its ticket's — and the board relates them
-// in no way, now: 079's consolidation_tickets_linked (child_of, blocks,
-// blocked_by, relates_to) says no, and no active Linear duplicate_of joins
+// in no way, now: 079's consolidation_tickets_linked (child_of, parent_of
+// since 169, blocks, blocked_by, relates_to) says no, and no active Linear duplicate_of joins
 // them either way. 079 leaves
 // duplicate_of out on purpose, for the judge — a duplicate pair stays a
 // candidate — but a pair Linear marks duplicate is linked as far as a reader
@@ -1693,7 +1693,7 @@ export function boardPairsValue(field: string, row: { n?: unknown } | undefined)
 // never asked of Linear:
 //
 //   * the board linked the pair since — an active Linear link either way,
-//     079's set (child_of, blocks, blocked_by, relates_to) or duplicate_of,
+//     079's set (child_of, parent_of since 169, blocks, blocked_by, relates_to) or duplicate_of,
 //     the rule the finding was posted under, read now. A pair is posted only
 //     unlinked as the brain knows it; a link Linear made without moving either
 //     ticket's updatedAt reaches the brain at board-sync's next --full pass,
@@ -1803,7 +1803,7 @@ export const FINDING_OUTCOMES_SQL = (sql: SqlTag) => sql`
         FROM thought_facets f
         JOIN thoughts h ON h.id = f.thought_id
        WHERE f.kind = 'link' AND f.payload->>'system' = 'linear'
-         AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+         AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
          AND f.payload->>'target' IN (b.ticket_a, b.ticket_b)
          AND coalesce(h.metadata->>'ticket', h.metadata->>'issue') = CASE WHEN f.payload->>'target' = b.ticket_a THEN b.ticket_b ELSE b.ticket_a END) l ON true
     -- A rejection whose note carries 067's marker is the pass's own settle (a
