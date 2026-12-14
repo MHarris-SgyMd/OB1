@@ -6087,25 +6087,6 @@ validity read, preflight's census and the two `--status` lines.
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
   `server-portable/README.md`), which the GUI's Settled parts page reads
   (PR 3d-1; `dashboard/README.md`).
-- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
-  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
-  core makes (`server-portable/part-review.ts`).
-  - **`--was <status>` is required:** the part's status as `--parts` showed
-    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
-    `decided at:` line `--parts` prints under a decided part. With `pending`
-    or `stale` it is refused.
-  - **A part decided since is refused,** exit 1, even to the same status, and
-    the line gives the part's status and time now and the flags to pass if
-    the decision still holds.
-  - **`--force` goes with `--accept-part`,** for a thought edited since the
-    part was judged; the part then records that its accept was forced.
-    `--note` is recorded with either decision.
-  - **The part records the run's name as who decided,** with the worker
-    key's agent where `OB1_WORKER_KEY` resolves.
-  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
-    beside it reads after it is written. `--dry-run` and `--status` are
-    refused beside it.
-  - **A brain short of migration 167** is told so, with the file's name.
   - **A quote is printed whole.** The row's run holds the markup and the
     link targets inside it, up to the store's 2,000 characters.
   - **`WAITS` and `--status`.** The listing tells a moved text by hashing
@@ -6166,6 +6147,28 @@ milliseconds at the dogfood brains' size. test-schema [148], test-upgrade
 **Migration 164 reads the settled parts that stand on a thought** (SMD-4446
 PR 3c): what a read of a thought shows of its accepted parts.
 
+- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
+  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
+  core makes (`server-portable/part-review.ts`).
+  - **`--was <status>` is required:** the part's status as `--parts` showed
+    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
+    `decided at:` line `--parts` prints under a decided part. With `pending`
+    or `stale` it is refused.
+  - **A part decided since is refused,** exit 1, even to the same status.
+    The line gives the part's status now and the listing that shows who
+    decided it and with what note; it gives no time to pass, so the next
+    decision is made on a read. Where the part already is what the decision
+    would make it, the line says there is nothing to do.
+  - **`--force` goes with `--accept-part`,** for a thought edited since the
+    part was judged; the part then records that its accept was forced.
+    `--note` is recorded with either decision.
+  - **The part records who decided:** the worker key's name and agent where
+    `OB1_WORKER_KEY` resolves, else `consolidate` with no agent.
+  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
+    beside it reads after it is written. `--dry-run` and `--status` are
+    refused beside it, and so are the pass's own `--limit`, `--follow`,
+    `--retry-failed` and `--dump`, which it would drop.
+  - **A brain short of migration 167** is told so, with the file's name.
 - **`settled_parts_on(thought ids, per)`** returns, for each thought asked for
   that holds one, the accepted parts that stand on it: the first `per` of each
   (3 by default, 1 to 50), with `total`, how many stand in all. Nothing lists

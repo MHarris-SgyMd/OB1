@@ -265,6 +265,13 @@ const entries = sources.filter((f) => {
   const partNoWas = run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001");
   ok(wasAlone.code === 2 && /--was goes with --accept-part or --reject-part/.test(wasAlone.err) && partNoWas.code === 2 && /--accept-part takes --was <status>/.test(partNoWas.err),
      `consolidate.ts refuses --was without a part's decision, and a part's decision without --was (exit ${wasAlone.code}, ${partNoWas.code})`);
+  // SMD-4446 PR 3b-3, review pass 1: each of the pass's own flags beside a part's decision is refused at the
+  // terminal, by the flag's name, before anything connects. The rules are test-engines'; this is that a run from
+  // the terminal meets them (run() asks the rules with every option, so the script's own early call need not).
+  const besidePart = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
+    .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", ...f) }));
+  ok(besidePart.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --accept-part takes the pass's place, so ${flag} would be dropped without a word; pass one.`)),
+     `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside a part's decision, each by its name (exit ${besidePart.map(({ r }) => r.code).join(", ")})`);
   const limitList = run("consolidate.ts", "--url", DEAD, "--list", "--limit", "5");
   ok(limitList.code === 2 && /--limit is the pass's thought cap and goes with a run; --list prints up to 50 of a status \(--status counts each status, and the pending by pass\)\./.test(limitList.err), `consolidate.ts refuses --limit beside --list rather than dropping it (exit ${limitList.code})`);
   const listWord = run("consolidate.ts", "--url", DEAD, "--list", "postgres://u:s3cret@h/db");

@@ -21583,22 +21583,32 @@ if (want("16")) {
             const c1a = await cliRow(c1);
             const c1At = c1a.at?.toISOString() ?? "no time";
             const cliListed = await decide(denv, "--parts", "accepted", "--key", CKEY);
-            // On a read of another time the reject is refused, with the part's read now; on the listing's it is made.
+            // On a read of another time the reject is refused; on the listing's it is made. Review pass 1: no refusal
+            // of a stale read gives the decision's time, so the next decision is made on a read of the part. One whose
+            // status is the read's says it is the time that differs; one whose status is another says which; and one
+            // that would make the part what it already is says there is nothing to do.
             const cliStale = await decide(denv, "--reject-part", c1, "--was", "accepted", "--was-at", "2000-01-01T00:00:00.000Z");
+            const cliAlready = await decide(denv, "--accept-part", c1, "--was", "pending");
+            const cliOther = await decide(denv, "--reject-part", c1, "--was", "pending");
+            const cliUndecided = await decide(denv, "--accept-part", c4, "--was", "stale");
             const c1AfterStale = await cliRow(c1);
             const cliReject = await decide(denv, "--reject-part", c1, "--was", "accepted", "--was-at", c1At);
             const c1r = await cliRow(c1);
             assert(cliAccept.code === 0 && cliAccept.out.includes(`  accepted part ${c1}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written\n`)
-                && cliAccept.out.includes(`  to decide it again: --was accepted --was-at ${c1At}`) && /\n  decided by: \S/.test(cliAccept.out)
+                && cliAccept.out.includes(`  to decide it again: --was accepted --was-at ${c1At}`) && /\n  decided by: \S/.test(cliAccept.out) && !cliAccept.out.includes("no agent id recorded")
                 && c1a.status === "accepted" && c1a.by !== null && c1a.note === "[16d] cli agreed" && c1a.forced === false && (await cliThoughts()) === cliBefore
                 && cliListed.code === 0 && cliListed.out.includes(`   decided at: ${c1At}`) && cliListed.out.includes(`part ${c1} `)
-                && cliListed.out.includes("\n  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>\n")
+                && cliListed.out.includes("\n  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged\n")
                 && !(await decide(denv, "--parts", "stale", "--key", CKEY)).out.includes("to decide one")
-                && cliStale.code === 1 && cliStale.out.includes(`  reject refused: the part is no longer as --was says: it is accepted now, decided at ${c1At}. Read it again with --parts accepted, and if the decision still holds pass --was accepted --was-at ${c1At}`)
-                && c1AfterStale.status === "accepted" && c1AfterStale.at?.getTime() === c1a.at?.getTime()
+                && cliStale.code === 1 && cliStale.out.includes("  reject refused: the part is accepted, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its `decided at:` time to the millisecond. Read it again with --parts accepted: its block says who decided it, when and with what note, and a decision made on that read passes that `decided at:` time as --was-at\n")
+                && cliAlready.code === 1 && cliAlready.out.includes("  accept refused: the part is already accepted: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts accepted shows who decided it and with what note)\n")
+                && cliOther.code === 1 && cliOther.out.includes("  reject refused: the part is not as --was says: it is accepted now. Read it again with --parts accepted before deciding: its block says who decided it, when and with what note, and a decision made on that read passes --was accepted and that `decided at:` time as --was-at\n")
+                && cliUndecided.code === 1 && cliUndecided.out.includes("  accept refused: the part is not as --was says: it is pending now. Read it again with --parts pending before deciding, and decide it with --was pending\n")
+                && c1At.length === 24 && [cliStale, cliAlready, cliOther, cliUndecided].every((r) => !r.out.includes(c1At) && !r.out.includes("--was-at 2"))
+                && c1AfterStale.status === "accepted" && c1AfterStale.at?.getTime() === c1a.at?.getTime() && (await cliRow(c4)).status === "pending"
                 && cliReject.code === 0 && cliReject.out.includes(`  rejected part ${c1}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared\n`)
                 && c1r.status === "rejected" && c1r.forced === null && (c1r.at?.getTime() ?? 0) > (c1a.at?.getTime() ?? 0) && cliReject.out.includes(`  to decide it again: --was rejected --was-at ${c1r.at?.toISOString()}`),
-              `consolidate.ts --accept-part on a pending read accepts the part under the run's name with its note, writes no thought, and says the read a later decision passes, the time --parts then prints whole under a line that names the flags, which a page with no part does not print; --reject-part on a read of another time is refused, exit 1, with the part's read now, the part as it was; on that read it is made, the accept's record cleared (exit ${cliAccept.code}, ${cliStale.code}, ${cliReject.code}; ${cliStale.out.trim().split("\n").pop()?.slice(0, 120)})`);
+              `consolidate.ts --accept-part on a pending read accepts the part under the run's name with its note, writes no thought, and says the read a later decision passes, the time --parts then prints whole under a line that names the flags, which a page with no part does not print; --reject-part on a read of another time is refused, exit 1, saying it is the time that differs; a read of another status says which the part has; an accept of a part accepted since says there is nothing to do; none gives the decision's time, and each names the listing that shows who decided; the part as it was; on the listing's read the reject is made, the accept's record cleared (exit ${cliAccept.code}, ${cliStale.code}, ${cliAlready.code}, ${cliOther.code}, ${cliUndecided.code}, ${cliReject.code}; ${cliStale.out.trim().split("\n").pop()?.slice(0, 120)})`);
             // The read is the CLI's to ask: none, or one that fits no part, is a usage refusal before anything is decided.
             const cliNoWas = await decide(denv, "--accept-part", c2, "--note", "no read");
             const cliNoTime = await decide(denv, "--reject-part", c1, "--was", "rejected");
@@ -21606,7 +21616,7 @@ if (want("16")) {
             const cliRepeat = await decide(denv, "--reject-part", c1, "--was", "rejected", "--was-at", c1r.at?.toISOString() ?? "no time");
             assert(cliNoWas.code === 2 && cliNoWas.out.includes("--accept-part takes --was <status>: the part's status as --parts showed it (pending, accepted, rejected, stale).") && (await cliRow(c2)).status === "pending"
                 && cliNoTime.code === 2 && cliNoTime.out.includes("--was rejected takes --was-at <time>: the part's `decided at:` time as --parts rejected printed it.")
-                && cliGone.code === 1 && cliGone.out.includes("  reject refused: no such part: a thought it names is gone, or the pass judged its statement again at a text that moved")
+                && cliGone.code === 1 && cliGone.out.includes("  reject refused: no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id\n")
                 && cliRepeat.code === 1 && cliRepeat.out.includes("  reject refused: already rejected; the decision would change nothing"),
               `a part's decision with no --was, or a decided --was with no --was-at, is a usage refusal (exit 2) that decides nothing; no such part and a decision that repeats the status are refusals of the decision's (exit 1), each in the CLI's words (${cliNoWas.code}, ${cliNoTime.code}, ${cliGone.code}, ${cliRepeat.code})`);
             // A text moves: the accept is refused, naming the side; with --force it is made and the part records it.
@@ -21615,20 +21625,31 @@ if (want("16")) {
             await sql`UPDATE thoughts SET content = ${cliMovedText}, content_fingerprint = content_fingerprint_of(${cliMovedText}) WHERE id = ${cliNew}::uuid`;
             const cliEdited = await decide(denv, "--accept-part", c2, "--was", "pending");
             const c2AfterRefusal = await cliRow(c2);
+            // Review pass 1: the line names the listing that shows the part, by the read given, and offers no reject
+            // of a part that is rejected (c1), nor the pass for a part the pass no longer judges.
+            const cliEditedRejected = await decide(denv, "--accept-part", c1, "--was", "rejected", "--was-at", c1r.at?.toISOString() ?? "no time");
+            const c1AfterEdited = await cliRow(c1);
             const cliForced = await decide(denv, "--accept-part", c2, "--was", "pending", "--force");
             const c2f = await cliRow(c2);
             const cliForceOnReject = await decide(denv, "--reject-part", c3, "--was", "pending", "--force");
-            const cliBeside = await decide(denv, "--reject-part", c3, "--was", "pending", "--parts", "rejected", "--key", CKEY);
+            // …run with no worker key: the part records the run's name with no agent, and the decision's line says
+            // this door's cause, as a proposal's decision does here (review pass 1: it gave none).
+            const cliKeyless = { ...denv };
+            delete cliKeyless.OB1_WORKER_KEY;
+            const cliBeside = await decide(cliKeyless, "--reject-part", c3, "--was", "pending", "--parts", "rejected", "--key", CKEY);
             const c3r = await cliRow(c3), c4Still = await cliRow(c4);
             await sql`DELETE FROM thoughts WHERE id IN (${cliOld}::uuid, ${cliNew}::uuid)`;
-            assert(cliEdited.code === 1 && cliEdited.out.includes("  accept refused: the newer thought has been edited since the part was judged, so its quotes are of a text that is gone; read both with --parts and pass --force if the part still holds, or --reject-part it")
+            assert(cliEdited.code === 1 && cliEdited.out.includes("  accept refused: the newer thought has been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts pending, then pass --force if the part still holds, or --reject-part it, or leave it: a decide-mode run of the pass takes a waiting part up where it can (--status says how many)\n")
                 && c2AfterRefusal.status === "pending"
+                && cliEditedRejected.code === 1 && cliEditedRejected.out.includes("  accept refused: the newer thought has been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts rejected, then pass --force if the part still holds\n")
+                && c1AfterEdited.status === "rejected" && c1AfterEdited.at?.getTime() === c1r.at?.getTime()
                 && cliForced.code === 0 && cliForced.out.includes(`  accepted part ${c2}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written (forced over a text edited since the part was judged, which the part records)`)
                 && c2f.status === "accepted" && c2f.forced === true
-                && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("With --accept-part it accepts a settled part whose thought was edited since the part was judged.")
+                && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged; a reject has no check to waive.")
                 && cliBeside.code === 0 && c3r.status === "rejected" && cliBeside.out.indexOf(`  rejected part ${c3}`) >= 0 && cliBeside.out.indexOf(`  rejected part ${c3}`) < cliBeside.out.indexOf("rejected settled part(s)")
-                && cliBeside.out.includes(`part ${c3} `) && c4Still.status === "pending",
-              `over a text that moved, --accept-part is refused, exit 1, naming the side, the part left pending; with --force it is made and the part records that it was forced; --force on a part's reject is a usage refusal; and a part's decision beside --parts is written before the page is listed, which shows it (exit ${cliEdited.code}, ${cliForced.code}, ${cliForceOnReject.code}, ${cliBeside.code}; forced ${c2f.forced})`);
+                && cliBeside.out.includes(`part ${c3} `) && c4Still.status === "pending"
+                && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)\n"),
+              `over a text that moved, --accept-part is refused, exit 1, naming the side and the listing that shows the part, the part left pending, and for a rejected part offering no reject; with --force it is made and the part records that it was forced; --force on a part's reject is a usage refusal; and a part's decision beside --parts, run with no key, says that cause on its line and is written before the page is listed, which shows it (exit ${cliEdited.code}, ${cliForced.code}, ${cliForceOnReject.code}, ${cliBeside.code}; forced ${c2f.forced})`);
             // (end of SMD-4446 PR 3b-3's rows)
             assert(tiedStored.length === 7 && new Set(tiedStored.map((r) => r.at)).size === 2 && tiedStored.every((r) => /\.654321[+-]\d\d/.test(r.at))
                 && tiedWalk.join() === tiedStored.map((r) => r.id).join() && tiedPages.join() === "2+5,2+3,2+1,1+0",
