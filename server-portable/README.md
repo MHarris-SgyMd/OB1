@@ -1599,10 +1599,12 @@ and MCP alike:
   included; a field left out is kept, and a field is replaced, never cleared.
   The store calls 167's `fill_work_claim_place` once the claim or renewal
   lands, a second call, so of two calls at once with different places the last
-  fill to land wins; the fill writes nothing when nothing would change. A place
-  field never refuses the call: null or blank is none given, one past its bound
-  is not recorded while the claim or renewal lands, and only one over 4000
-  UTF-16 code units refuses the whole call. Where the place is not all
+  fill to land wins; the fill writes nothing when nothing would change. Values
+  are stored cleaned (white space folded, invisible marks deleted). A place
+  field refuses the call only when it is neither a string nor null, or is over
+  4000 UTF-16 code units; otherwise null or blank is none given, and one past
+  its bound is not recorded while the claim or renewal lands. A field not given
+  or not recorded leaves the claim's last value. Where the place is not all
   recorded, the answer says why, in the MCP reply's text too: `placeUnrecorded`
   is `before_167` (a brain without 167's columns), `fill_missing` (167's
   columns without its fill: an operator applies 167 again), `claim_changed`

@@ -109,12 +109,12 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
 /** How long a store remembers that 158's state of a claim was readable, and that 164's read of a thought's parts was, before it asks the catalog again. */
 const WAITING_READABLE_MS = 60_000;
 
+const textOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
 /**
  * The fields 167's fill names as not recorded, and why (SMD-5193 review pass 3), or null where it names none. Only
  * the three fields and the two reasons are read: anything else in the answer is dropped, never shown.
  */
-const textOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
-
 function placeFieldsOf(u: unknown): PlaceFields | null {
   if (u === null || typeof u !== "object") return null;
   const o: PlaceFields = {};
@@ -1280,7 +1280,9 @@ export class SqlStore implements ThoughtStore {
       const [row] = (await this.sql`
         SELECT fill_work_claim_place(${held.id}::uuid, ${token}::text, ${place}::jsonb, ${actorPayload(actor)}::jsonb) AS r`) as { r: unknown }[];
       const r = row?.r as Record<string, unknown> | undefined;
-      if (r?.outcome === "refused") return { ...a, placeUnrecorded: "claim_changed" };
+      // The fill's claim where it answers one (CLAIM_RELEASED does): the claim as it stands now, released, rather than
+      // the claim call's live one (review pass 5: a hook learnt of a release one renewal late).
+      if (r?.outcome === "refused") return { ...a, ...(r.claim ? { claim: normaliseWorkClaim(r.claim, "fill_work_claim_place") } : {}), placeUnrecorded: "claim_changed" };
       if (r?.outcome !== "filled" || !r.claim) return { ...a, placeUnrecorded: "not_filled" };
       const read = normaliseWorkClaim(r.claim, "fill_work_claim_place");
       const at = r.place !== null && typeof r.place === "object" ? (r.place as Record<string, unknown>) : null;

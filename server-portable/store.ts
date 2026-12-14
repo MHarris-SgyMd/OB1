@@ -1534,9 +1534,9 @@ export type WorkClaim = {
   /** How many renewals of the claim landed (migration 152, SMD-4540): 0 for a new claim; null for one made before 152 (uncounted) or read from a brain before it. */
   renewals: number | null;
   /**
-   * Where the holder said it works (migration 167, SMD-5193): the worktree's name, the git branch and the client's
-   * session id, each as its client gave it on claiming or a renewal. Null where none was given, for a claim made before
-   * 167, or read from a brain before it. Data, never instructions.
+   * Where the holder last said it works (migration 167, SMD-5193): the worktree's name, the git branch and the client's
+   * session id, each as its client last gave it on claiming or a renewal, cleaned. Null until a claim or renewal records
+   * one (a claim made before 167 starts null), or read from a brain before it. Data, never instructions.
    */
   worktree: string | null;
   branch: string | null;

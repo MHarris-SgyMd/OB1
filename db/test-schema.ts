@@ -28320,7 +28320,7 @@ console.log("\n[151] Migration 166: two helpers carry a function's grants across
   }
 }
 
-console.log("\n[152] Migration 167: a work claim records where its holder works — work_claims.worktree, branch and session, nullable text, commented; ob1_work_claim_place reading the three from one object, cleaning each and holding it to its own bound on its own, naming one past it or with nothing left, refusing anything but an object, a key outside the three (by its length, never echoed) and a value that is no string; fill_work_claim_place setting each field the place records over the holder's own unreleased claim (the latest wins), one left out, null or not recorded kept and named, writing nothing when nothing would change, moving neither lease nor count, refusing another key's claim (showing nothing of it), a wrong token, a released claim and an unknown one; ob1_work_claim_json carrying the three; claim_work and renew_work_claim left as 152 made them, one form each; the listing as the server reads it carrying them; a re-apply keeping every value, and a re-apply of 152 put right by the restore (SMD-5193)");
+console.log("\n[152] Migration 167: a work claim records where its holder works — work_claims.worktree, branch and session, nullable text, commented; ob1_work_claim_place reading the three from one object, cleaning each and holding it to its own bound on its own, naming one past it or with nothing left, refusing anything but an object, a key outside the three (by its length, never echoed) and a value that is no string; fill_work_claim_place setting each field the place records over the holder's own unreleased claim (the latest wins), one left out, null or not recorded kept, one not recorded named, writing nothing when nothing would change, moving neither lease nor count, refusing another key's claim (showing nothing of it), a wrong token, a released claim and an unknown one; ob1_work_claim_json carrying the three; claim_work and renew_work_claim left as 152 made them, one form each; the listing as the server reads it carrying them; a re-apply keeping every value, and a re-apply of 152 put right by the restore (SMD-5193)");
 {
   type Claim = { id: string; renewals: number | null; expires_at: string; worktree: string | null; branch: string | null; session: string | null };
   type Answer = { outcome: string; code: string | null; claim: Claim | null; token: string | null; unrecorded?: Record<string, string>; place?: Record<string, string | null> };
@@ -28378,6 +28378,17 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
         && /branch is a string or null; this one is number/.test(bad[2]),
       `ob1_work_claim_place refuses (22023) an array, a stray key by its length alone, and a number (${bad.map((b) => b.slice(0, 90)).join(" ; ")})`);
 
+    // JSON null reads as three NULLs, as its comment says (review pass 5: no row read it). And the fill, like 115's
+    // calls, refuses outside READ COMMITTED, its read of the claim otherwise predating its lock.
+    const jsonNull = await placeRead(null);
+    let isolation = "";
+    await db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    try { await db.query(`SELECT fill_work_claim_place('00000000-0000-0000-0000-000000008759'::uuid, 'wc_' || repeat('a', 64), '{}'::jsonb, $1::jsonb)`, [A]); }
+    catch (e) { isolation = `${String((e as { code?: string }).code ?? "?")} ${(e as Error).message.split("\n")[0]}`; }
+    finally { await db.exec("ROLLBACK"); }
+    assert(jsonNull === read[1] && /^0A000 fill_work_claim_place must run under READ COMMITTED; this transaction is REPEATABLE READ/.test(isolation),
+      `JSON null reads as three NULLs, and the fill refuses (0A000) under REPEATABLE READ (${jsonNull} | ${isolation.slice(0, 100)})`);
+
     // The claim functions: 152's, one form each.
     const forms = [await functionsNamed("claim_work"), await functionsNamed("renew_work_claim"), await functionsNamed("fill_work_claim_place")];
     assert(forms.join() === "1,1,1" && (await db.query<{ ok: boolean }>(`SELECT to_regprocedure('claim_work(text,text,text,integer,text,jsonb)') IS NOT NULL AND to_regprocedure('renew_work_claim(uuid,text,integer,jsonb)') IS NOT NULL AS ok`)).rows[0].ok === true,
@@ -28400,7 +28411,7 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
     assert(f2.outcome === "filled" && JSON.stringify(f2.unrecorded) === "{}" && r1.claim!.worktree === "other-tree" && r1.claim!.branch === "smd-8751-x" && r1.claim!.session === "sess-1"
         && f3.outcome === "filled" && JSON.stringify(f3.unrecorded) === JSON.stringify({ session: "past_bound" }) && (await placeOf(c1.claim!.id)) === "calm-fox|smd-8751-x|sess-1"
         && f3.claim!.expires_at === renewedAs.expires_at && f3.claim!.renewals === renewedAs.renewals,
-      `each field recorded replaces the claim's own, one left out, null or past its bound keeps it and is named, the lease and count unmoved (${JSON.stringify([r1.claim?.worktree, f3.unrecorded])}; ${await placeOf(c1.claim!.id)})`);
+      `each field recorded replaces the claim's own, one left out, null or past its bound keeps it, one past its bound named, the lease and count unmoved (${JSON.stringify([r1.claim?.worktree, f3.unrecorded])}; ${await placeOf(c1.claim!.id)})`);
     // Nothing is written when nothing would change (review pass 3): the same place again leaves the row's version.
     const xBefore = await xminOf(c1.claim!.id);
     const same = await fill(c1.claim!.id, c1.token, { worktree: "calm-fox", branch: "smd-8751-x" }, A);

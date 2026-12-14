@@ -1609,7 +1609,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   const placedRest = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: "other-tree", session: "sess-1" });
   const placedList = await rest("GET", "/v1/claims?ticket=smd-9301", undefined, KEYS.reader);
   // A place field never refuses the call (review pass 2): null is none given; one past 167's bound is not recorded and
-  // the renewal lands; only one past 4000 characters is refused, as no place.
+  // the renewal lands; one past 4000 UTF-16 code units refuses the whole call.
   const nullField = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, branch: null });
   const pastBound = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, branch: "b".repeat(300) });
   const pastBoundMcp = await mcp("renew_claim", { id: String(mine?.id), token, branch: "b".repeat(300) });
@@ -1626,7 +1626,7 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
   assert(!notFilledMcp.isError && notFilledMcp.sc.placeUnrecorded === "fill_missing" && /Its place \(worktree, branch, session\) was not recorded: this brain has migration 167's columns but not its fill_work_claim_place, which an operator applies again \(preflight's claim place row names it\)\. The claim stands\./.test(notFilledMcp.text)
       && !pastBoundMcp.isError && /Its branch \(longer than its 255 characters\) was not recorded; any other field given was\. The claim stands;/.test(pastBoundMcp.text)
       && JSON.stringify(pastBoundMcp.sc.placeFields) === JSON.stringify({ branch: "past_bound" }) && !/was not recorded/.test(placedMcp.text),
-    `place over MCP: the reply's text says which field was not recorded and why, or that recording failed, and nothing where it was (${pastBoundMcp.text.slice(-170)} | ${notFilledMcp.text.slice(-120)})`);
+    `place over MCP: the reply's text says which field was not recorded and why, or that the fill is missing (fill_missing), and nothing where it was (${pastBoundMcp.text.slice(-170)} | ${notFilledMcp.text.slice(-120)})`);
   const placedListed = ((placedList.body.claims ?? []) as Claim[]).map((c) => [c.id === mine?.id ? "writer" : "rival", placeOf(c)].join(":")).sort();
   assert(placeOf(mine) === "||" && !placedMcp.isError && placeOf(placedMcp.sc.claim) === "calm-fox|smd-9301-pr1|" && !("placeUnrecorded" in placedMcp.sc)
       && placedRest.status === 200 && placeOf(placedRest.body.claim) === "other-tree|smd-9301-pr1|sess-1"
@@ -1635,6 +1635,31 @@ console.log("\n[10] Work claims through both doors (migration 115, SMD-3598): a 
       && JSON.stringify(pastBound.body.placeFields) === JSON.stringify({ branch: "past_bound" })
       && placeOf(pastBound.body.claim) === "other-tree|smd-9301-pr1|sess-1" && absurd.status === 400 && notFilled.status === 200 && notFilled.body.placeUnrecorded === "fill_missing" && placeOf(notFilled.body.claim) === "other-tree|smd-9301-pr1|sess-1",
     `place: a new claim's null; recorded by a renewal over MCP, replaced field by field over REST, listed; a null field is none given and one past its bound is not recorded while the renewal lands, one past 4000 characters 400; with no fill the renewal lands and says fill_missing (${JSON.stringify([placeOf(placedMcp.sc.claim), placeOf(placedRest.body.claim), placedListed, nullField.status, pastBound.status, pastBound.body.placeUnrecorded, absurd.status, notFilled.status, notFilled.body.placeUnrecorded])})`);
+  // claim_work's door (review pass 5: no suite sent a place through claim_work at the core, REST or MCP; a core that
+  // dropped it passed). A new claim over MCP records the place; over REST a field past its bound is named and a null
+  // one is none given; claim_work again with the token (its renewal) answers the same; 4000 UTF-16 units pass and 4001
+  // refuse the call; renew_claim takes null fields too. Each claim made here is released after.
+  type Placed = { id?: string; worktree?: unknown; branch?: unknown; session?: unknown };
+  const doorMcp = await mcp("claim_work", { ticket: "SMD-9381", worktree: "door-tree", branch: "smd-9381", session: "door-sess" });
+  const doorRest = await rest("POST", "/v1/claims", { ticket: "SMD-9382", worktree: "rest-tree", branch: "b".repeat(300), session: null });
+  const doorAgain = await rest("POST", "/v1/claims", { ticket: "SMD-9382", token: String(doorRest.body.token ?? ""), worktree: null, branch: "b".repeat(300) });
+  const doorText = await mcp("claim_work", { ticket: "SMD-9383", branch: "b".repeat(300) });
+  const door4001 = await rest("POST", "/v1/claims", { ticket: "SMD-9384", worktree: "w".repeat(4001) });
+  const door4000 = await rest("POST", "/v1/claims", { ticket: "SMD-9384", worktree: "w".repeat(4000) });
+  const renewNulls = await rest("POST", `/v1/claims/${mine?.id}/renew`, { token, worktree: null, session: null });
+  const doorListed = await rest("GET", "/v1/claims?ticket=smd-9381", undefined, KEYS.reader);
+  const doorClaims = [[doorMcp.sc.claim, doorMcp.sc.token], [doorRest.body.claim, doorRest.body.token], [doorText.sc.claim, doorText.sc.token], [door4000.body.claim, door4000.body.token]] as [Placed | undefined, unknown][];
+  for (const [c, t] of doorClaims) if (c?.id && typeof t === "string") await rest("POST", `/v1/claims/${c.id}/release`, { token: t, reason: "done" });
+  assert(!doorMcp.isError && doorMcp.sc.outcome === "claimed" && placeOf(doorMcp.sc.claim) === "door-tree|smd-9381|door-sess" && !("placeUnrecorded" in doorMcp.sc)
+      && ((doorListed.body.claims ?? []) as Placed[]).some((c) => placeOf(c) === "door-tree|smd-9381|door-sess")
+      && doorRest.status === 200 && doorRest.body.outcome === "claimed" && placeOf(doorRest.body.claim) === "rest-tree||"
+      && doorRest.body.placeUnrecorded === "not_filled" && JSON.stringify(doorRest.body.placeFields) === JSON.stringify({ branch: "past_bound" })
+      && doorAgain.status === 200 && doorAgain.body.outcome === "renewed" && doorAgain.body.placeUnrecorded === "not_filled" && JSON.stringify(doorAgain.body.placeFields) === JSON.stringify({ branch: "past_bound" })
+      && placeOf(doorAgain.body.claim) === "rest-tree||"
+      && !doorText.isError && /Its branch \(longer than its 255 characters\) was not recorded; any other field given was\./.test(doorText.text)
+      && door4001.status === 400 && door4000.status === 200 && door4000.body.placeUnrecorded === "not_filled" && JSON.stringify(door4000.body.placeFields) === JSON.stringify({ worktree: "past_bound" })
+      && renewNulls.status === 200 && !("placeUnrecorded" in renewNulls.body) && placeOf(renewNulls.body.claim) === "other-tree|smd-9301-pr1|sess-1",
+    `claim_work's door: the place recorded over MCP and listed, a field past its bound named over REST and in the text, null none given, claim_work with the token answering the same, 4000 units passing and 4001 refused, and renew_claim taking null fields (${JSON.stringify([placeOf(doorMcp.sc.claim), doorRest.status, doorRest.body.placeUnrecorded, doorAgain.body.outcome, door4001.status, door4000.status, renewNulls.status, placeOf(renewNulls.body.claim)])})`);
   const otherTicket = await rest("GET", "/v1/claims?ticket=SMD-9399", undefined, KEYS.reader);
   assert(otherTicket.status === 200 && (otherTicket.body.claims as unknown[]).length === 0, `…and a ticket nobody claimed lists nothing: the filter is the ticket's (${(otherTicket.body.claims as unknown[]).length})`);
   const readerClaim = await rest("POST", "/v1/claims", { ticket: "SMD-9302" }, KEYS.reader);

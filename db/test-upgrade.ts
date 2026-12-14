@@ -8538,7 +8538,7 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20db] Migration 167: onto a populated brain at the file before it — refused by name without 152's renewals column, no place column added; then applied: the claims standing keep their place NULL and every other field, and answer it so through a renewal; their holder's fill records it, the latest place winning; claim_work and renew_work_claim keep 152's one form each; the server's listing (143's columns, the place read by each claim's id) carries it; a re-apply keeps every value (SMD-5193)");
+console.log("\n[20db] Migration 167: onto a populated brain at the file before it — refused by name without 152's renewals column, no place column added; then applied: the claims standing keep their place NULL, their count and their label, and answer it so through a renewal; their holder's fill records it, the latest place winning; claim_work and renew_work_claim keep 152's one form each; the server's listing (143's columns, the place read by each claim's id) carries it; a re-apply keeps every value (SMD-5193)");
 {
   const the167 = MIGRATIONS.find((f) => /^\d{3}_claim_place\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   await dropSchema(URL_);
@@ -8569,6 +8569,13 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
     await sql`ALTER TABLE work_claims RENAME COLUMN renewals_away TO renewals`;
     assert(/^migration 167 needs 152 \(work_claims\.renewals\); this schema lacks it/.test(without) && (await columns()) === 0,
       `without 152's renewals column the file is refused by name, and no place column is added (${without.slice(0, 80)})`);
+    // Without 115's work_claims (review pass 5: the named refusal was held by no row; without it the next check's
+    // regclass cast raised "relation does not exist").
+    await sql`ALTER TABLE work_claims RENAME TO work_claims_away_up`;
+    const noTable = await apply167().then(() => "applied", (e: Error) => e.message);
+    await sql`ALTER TABLE work_claims_away_up RENAME TO work_claims`;
+    assert(/^migration 167 needs 115 \(work_claims\); this schema lacks it/.test(noTable) && (await columns()) === 0,
+      `without 115's work_claims the file is refused by name, and nothing is added (${noTable.slice(0, 80)})`);
 
     await apply167();
 

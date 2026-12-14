@@ -7892,6 +7892,15 @@ console.log("\n[33] Work claims in the tools' words (SMD-3598): claim_work's tok
       && text(fieldsOne).endsWith(" Its worktree (longer than its 200 characters) was not recorded; any other field given was. The claim stands; pass that field shorter or plain at your next renewal, or leave it out.")
       && !text(fieldsTwo).includes("tries again"),
     `the fields the fill named are said with their causes, in the fields' order, and advice that does not resend them (${text(fieldsTwo).slice(-200)})`);
+  // Review pass 5's survivors: the session's bound in the text, and the place's sentence in claim_work's two outcomes,
+  // after the claim's own words (a lapse included) and before a closed ticket.
+  const sessionBound = say.renderRenewClaim({ ok: true, value: { claim: claim(), placeUnrecorded: "not_filled", placeFields: { session: "past_bound" } } } as never);
+  const claimedClosed = say.renderClaimWork({ ok: true, value: { outcome: "claimed", claim: claim(), token: TOKEN, placeUnrecorded: "before_167", ticketClosed: { status: "Done", statusType: "completed" } } } as never);
+  const renewedLapsed = say.renderClaimWork({ ok: true, value: { outcome: "renewed", claim: claim(), placeUnrecorded: "before_167", lapsed: { at: "2026-10-30T13:00:00.000Z", claimedSince: [] } } } as never);
+  assert(text(sessionBound).includes(" Its session (longer than its 100 characters) was not recorded;")
+      && text(claimedClosed).includes(`never write it into a thought, a commit, a PR, a ticket or a log.${BEFORE} SMD-3379 is closed (Done)`)
+      && text(renewedLapsed).includes(`no other claim was made or renewed on its work meanwhile.${BEFORE}${CLAIM_RULES(LAPSE)}`),
+    `the session's bound said as 100, and the place's sentence after claim_work's own words and a lapse and before a closed ticket (${text(claimedClosed).slice(-220)})`);
   // The core, over a store that answers as told: renew_claim reads the lease by id and token; a lease read that fails
   // is said as unknown, not as nothing; a lapse with more than ten claims since names ten and counts the rest (review pass 1).
   {

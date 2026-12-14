@@ -3621,9 +3621,10 @@ if (configFailed) {
          * Migration 167's claim place (SMD-5193): the fill the server calls after a claim or renewal given a place, and
          * the columns and ob1_work_claim_json that carry it. A row of its own (review pass 3: a branch of the ticket
          * claims row was hidden behind any warning before it). Something missing where the ledger records 167 is a
-         * warning: claims and renewals stand, and each one given a place answers not_filled. ob1_work_claim_json without
-         * the place (152 or 115 applied again by hand over 167) is a warning however the ledger reads: every answer's
-         * claim then reads its place as null, though the fill wrote it. On a brain before 167 the row is not there.
+         * warning: claims and renewals stand, and each one given a place answers fill_missing or before_167, the place
+         * not recorded. ob1_work_claim_json without the place (152 or 115 applied again by hand over 167) is a warning
+         * however the ledger reads: a claim's answer that passed no place (and release_claim's, set_claim_waiting's)
+         * then reads the place as null, though the row holds it. On a brain before 167 the row is not there.
          */
         {
           const APPLY_167 = "Apply db/migrations/167_claim_place.sql.";
@@ -3640,7 +3641,7 @@ if (configFailed) {
             add("claim place", "ok", "fill_work_claim_place present; work_claims and ob1_work_claim_json carry the place (worktree, branch, session)");
           } else if (recorded || cp.has_fill || cp.has_cols) {
             const gone = [!cp.has_fill && "fill_work_claim_place", !cp.has_cols && "work_claims' place columns", !cp.json_place && "place in ob1_work_claim_json"].filter(Boolean).join(", ");
-            add("claim place", "warn", `migration 167's ${gone} missing${recorded ? " though the ledger records 167" : ""}: claims and renewals stand, and each one given a place (worktree, branch, session) answers placeUnrecorded, or its answer's claim reads the place as null`,
+            add("claim place", "warn", `migration 167's ${gone} missing${recorded ? " though the ledger records 167" : ""}: claims and renewals stand, and each one given a place (worktree, branch, session) answers placeUnrecorded, or an answer that passed no place reads it as null`,
                 ledgerRemedy("167", APPLY_167));
           } else {
             // A brain before 167: nothing to say.
