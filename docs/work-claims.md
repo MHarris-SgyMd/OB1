@@ -110,12 +110,12 @@ If you lose the token, wait for the lease to lapse and claim the work again: you
 
 ### `WORK_CLAIMED`
 
-**On `claim_work`,** read whose claim is in the way:
+**On `claim_work` for a new claim,** read whose claim is in the way:
 - **its id is in your `.work-claims/`:** it is yours. Work under it, or release it and claim the piece. The reply's advice about a lost token is not for you.
 - **your key's, but not in your files:** another session of yours. Stop, and give the user its label from `list_claims`.
 - **another key's:** stop, and tell the user who holds it.
 
-**On a renewal,** yours or the hook's, it means your claim lapsed and another claim now covers its work. It shows as a `<claim id>.blocked.json` (its section is under "Marker files"); with no marker, treat your own refusal the same. Another agent may have built part of the work since. Stop: finish a local commit in progress, but don't push, open a PR or ask for a merge. Tell the user, and renew again only on their decision:
+**On a renewal,** yours or the hook's, it means your claim lapsed and another claim now covers its work. A `claim_work` with your token on the same ticket and piece is a renewal (step 4), and since SMD-5097 its reply says so as `renew_claim`'s does: "Your claim lapsed before another covered its work." Where the reply says it could not read whether your token names your own claim on exactly this work, it does when your token file's ticket and piece are this call's. It shows as a `<claim id>.blocked.json` (its section is under "Marker files"); with no marker, treat your own refusal the same. Another agent may have built part of the work since. Stop: finish a local commit in progress, but don't push, open a PR or ask for a merge. Tell the user, and renew again only on their decision:
 - **carry on:** each other claim must end first, if it is still live: its holder releases it, the user releases it with the operator key and a reason, or it lapses. A release, forced or by its holder, can be refused `CLAIM_UNATTRIBUTED` too: one saying an operator must act leaves only a lapse. List the ticket's claims with `include_ended: true` at each renewal point to see whether it has ended. Then delete the marker and renew with the file's lease. Once yours is renewed, a lapsed claim on its work can't be revived while yours stays live. What follows is under "After the user's carry on".
 - **drop it:** call `release_claim` on your claim (a lapsed claim can be released). Once the release lands, delete the token file and the marker; on `CLAIM_UNATTRIBUTED`, keep both.
 - **split around it:** follow "Splitting a ticket into pieces".
