@@ -1543,22 +1543,37 @@ seven arguments.
 
 - **The caller says what it read.** `was` is the part's status in the listing,
   and is required. With `accepted` or `rejected`, `was_at` is required too: the
-  part's `reviewedAt` there. With `pending` or `stale` it is left out. The
-  decision is refused, `REFUSED_PART_STALE_READ` (409), when the part is no
-  longer as read: another reviewer decided it since, even to the same status, or
-  a rebuild set it stale. The refusal carries the part's `status` and
-  `reviewedAt` now. SQL leaves this proof to its caller; the surface requires it.
+  time on the part's `decided at:` line there (`reviewedAt` in the value),
+  compared to the millisecond. With `pending` or `stale` it is left out. SQL
+  leaves this proof to its caller; the surface requires it.
+- **A part no longer as read is refused,** `REFUSED_PART_STALE_READ` (409):
+  another reviewer decided it since, even to the same status, or a rebuild set
+  it stale. The refusal carries the part's `status` now and `sameStatus`
+  (whether that is the status the caller gave). It does not carry the time of
+  the part's decision: the caller reads the part again, where the listing gives
+  that time beside who decided and with what note. With the time in the
+  refusal, the refusal was itself the read, and a caller overrode another
+  reviewer on it unseen (review pass 1).
+- **A decision another reviewer already made** since the caller's read is
+  `REFUSED_PART_ALREADY_DECIDED` (409) with `sinceRead: true`: there is nothing
+  to do.
 - **An accept** writes no thought, sets no `supersedes` and demotes nothing. It
   is refused, `REFUSED_EDITED_SINCE` (409), when either thought's text was edited
-  since the part was judged (a stale part's was). `force: true` waives that and
-  nothing else; the part then records that its accept was forced, and each
-  text's fingerprint as accepted.
-- **A reject** records that the statement stands. Of an accepted part, it takes
-  the part off its thought and clears what the accept recorded.
+  since the part was judged. The caller then has three choices: `force: true`,
+  which waives that and nothing else (the part records that its accept was
+  forced, and each text's fingerprint as accepted); a reject; or, for an
+  undecided part, leaving it, since the pass judges its pair again (the listing
+  marks it `WAITS`). A decided part stands whatever its texts do afterwards.
+- **A reject** records that the statement stands, and the pass does not propose
+  that statement for the pair again. Of an accepted part, it takes the part off
+  its thought and clears what the accept recorded. Either decision can be
+  reversed by the other; none returns a part to pending.
 - **Other refusals.** A decision that repeats the part's status is
   `REFUSED_PART_ALREADY_DECIDED` (409). Force on a reject, a decided `was` with
   no `was_at`, and a `was_at` with an undecided `was` are each
-  `REFUSED_REVIEW_ARGUMENT` (400), by its `problem`. No such part is `NOT_FOUND`
+  `REFUSED_REVIEW_ARGUMENT` (400), by its `problem`. A note that holds a NUL
+  character is refused as input (400), for this decision and a proposal's. No
+  such part is `NOT_FOUND`
   (404): also the answer for a part the pass judged again at a text that moved,
   which is another part with another id.
 - **The reply** says what the decision left and replaced, the read a later
@@ -1568,8 +1583,11 @@ seven arguments.
 - **The listing gives the time:** a decided part's block has a `decided at:`
   line with the time whole, and its value `reviewedAt`.
 
-On a brain short of migration 167 the tool faults, and the fault names the
-file. Where 151 was applied again by hand over 167, its six-argument form
+On a brain short of migration 167 the tool faults: the MCP reply names the
+file, and REST answers `FAILED` with Postgres's words, as it does for every
+operation. The decision's transaction is READ COMMITTED by name, so a role or
+database whose default is stricter still decides. Where 151 was applied again
+by hand over 167, its six-argument form
 stands beside the seven-argument one: this server's decisions are still made,
 and preflight's `settled parts` row warns and names the file to apply.
 
@@ -2455,7 +2473,7 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `REFUSED_DIRECTION_REQUIRED` (with the `verdict`), `REFUSED_ALREADY_ACCEPTED`,
   `REFUSED_ALREADY_SUPERSEDES`, `REFUSED_PROPOSAL_WOULD_CYCLE`, `REFUSED_SUPERSEDED_GONE`
   (with the thoughts' ids; SMD-3338). A settled part's decision's (SMD-4446): `NOT_FOUND`, `REFUSED_PART_STALE_READ`
-  (with the part's `status` and `reviewedAt` now), `REFUSED_PART_ALREADY_DECIDED` (with its `status`),
+  (with the part's `status` now and `sameStatus`), `REFUSED_PART_ALREADY_DECIDED` (with its `status` and `sinceRead`),
   `REFUSED_EDITED_SINCE` and `REFUSED_REVIEW_ARGUMENT`. The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
   `RUN_WORKER_DRAIN_NOT_AVAILABLE` — the codes their REST POSTs answer as a 400. Which
   facts a refusal carries is declared beside its code (`core/refusal.ts`'s `FACTS`),

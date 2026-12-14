@@ -1344,9 +1344,18 @@ export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, de
   if (!r.ok) {
     switch (r.error) {
       case "NOT_FOUND": return refuse({ code: "NOT_FOUND", retryable: false, id });
-      case "STALE_READ": return refuse({ code: "REFUSED_PART_STALE_READ", retryable: false, id, status: r.status ?? "unknown", reviewedAt: r.reviewedAt ?? null });
-      case "ALREADY_ACCEPTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "accepted" });
-      case "ALREADY_REJECTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "rejected" });
+      case "STALE_READ": {
+        const status = r.status ?? "unknown";
+        // The part already is what this decision would make it: another reviewer made the same decision since the
+        // caller's read, and there is nothing to do (review pass 1: the refusal told the caller to read again and
+        // pass the new read, which was then refused as a decision that repeats the status).
+        if (status === (decision === "accept" ? "accepted" : "rejected")) return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status, sinceRead: true });
+        // The function gives the time of the part's decision too. It is not passed on: the caller reads the part
+        // again, where the listing gives that time beside who decided and with what note.
+        return refuse({ code: "REFUSED_PART_STALE_READ", retryable: false, id, status, sameStatus: status === was });
+      }
+      case "ALREADY_ACCEPTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "accepted", sinceRead: false });
+      case "ALREADY_REJECTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "rejected", sinceRead: false });
       case "EDITED_SINCE": return refuse({ code: "REFUSED_EDITED_SINCE", retryable: false, id, olderEdited: r.olderEdited === true, newerEdited: r.newerEdited === true });
       // ACTOR_REQUIRED among them: a key's name is the envelope's, so the function refusing it is this server's fault to show, not a rule the caller broke.
       default: return refuse({ code: "REFUSED", retryable: false, error: String(r.error) });

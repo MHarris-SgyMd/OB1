@@ -163,8 +163,11 @@ export type Refusal =
   | { code: "REFUSED_SUPERSEDED_GONE"; retryable: false; id: string; supersededId: string } // the thought to be superseded was deleted
   // review_settled_part (167; SMD-4446 PR 3b-2): `id` the part's. It also answers REFUSED_EDITED_SINCE, which `force`
   // waives on an accept, and REFUSED_REVIEW_ARGUMENT.
-  | { code: "REFUSED_PART_STALE_READ"; retryable: false; id: string; status: string; reviewedAt: string | null } // the part is no longer the decision the caller read: its status and the time of its decision now
-  | { code: "REFUSED_PART_ALREADY_DECIDED"; retryable: false; id: string; status: "accepted" | "rejected" } // the decision repeats the part's status
+  // A stale read carries the part's status now and whether that is the status the caller gave (then the decision's
+  // time is what differs). Not the time of the part's decision (review pass 1: with it the refusal was itself the
+  // read, and a caller overrode another reviewer's decision on it, unseen who had decided and with what note).
+  | { code: "REFUSED_PART_STALE_READ"; retryable: false; id: string; status: string; sameStatus: boolean } // the part is no longer the decision the caller read
+  | { code: "REFUSED_PART_ALREADY_DECIDED"; retryable: false; id: string; status: "accepted" | "rejected"; sinceRead: boolean } // the decision repeats the part's status; sinceRead: another reviewer made it after the caller's read
   // The worker actions (SMD-2132, SMD-2272).
   | { code: "REFUSED_EMPTY_WORK_TYPE"; retryable: false }            // a work_type required, or given but blank
   | { code: "REFUSED_LIVE_LEASE_NEEDS_WORKER"; retryable: false }    // release_stale_leases' include_live without a worker_id
@@ -349,8 +352,8 @@ const FACTS: Facts = {
   REFUSED_ALREADY_SUPERSEDES: (r) => ({ id: r.id, supersedingId: r.supersedingId, currentId: r.currentId }),
   REFUSED_PROPOSAL_WOULD_CYCLE: (r) => ({ id: r.id, supersedingId: r.supersedingId, supersededId: r.supersededId, chainTooLong: r.chainTooLong }),
   REFUSED_SUPERSEDED_GONE: (r) => ({ id: r.id, supersededId: r.supersededId }),
-  REFUSED_PART_STALE_READ: (r) => ({ id: r.id, status: r.status, reviewedAt: r.reviewedAt }),
-  REFUSED_PART_ALREADY_DECIDED: (r) => ({ id: r.id, status: r.status }),
+  REFUSED_PART_STALE_READ: (r) => ({ id: r.id, status: r.status, sameStatus: r.sameStatus }),
+  REFUSED_PART_ALREADY_DECIDED: (r) => ({ id: r.id, status: r.status, sinceRead: r.sinceRead }),
   REFUSED_EMPTY_WORK_TYPE: none,
   REFUSED_LIVE_LEASE_NEEDS_WORKER: none,
   RUN_WORKER_DRAIN_NOT_AVAILABLE: none,

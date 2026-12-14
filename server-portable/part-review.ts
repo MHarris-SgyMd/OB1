@@ -41,10 +41,12 @@ export const PART_REVIEW_MISSING = /review_settled_part\(uuid, ?text, ?text, ?js
  * function takes the supersession lock and the row's itself, so nothing is locked here first. Its seven arguments
  * are always given: where 151 was applied again by hand its six-argument form stands beside this one, and a call of
  * six arguments or fewer is refused as not unique (167's header), which a call of seven is not. A refusal writes
- * nothing. The transaction is READ COMMITTED, the pool's default, which the function requires.
+ * nothing. The transaction is opened at READ COMMITTED by name, which the function requires: a role or a database
+ * whose default is above it would otherwise have every decision refused as a fault (review pass 1: under a role set
+ * to REPEATABLE READ it was, where a proposal's decision is made).
  */
 export async function reviewPart(sql: SQL, r: PartReviewRequest): Promise<PartReviewResult> {
-  return await sql.begin(async (q) => {
+  return await sql.begin("ISOLATION LEVEL READ COMMITTED", async (q) => {
     const [{ r: said }] = (await q`
       SELECT review_settled_part(${r.id}::uuid, ${r.decision}::text, ${r.note ?? null}::text, ${r.actor}::jsonb, ${r.force === true}::boolean,
                                  ${r.was ?? null}::text, ${r.wasAt ?? null}::timestamptz) AS r`) as { r: Record<string, unknown> }[];
