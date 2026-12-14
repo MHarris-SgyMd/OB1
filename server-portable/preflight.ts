@@ -199,11 +199,11 @@ const {
   DEFAULT_EMBEDDING_DIM: DEF_DIM,
   isLocalHostname,
   LOCAL_PROVIDER_SERVICES,
-  REAPPLY_COMMAND,
   PUBLIC_THOUGHTS_EXISTS,
-  plan039,
-  walkRemedy,
 } = await import("../db/config.mjs");
+// From db/plan-config.mjs (SMD-4745): the migrator's re-run, as the remedies
+// print it, and 039's remedies, plan039's steps and the walk index row's.
+const { REAPPLY_COMMAND, plan039, walkRemedy } = await import("../db/plan-config.mjs");
 
 // The embedding model read as embed.ts's resolveEmbedConfig reads it, trimmed
 // the same way, so the gate judges the value the server will use.
@@ -2016,7 +2016,7 @@ if (configFailed) {
           FROM pg_proc p
           JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE p.proname = 'upsert_thought' AND n.nspname = 'public'`) as { sig: string; src: string }[];
-        const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE, RELEASE_SHIPPED_RE, THOUGHT_STATS_SHIPPED_RE } = await import("../db/config.mjs");
+        const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE, RELEASE_SHIPPED_RE, THOUGHT_STATS_SHIPPED_RE } = await import("../db/plan-config.mjs");
         /** A function's signature from pg_type's names — the same text on every search_path (see `forms` below). */
         const SIG_SQL = `p.proname || '(' || COALESCE((SELECT string_agg(t.typname, ',' ORDER BY a.n) FROM unnest(p.proargtypes) WITH ORDINALITY AS a(o, n) JOIN pg_type t ON t.oid = a.o), '') || ')'`;
         // Which of the migrations that have a ledger-aware remedy the ledger
@@ -2184,8 +2184,8 @@ if (configFailed) {
         // no capture can close a supersession loop and none takes the
         // supersession lock. 025 kept 022's sentinel and added the provenance
         // envelope, so 025's body is told from 022's by the clause 022's
-        // lacks; and 005's 2-argument body, from before the convention, by
-        // the guard 005 added. db/config.mjs holds those two recognisers and
+        // lacks; and 005's 2-argument body, from before the convention, by the
+        // guard 005 added. db/plan-config.mjs holds those two recognisers and
         // test-schema [31] pins them to the bodies they name. Any CREATE OR
         // REPLACE from outside the migrations — an earlier migration by hand,
         // the getting-started guide pasted again, a vendored schema or recipe
@@ -3502,7 +3502,7 @@ if (configFailed) {
          * set, which 015's CHECK refuses, and its release_claims_for_worker
          * DELETEs the worker's rows instead of returning them to the pool.
          * 015's bodies are recognised by the one clause both share and
-         * upstream's lack — the lease cleared (db/config.mjs holds it;
+         * upstream's lack — the lease cleared (db/plan-config.mjs holds it;
          * test-schema [31] pins it). Any overload of these names no migration
          * defines is a vendored install too — upstream's claim_thoughts takes
          * an id list where 015's takes a pool — and is named. Nothing to read
@@ -4222,7 +4222,7 @@ if (configFailed) {
           : { state: ledgerUnread?.reason === "timeout" ? "locked" : "unread", why: whyUnread };
         let catalog: { mt: Overload[]; hy: { nargs: number; sig: string; src: string }[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
         try {
-          const { parseSetConfig } = await import("../db/config.mjs");
+          const { parseSetConfig } = await import("../db/plan-config.mjs");
           const mtRows = await sql`
             SELECT p.proconfig AS cfg, p.prosrc AS src, p.prorows AS rows, p.pronargs AS nargs, p.oid::regprocedure::text AS sig
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -4350,7 +4350,7 @@ if (configFailed) {
          * unique").
          */
         try {
-          const { UPDATE_THOUGHT_SIGNATURE } = await import("../db/config.mjs");
+          const { UPDATE_THOUGHT_SIGNATURE } = await import("../db/plan-config.mjs");
           // The shipped arity, read from the signature the stores call rather
           // than spelled here — the next defaulted parameter moves one constant
           // (fifth review pass); the form one short of it is the one the
@@ -4525,7 +4525,8 @@ if (configFailed) {
         }
 
         try {
-          const { versionAtLeast, HNSW_BOUNDS, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, HNSW_SEED_SCAN_MEM_MULTIPLIER, BOUNDS_IN_FORCE_SQL } = await import("../db/config.mjs");
+          const { versionAtLeast } = await import("../db/config.mjs");
+          const { HNSW_BOUNDS, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, HNSW_SEED_SCAN_MEM_MULTIPLIER, BOUNDS_IN_FORCE_SQL } = await import("../db/plan-config.mjs");
           if (catalog instanceof Error) throw catalog;
           const mt = catalog.mt;
           // The body's semantics are declared by a sentinel comment in the body
@@ -4664,14 +4665,14 @@ if (configFailed) {
          * 039's halfvec swap and any later rename read alike; an INVALID
          * index the planner ignores is not counted. Nor is a staging index
          * built by hand that 039 is about to adopt, in the state it adopts
-         * from — db/config.mjs's residentIndexes has the rule — and the row
-         * says what it left out (SMD-2871). `filter bitmap memory` is
-         * information only, until SMD-1464 settles the plan mode the
-         * expensive bitmap depends on. db/config.mjs's memorySizing holds the
+         * from — db/plan-config.mjs's residentIndexes has the rule — and the
+         * row says what it left out (SMD-2871). `filter bitmap memory` is
+         * information only, until SMD-1464 settles the plan mode the expensive
+         * bitmap depends on. db/plan-config.mjs's memorySizing holds the
          * arithmetic and memoryRows the wording.
          */
         try {
-          const { memorySizing, memoryRows, residentIndexes } = await import("../db/config.mjs");
+          const { memorySizing, memoryRows, residentIndexes } = await import("../db/plan-config.mjs");
           const indexes = (await sql`
             SELECT c.relname AS name, t.relname AS "table", pg_relation_size(i.indexrelid)::bigint AS bytes, pg_get_indexdef(i.indexrelid) AS def
               FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid JOIN pg_am a ON a.oid = c.relam

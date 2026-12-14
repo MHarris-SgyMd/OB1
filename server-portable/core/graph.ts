@@ -1,10 +1,9 @@
 // The entity graph, read (SMD-2993 PR 1): the `thought_entities` and `entity` operations over migration 016's tables
-// (ob1_entities, thought_entities, ob1_entity_edges), with 162's mention role.
+// (ob1_entities, thought_entities, ob1_entity_edges), with 162's mention role. `entity` reads by id alone since PR 1b.
 //
-// A thought's side: the entities it mentions, the most confident mention first. An entity's side: the entity, found by
-// id or by name (016's resolution rule, and a name a reviewer merged in), the thoughts that mention it, newest first,
-// and its neighbours by relation, the most supported first. Both read today's tables; nothing they return is a table's shape, so a
-// graph store (SMD-2758) can answer it later. A superseded thought is labelled (`supersededBy`), never left out — the
+// A thought's side: the entities it mentions, the most confident mention first. An entity's side: the entity, by its
+// id, the thoughts that mention it, newest first, and its neighbours by relation, the most supported first. Both read
+// today's tables; nothing they return is a table's shape, so a graph store (SMD-2758) can answer it later. A superseded thought is labelled (`supersededBy`), never left out — the
 // default-read rule (SMD-2011) — and its evidence counts in a neighbour's support. An entity's name, and a thought's
 // title, ride the text alone: render.ts's value carries ids, types, roles, numbers, times and pass keys.
 
@@ -59,27 +58,16 @@ export async function thoughtEntities(ctx: Ctx, _principal: Principal, { id, aft
   });
 }
 
-export async function entity(ctx: Ctx, _principal: Principal, { id, name, type, role, extraction_key, after, limit, neighbours }: Input<"entity">): Promise<Outcome<EntityResult>> {
-  const byId = id !== undefined && id.trim() !== "", byName = name !== undefined;
-  if (byId === byName) return refuse({ code: "REFUSED_ENTITY_INPUT", retryable: false, problem: "id_or_name" });
-  // An id names one entity of one type already: a type beside it would be a second question, answered by nothing.
-  if (byId && type !== undefined) return refuse({ code: "REFUSED_ENTITY_INPUT", retryable: false, problem: "type_needs_name" });
+export async function entity(ctx: Ctx, _principal: Principal, { id, role, extraction_key, after, limit, neighbours }: Input<"entity">): Promise<Outcome<EntityResult>> {
+  // By id alone (PR 1b, the maintainer's, 2026-12-14): a name is the listing's to look up, which names each entity under
+  // it with its id, one per type, so a name under two types is listed, not guessed.
+  const asked = id.trim(), lower = asked.toLowerCase();
+  if (!UUID_RE.test(lower)) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false, id: asked });
   const cur = after === undefined ? undefined : parseEntityCursor(after);
   if (cur === null) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after ?? "", reason: "shape" });
   const store = await ctx.store();
-  let found: EntityRecord | undefined;
-  if (byId) {
-    const asked = (id ?? "").trim(), lower = asked.toLowerCase();
-    if (!UUID_RE.test(lower)) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false, id: asked });
-    [found] = await store.findEntities({ id: lower });
-    if (!found) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false, id: lower });
-  } else {
-    const hits = await store.findEntities({ name: name ?? "", ...(type !== undefined ? { type } : {}) });
-    // A name under two types is two entities: the caller says which rather than the read guessing.
-    if (hits.length > 1) return refuse({ code: "ENTITY_AMBIGUOUS", retryable: false, types: hits.map((h) => h.type) });
-    [found] = hits;
-    if (!found) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false });
-  }
+  const [found] = await store.findEntities({ id: lower });
+  if (!found) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false, id: lower });
   const roleAsked = role ?? null, keyAsked = extraction_key ?? null;
   // A cursor read under another entity or filters would page this one from a position in another order.
   if (cur && (cur.entity !== found.id || cur.role !== roleAsked || cur.extractionKey !== keyAsked)) {
