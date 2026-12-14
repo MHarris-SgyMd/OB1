@@ -83,6 +83,12 @@ export type RunDeps = {
    * as `<run>`: by run() for the gate, by live.ts for the body.
    */
   hostPaths: HostPath[];
+  /**
+   * The runner's own user name (SMD-5247; live-run.ts `ExecCtx.user`), which the PR body shows as `<user>` (live.ts,
+   * publish.ts). Not the gate's: the base already holds the name in a test label and a handle, so the gate would fail
+   * an edit to those lines. Null when none is known.
+   */
+  hostUser: string | null;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
   now: () => Date;
 };

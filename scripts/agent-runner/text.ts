@@ -91,6 +91,23 @@ export function scrubHost(text: string, paths: HostPath[]): string {
   return RUN_TMPS.reduce((t, re) => t.replace(re, "<tmp>"), scrubPaths(text, paths));
 }
 
+/** The shortest user name scrubUser replaces: a shorter one (`me`) is an ordinary word, which replacing would garble, and names little. */
+export const USER_MIN = 3;
+
+/**
+ * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
+ * process listing or an error prints it bare, after the host's paths have gone (scrubHost). Matched in its own case,
+ * as the system gives it, so the repository's owner, the same letters in another case, is left whole; and wherever no
+ * letter or digit goes on past it on either side, so `<user>-mbp.local` and `@<user>` are replaced too (in the body
+ * replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule). A name shorter than
+ * USER_MIN, or null, replaces nothing.
+ */
+export function scrubUser(text: string, user: string | null): string {
+  if (user === null || user.length < USER_MIN) return text;
+  const name = user.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "g"), "<user>");
+}
+
 /**
  * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path
  * it can't replace, each matched as `strict` (pathPattern). A path found is taken out before the shorter ones are

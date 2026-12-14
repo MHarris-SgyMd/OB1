@@ -263,6 +263,7 @@ export async function selfCheck(): Promise<number> {
         commitlint: opts.commitlint ?? (() => ({ ok: true, problems: [] })),
         scanSecrets: opts.scanSecrets ?? (() => []),
         hostPaths: opts.hostPaths ?? [],
+        hostUser: null,
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });

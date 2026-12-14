@@ -816,8 +816,8 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
   };
 }
 
-/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, and the clock. */
-function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
+/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, this host's paths and user name, and the clock. Exported for the self-check, which reads what it hands on; it starts nothing. */
+export function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
     install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
@@ -828,6 +828,7 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
     commitlint: commitlintFor(ctx.install),
     scanSecrets,
     hostPaths: ctx.hostPaths,
+    hostUser: ctx.user,
     now: () => new Date(),
   };
 }

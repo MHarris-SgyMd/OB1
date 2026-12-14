@@ -26,7 +26,7 @@ import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
-import { hostPathList, hostPathsIn, scrubHost, type HostPath } from "./text.ts";
+import { USER_MIN, hostPathList, hostPathsIn, scrubHost, scrubUser, type HostPath } from "./text.ts";
 
 const DAY = 86_400;
 const WEEK = 604_800;
@@ -43,6 +43,8 @@ const FAKE_HOME = "/Users/maintainer-5199";
 const FAKE_RUN = `${FAKE_HOME}/.local/share/open-brain/agent-runner/runs/2026-12-13T05-33-01-817Z`;
 const FAKE_TMP = "/private/tmp/obr-9b299e5d";
 const HOST_PATHS: HostPath[] = [[FAKE_RUN, "<run>"], [FAKE_HOME, "~"], [FAKE_TMP, "<tmp>"], [FAKE_TMP.slice("/private".length), "<tmp>"]];
+/** The runner's user name a body's input names (SMD-5247): the fake home's own. */
+const FAKE_USER = "maintainer-5199";
 
 /** A PrBodyInput with the given model text, the rest fixed. */
 function body(over: Partial<PrBodyInput>): PrBodyInput {
@@ -64,6 +66,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     reviewUnread: null,
     suites: { kind: "not-run", why: "podman isn't there" },
     hostPaths: HOST_PATHS,
+    hostUser: FAKE_USER,
     ...over,
   };
 }
@@ -353,6 +356,41 @@ export async function selfCheck(): Promise<number> {
     ok(grown.length <= BODY_CAP && !grown.includes("`/q`"), `a body a longer placeholder grows past the cap is still under ${BODY_CAP} characters`);
     // The scan reads the replaced text: a scanner flagging the home withholds nothing once it is ~.
     ok(!buildPrBody(body({ workerReport: `at ${FAKE_HOME}/x` }), scanFor(FAKE_HOME)).includes("_Withheld"), "the secret scan reads what is shown, the path already replaced");
+  });
+
+  await section("buildPrBody: the runner's user name is <user> in every section, replaced before any cut (SMD-5247)", () => {
+    // `ls -l` and `whoami` in the worker's report: the Verify's case.
+    const listing = buildPrBody(body({ workerReport: `ls -l:\n-rw-r--r--  1 ${FAKE_USER}  staff  12 Dec 13 a.ts\nwhoami: ${FAKE_USER}` }), clean);
+    ok(listing.includes(`-rw-r--r--  1 <user>  staff  12 Dec 13 a.ts\nwhoami: <user>`) && !listing.includes(FAKE_USER), "a report's ls -l and whoami show <user>, and no row of the body holds the name");
+    // The repository's owner: the same letters in another case, in a GitHub URL, is left whole.
+    const owner = "Maintainer-5199";
+    const url = buildPrBody(body({ workerReport: `see https://github.com/${owner}/OB1/pull/1 for ${FAKE_USER}` }), clean);
+    ok(url.includes(`https://github.com/${owner}/OB1/pull/1 for <user>`), "the repository's owner, the name's letters in another case, is left whole in a GitHub URL");
+    // Where a letter or digit runs on, the word is another; past a -, . or @ the name is replaced.
+    const words = buildPrBody(body({ workerReport: `${FAKE_USER}x ${FAKE_USER}2 ${FAKE_USER}-mbp.local @${FAKE_USER} (${FAKE_USER}).` }), clean);
+    ok(words.includes(`${FAKE_USER}x ${FAKE_USER}2 <user>-mbp.local @<user> (<user>).`), "a longer word holding the name is left whole; a host name, a mention and a parenthesis show <user>");
+    // The paths go first: the home is ~, not /Users/<user>.
+    ok(buildPrBody(body({ workerReport: `read ${FAKE_HOME}/x` }), clean).includes("read ~/x"), "a path holding the name is the path's placeholder, ~, since the paths go first");
+    // Every section, and the whole body as built (here the facts' installed directories, which no input's pass reaches).
+    const all = buildPrBody(body({
+      checks: [{ command: `sudo -u ${FAKE_USER} bun x.ts`, dir: ".", ok: true, resumed: false }],
+      openFindings: [`owned by ${FAKE_USER}`],
+      suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `EACCES: ${FAKE_USER} can't write` }] },
+      installed: [`${FAKE_USER}-dir`],
+    }), clean);
+    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("owned by <user>") && all.includes("EACCES: <user> can't write") && all.includes("`<user>-dir`"), "a check's command, a finding, a suite's tail and a part no input's pass reaches show <user>");
+    // A name cut by a section's cap is replaced first, so no piece of it is left.
+    // 205 characters with the name, 196 with <user>: over the command's cap of 200 before the pass, under it after.
+    const cut = buildPrBody(body({ checks: [{ command: `bun ${"x".repeat(185)} ${FAKE_USER}`, dir: ".", ok: true, resumed: false }] }), clean);
+    // "maintainer-5", the name's first part, which the body's own prose ("a maintainer reviews") can't hold.
+    ok(!cut.includes(FAKE_USER.slice(0, 12)) && cut.includes("x <user>"), "a name the command's cap would cut is replaced first");
+    ok(!buildPrBody(body({ hostUser: null, workerReport: `whoami: ${FAKE_USER}` }), clean).includes("<user>"), "with no user name known, nothing is replaced");
+  });
+
+  await section("text.ts: the runner's user name (SMD-5247)", () => {
+    ok(scrubUser("for me, as me", "me") === "for me, as me" && scrubUser(`a${"b".repeat(USER_MIN - 2)} x`, `a${"b".repeat(USER_MIN - 2)}`) === `a${"b".repeat(USER_MIN - 2)} x`, `a name shorter than ${USER_MIN} replaces nothing: it is an ordinary word`);
+    ok(scrubUser("bob and bob.", "bob") === "<user> and <user>." && scrubUser("x", null) === "x", `a name of ${USER_MIN} is replaced; null replaces nothing`);
+    ok(scrubUser("a.b+c a_b+c", "a.b+c") === "<user> a_b+c", "a name's own . or + is matched as itself, not as a pattern");
   });
 
   await section("text.ts: the host's paths and their placeholders (SMD-5199)", () => {

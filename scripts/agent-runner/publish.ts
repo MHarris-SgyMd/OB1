@@ -36,7 +36,7 @@ import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
-import { maskTokens, scrubHost, type HostPath } from "./text.ts";
+import { maskTokens, scrubHost, scrubUser, type HostPath } from "./text.ts";
 import { rawText, scrubToken } from "./github.ts";
 
 // ── The PR body ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -79,6 +79,8 @@ export type PrBodyInput = {
   suites: SuitesOutcome;
   /** This host's own paths, each with its placeholder (live.ts: run.ts `RunDeps.hostPaths`, and the run's directory as `<run>`): the body shows none of them (SMD-5179, SMD-5199). */
   hostPaths: HostPath[];
+  /** The runner's own user name (live.ts: run.ts `RunDeps.hostUser`), shown as `<user>` (SMD-5247); null when none is known, and then no name is replaced. */
+  hostUser: string | null;
 };
 
 /**
@@ -343,14 +345,17 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
+/** Text bound for the body with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. */
+const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
+
 /**
- * The body's inputs with this host's paths replaced by their placeholders (SMD-5179): the worker's commands and where
- * they ran, its report and words, the review's findings, the suites' words and tails, and the diff's stat. Before any
- * section is cut, so no cut leaves part of a path the replacing can't match, and before the scan, which reads what is
- * shown.
+ * The body's inputs with this host's paths and the runner's user name replaced by their placeholders (SMD-5179,
+ * SMD-5247): the worker's commands and where they ran, its report and words, the review's findings, the suites' words
+ * and tails, and the diff's stat. Before any section is cut, so no cut leaves part of a path or a name the replacing
+ * can't match, and before the scan, which reads what is shown.
  */
 function withoutHostPaths(input: PrBodyInput): PrBodyInput {
-  const s = (t: string): string => scrubHost(t, input.hostPaths);
+  const s = (t: string): string => scrubBody(t, input);
   const suites: SuitesOutcome = input.suites.kind === "not-run"
     ? { kind: "not-run", why: s(input.suites.why) }
     : { kind: "ran", results: input.suites.results.map((r) => ({ ...r, note: r.note === null ? null : s(r.note), tail: s(r.tail) })) };
@@ -371,13 +376,13 @@ function withoutHostPaths(input: PrBodyInput): PrBodyInput {
  * scanned: the worker report, the resumed worker's words (when it took the way out or made no new commit), the findings
  * the review's second read found addressed, and the open findings. If the whole body would pass GitHub's cap, the model
  * sections are dropped (never truncated mid-fence, which could free the text) and a note put in their place, so the
- * body is always well-formed and under cap. This host's paths are replaced in each input before its section is cut
- * (SMD-5179), and in the whole body as built (SMD-5199), so a section added later can't carry one through either. A
- * placeholder holds no backtick or line end, so the replacing can't free fenced text.
+ * body is always well-formed and under cap. This host's paths and the runner's user name are replaced in each input
+ * before its section is cut (SMD-5179, SMD-5247), and in the whole body as built (SMD-5199), so a section added later
+ * can't carry one through either. A placeholder holds no backtick or line end, so the replacing can't free fenced text.
  */
 export function buildPrBody(given: PrBodyInput, scanSecrets: ScanSecrets): string {
   const input = withoutHostPaths(given);
-  const scrub = (t: string): string => scrubHost(t, input.hostPaths);
+  const scrub = (t: string): string => scrubBody(t, input);
   const facts = factsBlock(input, scanSecrets);
   const lines = (xs: string[]): string[] => xs.filter((f) => f.trim() !== "");
   const sections = [modelSection("Worker report", input.workerReport, scanSecrets)];
