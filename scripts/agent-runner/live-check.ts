@@ -206,7 +206,7 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
       }
       await input.precheck();
       if (res === "throw") throw new Error("a bug in the publish wiring");
-      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
+      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, workflow: false, step: "precheck", reason: "stub", ...res };
     },
     async precheck(input) {
       seen.precheck = input;
@@ -782,6 +782,22 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(p.input);
       const rec = readRecord(p.run.dir);
       ok(r.outcome === "work-failure" && rec.pushed === undefined && commentBody(p.gqlCalls).includes("it was not pushed") && commentBody(p.gqlCalls).includes("the push was refused"), "no pushed field, and the comment says it was not pushed");
+      ok(rec.stop?.workflow === undefined && !commentBody(p.gqlCalls).includes("workflow"), "a refusal not marked `workflow` says nothing of a workflow, and its record's stop doesn't carry the mark");
+    });
+
+    await section("a push GitHub refused for a workflow `main` changed is said apart, in the record, the comment and the release (SMD-5306)", async () => {
+      const p = publishing("push-workflow", { handToPerson: true, step: "push", workflow: true, reason: "the push was refused: GitHub refused the push of agent/smd-9-x: [remote rejected] (refusing to allow a GitHub App to create or update workflow)" });
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
+      const c = commentBody(p.gqlCalls);
+      const rel = (JSON.parse(releaseBody(p.fetchCalls) || "{}") as { reason?: string }).reason ?? "";
+      const words = "`main` changed a workflow file since the run's base, which the runner's App may not write. A person can publish the branch with `main` merged in";
+      ok(r.outcome === "work-failure" && r.handedBack && rec.stop?.workflow === true && rec.stop.step === "push" && rec.stop.final && rec.pushed === undefined, "handed back, its record's stop marked `workflow`, nothing pushed");
+      ok(c.includes(words) && c.includes("is in the runner's bare repository; it was not pushed") && !c.includes("by GitHub, or by the runner's own checks"), "the comment says main's workflow change made it, a person can publish the branch, and where the branch is");
+      ok(rel.includes(words) && [...rel].length <= REASON_MAX && (r.detail ?? "").includes(words), "the release reason and the live-run line say so too, the reason within the brain's bound");
+      const plain = stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "push", reason: "" });
+      const marked = stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: true, step: "push", reason: "" });
+      ok(marked !== plain && marked.length <= 200, `its words are its own, within the 200 every stop's words keep to (${marked.length})`);
     });
 
     await section("a publish that stops on the runner's own error is said so, never as a person's change (cut 3b-2b)", async () => {
@@ -992,7 +1008,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("what stopped a publish is said in a few words, and every release reason stays under the brain's 500 characters (cut 3b-2b)", async () => {
       const steps: PublishResult["step"][] = ["precheck", "renew", "push", "pr", "done"];
-      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, step, reason: "" })));
+      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, workflow: false, step, reason: "" })));
       ok(words.every((w) => w.length > 0 && w.length <= 200) && new Set(words).size >= 9, "each step, final or not, has its own words, none over 200 characters");
       const p = publishing("long", { pushed: true, handToPerson: false, step: "pr", reason: "x" });
       p.run.record.branch = `agent/smd-9-${"a".repeat(300)}`;
