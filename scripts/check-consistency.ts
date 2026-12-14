@@ -11949,7 +11949,9 @@ function countsThroughReport(source: (rel: string) => string | undefined): (rel:
     for (const m of (source(rel) ?? "").matchAll(MODULE_FROM)) {
       if (m[1] || !/^\.\.?\//.test(m[3])) continue;
       const target = posix.normalize(posix.join(posix.dirname(rel), m[3]));
-      if (target === COUNTS_SOURCE) found.direct ||= TAKES_CREATE_ASSERT.test(m[2].replace(JS_COMMENT, ""));
+      // db/test-support.ts named as written or less `.ts`, as any module is followed; not followed into, since only
+      // its createAssert counts.
+      if (target === COUNTS_SOURCE || `${target}.ts` === COUNTS_SOURCE) found.direct ||= TAKES_CREATE_ASSERT.test(m[2].replace(JS_COMMENT, ""));
       else {
         const file = [target, `${target}.ts`].find((p) => source(p) !== undefined);
         if (file) found.deps.push(file);
@@ -12194,12 +12196,15 @@ function checkTestCountsPublished() {
     "x/test-f.ts": 'import { createAssert } from "test-support";\n',
     "x/test-g.ts": 'writeFileSync(f, `import { createAssert } from "../db/test-support.ts";`);\n',
     "x/test-h.ts": 'import support, * as all from "../db/test-support.ts";\n',
+    "x/test-i.ts": 'import { createAssert } from "../db/test-support";\n',
+    "x/test-j.ts": 'import { resetSchema } from "../db/test-support";\n',
   };
   const tree = (rel: string): string | undefined => (Object.hasOwn(TREE, rel) ? TREE[rel] : undefined);
   const reads = countsThroughReport(tree);
-  // By name, renamed in a list across lines with a comment, the module whole (after a default too), and through a
-  // helper named less .ts past a cycle; not as a type, other bindings alone, a package, nor a template's text mid-line.
-  const READ_COUNTING = ["db/test-a.ts", "db/test-b.ts", "db/test-exempt.ts", "server/helpers.ts", "server/more.ts", "server/test-d.ts", "x/test-e.mjs", "x/test-h.ts"];
+  // By name, renamed in a list across lines with a comment, the module whole (after a default too), from
+  // db/test-support named less .ts, and through a helper named less .ts past a cycle; not as a type, other bindings
+  // alone (less .ts too), a package, nor a template's text mid-line.
+  const READ_COUNTING = ["db/test-a.ts", "db/test-b.ts", "db/test-exempt.ts", "server/helpers.ts", "server/more.ts", "server/test-d.ts", "x/test-e.mjs", "x/test-h.ts", "x/test-i.ts"];
   const readCounting = Object.keys(TREE).filter(reads).sort();
   if (JSON.stringify(readCounting) !== JSON.stringify(READ_COUNTING)) fail(SELF, `check 50 no longer reads exactly ${JSON.stringify(READ_COUNTING)} of its probe's tree as counting through report() (read ${JSON.stringify(readCounting)}) (SMD-3740)`);
   const EXEMPT = { "db/test-exempt.ts": "reports no counts" };
@@ -12210,6 +12215,7 @@ function checkTestCountsPublished() {
     ["the same suites in a counts job", wf(counts("a", { steps: RUNS }), publish("[a]")), []],
     ["an exempt suite in a job with no counts", wf(counts("a"), plain("b", "      - run: bun db/test-exempt.ts\n"), publish("[a]")), []],
     ["suites that import test-support but not createAssert, or its types alone, or a template naming it", wf(counts("a"), plain("b", "      - run: bun db/test-c.ts; bun x/test-f.ts; bun x/test-g.ts\n"), publish("[a]")), []],
+    ["a suite importing createAssert from db/test-support named less .ts, refused; one importing another binding so, not", wf(counts("a"), plain("b", "      - run: bun x/test-i.ts; bun x/test-j.ts\n"), publish("[a]")), [unreported("b", "x/test-i.ts")]],
     ["a suite through a cd, a helper of its own and a module the mjs reads whole, in a matrix's cells", wf(counts("a"), plain("m", "      - working-directory: db\n        run: (cd ../server && bun test-d.ts) && bun ../x/test-e.mjs\n", MATRIX), publish("[a]")), [unreported("m", "server/test-d.ts, x/test-e.mjs", `test-counts-m-${SHARD}`)]],
     ["a needed job that runs a counting suite and uploads none, told to set and upload it, not to leave the needs", wf(counts("a"), plain("b", RUNS), publish("[a, b]")), [unreported("b", "db/test-a.ts, db/test-b.ts", "test-counts-b", true)]],
     ["a counting job whose OB1_TEST_COUNTS is empty, told to set it", wf(counts("a"), plain("b", RUNS, EMPTY), publish("[a]")), [unreported("b", "db/test-a.ts, db/test-b.ts")]],
