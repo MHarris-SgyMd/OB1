@@ -26044,8 +26044,8 @@ if (want("26")) {
         hostname: "127.0.0.1",
         async fetch(req) {
           // The mode as the call arrives, and the only one it answers by. A "slow" call sleeps 2.5 s, past its run's 1 s
-          // OB1_LLM_TIMEOUT: by the time it wakes its run has exited and the next case has set its own mode, and a read of
-          // `mode` then could answer the next run's first call's one-shot "half" in its place (SMD-5269).
+          // OB1_LLM_TIMEOUT: by the time it wakes its run may have exited and the next case set its own mode, and a read of
+          // `mode` then could take the one-shot "half" answer meant for the next run's first call (SMD-5269).
           const asked = mode;
           const body = (await req.json()) as { messages?: { content?: string }[] };
           bodies.push(body as Record<string, unknown>);
