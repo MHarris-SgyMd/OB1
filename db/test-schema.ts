@@ -70,7 +70,6 @@ import {
   SEARCH_THOUGHTS_CURRENT_SIGNATURE_7,
   SEARCH_THOUGHTS_HYBRID_SIGNATURE,
   SEARCH_THOUGHTS_HYBRID_SIGNATURE_7,
-  stripSqlComments,
   BITMAP_BYTES_PER_PAGE,
   BITMAP_PAGE_SHARE_GATED,
   bytesText,
@@ -81,9 +80,9 @@ import {
   apply039,
   plan039,
   walkRemedy,
-  supabaseIsmsIn,
   UPDATE_THOUGHT_SIGNATURE_9,
 } from "./config.mjs";
+import { stripSqlComments, supabaseIsmsIn } from "./sql-rules.mjs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1166,7 +1165,7 @@ console.log("\n[10] Migrations carry nothing Supabase-specific");
    *
    * Stripping first makes the check strictly sharper, not laxer: it still sees
    * every executable statement, and it stops seeing text that only describes
-   * one. The strip is config.mjs's stripSqlComments, literal-aware since
+   * one. The strip is sql-rules.mjs's stripSqlComments, literal-aware since
    * SMD-1796 (what SMD-1316 asked for): a `--` inside a string literal no
    * longer hides the rest of its line, and a dollar-quoted body is scanned
    * within, its own comments stripped. The rules are SUPABASE_SQL_RULES — the
