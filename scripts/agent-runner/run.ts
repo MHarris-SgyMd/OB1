@@ -84,9 +84,10 @@ export type RunDeps = {
    */
   hostPaths: HostPath[];
   /**
-   * The runner's own user name (SMD-5247; live-run.ts `ExecCtx.user`), which the PR body shows as `<user>` (live.ts,
-   * publish.ts). Not the gate's: the base already holds the name in a test label and a handle, so the gate would fail
-   * an edit to those lines. Null when none is known.
+   * The runner's own user name (SMD-5247; live-run.ts `ExecCtx.user`), which the PR body shows as `<user>`: run()
+   * replaces it in the review's words and hands it to the suites step, and live.ts hands it to the body (publish.ts).
+   * Not the gate's: the base already holds the name in a test label and a handle, so the gate would fail an edit to
+   * those lines. Null when none is known.
    */
   hostUser: string | null;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
@@ -1063,9 +1064,9 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The review's own findings, each addressed only as its second read said, an open one with that read's answer
   // (`not a finding` included, so a person sees it); then the second read's new ones, open; and an unparsed report's
   // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130). The review's
-  // words have this host's paths and the user name replaced here, before the runner's own words frame them, which a
-  // name that is one of their words (`review`, `runner`) would garble; the PR body gives these the paths alone
-  // (SMD-5247 review pass 4).
+  // words have this host's paths and the user name replaced here, before the runner's own words frame them: a name
+  // that is one of those words (`review`, `runner`) would garble the framing, so the PR body gives these the paths
+  // alone (SMD-5247 review pass 4).
   const bodyPaths = [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths];
   const theirs = (t: string): string => scrubUser(scrubHost(t, bodyPaths), deps.hostUser);
   const reviewFindings = [

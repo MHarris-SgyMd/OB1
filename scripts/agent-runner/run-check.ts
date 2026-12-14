@@ -169,7 +169,7 @@ export async function selfCheck(): Promise<number> {
       scanSecrets?: RunDeps["scanSecrets"];
       /** This host's paths, for the gate (SMD-5199); none by default. */
       hostPaths?: RunDeps["hostPaths"];
-      /** The runner's user name, for the suites seam and the body (SMD-5247); none by default. */
+      /** The runner's user name, for the suites seam and the review's words (SMD-5247); none by default. */
       hostUser?: RunDeps["hostUser"];
       /** Reach the state directory through a symlink, so the run's directory has a real path apart from its given one. */
       stateLink?: boolean;
@@ -2172,7 +2172,7 @@ export async function selfCheck(): Promise<number> {
       const thrownIn = await runSuites(throwIn);
       ok(thrownIn.kind === "not-run" && thrownIn.why === "the step failed: EACCES: mkdir '<checkout>/z'", `a throw inside the step: not run, its path a placeholder (${thrownIn.kind === "not-run" ? thrownIn.why : thrownIn.kind})`);
       // SMD-5247 review pass 2: the user name in git's, an error's or a container's words is <user>, put in before the
-      // cuts, so no cut leaves a piece of it; the step's own words are not passed.
+      // cuts, so no cut leaves a piece of it; the step's own words keep a name that is one of them.
       const U = "host-user-5247";
       const userThrown = await runSuites(base({ hostUser: U, git: () => { throw new Error(`EACCES: owned by ${U}`); } }));
       ok(userThrown.kind === "not-run" && userThrown.why === "the step failed: EACCES: owned by <user>", `a throw's user name is <user> (${userThrown.kind === "not-run" ? userThrown.why : userThrown.kind})`);

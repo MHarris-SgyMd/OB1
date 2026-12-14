@@ -79,7 +79,7 @@ export type PrBodyInput = {
   suites: SuitesOutcome;
   /** This host's own paths, each with its placeholder (live.ts: run.ts `RunDeps.hostPaths`, and the run's directory as `<run>`): the body shows none of them (SMD-5179, SMD-5199). */
   hostPaths: HostPath[];
-  /** The runner's own user name (live.ts: run.ts `RunDeps.hostUser`), shown as `<user>` (SMD-5247); null when none is known, and then no name is replaced. */
+  /** The runner's own user name (live.ts: run.ts `RunDeps.hostUser`), shown as `<user>` in outside free text (SMD-5247); null when none is known, and then no name is replaced. */
   hostUser: string | null;
 };
 
@@ -345,16 +345,16 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
-/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247), which a path held until the paths were gone. */
+/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247): the paths first, so a path holding the name shows as its placeholder. */
 const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
 
 /**
  * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside free text the
  * runner's user name as well (SMD-5247): the worker's commands, its report and words, and the suites' output tails.
  * The rest get the paths alone, since a name that is an ordinary word (`run`, `clone`, `test`) would garble them:
- *   - the runner's own words: a suite's note, a check's directory label, the suites step's reason (whose tools' words
- *     the step already replaced the name in, before its cuts, suites.ts), and the review's findings, which run.ts
- *     frames in its words after replacing the name in the review's (review pass 4);
+ *   - the runner's own words: a suite's note, a check's directory label, the suites step's reason (suites.ts already
+ *     replaced the name in the tools' words it quotes, before its cuts), and the review's findings (run.ts replaced
+ *     the name in the review's words before framing them in its own, review pass 4);
  *   - the names of the branch's own files and directories: the diff's stat, the CI-check files, where a check ran and
  *     the directories installed. The pushed branch shows them anyway, so replacing the name there would hide nothing
  *     and leave the reviewer looking for a file that isn't there (review pass 3).
@@ -386,12 +386,12 @@ function withoutHostPaths(input: PrBodyInput): PrBodyInput {
  * scanned: the worker report, the resumed worker's words (when it took the way out or made no new commit), the findings
  * the review's second read found addressed, and the open findings. If the whole body would pass GitHub's cap, the model
  * sections are dropped (never truncated mid-fence, which could free the text) and a note put in their place, so the
- * body is always well-formed and under cap. This host's paths and the runner's user name are replaced in each input
- * before its section is cut (SMD-5179, SMD-5247). The paths are replaced again in the whole body as built (SMD-5199),
- * so a section added later can't carry one through; the name is not (SMD-5247 review pass 1): it can be an ordinary
- * word (`runner`, `agent`), and the whole body holds the runner's own words, which it would rewrite. So a section added
- * later must pass its input through scrubBody. A placeholder holds no backtick or line end, so the replacing can't free
- * fenced text.
+ * body is always well-formed and under cap. Before its section is cut, each input has this host's paths replaced
+ * (SMD-5179), and each input of outside text the runner's user name as well (SMD-5247, withoutHostPaths). The paths are
+ * replaced again in the whole body as built (SMD-5199), so a section added later can't carry one through; the name is
+ * not (SMD-5247 review pass 1): it can be an ordinary word (`runner`, `agent`), and the whole body holds the runner's
+ * own words, which it would rewrite. So a section added later that holds outside text must pass it through scrubBody.
+ * A placeholder holds no backtick or line end, so the replacing can't free fenced text.
  */
 export function buildPrBody(given: PrBodyInput, scanSecrets: ScanSecrets): string {
   const input = withoutHostPaths(given);

@@ -179,7 +179,7 @@ export type SuitesInput = {
   home?: string;
   /** The run's directory, shown as `<run>` (SMD-5199 review pass 2): replaced before the home it is under, so a path in it shows as `<run>/…`, not `~/.local/…`. */
   runDir?: string;
-  /** The runner's user name, shown as `<user>` where git's or podman's words or a container's output name it (SMD-5247 review pass 2): replaced here, before the cuts, so no cut leaves a piece of it. */
+  /** The runner's user name, shown as `<user>` where git's or podman's words or a container's output name it (SMD-5247 review pass 2): replaced in runSuites, before the cuts, so no cut leaves a piece of it. */
   hostUser?: string | null;
 };
 
@@ -219,8 +219,8 @@ export function lastWords(text: string, max: number): string {
  * Why an install failed, for the PR body: the directory its script said it failed in (FAILED_IN, read from the whole
  * output), or null, and the end of what it printed, the script's own lines taken out wherever they landed. `scrub`
  * replaces the host's paths; the user name (`user`, SMD-5247) is replaced in the rest alone, after the script's own
- * lines are read and taken out, and before the cut: the marker and the directory it names are the runner's words, which
- * a name that is one of their words (`install`, `auth`) would garble (review pass 3).
+ * lines are read and taken out, and before the cut: the marker is the runner's words and the directory it names the
+ * branch's, which a name that is one of their words (`install`, `auth`) would garble (review pass 3).
  */
 export function installFailure(output: string, scrub: (t: string) => string, user: string | null = null): { dir: string | null; end: string } {
   const plain = plainOf(output, scrub);
@@ -253,7 +253,7 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
  * first, while the deadline leaves a suite its floor past the stop margin (floorMs): a suite whose turn comes after,
  * whose needs the base can't install, or whose file the gated commit lacks is said not to have run. A checkout,
  * install or move that fails is `not-run`, with why. The host's paths and the user name in git's or podman's words or a
- * container's output are placeholders, put in before any cut (the runner's own words around them are not passed).
+ * container's output are placeholders, put in before any cut; the runner's own words around them are left as they are.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
   const paths = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.runDir ?? "", "<run>"], [input.home ?? "", "~"]]);
@@ -265,7 +265,7 @@ export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
   }
 }
 
-/** The step, `scrub` replacing the host's paths and the user name in tools' words, `paths` the paths alone, for the install's output, whose own lines are the runner's (installFailure). */
+/** The step: `scrub` replaces the host's paths and the user name in tools' words; `paths` replaces the paths alone, for the install's output, whose marker lines installFailure reads before the name pass. */
 async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string, paths: (t: string) => string): Promise<SuitesOutcome> {
   const { checkout, installCheckout, bareRepo, branch, base, head, git, container, now, deadline } = input;
   const words = (t: string, n: number): string => oneLine(scrub(t), n);

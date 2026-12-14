@@ -378,12 +378,12 @@ export async function selfCheck(): Promise<number> {
       suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `EACCES: ${FAKE_USER} can't write` }] },
     }), clean);
     ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("EACCES: <user> can't write"), "a check's command and a suite's tail show <user>");
-    // Review pass 4: the findings come framed in the runner's words, the review's already passed (run.ts): the body
-    // gives them the paths alone, so a user named review leaves the framing whole.
+    // Review pass 4: the findings come framed in the runner's words, the name already replaced in the review's
+    // (run.ts): the body gives them the paths alone, so a user named review leaves the framing whole.
     const framed = buildPrBody(body({ hostUser: "review", openFindings: ["x is owed (the review's second read answered: open)"], addressed: ["y (the review's words)"] }), clean);
     ok(framed.includes("x is owed (the review's second read answered: open)") && framed.includes("y (the review's words)") && !framed.includes("<user>"), "the findings get the paths alone: a user named review leaves the runner's framing whole");
-    // Review pass 2: the runner's own words in the inputs (a suite's note, a check's label, the directories installed)
-    // get the paths alone, however its user is named.
+    // Review pass 2: the runner's own words in the inputs (a suite's note, a check's label, the step's reason) and the
+    // directories installed get the paths alone, however its user is named.
     const notRun = buildPrBody(body({ hostUser: "run", suites: { kind: "ran", results: [{ suite: "a", ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }] } }), clean);
     ok(/not run\s+a: the step's time ran out first/.test(notRun) && !notRun.includes("<user>") && notRun.includes("started none of its container suites"), "a user named run leaves a suite not run as not run");
     ok(buildPrBody(body({ hostUser: "clone", checks: [{ command: "bun x.ts", dir: OUTSIDE_CLONE, ok: true, resumed: false }] }), clean).includes(`in ${OUTSIDE_CLONE}: bun x.ts`), "a user named clone leaves the runner's own label for a check's directory whole");
@@ -396,7 +396,7 @@ export async function selfCheck(): Promise<number> {
     const runs = buildPrBody(body({ hostUser: "run", workerReport: `ran ${FAKE_RUN}/clone; whoami: run` }), clean);
     ok(runs.includes("ran <run>/clone; whoami: <user>"), "a user named run leaves <run> whole and replaces the name");
     ok(buildPrBody(body({ hostUser: "user", workerReport: "whoami: user" }), clean).includes("whoami: <user>\n"), "a user named user is <user>, not <<user>>");
-    // Review pass 1: the runner's own words are left whole, however its user is named; only the inputs are replaced.
+    // Review pass 1: the runner's own words are left whole, however its user is named; only outside text is replaced.
     const runner = buildPrBody(body({ hostUser: "runner", workerReport: "the runner's clone" }), clean);
     ok(runner.includes("The agent runner produced this branch") && runner.includes("## Agent runner — automated draft") && runner.includes("the <user>'s clone"), "a user named runner leaves the runner's own words whole; the worker's report shows <user>");
     ok(buildPrBody(body({ hostUser: "agent" }), clean).includes("**Branch:** `agent/smd-1234-fix-the-thing`"), "a user named agent leaves the runner's branch name whole");

@@ -99,9 +99,9 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
 
 /**
  * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
- * process listing or an error prints it bare, after the host's paths have gone (scrubHost). Used on outside text only:
- * the worker's, a session's, a tool's, never the runner's own words, which a name that is an ordinary word (`run`,
- * `clone`) would garble.
+ * process listing or an error prints it bare, after the host's paths have gone (scrubHost, scrubPaths). Used on
+ * outside text only (the worker's, a session's, a tool's), never on the runner's own words or the branch's own file
+ * names, which a name that is an ordinary word (`run`, `clone`) would garble.
  *   - Matched in its own case, as the system gives it and tools print it: so the name capitalised shows (review pass
  *     2's choice), and the repository's owner in mixed case is left whole, though its lowercase spelling, as in an
  *     image name, shows as `<user>-` and the rest.
