@@ -40,6 +40,8 @@ function stub(routeFor: (url: string, method: string, body: unknown) => Route): 
 
 /** A claim row for a stubbed body. */
 const row = (over: Partial<Record<string, unknown>> = {}) => ({ id: "11111111-1111-4111-8111-111111111111", issue: "SMD-9", piece: null, holder: "claude-code", holderKind: "agent", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t2", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live", ...over });
+/** Whether a stubbed request body carries a `branch` (SMD-5193). */
+const isBranchBody = (b: unknown): boolean => typeof b === "object" && b !== null && "branch" in b;
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -201,6 +203,15 @@ export async function selfCheck(): Promise<number> {
       ok(changed.kind === "error" && changed.detail.includes("claim_changed") && !changed.detail.includes("wc_"), "a claim answered claim_changed is no claim: an error, the run not started, no token in the detail");
       const notFilled = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "a".repeat(64), placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(notFilled.kind === "claimed", "a branch not recorded (not_filled) leaves the claim made");
+      // A REST core before 2.3.0 refuses `branch` as an unknown key, in zod 4's words: asked once more without it, so the
+      // claim lands and only the place is lost (review pass 5). Any other refusal is the claim's own, asked once.
+      const older = stub((_u, _m, b) => (isBranchBody(b) ? { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: "", message: 'Unrecognized key: "branch"' }] } } : { body: { outcome: "claimed", claim: row(), token: "wc_" + "c".repeat(64) } }));
+      const olderReply = await claimWork(older.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(olderReply.kind === "claimed" && older.calls.length === 2 && !("branch" in JSON.parse(String(older.calls[1].init.body))),
+        "a REST core before 2.3.0 refusing `branch` as an unknown key is asked once more without it, and the claim lands");
+      const otherInput = stub(() => ({ status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: "ticket", message: "Invalid string" }] } }));
+      const otherReply = await claimWork(otherInput.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(otherReply.kind === "refused" && otherInput.calls.length === 1, "any other refused input is the claim's own: refused, asked once");
       // claim_changed with the claim still live keeps the claim and its token (review pass 2: dropping it left a live claim no token held).
       const changedLive = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "b".repeat(64), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(changedLive.kind === "claimed" && changedLive.token === "wc_" + "b".repeat(64), "a claim answered claim_changed that still reads live is claimed, its token kept");

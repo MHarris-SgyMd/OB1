@@ -177,6 +177,15 @@ export function branchOf(root) {
 }
 
 /**
+ * Whether `branch` names `ticket` as a word of its own, case folded (`me/smd-12-words` names SMD-12, not SMD-1 or
+ * SMD-123): the sign that the branch checked out is the claim's own (SMD-5193 PR 2 review pass 5).
+ */
+export function branchNamesTicket(branch, ticket) {
+  if (typeof branch !== "string" || typeof ticket !== "string" || !/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(ticket.trim())) return false;
+  return new RegExp(`(?:^|[^A-Za-z0-9])${ticket.trim()}(?![0-9])`, "i").test(branch);
+}
+
+/**
  * The place a renewal from the worktree at `root` passes: `worktree` (its
  * directory's name), `branch` (as branchOf reads it) and `session` (the
  * harness's session id, when given and shaped as one), each only where known
@@ -210,7 +219,9 @@ function placeNote(place, sc) {
     const fields = sc.placeFields && typeof sc.placeFields === "object" && !Array.isArray(sc.placeFields)
       ? Object.entries(sc.placeFields).filter(([k, v]) => k in PLACE_BOUNDS && typeof v === "string" && /^[a-z_]{1,40}$/.test(v)).map(([k, v]) => `${k} ${v}`)
       : [];
-    return ` (its place ${code === "not_filled" && fields.length ? "not all" : "not"} recorded: ${code}${fields.length ? `, ${fields.join(", ")}` : ""})`;
+    // "Not all" only where a field sent was recorded: one the fill named for every field sent recorded none (review pass 5).
+    const some = code === "not_filled" && fields.length > 0 && Object.keys(place).some((k) => !(k in sc.placeFields));
+    return ` (its place ${some ? "not all" : "not"} recorded: ${code}${fields.length ? `, ${fields.join(", ")}` : ""})`;
   }
   const claim = sc.claim;
   if (claim && typeof claim === "object" && !Array.isArray(claim) && !("worktree" in claim)) return " (its place not recorded: this brain's server code is from before SMD-5193, and drops the fields unread)";
@@ -379,8 +390,9 @@ export async function renewClaim(cfg, claim, place = {}) {
     // (the old one may read as a lapse), tried again in a minute (`due`), and marked first if the renewal revived it
     // after claims were made on its work, so that warning isn't lost.
     const facts = resultFacts(result);
-    if (facts?.placeUnrecorded === "claim_changed") {
-      const now = facts.claim && typeof facts.claim === "object" ? facts.claim : {};
+    // Read off the facts, or the server's words where a harness or proxy dropped them, as the agent's own call is (review pass 5).
+    if (facts?.placeUnrecorded === "claim_changed" || CLAIM_CHANGED_RE.test(text)) {
+      const now = facts?.claim && typeof facts.claim === "object" ? facts.claim : {};
       if (now.state === "released" || isTime(now.releasedAt)) {
         const said = markerSaid(`CLAIM_RELEASED: the claim was released before its place was recorded (claim_changed), after the brain renewed it; stop work on it. The brain's reply: ${scrubTokens(oneLine(text))}`);
         return { ended: { code: "CLAIM_RELEASED", message: said }, line: `ended: ${what} — the brain renewed it, then released it before its place was recorded (claim_changed)` };
@@ -657,7 +669,7 @@ async function renewOne(b, path, claim, place = {}) {
     if (o.blocked && !writeMarker(path, claim, "blocked", o.blocked)) o.line += " (the marker could not be written)";
     // `due` (claim_changed): tried again in a minute, not at every event (review pass 3: a fill refusing each time would
     // renew at each tool call), and no last landed renewal on record, so no prompt stamps the claim until one lands.
-    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? Date.now() - renewEveryMs(claim.lease ?? DEFAULT_LEASE_S) + CHECKPOINT_RENEW_MS : Date.now(), ...(o.due ? { ok: undefined, expiresAt: o.expiresAt } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
+    writeClaimState(claim.id, { ...readClaimState(claim.id), at: o.due ? Date.now() - renewEveryMs(claim.lease ?? DEFAULT_LEASE_S) + CHECKPOINT_RENEW_MS : Date.now(), ...(o.due ? { ok: undefined, ...(o.expiresAt ? { expiresAt: o.expiresAt } : {}) } : {}), ...(o.ok ? { ok: Date.now(), expiresAt: o.expiresAt } : o.lapsedAt ? { expiresAt: o.lapsedAt } : {}), last: o.line });
   }
   if (closed.length) o.line += ` (${closed.join("; ")})`;
   log(`claims: ${o.line}`);
@@ -849,8 +861,11 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   // pull requests it is one claim's, and sending it with the others' renewals would record it on every claim, so a
   // merged piece's claim would point a stale check at the open piece's PR (review pass 4). The worktree and session
   // hold for every claim there.
+  // And only where it names that claim's ticket (review pass 5): a worktree switched to `main`, or to a scratch branch,
+  // would otherwise replace the branch the agent claimed with. A branch that names no ticket is left to the agent's own.
   const place = placeOf(root, sessionArg);
-  if (files.filter((f) => f.claim).length !== 1) delete place.branch;
+  const held = files.filter((f) => f.claim);
+  if (held.length !== 1 || !branchNamesTicket(place.branch, held[0].claim.ticket)) delete place.branch;
   for (const { brain, f } of work) outcomes.push(await renewOne(brain, f.path, f.claim, place));
   return outcomes;
 }

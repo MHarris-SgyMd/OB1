@@ -24,6 +24,16 @@ import { maskTokens, oneLine } from "./text.ts";
 /** The server's bound on a claim's branch (migration 167's ob1_work_claim_place), in UTF-16 code units. */
 export const CLAIM_BRANCH_MAX = 255;
 
+/**
+ * Whether a claim's answer is a REST core before 2.3.0 refusing `branch` as an unknown key: 400 REFUSED_INPUT whose
+ * issues name it in zod's words for a strict object's extra key ("Unrecognized key(s) in object: 'branch'", or
+ * zod 4's `Unrecognized key: "branch"`). Any other refusal is the claim's own.
+ */
+function refusedBranchKey(status: number, body: unknown): boolean {
+  if (status !== 400 || !isObject(body) || body.code !== "REFUSED_INPUT" || !Array.isArray(body.issues)) return false;
+  return body.issues.some((i) => isObject(i) && typeof i.message === "string" && /\bunrecognized key/i.test(i.message) && /\bbranch\b/.test(i.message));
+}
+
 /** A claim as the REST core returns it. Only the fields the runner reads; the server may send more. */
 export type ClaimRow = {
   id: string;
@@ -188,12 +198,14 @@ async function call(fetchImpl: Fetch, url: string, requestInit: RequestInit): Pr
  * Returns the claim and its token to keep, or the reason it was refused. The caller writes the token file (`writeToken`).
  * `branch` is the claim's place (SMD-5193, migration 167): the branch the run is about to make, so a reader of the claim
  * needn't parse its label. It is sent only inside the server's bound (CLAIM_BRANCH_MAX): one past it would be left
- * unrecorded, and one over 4000 characters would refuse the claim.
+ * unrecorded, and one over 4000 characters would refuse the claim. A REST core before 2.3.0 refuses `branch` as an
+ * unknown key (400 REFUSED_INPUT): the claim is asked once more without it, so only the place is lost (review pass 5).
  */
 export async function claimWork(fetchImpl: Fetch, base: string, key: string, input: { ticket: string; piece?: string; lease_seconds: number; label: string; branch?: string }): Promise<ClaimReply> {
   const branch = input.branch !== undefined && input.branch.trim() !== "" && input.branch.length <= CLAIM_BRANCH_MAX ? input.branch : undefined;
-  const body = { ticket: input.ticket, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.lease_seconds, label: input.label, ...(branch === undefined ? {} : { branch }) };
-  const r = await call(fetchImpl, `${base}/v1/claims`, init(key, "POST", body));
+  const body = { ticket: input.ticket, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.lease_seconds, label: input.label };
+  let r = await call(fetchImpl, `${base}/v1/claims`, init(key, "POST", branch === undefined ? body : { ...body, branch }));
+  if (branch !== undefined && !("error" in r) && refusedBranchKey(r.status, r.body)) r = await call(fetchImpl, `${base}/v1/claims`, init(key, "POST", body));
   if ("error" in r) return { kind: "error", detail: `claim_work failed: ${r.error}` };
   if (r.status === 200 && isObject(r.body)) {
     const claim = rowOf(r.body.claim);

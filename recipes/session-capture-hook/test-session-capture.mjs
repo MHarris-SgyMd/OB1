@@ -4793,6 +4793,12 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     const claimSc = c.state === "old-server" ? { id: args.id, issue: "SMD-9001", piece: null, expiresAt } : { id: args.id, issue: "SMD-9001", piece: null, expiresAt, ...c.place };
     const placeSc = c.state === "place-past" ? { placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } : c.state === "before-167" ? { placeUnrecorded: "before_167" } : c.state === "place-failed" ? { placeUnrecorded: "not_filled" } : {};
     // claim_changed with the claim still live (the fill refused, the claim call's claim kept): the store's answer when the fill names no claim.
+    // claim_changed in the words alone (a proxy dropped the facts), and claim_changed with no expiry anywhere in the reply.
+    const changedWords = "Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.";
+    if (c.state === "place-changed-words") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). ${changedWords}` }] } }));
+    if (c.state === "place-changed-noexpiry") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 (claim ${args.id}). ${changedWords}` }], structuredContent: { claim: { id: args.id, issue: "SMD-9001", piece: null, ...c.place }, placeUnrecorded: "claim_changed" } } }));
+    // not_filled naming every field the call sent: none recorded.
+    if (c.state === "place-all-past") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}).` }], structuredContent: { claim: claimSc, placeUnrecorded: "not_filled", placeFields: Object.fromEntries(["worktree", "branch", "session"].filter((k) => k in args).map((k) => [k, "past_bound"])) } } }));
     // …and the renewal revived it after another claim was made on its work meanwhile: the lapse facts beside claim_changed.
     if (c.state === "place-changed-revived") {
       const was = new Date(Date.now() - 600_000).toISOString();
@@ -4941,6 +4947,17 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(stackRenews.length === 2 && stackRenews.every((r) => !("branch" in r.args) && r.args.worktree === "wt" && r.args.session === "s-claims"),
     "with several claims in the worktree (a stack), no renewal sends the checked-out branch, which is one claim's; the worktree and session go");
   rmSync(join(CLAIMS, `${C(140)}.json`));
+  // The branch checked out names the claim's own only where it names the claim's ticket (review pass 5): a worktree
+  // switched to `main` or a scratch branch sends none, and the agent's own branch stands.
+  const { branchNamesTicket } = await import(SCRIPT);
+  assert(branchNamesTicket("me/smd-9001-place", "SMD-9001") && branchNamesTicket("agent/SMD-9001", "smd-9001") && !branchNamesTicket("main", "SMD-9001")
+      && !branchNamesTicket("me/smd-90011-x", "SMD-9001") && !branchNamesTicket("me/xsmd-9001", "SMD-9001") && !branchNamesTicket("me/smd-9001-x", undefined) && !branchNamesTicket("me/smd-9001-x", "not a key"),
+    "a branch names a ticket as a word of its own, case folded: not a longer number, not glued to a letter, and no ticket names none");
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/main\n");
+  age(1, 61);
+  await claimsHook();
+  assert(!("branch" in renews().at(-1).args) && renews().at(-1).args.worktree === "wt", "a worktree switched to main sends no branch with its one claim's renewal");
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-place\n");
   writeFileSync(join(WT, ".git"), "gitdir: /elsewhere/.git/worktrees/wt\n");
   // What the brain says of the place goes on the renewal's line: a server from before 167 drops it unread, and a fill
   // that left a field out says which; a place recorded adds nothing.
@@ -4991,6 +5008,27 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(new RegExp(`claims: renewed SMD-9001 \\(claim ${C(136)}\\) until \\S+ \\(its place not recorded: not_filled\\)$`, "m").test(logText()),
     "a bare not_filled is said as none recorded, not \"not all\"");
+  clearClaims();
+  putClaim(141, {}, "place-all-past");
+  await claimsHook();
+  assert(new RegExp(`claims: renewed SMD-9001 \\(claim ${C(141)}\\) until \\S+ \\(its place not recorded: not_filled, worktree past_bound, session past_bound\\)$`, "m").test(logText()),
+    "a not_filled naming every field the renewal sent is said as none recorded (review pass 5)");
+  // claim_changed in the server's words alone is read as in its facts (review pass 5).
+  clearClaims();
+  putClaim(142, {}, "place-changed-words");
+  await claimsHook();
+  assert(new RegExp(`claims: kept: SMD-9001 \\(claim ${C(142)}\\) — the brain renewed it, then said it ended or changed hands`).test(logText()) && stateOf(142)?.ok === undefined,
+    "a renewal whose words alone say claim_changed is kept, not counted as renewed");
+  // claim_changed with no expiry in the reply keeps the expiry the record held (review pass 5).
+  clearClaims();
+  putClaim(143);
+  await claimsHook();
+  const held143 = stateOf(143)?.expiresAt;
+  claims.get(C(143)).state = "place-changed-noexpiry";
+  age(143, 61);
+  await claimsHook();
+  assert(typeof held143 === "string" && stateOf(143)?.expiresAt === held143 && stateOf(143)?.ok === undefined,
+    "a claim_changed reply with no expiry keeps the expiry the record held, so a later lapse is still checked");
   // The agent's own renewal answered claim_changed, seen by the claims hook in its words alone: made due, so the same
   // run renews it to learn where it stands (review pass 2).
   clearClaims();
