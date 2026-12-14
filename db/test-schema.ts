@@ -100,6 +100,7 @@ import { refsOf, transitiveDemotion } from "../evals/transitive-freshness.ts";
 import { evidenceIn, ownWords, PASS_SETTLED_PREFIX } from "../server-portable/consolidate.ts";
 import { subjectKeyValid, unscopedKey } from "../server-portable/subject.ts";
 import { subjectRepoValid } from "../server-portable/subject-repo.ts";
+import { visibleIn } from "../server-portable/one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "../server-portable/mentions.ts";
 import { ENTITY_TYPES, NUMERIC_NAME_RE, RELATIONS } from "../server-portable/entities.ts";
 import { ENTITY_VOCABULARY, entityTypeGate, IDENTIFIER_SHAPES, normalizeEntityName, TRIM_RE } from "../server-portable/entity-gate.ts";
@@ -28393,6 +28394,12 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     // An actor is required: none, one that is no object, one that names nobody. Refused as a value before anything is
     // read, so the id of no part answers it too, and the session's envelope does not stand in.
     const GONE = "00000000-0000-4000-8000-000000000152";
+    // Review pass 2: the extent of the name rule's class. One code point of each run it holds, which the listing's
+    // rule (one-line.ts's visibleIn: no separator and none of Unicode's "other" classes) reads as nothing; and the
+    // character after each run, with a variation selector, a filler and a blank pattern, which it reads as a name.
+    const UNSEEN = [0x1, 0x1f, 0x7f, 0x85, 0x9f, 0x600, 0x605, 0x61c, 0x6dd, 0x70f, 0x890, 0x891, 0x8e2, 0x1680, 0x180e, 0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x3000, 0xe000, 0xf8ff, 0xfff9, 0xfffb,
+      0x110bd, 0x110cd, 0x13430, 0x1343f, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0001, 0xe0020, 0xe007f, 0xf0000, 0xffffd, 0x100000, 0x10fffd];
+    const SEEN = [0x606, 0x61d, 0x6de, 0x710, 0x898, 0x8e3, 0x1681, 0x180f, 0x2010, 0x2030, 0x2070, 0x3001, 0xf900, 0xfffc, 0xfffd, 0x110be, 0x13440, 0x1bc9f, 0x1d17b, 0xe0100, 0x3164, 0x2800];
     const noActor: [string, unknown][] = [["none", undefined], ["a JSON null", "null-literal"], ["a string", "a reviewer"], ["an array", ["a reviewer"]], ["a number", 7], ["an empty object", {}], ["a blank name", { name: "  " }],
       ["an agent id that is none", { agent_id: "not-a-uuid" }], ["a blank name and an agent id that is none", { name: "", agent_id: "152" }],
       // Review pass 1: a name is one a reader will see. Each of these passed the check, which trimmed spaces alone and
@@ -28401,6 +28408,9 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
       ["a no-break space for a name", { name: String.fromCharCode(0xa0) }], ["a byte-order mark for a name", { name: String.fromCharCode(0xfeff) }], ["an escape for a name", { name: String.fromCharCode(0x1b) }],
       ["a soft hyphen and a word joiner for a name", { name: String.fromCharCode(0xad, 0x2060) }],
       ["an object for a name", { name: {} }], ["an array for a name", { name: [] }], ["false for a name", { name: false }], ["a number for a name", { name: 0 }],
+      // Review pass 2: the format and the private-use characters were in no run of the class, U+1680 was a space
+      // only by the database's ctype, and with the class cut to five characters every row of this section passed.
+      ...UNSEEN.map((cp): [string, unknown] => [`U+${cp.toString(16).toUpperCase()} for a name`, { name: String.fromCodePoint(cp) }]),
       // …and an agent id is the whole value (review pass 1: with the pattern's anchors dropped every row passed, and such a decision named nobody).
       ["an agent id inside other text", { agent_id: `x${agId}y` }], ["an agent id and more", { agent_id: `${agId} ` }]];
     const actorMisses: string[] = [];
@@ -28425,6 +28435,16 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     const byAgentRow = await row(p1b);
     const p1d = await made("the count stands at 40; the review is open", "the count is 52 now; the review closed", "updates");
     const byAgentUnseenName = await review(p1d, "reject", { name: "\t", agent_id: agId });
+    // Review pass 2: such a name is not handed to the stamp, which writes a name as its text ({} as "{}", 0 as "0").
+    const unseenNameRow = await row(p1d);
+    const byAgentObjectName = await review(p1b, "accept", { name: {}, agent_id: agId });
+    const objectNameRow = await row(p1b);
+    // …and the class refuses no name a reader sees: each gets past it, to the answer for the id of no part.
+    const seenRefused: string[] = [];
+    for (const cp of SEEN) {
+      const r = await review(GONE, "reject", { name: String.fromCodePoint(cp) });
+      if (r.error !== "NOT_FOUND") seenRefused.push(`U+${cp.toString(16).toUpperCase()}: ${r.error}`);
+    }
     const byOneLetter = await review(p1d, "accept", { name: `${String.fromCharCode(0x200b)}a${String.fromCharCode(0x200b)}` });
     // Two decisions in one transaction each name their own reviewer: the first's envelope does not stamp the second.
     const p1c = await made("the door is red", "the door is blue now", "revises");
@@ -28437,8 +28457,10 @@ console.log("\n[152] Migration 167: what a settled part's decision proves and re
     const inOneRow = await row(p1c);
     assert(byName.ok === true && named.by === WHO.name && named.agent === null && byAgent.ok === true && byAgentRow.by === null && byAgentRow.agent === agId
         && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[152] the second"
-        && byAgentUnseenName.ok === true && byOneLetter.ok === true,
-      `a name alone names a reviewer and an agent id alone does: the row holds what the envelope gave, a name that shows nothing passing beside an agent id and one visible letter being a name; in one transaction a second decision that gives no actor is refused, not stamped with the first's, and one that gives its own is that reviewer's (${named.by}; agent ${byAgentRow.agent === agId}; ${inOne.b.error}; ${inOneRow.by})`);
+        && byAgentUnseenName.ok === true && byOneLetter.ok === true
+        && unseenNameRow.by === null && unseenNameRow.agent === agId && byAgentObjectName.ok === true && objectNameRow.by === null && objectNameRow.agent === agId && seenRefused.length === 0
+        && UNSEEN.every((cp) => !visibleIn(String.fromCodePoint(cp))) && SEEN.every((cp) => visibleIn(String.fromCodePoint(cp))),
+      `a name alone names a reviewer and an agent id alone does: the row holds what the envelope gave, a name that shows nothing or is no string passing beside an agent id and stamped as no name, and one visible letter being a name, as is each of ${SEEN.length} characters beside the ${UNSEEN.length} the rule reads as nothing, the listing's own rule reading both lists the same way (${seenRefused.join(", ") || "none refused"}); in one transaction a second decision that gives no actor is refused, not stamped with the first's, and one that gives its own is that reviewer's (${named.by}; agent ${byAgentRow.agent === agId}; ${inOne.b.error}; ${inOneRow.by})`);
 
     // What an accept records: unmoved texts, not forced, each fingerprint the judged one. The reply says so, and when.
     assert(byName.status === "accepted" && byName.was === "pending" && byName.was_at === null && byName.forced === false && typeof byName.reviewed_at === "string"

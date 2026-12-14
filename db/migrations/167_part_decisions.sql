@@ -45,10 +45,18 @@
 --      - An actor is required. A decision whose p_actor is not an object
 --        that names its reviewer (a `name` that is a JSON string and shows
 --        something, or a well-formed `agent_id`) is refused, ACTOR_REQUIRED,
---        before anything is read or locked. A name of white space, control
---        or zero-width characters alone names nobody, as the listing reads
---        one, and neither does a `name` that is no string (review pass 1: a
---        tab, a zero-width space and `{}` each passed, and were stamped).
+--        before anything is read or locked. A name of white space, control,
+--        format or private-use characters alone names nobody, as the listing
+--        reads one, and neither does a `name` that is no string (review pass
+--        1: a tab, a zero-width space and `{}` each passed, and were
+--        stamped). The class is written out, since a Postgres pattern has no
+--        Unicode categories: it holds each such character assigned in
+--        Unicode 15, and no code point that is not assigned, which the
+--        listing reads as nothing too (review pass 2: the format and the
+--        private-use characters were not in it, and U+1680 only where the
+--        database's ctype calls it a space). A name that names nobody
+--        beside a good agent_id is not handed to the stamp, which would
+--        write a `name` of {} as the text {} (review pass 2: it was).
 --        The session's or the transaction's earlier envelope does not stand
 --        in for it: a second decision in one transaction names its own
 --        reviewer.
@@ -62,9 +70,12 @@
 --      - So that the time tells two decisions apart, a decision's
 --        reviewed_at is now() cut to the millisecond, or one millisecond
 --        after the row's last where that is not later: two decisions made
---        through this function on one row never share a reviewed_at, in one
---        transaction or two. A time written by hand is the hand's to keep
---        apart; one that is not finite is stepped over, the next decision
+--        through this function on one row, one after the other, never share
+--        a reviewed_at, in one transaction or two. A time written by hand is
+--        the hand's to keep apart, and so is one cleared by hand: a status
+--        taken back to pending leaves no last time to step past, and a
+--        decision in the same millisecond has the cleared one's time (review
+--        pass 2). One that is not finite is stepped over, the next decision
 --        taking the clock's (review pass 1: after `infinity` every decision
 --        was at `infinity`).
 --      - An accept records the three columns of item 1. accepted_forced is
@@ -236,6 +247,7 @@ DECLARE
   v_new_fp     text;
   v_forced     boolean;
   v_at         timestamptz;
+  v_named      boolean;
 BEGIN
   -- The decision is not echoed: see record_settled_part.
   IF p_decision IS NULL OR p_decision NOT IN ('accept', 'reject') THEN
@@ -275,18 +287,25 @@ BEGIN
   -- convention), read by db/test-schema.ts. The envelope must be one the
   -- stamp (114's trigger function) names a reviewer from, and a reader
   -- then sees: an object with a name that is a string and shows something,
-  -- or a well-formed agent_id. White space, controls and zero-width
-  -- characters show nothing (the server's listing reads such a name as no
-  -- reviewer); a name that is no JSON string would be stamped as its JSON
-  -- text. Refused before any row is read or locked. The envelope a session
-  -- or an earlier statement of this transaction set does not stand in for it.
+  -- or a well-formed agent_id. White space, controls, format and
+  -- private-use characters show nothing (the server's listing reads such a
+  -- name as no reviewer); a name that is no JSON string would be stamped as
+  -- its JSON text. The class is written out: each such character assigned in
+  -- Unicode 15, U+1680 by name since a pattern's white space follows the
+  -- database's ctype, and no code point that is not assigned. Refused before
+  -- any row is read or locked. The envelope a session or an earlier
+  -- statement of this transaction set does not stand in for it.
+  v_named := COALESCE(p_actor IS NOT NULL AND jsonb_typeof(p_actor) = 'object'
+       AND jsonb_typeof(p_actor->'name') IS NOT DISTINCT FROM 'string'
+       AND regexp_replace(p_actor->>'name', '[\s\u0001-\u001F\u007F-\u00A0\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890-\u0891\u08E2\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u206F\u3000\uE000-\uF8FF\uFEFF\uFFF9-\uFFFB\U000110BD\U000110CD\U00013430-\U0001343F\U0001BCA0-\U0001BCA3\U0001D173-\U0001D17A\U000E0001\U000E0020-\U000E007F\U000F0000-\U000FFFFD\U00100000-\U0010FFFD]', '', 'g') <> '', false);
   IF p_actor IS NULL OR jsonb_typeof(p_actor) <> 'object'
-     OR (NOT (jsonb_typeof(p_actor->'name') IS NOT DISTINCT FROM 'string'
-              AND regexp_replace(p_actor->>'name', '[\s\u0001-\u001F\u007F-\u00A0\u00AD\u061C\u180E\u2000-\u200F\u2028-\u202F\u205F-\u206F\u3000\uFEFF]', '', 'g') <> '')
+     OR (NOT v_named
          AND COALESCE(p_actor->>'agent_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') THEN
     RETURN jsonb_build_object('ok', false, 'error', 'ACTOR_REQUIRED', 'id', p_id);
   END IF;
-  PERFORM set_config('ob1.actor', p_actor::text, true);
+  -- The envelope the stamp reads. A name that names nobody, here beside a
+  -- good agent_id, is left out of it: the stamp writes a name as its text.
+  PERFORM set_config('ob1.actor', (CASE WHEN v_named THEN p_actor ELSE p_actor - 'name' END)::text, true);
 
   -- The locks in review_supersession_proposal's order (036): the
   -- supersession advisory lock first, then the row. rebuild_derived takes the
@@ -314,8 +333,9 @@ BEGIN
   -- is refused when the row's is another, and told the row's. Under 151 the
   -- status was all it compared: a rejection read, then an accept and a
   -- second rejection by others, and the first caller's accept landed on the
-  -- second (10 of 10: 151's review pass 4). Two decisions on one row never
-  -- share a reviewed_at (v_at, below), so the time tells them apart. It is
+  -- second (10 of 10: 151's review pass 4). Two decisions made one after
+  -- the other never share a reviewed_at (v_at, below), so the time tells
+  -- them apart. It is
   -- compared to the millisecond, which is what a client holds that read
   -- the time into a Date; a row decided under 151 keeps its microseconds.
   IF p_was IS NOT NULL AND (r.status <> p_was
@@ -386,4 +406,4 @@ SELECT ob1_replay_function_acl('review_settled_part(uuid, text, text, jsonb, boo
          current_setting('ob1.acl_review_settled_part', true));
 
 COMMENT ON FUNCTION review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz) IS
-  'The reviewer''s decision on one settled part (151, as 167 leaves it; SMD-4446): accept or reject, with a note. Refuses, as values, each {ok: false, error, id}: ACTOR_REQUIRED, before anything is read, when p_actor is not an object that names a reviewer a reader will see (a name that is a JSON string and shows something, not white space, control or zero-width characters alone; or a well-formed agent_id), whatever envelope the session or the transaction already holds; NOT_FOUND, which is also the answer for the id of a part a later judgement has replaced (a row is one judgement: record_settled_part deletes an undecided row that is no longer a judgement of the texts as they stand, and records another); STALE_READ, with the row''s status and reviewed_at, when p_was is given and the row is no longer the decision the caller read: another status, or for a decided row another reviewed_at, compared to the millisecond (a second reviewer decided, or a rebuild set it stale, since the caller read it; a decision made in between is seen whatever status it left); ALREADY_ACCEPTED and ALREADY_REJECTED, for a decision that repeats the row''s status; EDITED_SINCE, with older_edited and newer_edited, for an accept when either text has moved since it was judged, unless p_force. A reject reads no text. A reviewer may reverse a decision, and may decide a stale row as one may a stale proposal: reject it, or accept it, which a moved text refuses unless p_force. The row keeps the last decision alone, its note or none with it. An accept records what it read: accepted_forced, true only where p_force waived a moved text, and each text''s fingerprint as it stood (accepted_older_fingerprint, accepted_newer_fingerprint); a reject clears the three. A decision''s reviewed_at is now() to the millisecond, or one millisecond after the row''s last where that is not later (a last time that is not finite is stepped over), so two decisions made through this function on one row never share one. p_was with accepted or rejected needs p_was_at, the reviewed_at the caller read; with pending or stale it takes none. A decision that gives no p_was is made on the row as it stands. An acceptance updates the part''s own row and writes no thought: no supersedes pointer is set and nothing is demoted. p_actor is set on ob1.actor, from which settled_parts_stamp_reviewer stamps who decided. Raises (invalid_parameter_value) on a decision that is neither, a p_was that is no status, a p_was_at with no decided p_was or a decided p_was with no p_was_at, without echoing any of them, and (feature_not_supported) above READ COMMITTED, where an accept that waited would read the texts as they were. Takes the supersession advisory lock, then the row, as review_supersession_proposal does. Returns {ok, id, status, was, was_at, reviewed_at}, an accept with forced. Migration 167 / SMD-4446.';
+  'The reviewer''s decision on one settled part (151, as 167 leaves it; SMD-4446): accept or reject, with a note. Refuses, as values, each {ok: false, error, id}: ACTOR_REQUIRED, before anything is read, when p_actor is not an object that names a reviewer a reader will see (a name that is a JSON string and shows something, not white space, control, format or private-use characters alone; or a well-formed agent_id; a name that names nobody beside an agent_id is not stamped), whatever envelope the session or the transaction already holds; NOT_FOUND, which is also the answer for the id of a part a later judgement has replaced (a row is one judgement: record_settled_part deletes an undecided row that is no longer a judgement of the texts as they stand, and records another); STALE_READ, with the row''s status and reviewed_at, when p_was is given and the row is no longer the decision the caller read: another status, or for a decided row another reviewed_at, compared to the millisecond (a second reviewer decided, or a rebuild set it stale, since the caller read it; a decision made in between is seen whatever status it left); ALREADY_ACCEPTED and ALREADY_REJECTED, for a decision that repeats the row''s status; EDITED_SINCE, with older_edited and newer_edited, for an accept when either text has moved since it was judged, unless p_force. A reject reads no text. A reviewer may reverse a decision, and may decide a stale row as one may a stale proposal: reject it, or accept it, which a moved text refuses unless p_force. The row keeps the last decision alone, its note or none with it. An accept records what it read: accepted_forced, true only where p_force waived a moved text, and each text''s fingerprint as it stood (accepted_older_fingerprint, accepted_newer_fingerprint); a reject clears the three. A decision''s reviewed_at is now() to the millisecond, or one millisecond after the row''s last where that is not later (a last time that is not finite is stepped over), so two decisions made through this function on one row, one after the other, never share one (a time cleared by hand is no last time). p_was with accepted or rejected needs p_was_at, the reviewed_at the caller read; with pending or stale it takes none. A decision that gives no p_was is made on the row as it stands. An acceptance updates the part''s own row and writes no thought: no supersedes pointer is set and nothing is demoted. p_actor is set on ob1.actor, from which settled_parts_stamp_reviewer stamps who decided. Raises (invalid_parameter_value) on a decision that is neither, a p_was that is no status, a p_was_at with no decided p_was or a decided p_was with no p_was_at, without echoing any of them, and (feature_not_supported) above READ COMMITTED, where an accept that waited would read the texts as they were. Takes the supersession advisory lock, then the row, as review_supersession_proposal does. Returns {ok, id, status, was, was_at, reviewed_at}, an accept with forced. Migration 167 / SMD-4446.';
