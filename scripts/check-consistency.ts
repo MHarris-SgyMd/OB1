@@ -7524,6 +7524,8 @@ const EDGE_ROLE: TransportRole = {
     // The worker mirrors' inputs and the codes their words cover (SMD-2287): types alone.
     ["./core/schemas.ts", new Set(["Input"])],
     ["./core/workers.ts", new Set(["ReleaseLeasesCode", "RetryFailedCode", "RunWorkerCode"])],
+    // The one plain-object guard, a leaf with no logic of the core's (SMD-4733).
+    ["./is-record.ts", new Set(["isRecord"])],
   ]),
   wiring: false,
   mustImport: "./telemetry.ts",
@@ -7574,6 +7576,8 @@ const REST_IMPORTS = new Map<string, "*" | ReadonlySet<string>>([
   ["../oauth-token.ts", new Set(["TokenCheck"])],
   ["./routes.ts", "*"], ["./openapi.ts", "*"],
   ["../telemetry.ts", "*"],
+  // The one plain-object guard, a leaf with no logic of the core's (SMD-4733).
+  ["../is-record.ts", new Set(["isRecord"])],
 ]);
 const REST_ROLE: TransportRole = { imports: REST_IMPORTS, wiring: false, mustImport: "../core/index.ts" };
 const TRANSPORT_FILES = new Map<string, TransportRole>([
@@ -12261,7 +12265,6 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     ".github/workflows/release-steps.yml": reads("the release's steps read the records through release-artifacts; release.yml alone calls them, and the aggregate's rules refuse a gated job calling a reusable workflow"),
     "dashboard/smoke.ts": names("\"changes\" is the change feed's page name"),
     "dashboard/src/routes/changes/+page.server.ts": names("\"changes\" is the change feed route's name"),
-    "dashboard/src/routes/+error.svelte": names("a route check, pathname.endsWith('changes')"),
     "dashboard/src/routes/+layout.svelte": names("the change feed's nav entry"),
     "dashboard/src/routes/changes/+page.svelte": names("PageData['changes'] and a test id, the page's data key"),
     "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default, so every gated job running it is charged, its --self-check too"),

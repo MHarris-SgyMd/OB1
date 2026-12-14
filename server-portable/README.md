@@ -882,8 +882,9 @@ tickets: five proposals between two tickets' thoughts count five, and a pair
 can be in both counts; `board pairs ?` says the count was not read. Each reads `?` when its read did not
 answer and `no table` before its table's migration.
 The **settled parts** a decide-mode pass records (SMD-4446) have a listing of
-their own: the `list_settled_parts` tool, `GET /v1/settled-parts` and
-`consolidate.ts --parts`, one read (`part-listing.ts`, migration 163). Each part
+their own: the `list_settled_parts` tool, `GET /v1/settled-parts`,
+`consolidate.ts --parts` and the GUI's Settled parts page (`dashboard/README.md`),
+one read (`part-listing.ts`, migration 163). Each part
 is shown with its two quotes in their thoughts' texts as they stand, between
 `«` and `»`; a side whose text has moved since the part was judged says so (an
 edit of capitals or spacing alone moves no text: the listing tells a move by
@@ -895,7 +896,8 @@ whole-thought proposal on the same pair is named, one the pass itself settled
 as the pass's, with the settle's note. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
 carries ids, words and flags, and its text the rest. Oldest judged first, by
-`status` and `judge_key`, with a cursor of its own. Nothing decides a part through a surface yet.
+`status` and `judge_key` (the GUI's page filters by status alone), with a cursor
+of its own. Nothing decides a part through a surface yet.
 An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
@@ -1617,13 +1619,22 @@ and MCP alike:
   a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
   or blocks links at each of the two hops. It answers `neighbours`, the nearest
   first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
-  and `waitingRead` and `waitingUnread` as `list_claims` says them. The ticket is
-  read as `claim_work` reads one (migration 115's rule); a value that is no ticket
-  key is refused `REFUSED_CLAIM_INPUT` (400), never answered with none. None is an
-  empty list: what the brain's synced links show. The read runs under the agenda's
-  2-second ceiling, and past it the call fails. A role without the claims group is
-  refused `CLAIMS_UNREADABLE` (503). The agent runner reads it before it picks a
-  ticket (SMD-5137 PR 2); a session can before it claims one. Never a token.
+  `waitingRead` and `waitingUnread` as `list_claims` says them, and `known`, whether
+  the brain holds the ticket's own Linear row (053's source identity; SMD-5137 PR 2):
+  false, the brain holds no row of its own for it (for example, not taken in, no
+  ticket of this board, or deleted or forgotten), and an empty list then says
+  nothing about the board; neighbours other links reach are still listed. A ticket
+  counts as known only where its source row's thought still carries its key as
+  `metadata.issue`, the key its links are read under. `known` is not freshness: it
+  says the brain holds the row, not that board-sync has read the board lately. It
+  needs SELECT on `thought_sources`, as the agenda does. The ticket is read as
+  `claim_work` reads one (migration 115's rule); a value that is no ticket
+  key is refused `REFUSED_CLAIM_INPUT` (400), never answered with none. For a known
+  ticket, none is an empty list: what the brain's synced links show. The read runs
+  under the agenda's 2-second ceiling, and past it the call fails. A role without
+  the claims group is refused `CLAIMS_UNREADABLE` (503). The agent runner is to read
+  it before it picks a ticket (SMD-5137 PR 3); a session can before it claims one.
+  Never a token.
 - **`set_claim_waiting`** (`POST /v1/claims/{id}/waiting`, write scope; SMD-4596,
   migration 158): a stamp saying whose move a claim is. `state` is `work` (in work)
   or `maintainer` (waiting on the maintainer), the holder's, with the claim's

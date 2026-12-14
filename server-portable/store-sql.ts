@@ -32,6 +32,7 @@ import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, n
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
+import { faultCode, missingFunction, sqlState } from "./sqlstate.ts";
 import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
@@ -97,7 +98,7 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
   try {
     rows = await run();
   } catch (e) {
-    const state = String((e as { errno?: unknown }).errno ?? "");
+    const state = sqlState(e);
     const message = String((e as Error)?.message ?? "");
     if (state === "22023") throw new ClaimRefused("argument", claimProblemOf(message), message);
     if (state === "42501" && /is an ingested key/.test(message)) throw new ClaimRefused("ingested", "ingested", message);
@@ -117,9 +118,9 @@ const WAITING_READABLE_MS = 60_000;
  * The net beneath the catalog's answer (SqlStore.waitingUnreadNow), for a state that changed since it was asked.
  */
 export function waitingUnreadWhy(e: unknown): WaitingUnread | null {
-  const state = String((e as { errno?: unknown }).errno ?? "");
+  const state = sqlState(e);
   const message = String((e as Error)?.message ?? "");
-  if (state === "42883" && /ob1_work_claim_waiting\(/.test(message)) return "before_158";
+  if (missingFunction(e, "ob1_work_claim_waiting")) return "before_158";
   if (state === "42501" && /\bwork_claim_waits\b/.test(message)) return "ungranted";
   return null;
 }
@@ -143,7 +144,7 @@ function priorityRefusedOr(e: unknown, times = "due_at or not_before"): unknown 
   if (SERVER_RAISE.test(message)) return e;
   // `times`: the time arguments the call takes, so the words name no argument it has not (review_priority_finding: due_at).
   if (timeCastFailed(e)) return new PriorityRefused("time", `${times} is no time Postgres can read: ${message}`);
-  return String((e as { errno?: unknown }).errno ?? "") === "22023" ? new PriorityRefused(priorityProblemOf(message), message) : e;
+  return sqlState(e) === "22023" ? new PriorityRefused(priorityProblemOf(message), message) : e;
 }
 
 /** One of 116's writers, run and read (SMD-3664): its jsonb answer as a PriorityAnswer, a malformed argument as PriorityRefused. */
@@ -169,7 +170,7 @@ const itemEnvelope = (actor: Actor | undefined, scope: "write" | "capture" | und
 
 /** A raise 117 means as a refused argument: its 22023, or a uuid Postgres could not cast (22P02); any other, the store's fault. */
 function itemRefusedOr(e: unknown): unknown {
-  const errno = String((e as { errno?: unknown }).errno ?? "");
+  const errno = sqlState(e);
   const message = String((e as Error)?.message ?? "");
   // 117's raises about the server's own envelope or a raw write's state are the store's faults, not the caller's
   // argument (review pass 2: a malformed envelope or a pending proposal on a settled item answered 400).
@@ -1019,7 +1020,7 @@ export class SqlStore implements ThoughtStore {
       try {
         await this.sql`SELECT ob1_note_recapture(${id}::uuid, ${actorPayload(opts.actor)}::jsonb)`;
       } catch (e) {
-        if (String((e as { errno?: unknown }).errno ?? "") !== "42883") throw e;
+        if (sqlState(e) !== "42883") throw e;
       }
     }
     // 085: and when the row's stamp is still a capture-only key's, at a trust
@@ -1038,11 +1039,11 @@ export class SqlStore implements ThoughtStore {
         // Only the function's own absence falls back: a 42883 from inside it
         // (a helper it calls gone) is a broken schema, said rather than
         // swallowed (review pass 1).
-        if (String((e as { errno?: unknown }).errno ?? "") !== "42883" || !/ob1_weigh_recapture\(/.test(String((e as Error).message))) throw e;
+        if (!missingFunction(e, "ob1_weigh_recapture")) throw e;
         try {
           await this.sql`SELECT ob1_restamp_recapture(${args[0]}::uuid, ${args[1]}::text, ${args[2]}::jsonb, ${args[3]}::text)`;
         } catch (e2) {
-          if (String((e2 as { errno?: unknown }).errno ?? "") !== "42883") throw e2;
+          if (sqlState(e2) !== "42883") throw e2;
         }
       }
     }
@@ -1119,7 +1120,7 @@ export class SqlStore implements ThoughtStore {
     } catch (e) {
       // A brain before 144 has no such function: the refusal trigger (139)
       // still answers at the write, after the embedding.
-      if ((e as { errno?: string }).errno === "42883") return null;
+      if (sqlState(e) === "42883") return null;
       throw e;
     }
   }
@@ -1179,7 +1180,7 @@ export class SqlStore implements ThoughtStore {
         rows = await this.sql`
           SELECT record_thought_mentions(${opts.id}::uuid, ${opts.source}::text, (${JSON.stringify(opts.mentions)}::text)::jsonb, ${actorPayload(opts.actor)}::jsonb) AS r`;
       } catch (e) {
-        if (String((e as { errno?: unknown }).errno ?? "") === "40P01") {
+        if (sqlState(e) === "40P01") {
           return { ok: false, error: "BUSY", id: opts.id, message: "deadlock detected: another write held an entity this statement names; nothing was written, try again" };
         }
         throw e;
@@ -1334,11 +1335,11 @@ export class SqlStore implements ThoughtStore {
     return rows.map((r) => normaliseWorkClaim(r.j !== null && typeof r.j === "object" ? { ...r.j, waiting: r.w } : r.j, "ob1_work_claim_json"));
   }
 
-  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number } = {}): Promise<ClaimedNeighbours> {
+  async claimedNeighbours(keys: string[], opts: { timeoutMs?: number; known?: boolean } = {}): Promise<ClaimedNeighbours> {
     // SMD-4517: read from the claimed tickets inward. The board's links are many and the claims few: on the canary a
     // page's forward read found 14,652 neighbours in 0.5 s, this one the same notes in 90-130 ms (2026-12-11).
     const page = [...new Set(keys)].filter((k) => TICKET_KEY_RE.test(k));
-    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null };
+    if (!page.length) return { neighbours: [], claims: [], waitingUnread: null, known: [] };
     const two = this.sql.array([...NEIGHBOUR_TWO_HOP], "TEXT");
     // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
     // child_of makes its target the parent, duplicate_of the original), and how `a` stands to `b`.
@@ -1394,7 +1395,15 @@ export class SqlStore implements ThoughtStore {
       SELECT COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.of, p.key, p.via NULLS FIRST, p.relation, p.via_relation) FROM paths p WHERE p.of <> p.key), '[]'::jsonb) AS paths,
              COALESCE((SELECT jsonb_agg(jsonb_build_object('j', ob1_work_claim_json(w, now()), 'w', ${waiting ? q`ob1_work_claim_waiting(w, now())` : q`NULL::jsonb`})
                                         ORDER BY w.issue, w.piece_key, w.claimed_at, w.id)
-                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims` as Promise<{ paths: unknown; claims: unknown }[]>;
+                         FROM work_claims w WHERE w.released_at IS NULL AND w.issue IN (SELECT key FROM paths)), '[]'::jsonb) AS claims,
+             -- SMD-5137 PR 2: the page's tickets the brain holds its own Linear row for, so an empty answer can be told
+             -- from one about a ticket it never took in: 053's source identity, which board-sync writes, AND that row's
+             -- thought still carrying the key as metadata.issue, under which the links above are read (review pass 1: a
+             -- row whose metadata.issue a write key had patched read as known, its links read under another key, and its
+             -- empty answer as none; SMD-5123). One probe of the (system, identity) key, and of thoughts by its id. Read
+             -- only where asked (review pass 2: the agenda and plan_context paid for it and threw it away).
+             ${opts.known ? q`COALESCE((SELECT jsonb_agg(s.identity ORDER BY s.identity) FROM thought_sources s JOIN thoughts t ON t.id = s.thought_id
+                        WHERE s.system = 'linear' AND s.identity IN (SELECT k FROM page) AND t.metadata->>'issue' = s.identity), '[]'::jsonb)` : q`'[]'::jsonb`} AS known` as Promise<{ paths: unknown; claims: unknown; known: unknown }[]>;
     };
     // 158's state beside each claim where it can be read, as unreleasedClaimsOn reads it (review pass 2). One deadline
     // for the whole read (PR 2 review passes 1 and 2): the catalog's question and each of withWaiting's runs take what
@@ -1417,7 +1426,8 @@ export class SqlStore implements ThoughtStore {
       const { j, w } = (c ?? {}) as { j?: unknown; w?: unknown };
       return normaliseWorkClaim(j !== null && typeof j === "object" ? { ...j, waiting: w } : j, "ob1_work_claim_json");
     }).filter((c) => named.has(c.issue));
-    return { neighbours, claims, waitingUnread };
+    const known = list(row?.known).filter((k): k is string => typeof k === "string" && TICKET_KEY_RE.test(k));
+    return { neighbours, claims, waitingUnread, known };
   }
 
   async closedTicket(issue: string): Promise<ClosedTicket | null> {
@@ -1427,7 +1437,7 @@ export class SqlStore implements ThoughtStore {
       const [r] = await this.sql`SELECT status, status_type FROM ob1_work_claim_closed_head(${issue}::text)` as { status: unknown; status_type: unknown }[];
       return r && typeof r.status_type === "string" ? { status: typeof r.status === "string" ? r.status : null, statusType: r.status_type } : null;
     } catch (e) {
-      if (String((e as { errno?: unknown }).errno ?? "") === "42883" && /ob1_work_claim_closed_head\(/.test(String((e as Error).message))) return null;
+      if (missingFunction(e, "ob1_work_claim_closed_head")) return null;
       throw e;
     }
   }
@@ -2163,7 +2173,7 @@ export class SqlStore implements ThoughtStore {
     } catch (e) {
       // Said once (labelReadFailed): a lock 098 gave up on, a grant, a timeout — not a brain before 095.
       // errno is the SQLSTATE; a client-side failure (refused, closed) carries Bun's code instead, as db/ reads it.
-      labelReadFailed(String((e as { errno?: unknown; code?: unknown })?.errno ?? (e as { code?: unknown })?.code ?? ""), (e as Error)?.message ?? String(e));
+      labelReadFailed(faultCode(e), (e as Error)?.message ?? String(e));
       return null;
     }
     labelReadOk();
@@ -2246,7 +2256,7 @@ export class SqlStore implements ThoughtStore {
     } catch (e) {
       // A brain before 153 has no setting; any other failure, the role's grant included, is a fault. The function gone
       // beside its table (a partial re-apply) is one too, not a brain before 153 (review pass 5).
-      if (String((e as { errno?: unknown }).errno ?? "") === "42883" && /subject_repo_setting\(/.test(String((e as Error).message))) {
+      if (missingFunction(e, "subject_repo_setting")) {
         const [t] = await this.sql`SELECT to_regclass('subject_repo_settings') IS NULL AS absent`;
         if (t?.absent === true) return null;
       }

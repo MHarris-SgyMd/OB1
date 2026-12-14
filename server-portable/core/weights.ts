@@ -12,6 +12,7 @@ import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import { PRIORITY_WEIGHT_NAMES, type Input } from "./schemas.ts";
 import { actorOf } from "./writes.ts";
 import { notOperator, operatorGate } from "./caller.ts";
+import { sqlState } from "../sqlstate.ts";
 
 /** 122's (128's) refusals of the weights, by their words: lc_messages never translates a RAISE's own message. */
 const WEIGHTS_RAISE = /^(?:not a weight: |a weight out of range: |effective_priority's weights are a JSON object)/;
@@ -25,9 +26,9 @@ const namedIn = (message: string): string[] => PRIORITY_WEIGHT_NAMES.filter((n) 
  */
 export function weightsRefused(e: unknown, weights: Partial<PriorityWeights> | undefined): Extract<Refusal, { code: "REFUSED_WEIGHTS" }> | null {
   if (weights === undefined) return null;
-  const err = e as { errno?: unknown; message?: unknown };
+  const err = e as { message?: unknown };
   const message = String(err?.message ?? "");
-  if (String(err?.errno ?? "") !== "22023" || !WEIGHTS_RAISE.test(message)) return null;
+  if (sqlState(e) !== "22023" || !WEIGHTS_RAISE.test(message)) return null;
   return { code: "REFUSED_WEIGHTS", retryable: false, problem: "rule", message, named: namedIn(message) };
 }
 

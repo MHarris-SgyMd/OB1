@@ -13,7 +13,7 @@
 
 import { strict, type Gql } from "../../db/linear-api.ts";
 import type { Limits } from "./gates.ts";
-import { CLAIMS_LIMIT, DEFAULT_BRANCH, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type OpenPr, type Ticket, type Worktree } from "./select.ts";
+import { CLAIMS_LIMIT, DEFAULT_BRANCH, TICKET_ID, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type Neighbour, type NeighboursRead, type OpenPr, type Ticket, type Worktree } from "./select.ts";
 
 /** Runs a command and answers its exit code and output: dry-run.ts's spawner, or a stub in the self-check. */
 export type Runner = (cmd: string[], opts?: { cwd?: string }) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -366,6 +366,149 @@ export async function readClaims(fetchImpl: Fetch, cfg: Config, key: string | nu
     const body = await jsonOf(res);
     const read = typeof body === "object" ? (body as { claims?: Claim[]; truncated?: boolean } | null) : null;
     out.set(ticket, read && Array.isArray(read.claims) && typeof read.truncated === "boolean" ? { claims: read.claims, truncated: read.truncated } : { unreadable: body === NOT_JSON ? "list_claims answered a body that isn't JSON" : "list_claims answered in a shape the dry run doesn't know" });
+  }
+  return out;
+}
+
+/**
+ * Whether the stable brain's board-sync is current, from `/v1/brain`'s worker heartbeats (server-portable/brain-info.ts
+ * WorkerHeartbeat): null when it is, else why not. Current is a board-sync row neither stale (older than three of its
+ * intervals) nor ended (a stopped pass ends the row, brain-info.ts), whose last pass ended ok: one that failed, or none
+ * yet since board-sync started, leaves the links as they were (review pass 1); and not holding on Linear's rate limit
+ * (`limited`). The neighbour check reads links board-sync copied, so links it stopped copying say nothing of the board
+ * now (SMD-5137 PR 3a, the maintainer's call of 2026-12-13).
+ */
+export function boardSyncStale(brain: unknown): string | null {
+  const workers = (brain as { database?: { workers?: { heartbeats?: unknown } } } | null)?.database?.workers;
+  const beats = workers?.heartbeats;
+  if (!Array.isArray(beats)) return "the brain's answer carries no worker heartbeats, so board-sync's state can't be read";
+  const sync = beats.filter((b) => b !== null && typeof b === "object" && (b as { worker?: unknown }).worker === "board-sync") as { stale?: unknown; ended?: unknown; outcome?: unknown }[];
+  if (sync.length === 0) return "the brain has no board-sync heartbeat: board-sync isn't running there";
+  const b = sync[0];
+  if (b.stale !== false) return "board-sync's heartbeat is stale, so the links it copied may be old";
+  if (b.ended !== false) return "board-sync has stopped, so the links it copied may be old";
+  if (b.outcome === "failed") return "board-sync's last pass failed, so the links it copied may be old";
+  if (b.outcome !== "ok") return "board-sync has finished no pass since it started, so the links it copied may be old";
+  // A hold on Linear's rate limit: board-sync re-stamps its row alive with its last pass failed, which the check above
+  // reads, and clears `limited` only when a pass after the hold ends ok (db/sync-linear.ts triggerPasses). So while the
+  // field is on the row, past its time or not, no pass has copied the links since the hold began: a row saying both
+  // ok and limited is read as held (review pass 4: pass 3 let a hold past its time count as current).
+  const limited = (b as { limited?: { until?: unknown } }).limited;
+  if (limited !== undefined && limited !== null) return `board-sync is holding on Linear's rate limit${typeof limited.until === "string" ? ` until ${limited.until}` : ""}, so the links it copied may be old`;
+  return null;
+}
+
+/**
+ * A relation as `claimed_neighbours` words one: a lower-case word of letters, digits, `_` and `-`. A word the rule
+ * doesn't know is still read, and said as it came (review pass 1: a narrower pattern refused a whole answer, live
+ * claims and all, which the rule then took as a check that couldn't run).
+ */
+const RELATION = /^[a-z][a-z0-9_-]{0,39}$/;
+
+/** One neighbour of `claimed_neighbours`' answer, or null when it isn't the shape the rule reads. */
+function neighbourOf(v: unknown): Neighbour | null {
+  if (v === null || typeof v !== "object") return null;
+  const n = v as { key?: unknown; relation?: unknown; via?: unknown; claims?: unknown };
+  if (typeof n.key !== "string" || !TICKET_ID.test(n.key) || typeof n.relation !== "string" || !RELATION.test(n.relation) || !Array.isArray(n.claims)) return null;
+  let via: Neighbour["via"] = null;
+  if (n.via !== null) {
+    const w = n.via as { key?: unknown; relation?: unknown } | undefined;
+    if (!w || typeof w !== "object" || typeof w.key !== "string" || !TICKET_ID.test(w.key) || typeof w.relation !== "string" || !RELATION.test(w.relation)) return null;
+    via = { key: w.key, relation: w.relation };
+  }
+  const claims: Neighbour["claims"] = [];
+  for (const c of n.claims as unknown[]) {
+    const o = c as { holder?: unknown; piece?: unknown; state?: unknown; expiresAt?: unknown } | null;
+    if (!o || typeof o !== "object" || typeof o.holder !== "string" || (o.piece !== null && typeof o.piece !== "string") || typeof o.state !== "string" || typeof o.expiresAt !== "string") return null;
+    claims.push({ holder: o.holder, piece: o.piece as string | null, state: o.state, expiresAt: o.expiresAt });
+  }
+  return { key: n.key, relation: n.relation, via, claims };
+}
+
+/**
+ * Each candidate's claimed neighbours from the stable brain's `claimed_neighbours` (`GET /v1/claims/neighbours`,
+ * SMD-5137), or why the check could not run, for every ticket at once or for one: no REST URL or key, a brain that
+ * doesn't say it is stable, board-sync not current (boardSyncStale), no route (the REST core's `NO_ROUTE`: a release
+ * before SMD-5137 PR 1), or a read that failed or came back in a shape the rule doesn't read. A check that could not
+ * run holds no ticket (select.ts neighbourReasons). `known` absent or null reads as null, which the rule holds. A
+ * request that throws, or a body that stalls, ends the reads: each ticket after it says so, unasked. The key goes in
+ * the `x-brain-key` header, never the URL, and no request follows a redirect.
+ */
+export async function readNeighbours(fetchImpl: Fetch, cfg: Config, key: string | null, tickets: string[]): Promise<Map<string, NeighboursRead>> {
+  const out = new Map<string, NeighboursRead>();
+  const all = (why: string): Map<string, NeighboursRead> => {
+    for (const t of tickets) out.set(t, { notRun: why });
+    return out;
+  };
+  if (!tickets.length) return out;
+  if (!cfg.restUrl) return all("the config names no REST URL for the stable brain");
+  if (!key) return all("there is no brain key in the runner's directory (SMD-4089)");
+  const base = cfg.restUrl.replace(/\/+$/, "");
+  const init = (): RequestInit => ({ ...SAFE_REQUEST, headers: { "x-brain-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIME_LIMITS.request) });
+  // A request that throws (a timeout, a connection refused) is a check that could not run, never the selection's
+  // failure: the claims read before this one already answered.
+  const failed = (e: unknown): string => {
+    const name = e !== null && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : "an error";
+    return `the request failed (${name === "TimeoutError" ? `no answer in ${TIME_LIMITS.request / 1000} s` : name})`;
+  };
+  let brainBody: unknown;
+  try {
+    const brain = await fetchImpl(`${base}/v1/brain`, init());
+    if (!brain.ok) return all(`${base}/v1/brain answered ${brain.status}`);
+    brainBody = await jsonOf(brain);
+  } catch (e) {
+    return all(`${base}/v1/brain: ${failed(e)}`);
+  }
+  if (brainBody === NOT_JSON || brainBody === null || typeof brainBody !== "object") return all(`${base}/v1/brain answered ${brainBody === NOT_JSON ? "a body that isn't JSON" : "JSON that isn't an object"}`);
+  const tier = (brainBody as { tier?: string | null }).tier ?? null;
+  if (tier !== "stable") return all(`the brain at ${base} says its tier is ${tier ?? "unset"}, not stable`);
+  const stale = boardSyncStale(brainBody);
+  if (stale) return all(stale);
+  // A request that throws ends the reads: the rest would each wait out the same time limit, so they say the earlier
+  // failure (review pass 1: thirty candidates behind a hung brain held the tick ten minutes).
+  let broken: string | null = null;
+  for (const ticket of tickets) {
+    if (broken) {
+      out.set(ticket, { notRun: `an earlier claimed_neighbours read failed (${broken}), so this one wasn't asked` });
+      continue;
+    }
+    let body: unknown;
+    try {
+      const res = await fetchImpl(`${base}/v1/claims/neighbours?ticket=${encodeURIComponent(ticket)}`, init());
+      // The body is read here, inside the try: a body that stalls after its headers throws the time limit's error
+      // here, and ends the reads as a request that throws does (review pass 2: jsonOf read it as not JSON, and the
+      // reads went on, a time limit each).
+      const text = await res.text();
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = NOT_JSON;
+      }
+      // No route is the REST core's own refusal of a path it doesn't serve (404 `NO_ROUTE`, or 405 for a path it
+      // serves another method on): a brain before the release carrying the route. It is said for this ticket and
+      // every one not yet read, and never overwrites a read made. Any other 404, a proxy's own, is this ticket's
+      // alone (review passes 1 and 2: a 404 had been read as no route by its place in the loop).
+      const code = res.status === 404 && body !== null && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
+      if (code === "NO_ROUTE" || res.status === 405) {
+        for (const t of tickets) if (!out.has(t)) out.set(t, { notRun: `${base} has no claimed_neighbours route (a release before SMD-5137)` });
+        return out;
+      }
+      if (!res.ok) {
+        out.set(ticket, { notRun: `claimed_neighbours answered ${res.status}` });
+        continue;
+      }
+    } catch (e) {
+      broken = failed(e);
+      out.set(ticket, { notRun: `claimed_neighbours: ${broken}` });
+      continue;
+    }
+    const o = body !== NOT_JSON && body !== null && typeof body === "object" ? (body as { known?: unknown; neighbours?: unknown }) : null;
+    const neighbours = o && Array.isArray(o.neighbours) ? o.neighbours.map(neighbourOf) : null;
+    if (!o || !neighbours || neighbours.some((n) => n === null) || (o.known !== undefined && o.known !== null && typeof o.known !== "boolean")) {
+      out.set(ticket, { notRun: body === NOT_JSON ? "claimed_neighbours answered a body that isn't JSON" : "claimed_neighbours answered in a shape the runner doesn't read" });
+      continue;
+    }
+    out.set(ticket, { known: typeof o.known === "boolean" ? o.known : null, neighbours: neighbours as Neighbour[] });
   }
   return out;
 }

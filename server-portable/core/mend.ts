@@ -57,6 +57,7 @@ import { hostOf, mayLeaveBox, refusesEverything, type EgressRecord, type EgressS
 import { chunkRecipe } from "../lineage.ts";
 import type { VectorlessRow } from "../store.ts";
 import type { Ctx } from "./context.ts";
+import { sqlState } from "../sqlstate.ts";
 
 /** Rows a tick may embed (a long row is several calls): a few beside live traffic, never a burst. Also the page it reads. */
 export const MEND_BATCH = 8;
@@ -230,8 +231,8 @@ const egressRecord = (record: EgressRecord | undefined, windows: boolean): Egres
  * 58 the system) — review pass 3.
  */
 const databaseAnswered = (e: unknown): boolean => {
-  const errno = typeof e === "object" && e !== null ? (e as { errno?: unknown }).errno : undefined;
-  return typeof errno === "string" && /^[0-9A-Z]{5}$/.test(errno) && !/^(08|53|57|58)/.test(errno);
+  const state = sqlState(e);
+  return state !== "" && !/^(08|53|57|58)/.test(state);
 };
 
 /** A provider fault in words that carry nothing of the text: its status or kind, never its body (review pass 4: a provider echoing its input put the text in the log). */

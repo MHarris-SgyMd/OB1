@@ -451,7 +451,8 @@ To try it by hand instead:
   (`db/README.md`, "Decide mode"). Whole-thought proposals are reviewed as
   the judge's are (`bun db/consolidate.ts --list`, then `--accept` or
   `--reject`); the parts are listed (`bun db/consolidate.ts --parts`, the
-  `list_settled_parts` tool and `GET /v1/settled-parts`), and the surface
+  `list_settled_parts` tool, `GET /v1/settled-parts` and the GUI's Settled
+  parts page), and the surface
   that decides one is a later cut of that ticket (its PR 3b). Each row's lineage records the decider, the
   writer, decide mode's prompt hash, and what each model said.
 - **Memory and co-load** (measured 2026-11-09 on the dogfood Mac, 64 GB:

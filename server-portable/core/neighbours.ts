@@ -6,7 +6,7 @@
 // refuses where the note would be null.
 
 import type { AgendaNeighbour, ClaimedNeighbours, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
-import { sqlState } from "./reads.ts";
+import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
 import type { Principal } from "../auth.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
@@ -48,9 +48,8 @@ export async function neighboursOf(store: Pick<ThoughtStore, "claimedNeighbours"
     const r = await store.claimedNeighbours(page, opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs });
     return { by: groupNeighbours(r), failed: null, waitingUnread: r.waitingUnread };
   } catch (e) {
-    const code = sqlState(e);
-    if (opts.timeoutMs !== undefined && code === "57014") return { by: new Map(), failed: "deadline", waitingUnread: null };
-    console.error(`neighbours: the claimed neighbours read failed (${code || "no code"}): ${String((e as { message?: unknown } | null | undefined)?.message ?? e).slice(0, 200)}; rows carry claimedNeighbours: null`);
+    if (opts.timeoutMs !== undefined && faultCode(e) === "57014") return { by: new Map(), failed: "deadline", waitingUnread: null };
+    console.error(`${readFailedLine("neighbours: the claimed neighbours read failed", e)}; rows carry claimedNeighbours: null`);
     return { by: new Map(), failed: "failed", waitingUnread: null };
   }
 }
@@ -114,8 +113,14 @@ export const ticketKeys = (rows: readonly { kind: string; key: string }[]): stri
 
 // ── claimed_neighbours (SMD-5137 PR 1) ──────────────────────────────────────
 
-/** claimed_neighbours' answer: the ticket as read, its claimed neighbours, and whether their waiting state was read. */
-export type ClaimedNeighboursResult = { ticket: string; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
+/**
+ * claimed_neighbours' answer: the ticket as read, its claimed neighbours, whether their waiting state was read, and
+ * `known`, whether the brain holds the ticket's own Linear row (SMD-5137 PR 2, the maintainer's call of 2026-12-13):
+ * false, the brain holds none (for example, board-sync has not taken it in, it is no ticket of this board, or its row
+ * was deleted or forgotten), and an empty `neighbours` says nothing about the board. Not known, `neighbours` can still
+ * hold claimed tickets other links reach.
+ */
+export type ClaimedNeighboursResult = { ticket: string; known: boolean; neighbours: AgendaNeighbour[]; waitingRead: boolean; waitingUnread?: WaitingUnread };
 export type ClaimedNeighboursCode = "CLAIMS_UNREADABLE" | "REFUSED_CLAIM_INPUT";
 
 /** 115's free-text marks (ob1_work_claim_text): the soft hyphen, zero-width space, word joiner and byte-order mark. */
@@ -142,7 +147,8 @@ export function claimTicketKey(p: string): string | null {
  * One ticket's claimed neighbours as an operation (SMD-5137, the maintainer's calls of 2026-12-12: a REST route and
  * a tool of the manifest), for the agent runner, which reads the board from Linear and asks the brain by ticket, and
  * for a session about to claim. The agenda's note for one ticket: the same read (store.claimedNeighbours) and the
- * same grouping and order (groupNeighbours). `waitingRead` and `waitingUnread` as list_claims says them.
+ * same grouping and order (groupNeighbours). `waitingRead` and `waitingUnread` as list_claims says them; `known`, asked
+ * of the store (SMD-5137 PR 2), whether the brain holds the ticket's own row.
  *
  * Unlike the note it is not best-effort, so "none" is never an answer it could not stand behind (review pass 1):
  * a ticket that is no key is refused REFUSED_CLAIM_INPUT, as claim_work refuses one; the read runs under the
@@ -158,14 +164,15 @@ export async function claimedNeighbours(ctx: Ctx, _principal: Principal, input: 
   }
   let r: ClaimedNeighbours;
   try {
-    r = await (await ctx.store()).claimedNeighbours([ticket], { timeoutMs: NEIGHBOURS_CEILING_MS });
+    r = await (await ctx.store()).claimedNeighbours([ticket], { timeoutMs: NEIGHBOURS_CEILING_MS, known: true });
   } catch (e) {
     // A role without the claims group: the read's own refusal on work_claims, by the table's name (another table's
     // 42501 stays a fault naming that table).
-    if (sqlState(e) === "42501" && /\bwork_claims\b/.test(String((e as { message?: unknown } | null | undefined)?.message ?? ""))) {
+    if (faultCode(e) === "42501" && /\bwork_claims\b/.test(faultMessage(e))) {
       return refuse({ code: "CLAIMS_UNREADABLE", retryable: false });
     }
     throw e;
   }
-  return ok({ ticket, neighbours: groupNeighbours(r).get(ticket) ?? [], waitingRead: r.waitingUnread === null, ...(r.waitingUnread ? { waitingUnread: r.waitingUnread } : {}) });
+  return ok({ ticket, known: r.known.includes(ticket), neighbours: groupNeighbours(r).get(ticket) ?? [], waitingRead: r.waitingUnread === null,
+              ...(r.waitingUnread ? { waitingUnread: r.waitingUnread } : {}) });
 }
