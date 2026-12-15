@@ -184,10 +184,9 @@ export async function selfCheck(): Promise<number> {
       await ok(() => fragmentFor("SMD-0042").path === "changes/smd-42.md" && fragmentFor("smd-5295").path === "changes/smd-5295.md", "the number is written without a leading zero, as a fragment's name writes it, whatever the key's case");
       await ok(() => ["changes/smd-9.md", "changes/smd-9-pr-2.md", "changes/smd-9-pr-3c-2.md"].every((p) => isFragmentOf(p, 9)), "the ticket's own record, and a piece's, are its record");
       await ok(() => ["changes/smd-90.md", "changes/smd-19.md", "changes/smd-1-9.md", "changes/smd-09.md", "changes/SMD-9.md", "changes/smd-9.txt", "changes/smd-9-PR.md", "changes/smd-9-.md", "changes/sub/smd-9.md", "docs/changes/smd-9.md", "smd-9.md", "changes/x-smd-9.md"].every((p) => !isFragmentOf(p, 9)), "another ticket's record, a name no fragment has, and one outside changes/ itself are not");
-      const net = (s: string) => parseNameStatus(s);
-      await ok(() => { const c = checkFragment("SMD-9", net("A\0changes/smd-9.md\0M\0feature.txt\0")); return c.pass && c.name === want.check && c.detail === "changes/smd-9.md"; }, "an added record passes, its path the detail");
-      await ok(() => checkFragment("SMD-9", net("M\0changes/smd-9.md\0")).pass && checkFragment("SMD-9", net("A\0changes/smd-9-pr-2.md\0")).pass, "an edited record passes, as does a piece's added");
-      await ok(() => { const c = checkFragment("SMD-9", net("D\0changes/smd-9.md\0A\0changes/smd-10.md\0T\0changes/smd-9-pr-2.md\0M\0feature.txt\0")); return !c.pass && c.detail === "the branch adds or edits neither changes/smd-9.md nor a piece's changes/smd-9-<piece>.md"; }, "a deleted record, another ticket's, and one turned into a link are no record: it fails, naming both paths looked for");
+      await ok(() => { const c = checkFragment("SMD-9", parseNameStatus("A\0changes/smd-9.md\0M\0feature.txt\0")); return c.pass && c.name === want.check && c.detail === "changes/smd-9.md"; }, "an added record passes, its path the detail");
+      await ok(() => checkFragment("SMD-9", parseNameStatus("M\0changes/smd-9.md\0")).pass && checkFragment("SMD-9", parseNameStatus("A\0changes/smd-9-pr-2.md\0")).pass, "an edited record passes, as does a piece's added");
+      await ok(() => { const c = checkFragment("SMD-9", parseNameStatus("D\0changes/smd-9.md\0A\0changes/smd-10.md\0T\0changes/smd-9-pr-2.md\0M\0feature.txt\0")); return !c.pass && c.detail === "the branch adds or edits neither changes/smd-9.md nor a piece's changes/smd-9-<piece>.md"; }, "a deleted record, another ticket's, and one turned into a link are no record: it fails, naming both paths looked for");
       await ok(() => !checkFragment("SMD-9", []).pass, "no change at all is no record");
 
       // On real branches: the clean branch's record, and branches without one.
@@ -584,8 +583,8 @@ export async function selfCheck(): Promise<number> {
       };
       const capCheck = (r: GateResult) => r.checks.find((c) => c.name === FILE_CHECK);
       const binCheck = (r: GateResult) => r.checks.find((c) => c.name === "no binary file in the diff");
-      /** For a label: the gate's failed checks, or nothing when it passed. */
-      const said = (r: GateResult) => (r.pass ? "" : `: ${r.checks.filter((c) => !c.pass).map((c) => `${c.name} — ${c.detail}`).join("; ")}`);
+      /** For a label: the gate's failed checks but the change record's, which these branches don't add, or nothing. */
+      const said = (r: GateResult) => { const failed = r.checks.filter((c) => !c.pass && c.name !== RECORD_CHECK); return failed.length === 0 ? "" : `: ${failed.map((c) => `${c.name} — ${c.detail}`).join("; ")}`; };
       /** The gated branches on which the gate's cap check and size.ts's bounds (run before it) disagreed. */
       const disagreed: string[] = [];
       let n = 0;
@@ -602,7 +601,7 @@ export async function selfCheck(): Promise<number> {
       };
 
       const edited = gated({ files: { "big.ts": `${bigText}one more line of the suite\n` } });
-      await ok(() => passedButRecord(edited), `an edit to a text file the base holds over 1 MB passes the whole gate${said(edited)}`);
+      await ok(() => passedButRecord(edited), `an edit to a text file the base holds over 1 MB passes every check but the record's${said(edited)}`);
       const shrunkExec = gated({ files: { "big.ts": bigText.slice(20) }, modes: { "big.ts": "100755" } });
       await ok(() => passedButRecord(shrunkExec), `shrinking one, and making it executable, passes${said(shrunkExec)}`);
       const atCap = gated({ files: { "big.ts": bigText + "g".repeat(GROWTH_CAP) } });
@@ -913,7 +912,7 @@ export async function selfCheck(): Promise<number> {
         git(["push", "-q", "origin", `agent/smd-9-${name}`], w);
         return gate(input({ base: ciBase, branch: `agent/smd-9-${name}`, ...over }));
       };
-      const said = (r: GateResult) => `named ${JSON.stringify(r.ciCheckFiles)}${r.pass ? "" : `; failed ${r.checks.filter((c) => !c.pass).map((c) => c.name).join(", ")}`}`;
+      const said = (r: GateResult) => { const failed = r.checks.filter((c) => !c.pass && c.name !== RECORD_CHECK); return `named ${JSON.stringify(r.ciCheckFiles)}${failed.length === 0 ? "" : `; failed ${failed.map((c) => c.name).join(", ")}`}`; };
       const loaded = ciBranch("loaded", ["scripts/fragments.ts"]);
       await ok(() => passedButRecord(loaded) && JSON.stringify(loaded.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the base's checker imports, passes and has it named for the PR body (${said(loaded)})`);
       // Each of these is no file of the set: what a script that is no check imports; a file imported for a type alone,

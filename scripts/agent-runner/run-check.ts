@@ -128,6 +128,7 @@ export async function selfCheck(): Promise<number> {
       mkdirSync(join(root, "changes"), { recursive: true });
       writeFileSync(join(root, "changes", "smd-9.md"), "---\ntype: fixed\nbump: patch\ntickets: [SMD-9]\nmigrations: []\n---\n\n## Changelog\n\nThe thing changed (SMD-9).\n\n## Record\n\nThe thing changed (SMD-9)\n");
     };
+
     // Act factories: what a stub worker does to the real clone before it returns.
     const commitAndBundle = (content: string, msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
       writeFileSync(join(root, "f.txt"), content);

@@ -192,16 +192,16 @@ export async function selfCheck(): Promise<number> {
     });
 
     section("each brief asks for the change's record (SMD-5295)", () => {
-      // The house rules' last line as written, whole, for SMD-9: the record's path for the ticket, its shape's README, and
-      // that the gate fails a branch without it, which is the gate's own check (gate.ts checkFragment, gate-check.ts). The
-      // section's first rule is held only as being there: its words name a file the checker's check 47 watches.
-      // Review pass 2: the rule names the README's two sections, as the whole file is past one Read, and the shape's
-      // rules a worker misses most easily, since CI's checker, which the worker can't run, fails a record out of it.
+      // The house rules' last line as written, whole, for SMD-9: the record's path for the ticket; the README's two
+      // sections that give its shape, as the whole file is past one Read, and the rules of it a worker misses most easily,
+      // since CI's checker, which the worker can't run, fails a record out of it (review pass 2); and that the gate fails a
+      // branch without it, the gate's own check (gate.ts checkFragment, gate-check.ts). The section's first rule is held
+      // only as being there: its words name a file the checker's check 47 watches.
       const RULE = "- Add your change's record, `changes/smd-9.md`, in the shape `changes/README.md` gives in two of its sections, \"A fragment (what a PR adds)\" and \"The shape of the record\" (read those, not the whole file, which is long): its front matter, then a `## Changelog` section of one to three lines with no bullet, naming the ticket, then a `## Record` section whose first line is its title, ending in (SMD-9), and which says what your branch does; the whole file at most 150 lines. Name no record by its path inside it, this one's included: name a record by its ticket. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write `changes/smd-9-<piece>.md`, as that README says. The gate fails a branch that adds or edits neither, and CI's checker fails a record out of that shape.";
       const brief = (identifier: string) => buildBrief({ ticket: cleanTicket({ identifier }), clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: [] });
       const house = (text: string): string => text.slice(text.indexOf("# House rules"), text.indexOf("\n\n", text.indexOf("# House rules")));
       const lines = house(brief("SMD-9")).split("\n");
-      ok(lines.length === 3 && lines[0] === "# House rules" && lines[1].startsWith("- Follow ") && lines[2] === RULE, "the worker's house rules end in the record's: its path for the ticket, a piece's path, the README that gives its shape, and that the gate fails a branch without one");
+      ok(lines.length === 3 && lines[0] === "# House rules" && lines[1].startsWith("- Follow ") && lines[2] === RULE, "the worker's house rules end in the record's: its path for the ticket, a piece's path, the README's two sections that give its shape and the rules of it a worker misses most easily, and that the gate fails a branch without one");
       ok(house(brief("SMD-5295")).includes("`changes/smd-5295.md`") && house(brief("SMD-5295")).includes("`changes/smd-5295-<piece>.md`") && !house(brief("SMD-5295")).includes("smd-9"), "the path is the ticket's own");
       ok(fragmentFor("SMD-9").check.includes("changes/smd-9.md") && RULE.includes(`\`${fragmentFor("SMD-9").path}\``) && RULE.includes(`\`${fragmentFor("SMD-9").piecePath}\``), "and it is the path the gate looks for");
       const review = buildReviewBrief({ ticket: cleanTicket(), diff: "diff --git a/x b/x", reviewCheckout: "/r", code: "RV1" });

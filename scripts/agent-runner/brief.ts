@@ -137,13 +137,12 @@ function barSection(): string[] {
 /**
  * The house rule for the change's record (SMD-5295): MAINTAINING.md asks every pull request for a fragment, and the
  * gate fails a branch without one (gate.ts checkFragment), so the brief names it by its path for the ticket, with the
- * README that gives its shape. brief-check.ts holds the text word for word.
+ * README's two sections that give its shape and the rules of it CI's checker holds that a worker misses most easily,
+ * since the worker can't run that check (review pass 2). brief-check.ts holds the text word for word.
  */
-function recordRule(identifier: string): string[] {
+function recordRule(identifier: string): string {
   const want = fragmentFor(identifier);
-  return [
-    `- Add your change's record, \`${want.path}\`, in the shape \`changes/README.md\` gives in two of its sections, "A fragment (what a PR adds)" and "The shape of the record" (read those, not the whole file, which is long): its front matter, then a \`## Changelog\` section of one to three lines with no bullet, naming the ticket, then a \`## Record\` section whose first line is its title, ending in (${identifier}), and which says what your branch does; the whole file at most 150 lines. Name no record by its path inside it, this one's included: name a record by its ticket. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write \`${want.piecePath}\`, as that README says. The gate fails a branch that adds or edits neither, and CI's checker fails a record out of that shape.`,
-  ];
+  return `- Add your change's record, \`${want.path}\`, in the shape \`changes/README.md\` gives in two of its sections, "A fragment (what a PR adds)" and "The shape of the record" (read those, not the whole file, which is long): its front matter, then a \`## Changelog\` section of one to three lines with no bullet, naming the ticket, then a \`## Record\` section whose first line is its title, ending in (${identifier}), and which says what your branch does; the whole file at most 150 lines. Name no record by its path inside it, this one's included: name a record by its ticket. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write \`${want.piecePath}\`, as that README says. The gate fails a branch that adds or edits neither, and CI's checker fails a record out of that shape.`;
 }
 
 /**
@@ -219,7 +218,7 @@ export function buildBrief(input: BriefInput): string {
     "",
     "# House rules",
     `- Follow CLAUDE.md (the copy in your config), the commit grammar, and "a [core] subject ends in its ticket" — here, ${ticket.identifier}.`,
-    ...recordRule(ticket.identifier),
+    recordRule(ticket.identifier),
     "",
     ...barSection(),
     "",
