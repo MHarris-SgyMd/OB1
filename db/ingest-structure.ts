@@ -43,7 +43,7 @@ export async function readForgottenIdentities(sql: SQL, system: string): Promise
   return new Set(rows.map((x) => x.h));
 }
 
-/** What a record that came through an adapter carries beside its row: the canonical, the links and the structured mentions. */
+/** What a record that came through an adapter carries beside its row: the canonical, the links, the relations it does not speak for (`keepLinks`) and the structured mentions. */
 export type Structure = Pick<Ingested, "identity" | "canonical" | "links" | "mentions" | "keepLinks">;
 
 /** A run's name for thought_sources.ingest_run — the tool and the moment it started. */
@@ -111,12 +111,12 @@ export async function recordStructure(sql: SQL, thoughtId: string, s: Structure,
   // name is detail (fourth review pass).
   if (!src.r.ok && src.r.error === "IDENTITY_HELD") throw new IdentityHeld(s.identity, thoughtId, src.r.held_by ?? "unknown");
   if (!src.r.ok) throw new Error(`record_thought_source(${s.identity.system} ${s.identity.key}) on ${thoughtId}: ${src.r.error}`);
+  const links = kept.length ? [...s.links, ...kept.filter((k) => !s.links.some((l) => l.relation === k.relation && l.target === k.target))] : s.links;
   // The JSON goes over as TEXT and is cast in SQL: a JS string bound straight
   // to a `::jsonb` parameter is serialised as a JSON string — the function saw
   // `"[…]"`, a string, not an array (test-live, first review pass; db/README.md
   // "The double-encoding trap"). A JS array bound directly would be a Postgres
   // array literal, not JSON.
-  const links = kept.length ? [...s.links, ...kept.filter((k) => !s.links.some((l) => l.relation === k.relation && l.target === k.target))] : s.links;
   const [lnk] = (await sql`SELECT record_source_links(${thoughtId}::uuid, ${s.identity.system}, ${JSON.stringify(links)}::text::jsonb) AS r`) as { r: { ok: boolean; added: number; closed: number; kept: number; dropped: number; error?: string } }[];
   if (!lnk.r.ok) throw new Error(`record_source_links on ${thoughtId}: ${lnk.r.error}`);
   const entities = s.mentions.map((m) => ({ name: m.name, type: m.type, confidence: 1 }));

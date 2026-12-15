@@ -57,7 +57,7 @@ export type LinearIssue = {
   /**
    * Its sub-issues, up to CHILDREN_BOUND (SMD-5218): each a parent_of link on this row, so a parent knows a child
    * board-sync never takes in (one with no project). Absent from a dump built before it was fetched, which then
-   * yields no parent_of links and writes no `children` facet.
+   * yields no parent_of links, writes no `children` facet and names parent_of in `keepLinks`, so the row's are kept.
    */
   children?: { nodes: { identifier: string }[] };
   labels: { nodes: { name: string }[] };
@@ -116,10 +116,12 @@ export function autolinkTargets(text: string): string[] {
  * issue is live), so a facet that goes away is patched away too: an issue
  * archived then restored would otherwise keep `archived_at` forever, since the
  * patch compares the keys the new facets name (SMD-1954, second review pass).
- * `due_date` is written only when the issue carries `dueDate` (SMD-3666), and `children` only when it carries `children` (SMD-5218), for the same reason:
+ * `due_date` is written only when the issue carries `dueDate` (SMD-3666):
  * every fetch does, null included, but a dump built before it was fetched has
  * none, and its null merged over a row would wipe the day board-sync wrote
- * (review pass 1).
+ * (review pass 1). `children` likewise only when the issue carries `children`
+ * (SMD-5218): a dump built before they were fetched has none, and its empty
+ * list would read as every child gone.
  */
 export function issueFacets(issue: LinearIssue): Record<string, unknown> {
   return {

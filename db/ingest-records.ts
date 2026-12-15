@@ -629,7 +629,7 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
       // (a dump built before Linear's children were fetched says nothing of
       // parent_of) is kept by recordStructure, not closed (`keepLinks`,
       // SMD-5218 review pass 2: pass 1 skipped the structure here instead, and
-      // every re-run of a dump wrote none).
+      // every re-run of a dump with `fetchedAt` wrote none).
       if (!rows.length && wmValue !== null) {
         const [w] = (await tx`
           SELECT ((metadata->>(${wmKey}::text)) > ${wmValue}::text

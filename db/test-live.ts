@@ -24949,7 +24949,8 @@ if (want("22")) {
   assert(sameAgain.outcome === "unchanged" && sameAgain.structure?.canonical === "unchanged", `a view the brain's clock would refuse, with nothing to write, is 'unchanged' — 'stale' is for a record with something to say — and records its structure: a re-run is how a kind of link a mapping learned since reaches the row (SMD-5218 review pass 2) (${JSON.stringify(sameAgain)})`);
   // …and keeps the parent_of the sync wrote (SMD-5218 review passes 1 and 2): a view built before children were fetched
   // merges to the row as it stands, the `children` facet kept, and its links, as a set, would have closed the parent_of,
-  // which the census, reading the facet, would never write back. The record speaks for no parent_of (keepLinks).
+  // which the census, reading the facet, would never write back. The record speaks for no parent_of (keepLinks), and
+  // the canonical that read the children is left standing (review pass 3).
   const withKids: LinearIssue = { ...moved, children: { nodes: [{ identifier: "SMD-90012" }] } };
   await sync(withKids);
   const kidLinks = async () => ((await sql`SELECT (f.payload->>'target') || CASE WHEN f.valid_until IS NULL THEN '' ELSE ' (closed)' END AS l FROM thought_facets f

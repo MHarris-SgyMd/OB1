@@ -56,17 +56,17 @@
  * synced ticket is indistinguishable from a captured one in every column but
  * `metadata.source`, which says `linear` — SMD-1806 rule 5 — beside the facets
  * Linear knows: issue, project, status, status_type, priority, labels, parent,
- * children (SMD-5218), linear_updated_at, url, archived_at. The text, the facets and the structure
- * come from the Linear ADAPTER (db/ingest-linear.ts, SMD-1867's reference
- * implementation of the ingestion contract; SMD-1865 is what it answers):
- * Linear's autolink markup (`<issue …>SMD-x</issue>`) is stripped to the
- * identifier in the text, and once the head row is written the pass records
- * beside it — through the Writer's `structure` hook, db/ingest-records.ts's
- * recordStructure — the issue as fetched as its CANONICAL (thought_sources),
- * its cross-references, parent, sub-issues (`parent_of`, SMD-5218) and
- * relations as `link` facets (a set: a relation Linear drops is closed, not
- * deleted) and its project and labels as
- * mentions under `source:linear`, which 016's extractor never displaces
+ * children (SMD-5218), linear_updated_at, url, archived_at. The text, the
+ * facets and the structure come from the Linear ADAPTER (db/ingest-linear.ts,
+ * SMD-1867's reference implementation of the ingestion contract; SMD-1865 is
+ * what it answers): Linear's autolink markup (`<issue …>SMD-x</issue>`) is
+ * stripped to the identifier in the text, and once the head row is written
+ * the pass records beside it — through the Writer's `structure` hook,
+ * db/ingest-records.ts's recordStructure — the issue as fetched as its
+ * CANONICAL (thought_sources), its cross-references, parent, sub-issues
+ * (`parent_of`, SMD-5218) and relations as `link` facets (a set: a relation
+ * Linear drops is closed, not deleted) and its project and labels as mentions
+ * under `source:linear`, which 016's extractor never displaces
  * (migration 053). No model call for any of it.
  *
  * The provider settings are the server's (OB1_LLM_BASE_URL, OB1_EMBEDDING_*,
@@ -306,7 +306,7 @@ export function facetPatch(current: Record<string, unknown>, wanted: Record<stri
 export type CensusRow = { identifier: string; updatedAt: string; project?: string | null; status?: string; labels?: string[]; children?: string[]; childrenMore?: boolean };
 export type Census = CensusRow[];
 
-/** Whether a census row's names disagree with what the current row's facets say — a rename the watermark cannot see. */
+/** Whether a census row's names or sub-issues disagree with what the current row's facets say — a rename, or a child added or moved, the watermark cannot see. */
 export function namesMoved(c: CensusRow, metadata: Record<string, unknown> | undefined): boolean {
   const m = metadata ?? {};
   if (c.project !== undefined && JSON.stringify(m.project ?? null) !== JSON.stringify(c.project ?? null)) return true;
@@ -1017,8 +1017,10 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
   // refused as DUPLICATE_CONTENT, so no model call is made. The facets land
   // without the watermark, and the holder is named on the row — once: a
   // refusal already recorded costs the lookup and no write (fifth pass).
-  // Nor `children` (SMD-5218 review pass 4): the links they name are recorded with the text, and a facet landed without
-  // them would read level with the census, so a parent re-read only for a rename would never be read again for its children.
+  // Nor `children` (SMD-5218 review pass 4): the links they name are recorded
+  // with the text, and a facet landed without them would read level with the
+  // census, so a parent re-read only for a rename would never be read again
+  // for its children.
   const refuse = async (holder: string | null): Promise<SyncOutcome> => {
     const named = holder ?? "unknown";
     const already = head.metadata?.text_refused_by === named;
