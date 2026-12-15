@@ -29,6 +29,26 @@ import { HIDDEN_TEXT, SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentions
 export type WorkReadDeps = { run: Runner; fetch: Fetch; brainKey: string | null; githubToken: string | null };
 
 /**
+ * The branches whose PRs "nobody's work" looks up for `tickets`, once their claims can be read: `alsoBranches`, each
+ * branch or worktree that names a ticket (a worktree by its branch or its path), and the branch an unreleased
+ * whole-ticket claim's label names. The dry run's rework reads (SMD-5325) look up their tickets' so too.
+ */
+export function branchLookups(tickets: string[], facts: Pick<Facts, "branches" | "worktrees" | "claims">, alsoBranches: string[] = []): Set<string> {
+  const lookups = new Set<string>(alsoBranches);
+  for (const id of tickets) {
+    for (const b of facts.branches) if (mentionsTicket(b.name, id)) lookups.add(b.name);
+    for (const w of facts.worktrees) if (w.branch && (mentionsTicket(w.branch, id) || mentionsTicket(w.path, id))) lookups.add(w.branch);
+    const read = facts.claims(id);
+    if ("unreadable" in read) continue;
+    for (const c of read.claims) {
+      const b = c.state === "released" || c.piece ? null : branchOfLabel(c.label, id);
+      if (b) lookups.add(b);
+    }
+  }
+  return lookups;
+}
+
+/**
  * The "nobody's work" facts for `tickets`: this repo's and the main checkout's branches, the main checkout's worktrees,
  * each ticket's claims, the PRs of every branch a ticket's branch, worktree or claim names, and the open PRs. A
  * branch's PRs are looked up only once claims can be read, since a run takes nothing before then and each lookup
@@ -37,20 +57,7 @@ export type WorkReadDeps = { run: Runner; fetch: Fetch; brainKey: string | null;
 export async function readWorkFacts(cfg: Config, deps: WorkReadDeps, tickets: string[], alsoBranches: string[] = []): Promise<{ facts: Facts; claimsNote: string | null }> {
   const { branches, worktrees } = await readBranches(deps.run, cfg);
   const claimsRead = await readClaims(deps.fetch, cfg, deps.brainKey, tickets);
-  const lookups = new Set<string>();
-  if (!("unreadable" in claimsRead)) {
-    for (const b of alsoBranches) lookups.add(b);
-    for (const id of tickets) {
-      for (const b of branches) if (mentionsTicket(b.name, id)) lookups.add(b.name);
-      for (const w of worktrees) if (w.branch && (mentionsTicket(w.branch, id) || mentionsTicket(w.path, id))) lookups.add(w.branch);
-      const read = claimsRead.get(id);
-      if (!read || "unreadable" in read) continue;
-      for (const c of read.claims) {
-        const b = c.state === "released" || c.piece ? null : branchOfLabel(c.label, id);
-        if (b) lookups.add(b);
-      }
-    }
-  }
+  const lookups = "unreadable" in claimsRead ? new Set<string>() : branchLookups(tickets, { branches, worktrees, claims: (id) => claimsRead.get(id) ?? { unreadable: "not read" } }, alsoBranches);
   const prs = new Map<string, BranchPrs | null>();
   for (const b of lookups) prs.set(b, await readBranchPrs(deps.fetch, cfg, deps.githubToken, b));
   const openPrs = tickets.length ? await readOpenPrs(deps.fetch, cfg, deps.githubToken) : [];

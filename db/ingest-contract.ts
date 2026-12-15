@@ -58,6 +58,13 @@ export type Ingested = {
   /** The clean projection: what is stored as content and embedded. */
   text: string;
   links: Link[];
+  /**
+   * Relations this record does not speak for (SMD-5218): `links` is written as the source's whole SET, and a link
+   * the set leaves out is closed, so a record that never read a relation would close every link of it the row holds.
+   * The writer keeps the row's active links of these relations instead. Linear: `parent_of`, from a dump built before
+   * the issue's children were fetched. Absent: the record speaks for every relation.
+   */
+  keepLinks?: LinkRelation[];
   mentions: Mention[];
   /** Metadata for the row: tags, properties, status, people, dates. `source` is the pipeline's; an adapter's own `source` key is overwritten. */
   facets: Record<string, unknown>;

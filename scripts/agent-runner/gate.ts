@@ -19,16 +19,19 @@
  *     textconv driver), the size cap; no secret in any commit's added lines or names, its whole object, or any
  *     model text bound for the PR; and none of this host's own paths in any commit's added lines, names or object
  *     (SMD-5199: the PR body's are replaced instead, publish.ts);
+ *   - the change record: on the net diff, the branch adds or edits its ticket's fragment, `changes/smd-<n>.md` or a
+ *     piece's `changes/smd-<n>-<piece>.md` (SMD-5295; checkFragment);
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check or one of the base's checks loads
  * (ciCheckSet), since CI runs the branch's copy.
  */
 
+import { FRAGMENT } from "../changes-index.ts";
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { fileCapProblem, parseTree, type Tree } from "./size.ts";
-import { hostPathsIn, scrubHost, type HostPath } from "./text.ts";
+import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from "./text.ts";
 
 /**
  * How the gate runs git: the args, returning the exit code and output. The runner wires it to git with its own config
@@ -69,6 +72,8 @@ export type GateInput = {
   sizeCapBytes: number;
   /** This host's own paths (SMD-5199): a commit whose message or added lines hold one fails the gate, as a secret does. */
   hostPaths: HostPath[];
+  /** This host's names (SMD-5270; text.ts hostNameSpellings): a commit whose message or added lines hold one the base doesn't fails the gate too. */
+  hostNames: string[];
   deps: GateDeps;
 };
 
@@ -284,10 +289,32 @@ export const MESSAGE_CHECK = "each message is plain text, as its object holds it
 export const PATH_CHECK = "no path a checkout would read as another, or the gate can't read as git holds it";
 /** The per-file cap's check name (size.ts fileCapProblem, SMD-4967). */
 export const FILE_CHECK = "no file over 1 MB but the base's own, grown within its bound";
-/** The host-path check's name (SMD-5199): run.ts records its detail, where each path was, for the person the run goes to. */
-export const HOST_PATH_CHECK = "no path of this host's in the commits or messages";
+/** The host-path check's name (SMD-5199, its names since SMD-5270): run.ts records its detail, where each path or name was, for the person the run goes to. */
+export const HOST_PATH_CHECK = "no path or name of this host's in the commits or messages";
 /** The most places the host-path check's detail names; the rest are counted. */
 export const HOST_PATH_PLACES = 10;
+
+/**
+ * A ticket's change record, as changes/README.md names one (SMD-5295): `changes/smd-<n>.md`, or one pull request's of
+ * several, `changes/smd-<n>-<piece>.md`. The number is the ticket's, read as record.ts `branchFor` reads it for the
+ * branch's name, and without a leading zero, as a fragment's name writes it. `check` is the gate's check's name, which
+ * holds the record's path: the run's record keeps a failed check by its name alone, so the name says what was looked
+ * for. It holds no `<`, since the ticket's comment shows the names as Markdown, which can drop `<piece>` as a tag, and
+ * fits in 80 characters, where the comment's line for the gate on `main` cuts each name (live.ts; review pass 1).
+ */
+export function fragmentFor(identifier: string): { number: number; path: string; piecePath: string; check: string } {
+  const number = Number(/(\d+)\s*$/.exec(identifier)?.[1] ?? "0");
+  const path = `changes/smd-${number}.md`;
+  const piecePath = `changes/smd-${number}-<piece>.md`;
+  return { number, path, piecePath, check: `the branch adds or edits ${path} or a piece's record` };
+}
+
+/** Whether a path is a change record of the ticket numbered `number`: a name changes-index.ts `FRAGMENT` takes, directly in `changes/`, for that number. */
+export function isFragmentOf(path: string, number: number): boolean {
+  const m = /^changes\/([^/]+)$/.exec(path);
+  const named = m ? FRAGMENT.exec(m[1]) : null;
+  return named !== null && Number(named[1]) === number;
+}
 
 const ok = (name: string, detail = ""): Check => ({ name, pass: true, detail });
 const bad = (name: string, detail: string): Check => ({ name, pass: false, detail });
@@ -524,6 +551,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const bytes = Buffer.byteLength(diff.stdout);
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
+  checks.push(checkFragment(input.ticket.identifier, net));
   // The files CI runs as a check or within one, for the PR body's line: a check by its name, or a file of the base's
   // set, its extra entries among them. Those the base holds come first (changed or deleted), then those the branch
   // adds, each in name order: the body shows the first 50 (publish.ts), and a branch can add any number of
@@ -532,6 +560,18 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const namedOf = (added: boolean): string[] => [...new Set(net.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
   const ciCheckFiles = [...namedOf(false), ...namedOf(true)];
   return { checks, ciCheckFiles };
+}
+
+/**
+ * The change-record check (SMD-5295): the branch's net change over the base adds or edits its ticket's fragment
+ * (fragmentFor, isFragmentOf), as MAINTAINING.md asks of every pull request. A deleted one, or one the branch adds and
+ * later removes, is not there to publish. Only the name is read: whether the fragment is well formed is CI's (the
+ * consistency checker's checks 15 and 16, on the PR), and whether it says what the diff does is the review's.
+ */
+export function checkFragment(identifier: string, net: DiffEntry[]): Check {
+  const want = fragmentFor(identifier);
+  const found = net.filter((e) => (e.status === "A" || e.status === "M") && isFragmentOf(e.path, want.number)).map((e) => e.path);
+  return found.length > 0 ? ok(want.check, found.join(", ")) : bad(want.check, `the branch adds or edits neither ${want.path} nor a piece's ${want.piecePath}`);
 }
 
 /** One commit as a push publishes it: its hash, its added lines and the lines naming its files, and its whole object. */
@@ -574,34 +614,54 @@ export function checkSecrets(input: GateInput, commits: CommitInfo[], read = rea
 }
 
 /**
+ * This host's names a commit could add (SMD-5270): those the base doesn't already hold as a word of its own, in any
+ * case, in its files' text. One the base holds is public already, and refusing it would refuse an edit near it, as the
+ * user name would be (run.ts `RunDeps.hostUser`); a name of an ordinary word, which ordinary text holds, is left to
+ * the PR body's scrub. Held only inside longer words (`ian` in `median`) is not held: the commit check finds the name
+ * where no letter or digit adjoins it (text.ts hostNameIn), so the base is searched for whole words too (`-w`; review
+ * pass 1). A name the base's search couldn't answer for is looked for.
+ */
+export function hostNamesToFind(input: GateInput): string[] {
+  return input.hostNames.filter((n) => input.deps.git(["-C", input.bareRepo, "grep", "-q", "-I", "-i", "-w", "-F", "-e", n, input.base, "--"]).code !== 0);
+}
+
+/**
  * The host-path check (SMD-5199): no commit's object (its message and header) or added lines, its files' names among
- * them, holds one of this host's own paths. The runner can't rewrite a commit without changing what the gate passed,
- * so a path there fails the gate, as a secret does, where the PR body's are replaced (publish.ts). The detail says
- * where each was, the commit and its message or the file of the line, with the path's placeholder and never the path:
- * a file's name is shown with the host's paths in it replaced. A commit the gate couldn't read fails the secret check,
- * not this one, so this one's detail names only paths found.
+ * them, holds one of this host's own paths, or one of its names the base doesn't (hostNamesToFind, SMD-5270). The
+ * runner can't rewrite a commit without changing what the gate passed, so a path or name there fails the gate, as a
+ * secret does, where the PR body's are replaced (publish.ts). The detail says where each was, the commit and its
+ * message or the file of the line, with the path's placeholder or `<host>` and never the path or the name: a file's
+ * name is shown with the host's paths and names in it replaced. A commit the gate couldn't read fails the secret
+ * check, not this one, so this one's detail names only paths and names found.
  */
 export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = readCommitTexts(input, commits)): Check {
+  const names = hostNamesToFind(input);
+  const found = (text: string): string[] => [...hostPathsIn(text, input.hostPaths), ...(hostNameIn(text, names) ? ["<host>"] : [])];
   const places: string[] = [];
   for (const t of read.texts) {
     const at = t.hash.slice(0, 8);
-    const inObject = hostPathsIn(t.object, input.hostPaths);
+    const inObject = found(t.object);
     if (inObject.length > 0) places.push(`${at}'s message (${inObject.join(", ")})`);
-    // The commit's lines read whole first: only a commit holding a path is read line by line for where.
-    if (hostPathsIn(t.added.join("\n"), input.hostPaths).length === 0) continue;
+    // The lines as the file holds them, git's `+` taken off, so a name a file wraps across two lines (the computer name's
+    // words) is found in its lines joined (review pass 2). The commit's lines read whole first: only a commit holding a
+    // path or name is read by file for where.
+    const plain = (line: string): string => (line.startsWith("+") ? line.slice(1) : line);
+    if (found(t.added.map(plain).join("\n")).length === 0) continue;
     // The added lines by file: a `diff --git` line starts each file's, and is itself the file's name, as is its `+++`.
     let file = "";
-    const byFile = new Map<string, Set<string>>();
+    const byFile = new Map<string, string[]>();
     for (const line of t.added) {
       // `a/<name> b/<name>` is the one name, shown once; a name git quoted, or two that differ, are shown as git gave them.
       if (line.startsWith("diff --git ")) file = line.slice("diff --git ".length).replace(/^a\/(.*) b\/\1$/, "$1");
-      for (const w of hostPathsIn(line, input.hostPaths)) {
-        const s = byFile.get(file) ?? new Set<string>();
-        s.add(w);
-        byFile.set(file, s);
-      }
+      const lines = byFile.get(file) ?? [];
+      lines.push(plain(line));
+      byFile.set(file, lines);
     }
-    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubHost(f, input.hostPaths), 120)} (${[...ws].join(", ")})`);
+    for (const [f, lines] of byFile) {
+      // A path is looked for line by line, as it can't span one; a name in the file's lines joined.
+      const ws = new Set([...lines.flatMap((l) => hostPathsIn(l, input.hostPaths)), ...(hostNameIn(lines.join("\n"), names) ? ["<host>"] : [])]);
+      if (ws.size > 0) places.push(`${at}, ${shown(scrubHostName(scrubHost(f, input.hostPaths), names), 120)} (${[...ws].join(", ")})`);
+    }
   }
   if (places.length === 0) return ok(HOST_PATH_CHECK);
   const more = places.length - HOST_PATH_PLACES;

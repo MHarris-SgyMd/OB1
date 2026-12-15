@@ -11,10 +11,10 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
+import { BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
 import { prepareClone } from "./clone.ts";
 import { fixtureGit } from "./fixture-git.ts";
-import { checkWork, type GateInput } from "./gate.ts";
+import { checkWork, fragmentFor, type GateInput } from "./gate.ts";
 
 const BOT = { name: "Agent Runner Bot", email: "bot@agent-runner.invalid" };
 
@@ -87,6 +87,7 @@ export async function selfCheck(): Promise<number> {
       ok(/\[core\] subject ends in its ticket/i.test(brief) && brief.includes("SMD-9"), "states the [core] subject rule with the ticket");
       ok(/way out/i.test(brief) && /bigger than one PR/i.test(brief), "gives the way out, naming the one-PR limit");
       ok(/git bundle create \/private\/tmp\/obr-1\/branch\.bundle agent\/smd-9-do-the-thing/.test(brief), "spells the bundle command with the path and branch");
+      ok(brief.includes("Nor this machine's host name, as `uname -a`, `hostname` or a shell prompt prints it") && brief.includes("the gate fails a commit that holds the name"), "asks for no host name in a commit, which the gate fails (SMD-5270)");
       ok(brief.includes("Name no absolute path of this machine in a commit message or a line you add") && brief.includes("the gate fails a commit that holds one"), "says a host path in a commit fails the gate, so the worker doesn't spend a run on one (SMD-5199 review pass 1)");
     });
 
@@ -145,7 +146,7 @@ export async function selfCheck(): Promise<number> {
         "Your work goes to a maintainer as a draft PR, and this is what it is held to. After you stop, only the review can bring you back, once, so meet it now.",
         "- Your own checks: run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
         "- One review: a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer.",
-        "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides keys and tokens it can flag a fixture's default password, and a line that only gives a password a type or passes it on. If the work can't be done without a line of that kind, stop and say so (the way out), and put no such line in your report.",
+        "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a branch without its change record (the house rules, above); a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides keys and tokens it can flag a fixture's default password, and a line that only gives a password a type or passes it on. If the work can't be done without a line of that kind, stop and say so (the way out), and put no such line in your report.",
         "- CI on the draft PR: it runs your code under every check the paths you touched call for, and the suites your sandbox can't run. Past your own checks (the first part), its checks are CI's to run, not yours, the consistency checker and the landing check among them, and you will not see the result.",
         "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. If only CI or a live run can show an item, say that in your report: the way out is for work you can't do, not for an item you can't check.",
       ].join("\n");
@@ -188,6 +189,29 @@ export async function selfCheck(): Promise<number> {
       ok(flagged(`const url = "${pg}://${pg}:${pg}@localhost:5432/${pg}";`) && flagged(`PGPASSWORD=${pg} psql -h localhost`) && flagged(`  ${word}: string;`) && flagged(`    ${word}: input.${word},`), "the gate's scanner flags these four lines, of the kinds the bar names: the suites' default password in a URL and in an assignment, and a line that only gives a password a type, or passes it on");
       ok(flagged(`${word[0].toUpperCase()}${word.slice(1)}: verified by the suite.`) && !flagged("The password is masked in the connect line.") && !flagged("Ran the typecheck and the self-check: both passed."), "in a report it flags this sentence, the word with a colon and words after it, and neither of two sentences that only speak of a password or of what was run");
       ok([...briefs, ...resumes].every((t) => !flagged(t)), "and none of these eight briefs holds a line the scanner flags: the runner's own words, so a report that quotes them is not failed for it (review pass 4: the bar's example of a flagged line was one). The ticket's text and the review's findings, which a brief carries too, are a clean ticket's here");
+    });
+
+    section("each brief asks for the change's record (SMD-5295)", () => {
+      // The house rules' last line as written, whole, for SMD-9: the record's path for the ticket; the README's two
+      // sections that give its shape, as the whole file is past one Read, and the rules of it a worker misses most easily,
+      // since CI's checker, which the worker can't run, fails a record out of it (review pass 2); and that the gate fails a
+      // branch without it, the gate's own check (gate.ts checkFragment, gate-check.ts). The section's first rule is held
+      // only as being there: its words name a file the checker's check 47 watches.
+      const RULE = "- Add your change's record, `changes/smd-9.md`, in the shape `changes/README.md` gives in two of its sections, \"A fragment (what a PR adds)\" and \"The shape of the record\" (read those, not the whole file, which is long): its front matter, then a `## Changelog` section of one to three lines with no bullet, naming the ticket, then a `## Record` section whose first line is its title, ending in (SMD-9), and which says what your branch does; the whole file at most 150 lines. Name no record by its path inside it, this one's included: name a record by its ticket. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write `changes/smd-9-<piece>.md`, as that README says. The gate fails a branch that adds or edits neither, and CI's checker fails a record out of that shape.";
+      const brief = (identifier: string) => buildBrief({ ticket: cleanTicket({ identifier }), clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: [] });
+      const house = (text: string): string => text.slice(text.indexOf("# House rules"), text.indexOf("\n\n", text.indexOf("# House rules")));
+      const lines = house(brief("SMD-9")).split("\n");
+      ok(lines.length === 3 && lines[0] === "# House rules" && lines[1].startsWith("- Follow ") && lines[2] === RULE, "the worker's house rules end in the record's: its path for the ticket, a piece's path, the README's two sections that give its shape and the rules of it a worker misses most easily, and that the gate fails a branch without one");
+      ok(house(brief("SMD-5295")).includes("`changes/smd-5295.md`") && house(brief("SMD-5295")).includes("`changes/smd-5295-<piece>.md`") && !house(brief("SMD-5295")).includes("smd-9"), "the path is the ticket's own");
+      ok(fragmentFor("SMD-9").check.includes("changes/smd-9.md") && RULE.includes(`\`${fragmentFor("SMD-9").path}\``) && RULE.includes(`\`${fragmentFor("SMD-9").piecePath}\``), "and it is the path the gate looks for");
+      const review = buildReviewBrief({ ticket: cleanTicket(), diff: "diff --git a/x b/x", reviewCheckout: "/r", code: "RV1" });
+      const look = review.slice(review.indexOf("# What to look for"), review.indexOf("# Your report"));
+      ok(look.includes("- The change's record, `changes/smd-9.md` or a piece's `changes/smd-9-<piece>.md` (`changes/README.md` gives its shape, in its sections \"A fragment (what a PR adds)\" and \"The shape of the record\"): does the diff add or edit one, and do its Changelog line and its Record say what the diff does, and nothing it doesn't?"), "the review is asked whether the diff adds the record, and whether it says what the diff does");
+      const second = buildSecondReviewBrief({ findings: ["a finding"], diff: "diff --git a/x b/x", code: "RV2" });
+      ok(second.includes("- Anything these changes break, or add outside the findings and the ticket's scope. The change's record brought up to date with these changes is within it."), "the review's second read takes the record brought up to date as within scope, as the resume asks for it (review pass 2)");
+      const resume = buildResumeBrief({ findings: ["a finding"], branch: "agent/smd-9-x", bundlePath: "/t/b.bundle" });
+      const todo = resume.slice(resume.indexOf("# What to do"), resume.indexOf("# Before you stop"));
+      ok(todo.includes("- Keep your change's record saying what the branch does once these changes are in, and keep it in the branch: the gate fails a branch without it."), "the resumed worker is asked to keep the record true to its changes, and in the branch");
     });
 
     section("buildBrief fences a ticket that tries to break out", () => {

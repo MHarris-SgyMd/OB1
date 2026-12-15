@@ -14,15 +14,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
-  CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
-  SCAN_WHERE, ciCheckSet, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkFragment, checkWork, fragmentFor, gate, isFragmentOf,
+  SCAN_WHERE, ciCheckSet, hostNamesToFind, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
 } from "./record.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { FILE_CAP, GROWTH_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
-import type { HostPath } from "./text.ts";
+import { hostNameSpellings, type HostPath } from "./text.ts";
 
 const BOT = { name: "Agent Runner Bot", email: "bot@agent-runner.invalid" };
 /** The host's paths the gate's input names (SMD-5199): a home, the run's directory under it, and a run's temp directory. */
@@ -30,6 +30,8 @@ const FAKE_HOME = "/Users/host-fixture-5199";
 const FAKE_RUN = `${FAKE_HOME}/.local/share/open-brain/agent-runner/runs/R1`;
 const FAKE_TMP = "/private/tmp/obr-0123abcd";
 const HOST_PATHS: HostPath[] = [[FAKE_HOME, "~"], [FAKE_RUN, "<run>"], [FAKE_TMP, "<tmp>"]];
+/** A made-up host's names (SMD-5270), as text.ts hostNameSpellings gives them: never this machine's own. */
+const HOST_NAMES = hostNameSpellings(["Example-MacBook-Pro.local", "Example’s MacBook Pro", "Example-MacBook-Pro"]);
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -141,7 +143,9 @@ export async function selfCheck(): Promise<number> {
     git(["push", "-q", "origin", "main"], work); // so the later clones branch from base, not an unborn HEAD
     git(["switch", "-q", "-c", "agent/smd-9-x"], work);
     writeFileSync(join(work, "feature.txt"), "the change\n");
-    git(["add", "feature.txt"], work);
+    mkdirSync(join(work, "changes"));
+    writeFileSync(join(work, "changes", "smd-9.md"), "---\ntype: fixed\nbump: patch\ntickets: [SMD-9]\nmigrations: []\n---\n\n## Changelog\n\nThe feature (SMD-9).\n\n## Record\n\nThe feature (SMD-9)\n");
+    git(["add", "feature.txt", "changes/smd-9.md"], work);
     git(["commit", "-q", "-m", "[core] add the feature (SMD-9)"], work);
     git(["push", "-q", "origin", "agent/smd-9-x"], work);
 
@@ -155,14 +159,63 @@ export async function selfCheck(): Promise<number> {
       bareRepo: bare, base, branch: "agent/smd-9-x", bot: BOT,
       ticket: { identifier: "SMD-9", verify: ["the change is in feature.txt"] },
       workerReport: "I added the change to feature.txt and checked it.", reviewFindings: [{ summary: "a nit", fixed: true }],
-      sizeCapBytes: 1_000_000, hostPaths: HOST_PATHS, deps: deps(), ...over,
+      sizeCapBytes: 1_000_000, hostPaths: HOST_PATHS, hostNames: HOST_NAMES, deps: deps(), ...over,
     });
+    /**
+     * Whether a gate passed every check but the change record's (SMD-5295): a row about another check gates a branch
+     * made with no record, and the section "the gate's change-record check" holds that check.
+     */
+    const RECORD_CHECK = fragmentFor("SMD-9").check;
+    const passedButRecord = (r: GateResult): boolean => r.checks.every((c) => c.pass || c.name === RECORD_CHECK);
 
     await section("the gate passes a clean branch", async () => {
       const r = gate(input());
       await ok(() => r.pass, `clean branch passes${r.pass ? "" : `: ${r.checks.filter((c) => !c.pass).map((c) => c.name + " — " + c.detail).join("; ")}`}`);
       await ok(() => r.checks.some((c) => c.name.startsWith("branch descends") && c.pass) && r.checks.some((c) => c.name === "every commit is the bot's" && c.pass) && r.checks.some((c) => c.name === "no commit is signed" && c.pass), "the branch checks are present and pass");
       await ok(() => r.ciCheckFiles.length === 0, "a diff touching no CI-check file names none");
+    });
+
+    await section("the gate's change-record check (SMD-5295)", async () => {
+      const want = fragmentFor("SMD-9");
+      await ok(() => want.number === 9 && want.path === "changes/smd-9.md" && want.piecePath === "changes/smd-9-<piece>.md" && want.check === "the branch adds or edits changes/smd-9.md or a piece's record", "the record looked for is changes/smd-<n>.md or a piece's changes/smd-<n>-<piece>.md, the first in the check's name, which the run's record keeps");
+      // The ticket's comment shows failed names as Markdown, which can drop `<piece>` as a tag, and its line for the gate
+      // on `main` cuts each name at 80 characters (live.ts; review pass 1).
+      await ok(() => ["SMD-9", "SMD-5295", "SMD-999999"].every((t) => !fragmentFor(t).check.includes("<") && fragmentFor(t).check.length <= 80 && fragmentFor(t).check.includes(fragmentFor(t).path)), "the check's name holds the path whole, with no `<`, in 80 characters at most, for a ticket of up to six digits");
+      await ok(() => fragmentFor("SMD-0042").path === "changes/smd-42.md" && fragmentFor("smd-5295").path === "changes/smd-5295.md", "the number is written without a leading zero, as a fragment's name writes it, whatever the key's case");
+      await ok(() => ["changes/smd-9.md", "changes/smd-9-pr-2.md", "changes/smd-9-pr-3c-2.md"].every((p) => isFragmentOf(p, 9)), "the ticket's own record, and a piece's, are its record");
+      await ok(() => ["changes/smd-90.md", "changes/smd-19.md", "changes/smd-1-9.md", "changes/smd-09.md", "changes/SMD-9.md", "changes/smd-9.txt", "changes/smd-9-PR.md", "changes/smd-9-.md", "changes/sub/smd-9.md", "docs/changes/smd-9.md", "smd-9.md", "changes/x-smd-9.md"].every((p) => !isFragmentOf(p, 9)), "another ticket's record, a name no fragment has, and one outside changes/ itself are not");
+      await ok(() => { const c = checkFragment("SMD-9", parseNameStatus("A\0changes/smd-9.md\0M\0feature.txt\0")); return c.pass && c.name === want.check && c.detail === "changes/smd-9.md"; }, "an added record passes, its path the detail");
+      await ok(() => checkFragment("SMD-9", parseNameStatus("M\0changes/smd-9.md\0")).pass && checkFragment("SMD-9", parseNameStatus("A\0changes/smd-9-pr-2.md\0")).pass, "an edited record passes, as does a piece's added");
+      await ok(() => { const c = checkFragment("SMD-9", parseNameStatus("D\0changes/smd-9.md\0A\0changes/smd-10.md\0T\0changes/smd-9-pr-2.md\0M\0feature.txt\0")); return !c.pass && c.detail === "the branch adds or edits neither changes/smd-9.md nor a piece's changes/smd-9-<piece>.md"; }, "a deleted record, another ticket's, and one turned into a link are no record: it fails, naming both paths looked for");
+      await ok(() => !checkFragment("SMD-9", []).pass, "no change at all is no record");
+
+      // On real branches: the clean branch's record, and branches without one.
+      await ok(() => gate(input()).checks.find((c) => c.name === want.check)?.detail === "changes/smd-9.md", "the clean branch passes it, naming its record");
+      const wr = join(fixture, "work-record");
+      git(["clone", "-q", bare, wr], fixture);
+      const branchOf = (name: string, steps: { write?: Record<string, string>; remove?: string[] }[]) => {
+        git(["switch", "-q", "-c", name, base], wr);
+        for (const step of steps) {
+          for (const [p, text] of Object.entries(step.write ?? {})) {
+            mkdirSync(join(wr, p, ".."), { recursive: true });
+            writeFileSync(join(wr, p), text);
+            git(["add", p], wr);
+          }
+          for (const p of step.remove ?? []) git(["rm", "-q", p], wr);
+          git(["commit", "-q", "-m", "[core] a step (SMD-9)"], wr);
+        }
+        git(["push", "-q", "origin", name], wr);
+        return gate(input({ branch: name }));
+      };
+      const failedOnly = (r: GateResult) => r.checks.filter((c) => !c.pass).map((c) => c.name);
+      const none = branchOf("agent/smd-9-norecord", [{ write: { "feature.txt": "the change\n" } }]);
+      await ok(() => !none.pass && JSON.stringify(failedOnly(none)) === JSON.stringify([want.check]), `a branch with no record fails the gate on that check alone (failed: ${failedOnly(none).join("; ")})`);
+      const piece = branchOf("agent/smd-9-piece", [{ write: { "feature.txt": "the change\n", "changes/smd-9-pr-2.md": "a piece's record\n" } }]);
+      await ok(() => piece.pass, `a branch adding a piece's record passes${piece.pass ? "" : `: ${failedOnly(piece).join("; ")}`}`);
+      const other = branchOf("agent/smd-9-otherrecord", [{ write: { "feature.txt": "the change\n", "changes/smd-90.md": "another ticket's\n", "changes/notes/smd-9.md": "not in changes/ itself\n" } }]);
+      await ok(() => JSON.stringify(failedOnly(other)) === JSON.stringify([want.check]), "another ticket's record, or one below changes/, fails it");
+      const gone = branchOf("agent/smd-9-recordgone", [{ write: { "feature.txt": "the change\n", "changes/smd-9.md": "the record\n" } }, { remove: ["changes/smd-9.md"] }]);
+      await ok(() => JSON.stringify(failedOnly(gone)) === JSON.stringify([want.check]), "a record one commit adds and the next removes fails it: the check reads the net change");
     });
 
     await section("the gate fails each bad branch or diff", async () => {
@@ -278,7 +331,7 @@ export async function selfCheck(): Promise<number> {
       git(["mv", "README.md", "READ.md"], w12);
       git(["commit", "-q", "-m", "[core] rename the readme (SMD-9)"], w12);
       git(["push", "-q", "origin", "agent/smd-9-rename"], w12);
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-rename", ticket: { identifier: "SMD-9", verify: [] } })); return r.pass; }, "a rename passes, read as a delete and an add");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-rename", ticket: { identifier: "SMD-9", verify: [] } })); return passedButRecord(r); }, "a rename passes, read as a delete and an add");
 
       // A branch that doesn't descend from the base: an orphan root, no shared history (--orphan empties the tree).
       const w13 = join(fixture, "work13");
@@ -411,7 +464,7 @@ export async function selfCheck(): Promise<number> {
       const junk = deps({ git: (args) => (args.includes("diff-tree") ? { code: 0, stdout: "not an entry\0x\0", stderr: "" } : git(args, fixture)) });
       await ok(() => { const r = gate(input({ deps: junk })); return !r.pass && r.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes("couldn't parse")); }, "a diff-tree entry the gate can't parse fails the read");
       commitOn("agent/smd-9-utf8", base, plainTree, "[core] café, plainly (SMD-9)\n");
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-utf8", ticket: { identifier: "SMD-9", verify: [] } })); return r.pass; }, "a crafted commit with a UTF-8 message and a plain file passes: the crafting itself fails nothing");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-utf8", ticket: { identifier: "SMD-9", verify: [] } })); return passedButRecord(r); }, "a crafted commit with a UTF-8 message and a plain file passes: the crafting itself fails nothing");
     });
 
     await section("the gate's names, sizes, headers, deletes and failed reads (SMD-4573)", async () => {
@@ -530,8 +583,8 @@ export async function selfCheck(): Promise<number> {
       };
       const capCheck = (r: GateResult) => r.checks.find((c) => c.name === FILE_CHECK);
       const binCheck = (r: GateResult) => r.checks.find((c) => c.name === "no binary file in the diff");
-      /** For a label: the gate's failed checks, or nothing when it passed. */
-      const said = (r: GateResult) => (r.pass ? "" : `: ${r.checks.filter((c) => !c.pass).map((c) => `${c.name} — ${c.detail}`).join("; ")}`);
+      /** For a label: the gate's failed checks but the change record's, which these branches don't add, or nothing. */
+      const said = (r: GateResult) => { const failed = r.checks.filter((c) => !c.pass && c.name !== RECORD_CHECK); return failed.length === 0 ? "" : `: ${failed.map((c) => `${c.name} — ${c.detail}`).join("; ")}`; };
       /** The gated branches on which the gate's cap check and size.ts's bounds (run before it) disagreed. */
       const disagreed: string[] = [];
       let n = 0;
@@ -548,9 +601,9 @@ export async function selfCheck(): Promise<number> {
       };
 
       const edited = gated({ files: { "big.ts": `${bigText}one more line of the suite\n` } });
-      await ok(() => edited.pass, `an edit to a text file the base holds over 1 MB passes the whole gate${said(edited)}`);
+      await ok(() => passedButRecord(edited), `an edit to a text file the base holds over 1 MB passes every check but the record's${said(edited)}`);
       const shrunkExec = gated({ files: { "big.ts": bigText.slice(20) }, modes: { "big.ts": "100755" } });
-      await ok(() => shrunkExec.pass, `shrinking one, and making it executable, passes${said(shrunkExec)}`);
+      await ok(() => passedButRecord(shrunkExec), `shrinking one, and making it executable, passes${said(shrunkExec)}`);
       const atCap = gated({ files: { "big.ts": bigText + "g".repeat(GROWTH_CAP) } });
       await ok(() => capCheck(atCap)?.pass === true, `growing one by exactly ${GROWTH_CAP} bytes passes`);
       const pastCap = gated({ files: { "big.ts": bigText + "g".repeat(GROWTH_CAP + 1) } });
@@ -572,11 +625,11 @@ export async function selfCheck(): Promise<number> {
       const lateNul = gated({ files: { "big.ts": `${bigText}\0` } });
       await ok(() => capCheck(lateNul)?.pass === true && binCheck(lateNul)?.pass === false, "a NUL added past the first 1 MB of the base's big text file fails as binary");
       const modeOnly = gated({ files: {}, modes: { "big.ts": "100755" } });
-      await ok(() => modeOnly.pass && capCheck(modeOnly)?.pass === true && binCheck(modeOnly)?.pass === true, `a mode change alone of the base's big text file passes${said(modeOnly)}`);
+      await ok(() => passedButRecord(modeOnly) && capCheck(modeOnly)?.pass === true && binCheck(modeOnly)?.pass === true, `a mode change alone of the base's big text file passes${said(modeOnly)}`);
       const binMode = gated({ files: {}, modes: { "big.dat": "100755" } });
       await ok(() => capCheck(binMode)?.pass === true && binCheck(binMode)?.pass === false, "a mode change alone of the base's big binary file fails as binary: the gate reads it whole");
       const deleted = gated({ files: { "big.ts": null, "near.ts": null } });
-      await ok(() => deleted.pass, `deleting the base's big files passes${said(deleted)}`);
+      await ok(() => passedButRecord(deleted), `deleting the base's big files passes${said(deleted)}`);
       // Two paths whose bytes aren't UTF-8 read as one name: the bounds refuse the tree, whichever sorts first (keyed by
       // name, one would hide the other), and the gate fails the path, its blob unread.
       for (const [onBase, added] of [["big\xff.ts", "big\xfe.ts"], ["big\xfe.ts", "big\xff.ts"]]) {
@@ -703,7 +756,7 @@ export async function selfCheck(): Promise<number> {
 
       // Only this host's paths: a fixture naming some other run's temp directory, or a home like it, is no leak of this one.
       branchOf("agent/smd-9-otherpath", [{ files: { "fixture.ts": `const tmp = "/private/tmp/obr-deadbeef";\nconst home = "/Users/someone-else";\nconst near = "${FAKE_HOME}x/a";\n` }, msg: "[core] a fixture (SMD-9)" }]);
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-otherpath" })); return r.pass && hostCheck(r)?.pass === true; }, "a path that is not this host's own passes, one that only starts like the home among them");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-otherpath" })); return passedButRecord(r) && hostCheck(r)?.pass === true; }, "a path that is not this host's own passes, one that only starts like the home among them");
 
       // A file whose name holds the path, as Claude Code spells a directory after it: the detail shows the name with
       // the path replaced (review passes 1, 3).
@@ -713,7 +766,7 @@ export async function selfCheck(): Promise<number> {
       // Review passes 3 and 4: the home's text in a URL's lowercase route, or Claude Code's spelling in another case
       // inside a word, is no path of this host's.
       branchOf("agent/smd-9-inword", [{ files: { "u.ts": `fetch("https://api.example.com${FAKE_HOME.replace("/Users/", "/users/")}/repos");\nconst id = "list${encodedHome.toLowerCase()}alpha";\n` }, msg: "[core] a url (SMD-9)" }]);
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inword", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] })); return r.pass && hostCheck(r)?.pass === true; }, "a URL's lowercase route holding the home's text, or Claude Code's spelling in another case inside a word, passes");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inword", hostPaths: [...HOST_PATHS, [encodedHome, "~"]] })); return passedButRecord(r) && hostCheck(r)?.pass === true; }, "a URL's lowercase route holding the home's text, or Claude Code's spelling in another case inside a word, passes");
 
       // Many places: the first HOST_PATH_PLACES named, the rest counted.
       const files: Record<string, string> = {};
@@ -721,7 +774,67 @@ export async function selfCheck(): Promise<number> {
       branchOf("agent/smd-9-manypaths", [{ files, msg: "[core] many (SMD-9)" }]);
       await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-manypaths" }))); return d.split("; ").length === HOST_PATH_PLACES + 1 && d.endsWith("; and 3 more"); }, `past ${HOST_PATH_PLACES} places, the rest are counted`);
 
-      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msgpath", hostPaths: [] })); return r.pass; }, "with no host paths given, the check finds none (the live run gives them: live-run.ts hostPathsFor)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msgpath", hostPaths: [] })); return passedButRecord(r); }, "with no host paths given, the check finds none (the live run gives them: live-run.ts hostPathsFor)");
+    });
+
+    await section("the gate's host-path check: one of this host's names the base doesn't hold, in a commit's message or added lines, fails it as <host>, never the name (SMD-5270)", async () => {
+      const branchOf = (name: string, files: Record<string, string>, msg: string): void => {
+        const w = join(fixture, `work-${name.replace(/\W+/g, "-")}`);
+        git(["clone", "-q", bare, w], fixture);
+        git(["switch", "-q", "-c", name], w);
+        for (const [f, t] of Object.entries(files)) {
+          mkdirSync(join(w, f, ".."), { recursive: true });
+          writeFileSync(join(w, f), t);
+          git(["add", f], w);
+        }
+        git(["commit", "-q", "-m", msg], w);
+        git(["push", "-q", "origin", name], w);
+      };
+      const hostCheck = (r: GateResult) => r.checks.find((c) => c.name === HOST_PATH_CHECK);
+      const named = (r: GateResult): string => hostCheck(r)?.detail ?? "";
+      const leaks = (d: string): boolean => /example/i.test(d);
+      await ok(() => HOST_NAMES.length === 3 && HOST_NAMES[0] === "Example-MacBook-Pro.local", "the fixture's names: the host name, the computer name and the first label once, the longest first");
+
+      // `uname -a` in a commit message: the Verify's case at the gate.
+      branchOf("agent/smd-9-msghost", { "m.txt": "m\n" }, "[core] the fix (SMD-9)\n\nuname -a: Darwin Example-MacBook-Pro.local 25.0.0 arm64");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msghost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}'s message \(<host>\)$/.test(d) && !leaks(d); }, "a commit message holding the host name fails, its detail naming the commit's message and <host>, not the name");
+      branchOf("agent/smd-9-linehost", { "notes.md": "a prompt: user@Example-MacBook-Pro ~ %\nand Example’s MacBook Pro\n" }, "[core] notes (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-linehost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, notes\.md \(<host>\)$/.test(d) && !leaks(d); }, "an added line holding the local host name in a prompt, or the computer name, fails, naming the file and <host> once");
+      branchOf("agent/smd-9-casehost", { "c.md": "ssh example-macbook-pro.local\nExample's MacBook Pro\n" }, "[core] case (SMD-9)");
+      await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-casehost" })))?.pass === false && hostCheck(gate(input({ branch: "agent/smd-9-casehost", hostNames: ["Example-MacBook-Pro.local"] })))?.pass === false && hostCheck(gate(input({ branch: "agent/smd-9-casehost", hostNames: ["Example’s MacBook Pro"] })))?.pass === false, "a name in another case, and the computer name with a straight apostrophe, fail too");
+      branchOf("agent/smd-9-filehost", { "logs/Example-MacBook-Pro.txt": "out\n" }, "[core] a log (SMD-9)");
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-filehost" }))); return /, logs\/<host>\.txt \(<host>\)$/.test(d) && !leaks(d); }, "a file whose name holds the host name is named with it replaced, so the detail holds no name");
+      branchOf("agent/smd-9-inwordhost", { "w.md": "Example-MacBook-Pros and xExample-MacBook-Pro\n" }, "[core] words (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inwordhost" })); return passedButRecord(r) && hostCheck(r)?.pass === true; }, "a longer word holding the name passes: it is another word");
+
+      // A name the base holds is public already: not looked for (the README holds `base`); one it doesn't is.
+      branchOf("agent/smd-9-basehost", { "b.md": "the base copy\n" }, "[core] base words (SMD-9)");
+      await ok(() => passedButRecord(gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"] }))) && hostCheck(gate(input({ branch: "agent/smd-9-basehost", hostNames: ["copy"] })))?.pass === false, "a name the base holds is not looked for; one it doesn't hold is");
+      await ok(() => { const i = input({ hostNames: ["Base", "copy", "Example-MacBook-Pro"] }); return JSON.stringify(hostNamesToFind(i)) === JSON.stringify(["copy", "Example-MacBook-Pro"]); }, "hostNamesToFind: the base is searched in any case");
+      // Review pass 2: the computer name a file wraps across two lines, and a name after a JSON escape's \n in a fixture.
+      branchOf("agent/smd-9-wraphost", { "w.md": "this ran on Example’s\nMacBook Pro today\n" }, "[core] a wrapped name (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-wraphost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, w\.md \(<host>\)$/.test(d) && !leaks(d); }, "the computer name wrapped across two added lines fails, naming the file and <host>");
+      branchOf("agent/smd-9-jsonhost", { "t.json": `{"out":"Last login\\nExample-MacBook-Pro:~ me$ ls"}\n` }, "[core] a transcript (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-jsonhost" })); return !r.pass && /, t\.json \(<host>\)$/.test(named(r)); }, "a name after a JSON escape's \\n in an added line fails");
+      // Review pass 3: a recorded session whose prompt is coloured (a terminal colour code ends in a letter).
+      const esc = String.fromCharCode(27);
+      branchOf("agent/smd-9-colourhost", { "s.cast": `[0.1, "o", "${esc}[01;32mExample-MacBook-Pro${esc}[0m:~ me$ ls"]\n` }, "[core] a recording (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-colourhost" })); return hostCheck(r)?.pass === false && /, s\.cast \(<host>\)$/.test(named(r)); }, "a coloured prompt holding the host name in an added line fails the host-path check");
+      branchOf("agent/smd-9-colouronly", { "c.cast": `[0.1, "o", "${esc}[1mExample-MacBook-Pros"]\n` }, "[core] a longer word (SMD-9)");
+      await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-colouronly" })))?.pass === true, "after a colour code, a longer word holding the name still passes");
+      // Review pass 4: a file padding a long run of white space after the computer name's first word met the regex
+      // engine's backtracking limit, so no name in the commit was found and the gate passed. The name is in a file git
+      // lists after the padding, so the commit's lines read whole meet the run first.
+      // 950,000 line ends, the file under the gate's 1,000,000-byte cap: the commit's lines read whole meet the limit
+      // from about 700,000 (Bun 1.4), so there is room for an engine with a higher one (review pass 6).
+      branchOf("agent/smd-9-padhost", { "pad.txt": `Example’s${"\n".repeat(950_000)}`, "z-notes.md": "uname: Example-MacBook-Pro\n" }, "[core] padding (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-padhost" })); return hostCheck(r)?.pass === false && /, z-notes\.md \(<host>\)/.test(named(r)); }, "a long run of white space after the computer name's first word hides no host name from the gate");
+      // Review pass 1: a name the base holds only inside longer words (`bas` in `base`) is not public: looked for.
+      branchOf("agent/smd-9-wordhost", { "n.md": "uname -n: bas\n" }, "[core] a word (SMD-9)");
+      await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-wordhost", hostNames: ["bas"] })))?.pass === false && JSON.stringify(hostNamesToFind(input({ hostNames: ["bas", "Base"] }))) === JSON.stringify(["bas"]), "a name the base holds only inside a longer word is looked for: the base is searched for whole words, as commits are");
+      const noGrep = deps({ git: (args) => (args.includes("grep") ? { code: 128, stdout: "", stderr: "fatal: x" } : git(args, fixture)) });
+      await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"], deps: noGrep })))?.pass === false, "a name the base's search couldn't answer for is looked for");
+      await ok(() => passedButRecord(gate(input({ branch: "agent/smd-9-msghost", hostNames: [] }))), "with no host names given, the check finds none (the live run gives them: live-run.ts hostNamesOf)");
     });
 
     await section("the gate's secret, size, work and CI-file checks", async () => {
@@ -799,9 +912,9 @@ export async function selfCheck(): Promise<number> {
         git(["push", "-q", "origin", `agent/smd-9-${name}`], w);
         return gate(input({ base: ciBase, branch: `agent/smd-9-${name}`, ...over }));
       };
-      const said = (r: GateResult) => `named ${JSON.stringify(r.ciCheckFiles)}${r.pass ? "" : `; failed ${r.checks.filter((c) => !c.pass).map((c) => c.name).join(", ")}`}`;
+      const said = (r: GateResult) => { const failed = r.checks.filter((c) => !c.pass && c.name !== RECORD_CHECK); return `named ${JSON.stringify(r.ciCheckFiles)}${failed.length === 0 ? "" : `; failed ${failed.map((c) => c.name).join(", ")}`}`; };
       const loaded = ciBranch("loaded", ["scripts/fragments.ts"]);
-      await ok(() => loaded.pass && JSON.stringify(loaded.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the base's checker imports, passes and has it named for the PR body (${said(loaded)})`);
+      await ok(() => passedButRecord(loaded) && JSON.stringify(loaded.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts"]), `a branch that changes only scripts/fragments.ts, which the base's checker imports, passes and has it named for the PR body (${said(loaded)})`);
       // Each of these is no file of the set: what a script that is no check imports; a file imported for a type alone,
       // named in a string, a comment or a JSON file's text, reached by a require() call or by a name without its ending;
       // a declaration file beside a loaded one; a loaded file's name or a check's with more before or after it, or in
@@ -809,10 +922,10 @@ export async function selfCheck(): Promise<number> {
       // named.
       const NOT_NAMED = ["scripts/mechanism-yield.ts", "scripts/yield-helper.ts", "scripts/types-only.ts", "scripts/in-a-string.ts", "scripts/in-a-comment.ts", "scripts/in-a-json.ts", "scripts/required.cjs", "scripts/no-ending.ts", "db/config.d.mts", "scripts/fragments.tsx", "scripts/old/fragments.ts", "recipes/scripts/fragments.ts", "scripts/check-example.ts.md", "db/config.mjs.txt", "scripts/sub/check-example.ts", "recipes/x/scripts/check-example.ts", "scripts/check_x.ts"];
       const beside = ciBranch("beside", [...NOT_NAMED, "db/config.mjs"]);
-      await ok(() => beside.pass && JSON.stringify(beside.ciCheckFiles) === JSON.stringify(["db/config.mjs"]), `of ${NOT_NAMED.length + 1} files changed, the one the base's checker imports is named alone: not what a script that is no check imports, a file a check names for a type, in a string, a comment or a JSON file, by require() or with no ending, nor a near name (${said(beside)})`);
+      await ok(() => passedButRecord(beside) && JSON.stringify(beside.ciCheckFiles) === JSON.stringify(["db/config.mjs"]), `of ${NOT_NAMED.length + 1} files changed, the one the base's checker imports is named alone: not what a script that is no check imports, a file a check names for a type, in a string, a comment or a JSON file, by require() or with no ending, nor a near name (${said(beside)})`);
       const HELD = ["db/config.mjs", ...CI_CHECK_EXTRA.filter((e) => e !== "scripts/commitlint.config.ts"), "scripts/changes-index.ts", "scripts/check-consistency.ts", "scripts/check-landing.ts", "scripts/commit-grammar.ts", "scripts/commitlint.config.ts", "scripts/fragments.ts", "scripts/lib/deep.ts", "scripts/rules.json"];
       const each = ciBranch("each", [...HELD, "scripts/check-a-new.ts", "feature-2.txt"]);
-      await ok(() => each.pass && JSON.stringify(each.ciCheckFiles) === JSON.stringify([...HELD, "scripts/check-a-new.ts"]), `each file the base's checks import, to any depth, by an import() of a literal and of a JSON file too, each check, commitlint's config and the two files no import gives are named, those the base holds first and in name order, then a check the branch adds, though its name sorts above them; a file beside them is not (${said(each)})`);
+      await ok(() => passedButRecord(each) && JSON.stringify(each.ciCheckFiles) === JSON.stringify([...HELD, "scripts/check-a-new.ts"]), `each file the base's checks import, to any depth, by an import() of a literal and of a JSON file too, each check, commitlint's config and the two files no import gives are named, those the base holds first and in name order, then a check the branch adds, though its name sorts above them; a file beside them is not (${said(each)})`);
       const gone = ciBranch("gone", ["scripts/check-a-new.ts"], ["scripts/fragments.ts"]);
       await ok(() => JSON.stringify(gone.ciCheckFiles) === JSON.stringify(["scripts/fragments.ts", "scripts/check-a-new.ts"]), `a file of the set the branch deletes is named, before a check it adds (${said(gone)})`);
       // The line is of the branch's net change over the base: a file of the set changed in one commit and put back in
@@ -828,7 +941,7 @@ export async function selfCheck(): Promise<number> {
       git(["commit", "-q", "-a", "-m", "[core] and back (SMD-9)"], wBack);
       git(["push", "-q", "origin", "agent/smd-9-back"], wBack);
       const back = gate(input({ base: ciBase, branch: "agent/smd-9-back" }));
-      await ok(() => back.pass && back.ciCheckFiles.length === 0, `a file of the set changed in one commit and put back in the next is not named: the line is of the branch's net change (${said(back)})`);
+      await ok(() => passedButRecord(back) && back.ciCheckFiles.length === 0, `a file of the set changed in one commit and put back in the next is not named: the line is of the branch's net change (${said(back)})`);
       const landingId = git(["-C", bare, "rev-parse", `${ciBase}:scripts/check-landing.ts`], fixture).stdout.trim();
       const blind = ciBranch("blind", ["scripts/fragments.ts", "note.txt"], [], { deps: deps({ git: (args) => (args.includes("cat-file") && args.includes("blob") && args.includes(landingId) ? { code: 1, stdout: "", stderr: "gone" } : git(args, fixture)) }) });
       await ok(() => !blind.pass && blind.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes("the base's scripts/check-landing.ts: its content couldn't be read")), "a base check whose content can't be read is a failed read, said as the base's: the gate fails, so no PR is made from a set it could not read whole");

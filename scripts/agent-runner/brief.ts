@@ -20,6 +20,7 @@
  * not for the ones it mentions (docs, cut 2b note). Fetching a named ticket's body needs the Linear key and is cut 2c.
  */
 
+import { fragmentFor } from "./gate.ts";
 import { codePointName } from "./guard.ts";
 import { HIDDEN_TEXT, TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
 
@@ -127,10 +128,21 @@ function barSection(): string[] {
     "Your work goes to a maintainer as a draft PR, and this is what it is held to. After you stop, only the review can bring you back, once, so meet it now.",
     "- Your own checks: run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
     "- One review: a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer.",
-    "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides keys and tokens it can flag a fixture's default password, and a line that only gives a password a type or passes it on. If the work can't be done without a line of that kind, stop and say so (the way out), and put no such line in your report.",
+    "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a branch without its change record (the house rules, above); a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides keys and tokens it can flag a fixture's default password, and a line that only gives a password a type or passes it on. If the work can't be done without a line of that kind, stop and say so (the way out), and put no such line in your report.",
     "- CI on the draft PR: it runs your code under every check the paths you touched call for, and the suites your sandbox can't run. Past your own checks (the first part), its checks are CI's to run, not yours, the consistency checker and the landing check among them, and you will not see the result.",
     "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. If only CI or a live run can show an item, say that in your report: the way out is for work you can't do, not for an item you can't check.",
   ];
+}
+
+/**
+ * The house rule for the change's record (SMD-5295): MAINTAINING.md asks every pull request for a fragment, and the
+ * gate fails a branch without one (gate.ts checkFragment), so the brief names it by its path for the ticket, with the
+ * README's two sections that give its shape and the rules of it CI's checker holds that a worker misses most easily,
+ * since the worker can't run that check (review pass 2). brief-check.ts holds the text word for word.
+ */
+function recordRule(identifier: string): string {
+  const want = fragmentFor(identifier);
+  return `- Add your change's record, \`${want.path}\`, in the shape \`changes/README.md\` gives in two of its sections, "A fragment (what a PR adds)" and "The shape of the record" (read those, not the whole file, which is long): its front matter, then a \`## Changelog\` section of one to three lines with no bullet, naming the ticket, then a \`## Record\` section whose first line is its title, ending in (${identifier}), and which says what your branch does; the whole file at most 150 lines. Name no record by its path inside it, this one's included: name a record by its ticket. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write \`${want.piecePath}\`, as that README says. The gate fails a branch that adds or edits neither, and CI's checker fails a record out of that shape.`;
 }
 
 /**
@@ -200,11 +212,13 @@ export function buildBrief(input: BriefInput): string {
     "- Your tools are Read, Edit, Write and Bash. Search the clone with `git grep` and list its files with `git ls-files`, through Bash: the Grep and Glob tools aren't yours.",
     "- Change nothing outside the ticket's scope: no refused path, no new dependency, no unrelated file.",
     "- Name no absolute path of this machine in a commit message or a line you add: not the clone's, your temp directory's or the home directory's. The repository is public, and the gate fails a commit that holds one. Write a path relative to the repository instead; your report may name them, since the runner replaces them there.",
+    "- Nor this machine's host name, as `uname -a`, `hostname` or a shell prompt prints it: paste no such output into a commit message or a line you add, since the gate fails a commit that holds the name. Your report may hold it, since the runner replaces it there.",
     "",
     ...sandboxSection(installed),
     "",
     "# House rules",
     `- Follow CLAUDE.md (the copy in your config), the commit grammar, and "a [core] subject ends in its ticket" — here, ${ticket.identifier}.`,
+    recordRule(ticket.identifier),
     "",
     ...barSection(),
     "",
@@ -257,6 +271,7 @@ export type ReviewBriefInput = {
  */
 export function buildReviewBrief(input: ReviewBriefInput): string {
   const { ticket, diff, reviewCheckout, code } = input;
+  const record = fragmentFor(ticket.identifier);
   return [
     "You are a review session. Read the diff below against the ticket, and report what you find. You do not edit, commit or push — you only report.",
     "",
@@ -275,8 +290,9 @@ export function buildReviewBrief(input: ReviewBriefInput): string {
     "# What to look for",
     "- Correctness: does the diff do what the ticket asks, without breaking what it touches?",
     "- Scope: does it do only that — no unrelated change, no refused path, no new dependency, nothing outside the ticket?",
-    "- No absolute path of this machine in an added line (the worker's clone, a temp directory, a home directory): the repository is public, and the gate fails a commit that holds one.",
+    "- No absolute path of this machine in an added line (the worker's clone, a temp directory, a home directory), nor its host name (as `uname -a` or a shell prompt prints it): the repository is public, and the gate fails a commit that holds one.",
     "- Each Verify item: is it actually met by the diff?",
+    `- The change's record, \`${record.path}\` or a piece's \`${record.piecePath}\` (\`changes/README.md\` gives its shape, in its sections "A fragment (what a PR adds)" and "The shape of the record"): does the diff add or edit one, and do its Changelog line and its Record say what the diff does, and nothing it doesn't?`,
     "",
     "# Your report",
     `- Your answer code for this read is ${code}. The runner reads only the lines of your report that start with it; every other line is ignored. Never put the code on a line that quotes the diff.`,
@@ -317,7 +333,8 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "",
     "# What to do",
     `- Fix what the findings call out, committing on ${branch} as before. Change nothing outside the ticket's scope, and add no refused path, dependency or unrelated file.`,
-    "- As before, name no absolute path of this machine in a commit message or a line you add: the gate fails a commit that holds one.",
+    "- As before, name no absolute path of this machine, nor its host name, in a commit message or a line you add: the gate fails a commit that holds one.",
+    "- Keep your change's record saying what the branch does once these changes are in, and keep it in the branch: the gate fails a branch without it.",
     "- If you disagree with a finding, or cannot address it safely within this ticket, leave it and say so in your report — it will be listed on the PR for a person.",
     "",
     "# Before you stop",
@@ -368,7 +385,7 @@ export function buildSecondReviewBrief(input: SecondReviewBriefInput): string {
     "",
     "# What to look for",
     "- For each finding: do these changes address it, rightly and completely?",
-    "- Anything these changes break, or add outside the findings and the ticket's scope.",
+    "- Anything these changes break, or add outside the findings and the ticket's scope. The change's record brought up to date with these changes is within it.",
     "",
     "# Your report",
     `- Your answer code for this read is ${code}. Start every line of your report that the runner should read with it: only those lines are read, and every other line is ignored. Never put the code on a line that quotes the changes.`,
